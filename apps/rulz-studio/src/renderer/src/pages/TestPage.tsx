@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { BasePanel } from '../components/test/BasePanel'
+import { LikenessCard } from '../components/test/LikenessCard'
 import { ModePanel } from '../components/test/ModePanel'
 import { PromptsSeeds } from '../components/test/PromptsSeeds'
 import { RunPanel } from '../components/test/RunPanel'
@@ -30,6 +31,7 @@ export function TestPage() {
       <BasePanel />
       <ModePanel />
       <PromptsSeeds />
+      <LikenessCard />
       <RunPanel />
       <TestList />
     </div>

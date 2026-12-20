@@ -14,7 +14,8 @@ soundfile
 pyloudnorm>=0.1.1
 # audio and video decoding
 av>=12
-transformers>=5.3,<5.20
+# 5.10+: fixes for published advisories (GHSA-xrqw-3rrv-vx5w, GHSA-fgcw-684q-jj6r)
+transformers>=5.10,<5.20
 # ACE-Step 1.5 model code (vendored) needs these; transformers below 5.20 (its config uses validators removed there)
 einops>=0.8
 # the vendored Stable Audio 3 transformer checks the torch version with it
@@ -22,9 +23,9 @@ packaging
 vector_quantize_pytorch>=1.20
 tqdm
 # ACE-Step's VAE (AutoencoderOobleck)
-diffusers>=0.34
+diffusers>=0.38
 # the WebUI (python webui.py)
-nicegui>=3
+nicegui>=3.12
 psutil
 # 4-bit (nf4) loading of the ACE-Step captioner and transcriber on cards under 24 GB
 bitsandbytes>=0.45
@@ -32,3 +33,6 @@ bitsandbytes>=0.45
 matplotlib>=3.8
 # Remove and delete files on the Fleet tab moves a run folder to the Recycle Bin
 Send2Trash>=1.8
+# the system tray icon of rulz_tray.py (run_webui.bat); without them the WebUI keeps its console window
+pystray>=0.19; sys_platform == "win32"
+Pillow>=10; sys_platform == "win32"

@@ -1,16 +1,11 @@
 import { AlertTriangle, Copy, KeyRound, Loader2, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { QUANT_KEY_NAMES, type QuantKeyName } from '@shared/quant'
+import { KEY_LABEL, keySourceLabel } from '../../lib/keys'
 import { keysInputDisabled, keysStorageReason } from '../../lib/quantVast'
 import { useKeys } from '../../stores/keys'
 import { copyText } from '../quant/RunCard'
 import { Button, Card, Dialog, Field, Input, StatusChip } from '../ui'
-
-const KEY_LABEL: Record<QuantKeyName, string> = {
-  VAST_API_KEY: 'Vast.ai API key',
-  HF_TOKEN: 'Hugging Face token',
-  CIVITAI_TOKEN: 'Civitai token'
-}
 
 function KeyRow({ name }: { name: QuantKeyName }) {
   const status = useKeys((s) => s.status)
@@ -19,21 +14,32 @@ function KeyRow({ name }: { name: QuantKeyName }) {
   const save = useKeys((s) => s.save)
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
   const locked = keysInputDisabled(status, loading)
   const set = status?.set[name] ?? false
+  const from = status?.from?.[name] ?? null
+  const own = from === 'app'
+  const unreadable = status?.appUnreadable?.[name] ?? false
   const onSave = (): void => {
     const next = value
     if (!next.trim() || locked) return
     setSaving(true)
-    void save(name, next).then((ok) => {
+    // The typed key is dropped whether or not the save worked: it is not kept on screen.
+    void save(name, next).then(() => {
       setSaving(false)
-      if (ok) setValue('')
+      setValue('')
     })
   }
   return (
     <Field label={KEY_LABEL[name]}>
       <div className="mb-2">
-        <StatusChip tone={set ? 'ok' : 'idle'} label={set ? 'Set' : 'Not set'} />
+        <StatusChip tone={set ? 'ok' : 'idle'} label={keySourceLabel(from, status?.envVar?.[name])} />
+        {unreadable && (
+          <p className="mt-1.5 flex items-start gap-1.5 text-xs text-danger-text">
+            <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+            The key saved in this app can't be read (it needs Windows encryption it does not have, or it no longer decrypts). {set ? 'The one above is used instead.' : 'Nothing else is set.'} Save it again to replace it.
+          </p>
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Input
@@ -41,7 +47,7 @@ function KeyRow({ name }: { name: QuantKeyName }) {
           autoComplete="off"
           spellCheck={false}
           aria-label={KEY_LABEL[name]}
-          placeholder={set ? 'Replace the stored key' : 'Paste a key'}
+          placeholder={own ? 'Replace the stored key' : set ? 'Paste a key to use one in this app instead' : 'Paste a key'}
           value={value}
           disabled={locked || busy}
           onChange={(e) => setValue(e.target.value)}
@@ -57,15 +63,38 @@ function KeyRow({ name }: { name: QuantKeyName }) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={locked || busy || !set}
-          onClick={() => {
-            setValue('')
-            void save(name, '')
-          }}
+          disabled={loading || !status || busy || (!own && !unreadable)}
+          title={set && !own && !unreadable ? 'This key is not saved in this app, so there is nothing to clear here.' : undefined}
+          onClick={() => setConfirmClear(true)}
         >
           Clear
         </Button>
       </div>
+      <Dialog
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title={`Delete the stored ${KEY_LABEL[name]}?`}
+        footer={
+          <>
+            <Button onClick={() => setConfirmClear(false)}>Keep it</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmClear(false)
+                setValue('')
+                void save(name, '')
+              }}
+            >
+              Delete it
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-muted">Delete the stored {KEY_LABEL[name]}? You will need to enter it again.</p>
+        <p className="mt-2 text-xs text-faint">
+          This removes only the key saved in this app. If the environment or a key saved on this PC has one, the app uses that one afterwards.
+        </p>
+      </Dialog>
     </Field>
   )
 }
@@ -93,7 +122,7 @@ export function CloudKeysCard() {
   return (
     <Card
       title="Cloud keys"
-      description="Stored encrypted on this PC. A saved key is not shown again. A vast.ai rental needs the vast.ai key. Use a bucket-scoped Hugging Face token when you can: a build sends it to the rented machine."
+      description="A key saved here is stored encrypted on this PC and not shown again. Where this app has none, it uses the one in the environment or the one saved on this PC (shared with the suite launcher and the other RulZ apps). A vast.ai rental needs the vast.ai key. Use a bucket-scoped Hugging Face token when you can: a build sends it to the rented machine."
     >
       <div className="space-y-5">
         {loading && (

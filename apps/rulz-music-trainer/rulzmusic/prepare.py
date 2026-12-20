@@ -12,6 +12,8 @@ For every song it produces lyrics (with section tags) and their language, a capt
 - BPM, key, duration: detectors, never a model;
 - optional (`--stems`): vocal and instrumental stems in `<dataset>/.rulz_stems/` (HTDemucs). The transcriber can read
   the vocal stem instead of the mix (`--lyrics-from vocals`) and training can use the instrumental;
+- optional (`--timing`): when each lyric line is sung (Whisper's timed transcript aligned to the song's lyrics), in
+  `<dataset>/.rulz_prep/<cache name>.timing.json`, for ACE-Step's section crops (`rulzmusic.prep.timing`);
 - optional (`--duplicates`): CLAP embeddings of every song and a report of near-identical pairs in
   `<dataset>/.rulz_prep/duplicates.json`. Nothing is deleted.
 
@@ -22,7 +24,7 @@ value. What was done is kept per song in `<dataset>/.rulz_prep/<cache name>.json
 
 Models run one at a time over all songs (separator, transcriber, captioner, duplicate embedder), each freed before the
 next one is loaded. With `--job-dir` the job writes `status.json` (states starting, downloading, analysing, separating,
-transcribing, captioning, comparing, done / stopped / failed; `step` / `steps` count songs within the state) and stops between songs when `STOP` appears there.
+transcribing, timing, captioning, comparing, done / stopped / failed; `step` / `steps` count songs within the state) and stops between songs when `STOP` appears there.
 """
 from __future__ import annotations
 
@@ -84,6 +86,10 @@ def get_sections():
 
 def get_analysis():
     return importlib.import_module("rulzmusic.prep.analysis")
+
+
+def get_timing():
+    return importlib.import_module("rulzmusic.prep.timing")
 
 
 def get_stems():
@@ -159,6 +165,13 @@ class _WhisperAdapter:
         chunks, _dropped = sections.clean_segments(list(out.get("chunks") or []))
         lyrics = sections.collapse_loops(sections.heuristic_sections(chunks)).strip() if chunks else ""
         return {"language": out.get("language") or None, "lyrics": lyrics or INSTRUMENTAL}
+
+    def chunks(self, wave: np.ndarray, sr: int) -> list[tuple[float, float, str]]:
+        """The transcript's timed chunks (start, end, text), hallucinations dropped."""
+        from .prep.omni import resample
+
+        out = self.model.transcribe(resample(wave, sr, 16000))
+        return get_sections().clean_segments(list(out.get("chunks") or []))[0]
 
     def close(self) -> None:
         self.model.close()
@@ -438,6 +451,7 @@ class PrepOptions:
     stems: bool = False
     lyrics_from: str = DEFAULT_LYRICS_FROM
     duplicates: bool = False
+    timing: bool = False
 
     def __post_init__(self) -> None:
         if self.lyrics not in LYRICS_CHOICES:
@@ -482,6 +496,7 @@ class PrepJob:
         self.durations: dict[Path, float] = {}
         self.stem_counts = {"written": 0, "failed": 0}
         self.duplicate_pairs = 0
+        self.timing_counts = {"timed": 0, "unmatched": 0, "failed": 0}
 
     # ---- plan
     def wanted(self) -> set[str]:
@@ -577,6 +592,8 @@ class PrepJob:
             self._separate(songs)
         if not self._stop() and any(self.need[s] & set(LYRICS_FIELDS) for s in songs):
             self._transcribe(songs)
+        if not self._stop() and self.options.timing:
+            self._time_lyrics(songs)
         if not self._stop() and any(self.need[s] & set(CAPTION_FIELDS) for s in songs):
             self._caption(songs)
         if not self._stop() and self.options.duplicates:
@@ -589,7 +606,8 @@ class PrepJob:
             for entry in record["fields"].values():
                 counts[entry["status"]] = counts.get(entry["status"], 0) + 1
         return {"songs": len(self.records), "fields": counts, "stopped": self.stopped, "errors": self.load_errors,
-                "stems": dict(self.stem_counts), "duplicates": {"pairs": self.duplicate_pairs}}
+                "stems": dict(self.stem_counts), "duplicates": {"pairs": self.duplicate_pairs},
+                "timing": dict(self.timing_counts)}
 
     def _duration(self, song: Path) -> float:
         if song not in self.durations:
@@ -641,7 +659,12 @@ class PrepJob:
             self.records[song]["fields"][field] = {"value": None, "source": source, "flag": False, "status": "none"}
             _set_note(self.records[song], field, "not detected")
             return
-        self._store(song, field, convert(value), source, False)
+        try:
+            converted = convert(value)
+        except (ValueError, TypeError, OverflowError) as e:  # a NaN or infinite BPM: this song's field fails, not the stage
+            self._fail(song, {field}, source, f"the detector returned {value!r}: {e}")
+            return
+        self._store(song, field, converted, source, False)
 
     def _load_model(self, repo: str, make, patterns: list[str] | None = None):
         """Download (state `downloading`) and load a model; None when that fails (the error is remembered) or when STOP
@@ -805,6 +828,57 @@ class PrepJob:
                 else:
                     self._apply_transcript(song, need, kind, result)
                 self._save(song)
+                self._progress(i)
+        finally:
+            self._release(model)
+
+    def _time_lyrics(self, songs: list[Path]) -> None:
+        """Time the lyric lines of every song whose sidecar lyrics have no current timings (all with `--redo`). The
+        lyrics themselves are never changed; a song whose transcript is too far from its lyrics gets an empty timing
+        file (training then pairs its whole lyrics with every crop, as without timings)."""
+        from .train import read_sidecars
+
+        timing = get_timing()
+        todo = []
+        for song in songs:
+            try:
+                lyrics = read_sidecars(song).get("lyrics") or ""
+            except ValueError as e:
+                log.warning("timing: %s", e)
+                continue
+            if timing.needs_timing(self.dataset, song, lyrics, self.options.redo):
+                todo.append((song, lyrics))
+        if not todo:
+            return
+        model = self._load_model(TRANSCRIBER_REPOS["whisper"], lambda path: _WhisperAdapter(path, self.device))
+        if model is None:
+            if not self.stopped:
+                self.timing_counts["failed"] += len(todo)
+            return
+        stems = None
+        if self.options.lyrics_from == "vocals":
+            try:
+                stems = get_stems()
+            except Exception as e:
+                log.warning("stems are not available, timing from the mix: %s", e)
+        try:
+            self._state("timing", len(todo))
+            for i, (song, lyrics) in enumerate(todo, 1):
+                if self._stop():
+                    return
+                try:
+                    source = song
+                    if stems is not None and stems.stems_current(self.dataset, song):
+                        source = Path(stems.stem_path(self.dataset, song, "vocals"))
+                    wave, sr = load_audio(source)
+                    lines = timing.align(lyrics, model.chunks(wave, sr))
+                    timing.write_timing(self.dataset, song, lyrics, lines, "whisper")
+                    self.timing_counts["timed" if lines else "unmatched"] += 1
+                    if not lines:
+                        log.info("timing: the transcript of %s does not match its lyrics well enough", song.name)
+                except Exception as e:  # one bad song never stops the job
+                    log.warning("timing %s failed: %s", song.name, e)
+                    self.timing_counts["failed"] += 1
                 self._progress(i)
         finally:
             self._release(model)
@@ -1003,6 +1077,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="audio the transcriber reads: the whole mix or the vocal stem (made when missing)")
     parser.add_argument("--duplicates", action="store_true", help="find near-identical songs (CLAP embeddings); "
                                                                   "report only, nothing is deleted")
+    parser.add_argument("--timing", action="store_true", help="time each lyric line with Whisper, for ACE-Step's "
+                                                              "section crops (the lyrics are not changed)")
     parser.add_argument("--precision", choices=PRECISION_CHOICES, help="default: nf4 below 24 GB of GPU memory")
     parser.add_argument("--device", help="cuda, cuda:N or cpu (default: cuda when available)")
     parser.add_argument("--hf-cache-dir", help="Hugging Face cache folder for the model downloads")
@@ -1016,7 +1092,7 @@ def main(argv: list[str] | None = None) -> int:
         options = PrepOptions(lyrics=args.lyrics, captions=args.captions, analysis=args.analysis,
                               only=tuple(args.only), redo=args.redo, precision=args.precision, device=args.device,
                               hf_cache_dir=args.hf_cache_dir, stems=args.stems, lyrics_from=args.lyrics_from,
-                              duplicates=args.duplicates)
+                              duplicates=args.duplicates, timing=args.timing)
         summary = run(args.dataset, options, status)
     except KeyboardInterrupt:
         log.error("interrupted")

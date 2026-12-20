@@ -77,7 +77,7 @@ def check_edit_settings(cfg) -> None:
         (cfg.id_loss_weight > 0, "id_loss_weight"),
         (cfg.region_weights or bool(cfg.region_class_weights) or cfg.region_steer or cfg.element_boost,
          "region-weighted loss / element boost"),
-        (cfg.wants_region_sweep(), "region_sweep_every / holdout_images"),
+        (cfg.wants_region_sweep(), "region_sweep_every / holdout_images / holdout_percent"),
         (cfg.training_maps, "training_maps"),
         (cfg.isolation, "isolation (LoRA Isolation / DOP)"),
         (cfg.train_frames > 1, "train_frames"),
@@ -164,6 +164,11 @@ def check_expert_pair_settings(cfg) -> None:
 
 # Klein 4B is the 9B's class at its own size (3072 wide, 24 heads, 5 double + 20 single blocks, 7680 text features)
 KLEIN_4B_CONFIG = dict(context_in_dim=7680, hidden_size=3072, num_heads=24, depth=5, depth_single_blocks=20)
+# Ostris MGIT's preview: 36 Qwen3 blocks (4096 wide, 32 query and 8 key/value heads of 128, feed-forward 12288). Its code
+# layers only matter to the constructor: 64000 codes as digits of 8, 8, 8, 5, 5, 5 (their sum plus "hidden" is the 40
+# features of a code, 32 codes per image token), read from the checkpoint's header; the LoRA targets are the blocks'.
+MGIT_CONFIG = dict(dim=4096, n_layers=36, n_heads=32, n_kv_heads=8, head_dim=128, hidden_dim=12288, token_features=1280,
+                   state_features=32768, state_dim=1024, codebook_size=64000, code_levels=(8, 8, 8, 5, 5, 5), code_groups=8)
 # LTX-2.5 is the same blocks with a bias-free video feed-forward (and the keyframe embedding, which holds no Linear)
 LTX25_CONFIG = dict(ff_bias=False, use_keyframes_abs_pos_embedding=True, perturbed_attn=True)
 # each Wan 2.2 A14B expert: 40 blocks, 40 heads x 128 (5120 wide), feed-forward 13824, 16 latent channels
@@ -171,12 +176,14 @@ WAN14_CONFIG = dict(in_channels=16, out_channels=16, num_attention_heads=40, att
                     ffn_dim=13824)
 
 
-def first_checks(cfg, say=None) -> list[str]:
+def first_checks(cfg, say=None, wait=None) -> list[str]:
     """The trainer's first checks before it reads any model (Trainer._run, after a model link's download): an edit
-    run's settings and refusals, Wan 2.2 A14B's settings and refusals, then TrainConfig.validate(), in that order.
-    Changes cfg in place as the trainer's own run needs (edit_run_settings, expert_pair_settings, validate): a caller
-    that only asks (the new UI's blocking) gives it a copy. Raises what the checks raise, unwrapped. Returns the notes
-    on what was changed; say(note) is called with each as it comes (the trainer logs them)."""
+    run's settings and refusals, Wan 2.2 A14B's settings and refusals, TrainConfig.validate(), then the settings that
+    would fail only after the start (latechecks), in that order. Changes cfg in place as the trainer's own run needs
+    (edit_run_settings, expert_pair_settings, validate): a caller that only asks (the new UI's blocking) gives it a
+    copy. Raises what the checks raise, unwrapped. Returns the notes on what was changed; say(note) is called with
+    each as it comes (the trainer logs them). wait: how long latechecks may wait for a model layout it builds (None:
+    until done, as the trainer does; seconds, or False for not at all: what is not built yet refuses nothing)."""
     notes: list[str] = []
     for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
         notes.append(note)
@@ -188,6 +195,9 @@ def first_checks(cfg, say=None) -> list[str]:
         if say is not None:
             say(note)
     cfg.validate()
+    from . import latechecks
+
+    latechecks.check(cfg, wait)
     return notes
 
 
@@ -207,6 +217,7 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
                 "pan2": ("pan2", "PAN2Transformer"), "sdxl": ("sdxl", "SdxlUNet"),
                 "zimage": ("zimage", "ZImageTransformer"), "wan22_5b": ("wan22", "Wan22Transformer"),
                 "anima": ("anima", "AnimaTransformer"),  # (the 28-block model; the 2.9B's 40 blocks count as 28: the flat allowance)
+                "ostris_mgit": ("mgit", "MGITTransformer", MGIT_CONFIG),  # (the preview's own sizes: its 36 blocks)
                 "ltx2": ("ltx2", "LtxTransformer"),
                 "ltx25": ("ltx2", "LtxTransformer", LTX25_CONFIG),
                 # Wan 2.2 A14B: one expert's class (an adapter per trained expert: expert_count)
@@ -844,18 +855,36 @@ def name_in(name: str, names) -> bool:
     return name_key(name) in {name_key(n) for n in names}
 
 
-def next_free_name(name: str, busy, output_dir) -> str:
-    """The next job name after `name` that no running or waiting run uses (busy) and whose folder under output_dir
-    holds no output: name_2, name_3, ...; a name that already ends in _N counts on from N (run_7 -> run_8, keeping
-    leading zeros: run_007 -> run_008)."""
+def _number_of(name: str) -> tuple[str, int, int]:
+    """(stem, number, digits) of a job name: ("run", 7, 3) for run_007; a name without a number is (name, 0, 3)."""
     m = re.fullmatch(r"(.*)_(\d+)", name)
-    stem, n, width = (m.group(1), int(m.group(2)), len(m.group(2))) if m else (name, 1, 1)
-    busy = {name_key(b) for b in busy}
+    return (m.group(1), int(m.group(2)), len(m.group(2))) if m else (name, 0, 3)
+
+
+def numbered(name: str):
+    """The job names after `name`, in order, without end: name_001, name_002, ... (since 4.140.0; name_2, name_3
+    before); a name that already ends in _N counts on from N with as many digits as it has (run_7 -> run_8,
+    run_007 -> run_008, run_999 -> run_1000). The one rule every numbered job name follows."""
+    stem, n, width = _number_of(name)
     while True:
         n += 1
-        candidate = f"{stem}_{n:0{width}d}"
-        if name_key(candidate) not in busy and not holds_output(Path(output_dir) / candidate):
-            return candidate
+        yield f"{stem}_{n:0{width}d}"
+
+
+def is_numbered_from(name: str, other: str) -> bool:
+    """Is `other` one of numbered(name)'s names?"""
+    stem, n, width = _number_of(name)
+    m = re.fullmatch(re.escape(stem) + r"_(\d+)", other)
+    return bool(m) and int(m.group(1)) > n and other == f"{stem}_{int(m.group(1)):0{width}d}"
+
+
+def next_free_name(name: str, busy, output_dir=None) -> str:
+    """The next job name after `name` (numbered) that no running or waiting run uses (busy) and whose folder under
+    output_dir holds no output. output_dir None: no folder is looked at (the vast.ai Fleet on this PC, which asks the
+    instance about its folders)."""
+    busy = {name_key(b) for b in busy}
+    return next(c for c in numbered(name)
+                if name_key(c) not in busy and (output_dir is None or not holds_output(Path(output_dir) / c)))
 
 
 def job_name_taken(job_name: str, output_dir, resume_state: str = "", busy=()) -> str | None:
@@ -866,6 +895,39 @@ def job_name_taken(job_name: str, output_dir, resume_state: str = "", busy=()) -
     if not holds_output(job_dir) or carries_on(job_dir, resume_state):
         return None
     return next_free_name(job_name, set(busy) | {job_name}, output_dir)
+
+
+IN_USE = "is already running or queued"
+HAS_FILES = "already has an earlier run's files"
+
+
+def settle_job_name(cfg, busy=(), in_use=()) -> tuple[str, str] | None:
+    """Since 4.140.0 a new run whose job name is taken is not refused: it takes the next free name (next_free_name).
+    Gives cfg that name and returns (the name it had, why: IN_USE or HAS_FILES); None when the name stays. Taken: a
+    running or waiting run uses it (in_use; a start gives none, as one run goes at a time), or its folder holds an
+    earlier run's output. A run that carries an earlier run on from one of that run's own states keeps its name (it is
+    that run): its callers' other checks speak for it. busy: names the new name must skip too."""
+    job_dir = Path(cfg.output_dir) / cfg.job_name
+    if carries_on(job_dir, cfg.resume_state):
+        return None
+    old = cfg.job_name
+    if name_in(old, in_use):
+        cfg.job_name = next_free_name(old, set(busy) | set(in_use), cfg.output_dir)
+        return old, IN_USE
+    free = job_name_taken(old, cfg.output_dir, cfg.resume_state, set(busy) | set(in_use))
+    if free is None:
+        return None
+    cfg.job_name = free
+    return old, HAS_FILES
+
+
+def renamed_note(old: str, new: str, why: str, done: bool = False) -> str:
+    """What the pages say about settle_job_name's new name: before the click, and (done) after it."""
+    reason = f"'{old}' {why}"
+    if done:
+        return f"It is named '{new}' because {reason}."
+    return (f"This run will be named '{new}': {reason}, and a new run never writes into an earlier run's folder. "
+            f"Give it another job name if you want one of your own.")
 
 
 def name_taken_message(job_name: str, job_dir, free: str) -> str:

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyFilter, bestText, buildItems, chipCounts, groupItems, groupOf, NO_FILTER, overlayLive, percentText, startsText, stateLook, stepsText,
-  subLine, tickable
+  deletedText, disposalText, mergePlans, planLines, removeBatches, removedText, skippedText, subLine, tickable, type RemovePlan
 } from './runsModel'
 import type { QueueInfo, QueueRow, RunRow } from './runTypes'
 import type { Run } from './types'
@@ -45,6 +45,12 @@ describe('the live job overlay', () => {
     const [s] = buildItems([row('history:a', { state: 'running', step: 0, total: 3000 })], null, live({ step: 0, frac: 0, setup: true }))
     expect(percentText(s)).toBe(0)
   })
+  it('says 100% only when the run is done: step 399 of 400 is 99%', () => {
+    const [nearly] = buildItems([row('history:a', { state: 'running', step: 0, total: 400 })], null, live({ step: 399, frac: 0.9975 }))
+    expect(percentText(nearly)).toBe(99)
+    const [done] = buildItems([row('history:a', { state: 'running', step: 0, total: 400 })], null, live({ step: 400, frac: 1 }))
+    expect(percentText(done)).toBe(100)
+  })
 })
 
 describe('filter', () => {
@@ -87,5 +93,63 @@ describe('words', () => {
   it('only records can be ticked', () => {
     const items = buildItems([row('a')], queue([qrow('q', 0)]), null)
     expect(tickable(items).map((i) => i.id)).toEqual(['a'])
+  })
+})
+
+describe('Remove from the list', () => {
+  it('a list longer than the server takes goes in several requests, in order', () => {
+    const ids = Array.from({ length: 5 }, (_, i) => `history:${i}`)
+    expect(removeBatches(ids, 2)).toEqual([['history:0', 'history:1'], ['history:2', 'history:3'], ['history:4']])
+    expect(removeBatches(Array.from({ length: 534 }, (_, i) => `h:${i}`))).toHaveLength(1)
+    expect(removeBatches([])).toEqual([])
+  })
+  it('says how many went, and names what stayed by the name in the list, never the id', () => {
+    expect(removedText(1)).toBe('1 run is removed from the list.')
+    expect(removedText(368)).toBe('368 runs are removed from the list.')
+    const items = [{ id: 'local:0123', name: 'cat Dec 18', running: false }, { id: 'history:b', name: 'B', running: false }]
+    const one = skippedText([{ id: 'local:0123', why: 'It is running now.' }], items)
+    expect(one).toBe('1 run stays in the list. cat Dec 18: It is running now.')
+    expect(one).not.toContain('local:')
+    const many = skippedText(['a', 'b', 'c', 'd', 'e'].map((id) => ({ id: `history:${id}`, why: 'It is not in the list any more.' })), items)
+    expect(many).toContain('5 runs stay in the list.')
+    expect(many).toContain('B: It is not in the list any more.')
+    expect(many).toContain('And 2 more.')
+    expect(skippedText([], items)).toBe('')
+  })
+})
+
+describe('Remove with the files', () => {
+  const size = (b: number) => `${b} B`
+  const one = (id: string, files: 'delete' | 'keep' | 'none' | 'skip', why = '', bytes = 0) => ({ id, files, why, bytes, recycle: false, token: `t-${id}` })
+  const plan: RemovePlan = {
+    runs: [one('a', 'delete', '', 10), one('b', 'delete', '', 5), one('c', 'keep', 'Reason one.'), one('d', 'keep', 'Reason one.'), one('e', 'keep', 'Reason two.'), one('f', 'none'), one('g', 'skip', 'It is running now.')],
+    folders: 2, bytes: 15, disposal: 'permanent'
+  }
+  it('says what is deleted, then each reason files stay with how many runs it holds for', () => {
+    const { deletes, kept } = planLines(plan, size)
+    expect(deletes).toBe('2 job folders (15 B) will be deleted with everything in them: the checkpoints (the trained LoRA files), the sample and probe pictures, the saved training state and the logs.')
+    expect(kept).toEqual([
+      '2 runs keep their files. Reason one.',
+      '1 run keeps its files. Reason two.',
+      '1 run has no folder of its own any more (it is gone, or holds a later run): only the list entry goes.'
+    ])
+    expect(planLines({ ...plan, folders: 0 }, size).deletes).toBe('None of these runs has files that can be deleted from here.')
+  })
+  it('says where deleted folders go, before and after', () => {
+    expect(disposalText('recycle')).toContain('Recycle Bin')
+    expect(disposalText('permanent')).toContain('deleted for good')
+    expect(disposalText('mixed')).toContain('network drive')
+    expect(disposalText('none')).toBe('')
+    expect(deletedText({ folders: 2, bytes: 15, recycled: 2 }, size)).toBe('2 job folders (15 B) were deleted. Look in the Recycle Bin: they are there unless Windows found one too large for it.')
+    expect(deletedText({ folders: 1, bytes: 9, recycled: 0 }, size)).toBe('1 job folder (9 B) was deleted.')
+    expect(deletedText({ folders: 3, bytes: 9, recycled: 1 }, size)).toBe('3 job folders (9 B) were deleted. 1 of them went by way of the Recycle Bin.')
+    expect(deletedText({ folders: 0, bytes: 0, recycled: 0 }, size)).toBe('')
+    expect(deletedText(undefined, size)).toBe('')
+  })
+  it('adds up the plans of a list longer than one request', () => {
+    const both = mergePlans([plan, { runs: [one('z', 'delete', '', 1)], folders: 1, bytes: 1, disposal: 'recycle' }])
+    expect([both.runs.length, both.folders, both.bytes, both.disposal]).toEqual([8, 3, 16, 'mixed'])
+    expect(mergePlans([{ runs: [], folders: 0, bytes: 0, disposal: 'none' }, plan]).disposal).toBe('permanent')
+    expect(mergePlans([]).disposal).toBe('none')
   })
 })

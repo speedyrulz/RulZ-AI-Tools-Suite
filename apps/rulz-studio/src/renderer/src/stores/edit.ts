@@ -8,7 +8,6 @@ import {
   clampCount,
   clampStrength,
   defaultValues,
-  effectiveGpu,
   entryFromPick,
   findVariant,
   newLoraEntry,
@@ -43,7 +42,9 @@ import {
 import { guard, notifyError } from '../lib/notify'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
+import { currentCardView, lostRental, rentalLost } from './cards'
 import { selectOnlineIds, useServers } from './servers'
+import { useWorkflows } from './workflows'
 
 type Values = Partial<Record<ParamKey, string | number>>
 
@@ -368,6 +369,10 @@ export const useEdit = create<EditState>()((set, get) => {
     },
 
     openEditItem: async (item) => {
+      if (item.settings.workflow) {
+        void useWorkflows.getState().openFromItem(item)
+        return false
+      }
       const recipes = useCatalog.getState().recipes
       const recipe = recipes.find((r) => r.id === item.settings.recipeId)
       if (!recipe || !isEditTab(recipe.task)) {
@@ -487,8 +492,9 @@ export const useEdit = create<EditState>()((set, get) => {
         }
         const checks = result ?? get().checks
         if (!unchanged()) return changedWhileSending()
-        const online = selectOnlineIds(useServers.getState())
-        const gpu = effectiveGpu(snap.gpu, online)
+        const view = currentCardView(snap.gpu)
+        if (lostRental(snap.gpu, view)) return rentalLost(get().setGpu)
+        const gpu = view.effective
         if (!canGenerate(checks, gpu)) {
           notifyError(new Error('No server can run this model right now. See the list under the button.'))
           return false

@@ -1,8 +1,10 @@
-import { ArrowUpCircle, Loader2, Moon, RefreshCw, Search, Settings, Sun, X } from 'lucide-react'
+import { ArrowUpCircle, Bell, CloudCog, Cpu, Loader2, Moon, RefreshCw, Search, Settings, Stethoscope, Sun, X } from 'lucide-react'
 import type { KeyboardEvent, RefObject } from 'react'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
 import { updatable, useApps } from '../stores/apps'
+import { bellLabel, badgeText } from '../lib/jobNews'
+import { useJobNews } from './JobNewsPanel'
 import { Button, IconButton } from './ui'
 
 // The window has no native title bar; this bar is the drag area, and Windows draws the
@@ -12,6 +14,10 @@ export function TopBar({
   onQuery,
   onHome,
   onSettings,
+  onGpu,
+  onMaintenance,
+  onRentals,
+  onNews,
   searchRef,
   onSearchKeyDown,
   onSearchFocus,
@@ -21,6 +27,14 @@ export function TopBar({
   onQuery: (q: string) => void
   onHome: () => void
   onSettings: () => void
+  /** Opens the GPU panel. */
+  onGpu: () => void
+  /** Opens the Maintenance page. */
+  onMaintenance: () => void
+  /** Opens the Rentals page. */
+  onRentals: () => void
+  /** Opens the list of finished jobs. */
+  onNews: () => void
   /** The search box, so Ctrl+K can put the cursor in it. */
   searchRef: RefObject<HTMLInputElement | null>
   /** Up / Down / Enter in the search box walk through the results. */
@@ -35,6 +49,7 @@ export function TopBar({
   const updates = useApps((s) => s.apps.filter(updatable).length)
   const updatingAll = useApps((s) => s.updatingAll)
   const updateAll = useApps((s) => s.updateAll)
+  const unread = useJobNews((s) => s.state?.unread ?? 0)
 
   return (
     <div className="drag flex h-12 shrink-0 items-center gap-4 border-b border-border bg-bg pr-[150px] pl-4">
@@ -100,6 +115,26 @@ export function TopBar({
           onClick={() => void setTheme(theme === 'dark' ? 'light' : 'dark')}
         >
           {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+        </IconButton>
+        <IconButton label="Graphics cards (GPU)" onClick={onGpu}>
+          <Cpu className="size-4" />
+        </IconButton>
+        <IconButton label="Maintenance" onClick={onMaintenance}>
+          <Stethoscope className="size-4" />
+        </IconButton>
+        <IconButton label="Rentals" onClick={onRentals}>
+          <CloudCog className="size-4" />
+        </IconButton>
+        <IconButton label={bellLabel(unread)} onClick={onNews} className="relative">
+          <Bell className="size-4" />
+          {unread > 0 && (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] leading-none font-semibold text-accent-fg tabular-nums"
+            >
+              {badgeText(unread)}
+            </span>
+          )}
         </IconButton>
         <IconButton label="Settings" onClick={onSettings}>
           <Settings className="size-4" />

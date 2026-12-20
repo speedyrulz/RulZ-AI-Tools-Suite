@@ -1,5 +1,5 @@
 // jobs.json: every job that has not been cleared, the speed table, and the graphs of jobs in flight.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { ApiGraph, Job } from '@shared/types'
 
@@ -22,6 +22,31 @@ export interface Persisted {
   stops?: PersistedStop[]
   /** RAM set aside for loads that may be in progress, as measured when the job was sent. */
   reserve?: PersistedReserve[]
+  /** Workflow jobs on a server that must be the only Studio job on their machine. Missing while there are such jobs (a
+   *  file an older Studio wrote): every workflow job on a server counts as one. */
+  exclusive?: string[]
+  /** What the rental's manager must still know after a restart; left out while there is nothing to say. */
+  rental?: PersistedRental
+}
+
+export interface PersistedRental {
+  /** Failed jobs that were rendered on a rental, but whose result never reached this PC. */
+  missing: string[]
+  /** Per rental (server id): the jobs of it that were cleared from the list. */
+  cleared: Record<string, { done: number; missing: number }>
+}
+
+/** Undefined when there is nothing in it (also what a file of an older Studio gives). */
+function rentalOf(x: unknown): PersistedRental | undefined {
+  const r = x as Partial<PersistedRental> | null | undefined
+  if (!r || typeof r !== 'object') return undefined
+  const missing = Array.isArray(r.missing) ? r.missing.filter((id) => typeof id === 'string') : []
+  const count = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : 0)
+  const cleared: PersistedRental['cleared'] = {}
+  for (const [id, c] of Object.entries(r.cleared && typeof r.cleared === 'object' ? r.cleared : {})) {
+    cleared[id] = { done: count(c?.done), missing: count(c?.missing) }
+  }
+  return missing.length > 0 || Object.keys(cleared).length > 0 ? { missing, cleared } : undefined
 }
 
 export interface PersistedReserve {
@@ -44,6 +69,11 @@ export interface PersistedStop {
   machine?: string
   /** The server's name when the stop was made (for wait reasons). */
   name?: string
+  /** The prompt was a job that must be alone on its machine: nothing starts there until it is gone. */
+  exclusive?: true
+  /** Its server was silent for so long that the stop no longer holds the machine. Kept over a restart, so a server that
+   *  is gone does not hold up the queue again each time; taken back when the server answers. */
+  givenUp?: true
 }
 
 function validStop(x: unknown): x is PersistedStop {
@@ -56,11 +86,59 @@ export function emptyState(): Persisted {
   return { version: 1, jobs: [], speeds: {}, built: {} }
 }
 
-export function loadState(file: string): Persisted {
-  if (!existsSync(file)) return emptyState()
+/** Reads the file, trying a few times: a virus scanner can hold it for a moment (EBUSY, EACCES, EPERM). A read that
+ *  keeps failing throws instead of returning an empty state, which the next save would write over the real file. */
+function readJobsFile(file: string): string | null {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch (e) {
+      if ((e as { code?: string } | null)?.code === 'ENOENT') return null
+      if (attempt >= 2) {
+        throw new Error(
+          `jobs.json (${file}) could not be read: ${e instanceof Error ? e.message : String(e)}. ` +
+            'It was left as it is; close whatever holds it and start RulZ Render again.'
+        )
+      }
+      // a short busy wait: this runs once at start, before anything else needs the main process
+      const until = Date.now() + 100
+      while (Date.now() < until) {
+        /* wait */
+      }
+    }
+  }
+}
+
+/** Keeps a damaged jobs.json under a name of its own (an earlier .bad is never replaced). Moves it, else copies it;
+ *  throws when neither works, so the file is not overwritten by an empty state. */
+function setAside(file: string): void {
+  const first = `${file}.bad`
+  let to = first
+  for (let n = 0; existsSync(to); n++) to = `${file}.bad-${Date.now()}${n > 0 ? `-${n}` : ''}`
   try {
-    const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<Persisted>
+    renameSync(file, to)
+    return
+  } catch {
+    // fall through to a copy
+  }
+  try {
+    copyFileSync(file, to, fsConstants.COPYFILE_EXCL) // never over an earlier copy
+  } catch (e) {
+    throw new Error(
+      `jobs.json (${file}) is damaged and could not be moved aside: ${e instanceof Error ? e.message : String(e)}. ` +
+        'It was left as it is; start RulZ Render again once it can be moved.'
+    )
+  }
+}
+
+export function loadState(file: string): Persisted {
+  // no existsSync first: it says "missing" for a file it is not allowed to look at, and only ENOENT means missing
+  const text = readJobsFile(file)
+  if (text === null) return emptyState()
+  try {
+    const raw = JSON.parse(text) as Partial<Persisted>
     if (!raw || !Array.isArray(raw.jobs)) throw new Error('no jobs list')
+    const rental = rentalOf(raw.rental)
     const jobs = raw.jobs.filter((j) => j && typeof j.id === 'string' && typeof j.state === 'string' && j.settings)
     return {
       version: 1,
@@ -80,15 +158,13 @@ export function loadState(file: string): Persisted {
             (x: unknown): x is PersistedReserve =>
               !!x && typeof (x as PersistedReserve).jobId === 'string' && Number.isFinite((x as PersistedReserve).gib)
           )
-        : []
+        : [],
+      ...(Array.isArray(raw.exclusive) ? { exclusive: raw.exclusive.filter((x) => typeof x === 'string') } : {}),
+      ...(rental ? { rental } : {})
     }
   } catch {
     // keep the unreadable file for a look, and start empty
-    try {
-      renameSync(file, `${file}.bad`)
-    } catch {
-      // ignore
-    }
+    setAside(file)
     return emptyState()
   }
 }

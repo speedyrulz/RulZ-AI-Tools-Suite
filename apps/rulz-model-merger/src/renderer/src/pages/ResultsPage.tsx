@@ -1,13 +1,17 @@
-import { FolderOpen, Image as ImageIcon, Loader2, Save, Star } from 'lucide-react'
+import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, columnValueUnavailable, formatDate, missingImages, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable, formatDate, gridDimsText, hasFailedImages, missingImages, pageForGrid, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
-import { defaultGridId, gridDimensions, pickerLabel, starredCells, validSelection, viewableGrids } from '../lib/results'
+import { defaultGridId, gridDimensions, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
+import { PageSwitch } from '../components/grid/PageSwitch'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
 import { ResultsGrid } from '../components/results/ResultsGrid'
+import { ScoreCard } from '../components/results/ScoreCard'
+import { ScoreCharts } from '../components/results/ScoreCharts'
+import { useScores } from '../stores/scores'
 import { VerifyResults } from '../components/results/VerifyResults'
 import { Button, Card, Checkbox, Field, PageTitle, Segmented, StatusChip } from '../components/ui'
 import { useApp } from '../stores/app'
@@ -16,7 +20,7 @@ import { useVerify } from '../stores/quantVerify'
 import { usePendingStars, useResults, type ResultsKind } from '../stores/results'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** The Results page: sweep grids and quantization verifications, one list at a time. */
 export function ResultsPage() {
@@ -54,32 +58,54 @@ function GridResults() {
   const grids = useGrid((s) => s.grids)
   const selectedId = useGrid((s) => s.selectedId)
   const images = useGrid((s) => s.images)
+  const failedImages = useGrid((s) => s.failedImages)
+  const retryImages = useGrid((s) => s.retryImages)
   const select = useGrid((s) => s.select)
   const setPage = useApp((s) => s.setPage)
   const selection = useResults((s) => s.selection)
   const starredOnly = useResults((s) => s.starredOnly)
   const setStarredOnly = useResults((s) => s.setStarredOnly)
+  const open = useResults((s) => s.open)
+  const setGridPage = useResults((s) => s.setGridPage)
   const pendingStars = usePendingStars((s) => s.pending)
   const [saving, setSaving] = useState(false)
 
   const shownId = defaultGridId(grids, selectedId)
+  // The page belongs to the grid it was picked for: another grid starts on its first page from the first draw.
+  const gridPage = useResults((s) => pageForGrid({ id: s.gridPageId, page: s.gridPage }, shownId))
   const job = grids.find((g) => g.id === shownId) ?? null
+  const page = job ? clampPage(job.request, gridPage) : 0
+  const starCells = job ? starredCells(job, pendingStars[job.id] ?? job.favourites) : []
 
   // The list may not have been loaded yet when this page is the first one opened.
   useEffect(() => {
     void useGrid.getState().loadList()
   }, [])
 
+  // The saved scores of the grid shown (read again when it ends a scoring job).
+  useEffect(() => {
+    if (shownId) void useScores.getState().load(shownId)
+  }, [shownId])
+
   // Another grid: forget the picks, the open cell and the zoom.
   useEffect(() => {
     useResults.getState().reset()
   }, [shownId])
 
-  // Fetch the images of finished cells.
+  // Fetch the images the screen shows: the page (or the starred cells), the picked cells and the open one. A sweep can
+  // have 256 full-size images, kept in memory: the other pages are fetched when they are opened.
   useEffect(() => {
     if (!job) return
-    for (const f of missingImages(job, images)) void useGrid.getState().ensureImage(job.id, f)
-  }, [job, images])
+    const stars = starredCells(job, pendingStars[job.id] ?? job.favourites)
+    const want = cellsToFetch(job.request, { page, starredOnly, stars, picks: selection, open })
+    // Images still waiting for a turn when this screen changes (another page or grid) are dropped, and asked for again when
+    // their page is shown again.
+    let live = true
+    for (const f of missingImages(job, images, want)) void useGrid.getState().ensureImage(job.id, f, () => live)
+    return () => {
+      live = false
+    }
+  }, [job, images, page, starredOnly, selection, open, pendingStars])
 
   if (!job) {
     return (
@@ -101,10 +127,11 @@ function GridResults() {
   const { cols, rows } = gridDimensions(job)
   const st = GRID_STATUS[job.status]
   const picks = validSelection(selection, cols, rows)
-  const stars = starredCells(job, pendingStars[job.id] ?? job.favourites).length
+  const stars = starCells.length
   const done = cellsDone(job)
   const list = viewableGrids(grids)
   const noMix = columnValueUnavailable(job)
+  const noSave = saveGridImageReason(job, starredOnly)
 
   return (
     <div className="space-y-5">
@@ -112,19 +139,34 @@ function GridResults() {
 
       <Card
         title={job.templateName}
-        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${cols} x ${rows} = ${job.cells.length} cells`}
+        description={`${formatDate(job.createdAt)}, ${seedText(job.request)}, ${gridDimsText(job.request)} = ${job.cells.length} cells`}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
             <StatusChip tone={st.tone} label={st.label} busy={st.busy} />
             <span className="text-xs text-faint tabular-nums">
               {done} / {job.cells.length} images
             </span>
+            {hasFailedImages(failedImages, job.id) && (
+              <Button
+                size="sm"
+                onClick={() =>
+                  retryImages(
+                    job.id,
+                    missingImages(job, images, cellsToFetch(job.request, { page, starredOnly, stars: starCells, picks: selection, open }))
+                  )
+                }
+              >
+                <RefreshCw size={14} />
+                Retry images
+              </Button>
+            )}
             <Button
               size="sm"
-              disabled={saving || done === 0}
+              disabled={saving || done === 0 || noSave !== null}
+              title={noSave ?? undefined}
               onClick={() => {
                 setSaving(true)
-                void saveGridImage(job).finally(() => setSaving(false))
+                void saveGridImage(job, page).finally(() => setSaving(false))
               }}
             >
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
@@ -175,12 +217,17 @@ function GridResults() {
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
       </Card>
 
+      <ScoreCard job={job} />
+
       <Card
         title="Cells"
         description="Click a cell for full size. Use the A/B button (or Ctrl+click) on two cells to compare them. The star keeps a cell as a favourite."
       >
-        <ResultsGrid job={job} starredOnly={starredOnly} />
+        {!starredOnly && <PageSwitch job={job} page={page} onPage={(p) => setGridPage(p, job.id)} />}
+        <ResultsGrid job={job} starredOnly={starredOnly} page={page} />
       </Card>
+
+      <ScoreCharts job={job} page={page} />
 
       {picks.length === 2 ? (
         <CompareView job={job} a={picks[0]} b={picks[1]} />

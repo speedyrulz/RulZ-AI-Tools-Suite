@@ -1,15 +1,18 @@
-import { MessagesSquare, Plus, Trash2 } from 'lucide-react'
+import { MessagesSquare, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { BibleEntry, BibleKind } from '@shared/novel'
-import { entryPath } from '../lib/outlineOps'
+import { entryPath, stillOpenAfterRefusal } from '../lib/outlineOps'
 import { errorMessage } from '../lib/format'
 import { link } from '../lib/remote'
-import { discardDraftFor, useEntry } from '../stores/editor'
+import { entrySheetLine, needsComputerLine } from '../lib/waiting'
+import { historyLocked, useEntry } from '../stores/editor'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { BufferTextarea, ConflictSheet, EditorBanners, SaveBadge } from './EditorParts'
-import { Badge, Button, Field, Input, Select, Sheet } from './ui'
+import { WhyOff } from './NeedsComputer'
+import { takeWantedEntry } from './WaitingTexts'
+import { Badge, Button, Field, Input, IconButton, Select, Sheet } from './ui'
 
 const KINDS: { value: BibleKind; label: string; plural: string }[] = [
   { value: 'character', label: 'Character', plural: 'Characters' },
@@ -23,14 +26,22 @@ export function BibleTab() {
   const state = useProject((s) => s.state)
   const [openId, setOpenId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
+  // The project comes from the phone's copy: entries can be read and written, but not made or deleted.
+  const fromCopy = useProject((s) => s.fromCopy)
+  // A waiting text of an entry was opened from the list on the Projects page: its sheet opens by itself.
+  useEffect(() => {
+    const wanted = takeWantedEntry()
+    if (wanted) setOpenId(wanted)
+  }, [])
   if (!state) return null
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-lg space-y-5 px-4 py-4">
-        <Button className="w-full" onClick={() => setAdding(true)}>
+        <Button className="w-full" disabled={fromCopy} onClick={() => setAdding(true)}>
           <Plus size={17} /> New entry
         </Button>
+        {fromCopy && <WhyOff>{needsComputerLine('entries')}</WhyOff>}
         {state.bible.length === 0 && <p className="py-8 text-center text-[14px] text-faint">The story bible is empty. Add characters, places and notes the AI should know about.</p>}
         {KINDS.map((k) => {
           const entries = state.bible.filter((e) => e.kind === k.value)
@@ -52,7 +63,7 @@ export function BibleTab() {
           )
         })}
       </div>
-      <EntrySheet id={openId} onClose={() => setOpenId(null)} />
+      <EntrySheet id={openId} onClose={() => setOpenId(null)} onStillOpen={setOpenId} />
       <NewEntrySheet open={adding} onOpenChange={setAdding} onCreated={(e) => setOpenId(e.id)} />
     </div>
   )
@@ -111,16 +122,33 @@ function NewEntrySheet({ open, onOpenChange, onCreated }: { open: boolean; onOpe
 }
 
 /** One entry file. The front matter (name, aliases, triggers…) is part of the text and is saved as it is. */
-function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void }) {
+/** `onStillOpen`: another entry could not be let go of, so that one is shown. */
+function EntrySheet({ id, onClose, onStillOpen }: { id: string | null; onClose: () => void; onStillOpen: (id: string) => void }) {
   const state = useProject((s) => s.state)
   const entry = state?.bible.find((e) => e.id === id)
   const buffer = useEntry((s) => s.buffer)
+  const canUndo = useEntry((s) => s.canUndo)
+  const canRedo = useEntry((s) => s.canRedo)
+  const historyOff = useEntry(historyLocked)
   const [confirm, setConfirm] = useState(false)
+  const fromCopy = useProject((s) => s.fromCopy)
   const setCharacter = useUi((s) => s.setCharacter)
   const setTab = useUi((s) => s.setTab)
 
   useEffect(() => {
-    if (id && state) void useEntry.getState().open(state.folder, entryPath(id))
+    if (!id || !state) return
+    const { folder } = state
+    let shown = true
+    void useEntry.getState().open(folder, entryPath(id)).then((ok) => {
+      if (ok) return
+      // (An entry stays open when the tab was left without closing its sheet, by a pairing link for example.)
+      const entries = (useProject.getState().state?.bible ?? []).map((e) => ({ id: e.id, path: entryPath(e.id) }))
+      const still = stillOpenAfterRefusal(entries, { folder, id }, shown ? id : null, useEntry.getState().buffer)
+      if (still) onStillOpen(still)
+    })
+    return () => {
+      shown = false
+    }
     // Opens when the id changes; the project folder is stable while an entry is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
@@ -147,9 +175,16 @@ function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void })
           <div className="flex items-center gap-2 px-4 pb-2">
             <SaveBadge store={useEntry} />
             <div className="flex-1" />
+            <IconButton label="Undo" className="size-9" disabled={!canUndo || historyOff} onClick={() => useEntry.getState().undo()}>
+              <Undo2 size={17} />
+            </IconButton>
+            <IconButton label="Redo" className="size-9" disabled={!canRedo || historyOff} onClick={() => useEntry.getState().redo()}>
+              <Redo2 size={17} />
+            </IconButton>
             {entry?.kind === 'character' && (
               <Button
                 size="sm"
+                disabled={fromCopy}
                 onClick={async () => {
                   if (!(await close())) return
                   setCharacter(entry.id)
@@ -159,17 +194,19 @@ function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void })
                 <MessagesSquare size={15} /> Interview
               </Button>
             )}
-            <Button size="sm" variant="danger" onClick={() => setConfirm(true)}>
+            <Button size="sm" variant="danger" disabled={fromCopy} onClick={() => setConfirm(true)}>
               <Trash2 size={15} /> Delete
             </Button>
           </div>
+          {fromCopy && <WhyOff className="px-4 pb-1">{entrySheetLine(entry?.kind === 'character')}</WhyOff>}
           <EditorBanners store={useEntry} />
           {entry?.problems.length ? <p className="px-4 pt-2 text-[12.5px] text-warn">{entry.problems.join(' ')}</p> : null}
-          <BufferTextarea store={useEntry} className="min-h-[30dvh]" />
+          <BufferTextarea store={useEntry} className="min-h-[30dvh]" onRetry={() => state && void useEntry.getState().open(state.folder, entryPath(id!))} />
           {buffer && <p className="px-4 py-2 text-[12px] text-faint">The lines between the dashes at the top set the name, aliases and when the AI sees this entry. Change them with care.</p>}
         </div>
       </Sheet>
-      <ConflictSheet store={useEntry} />
+      {/* The entry was removed on the computer and the owner kept or threw away the text: the entry is closed, so its sheet is too. */}
+      <ConflictSheet store={useEntry} onClosed={onClose} />
       <Sheet
         open={confirm}
         onOpenChange={setConfirm}
@@ -182,9 +219,8 @@ function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void })
               onClick={async () => {
                 setConfirm(false)
                 if (!entry) return
-                // The file is going away: no save, and its draft is forgotten.
-                useEntry.getState().drop()
-                await discardDraftFor(state!.folder, entryPath(entry.id))
+                // The store saves unsent text first (so it is in the trash there), then lets the editor go. What the computer did
+                // not take stays on this phone, in the list of waiting texts.
                 if (await useProject.getState().deleteEntry(entry.id)) {
                   onClose()
                   toast.success('Deleted.')

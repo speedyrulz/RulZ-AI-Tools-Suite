@@ -4,7 +4,7 @@
 id: sdxl
 name: SDXL
 kind: image
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   SDXL is the old bar, not a model people are still tuning: there is no October or November 2026 character recipe, and
   RulZ AI Trainer's SDXL support (3.23.0, a LoRA on the UNet only) has never run on real weights or a GPU. The starting
@@ -66,6 +66,18 @@ facts:
   - text: "Steps: 3,000 steps is too few for a set above about 100 images (one user training Illustrious on 350 images). Community report, not measured here."
     confidence: REP
     sources: [sdxl_community_2026_07]
+  - text: "For a real person, the checkpoint matters more than any setting: several users found base SDXL weak for photo likeness, and a LoRA trained on base SDXL looks bad on a realism fine-tune, while training on the realism fine-tune you generate with (RealVis, Juggernaut, CyberRealistic) works. Three users only reached about 95% likeness by full fine-tuning an SDXL-family checkpoint and extracting a LoRA from it. For anime characters, Illustrious or NoobAI as the base path. Community reports, not measured here."
+    confidence: CONF
+    sources: [sdxl_char_2026_02, ft_extract_2026_01]
+  - text: "A person at 3,000 steps on 30 images (100 epochs) gave good SDXL likeness for one user, and about 3,000 batch-1 steps is another's rule; SDXL is the model users find easiest to overtrain (with Prodigy), so pick the checkpoint from probes. Batch 10 also worked for two users. Orthogonal optimizers (AdaMuon) learned much slower or broke faces before learning the character at AdamW's rate for one user. Community reports, not measured here."
+    confidence: REP
+    sources: [sdxl_char_2026_02, overcook_2026_02]
+  - text: "Captions on SDXL-family models: booru-style tags with the trigger, keeping what should stay changeable in the tags and baking permanent traits into the name (several users); very short or trigger-only captions, and the 'a man / a woman' captions that work on Z-Image Turbo, failed on SDXL for one user, while captionless training worked for another. Community reports, not measured here."
+    confidence: CONF
+    sources: [sdxl_char_2026_02]
+  - text: "Full fine-tunes of SDXL (not RulZ AI Trainer's LoRA recipe): one long OneTrainer run used UNet 1.5e-5, text encoders 1e-5 and 5e-6, cosine, effective batch 900 and no EMA (EMA slowed it for little gain) over 300,000+ images; another fine-tuner says a general-purpose fine-tune below about 60,000-70,000 images fails. Adafactor is the usual SDXL fine-tune optimizer. Text-encoder training helps some fine-tuners and damages others. Community reports, not measured here."
+    confidence: REP
+    sources: [sdxl_ft_2026_02, ft_lr_optim_2026_02]
 base:
   network_type:
     value: lora
@@ -82,6 +94,12 @@ base:
     why: "Both sides: one guide uses alpha = dim/2 and others alpha = dim; alpha equal to rank keeps the scale at 1 and is the wizard's choice."
     confidence: DISP
     sources: [web_sdxl_guide_2026, web_illustrious_guides_2026, doc_trainer_3_28]
+    race_sides:
+      - name: alpha-half
+        why: "One guide uses alpha = dim/2: half the recommended alpha (which equals the rank)."
+        sources: [web_sdxl_guide_2026]
+        set:
+          lora_alpha: {op: mul, value: 0.5}
   optimizer:
     value: adamw8bit
     why: "AdamW is the common baseline; Prodigy (LR 1) is the disputed alternative that needs more VRAM; it is the wizard's pick."
@@ -167,9 +185,9 @@ steps:
   min: 1200
   max: 3000
   round_to: 50
-  why: "The guides give 1,500-3,000 total steps for 20-30 curated photos and a Pony test used 1,000 on 153 images; 80 epochs of that gives about 1,600-2,400. The scaling with set size is a guess; probes every ~10% and checkpoints decide, and no SDXL run has been made here."
+  why: "The guides give 1,500-3,000 total steps for 20-30 curated photos and a Pony test used 1,000 on 153 images; one user's good person run was 3,000 steps on 30 photos. 80 passes over the photos and their face and bust crops reach the 3,000 cap (RulZ AI Trainer's Wizard value) from about 17 photos. SDXL overtrains easily, so probes every ~10% and checkpoints decide; no SDXL run has been made here."
   confidence: REP
-  sources: [web_sdxl_guide_2026, web_illustrious_guides_2026, web_academia_pony_2026_11]
+  sources: [web_sdxl_guide_2026, web_illustrious_guides_2026, web_academia_pony_2026_11, sdxl_char_2026_02]
 adjust:
   - id: tiny_dataset
     when: {images_max: 14}
@@ -424,3 +442,17 @@ sources:
     people: 8
     url: null
     note: "Text encoders frozen for a LoRA (2025-12 and 2026-07, with the dissent of full fine-tuners); rank 8 works; 1024 only; min-SNR 5 on one full fine-tune; clean-parent versus same-checkpoint training for anime bases; quantising costs quality; 3,000 steps too few above about 100 images. Reports from 2025-12 to 2026-09."
+  sdxl_char_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and #general and OneTrainer Discord #training-discussion and #general"
+    date: "2026-02"
+    people: 8
+    url: null
+    note: "Base SDXL weak for photo likeness, train on the realism fine-tune you use; 95% likeness only via fine-tune and extract (three users); 3,000 steps / 30 images / 100 epochs good for one; SDXL easiest to overtrain; batch 10 fine for two; AdaMuon broke faces for one; tags with the trigger, trigger-only and 'a man' captions failed for one. Statements from 2025-12 to 2026-12."
+  sdxl_ft_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion and #general"
+    date: "2026-02"
+    people: 4
+    url: null
+    note: "A large SDXL fine-tune: UNet 1.5e-5, text encoders 1e-5 / 5e-6, cosine, effective batch 900, no EMA, 20 epochs of 300k+ images; general fine-tunes below 60-70k images failed for another; text-encoder training disputed. Statements from 2025-12 to 2026-07."

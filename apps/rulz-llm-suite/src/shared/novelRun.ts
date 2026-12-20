@@ -707,6 +707,8 @@ export interface GenInput {
   sampling: SamplingParams
   adapters: LoadAdapter[] | null
   action: NovelAction
+  /** Fast resume: what the text belongs to (ChatRequest.resumeKey). */
+  resumeKey?: string
   seed: number
   maxTokens: number
   /** JSON schema for structured actions. */
@@ -762,6 +764,7 @@ export function startGeneration(input: GenInput, backend: GenBackend): GenHandle
     messages: input.messages as WireMessage[],
     sampling: samplingFor(input.sampling, input),
     adapters: input.adapters,
+    ...(input.resumeKey ? { resumeKey: input.resumeKey } : {}),
     overflow: 'stop',
     // Every Writing request goes out with thinking off (see samplingFor).
     disableThinking: true,

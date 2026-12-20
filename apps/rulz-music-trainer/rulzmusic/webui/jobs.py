@@ -343,6 +343,27 @@ def _popen(cmd: Sequence[str], cwd: Path, log, extra_env: dict | None = None) ->
                             env=env, **kwargs)
 
 
+def _kill_started(proc: subprocess.Popen) -> None:
+    """MT: end a process this manager just started, with its children (psutil), and reap it."""
+    try:
+        if psutil is not None:
+            try:
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    try:
+                        child.kill()
+                    except psutil.Error:
+                        pass
+            except psutil.Error:
+                pass
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
 class JobManager:
     """One training job at a time per install. `command` builds the trainer's command line (the tests give it a
     fake trainer); `cwd` is the folder that holds the `rulzmusic` package."""
@@ -457,10 +478,17 @@ class JobManager:
                    "create_time": _create_time(proc.pid)}
             with self._lock:
                 self._proc = proc
-            self.record_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.record_path.with_name(self.record_name + ".tmp")
-            tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
-            os.replace(tmp, self.record_path)
+            try:
+                self.record_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.record_path.with_name(self.record_name + ".tmp")
+                tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
+                os.replace(tmp, self.record_path)
+            except Exception as e:  # MT: a trainer running without its record would be untracked: end it, then refuse
+                with self._lock:
+                    self._proc = None
+                _kill_started(proc)
+                raise JobError(f"The {self.kind} job could not be recorded ({e}), so it was stopped. "
+                               "Check that the folder can be written and try again.") from e
             return rec
 
     def request_stop(self) -> bool:
@@ -554,7 +582,8 @@ class EncodeJob:
 PREP_RECORD_FILE = ".webui_prep_job.json"
 PREP_LOG_FILE = "prepare.log"
 PREP_DIR = "_prepare"
-PREP_ACTIVE_STATES = ("starting", "downloading", "analysing", "separating", "transcribing", "captioning", "comparing")
+PREP_ACTIVE_STATES = ("starting", "downloading", "analysing", "separating", "transcribing", "timing", "captioning",
+                      "comparing")
 
 
 def prepare_command(dataset: str | Path, job_dir: str | Path, options: Sequence[str] = ()) -> list[str]:
@@ -592,6 +621,47 @@ class PrepJob(JobManager):
 
     def start(self, job_dir: str | Path, dataset: str | Path, options: Sequence[str] = ()) -> dict:  # type: ignore[override]
         return self._launch(job_dir, None, lambda _config, jd: self.command(dataset, jd, list(options)))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Try it (rulzmusic.tryit)
+# ----------------------------------------------------------------------------------------------------------------
+
+TRYIT_RECORD_FILE = ".webui_tryit_job.json"
+TRYIT_LOG_FILE = "tryit.log"
+TRYIT_DIR = "tryit"
+
+
+def tryit_command(job_dir: str | Path) -> list[str]:
+    return [sys.executable, "-m", "rulzmusic.tryit", str(job_dir)]
+
+
+def tryit_job_dir(run_dir: str | Path, stamp: str) -> Path:
+    """`<run folder>/tryit/<UTC timestamp>`: the renders stay with the run they came from."""
+    return Path(run_dir) / TRYIT_DIR / stamp
+
+
+class TryJob(JobManager):
+    """`python -m rulzmusic.tryit <job dir>`: renders the request.json the Try it page wrote. Its own job record, the
+    same start lock, and one GPU job at a time with the others. `command(job_dir)` builds the command line."""
+
+    kind = "Try it render"
+    record_name = TRYIT_RECORD_FILE
+    log_name = TRYIT_LOG_FILE
+
+    def __init__(self, folder: Path | None = None, command: Callable[[Path], Sequence[str]] = tryit_command,
+                 cwd: Path | None = None, env: dict | None = None) -> None:
+        super().__init__(folder=folder, command=command, cwd=cwd, env=env)
+
+    def start(self, job_dir: str | Path, request: dict) -> dict:  # type: ignore[override]
+        job_dir = Path(job_dir)
+        text = json.dumps(request, indent=1)
+
+        def build(_config: Path, jd: Path) -> Sequence[str]:
+            (jd / "request.json").write_text(text, encoding="utf-8")
+            return self.command(jd)
+
+        return self._launch(job_dir, None, build)
 
 
 # ----------------------------------------------------------------------------------------------------------------

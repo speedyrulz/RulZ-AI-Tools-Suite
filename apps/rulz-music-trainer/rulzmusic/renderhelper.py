@@ -96,6 +96,8 @@ MAX_REFS_BYTES = 1024 ** 3  # refs.npz larger than this is refused
 MAX_REFS_JSON_BYTES = 64 * 1024 ** 2
 MAX_REPLY_HEADER = 16 * 1024 ** 2  # MT: a bridge reply's JSON header larger than this ends the connection
 MAX_REPLY_BODY = MAX_REFS_JSON_BYTES  # MT: the body of a reply other than a get
+BRIDGE_IDLE_TIMEOUT = 120.0  # MT: seconds without a single byte moving on the ssh pipe, during a call, before ssh is killed
+BRIDGE_CHUNK = 1024 ** 2  # MT: reads and writes of a body go in pieces of this size, so progress restarts the timer
 MAX_SEEDS = 16
 ACE_MAX_RENDER_SECONDS = 600.0  # ACE-Step 1.5 renders up to ten minutes; Stable Audio 3 uses its variant's own limit
 SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,119}")  # (remoterender.safe_name allows 120; no leading dot here)
@@ -161,8 +163,33 @@ class Bridge:
         self.proc, self.describe = proc, describe
         self.lock = threading.Lock()
         self.errors: deque[str] = deque(maxlen=12)  # ssh's own words, for the message when it drops
+        self.idle_timeout = BRIDGE_IDLE_TIMEOUT  # MT: no byte for this long during a call kills ssh (Disconnected)
+        self._activity = time.monotonic()
+        self._armed = False  # True while a call waits on the pipe
+        self._timed_out = False
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
         if getattr(proc, "stderr", None) is not None:
-            threading.Thread(target=self._drain, daemon=True).start()
+            self._threads.append(threading.Thread(target=self._drain, daemon=True))
+        self._threads.append(threading.Thread(target=self._watch, daemon=True, name="bridge-watchdog"))
+        for t in self._threads:
+            t.start()
+
+    def _watch(self) -> None:
+        """MT: an inactivity deadline (not a total one): during a call, when no byte has moved on the pipe for
+        idle_timeout seconds, ssh is killed, which ends the blocked read in the existing Disconnected path."""
+        while not self._stop.wait(min(1.0, max(0.02, self.idle_timeout / 4))):
+            poll = getattr(self.proc, "poll", None)
+            if poll is not None and poll() is not None:
+                return  # ssh is gone: nothing left to watch
+            if self._armed and time.monotonic() - self._activity > self.idle_timeout:
+                self._timed_out = True
+                self._armed = False
+                try:
+                    self.proc.kill()
+                except OSError:
+                    pass
+                return
 
     def _drain(self) -> None:
         try:
@@ -171,16 +198,27 @@ class Bridge:
         except (OSError, ValueError):
             pass
 
+    def _stalled(self) -> Disconnected:
+        return Disconnected(f"the instance's bridge sent nothing for {self.idle_timeout:g} s, so the connection "
+                            "was closed")
+
     def _read(self, size: int) -> bytes:
         chunks = []
+        stdout = self.proc.stdout
+        read = getattr(stdout, "read1", None) or stdout.read  # read1: returns what has arrived (progress counts)
         while size:
             try:
-                chunk = self.proc.stdout.read(size)
+                chunk = read(min(size, BRIDGE_CHUNK))
             except (OSError, ValueError) as e:  # (ValueError: closed by close() / shutdown)
+                if self._timed_out:
+                    raise self._stalled() from e
                 raise Disconnected(f"the connection ended: {e}") from e
             if not chunk:
+                if self._timed_out:
+                    raise self._stalled()
                 tail = "; ".join(e for e in self.errors if e)
                 raise Disconnected("the connection ended" + (f" ({tail})" if tail else ""))
+            self._activity = time.monotonic()
             chunks.append(chunk)
             size -= len(chunk)
         return b"".join(chunks)
@@ -192,27 +230,39 @@ class Bridge:
         limit = MAX_REPLY_BODY if _limit is None else _limit
         header = json.dumps({"op": op, **fields}).encode("utf-8")
         with self.lock:
+            self._activity, self._armed = time.monotonic(), True
             try:
-                self.proc.stdin.write(MAGIC + struct.pack(">I", len(header)) + header + struct.pack(">Q", len(body)) + body)
-                self.proc.stdin.flush()
-            except (OSError, ValueError) as e:  # (ValueError: write to a closed file)
-                try:
-                    self.proc.wait(timeout=1.5)  # ssh's own words (a refused key, no route) arrive just after it dies
-                except (subprocess.TimeoutExpired, OSError):
-                    pass
-                time.sleep(0.2)
-                tail = "; ".join(x for x in self.errors if x)
-                raise Disconnected(f"could not send: {e}" + (f" ({tail})" if tail else "")) from e
-            if self._read(4) != MAGIC:
-                raise Disconnected("the instance sent something that is not the bridge's reply")
-            size = struct.unpack(">I", self._read(4))[0]
-            if size > MAX_REPLY_HEADER:
-                raise Disconnected(f"the instance sent a reply header of {size} bytes, over {MAX_REPLY_HEADER}")
-            reply = json.loads(self._read(size).decode("utf-8"))
-            size = struct.unpack(">Q", self._read(8))[0]
-            if size > limit:
-                raise Disconnected(f"the instance sent {size} bytes for {op}, over the {limit} asked for")
-            data = self._read(size)
+                return self._call(op, header, body, limit)
+            finally:
+                self._armed = False
+
+    def _call(self, op: str, header: bytes, body: bytes, limit: int) -> tuple[dict, bytes]:
+        try:
+            self.proc.stdin.write(MAGIC + struct.pack(">I", len(header)) + header + struct.pack(">Q", len(body)))
+            for start in range(0, len(body), BRIDGE_CHUNK):  # MT: a big body in pieces: progress restarts the timer
+                self.proc.stdin.write(body[start:start + BRIDGE_CHUNK])
+                self._activity = time.monotonic()
+            self.proc.stdin.flush()
+        except (OSError, ValueError) as e:  # (ValueError: write to a closed file)
+            try:
+                self.proc.wait(timeout=1.5)  # ssh's own words (a refused key, no route) arrive just after it dies
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            time.sleep(0.2)
+            tail = "; ".join(x for x in self.errors if x)
+            if self._timed_out:
+                raise self._stalled() from e
+            raise Disconnected(f"could not send: {e}" + (f" ({tail})" if tail else "")) from e
+        if self._read(4) != MAGIC:
+            raise Disconnected("the instance sent something that is not the bridge's reply")
+        size = struct.unpack(">I", self._read(4))[0]
+        if size > MAX_REPLY_HEADER:
+            raise Disconnected(f"the instance sent a reply header of {size} bytes, over {MAX_REPLY_HEADER}")
+        reply = json.loads(self._read(size).decode("utf-8"))
+        size = struct.unpack(">Q", self._read(8))[0]
+        if size > limit:
+            raise Disconnected(f"the instance sent {size} bytes for {op}, over the {limit} asked for")
+        data = self._read(size)
         if not reply.get("ok"):
             raise BridgeError(str(reply.get("error") or f"{op} failed"))
         return reply, data
@@ -239,6 +289,7 @@ class Bridge:
         return bool(self.call("rename", src=src, dst=dst)[0].get("renamed"))
 
     def close(self) -> None:
+        self._stop.set()
         for f in (self.proc.stdin,):
             try:
                 f.close()
@@ -251,8 +302,12 @@ class Bridge:
                     self.proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
-        except OSError:
+                    self.proc.wait(timeout=3)  # MT: reaped, so no process is left behind
+        except (OSError, subprocess.TimeoutExpired):
             pass
+        for t in self._threads:  # MT: the watchdog and the stderr reader end with the connection
+            if t is not threading.current_thread():
+                t.join(timeout=3)
 
 
 class SshConnector:
@@ -548,6 +603,10 @@ def check_model_section(family: str, model, hf_cache_dir: str) -> dict:
     clean = {k: v for k, v in model.items() if k not in MODEL_PATH_KEYS and k not in ("device", "license_accepted")}
     if hf_cache_dir:
         clean["hf_cache_dir"] = hf_cache_dir
+    if family in ("yue2", "heartmula"):
+        name = "YuE2" if family == "yue2" else "HeartMuLa"
+        raise NotReady(f"Render on this PC does not support {name} yet: its samples render on the instance.",
+                       retry=False)
     if family == "stableaudio3":
         clean["license_accepted"] = True  # this PC's own acceptance (checked by the caller), never the instance's flag
     try:

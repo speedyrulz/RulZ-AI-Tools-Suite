@@ -1,3 +1,7 @@
+import { DEFAULT_WEB_SETTINGS } from './web'
+import { DEFAULT_PYTHON_SETTINGS } from './python'
+import { DEFAULT_RAG_SETTINGS } from './rag'
+import { DEFAULT_VOICE_SETTINGS } from './voice'
 import { DEFAULT_RE_SETTINGS } from './re'
 import type { AppSettings, LoadConfig, SamplingParams } from './types'
 
@@ -5,10 +9,13 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   contextLength: 8192,
   gpuLayers: 'auto',
   cpuMoe: 'off',
+  moeCache: false,
+  moeCacheKeep: true,
   overrideTensors: '',
   splitMode: 'auto',
   mainGpu: 0,
   tensorSplit: '',
+  fillLimitGb: null,
   flashAttention: 'auto',
   // q8_0 roughly halves the KV cache at no visible quality cost. A quantized V cache needs flash
   // attention, which 'auto' turns on; with flash attention off V falls back to f16 (effectiveKvTypes).
@@ -29,10 +36,12 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   draftPMin: null,
   draftSampling: 'auto',
   draftGpu: 'auto',
+  ngramSuffix: false,
   draftCacheTypeK: 'q8_0',
   draftCacheTypeV: 'q8_0',
   seed: null,
   chatTemplateFile: '',
+  engineDir: '',
   thinking: 'auto',
   reasoningEffort: 'default',
   thinkingBudget: null,
@@ -84,12 +93,20 @@ export const DEFAULT_SAMPLING: SamplingParams = {
   thinkingBudgetMessage: ''
 }
 
+/** What an instance's stage says while its server writes its long chats to disk (fast resume). */
+export const SAVING_CHATS_STAGE = 'Saving long chats'
+
 export const DEFAULT_SETTINGS: AppSettings = {
   modelsDir: 'C:\\LLM',
   enginePath: '',
   theme: 'dark',
   themeChosen: false,
   unloadPreviousOnLoad: true,
+  checkModelUpdates: false,
+  web: DEFAULT_WEB_SETTINGS,
+  python: DEFAULT_PYTHON_SETTINGS,
+  rag: DEFAULT_RAG_SETTINGS,
+  voice: DEFAULT_VOICE_SETTINGS,
   defaultLoadConfig: DEFAULT_LOAD_CONFIG,
   defaultSampling: DEFAULT_SAMPLING,
   defaultSystemPrompt: '',
@@ -120,7 +137,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
     cors: true,
     idleUnloadMinutes: 10,
     defaultModelId: '',
-    unknownModelFallback: true
+    unknownModelFallback: true,
+    autoUnloadIdle: false,
+    answerRoom: true
   },
-  re: DEFAULT_RE_SETTINGS
+  promptCache: { enabled: true, maxGB: 50 },
+  re: DEFAULT_RE_SETTINGS,
+  engineBuilds: [],
+  previousEngineDir: ''
 }

@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { clampScale } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
+import type { EngineBuildRecord } from '@shared/engineUpdate'
+import { PYTHON_TIMEOUT_MAX, PYTHON_TIMEOUT_MIN } from '@shared/python'
+import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX } from '@shared/rag'
 import { APP_MODES, modeDefaultsEmpty, type AllModeDefaults, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type AppSettings, type LoadAdapter, type LoadConfig, type Preset, type SamplingParams } from '@shared/types'
 
@@ -34,10 +37,13 @@ export const loadConfigSchema = z.object({
   contextLength: posIntOrNull.catch(L.contextLength),
   gpuLayers: z.union([z.literal('auto'), z.literal('all'), z.number().int().min(0)]).catch(L.gpuLayers),
   cpuMoe: z.union([z.literal('off'), z.literal('all'), z.number().int().min(1)]).catch(L.cpuMoe),
+  moeCache: z.boolean().catch(L.moeCache),
+  moeCacheKeep: z.boolean().catch(L.moeCacheKeep),
   overrideTensors: z.string().catch(L.overrideTensors),
-  splitMode: z.enum(['auto', 'single', 'custom']).catch(L.splitMode),
+  splitMode: z.enum(['auto', 'single', 'custom', 'fill']).catch(L.splitMode),
   mainGpu: z.number().int().min(0).catch(L.mainGpu),
   tensorSplit: z.string().catch(L.tensorSplit),
+  fillLimitGb: z.number().min(0.5).max(1024).nullable().catch(L.fillLimitGb),
   flashAttention: z.enum(['auto', 'on', 'off']).catch(L.flashAttention),
   cacheTypeK: kvType.catch(L.cacheTypeK),
   cacheTypeV: kvType.catch(L.cacheTypeV),
@@ -55,10 +61,12 @@ export const loadConfigSchema = z.object({
   draftPMin: z.number().min(0).max(1).nullable().catch(L.draftPMin),
   draftSampling: z.enum(['auto', 'greedy', 'probabilistic']).catch(L.draftSampling),
   draftGpu: z.enum(['auto', 'gpu', 'cpu']).catch(L.draftGpu),
+  ngramSuffix: z.boolean().catch(L.ngramSuffix),
   draftCacheTypeK: kvType.catch(L.draftCacheTypeK),
   draftCacheTypeV: kvType.catch(L.draftCacheTypeV),
   seed: z.number().int().nullable().catch(L.seed),
   chatTemplateFile: z.string().catch(L.chatTemplateFile),
+  engineDir: z.string().max(1000).catch(L.engineDir),
   thinking: z.enum(['auto', 'on', 'off']).catch(L.thinking),
   reasoningEffort: z.enum(REASONING_EFFORTS as [string, ...string[]]).catch(L.reasoningEffort),
   thinkingBudget: z.number().int().min(0).max(1_000_000).nullable().catch(L.thinkingBudget),
@@ -120,6 +128,42 @@ export const settingsSchema = z.object({
   theme: z.enum(['dark', 'light', 'system']).catch(D.theme),
   themeChosen: z.boolean().catch(D.themeChosen),
   unloadPreviousOnLoad: z.boolean().catch(D.unloadPreviousOnLoad),
+  checkModelUpdates: z.boolean().catch(D.checkModelUpdates),
+  web: z
+    .object({
+      enabled: z.boolean().catch(D.web.enabled),
+      provider: z.enum(['duckduckgo', 'brave', 'searxng']).catch(D.web.provider),
+      searxngUrl: z.string().max(500).catch(D.web.searxngUrl),
+      allowLocal: z.boolean().catch(D.web.allowLocal)
+    })
+    .catch(D.web),
+  python: z
+    .object({
+      enabled: z.boolean().catch(D.python.enabled),
+      timeoutSeconds: z.number().int().min(PYTHON_TIMEOUT_MIN).max(PYTHON_TIMEOUT_MAX).catch(D.python.timeoutSeconds)
+    })
+    .catch(D.python),
+  rag: z
+    .object({
+      embeddingModelId: z.string().max(2000).nullable().catch(D.rag.embeddingModelId),
+      gpuLayers: z.number().int().min(0).max(999).catch(D.rag.gpuLayers),
+      topK: z.number().int().min(1).max(RAG_TOPK_MAX).catch(D.rag.topK),
+      budgetTokens: z.number().int().min(RAG_BUDGET_MIN).max(RAG_BUDGET_MAX).catch(D.rag.budgetTokens),
+      allowCloud: z.boolean().catch(D.rag.allowCloud)
+    })
+    .catch(D.rag),
+  voice: z
+    .object({
+      whisperServer: z.string().max(2000).catch(D.voice.whisperServer),
+      whisperModel: z.string().max(2000).catch(D.voice.whisperModel),
+      language: z.string().regex(/^(auto|[a-z]{2,3})$/).catch(D.voice.language),
+      whisperGpu: z.boolean().catch(D.voice.whisperGpu),
+      ttsModel: z.string().max(2000).catch(D.voice.ttsModel),
+      ttsVocoder: z.string().max(2000).catch(D.voice.ttsVocoder),
+      ttsGpuLayers: z.number().int().min(0).max(999).catch(D.voice.ttsGpuLayers),
+      autoRead: z.boolean().catch(D.voice.autoRead)
+    })
+    .catch(D.voice),
   defaultLoadConfig: loadConfigSchema.catch(D.defaultLoadConfig),
   defaultSampling: samplingSchema.catch(D.defaultSampling),
   defaultSystemPrompt: z.string().catch(D.defaultSystemPrompt),
@@ -153,9 +197,17 @@ export const settingsSchema = z.object({
       cors: z.boolean().catch(D.apiServer.cors),
       idleUnloadMinutes: z.number().min(0).max(100000).catch(D.apiServer.idleUnloadMinutes),
       defaultModelId: z.string().catch(D.apiServer.defaultModelId),
-      unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback)
+      unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback),
+      autoUnloadIdle: z.boolean().optional().catch(false),
+      answerRoom: z.boolean().optional().catch(true)
     })
     .catch(D.apiServer),
+  promptCache: z
+    .object({
+      enabled: z.boolean().catch(D.promptCache.enabled),
+      maxGB: z.number().min(1).max(10000).catch(D.promptCache.maxGB)
+    })
+    .catch(D.promptCache),
   re: z
     .object({
       modelId: z.string().catch(D.re.modelId),
@@ -170,8 +222,30 @@ export const settingsSchema = z.object({
       skillsDir: z.string().catch(D.re.skillsDir),
       practiceSkills: z.boolean().catch(D.re.practiceSkills)
     })
-    .catch(D.re)
+    .catch(D.re),
+  engineBuilds: z.unknown().transform(parseEngineBuilds).catch([]),
+  previousEngineDir: z.string().catch(D.previousEngineDir)
 })
+
+const engineBuildSchema = z.object({
+  dir: z.string().min(1),
+  exeDir: z.string().min(1),
+  build: z.number().int().min(0),
+  commit: z.string().catch(''),
+  createdAt: z.number().catch(0),
+  state: z.enum(['building', 'ready', 'failed', 'cancelled']),
+  cmakeArgs: z.array(z.string()).catch([]),
+  note: z.string().catch('')
+})
+
+/** The updater's build records: a bad entry is dropped on its own, so it never costs the others. */
+export function parseEngineBuilds(raw: unknown): EngineBuildRecord[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((r) => {
+    const p = engineBuildSchema.safeParse(r)
+    return p.success ? [p.data as EngineBuildRecord] : []
+  })
+}
 
 export const presetSchema = z.object({
   id: z.string().min(1),

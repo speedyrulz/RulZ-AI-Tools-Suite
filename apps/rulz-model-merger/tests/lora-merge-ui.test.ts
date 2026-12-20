@@ -118,7 +118,7 @@ describe('lora merge block reason', () => {
 describe('lora merge requests', () => {
   const rows = [row('a.safetensors', 0.5), row(''), row('b.safetensors', -1)]
   it('sends only named inputs', () => {
-    expect(buildInspectRequest(rows, { mode: 'shrink', rank: 32, dtype: 'bf16' })).toEqual({ names: ['a.safetensors', 'b.safetensors'], mode: 'shrink', rank: 32, dtype: 'bf16' })
+    expect(buildInspectRequest(rows, { mode: 'shrink', rank: 32, dtype: 'bf16' })).toEqual({ names: ['a.safetensors', 'b.safetensors'], weights: [0.5, -1], mode: 'shrink', rank: 32, dtype: 'bf16' })
     const r = buildRecipe(rows, { mode: 'concat', rank: 64, dtype: 'source', outputName: ' out ' })
     expect(r.inputs).toEqual([
       { name: 'a.safetensors', weight: 0.5 },

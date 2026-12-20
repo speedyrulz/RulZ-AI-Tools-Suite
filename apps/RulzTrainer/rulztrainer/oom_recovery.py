@@ -113,8 +113,16 @@ def lighter(cfg: dict, n_blocks: int) -> tuple[dict | None, str]:
     return v, f"block swap {now} -> {new}"
 
 
-def state_interval(cfg: dict) -> int:
-    return int(cfg.get("save_state_every") or 0) or int(cfg.get("save_every") or 0)
+def state_interval(cfg: dict, status: dict | None = None) -> int:
+    """Steps between the training states. An interval counted in epochs (its own unit, or the one every_unit of a
+    config before 4.149.0): times the run's steps per epoch (the trainer put it in the status when it converted); 0
+    (unknown) before that."""
+    old = cfg.get("every_unit") or "steps"
+    key = "save_state_every" if int(cfg.get("save_state_every") or 0) > 0 else "save_every"
+    n = int(cfg.get(key) or 0)
+    if n > 0 and (cfg.get(f"{key}_unit") or old) == "epochs":
+        return n * int((status or {}).get("steps_per_epoch") or 0)
+    return n
 
 
 def decide(kind: str | None, tries: list[dict], max_tries: int, has_save: bool, step_now: int | None,
@@ -156,7 +164,7 @@ def plan(cfg: dict, status: dict | None, kind: str | None, tries: list[dict], n_
     save = run_save(status, cfg)
     step = status.get("step")
     step = int(step) if isinstance(step, (int, float)) else None
-    window = state_interval(cfg)
+    window = state_interval(cfg, status)
     # a fresh start only while the first state was not due yet (or nothing at all was trained)
     can_restart = not cfg.get("finetune") and (step is None or step == 0 or (
         not cfg.get("race") and bool(cfg.get("save_state", True)) and window > 0 and step < window))

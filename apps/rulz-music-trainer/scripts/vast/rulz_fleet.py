@@ -46,6 +46,7 @@ import copy
 import fnmatch
 import inspect
 import json
+import logging
 import os
 import queue as queue_module
 import re
@@ -137,6 +138,30 @@ def busy_of(snap: dict) -> bool:
 
 class Refused(Exception):
     """A request that can't be carried out; its message is the answer."""
+
+
+class StateDamaged(Refused):
+    """MT: the Fleet's state file exists but cannot be read or parsed (and has no good backup): nothing is written."""
+
+
+LOG = logging.getLogger("rulz_fleet")
+STATE_READ_TRIES = 10  # MT: reads of state.json before it counts as damaged (a replace by another process)
+
+
+def state_shape_ok(data: dict) -> bool:
+    """MT (from RT 4.113.1): whether the parts _read fills in have the types it expects (a hand edit or a damaged
+    write can leave {"queue": null}: that is a damaged file too, not something to crash on)."""
+    kinds = {"instances": dict, "ignored": list, "queue": dict, "watches": list, "settings": dict, "readers": dict,
+             "races": dict}  # MT: races too (a damaged backup must not replace them with {})
+    if any(name in data and not isinstance(data[name], kind) for name, kind in kinds.items()):
+        return False
+    queue = data.get("queue") or {}
+    if any(name in queue and not isinstance(queue[name], list) for name in ("waiting", "active", "recent")):
+        return False
+    settings = data.get("settings") or {}
+    if "download" in settings and not isinstance(settings["download"], dict):
+        return False
+    return not ("seq" in data and (not isinstance(data["seq"], int) or isinstance(data["seq"], bool)))
 
 
 WINDOWS = os.name == "nt"
@@ -448,6 +473,9 @@ class Fleet:
         self.skip_discovery = skip_discovery
         self.lock = QueueLock(self.home / "state.lock")
         self.state_file = self.home / "state.json"
+        self.bak_file = self.home / "state.json.bak"  # MT: the last good write
+        self.state_problem: str | None = None  # MT: set by _read when state.json cannot be read
+        self.state_from_bak = False
         self.downloads_file = self.home / "downloads.json"
         self.downloads_lock = QueueLock(self.home / "downloads.lock")
         self.events_file = self.home / "events.jsonl"
@@ -471,10 +499,10 @@ class Fleet:
         key = (st.st_mtime_ns, st.st_size)
         if self._pull_cache and self._pull_cache[0] == key:
             return self._pull_cache[1]
-        data = self._read_json(self.state_file, {})
+        data, from_state = self._settings_state(with_source=True)  # MT (from RT 4.113.1): the backup when damaged
         settings = data.get("settings") if isinstance(data, dict) else None
         found = {k: settings.get(k) for k in ("pulls_dir", "pulls_roots", "move", "output_root")}             if isinstance(settings, dict) else {}  # MT: output_root
-        if time.time() - st.st_mtime > 2:
+        if from_state and time.time() - st.st_mtime > 2:  # MT: never cache what the backup said (keyed on state.json)
             self._pull_cache = (key, found)
         return found
 
@@ -598,20 +626,67 @@ class Fleet:
     def _moving(self, fresh: bool = False) -> bool:
         """A live process owns a move journal. fresh: read the state file now (not the cached copy)."""
         if fresh:
-            data = self._read_json(self.state_file, {})
+            data = self._settings_state()
             settings = data.get("settings") if isinstance(data, dict) else None
             move = settings.get("move") if isinstance(settings, dict) else None
         else:
             move = self._pull_settings().get("move")
         return storage.journal_live(move, "downloads")
 
+    def _settings_state(self, with_source: bool = False):
+        """MT (from RT 4.113.1): the state file as it is, without the lock, for the download-folder settings:
+        state.json.bak (the last good write) when state.json is damaged, so a pull never goes to the default folder
+        instead of the chosen one."""
+        status, data = self._load_state_file(self.state_file)
+        from_state = status != "bad"
+        if not from_state:
+            status, data = self._load_state_file(self.bak_file)
+        data = data if status == "ok" and isinstance(data, dict) else {}
+        return (data, from_state) if with_source else data
+
     # ---------------------------------------------------------------- storage
 
+    @staticmethod
+    def _load_state_file(path: Path) -> tuple[str, dict | None]:
+        """MT: ("missing", None) only when the file is not there (a new, empty state); ("ok", data); ("bad", None)
+        when it exists but cannot be read (after a few tries: Windows refuses a read while another process replaces
+        the file) or is not a JSON object."""
+        for attempt in range(STATE_READ_TRIES):
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                return "missing", None
+            except OSError:
+                if attempt < STATE_READ_TRIES - 1:
+                    time.sleep(0.05)
+                continue
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError; RecursionError: deep nesting
+                return "bad", None
+            return ("ok", data) if isinstance(data, dict) and state_shape_ok(data) else ("bad", None)
+        return "bad", None
+
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.state_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        # MT: only a missing file means "new, empty state". A damaged state.json is replaced by state.json.bak (the
+        # last good write) when that parses; when neither does, read() still returns the defaults (for display) but
+        # state_problem is set and edit() refuses to write them over the file.
+        self.state_problem = None
+        self.state_from_bak = False
+        status, data = self._load_state_file(self.state_file)
+        if status == "missing":
             data = {}
+        elif status == "bad":
+            backup_status, data = self._load_state_file(self.bak_file)
+            if backup_status == "ok":
+                LOG.warning("%s is damaged: using %s (the last good copy)", self.state_file, self.bak_file.name)
+                self.state_from_bak = True
+            else:
+                data = {}
+                self.state_problem = (f"The Fleet's state file {self.state_file} exists but cannot be read or "
+                                      f"parsed, and there is no good backup ({self.bak_file.name}), so nothing was "
+                                      "changed (it would be overwritten with an empty queue). Fix or move the file "
+                                      "by hand, keeping a copy.")
         data.setdefault("instances", {})
         data.setdefault("ignored", [])
         q = data.setdefault("queue", {})
@@ -638,8 +713,46 @@ class Fleet:
         """The state, read under the lock and written back when the block ends."""
         with self.lock:
             data = self._read()
+            if self.state_problem:  # MT: never write defaults over a state file that exists but could not be read
+                raise StateDamaged(self.state_problem)
+            if self.state_from_bak:  # MT (from RT 4.113.1): keep the damaged file (a copy) before anything acts on
+                self._keep_damaged_state()  # the restored state (a dispatch started in the edit, say)
             yield data
             self._write_json(self.state_file, data)
+            try:
+                self._write_json(self.bak_file, data)  # MT: the last good copy
+            except OSError as e:
+                LOG.warning("could not write %s: %s", self.bak_file, e)
+
+    def _keep_damaged_state(self) -> None:
+        """MT: copy the damaged state.json to state.json.corrupt-<timestamp> (never overwriting an earlier one), once
+        per damaged content: an edit that is refused repeats this without a new copy each time."""
+        try:
+            damaged = self.state_file.read_bytes()
+            for kept in self.state_file.parent.glob(f"{self.state_file.name}.corrupt-*"):
+                if kept.stat().st_size == len(damaged) and kept.read_bytes() == damaged:
+                    return
+        except OSError:
+            pass  # (then copy: an extra copy is better than none)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time()))
+        target = self.state_file.with_name(f"{self.state_file.name}.corrupt-{stamp}")
+        n = 1
+        while target.exists():
+            n += 1
+            target = self.state_file.with_name(f"{self.state_file.name}.corrupt-{stamp}-{n}")
+        try:
+            shutil.copy2(self.state_file, target)
+        except OSError as e:
+            raise StateDamaged(f"The Fleet's state file {self.state_file} is damaged and could not be copied to "
+                               f"{target.name} before it is replaced from {self.bak_file.name}: {e}") from e
+        LOG.warning("kept the damaged %s as %s", self.state_file.name, target.name)
+
+    def check_state(self) -> None:
+        """MT: raise StateDamaged when the state file exists but cannot be read (and has no good backup)."""
+        with self.lock:
+            self._read()
+            if self.state_problem:
+                raise StateDamaged(self.state_problem)
 
     @staticmethod
     def _write_json(path: Path, data) -> None:
@@ -2057,6 +2170,41 @@ class Fleet:
             return None
         return self.found_there(snap, job, since, asked, entry=entry)  # MT: by entry id too
 
+    @staticmethod
+    def last_json(out: bytes | None) -> dict | None:
+        """MT: the last line of an agent's stdout that is a JSON object, else None."""
+        for line in reversed((out or b"").decode("utf-8", "replace").splitlines()):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                return value
+        try:  # an object printed over several lines
+            value = json.loads((out or b"").decode("utf-8", "replace"))
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    @staticmethod
+    def clean_start_answer(done, parsed: dict | None, entry: dict | None = None) -> bool:
+        """MT: whether the agent's reply to start is one the run can be judged by without asking the instance: a
+        parsed answer with exit 0 (running or queued), or a refusal the agent made (exit 1 with "[refused]" on stderr
+        or {"error"} on stdout; a refused start spawned nothing). Anything else (exit 0 with nothing parseable, or a
+        crash) may have started the run. An exit 0 counts only with a documented answer: a state of running or queued,
+        a race runner's {"race": <this race's job>, ...}, or an {"error"}; any other object (an answer of an unknown shape,
+        another race's name) is asked about."""
+        if done.returncode == 0:
+            race_started = bool(entry) and entry.get("kind") == "race" and parsed is not None \
+                and parsed.get("race") == entry.get("job")
+            return bool(parsed) and (parsed.get("state") in ("running", "queued") or race_started
+                                     or bool(parsed.get("error")))
+        stderr = (done.stderr or b"").decode("utf-8", "replace")
+        return "[refused]" in stderr or bool(parsed and parsed.get("error"))
+
     def dispatch(self, inst: dict, entry: dict, snap: dict) -> None:
         """Send a queued run to an instance: its dataset first when it is not there, then the run into that
         instance's own queue. A refusal sends the run on to the next instance; refused by all, it is set aside.
@@ -2079,12 +2227,8 @@ class Fleet:
                 config = self.push_datasets(target, entry, snap)
                 done = target.agent(*self.start_args(entry), config=self.start_input(entry, config),
                                     retry=False)  # MT: a whole race's request is JSON
-                try:
-                    reply = json.loads(done.stdout or b"{}")
-                except ValueError:
-                    reply = {}
-                if not isinstance(reply, dict):
-                    reply = {}
+                parsed = self.last_json(done.stdout)  # MT: the last JSON line (a warning may come before it)
+                reply = parsed if parsed is not None else {}
                 message = (done.stderr or b"").decode("utf-8", "replace").strip()[-400:] \
                     or str(reply.get("message") or reply.get("error") or "")
                 if entry.get("kind") == "race" and done.returncode == 0 and reply.get("race") == entry["job"]:
@@ -2101,6 +2245,16 @@ class Fleet:
                     outcome, reply, message = "sent", {"state": state}, "the connection dropped after it was sent"
                 else:  # None: it may be there, so only this instance takes it again (asking first)
                     outcome = "unreachable" if state == "" else "uncertain"
+            elif not self.clean_start_answer(done, parsed, entry):
+                # MT: an exit 0 with no JSON, or a failure the agent did not say is a refusal ("[refused]" on stderr
+                # or {"error"}): the run may have started anyway, so ask before it can go to another instance
+                state = self.landed(target, entry["job"], started, entry=entry["id"])
+                if state:
+                    outcome, reply, message = "sent", {"state": state}, "the instance's answer was lost after the start"
+                elif state is None:
+                    outcome, message = "uncertain", message or "the instance's answer was not understood"
+                else:
+                    message = message or "the instance's answer was not understood"
             elif done.returncode == 0 and reply.get("state") in ("running", "queued"):
                 outcome = "sent"
             elif reply.get("state") == "queued":  # queued there, but that WebUI is not running to start it
@@ -2287,15 +2441,20 @@ class Fleet:
             entry.update(files_total=len(todo), bytes_total=sum(f["size"] for f in todo))
             entry["updated"] = self.now()
             self._download_write(entry)
+            missing: set = set()
             if todo:
                 args = (target, listing["base"], [f["path"] for f in todo], dest)
                 try:
                     inspect.signature(self.fetch).bind(*args, progress=progress)
                 except (TypeError, ValueError):
-                    self.fetch(*args)
+                    left = self.fetch(*args)
                 else:
-                    self.fetch(*args, progress=progress)
-            result.update(fetched=len(todo), mb=round(sum(f["size"] for f in todo) / 1e6, 1))
+                    left = self.fetch(*args, progress=progress)
+                # MT: files asked for that were not in the tar (rotated away on the instance since the listing) are
+                # not counted as fetched; the pull itself still succeeds
+                missing = set(left) if isinstance(left, (list, tuple, set)) else set()
+            got = [f for f in todo if f["path"] not in missing]
+            result.update(fetched=len(got), mb=round(sum(f["size"] for f in got) / 1e6, 1))
             failure = None
         except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
                 tarfile.TarError) as e:  # TarError: the stream broke (a dropped ssh)
@@ -2790,7 +2949,12 @@ class Fleet:
         if self.ticker is None:
             self.ticker = try_lock(self.home / "tick.lock")
             if self.ticker is not None:
-                self.recover()
+                try:
+                    self.recover()
+                except BaseException:  # MT (from RT 4.113.1): let go (a damaged state file, say), so the next hold
+                    self.ticker.close()  # recovers first
+                    self.ticker = None
+                    raise
         return self.ticker is not None
 
     def release(self) -> None:
@@ -2818,6 +2982,8 @@ class Fleet:
     def tick(self, act: bool = True) -> dict[str, dict]:
         """One look at every instance. act=False only reads and records (runs, events, watches); with act the queue
         moves on and due files are downloaded."""
+        if act:
+            self.check_state()  # MT: a damaged state file is "nothing known", never "nothing queued"
         st = self.read()
         settings = st["settings"]
         if act and settings.get("auto_discover") and self.now() - st.get("discovered", 0) >= settings["discover_every"]:
@@ -2848,7 +3014,11 @@ class Fleet:
         True when it looked."""
         if not self.hold():
             return False
-        st = self.read()
+        with self.lock:
+            st = self._read()
+            problem = self.state_problem
+        if problem:  # MT (from RT 4.113.1): a damaged state file is "nothing known", never "nothing to look at"
+            raise StateDamaged(problem)
         if not self.active(st):
             return False
         if self.now() - st.get("ticked", 0) < (every or st["settings"]["poll_every"]):

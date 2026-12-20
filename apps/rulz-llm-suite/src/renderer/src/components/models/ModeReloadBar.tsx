@@ -89,7 +89,8 @@ export const ModeReloadBar = memo(function ModeReloadBar({ modelId, mode }: { mo
     const config = reloadFor(cur.config, base.config, modeDefaultsOf(modelId), mode)
     if (!config) return
     if (cur.host) await loadRemoteModel(cur.host.rentalId, modelId, config)
-    else await useModels.getState().load(modelId, config)
+    // Asks before unloading idle models to make room (VRAM-aware auto-unload).
+    else await useModels.getState().load(modelId, config, undefined, true)
   }
 
   return (
@@ -118,7 +119,7 @@ export const ModeReloadBar = memo(function ModeReloadBar({ modelId, mode }: { mo
         </>
       }
     >
-      {name} is loaded with other settings than its {own ? MODE_LABELS[mode] : 'default'} settings.
+      {name} is running with different settings from its {own ? MODE_LABELS[mode] : 'default'} settings. Reload it to use them.
     </Banner>
   )
 })

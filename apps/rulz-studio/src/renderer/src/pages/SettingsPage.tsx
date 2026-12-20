@@ -1,6 +1,7 @@
 import { ExternalLink, FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { PromptHelperStatus } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
+import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, Select, StatusChip, Switch } from '../components/ui'
 import { api } from '../lib/api'
 import { modelOptions } from '../lib/promptHelper'
@@ -16,15 +17,19 @@ function ServersCard() {
   const remove = useServers((s) => s.removeManual)
   const setEnabled = useServers((s) => s.setEnabled)
   const refresh = useServers((s) => s.refresh)
+  const setPage = useApp((s) => s.setPage)
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
+  const [saving, setSaving] = useState(false)
+  // set at once, so a second click in the same tick (before the re-render) is ignored
+  const addInFlight = useRef(false)
   const canAdd = name.trim() !== '' && /^https?:\/\/\S+$/i.test(url.trim())
 
   return (
     <Card
       title="Servers"
-      description="Studio never starts or stops a server. Use RulZ ComfyUI Launcher for that."
+      description="RulZ Render never starts or stops a server. Use RulZ ComfyUI Launcher for that."
       actions={
         <Button size="sm" onClick={() => void refresh()}>
           <RefreshCw size={14} />
@@ -40,16 +45,25 @@ function ServersCard() {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[13px] font-medium">{serverLabel(s, st)}</span>
-                  <span className="text-xs text-faint">{s.source === 'launcher' ? 'From ComfyUI Launcher' : 'Added by hand'}</span>
+                  <span className="text-xs text-faint">{s.source === 'launcher' ? 'From ComfyUI Launcher' : s.source === 'rental' ? 'Rented on vast.ai' : 'Added by hand'}</span>
                 </div>
-                <div className="text-xs text-faint">{s.url}</div>
+                {s.source !== 'rental' && <div className="text-xs text-faint">{s.url}</div>}
               </div>
               <StatusChip tone={st?.online ? 'ok' : 'danger'} label={st?.online ? 'Online' : 'Offline'} />
-              <Switch label={`Use ${s.name}`} checked={s.enabled} onCheckedChange={(v) => void setEnabled(s.id, v)} />
-              <Button size="sm" onClick={() => void guard(() => api().servers.openPage(s.id))}>
-                <ExternalLink size={14} />
-                Open page
-              </Button>
+              {s.source === 'rental' ? (
+                // a rented card is stopped or destroyed on the Rental page, not switched off here
+                <Button size="sm" onClick={() => setPage('rental')}>
+                  Open the Rental page
+                </Button>
+              ) : (
+                <>
+                  <Switch label={`Use ${s.name}`} checked={s.enabled} onCheckedChange={(v) => void setEnabled(s.id, v)} />
+                  <Button size="sm" onClick={() => void guard(() => api().servers.openPage(s.id))}>
+                    <ExternalLink size={14} />
+                    Open page
+                  </Button>
+                </>
+              )}
               {s.source === 'manual' && (
                 <Button size="sm" variant="danger" onClick={() => void remove(s.id)}>
                   <Trash2 size={14} />
@@ -70,12 +84,20 @@ function ServersCard() {
             <Input aria-label="Server address" placeholder="http://127.0.0.1:8188" value={url} onChange={(e) => setUrl(e.target.value)} />
           </Field>
           <Button
-            disabled={!canAdd}
+            disabled={!canAdd || saving}
             onClick={async () => {
-              if (await add(name.trim(), url.trim().replace(/\/+$/, ''))) {
-                setName('')
-                setUrl('')
-                setAdding(false)
+              if (addInFlight.current) return
+              addInFlight.current = true
+              setSaving(true)
+              try {
+                if (await add(name.trim(), url.trim().replace(/\/+$/, ''))) {
+                  setName('')
+                  setUrl('')
+                  setAdding(false)
+                }
+              } finally {
+                addInFlight.current = false
+                setSaving(false)
               }
             }}
           >
@@ -136,7 +158,7 @@ function MemoryCard() {
     <Card title="Memory safety">
       <Field
         label="RAM margin (GiB)"
-        hint="Studio only sends a job that makes a server load a model when this much WSL memory stays free after the load."
+        hint="RulZ Render only sends a job that makes a server load a model when this much WSL memory stays free after the load."
       >
         <NumberInput ariaLabel="RAM margin in GiB" className="w-28" value={margin} min={0} max={256} step={1} onCommit={(v) => void patch({ ramMarginGiB: v })} />
       </Field>
@@ -151,7 +173,8 @@ function DefaultsCard() {
   const setTheme = useApp((s) => s.setTheme)
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
-  const options = gpuOptions(servers, statuses)
+  // the default card is one of the user's own: a rental is a choice per page, never the default
+  const options = gpuOptions(servers, statuses, false)
   const value = options.some((o) => o.value === defaultGpu) ? defaultGpu : 'both'
   return (
     <Card title="Defaults and look">
@@ -272,8 +295,9 @@ export function SettingsPage() {
       <LibraryCard />
       <MemoryCard />
       <PromptHelperCard />
+      <PhoneAccessSection />
       <DefaultsCard />
-      <p className="text-xs text-faint tabular-nums">RulZ Studio {version}</p>
+      <p className="text-xs text-faint tabular-nums">RulZ Render {version}</p>
     </div>
   )
 }

@@ -35,6 +35,10 @@ BYTES_PER_PIXEL = 1024
 READY, NO_TORCH, NO_MODEL = "ready", "no_torch", "no_model"
 
 
+class Cancelled(Exception):
+    """Cancel was pressed while a picture was being cleaned up (raised between tiles)."""
+
+
 def model_path() -> Path:
     return config.models_dir() / MODEL_FILE
 
@@ -176,12 +180,16 @@ def _load():
             best = max(range(torch.cuda.device_count()), key=lambda i: (
                 torch.cuda.get_device_capability(i), torch.cuda.get_device_properties(i).total_memory))
             dev = torch.device(f"cuda:{best}")
-        net = FBCNN()
+        # Built on the meta device and given the saved tensors as they are: no random start values to make and
+        # then overwrite, and no copy (measured on a busy PC: 6 s of an 11.5 s load).
+        with torch.device("meta"):
+            net = FBCNN()
         state = torch.load(model_path(), map_location="cpu", weights_only=True)
-        net.load_state_dict(state)
-        del state
         if dev.type == "cuda":
-            net.half()  # before moving, so only the half-size copy is ever uploaded
+            # one tensor at a time, made half size on the GPU: on the CPU that took ~5.5 s, here 0.2 s
+            state = {k: v.to(dev).half() for k, v in state.items()}
+        net.load_state_dict(state, assign=True)
+        del state
         net.eval().to(dev)
         if dev.type == "cuda":
             net.to(memory_format=torch.channels_last)  # ~1.3x faster half-precision convs (measured)
@@ -194,9 +202,14 @@ def _drop() -> None:
     global _model, _release_pending
     _model, _release_pending = None, False
     gc.collect()
-    torch = sys.modules.get("torch")
-    if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
-        torch.cuda.empty_cache()
+    # A release() while a warm-up is in its first `import torch` finds the module only half set up (no `cuda`
+    # yet): nothing has reached the GPU then, so there is nothing to hand back.
+    cuda = getattr(sys.modules.get("torch"), "cuda", None)
+    try:
+        if cuda is not None and cuda.is_available() and cuda.is_initialized():
+            cuda.empty_cache()
+    except AttributeError:
+        pass
 
 
 def release() -> None:
@@ -222,7 +235,9 @@ def _tile_size(torch, dev) -> int:
     return max(MIN_TILE, min(TILE, side))
 
 
-def _run(rgb: np.ndarray, damage: float, tile: int | None = None) -> np.ndarray:
+def _run(rgb: np.ndarray, damage: float, tile: int | None = None, cancel=None) -> np.ndarray:
+    """cancel: a callable that returns True once Cancel was pressed, or None; checked before each tile, as one
+    picture takes seconds on a GPU and minutes on the CPU."""
     import torch
 
     net, dev = _load()
@@ -234,6 +249,8 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None) -> np.ndarray:
     step = tile - 2 * OVERLAP
     for y0 in range(0, h, step):
         for x0 in range(0, w, step):
+            if cancel is not None and cancel():
+                raise Cancelled()
             # tile with margin, snapped to the 8x8 grid so JPEG blocks line up
             ty0, tx0 = max(0, y0 - OVERLAP) // 8 * 8, max(0, x0 - OVERLAP) // 8 * 8
             ty1, tx1 = min(h, y0 + step + OVERLAP), min(w, x0 + step + OVERLAP)
@@ -251,21 +268,30 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None) -> np.ndarray:
     return out
 
 
-def remove_artifacts(rgb: np.ndarray, strength: float) -> np.ndarray:
-    """rgb: float32 HxWx3 in 0..1. Returns the cleaned image, same shape."""
+def remove_artifacts(rgb: np.ndarray, strength: float, _released: int | None = None, *,
+                     cancel=None) -> np.ndarray | None:
+    """rgb: float32 HxWx3 in 0..1. Returns the cleaned image, same shape.
+    cancel: a callable that returns True once Cancel was pressed (Save all, Crop), or None; then Cancelled is
+    raised before the next tile.
+    _released is for warm_up(): the release count it was queued at; if release() was called since, nothing is run
+    (None comes back). It is checked with the lock held, so a release() between the check and the lock can't be missed."""
     # FBCNN control = 1 - JPEG quality: higher cleans harder. 100 treats it like a quality-10 JPEG.
     damage = 0.9 * min(max(strength, 0.0), 100.0) / 100.0
     # PyTorch is imported with the lock held, so a release() during its slow first import (Best quality
     # switched off right after being picked) waits for this run instead of being missed by the warm-up.
     with _lock:
         try:
+            if _released is not None and _released != _releases:
+                return None
             import torch
 
+            if _released is not None and _released != _releases:  # released during the import: skip the load
+                return None
             with torch.inference_mode():
                 tile = None
                 while True:
                     try:
-                        return _run(rgb, damage, tile)
+                        return _run(rgb, damage, tile, cancel)
                     except torch.cuda.OutOfMemoryError:
                         if _model is None:  # not even the model fits
                             raise
@@ -277,6 +303,12 @@ def remove_artifacts(rgb: np.ndarray, strength: float) -> np.ndarray:
         finally:
             if _release_pending:
                 _drop()
+
+
+def device() -> str | None:
+    """Device type of the model in memory ('cuda' or 'cpu'), None when none is loaded."""
+    model = _model
+    return None if model is None else model[1].type
 
 
 def warm_up_task():
@@ -291,6 +323,6 @@ def warm_up(released: int | None = None) -> None:
     if released is not None and released != _releases:
         return
     try:
-        remove_artifacts(np.zeros((64, 64, 3), np.float32), 50)
+        remove_artifacts(np.zeros((64, 64, 3), np.float32), 50, released)
     except Exception:  # noqa: BLE001 - the real call reports problems
         pass

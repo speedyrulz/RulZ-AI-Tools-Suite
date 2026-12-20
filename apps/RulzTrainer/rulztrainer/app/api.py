@@ -42,6 +42,7 @@ from . import helperroutes, intruderroutes  # parity release: Train helpers, Int
 from . import browseroutes  # parity release: Browse for paths (slice J)
 from . import extrasroutes  # parity release: readouts and shortcuts beside Train settings (slice K)
 from . import raceextrasroutes  # parity release: Suggest prompts, race summary (slice L)
+from . import sendtoroutes  # Send to: the folders other RulZ apps hand over (docs/send-to-contract.md)
 
 __all__ = ["Hooks", "NewUI", "mount"]
 
@@ -388,6 +389,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     browseroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # parity: slice J
     extrasroutes.register(api, ui, no_store=NO_STORE)  # parity: slice K
     raceextrasroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # parity: slice L
+    sendtoroutes.register(api, ui, no_store=NO_STORE)  # Send to: the inbox of handed-over folders
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:

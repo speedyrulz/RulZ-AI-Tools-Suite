@@ -1,0 +1,385 @@
+// Dataset generator (0.74.0): runs one prompt template over a list of inputs with one or more models, lets the user keep
+// or reject (and edit) each output, and exports the kept ones as training data for RulZ LLM Trainer (train.jsonl,
+// pairs.jsonl, manifest.json, the shapes the chat export writes). Pure functions shared by main and the window.
+
+export const DATASET_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+export const MAX_DATASET_INPUTS = 5000
+export const MAX_DATASET_MODELS = 4
+export const MAX_DATASET_SAMPLES = 4
+export const MAX_INPUT_CHARS = 20000
+export const MAX_TEMPLATE_CHARS = 20000
+
+/** One input row: column name to text. A plain list of lines has the single column "input". */
+export type DatasetInput = Record<string, string>
+
+export interface DatasetModel {
+  modelId: string
+  /** 0 to 2. */
+  temperature: number
+  topP: number | null
+  /** Reply length in tokens. */
+  maxTokens: number
+}
+
+export interface DatasetConfig {
+  /** The user message, with {{column}} fields from the input rows. */
+  template: string
+  /** '' = none. */
+  systemPrompt: string
+  models: DatasetModel[]
+  /** Outputs per input and model, 1 to 4 (each with its own seed). */
+  samples: number
+  /** Ask the template to skip thinking. */
+  thinkingOff: boolean
+}
+
+export type DatasetItemState = 'pending' | 'running' | 'done' | 'error' | 'stopped'
+export type DatasetVerdict = 'keep' | 'reject' | null
+
+export interface DatasetItem {
+  id: string
+  /** Index into `inputs`. */
+  input: number
+  modelId: string
+  /** 0-based sample number. */
+  sample: number
+  seed: number
+  state: DatasetItemState
+  /** The model's text (without its thinking). */
+  output: string
+  /** The user's text, when edited; the export uses it in place of `output`. */
+  edited: string | null
+  verdict: DatasetVerdict
+  error: string | null
+  /** 'length' = cut at the reply limit. */
+  stopReason: string | null
+  tokens: number | null
+  tokensPerSecond: number | null
+}
+
+export type DatasetRunStatus = 'idle' | 'running' | 'waiting' | 'done'
+
+export interface DatasetRun {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  config: DatasetConfig
+  inputs: DatasetInput[]
+  /** Model-major order: every input with the first model, then the second, so a model loads once. */
+  items: DatasetItem[]
+  status: DatasetRunStatus
+  /** Why it waits or why it stopped; null otherwise. */
+  note: string | null
+}
+
+/** The list entry of a run (without the items). */
+export interface DatasetSummary {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  status: DatasetRunStatus
+  total: number
+  done: number
+  kept: number
+  rejected: number
+  models: string[]
+}
+
+export interface DatasetCreate {
+  title: string
+  config: DatasetConfig
+  inputs: DatasetInput[]
+}
+
+// ---------- Inputs ----------
+
+/** Splits a CSV text into rows (quotes, doubled quotes and line breaks inside quotes). */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let quoted = false
+  const s = text.replace(/^\uFEFF/, '')
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (quoted) {
+      if (c === '"' && s[i + 1] === '"') {
+        cell += '"'
+        i++
+      } else if (c === '"') quoted = false
+      else cell += c
+    } else if (c === '"' && cell === '') quoted = true
+    else if (c === ',') {
+      row.push(cell)
+      cell = ''
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && s[i + 1] === '\n') i++
+      row.push(cell)
+      rows.push(row)
+      row = []
+      cell = ''
+    } else cell += c
+  }
+  if (cell !== '' || row.length) {
+    row.push(cell)
+    rows.push(row)
+  }
+  return rows.filter((r) => r.some((c) => c.trim()))
+}
+
+const columnName = (raw: string, i: number): string => {
+  const n = raw.trim().replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 40)
+  return /^[A-Za-z]/.test(n) ? n : `column${i + 1}`
+}
+
+/**
+ * Input rows from a file's text: JSONL (one object per line; string values become columns, a bare string becomes
+ * "input"), CSV with a header row, or plain text with one input per line. Empty rows are left out.
+ */
+export function parseInputs(text: string, kind: 'jsonl' | 'csv' | 'lines'): DatasetInput[] {
+  const out: DatasetInput[] = []
+  const push = (r: DatasetInput): void => {
+    const clean: DatasetInput = {}
+    for (const [k, v] of Object.entries(r)) if (typeof v === 'string' && v.trim()) clean[k] = v.slice(0, MAX_INPUT_CHARS)
+    if (Object.keys(clean).length) out.push(clean)
+  }
+  if (kind === 'lines') {
+    for (const line of text.split(/\r?\n/)) if (line.trim()) push({ input: line.trim() })
+  } else if (kind === 'csv') {
+    const [head, ...rows] = parseCsv(text)
+    if (!head) return []
+    const names = head.map(columnName)
+    for (const r of rows) push(Object.fromEntries(names.map((n, i) => [n, r[i] ?? ''])))
+  } else {
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (!line.trim()) return
+      let v: unknown
+      try {
+        v = JSON.parse(line)
+      } catch {
+        throw new Error(`Line ${i + 1} is not JSON.`)
+      }
+      if (typeof v === 'string') push({ input: v })
+      else if (v && typeof v === 'object' && !Array.isArray(v)) {
+        push(Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [columnName(k, 0), typeof x === 'string' ? x : typeof x === 'number' || typeof x === 'boolean' ? String(x) : ''])))
+      }
+    })
+  }
+  if (out.length > MAX_DATASET_INPUTS) throw new Error(`At most ${MAX_DATASET_INPUTS.toLocaleString()} inputs per run.`)
+  return out
+}
+
+/** Every column name in the rows, in first-seen order. */
+export function inputColumns(inputs: DatasetInput[]): string[] {
+  const out: string[] = []
+  for (const r of inputs) for (const k of Object.keys(r)) if (!out.includes(k)) out.push(k)
+  return out
+}
+
+const FIELD_RE = /\{\{\s*([A-Za-z][A-Za-z0-9 _-]{0,39}?)\s*\}\}/g
+
+/** The template's {{fields}}, each once. */
+export function templateFields(template: string): string[] {
+  const out: string[] = []
+  for (const m of template.matchAll(FIELD_RE)) if (!out.includes(m[1].trim())) out.push(m[1].trim())
+  return out
+}
+
+/** The user message for one input. A field the row lacks becomes ''. */
+export function fillTemplate(template: string, row: DatasetInput): string {
+  return template.replace(FIELD_RE, (_a, name: string) => row[name.trim()] ?? '')
+}
+
+/** Problems with a new run, as sentences; empty when it can start. */
+export function datasetProblems(c: DatasetCreate): string[] {
+  const p: string[] = []
+  if (!c.title.trim()) p.push('Give the run a name.')
+  if (!c.inputs.length) p.push('Add some inputs.')
+  if (!c.config.template.trim()) p.push('Write the prompt.')
+  if (!c.config.models.length) p.push('Choose at least one model.')
+  const cols = inputColumns(c.inputs)
+  const missing = templateFields(c.config.template).filter((f) => !cols.includes(f))
+  if (missing.length && c.inputs.length) p.push(`The inputs have no column ${missing.map((m) => `"${m}"`).join(', ')}.`)
+  if (!templateFields(c.config.template).length && c.inputs.length) p.push('The prompt has no {{field}}, so every input would get the same prompt. Add {{input}} (or a column name).')
+  return p
+}
+
+// ---------- Items ----------
+
+/** The items of a new run, model-major, each with its own seed. */
+export function planItems(inputs: DatasetInput[], config: DatasetConfig, newId: () => string, random: () => number = Math.random): DatasetItem[] {
+  const items: DatasetItem[] = []
+  for (const m of config.models) {
+    for (let i = 0; i < inputs.length; i++) {
+      for (let s = 0; s < config.samples; s++) {
+        items.push({
+          id: newId(),
+          input: i,
+          modelId: m.modelId,
+          sample: s,
+          seed: Math.floor(random() * 2_000_000_000),
+          state: 'pending',
+          output: '',
+          edited: null,
+          verdict: null,
+          error: null,
+          stopReason: null,
+          tokens: null,
+          tokensPerSecond: null
+        })
+      }
+    }
+  }
+  return items
+}
+
+export function summarize(run: DatasetRun): DatasetSummary {
+  return {
+    id: run.id,
+    title: run.title,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    status: run.status,
+    total: run.items.length,
+    done: run.items.filter((i) => i.state === 'done' || i.state === 'error').length,
+    kept: run.items.filter((i) => i.verdict === 'keep').length,
+    rejected: run.items.filter((i) => i.verdict === 'reject').length,
+    models: [...new Set(run.config.models.map((m) => m.modelId))]
+  }
+}
+
+/** The text an item contributes: the user's edit, else the model's output. */
+export const itemText = (i: Pick<DatasetItem, 'output' | 'edited'>): string => (i.edited ?? i.output).trim()
+
+/** Whether an item can be training data at all: finished, not cut off, not empty. */
+export function usable(i: DatasetItem): boolean {
+  return i.state === 'done' && !i.error && i.stopReason !== 'length' && !!itemText(i)
+}
+
+export interface DatasetTrainRow {
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[]
+  tools: unknown[]
+  meta: Record<string, unknown>
+}
+
+export interface DatasetPairRow {
+  prompt: { role: 'system' | 'user'; content: string }[]
+  chosen: string
+  rejected: string
+  meta: { id: string; source: 'dataset' | 'edit'; rejectedId?: string }
+}
+
+/**
+ * The training rows of a run. Train: every kept item (its edited text if edited); with `undecided`, also finished items
+ * not rejected. Pairs: for each input, every kept item over every rejected one, and an edit over the model's own text.
+ */
+export function datasetRows(run: DatasetRun, opts: { undecided: boolean }): { train: DatasetTrainRow[]; pairs: DatasetPairRow[]; dropped: Record<string, number> } {
+  const train: DatasetTrainRow[] = []
+  const pairs: DatasetPairRow[] = []
+  const dropped: Record<string, number> = {}
+  const drop = (k: string): void => void (dropped[k] = (dropped[k] ?? 0) + 1)
+  const promptOf = (input: number): DatasetPairRow['prompt'] => [
+    ...(run.config.systemPrompt.trim() ? [{ role: 'system' as const, content: run.config.systemPrompt }] : []),
+    { role: 'user' as const, content: fillTemplate(run.config.template, run.inputs[input] ?? {}) }
+  ]
+  const byInput = new Map<number, DatasetItem[]>()
+  for (const i of run.items) byInput.set(i.input, [...(byInput.get(i.input) ?? []), i])
+  for (const [input, items] of [...byInput.entries()].sort((a, b) => a[0] - b[0])) {
+    const prompt = promptOf(input)
+    const chosen: DatasetItem[] = []
+    for (const it of items) {
+      const wanted = it.verdict === 'keep' || (opts.undecided && it.verdict === null)
+      if (!wanted) continue
+      if (!usable(it)) {
+        drop(it.stopReason === 'length' ? 'cutOff' : it.state !== 'done' ? 'notFinished' : it.error ? 'error' : 'empty')
+        continue
+      }
+      chosen.push(it)
+      train.push({ messages: [...prompt, { role: 'assistant', content: itemText(it) }], tools: [], meta: { id: it.id, run: run.id, model: it.modelId, sample: it.sample, edited: it.edited !== null, verdict: it.verdict ?? 'undecided' } })
+      if (it.edited !== null && it.edited.trim() && it.output.trim() && it.edited.trim() !== it.output.trim()) {
+        pairs.push({ prompt, chosen: it.edited.trim(), rejected: it.output.trim(), meta: { id: it.id, source: 'edit' } })
+      }
+    }
+    for (const bad of items.filter((x) => x.verdict === 'reject' && x.state === 'done' && itemText(x))) {
+      for (const good of chosen.filter((x) => x.verdict === 'keep')) {
+        pairs.push({ prompt, chosen: itemText(good), rejected: itemText(bad), meta: { id: good.id, source: 'dataset', rejectedId: bad.id } })
+      }
+    }
+  }
+  return { train, pairs, dropped }
+}
+
+/** A run read from disk, or null when it does not look like one. */
+export function cleanRun(raw: unknown): DatasetRun | null {
+  const r = (raw ?? {}) as Record<string, unknown>
+  if (typeof r.id !== 'string' || !DATASET_ID_RE.test(r.id) || typeof r.title !== 'string') return null
+  const c = (r.config ?? {}) as Record<string, unknown>
+  if (typeof c.template !== 'string' || !Array.isArray(c.models) || !Array.isArray(r.inputs) || !Array.isArray(r.items)) return null
+  const config: DatasetConfig = {
+    template: c.template,
+    systemPrompt: typeof c.systemPrompt === 'string' ? c.systemPrompt : '',
+    models: (c.models as Record<string, unknown>[])
+      .filter((m) => m && typeof m.modelId === 'string')
+      .map((m) => ({
+        modelId: m.modelId as string,
+        temperature: typeof m.temperature === 'number' ? Math.min(2, Math.max(0, m.temperature)) : 0.8,
+        topP: typeof m.topP === 'number' ? Math.min(1, Math.max(0, m.topP)) : null,
+        maxTokens: typeof m.maxTokens === 'number' ? Math.min(32768, Math.max(16, Math.round(m.maxTokens))) : 1024
+      })),
+    samples: typeof c.samples === 'number' ? Math.min(MAX_DATASET_SAMPLES, Math.max(1, Math.round(c.samples))) : 1,
+    thinkingOff: c.thinkingOff !== false
+  }
+  const inputs = (r.inputs as unknown[]).map((x) => Object.fromEntries(Object.entries((x ?? {}) as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as DatasetInput)
+  const states: DatasetItemState[] = ['pending', 'running', 'done', 'error', 'stopped']
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+  const items: DatasetItem[] = []
+  for (const x of r.items as Record<string, unknown>[]) {
+    if (!x || typeof x.id !== 'string' || typeof x.modelId !== 'string' || typeof x.input !== 'number' || x.input < 0 || x.input >= inputs.length) continue
+    const state = states.includes(x.state as DatasetItemState) ? (x.state as DatasetItemState) : 'pending'
+    items.push({
+      id: x.id,
+      input: x.input,
+      modelId: x.modelId,
+      sample: num(x.sample) ?? 0,
+      seed: num(x.seed) ?? 0,
+      // A run that was writing when the app closed continues from that item.
+      state: state === 'running' ? 'pending' : state,
+      output: typeof x.output === 'string' ? x.output : '',
+      edited: typeof x.edited === 'string' ? x.edited : null,
+      verdict: x.verdict === 'keep' || x.verdict === 'reject' ? x.verdict : null,
+      error: typeof x.error === 'string' ? x.error : null,
+      stopReason: typeof x.stopReason === 'string' ? x.stopReason : null,
+      tokens: num(x.tokens),
+      tokensPerSecond: num(x.tokensPerSecond)
+    })
+  }
+  const at = num(r.createdAt) ?? 0
+  return { id: r.id, title: r.title, createdAt: at, updatedAt: num(r.updatedAt) ?? at, config, inputs, items, status: r.status === 'done' ? 'done' : 'idle', note: null }
+}
+
+export interface DatasetIpcInvoke {
+  'dataset:list': () => DatasetSummary[]
+  'dataset:get': (id: string) => DatasetRun
+  'dataset:create': (req: DatasetCreate) => DatasetRun
+  /** Starts or continues the pending items. */
+  'dataset:start': (id: string) => DatasetRun
+  /** Stops after the item being written (now = also stops that one). */
+  'dataset:stop': (id: string, now: boolean) => void
+  /** Sets a verdict and/or an edit (null edit = back to the model's text). */
+  'dataset:mark': (id: string, itemId: string, patch: { verdict?: DatasetVerdict; edited?: string | null }) => DatasetItem
+  /** Writes the item again (new seed), keeping nothing of the old output. */
+  'dataset:retry': (id: string, itemIds: string[]) => DatasetRun
+  'dataset:delete': (id: string) => void
+  /** Asks for a new folder and writes train.jsonl, pairs.jsonl and manifest.json. Null when cancelled. */
+  'dataset:export': (id: string, opts: { undecided: boolean }) => { outDir: string; train: number; pairs: number; dropped: Record<string, number> } | null
+  /** Asks for a .jsonl, .csv or .txt file and reads its rows. Null when cancelled. */
+  'dataset:importInputs': () => { inputs: DatasetInput[]; file: string } | null
+}
+
+export interface DatasetIpcEvents {
+  /** A run changed (status, an item finished, a verdict). Streaming text arrives as dataset:delta. */
+  'dataset:changed': DatasetRun
+  'dataset:delta': { id: string; itemId: string; text: string }
+}

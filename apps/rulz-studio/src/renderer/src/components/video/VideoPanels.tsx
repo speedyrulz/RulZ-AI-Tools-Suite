@@ -9,22 +9,21 @@ import {
   STRENGTH_MIN,
   STRENGTH_STEP,
   canGenerate,
-  effectiveGpu,
   enabledTriggers,
   familyLabel,
   filterLoras,
   findVariant,
-  gpuOptions,
   loraNote,
   missingLines,
   parseSeed,
   serverLabel,
-  serverSummary,
   slotFiles,
+  visibleChecks,
   type LoraEntry
 } from '../../lib/create'
 import { cn, splitFile } from '../../lib/format'
 import { STATE_LABELS, jobFraction, stateTone } from '../../lib/jobs'
+import { onEscape } from '../create/LoraStack'
 import { useBatchPreview } from '../create/PreviewPane'
 import {
   DEFAULT_VIDEO_SIZES,
@@ -40,13 +39,15 @@ import {
   type VideoSeedMode
 } from '../../lib/video'
 import { useApp } from '../../stores/app'
+import { useCardView } from '../../stores/cards'
 import { useCatalog } from '../../stores/catalog'
 import { batchResults, useCreate } from '../../stores/create'
 import { openPicture } from '../../stores/events'
-import { selectOnlineIds, useServers } from '../../stores/servers'
+import { useServers } from '../../stores/servers'
 import { useVideo } from '../../stores/video'
 import { usePromptHelperBusy } from '../../stores/promptHelper'
 import { PromptHelperBar } from '../PromptHelperBar'
+import { RentalCardLine } from '../rental/CardLine'
 import { Badge, Button, Card, Chip, EmptyState, Field, IconButton, Input, NumberInput, ProgressBar, Segmented, Select, Textarea } from '../ui'
 
 export function ModeSwitch() {
@@ -217,10 +218,7 @@ export function SeedCardGpu() {
   const lastSeed = useVideo((s) => s.lastSeed)
   const gpu = useVideo((s) => s.gpu)
   const setGpu = useVideo((s) => s.setGpu)
-  const servers = useServers((s) => s.servers)
-  const statuses = useServers((s) => s.statuses)
-  const online = selectOnlineIds({ servers, statuses })
-  const sum = serverSummary(servers, statuses)
+  const { online, options, sum, effective } = useCardView(gpu)
   return (
     <Card title="Seed and card">
       <div className="space-y-4">
@@ -239,7 +237,8 @@ export function SeedCardGpu() {
           <p className="text-xs text-faint tabular-nums">{lastSeed === null ? 'No clip made yet: a random seed is used.' : `Seed of the last clip: ${lastSeed}`}</p>
         )}
         <Field label="Card" hint={online.length < sum.total ? `${sum.text}. Video runs on an RTX 50 card only.` : 'Video runs on an RTX 50 card only.'}>
-          <Segmented label="Card" value={effectiveGpu(gpu, online)} options={gpuOptions(servers, statuses)} onChange={setGpu} />
+          <Segmented label="Card" stack={options.length > 3} value={effective} options={options} onChange={setGpu} />
+          <RentalCardLine gpu={effective} />
         </Field>
       </div>
     </Card>
@@ -318,7 +317,7 @@ export function VideoLoraStack() {
     >
       <div className="space-y-3">
         {adding && (
-          <div className="space-y-2 rounded-lg border border-border bg-sunken p-2">
+          <div className="space-y-2 rounded-lg border border-border bg-sunken p-2" onKeyDown={onEscape(() => setAdding(false))}>
             <div className="relative">
               <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
               <Input aria-label="Search LoRAs" placeholder="Search LoRAs" className="pl-9" value={search} autoFocus onChange={(e) => setSearch(e.target.value)} />
@@ -418,14 +417,14 @@ export function VideoBar() {
   const blocker = useVideo((s) => s.blocker())
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
-  const online = selectOnlineIds({ servers, statuses })
-  const effective = effectiveGpu(gpu, online)
+  const view = useCardView(gpu)
+  const { effective, hasTarget } = view
   const names = useMemo(() => {
     const byId = new Map(statuses.map((s) => [s.id, s]))
     return Object.fromEntries(servers.map((s) => [s.id, serverLabel(s, byId.get(s.id))]))
   }, [servers, statuses])
-  const lines = checks ? missingLines(checks, names) : []
-  const allowed = canGenerate(checks, effective) && online.length > 0 && !blocker
+  const lines = checks ? missingLines(visibleChecks(checks, effective), names) : []
+  const allowed = canGenerate(checks, effective) && hasTarget && !blocker
   void reference
   return (
     <div className="space-y-2 border-t border-border bg-panel p-4">
@@ -437,10 +436,14 @@ export function VideoBar() {
               {l}
             </p>
           ))}
-          <p className="text-faint">Install missing files and nodes with RulZFlow&apos;s Missing models window.</p>
+          <p className="text-faint">
+            {view.onRental
+              ? 'The rental can only get the models RulZ Render knows. Choose another card or model.'
+              : "Install missing files and nodes with RulZFlow's Missing models window."}
+          </p>
         </div>
       )}
-      {online.length === 0 && (
+      {!hasTarget && (
         <p className="flex items-center gap-1.5 text-xs text-danger-text">
           <AlertTriangle size={14} />
           No server is running. Start one with RulZ ComfyUI Launcher.

@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { invoke } from '../lib/api'
 import { isUnknownChannel } from '../lib/modeLogic'
 import { createPdfStore, type PdfSource } from '../lib/pdfUpload'
+import { checkShared, releaseShared, sharedSources, type SharedPdf } from '../lib/share'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
 
@@ -20,6 +21,29 @@ export const sourceOf = (f: File): PdfSource => ({
   slice: async (start, end) => new Uint8Array(await f.slice(start, end).arrayBuffer())
 })
 
+/**
+ * Attaches PDFs shared from another app: the same limits and sentences as the picker. Each file is read
+ * from the phone in pieces when its upload asks for the next one. Returns the sentences for files left out.
+ */
+export function addSharedPdfs(files: SharedPdf[]): string[] {
+  const { accepted, problems } = checkShared(files, usePdf.getState().chips.length)
+  const left = files.filter((f) => !accepted.includes(f))
+  if (accepted.length) usePdf.getState().add(sharedSources(accepted))
+  // Native keeps a shared file's address only until it is not needed: the ones left out are forgotten now.
+  releaseShared(left)
+  return problems
+}
+
+/** Keeps the scope current whatever tab is showing (a project or computer switch stops uploads for the old one). */
+const syncScope = (): void => {
+  const computer = useLink.getState().currentId
+  const project = useWorkspace.getState().project?.path ?? null
+  usePdf.getState().setScope(computer && project ? { computer, project } : null)
+}
+useLink.subscribe(syncScope)
+useWorkspace.subscribe(syncScope)
+syncScope()
+
 /** Computers that answered the PDF channels (in memory): they are not asked again. */
 const known = new Set<string>()
 
@@ -32,9 +56,6 @@ export function usePdfScope(): void {
   const computer = useLink((s) => s.currentId)
   const project = useWorkspace((s) => s.project?.path ?? null)
   const linked = useLink((s) => s.state.kind === 'connected')
-  useEffect(() => {
-    usePdf.getState().setScope(computer && project ? { computer, project } : null)
-  }, [computer, project])
   useEffect(() => {
     if (!computer || !project || !linked || known.has(computer)) return
     invoke('pdf:remove', project, '0000000000000000').then(

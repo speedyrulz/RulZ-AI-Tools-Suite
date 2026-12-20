@@ -77,3 +77,66 @@ export class InProcessPdfReader implements PdfReader {
     return runPdfJob(Uint8Array.from(data), job)
   }
 }
+
+/** Like assemble, for objects that hold bytes (an image). */
+function assembleBytes(objs: (string | Buffer)[]): Buffer {
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')]
+  const offsets: number[] = []
+  let length = parts[0].length
+  objs.forEach((body, i) => {
+    offsets.push(length)
+    const obj = Buffer.concat([Buffer.from(`${i + 1} 0 obj\n`, 'latin1'), typeof body === 'string' ? Buffer.from(body, 'latin1') : body, Buffer.from('\nendobj\n', 'latin1')])
+    parts.push(obj)
+    length += obj.length
+  })
+  parts.push(
+    Buffer.from(
+      `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
+      'latin1'
+    )
+  )
+  return Buffer.concat(parts)
+}
+
+export interface ScanPage {
+  /** The picture drawn over the whole page: its size and one RGB colour, or null for a page without one. */
+  image: { width: number; height: number; rgb: [number, number, number] } | null
+  /** Text on the page, if any. */
+  lines?: string[]
+}
+
+/**
+ * A PDF of pages that are pictures, as a scanner makes them: each page draws one image (raw RGB, deflated by the
+ * caller's `deflate`, which keeps zlib out of this file's imports for the tests that do not need it), with optional text.
+ */
+export function buildScanPdf(pages: ScanPage[], deflate: (raw: Buffer) => Buffer): Buffer {
+  const objs: (string | Buffer)[] = []
+  const add = (body: string | Buffer): number => objs.push(body)
+  add('<< /Type /Catalog /Pages 2 0 R >>')
+  // Three objects per page from 4 on: the page, its content, its image.
+  add(`<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + i * 3} 0 R`).join(' ')}] /Count ${pages.length} >>`)
+  add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  pages.forEach((p, i) => {
+    const text = p.lines?.length ? ` BT /F1 12 Tf 72 720 Td 14 TL ${p.lines.map((l) => `(${esc(l)}) Tj T*`).join(' ')} ET` : ''
+    const content = `${p.image ? 'q 612 0 0 792 0 0 cm /Im1 Do Q' : ''}${text}`
+    const xobject = p.image ? ` /XObject << /Im1 ${6 + i * 3} 0 R >>` : ''
+    add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >>${xobject} >> /Contents ${5 + i * 3} 0 R >>`)
+    add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
+    if (!p.image) {
+      add('<< >>')
+      return
+    }
+    const { width, height, rgb } = p.image
+    const raw = Buffer.alloc(width * height * 3)
+    for (let px = 0; px < width * height; px++) raw.set(rgb, px * 3)
+    const packed = deflate(raw)
+    add(
+      Buffer.concat([
+        Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${packed.length} >>\nstream\n`, 'latin1'),
+        packed,
+        Buffer.from('\nendstream', 'latin1')
+      ])
+    )
+  })
+  return assembleBytes(objs)
+}

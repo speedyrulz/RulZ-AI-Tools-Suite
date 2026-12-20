@@ -8,6 +8,8 @@ import type { FileToolScope } from '@shared/types'
 import type { PdfReader } from '../pdf/reader'
 import { readPdfTool } from '../pdf/tool'
 import { runGrepInWorker } from './grepRunner'
+import { runWebTool, type WebToolDeps } from '../web/tools'
+import { runPythonTool, type PythonDeps } from '../python/sandbox'
 
 export const FILE_TOOLS_SERVER = 'rulz'
 
@@ -687,6 +689,10 @@ export interface FileToolDeps {
   pdf?: PdfReader
   /** Returns a loaded skill's text by name (none = no skills). It never reads anything but the skills the app holds. */
   skills?: { load(name: unknown): Promise<{ text: string; isError: boolean }> }
+  /** The web tools' settings and key (0.77.0); without them web_search and fetch_url answer that they are off. */
+  web?: WebToolDeps
+  /** The Python sandbox (0.78.0); without it run_python answers that it is off. */
+  python?: PythonDeps
 }
 
 /** Where the built grep worker file is (set by the main process at start-up). */
@@ -702,6 +708,10 @@ export function runFileTool(
   scope?: FileToolScope,
   deps: FileToolDeps = {}
 ): Promise<{ text: string; isError: boolean }> {
+  const web = runWebTool(name, args, deps.web, signal)
+  if (web) return web
+  const py = runPythonTool(name, args, deps.python, signal)
+  if (py) return py
   if (name === 'list_directory') return listDirectory(args)
   if (name === 'find_files') return findFiles(args, signal)
   // In the app grep runs in a worker thread (a slow regular expression must not freeze the window); without a path, here.

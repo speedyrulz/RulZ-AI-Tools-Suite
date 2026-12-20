@@ -37,7 +37,7 @@ CSS = r'''
   --rz-ok: #4ade80; --rz-ok-text: #4ade80; --rz-warn: #fbbf24; --rz-warn-text: #fcd679; --rz-err-text: #ff8a8e;
   --rz-danger: #ff5a5f; --rz-danger-text: #ff8a8e; --rz-danger-bg: #3a0c0f; --rz-danger-border: #6b1418; --rz-danger-hover: #4a1014;
   --rz-file-icon: #82828c; --rz-weight-icon: #f2f2f3; --rz-shadow: 0 24px 64px rgba(0, 0, 0, .9);
-  --rz-accent-fg: #ffffff; --rz-subtle: rgba(255, 255, 255, .06); --rz-subtle-border: rgba(255, 255, 255, .10);
+  --rz-accent-fg: #ffffff; --rz-subtle: rgba(255, 255, 255, .06); --rz-subtle-border: rgba(255, 255, 255, .08);
   --rz-prev-dark-bg: #050505; --rz-prev-dark-panel: #0c0c0e; --rz-prev-dark-bar: #1c1c21; --rz-prev-dark-line: #232328;
   --rz-prev-light-bg: #FFFFFF; --rz-prev-light-panel: #F5F5F7; --rz-prev-light-bar: #EBEBEF; --rz-prev-light-line: #D9D9DE;
   --q-primary: #ED000D; --q-positive: #4ade80; --q-warning: #fbbf24; --q-negative: #ff5a5f;
@@ -53,7 +53,7 @@ body.body--light {
   --rz-ok: #15803d; --rz-ok-text: #15803d; --rz-warn: #a16207; --rz-warn-text: #8a5300; --rz-err-text: #b4000a;
   --rz-danger: #d4161c; --rz-danger-text: #b4000a; --rz-danger-bg: #fdecec; --rz-danger-border: #f5b8bb; --rz-danger-hover: #fbd8da;
   --rz-file-icon: #68696f; --rz-weight-icon: #2a2a30; --rz-shadow: 0 24px 64px rgba(0, 0, 0, .18);
-  --rz-subtle: rgba(0, 0, 0, .05); --rz-subtle-border: rgba(0, 0, 0, .10);
+  --rz-subtle: rgba(0, 0, 0, .04); --rz-subtle-border: rgba(0, 0, 0, .08);
   --q-positive: #15803d; --q-warning: #a16207; --q-negative: #d4161c;
 }
 html { background: #050505; scrollbar-width: thin; scrollbar-color: var(--rz-border-strong) transparent; }
@@ -209,6 +209,7 @@ body {
 
 /* text helpers */
 .rulz-muted { color: var(--rz-muted); }
+.rulz-faint { color: var(--rz-faint); }
 .rz-warn { color: var(--rz-warn-text); }
 .rz-ok { color: var(--rz-ok-text); }
 .rz-err { color: var(--rz-err-text); }
@@ -265,6 +266,7 @@ body {
 .q-btn.rz-primary:focus-visible { outline-color: var(--rz-accent-fg); outline-offset: -3px; }
 .q-btn.rz-secondary { background: var(--rz-surface-2); color: var(--rz-text); border: 1px solid var(--rz-border); }
 .q-btn.rz-secondary:hover { background: var(--rz-hover); border-color: var(--rz-border-strong); }
+.q-btn.rz-secondary.rz-on { background: var(--rz-bg); color: var(--rz-heading); border-color: var(--rz-heading); font-weight: 600; }
 .q-btn.rz-ghost { background: transparent; color: var(--rz-muted); }
 .q-btn.rz-ghost:hover { background: var(--rz-hover); color: var(--rz-text); }
 .q-btn.rz-primary.disabled, .q-btn.rz-primary:disabled { box-shadow: none; }
@@ -383,7 +385,7 @@ class PageLook:
         self.dark.set_value(not light)
         if save:
             save_look(light)
-        for fn in self._listeners:
+        for fn in list(self._listeners):  # a listener may remove itself (a chart that was deleted)
             fn(light)
 
     def toggle(self) -> None:

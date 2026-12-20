@@ -4,16 +4,17 @@ import { useKept } from './kept'
 import { buildOption } from './chartOptions'
 import {
   bleedRows, Column, configLabel, gradSpecs, gradSummary, identityChips, identitySpecs, Left, likenessSpecs, LOSS_WATCH_COLUMNS, lossSpecs, lossWatchLine, Metric,
-  pageOf, peopleRows, placeSpecs, probeChips, raceGapSpecs, raceKindOf, REGION_LABEL, REGION_WATCH_COLUMNS, sortRows, Spec, sweepConfigs, sweepGapSpecs,
+  pageOf, peopleRows, placeSpecs, probeChips, raceGapSpecs, raceHeldSpecs, raceKindOf, REGION_LABEL, REGION_WATCH_COLUMNS, sortRows, Spec, sweepConfigs, sweepGapSpecs,
   SweepRegion, sweepRegionSpecs, SweepSource, SWEEP_REGIONS, TableRow, timeNotes
 } from './chartsModel'
 import * as I from './icons'
 import { ClarityPanel, NotComparable, Softer } from './ClarityParts'
 import { raceClarityCell } from './clarityModel'
 import { runPath } from './api'
-import { XSwitch } from './ui'
+import { ScrollBox, XSwitch } from './ui'
 import { basisText, useXMode, XMode } from './xaxis'
 import type { StatusAnswer } from './runTypes'
+import { FoldCard, foldSlug } from './FoldCard'
 
 const SMOOTH_KEY = 'rulz.smoothing'
 
@@ -65,14 +66,10 @@ function Chips({ list }: { list: { label: string; value: string; warn?: boolean 
 
 function Section(props: { title: string; sub?: string; right?: React.ReactNode; children: React.ReactNode; id?: string }) {
   return (
-    <section className="rp-card cv-sec" aria-label={props.title} id={props.id}>
-      <div className="rp-card__h">
-        <h2>{props.title}</h2>
-        {props.right}
-      </div>
+    <FoldCard fold={`charts:${foldSlug(props.title)}`} title={props.title} className="cv-sec" id={props.id} head={props.right}>
       {props.sub && <p className="cv-hint">{props.sub}</p>}
       {props.children}
-    </section>
+    </FoldCard>
   )
 }
 
@@ -83,7 +80,7 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
   const sorted = useMemo(() => sortRows(props.rows, sort?.key ?? null, sort?.desc ?? false), [props.rows, sort])
   const p = props.pageSize === false ? { rows: sorted, pages: 1, page: 0 } : pageOf(sorted, page)
   return (
-    <div className="cv-tablewrap">
+    <ScrollBox className="cv-tablewrap" label={`${props.label}, table`}>
       <table className="cv-table" aria-label={props.label}>
         <thead>
           <tr>
@@ -119,7 +116,7 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
           <button type="button" className="rz-iconbtn rz-iconbtn--sm" aria-label="Next page" disabled={p.page >= p.pages - 1} onClick={() => setPage(p.page + 1)}><I.ChevronRight className="rz-icon" aria-hidden /></button>
         </div>
       )}
-    </div>
+    </ScrollBox>
   )
 }
 
@@ -207,6 +204,7 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
     if (mode === 'time' && racedClocks && !configs.length) return { specs: [], left: history.length ? { race_sweeps: ['this run'] } : {} }
     return place(configs.length ? raceGapSpecs(configs) : sweepGapSpecs(history))
   }, [st?.region_sweep, st?.region_sweep_race, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const raceHeldP = useMemo(() => place(raceHeldSpecs(configs)), [st?.region_sweep_race, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const regionCharts = useMemo(() => SWEEP_REGIONS.map((r) => {
     const group = configs.length ? (chosen?.config ?? null) : null
     const raw = sweepRegionSpecs(history, r, chosen?.best, group)
@@ -229,7 +227,7 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
   const like = likeP.specs
   const ident = identP.specs
   const sweepGap = sweepP.specs
-  const left = mergeLeft([lossP.left, gradP.left, likeP.left, identP.left, sweepP.left, ...regionCharts.map((r) => r.left)])
+  const left = mergeLeft([lossP.left, gradP.left, likeP.left, identP.left, sweepP.left, raceHeldP.left, ...regionCharts.map((r) => r.left)])
   const hasLoss = loss.some((s) => s.data.length)
   const hasAny = !!(st?.losses?.length || probes.length || record?.probes || st?.face_scores || gs || lw || rw || chosen)
   const racers = st?.race?.names ?? []
@@ -301,6 +299,12 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
       {st && st.race && racers.length > 0 && (
         <Section title="Configuration race" sub="Every configuration with its state and latest scores. Drop and Continue from are on the Overview.">
           <DataTable label="Configuration race" columns={RACE_COLUMNS} rows={raceRows(st)} pageSize={false} />
+        </Section>
+      )}
+
+      {raceHeldP.specs.length > 0 && (
+        <Section title="Held-out subject scores" sub="The race's configurations compared on the held-out photos only: how much of the subject's starting error (face, hair and skin together) each one has removed. 0% is its first sweep; higher is better.">
+          <SeriesChart label="Held-out subject scores" specs={raceHeldP.specs} mode={mode} y={{ min: undefined, decimals: 1, suffix: '%' }} xFromZero empty="" />
         </Section>
       )}
 

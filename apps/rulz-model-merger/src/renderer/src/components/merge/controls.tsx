@@ -1,7 +1,8 @@
 import { Check, ChevronDown, Search } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { filterNames, splitName } from '../../lib/merge'
 import { cn } from '../../lib/format'
+import { listTarget } from '../../lib/radio'
 import { Input, NumberInput } from '../ui'
 
 function ModelName({ name, muted }: { name: string; muted?: boolean }) {
@@ -21,7 +22,8 @@ export function ModelSelect({
   onChange,
   placeholder,
   label,
-  disabled
+  disabled,
+  emptyText
 }: {
   value: string
   options: string[]
@@ -29,10 +31,16 @@ export function ModelSelect({
   placeholder: string
   label: string
   disabled?: boolean
+  /** Shown when the list has no files at all (default: the server lists none). */
+  emptyText?: string
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
+  /** Index in `shown` of the highlighted row (-1 = none yet). */
+  const [active, setActive] = useState(-1)
   const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const listId = useId()
   const shown = useMemo(() => filterNames(options, query), [options, query])
 
   useEffect(() => {
@@ -44,22 +52,58 @@ export function ModelSelect({
     return () => document.removeEventListener('mousedown', onDown)
   }, [open])
 
-  const pick = (v: string): void => {
-    onChange(v)
+  // The highlighted row stays in view while the arrows move it.
+  useEffect(() => {
+    if (open && active >= 0) document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' })
+  }, [open, active, listId])
+
+  const close = (): void => {
     setOpen(false)
     setQuery('')
+    setActive(-1)
+  }
+
+  const pick = (v: string): void => {
+    onChange(v)
+    close()
+    trigger.current?.focus()
   }
 
   return (
-    <div ref={root} className="relative">
+    <div
+      ref={root}
+      className="relative"
+      onKeyDown={(e) => {
+        // Escape closes from anywhere inside and gives the focus back to the button.
+        if (e.key === 'Escape' && open) {
+          e.preventDefault()
+          e.stopPropagation()
+          close()
+          trigger.current?.focus()
+        }
+      }}
+      onBlur={(e) => {
+        // Focus moved to something outside (Tab): close. A null target (a click on the scroll bar, the window losing focus)
+        // is left to the mouse handler above.
+        const to = e.relatedTarget as Node | null
+        if (open && to && root.current && !root.current.contains(to)) close()
+      }}
+    >
       <button
+        ref={trigger}
         type="button"
         aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((o) => !o)}
-        className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-border bg-panel px-3 text-left hover:border-border-strong focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+        onClick={() => (open ? close() : setOpen(true))}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && !open) {
+            e.preventDefault()
+            setOpen(true)
+          }
+        }}
+        className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-border bg-panel px-3 text-left hover:border-border-strong focus:border-accent disabled:cursor-not-allowed disabled:opacity-45"
       >
         {value ? <ModelName name={value} /> : <span className="text-[13px] text-faint">{placeholder}</span>}
         <ChevronDown size={14} className="shrink-0 text-muted" />
@@ -70,28 +114,49 @@ export function ModelSelect({
             <Search size={14} className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-faint" />
             <Input
               autoFocus
+              role="combobox"
+              aria-label={`Filter ${label}`}
+              aria-expanded
+              aria-controls={listId}
+              aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
               value={query}
               placeholder="Type to filter"
               className="pl-8"
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value)
+                setActive(-1)
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') setOpen(false)
-                if (e.key === 'Enter' && shown[0]) pick(shown[0])
+                const to = listTarget(e.key, active, shown.length)
+                if (to !== null) {
+                  e.preventDefault()
+                  setActive(to)
+                } else if (e.key === 'Enter') {
+                  e.preventDefault()
+                  const row = shown[active >= 0 ? active : 0]
+                  if (row) pick(row)
+                }
               }}
             />
           </div>
-          <ul role="listbox" aria-label={label} className="max-h-64 overflow-y-auto p-1">
-            {shown.length === 0 && <li className="px-3 py-2 text-[13px] text-muted">{options.length === 0 ? 'The server lists no files here.' : 'No match.'}</li>}
-            {shown.map((n) => (
-              <li key={n} role="option" aria-selected={n === value}>
-                <button
-                  type="button"
-                  onClick={() => pick(n)}
-                  className={cn('flex h-9 w-full items-center justify-between gap-2 rounded-md px-3 text-left hover:bg-hover', n === value && 'bg-accent-soft text-accent-text')}
-                >
-                  <ModelName name={n} />
-                  {n === value && <Check size={14} className="shrink-0" />}
-                </button>
+          <ul id={listId} role="listbox" aria-label={label} className="max-h-64 overflow-y-auto p-1">
+            {shown.length === 0 && <li className="px-3 py-2 text-[13px] text-muted">{options.length === 0 ? (emptyText ?? 'The server lists no files here.') : 'No match.'}</li>}
+            {shown.map((n, i) => (
+              <li
+                key={n}
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={n === value}
+                onClick={() => pick(n)}
+                onMouseMove={() => active !== i && setActive(i)}
+                className={cn(
+                  'flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-3 text-left hover:bg-hover',
+                  i === active && 'bg-hover',
+                  n === value && 'bg-accent-soft text-accent-text'
+                )}
+              >
+                <ModelName name={n} />
+                {n === value && <Check size={14} className="shrink-0" />}
               </li>
             ))}
           </ul>

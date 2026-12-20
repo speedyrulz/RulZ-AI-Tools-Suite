@@ -21,10 +21,11 @@ namespace RulZ.ImageTournament
 
         readonly Timer _settle = new Timer { Interval = 200 };
         readonly ImageAttributes _edgeClamp = new ImageAttributes();
-        readonly Font _bold = Theme.Font(10.5f, FontStyle.Bold);
-        readonly Font _small = Theme.Font(9.5f);
-        readonly Font _big = Theme.Font(16f);
-        readonly Font _banner = Theme.Font(20f, FontStyle.Bold);
+        Font _bold = Theme.Font(10.5f, FontStyle.Bold);
+        Font _small = Theme.Font(9.5f);
+        Font _big = Theme.Font(16f);
+        Font _banner = Theme.Font(20f, FontStyle.Bold);
+        bool _comfortable; // the new look: larger text (nothing under 14px) and rounded boxes
 
         LoadedImage _left, _right;
         string _message = "", _bannerText;
@@ -67,6 +68,32 @@ namespace RulZ.ImageTournament
         {
             get { return _loading; }
             set { if (_loading != value) { _loading = value; Invalidate(); } }
+        }
+
+        // The new look's type: names 16px semibold, details 14px, the welcome text 18px, the banner 24px; the
+        // boxes behind them get rounded corners. Off: the old look's sizes.
+        public void UseComfortableType(bool on)
+        {
+            _comfortable = on;
+            _bold.Dispose();
+            _small.Dispose();
+            _big.Dispose();
+            _banner.Dispose();
+            _bold = on ? Theme.Semibold(12f) : Theme.Font(10.5f, FontStyle.Bold);
+            _small = on ? Theme.Font(10.5f) : Theme.Font(9.5f);
+            _big = on ? Theme.Font(13.5f) : Theme.Font(16f);
+            _banner = on ? Theme.Display(18f, true) : Theme.Font(20f, FontStyle.Bold);
+            Invalidate();
+        }
+
+        // Fills an overlay box: square in the old look, rounded in the new one (radius in 96-DPI pixels).
+        void FillBox(Graphics g, Brush brush, Rectangle box, float radius)
+        {
+            if (!_comfortable) { g.FillRectangle(brush, box); return; }
+            var old = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = RoundPaint.Path(box, Math.Min(radius * Dpi, box.Height / 2f))) g.FillPath(brush, path);
+            g.SmoothingMode = old;
         }
 
         public void ShowMessage(string message)
@@ -367,7 +394,7 @@ namespace RulZ.ImageTournament
             int x = alignRight ? pane.Right - margin - w : pane.X + margin;
             var box = new Rectangle(x, pane.Y + margin, w, h);
 
-            using (var bg = new SolidBrush(Theme.Overlay(Theme.IsLight ? 215 : 190))) g.FillRectangle(bg, box);
+            using (var bg = new SolidBrush(Theme.Overlay(Theme.IsLight ? 215 : 190))) FillBox(g, bg, box, 10);
             if (alignRight) flags |= TextFormatFlags.Right;
             TextRenderer.DrawText(g, title, _bold, new Rectangle(x + pad, box.Y + pad, w - 2 * pad, s1.Height), side == null ? Theme.Text : Theme.AccentText, flags);
             TextRenderer.DrawText(g, info, _small, new Rectangle(x + pad, box.Y + pad + s1.Height, w - 2 * pad, s2.Height), Theme.Dim, flags);
@@ -413,7 +440,16 @@ namespace RulZ.ImageTournament
             }
 
             var box = new Rectangle(r.X + (r.Width - w) / 2, top, w, h);
-            using (var pen = new Pen(Theme.Border, 2 * Dpi) { DashStyle = DashStyle.Dash }) g.DrawRectangle(pen, box);
+            using (var pen = new Pen(_comfortable ? Theme.BorderStrong : Theme.Border, 2 * Dpi) { DashStyle = DashStyle.Dash })
+            {
+                if (!_comfortable) g.DrawRectangle(pen, box);
+                else
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var path = RoundPaint.Path(box, 16 * Dpi)) g.DrawPath(pen, path);
+                    g.SmoothingMode = SmoothingMode.None;
+                }
+            }
             TextRenderer.DrawText(g, _message, _big, box, Theme.Dim,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
@@ -428,7 +464,7 @@ namespace RulZ.ImageTournament
             Size s = TextRenderer.MeasureText(g, text, font);
             int padX = (int)(24 * Dpi), padY = (int)(10 * Dpi);
             var box = new Rectangle((ClientSize.Width - s.Width) / 2 - padX, centerY - s.Height / 2 - padY, s.Width + 2 * padX, s.Height + 2 * padY);
-            using (var bg = new SolidBrush(Theme.Overlay(Theme.IsLight ? 230 : 210))) g.FillRectangle(bg, box);
+            using (var bg = new SolidBrush(Theme.Overlay(Theme.IsLight ? 230 : 210))) FillBox(g, bg, box, 999);
             TextRenderer.DrawText(g, text, font, box, color, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 

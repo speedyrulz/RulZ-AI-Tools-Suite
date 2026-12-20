@@ -31,8 +31,8 @@ def gpu(index: int, gb: int) -> dict:
     return {"index": index, "name": f"Test GPU {gb} GB", "util": 0, "used": 512.0, "total": float(gb * 1024)}
 
 
-GPUS = {"one_24": [gpu(0, 24)], "two_16": [gpu(0, 16), gpu(1, 16)], "one_8": [gpu(0, 8)]}
-DEVICES = {"one_24": ["cuda:0"], "two_16": ["cuda:0", "cuda:1"], "one_8": ["cuda:0"]}
+GPUS = {"one_24": [gpu(0, 24)], "two_16": [gpu(0, 16), gpu(1, 16)], "one_8": [gpu(0, 8)], "none": []}
+DEVICES = {"one_24": ["cuda:0"], "two_16": ["cuda:0", "cuda:1"], "one_8": ["cuda:0"], "none": []}
 SCANS = {"none": (0, None, 0, 0), "small": (40, 1.0, 0, 40), "big": (400, 4.0, 12, 380)}
 # the recorder's typed values (its own literals, so the replay types what the page typed)
 HAND_EDITS = {"job_name": "my_run", "trigger_word": "zxq woman", "lora_rank": 64, "steps": 3000, "weight_decay": 0.05,
@@ -338,7 +338,7 @@ def test_opening_never_sets_up(webui):
     assert fresh["values"] == again["values"] and fresh["undo"] is None
     status, body = d.patch({"id": d.id, "rev": d.rev, "set": {"model_preset": "Ideogram-4"}})
     assert status == 200 and body["guide"]["model_auto"] is None  # (no family values without the set-up)
-    assert body["offers"] and all(set(o) == {"key", "value", "text", "reason", "applied", "auto", "visible"}
+    assert body["offers"] and all(set(o) == {"key", "value", "text", "now", "reason", "applied", "auto", "visible"}
                                   for o in body["offers"])
 
 
@@ -502,6 +502,31 @@ def test_a_late_scan_writes_only_the_apps_values_and_says_so(webui):
     assert body["values"]["steps"] == 1234 and body["guide"]["gpus"][0]["total"] == 8192.0
 
 
+def test_the_first_gpu_reading_is_no_news_and_a_real_change_says_so_in_plain_words(webui):
+    r = Replay(webui, "one_24")
+
+    def says(body):
+        return [n["message"] for n in body["notices"] if "GPUs changed" in n["message"]]
+
+    first = r.gpus("one_24")  # the first reading after start: nothing changed
+    assert says(first) == []
+    again = r.gpus("one_24")  # the same rows again
+    assert says(again) == []
+    changed = r.gpus("one_8")  # a different card
+    assert says(changed) == ["This PC's GPUs changed, so the recommendations changed too. Press Use on one to take it."]
+    assert not any("GPU rows" in n["message"] for n in changed["notices"])
+
+
+def test_a_gpu_appearing_after_a_real_empty_reading_is_news(webui):
+    r = Replay(webui, "none")
+
+    def says(body):
+        return [n["message"] for n in body["notices"] if "GPUs changed" in n["message"]]
+
+    assert says(r.gpus("none")) == []  # the first reading, with no GPU: silent
+    assert says(r.gpus("one_24")) != []  # a GPU after a genuine empty reading: told
+
+
 def test_the_answer_lists_each_extra_with_its_place(webui):
     r = Replay(webui, "one_24")
     body = r.body
@@ -635,3 +660,15 @@ def test_a_refused_use_changes_nothing(webui):
     # a Use that is taken reads the new rows inside its one change
     body = r.use(["steps"])
     assert body["guide"]["gpus"][0]["total"] == 8192.0
+
+
+def test_a_recipe_from_before_4_146_with_the_one_every_unit_applies_to_each_interval(webui):
+    """A recipe saved before 4.149.0 holds every_unit: each interval takes that unit, and nothing is reported as not a
+    setting of this version."""
+    r = Replay(webui, "one_24")
+    r.patch({"model_preset": "Krea-2-Raw"})
+    body = apply_recipe(r, {"model_preset": "Krea-2-Raw", "every_unit": "epochs", "save_every": 2})
+    units = ("save_every_unit", "save_state_every_unit", "sample_every_unit", "probe_every_unit")
+    assert all(body["values"][k] == "epochs" for k in units) and body["values"]["save_every"] == 2
+    assert "every_unit" not in body["values"]
+    assert not any("every_unit" in str(n) for n in body.get("notices") or [])

@@ -1,6 +1,8 @@
 """AI tagging and search UI: the Library card, Advanced AI settings, and the Look for / Tag dialogs."""
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFormLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
@@ -24,7 +26,11 @@ REMOTE_WARNING = ("This AI server isn't on this PC: photos you tag or search are
 
 
 class _ModelSignals(QObject):
-    done = Signal(object, str)  # model names (or None), error
+    done = Signal(object, str, str)  # model names (or None), error, the address that was asked
+
+
+class _StopSignals(QObject):
+    done = Signal()
 
 
 class _ModelFetch(QRunnable):
@@ -34,9 +40,9 @@ class _ModelFetch(QRunnable):
 
     def run(self):
         try:
-            result = client.list_models(self.url, self.key), ""
+            result = client.list_models(self.url, self.key), "", self.url
         except Exception as e:  # noqa: BLE001
-            result = None, str(e)
+            result = None, str(e), self.url
         try:
             self.sig.done.emit(*result)
         except RuntimeError:  # the window closed while the server was being asked
@@ -142,6 +148,8 @@ class AICard(QFrame):
         self.model.editTextChanged.connect(self._edited)
         self._models = _ModelSignals(self)
         self._models.done.connect(self._models_loaded)
+        self._stopped = _StopSignals(self)
+        self._stopped.done.connect(self._server_stopped)
         ctx.ai.started.connect(lambda *_: self._update())
         ctx.ai.finished.connect(self._ai_finished)
         self.load()
@@ -232,8 +240,11 @@ class AICard(QFrame):
         self.status.setText(f"Asking {eps[0]['url']} for its models…")
         QThreadPool.globalInstance().start(_ModelFetch(eps[0]["url"], self.key.text().strip(), self._models))
 
-    def _models_loaded(self, models, err: str):
+    def _models_loaded(self, models, err: str, url: str = ""):
         self.load_btn.setEnabled(True)
+        now = ai_settings.endpoints_from_urls(self.urls.text(), "", 1)
+        if url and (not now or now[0]["url"] != url):
+            return  # the address was changed while the old server was being asked: its models don't belong here
         if models is None:
             self._test_message = (err, True)
         elif not models:
@@ -280,10 +291,30 @@ class AICard(QFrame):
                 ok_text="Stop", danger=True):
             return
         self.ctx.ai.stop()
-        self.ctx.ai.stop_server()
+        self.stop_srv_btn.setEnabled(False)
+        self.status.setText("Stopping the AI server…")
+        ai = self.ctx.ai
+        sig = self._stopped
+
+        def work():  # stopping waits for the llama-server to exit: not on the GUI thread
+            try:
+                ai.stop_server()
+            finally:
+                try:
+                    sig.done.emit()
+                except RuntimeError:  # the window closed meanwhile
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _server_stopped(self):
+        self.stop_srv_btn.setEnabled(True)
         self._update()
 
     def _clear(self):
+        if self.ctx.ai.running:
+            dialogs.info(self, "AI is busy", "An AI job is running. Stop it first, then clear the AI results.")
+            return
         st = self.ctx.db.ai_stats()
         if dialogs.confirm(self, "Clear AI results",
                            f"Forget the AI tags of {plural(st['tagged'], 'photo')} and "
@@ -504,7 +535,8 @@ class AIJobDialog(dialogs._Base):
         look = kind == "look"
         super().__init__(parent, "Look for something" if look else "Tag photos with AI", 500)
         self.ctx, self.db, self.kind = ctx, ctx.db, kind
-        self.total = self.db.stats()["photos"]
+        stats = self.db.stats()
+        self.total = stats["photos"] - stats["videos"]  # the AI is given pictures, not videos
         self.text: QLineEdit | None = None
         if look:
             self.lay.addWidget(label("What should the AI look for in each photo? For several things, separate them "
@@ -602,7 +634,7 @@ class AIJobDialog(dialogs._Base):
     def _update_info(self, *_):
         ids = self.scope()
         # photos the AI can be asked about: not ones the scan couldn't read (they are never sent)
-        n = len(self.db.ai_todo_tags(ids, force=True))
+        n = self.db.ai_todo_tags_count(ids, force=True)
         qs = self.queries()
         self.nothing_to_do = False  # True: every photo was checked before, so OK only shows the results
         self.ok.setText("Look for it" if self.kind == "look" else "Tag photos")
@@ -621,7 +653,7 @@ class AIJobDialog(dialogs._Base):
             self.ok.setEnabled(todo > 0)
             return
         if self.kind == "tag":
-            todo = len(self.db.ai_todo_tags(ids))
+            todo = self.db.ai_todo_tags_count(ids)
             self.info.setText(f"{n - todo:,} of {n:,} already have AI tags. {plural(todo, 'photo')} to tag." if todo
                               else "All of these already have AI tags. Tick “Tag again” to redo them.")
             self.ok.setEnabled(todo > 0)
@@ -630,7 +662,7 @@ class AIJobDialog(dialogs._Base):
         todo_all = 0
         for q in qs:
             sid = self.db.ai_search_id(q)
-            todo = len(self.db.ai_todo_search(sid, ids)) if sid is not None else n
+            todo = self.db.ai_todo_search_count(sid, ids) if sid is not None else n
             todo_all += todo
             if sid is not None:
                 found = self.db.ai_found(sid)

@@ -4,10 +4,10 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes diffusion
-models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and checks the
-result against the original, renders sweeps of a merge (or of several model files) with your own ComfyUI workflow,
-shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
+**It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, extracts a LoRA from the
+difference between two models, shows block by block where two models differ, quantizes diffusion models to int8, nvfp4 or a measured mix of both (measured on your
+own GPU or a GPU rented on vast.ai) and checks the result against the original, renders sweeps of a merge (or of
+several model files) over one setting or two at once with your own ComfyUI workflow, shows them on a Results page made for comparing, runs jobs one after another from a queue, and keeps a history of everything you merged, quantized, verified or
 rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
@@ -59,7 +59,11 @@ folder, with text encoder and VAE).
   and has the same layers as A.
 - **Move into models** (own server) moves the file and its recipe into `models/diffusion_models/merged/` or
   `models/checkpoints/merged/`, so ComfyUI lists it. An existing file is never overwritten; the new one gets `-2`,
-  `-3`... instead.
+  `-3`... instead. When the models folder is on another drive (for example `/mnt/d`), the file is first copied to a
+  hidden `.<name>.rulz-part` file there, checked, and only then given its name, so a stopped move never leaves a
+  half-written model that ComfyUI would list; the original is deleted only after that. A move may take up to an hour.
+- **Refresh models** on the Merge page reloads the server's model lists. They also reload by themselves after a merge,
+  LoRA merge or quantize run puts a file into the models folder, and are retried a few times when loading fails.
 - **Cancel** removes only this merge from the queue or stops it while it runs, also on a server you share.
 
 ![The Merge page with a weighted merge and its checks (made-up files)](docs/screenshots/04-merge-dark.png)
@@ -72,10 +76,16 @@ other modes; they are then applied to the merge result. Up to 10 LoRAs, applied 
 own strength (the slider covers −2 to 2, the number box takes −10 to 10). For a full checkpoint each LoRA also has a
 text-encoder strength.
 
-- **Fit check before baking.** The app reads each LoRA's header: its format (LoRA, LoKr, LoHa, DoRA), rank, and how many
-  of its layers are in model A, also when A stores q, k and v as one fused layer. A LoRA none of whose layers are in A
+- **Fit check before baking.** The app reads each LoRA's header: its format (LoRA, LoKr, LoHa, DoRA, OFT, BOFT), rank
+  (an OFT or BOFT file shows its block size instead), and how many of its layers are in model A, also when A stores q,
+  k and v as one fused layer. A LoRA none of whose layers are in A
   (made for another model type) blocks the bake; one that fits only partly gives a warning. LoRAs with diffusers layer
   names (`transformer.…`) are mapped by ComfyUI itself, so the app cannot check them beforehand and says so.
+- **OFT and BOFT files** (ComfyUI loads both) are checked like LoRAs and can be baked.
+- **Combined files** from the RulZ AI Trainer (several adapters in one file, layers named `rz_…` or `rz2_…`, shown as
+  "Combined (OFT + LoRA + LoKr)") block the bake: ComfyUI's own LoRA loader cannot read them. Load them with the
+  RulZ OFT + LoRA + LoKr Loader node from ComfyUI-RulZnodes instead. The app decides by the layer names, not by the
+  file's metadata.
 - **Check after baking** (own server). ComfyUI logs every LoRA weight it could not place (`lora key not loaded`). The
   app counts these lines for the job and marks the result as failed if any were skipped, with a few of the key names.
   Text-encoder weights in a diffusion-model bake are counted apart, because a diffusion-model file has no text encoder.
@@ -86,8 +96,8 @@ text-encoder strength.
 
 ## Merging LoRAs
 
-The **LoRA merge** page combines two to ten LoRAs into one new LoRA. The app computes it itself, on the CPU in a
-background thread; ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
+The **LoRA merge** page combines two to ten LoRAs into one new LoRA, or shrinks a single LoRA to a smaller rank. The app
+computes it itself, on the CPU in a background thread; ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
 (`models/loras`) and saves the result to `models/loras/merged/`, where ComfyUI lists it.
 
 Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10 to 10; negative weights subtract a LoRA).
@@ -95,23 +105,88 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 | Result | What it computes |
 | --- | --- |
 | Keep every rank (exact) | Stacks the LoRAs along the rank. The result equals the weighted sum of their changes exactly (up to the saved precision); its rank is the sum of the inputs' ranks, so the file is as large as the inputs together. |
-| Shrink to a smaller rank | Reduces each layer of that exact result to the chosen rank (8 to 512) with an SVD of the small factors, never the full weight matrix. The app reports how much of each layer it kept (mean and lowest). |
+| Shrink to a smaller rank | Reduces each layer of that exact result to the chosen rank (8 to 512) with an SVD of the small factors, never the full weight matrix. The app reports how much of each layer it kept (mean and lowest). One LoRA is enough in this mode. |
 
+- **Shrinking one LoRA.** In **Shrink to a smaller rank** a single LoRA is enough: the result is that LoRA at the chosen
+  rank (times its weight; default 1), saved with a name like `<name>_r32`. In **Keep every rank (exact)** one LoRA is
+  refused, because the result would be the same file. A target rank that is not below the LoRA's rank gets a warning:
+  the file would only change precision. The recipe and the History entry ("Shrink <name> to rank 32") show it was a
+  one-LoRA shrink, and Reopen and Re-run work for it.
+- **Rank table.** In the shrink mode a **Compute** button fills a table before anything is saved: for the target ranks 8,
+  16, 32, 64 and 128 (cut to the LoRA's own rank) and the rank you chose, the share of each layer's change that stays, as
+  a mean and as the lowest layer. It is the same measure the app reports after a shrink, and one calculation per layer
+  gives all ranks. It runs in the background thread with progress and Cancel, works for two or more LoRAs too (the
+  table is for their weighted sum), and starting a merge stops it.
 - **Check before merging.** The app reads each LoRA's header and blocks the merge when a file cannot be merged (LoKr,
-  LoHa, DoRA, LoCon mid weights, full diffs), when the LoRAs use different layer names (different trainers or model
+  LoHa, DoRA, LoCon mid weights, full diffs, OFT, BOFT, and the Trainer's combined files: OFT and BOFT are rotations,
+  not low-rank changes, and cannot be merged with LoRAs here), when the LoRAs use different layer names (different trainers or model
   types), when they share no layer, or when a shared layer has different shapes. It warns when they share less than
-  half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory).
+  half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory). In the
+  shrink mode (and for the rank table) it also blocks LoRAs whose ranks add up to more than 4096 in one layer.
 - **Check after saving.** The app reads the saved file back and compares 16 of its layers with the weighted sum of the
   inputs. For an exact merge they must agree within the rounding of the saved precision.
 - **Saving.** The result and its `.recipe.json` (inputs, weights, mode, rank, app version, the inputs' header hashes)
   are written in a staging folder under the own server's base folder, then moved into `models/loras/merged/`. An
   existing file is never overwritten; the new one gets `-2`, `-3`... instead. **Cancel** stops the merge and removes
-  only its own partial file.
-- **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers): exact merge 11 s, shrink to rank 32 about 25 s.
+  only its own partial file. If the move into `loras/merged/` fails, the merged LoRA stays in the staging folder and
+  the error says where. Quitting the app during a LoRA merge stops it and removes its partial file.
+- **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers, measured with 0.4.0): exact merge 11 s, shrink to rank 32
+  about 25 s. Since 0.18.0 a shrink works from a QR of each layer's factors, which is more exact for badly balanced
+  factors and somewhat slower: one SDXL LoRA of rank 64 with 788 layers (394 MB) took 44 s for the rank table and
+  74 s to shrink to rank 32 (197 MB, mean 98.0% kept, lowest layer 81.5%).
 - LoRA files reached through a symbolic link with an absolute target cannot be read from Windows over
   `\\wsl.localhost\`; use a hard link or a copy in the models folder.
 
 ![The LoRA merge page shrinking three LoRAs to rank 32 (made-up files)](docs/screenshots/06-lora-merge-dark.png)
+
+## Extracting a LoRA
+
+**Extract a LoRA** (the second mode of the **Merge** page) saves what model B changed from model A as a LoRA. A is the
+base, B a fine-tune or a saved merge of it; A plus the LoRA then comes close to B, in a much smaller file.
+
+- **What you choose:** two diffusion models or two full checkpoints, a rank (1 to 512, 32 to start with) and a name. A
+  higher rank keeps more of the change and makes a bigger file. The button **Extract a LoRA from this merge** on a
+  finished merge or bake fills in A and B, once the file is in the models folder.
+- **How it runs:** on the CPU, in the ComfyUI install of the own-server settings. No server has to run and no GPU is
+  used. It opens both files with ComfyUI's own loader, also int8, fp8 and nvfp4 ones, and works on one layer at a time.
+- **What it reports:** how much of the change the LoRA kept, overall and in the lowest layer, and which weights only one
+  of the models has. Rounding in quantized files counts as change too, and it does not fit into a LoRA. A low share
+  from quantized files can therefore still be a good LoRA; use the bf16 originals when you have them.
+- **What is saved:** `models/loras/extracted/<name>.safetensors` with a `.recipe.json` next to it. The file is read back
+  and compared before it goes there, and an existing file is never overwritten (the new one gets `-2`, `-3`...).
+- **Not included:** a checkpoint's text encoder and VAE. Weights that only one of the models has are left out and named.
+- **Bake LoRAs** and ComfyUI read the result. The **LoRA merge** page cannot merge or shrink it when biases or 1-D
+  weights changed too, because those are saved as direct differences; extract again at the rank you want instead.
+- **Speed** (CPU, rank 32, measured with 0.21.0): two FLUX.3 Klein int8 models of 5.4 GiB took 4 min 47 s and gave a
+  145 MiB LoRA that kept 64.8% of the change.
+- **From an OFT:** bake it into a model, then extract. This works, but a rotation does not fit well into a LoRA: an OFT
+  baked into Krea 2 (int8, 12.6 GiB) gave a rank 32 LoRA with 14.1% of the change, in about 6 minutes. Part of what is
+  missing is int8 rounding.
+- **Baking it into an int8 model** rounds the weights again. In that same test the baked int8 file held 44.9% of the
+  change instead of 64.8%. Load the LoRA in ComfyUI, or bake it into the bf16 original, to keep all of it.
+
+## Comparing two models
+
+**Compare models** (the third mode of the **Merge** page) shows how much model B differs from model A, block by block. It
+only reads the files, runs on the CPU with the ComfyUI install of the own-server settings, and needs no server and no GPU.
+
+- **What it shows:** per block the change (the size of the difference as a share of A) and the cosine similarity, in the
+  model's order or most changed first. A row opens to show its layers. Of a full checkpoint only the diffusion model is
+  compared.
+- **Rounding:** saving a model as int8 or bf16 changes every weight a little. Two separate int8 roundings alone look like a
+  change of about 1.25%. Where the rounding can be worked out it is taken off, and a block that holds nothing more reads
+  **Within rounding**. **Practically identical** means a change below 0.01%. Between two int8 models on the same scales
+  the rounding cannot be told apart from a change, so small changes look larger than they are.
+- **Use as per-block ratios** fills in a **Per block** merge of A and B: the most changed block gets the share of B you set
+  with the slider, the others in proportion, and blocks that do not differ stay A. It is a starting point, not a measure of
+  what looks best.
+- **Sweep these blocks** sets up the Sweep page with **Block ratio** on the ticked blocks. By default the most changed blocks
+  that together hold half of the change are ticked. Nothing renders until you start it.
+- Both buttons need a connected server, because the block names come from its merge node.
+- **Kept results:** the newest 20 results are kept in the app's data folder. One is shown again only while both files are
+  unchanged and the app has the same version.
+- **Speed** (CPU, measured with 0.24.0): two Qwen-Image 2.1 int8 models of 6.8 GiB took 3 min 47 s and 4 min 25 s in two
+  runs, two FLUX.2 Klein 9B bf16 models of 16.9 GiB 3 min 6 s.
 
 ## Quantizing
 
@@ -275,7 +350,9 @@ setting up the machine and downloading.
   would skip the destroy. If the engine hangs, its own watchdog process destroys the machine at the time cap.
 - **Destroyed or not:** after every run the app asks vast.ai whether the machine is gone. It says "destroyed" only with
   proof (the engine's own record, or vast.ai no longer listing the machine). Otherwise the run, its History entry and
-  a notice say **Not confirmed destroyed**, with a link to the vast.ai console and **Check again**. At every app start,
+  a notice say **Not confirmed destroyed**, with a link to the vast.ai console and **Check again**. A check that could
+  not finish (the engine stopped, or vast.ai did not answer for one of the run's records) also counts as not confirmed.
+  At every app start,
   rentals of earlier sessions that were not confirmed gone are checked again.
 - **Keys** are stored encrypted with Windows' own data protection, reach WSL only as environment variables, and are
   hidden in every log, error, report and History entry. The app never shows a stored key again.
@@ -287,14 +364,25 @@ of sample images, so you can compare the values side by side. No model file is s
 inside its own ComfyUI job.
 
 The rows are either **prompts** (1 to 4 prompts, the same seed in every image) or **seeds** (one prompt, 1 to 4 seeds,
-to see whether a difference holds for other seeds).
+to see whether a difference holds for other seeds). With a **second setting** they become pages instead (below).
 
 | Setting to vary | Mode on the Merge page |
 | --- | --- |
 | Ratio (share of A) | Weighted, or Per block for the blocks that have no value of their own |
+| Block ratio | Per block: the blocks you choose take the value, the others keep theirs |
 | Multiplier | Add difference |
 | Strength of one LoRA | Any mode with LoRAs, including Bake LoRAs |
 | Model file | None: 2 to 8 diffusion-model files, one per column, for example a model and its quantized copies |
+
+- **Block ratio** shows what a group of blocks does. Choose the blocks one by one, as a range or a whole group; only the
+  blocks your model has are listed. It needs a model that fits one of ComfyUI's block merge nodes, as Per block on the
+  Merge page does. On a server whose files the app cannot read, the list holds every block the node knows, and the page
+  says so.
+- **Second setting (down)** varies two settings at once: the first goes across, the second goes down, and each prompt or
+  seed is its own page. Both can be Block ratio, with different blocks. It is off until you choose one, and it does not
+  work with Model file.
+- **Big sweeps ask first.** Above 64 images the app shows the number of images, and a time estimate from your latest
+  finished sweep, before it starts. The most is 8 x 8 values on 4 pages (256 images).
 
 - **Your own workflow renders the images.** Pick a ComfyUI workflow saved in API format (in ComfyUI: Workflow >
   Export (API)). The app replaces its model loader with the merge, writes your prompt into its positive prompt node
@@ -316,14 +404,40 @@ to see whether a difference holds for other seeds).
   finishes and its image is dropped).
 - Each sweep is kept in the app's data folder with its images, the workflow it used and a `grid.json` with the recipe,
   values and starred cells. **Use this value** sets the Merge page to that column's value, keeping your output name.
+  With two settings it is **Use this mix**, under each image, and sets both.
+- An app older than 0.22.0 cannot show a sweep of two settings correctly. Do not star cells of one there: stars can be
+  lost.
 - **Model file** sweeps point the workflow's own Load Diffusion Model node at each file and use no merge; the Merge
   page's settings are not used, and **Use this value** and **Save this mix** are not offered for them.
 - A two-column Model file sweep (Qwen-Image 2.1 Turbo bf16 and a 5.5 GB mix, RTX 5060 Ti, own server) took 77 s for
   the first image with model loading and 16.5 s for the second.
 - **Speed** (RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps, three LoRA strengths): 60 s for the first image
-  with model loading, about 40 s for each of the others.
+  with model loading, about 40 s for each of the others. A per-block merge of two Qwen-Image 2.1 int8 models at
+  768 x 768 and 12 steps: 104 s for the first image, 22 to 31 s for each of the others.
 
 ![The Sweep page with seed rows and a finished 3 × 2 grid (made-up files, drawn sample images)](docs/screenshots/09-sweep-seeds-dark.png)
+
+## Queue
+
+**Add to queue** sits next to the start button of a merge, a bake, an extract, a LoRA merge, a quantize run, a mix build and a
+sweep. The **Queue** page runs the added jobs one after another.
+
+- **You start it.** Adding a job does not start the queue, and neither does opening the app. Press **Start queue**; jobs added
+  while it runs are taken in turn. **Pause after this job** lets the current job finish first.
+- **Order:** move or remove waiting jobs, cancel the one that runs (the queue goes on with the next), and run an ended one
+  again. The list holds up to 100 jobs and is kept when the app closes.
+- **Checks right before each job:** the same ones as on its page, plus free disk space where it can be read. When the workflow
+  file of a sweep or a saved mix changed since you added the job, that job fails and you add it again. Model files are used as
+  they are when the job starts.
+- **A failed job stops the queue,** with the reason. Turn off **Stop the queue when a job fails** to go on with the next one.
+- **The server has to be the same one.** If ComfyUI cannot be reached, or you chose another server or other WSL folders since
+  you added the job, the queue pauses and the job keeps waiting.
+- **Jobs you start by hand go first:** the queue waits until they are done.
+- **Memory:** before each job the app asks its own ComfyUI server to unload its models, when nothing runs on it. It never does
+  that on a server it did not start.
+- **After closing the app** the job that was running is marked **Interrupted**, and the queue waits for you to start it.
+- **Not in the queue:** measuring, verifying and vast.ai rentals, because they can need your OK for that run; scores and
+  comparing two models.
 
 ## Results
 
@@ -335,8 +449,22 @@ speed and VRAM table above.
 - **Compare two cells:** pick them with their **A/B** button (or Ctrl+click). **Flip** shows one at a time and swaps on
   Space or a click; **Side by side** shows both, and the mouse wheel zooms and dragging pans both pictures together.
 - **Stars** mark the cells you like; they are saved with the sweep. **Starred only** shows just those.
-- **Save this mix** sends the picked cell's value to the Merge page. **Save grid image** saves one labelled PNG of the
-  whole grid; **Save image** in the full-size view saves one cell.
+- **Pages:** a sweep of two settings shows one prompt or seed at a time; switch pages above the grid. Arrow keys in the
+  full-size view stay on the page.
+- **Compare with** scores every image of a sweep against one reference, so you can see where a change starts. The
+  reference is one of the columns, or **Model A alone**. Two numbers appear under each image: **SSIM** (1.0 means
+  identical, lower means more different) and **LPIPS** (0 means identical, higher means more different). **Score by
+  value** below the grid draws one small chart per row, all on the same scale.
+  - Scoring runs on the CPU in WSL, with the own server's Python. It took 45 to 60 s for 9 images of 768 x 768. The scores are
+    saved in a `scores.json` beside the sweep, one set per reference.
+  - **Model A alone** is model A without the merge and its LoRAs (LoRAs inside your workflow stay on, as in the sweep).
+    It is rendered on the connected ComfyUI server, one image per prompt or seed, only when you click, and kept with the
+    sweep. Model file sweeps do not have it. With int8 files even a mix of 100% model A scores a little under 1.0
+    (SSIM 0.983 in our test), because ComfyUI rounds the weights of a merged model again.
+  - LPIPS needs the `lpips` package and its weights. The app never downloads them for scoring: without them you get SSIM,
+    and the page says what is missing.
+- **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
+  labelled PNG of the whole grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
 | Dark | Light |
 | --- | --- |
@@ -344,7 +472,7 @@ speed and VRAM table above.
 
 ## History
 
-The **History** page lists every merge, bake, LoRA merge and sweep, newest first, and keeps them after the app closes
+The **History** page lists every merge, bake, LoRA merge, extract and sweep, newest first, and keeps them after the app closes
 (merges in `history.json` in the app's data folder, sweeps in their own folders). Filter by kind or search by name.
 
 - **Reopen** fills the entry's page with its recipe. For a sweep this also sets the Merge page to the sweep's merge and
@@ -353,6 +481,9 @@ The **History** page lists every merge, bake, LoRA merge and sweep, newest first
   stops and says why. A re-run of a merge or sweep queues work on your ComfyUI server.
 - **Remove from history** forgets a merge entry (the saved file stays). **Delete grid** moves a sweep's folder to the
   Recycle Bin.
+
+When a merge, LoRA merge, extract, quantize, measuring or verify run ends (done or failed, not cancelled), the RulZ AI Tools
+Suite launcher shows a notification.
 
 ![The History page (made-up files)](docs/screenshots/12-history-dark.png)
 
@@ -371,6 +502,20 @@ Windows' own data protection in the app's data folder (`keys.json`). Paste a key
 .env file** (for example the Model Quantization Optimizer's own): it reads `VAST_API_KEY`, `HF_TOKEN` and
 `CIVITAI_TOKEN`. A stored key is never shown again; the card only says whether it is set, and **Replace the stored
 key** or an empty Save changes or clears it. Keys shorter than 16 characters are refused.
+
+**Where a key comes from:** the key saved in this app always wins. Where the app has none, it falls back to the
+environment (`VAST_API_KEY`; `HF_TOKEN`, then `HUGGING_FACE_HUB_TOKEN`; `CIVITAI_TOKEN`) and then to the files the suite
+launcher and the other RulZ apps share (Hugging Face's `token` file, honouring `HF_TOKEN_PATH`, `HF_HOME` and
+`XDG_CACHE_HOME`; `~/.config/vastai/vast_api_key`, then `~/.vast_api_key`; `~/.rulztrainer/civitai_token.json`). A value
+there must be one line of 4 to 512 printable characters without spaces or it counts as not set; a
+set but malformed environment value is not set (the files are not tried), and of the two vast.ai files the first one that
+has any text decides. The card says for each key whether it is set in this app, comes from the environment or is saved on
+this PC, and warns when the key saved in the app cannot be read (the app then uses what the environment or the PC gives).
+Save and Clear change only the app's own key; the others are never written or deleted. Without Windows encryption a key
+cannot be saved in the app, but a rental still works with keys from the environment or the PC files. A Hugging Face or
+Civitai token that comes from the environment or this PC is still sent to a rented machine when **Send Hugging Face and
+Civitai tokens** is on: the confirmation names where each token comes from, and it is asked again when a token's source
+changes (for example after you clear the app's token and the PC's takes over).
 
 **App SSH key:** **Create** makes the app's own key pair in WSL (`~/.rulz-model-merger/ssh`), used only for its
 rentals. **Copy** copies the public key; **Add to my vast.ai account** adds it there after you confirm.
@@ -430,8 +575,12 @@ npm test
 | `src/main/settings.ts` | Settings file with defaults and checks. |
 | `src/main/comfy/` | ComfyUI client: HTTP, websocket events, parsing of `/system_stats` and `/object_info`. |
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files in WSL. |
+| `src/main/extract/` | Extracting a LoRA: checks, the Python script that computes it in WSL, running and cancelling it. |
+| `src/main/diffmap/` | Comparing two models: checks, the Python script that measures them in WSL, kept results. |
+| `src/main/proc/` | Starting and stopping a Python process in WSL, shared by extracting and comparing. |
+| `src/main/queue/` | The job queue: its file, the loop, and one adapter per kind of job that calls the service above it. |
 | `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
-| `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges and quantize runs. |
+| `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges, extracts and quantize runs. |
 | `src/main/quant/` | Quantizing: installs the bundled engine in WSL, runs it (quick builds, measurements, mix builds), parses its output, moves the result; `reports.ts` keeps reports and mixes. |
 | `src/shared/quantOptimizer.ts` | The mix optimizer, ported from the Model Quantization Optimizer's dashboard. `tests/fixtures/quant/` holds golden results made by running the dashboard and `optimize.py` with `tools/quant-golden/`. |
 | `engine/` | The bundled Model Quantization Optimizer (Python), an unchanged copy; `MQO_VERSION.json` names its commit and the checksum of every file. Update it with `node tools/sync-mqo.mjs <mqo checkout> <commit>`, never by hand. |
@@ -443,11 +592,31 @@ npm test
 
 ## Limits of this version
 
-- Merging and baking have been run on the CPU only. A sweep of one LoRA's strength has run on a GPU (RTX 4060 Ti);
-  ratio and multiplier sweeps and seed rows have not been tried on a GPU yet.
+- On a GPU (RTX 4060 Ti) the app has run one weighted merge of two int8 models (FLUX.3 Klein, 62 s), a ratio sweep
+  with two seed rows, and a sweep of one LoRA's strength. Baking has been run on the CPU only, and multiplier sweeps
+  have not been tried on a GPU yet.
+- Block ratio sweeps and sweeps of two settings have run once each on an RTX 4060 Ti (Qwen-Image 2.1, 4 and 9 images).
+  Where the two sweeps describe the same mix, their images are identical. Several pages, checkpoints and the question
+  before a big sweep have only been tried with made-up images or in automatic tests.
+- Scores against a column have run on two real sweeps (4 and 9 images, Qwen-Image 2.1). **Model A alone** has been
+  rendered once for one of them, on an RTX 4060 Ti (one image, 82 s with model loading); several pages only in
+  automatic tests.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
-- The Results and History pages have been tried with made-up data in the built window, not yet with real renders.
+- The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps
+  only with made-up data.
+- Shrinking one LoRA and the rank table (0.18.0) have run on a real LoRA outside the window; the page itself and its
+  worker thread have not been tried in the running app yet. The OFT check has run on real files: an OFT baked
+  through the app into Krea 2 on the CPU applied all 64 layers.
+- Extracting a LoRA has run in the app on int8 models (FLUX.3 Klein, Krea 2), and outside the window on bf16, an
+  int8 and nvfp4 mix, and an SDXL checkpoint. fp8 files have not been tried, and no images have been made with an
+  extracted LoRA yet.
+- Comparing models has run in the app on one int8 pair (Qwen-Image 2.1), and outside the window on a bf16 model against its
+  own int8 copy and on two bf16 models (FLUX.2 Klein 9B). Full checkpoints, fp8 and nvfp4 files have not been tried; the
+  rounding of nvfp4 cannot be taken off, and the page then says so. No images have been made yet with suggested ratios.
+- The queue has run in the app on the CPU: three merges, a LoRA merge and an extract in a row, with three jobs that failed their
+  check, and closing the app during a merge. Queued sweeps, quantize runs, mix builds and bakes, and a queue on a server the
+  app did not start, have only been tried in automatic tests.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
 - Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a

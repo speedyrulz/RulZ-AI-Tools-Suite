@@ -189,6 +189,8 @@ describe('describeLoraFile', () => {
       tensorCount: 0,
       format: 'unknown',
       rank: null,
+      blockSize: null,
+      blockedReason: null,
       keyStyle: 'unknown',
       modules: 0,
       match: null,

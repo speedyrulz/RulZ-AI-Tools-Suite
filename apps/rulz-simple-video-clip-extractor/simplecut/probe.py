@@ -9,6 +9,10 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 CREATE_NO_WINDOW = 0x08000000  # keep console windows from popping up on Windows
+# A picture track's clock stepping back or ahead by more than this (seconds) is where joined recordings
+# meet (joins.py splits a file there).
+JOIN_BACK = 0.1
+JOIN_AHEAD = 10.0
 
 
 def _run(args: list[str], on_start=None) -> str:
@@ -43,6 +47,7 @@ class VideoInfo:
     container: str = ""
     has_audio: bool = False
     audio_codec: str = ""
+    audio_start_time: float | None = None   # first pts of the audio in seconds (None: not known)
     rotation: int = 0              # clockwise degrees the source asks players to apply
     has_b_frames: int = 0          # decoder reorder delay (frames); 0 = no B-frames
     rate: str = ""                 # exact frame rate as ffprobe gives it, e.g. "30000/1001"
@@ -53,6 +58,25 @@ class VideoInfo:
     color_transfer: str = ""
     keyframes: list[float] = field(default_factory=list)  # sorted pts seconds
     keyframe_dts: dict[float, float] = field(default_factory=dict)  # pts -> dts seconds
+    # keyframe pts -> where (dts seconds) a lossless cut that ends there must stop to keep the frames
+    # shown before that keyframe but stored after it; only keyframes with such frames (open GOPs)
+    open_cuts: dict[float, float] = field(default_factory=dict)
+    hidden_end: float | None = None   # pts of the keyframe an MP4's edit list hides at its end
+    steady_clock: bool = False        # scanned, and neither picture nor sound jumps in time (.mpg, .vob only)
+    # scanned, and the picture's clock steps back or far ahead somewhere (recordings joined into one file,
+    # see joins.py); the limits are the ones that decide where a recording ends there
+    clock_jumps: bool = False
+
+    def set_keyframes(self, kfs: list[float], dts: dict[float, float]):
+        """Take what scan_keyframes() found."""
+        self.keyframes, self.keyframe_dts = kfs, dts
+        self.open_cuts = getattr(dts, "open_cuts", {})
+        self.hidden_end = getattr(dts, "hidden_end", None)
+        self.steady_clock = getattr(dts, "steady_clock", False)
+        self.clock_jumps = getattr(dts, "clock_jumps", False)
+        if self.hidden_end is not None and self.hidden_end > self.start_time:
+            # (the stream's own duration still counts the hidden frame)
+            self.duration = min(self.duration, self.hidden_end - self.start_time)
 
     @property
     def frame_duration(self) -> float:
@@ -90,7 +114,7 @@ def probe(path: str) -> VideoInfo:
     """Stream info and keyframes. The app calls the two halves separately so the video can be
     shown before the (slower) keyframe scan finishes."""
     info = probe_streams(path)
-    info.keyframes, info.keyframe_dts = scan_keyframes(path)
+    info.set_keyframes(*scan_keyframes(path, clock=needs_clock_check(info), avi=avi_reordered(info)))
     return info
 
 
@@ -113,6 +137,8 @@ def probe_streams(path: str) -> VideoInfo:
         elif s.get("codec_type") == "audio" and not info.has_audio:
             info.has_audio = True
             info.audio_codec = s.get("codec_name", "")
+            if s.get("start_time") not in (None, "", "N/A"):
+                info.audio_start_time = float(s["start_time"])
     if vstream is None:
         raise ValueError("No video stream found")
 
@@ -169,29 +195,212 @@ def _tag_seconds(tags: dict, name: str) -> float | None:
     return None
 
 
-def scan_keyframes(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
+class KeyframeScanCancelled(Exception):
+    """scan_keyframes() was stopped by its `cancelled` callback."""
+
+
+class KeyframeTimes(dict):
+    """The pts -> dts map of scan_keyframes(), with what else the same pass found (see VideoInfo)."""
+
+    def __init__(self):
+        super().__init__()
+        self.open_cuts: dict[float, float] = {}
+        self.hidden_end: float | None = None
+        self.steady_clock = False
+        self.clock_jumps = False
+        self.packets: list[str] = []                 # (an AVI) dts of every picture packet, as written
+        self.places: list[tuple[int, float]] = []    # (number of its packet, pts) of each keyframe
+
+
+def needs_clock_check(info: VideoInfo) -> bool:
+    """Whether a re-encode wants to know if the file's clock jumps (MPEG-PS, see reencode_input)."""
+    return "mpeg" in info.container.split(",")
+
+
+NO_TIME = -(2 ** 63)     # ffmpeg's number for a time that isn't known
+
+
+def avi_reordered(info: VideoInfo) -> str:
+    """The codec of an AVI whose frames are stored in another order than shown, else "". An AVI stores no
+    pts, so the scan has to find out more about those (see scan_keyframes)."""
+    return info.codec if "avi" in info.container.split(",") and info.has_b_frames > 0 else ""
+
+
+# Xvid and DivX store a B-frame in one packet with the frame it needs, and a placeholder of a few bytes
+# where the next frame would be. It may carry the keyframe's flag. The placeholder is a frame header alone,
+# at most 7 bytes; a real B-frame in which nothing moves has a bit more per 16x16 block (8 bytes at 32x32).
+PLACEHOLDER_BYTES = 7
+
+
+def scan_keyframes(path: str, on_start=None, cancelled=None,
+                   clock: bool = False, avi: str = "") -> tuple[list[float], dict[float, float]]:
     """Keyframe timestamps: walk the packets of the first video stream (reads the whole file).
 
-    Returns the sorted keyframe pts and a pts -> dts map. -fflags +genpts fills in pts that the
-    container doesn't store (AVI with B-frames), the same way the decoder labels those frames;
-    files that do store pts give the same list either way.
+    Returns the sorted keyframe pts and a pts -> dts map (a KeyframeTimes). -fflags +genpts fills
+    in pts that the container doesn't store (AVI with B-frames), the same way the decoder labels
+    those frames; files that do store pts give the same list either way.
+
+    cancelled() returning True before ffprobe starts raises KeyframeScanCancelled (on_start(proc)
+    still lets a caller kill a running ffprobe). clock: also see if the times jump (steady_clock).
+    avi: what avi_reordered() says. The pts +genpts makes up have the right order for MPEG-2 and MPEG-4
+    Part 2 only, so for H.264 and HEVC a second pass finds the open GOPs in the video itself.
     """
+    if cancelled is not None and cancelled():
+        raise KeyframeScanCancelled
+    kfs, found = _scan_keyframes_ffprobe(path, on_start, clock, avi)
+    if avi in ("h264", "hevc"):
+        if cancelled is not None and cancelled():
+            raise KeyframeScanCancelled
+        found.open_cuts = _open_cuts_from_video(path, found.places, found.packets, on_start)
+    found.packets, found.places = [], []       # (one entry per frame, and the video keeps this object)
+    return kfs, found
+
+
+def _open_cuts_from_video(path: str, keys: list[tuple[int, float]], packets: list[str],
+                          on_start=None) -> dict[float, float]:
+    """VideoInfo.open_cuts of an H.264 or HEVC AVI. keys: (number of its packet, pts) of each keyframe;
+    packets: the dts of every picture packet, as ffprobe wrote them.
+
+    ffmpeg's dts2pts filter reads the frames' order from the video. {} when this ffmpeg can't (HEVC needs
+    a newer one than H.264): cuts then stop in front of the Out keyframe. Some of the last packets of a
+    file get a guess, with a dts of the filter's own or no pts: those aren't taken for leading packets."""
+    try:
+        out = _run(["ffmpeg", "-v", "error", "-nostdin", "-i", path, "-map", "0:v:0", "-c", "copy",
+                    "-copyts", "-bsf:v", "dts2pts", "-f", "framecrc", "-"], on_start)
+    except (RuntimeError, OSError):
+        return {}
+    lines = out.splitlines()
+    scale = next((Fraction(x.split(":")[1].strip()) for x in lines if x.startswith("#tb 0:")), None)
+    lines = [x for x in lines if x and not x.startswith("#")]
+    if scale is None or len(lines) != len(packets) or "N/A" in packets:
+        return {}
+
+    def shown(n: int) -> int | None:
+        """The pts of packet n, None for a guess."""
+        d, p = (int(x) for x in lines[n].split(",")[1:3])
+        return p if p != NO_TIME and abs(float(d * scale) - float(packets[n])) < 1e-5 else None
+
+    cuts = {}
+    for n, k in keys:
+        key, end = shown(n), n + 1
+        while key is not None and end < len(lines) and (p := shown(end)) is not None and p < key:
+            end += 1
+        if end > n + 1:
+            # halfway to the next packet, as in the scan; or half a frame on when nothing follows
+            last = float(packets[end - 1])
+            after = float(packets[end]) if end < len(packets) else 2 * last - float(packets[end - 2])
+            cuts[k] = (last + after) / 2
+    return cuts
+
+
+def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
+    """The first video stream's packets, without their first two fields, of a listing of all packets
+    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily.
+    ffmpeg corrects a step of 0.1 s back or 10 s ahead in a track, or 10 s between the tracks where one
+    starts. The limits here are tighter: a steady file called unsteady is only exported the older way."""
+    rows = [x.split(",", 2) for x in lines]
+    rows = [r for r in rows if len(r) == 3 and r[0] in ("video", "audio") and r[1].isdigit()]
+    first = {kind: min((int(r[1]) for r in rows if r[0] == kind), default=None) for kind in ("video", "audio")}
+    steady, video = True, []
+    last: dict[str, float] = {}      # per track
+    before = None                    # the packet before, of either
+    for kind, stream, rest in rows:
+        if int(stream) != first[kind]:
+            continue
+        if kind == "video":
+            video.append(rest)
+        dts = rest.split(",")[1]
+        if dts in ("", "N/A"):
+            continue
+        t = float(dts)
+        if kind in last:
+            steady = steady and -0.05 <= t - last[kind] <= 5
+        elif before is not None:
+            steady = steady and abs(t - before) <= 5
+        last[kind] = before = t
+    return video, steady
+
+
+def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
+                            avi: str = "") -> tuple[list[float], dict[float, float]]:
     out = _run([
-        "ffprobe", "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0",
-        "-show_entries", "packet=pts_time,dts_time,flags",
+        "ffprobe", "-v", "error", "-fflags", "+genpts", *([] if clock else ["-select_streams", "v:0"]),
+        "-show_entries", f"packet={'codec_type,stream_index,' if clock else ''}pts_time,dts_time,flags{',size' if avi == 'mpeg4' else ''}",
         "-of", "csv=p=0", path,
     ], on_start)
-    kfs: dict[float, float] = {}
-    for line in out.splitlines():
+    kfs = KeyframeTimes()
+    packed = avi == "mpeg4"
+    lines = out.splitlines()
+    if clock:
+        lines, kfs.steady_clock = _video_packets(lines)
+    # The keyframe whose leading packets (stored after it, shown before it) are being read, and the
+    # dts of the last one seen. They follow their keyframe directly; the first packet after them
+    # ends the run. A packet without the time needed ends it too, with nothing recorded.
+    lead_key = lead_dts = past_lead = None
+    # The dts of the previous picture packet (see clock_jumps): a step back by more than 0.1 s or ahead
+    # by more than 10 s, the limits joins.plan() splits a file at. Seen here for every file and every
+    # container, so the scan costs no second run of ffprobe.
+    last_dts = None
+    # Packets an edit list hides (D flag), as (pts, is a keyframe), until a later packet is shown
+    # after them: what is left at the end of the file lies past the visible end.
+    hidden: list[tuple[float, bool]] = []
+    shown = False
+    for line in lines:
         parts = line.strip().split(",")
         if len(parts) < 3:
             continue
         pts, dts, flags = parts[0], parts[1], parts[2]
-        if "K" not in flags:
+        if packed:
+            size, flags = parts[2], parts[3]
+            if int(size) <= PLACEHOLDER_BYTES:
+                # No frame of its own. After leading packets it goes with them: the decoder gives out
+                # the last of them only when it comes. (Right after the keyframe: that one's packet
+                # holds the only leading frame.)
+                if lead_key is not None and dts not in ("", "N/A"):
+                    lead_dts = float(dts)
+                    past_lead = 2 * lead_dts - last_dts if last_dts is not None else lead_dts
+                continue
+        is_key, is_hidden = "K" in flags, "D" in flags
+        if dts not in ("", "N/A"):
+            if last_dts is not None and not -JOIN_BACK <= float(dts) - last_dts <= JOIN_AHEAD:
+                kfs.clock_jumps = True
+            last_dts = float(dts)
+        if avi:
+            kfs.packets.append(dts)
+        shown = shown or not is_hidden
+        if not (is_key or is_hidden or hidden or lead_key is not None):
             continue
         has_pts, has_dts = pts not in ("", "N/A"), dts not in ("", "N/A")
-        if not (has_pts or has_dts):
+        p = float(pts) if has_pts else None
+        d = float(dts) if has_dts else None
+        if lead_key is not None:
+            if p is not None and p < lead_key and d is not None:
+                lead_dts = lead_dts if is_hidden else d   # (a frame the edit list hides isn't missed)
+            else:
+                if lead_dts is not None and p is not None and p > lead_key and d is not None:
+                    # halfway to this packet, so that rounding can't let it through as well
+                    kfs.open_cuts[lead_key] = (lead_dts + d) / 2
+                lead_key = lead_dts = None
+        if p is not None:
+            if is_hidden:
+                hidden.append((p, is_key))
+            elif hidden:
+                hidden = [h for h in hidden if h[0] > p]
+        if not is_key or (p is None and d is None):
             continue
-        p = float(pts) if has_pts else float(dts)
-        kfs[p] = float(dts) if has_dts else p
-    return sorted(kfs), kfs
+        k = p if p is not None else d
+        kfs[k] = d if d is not None else k
+        if avi:
+            kfs.places.append((len(kfs.packets) - 1, k))
+        if p is not None and d is not None:
+            lead_key = p
+    if lead_dts is not None and lead_dts < lead_key:
+        kfs.open_cuts[lead_key] = lead_key   # nothing follows the leading packets
+    elif lead_dts is not None and packed:
+        kfs.open_cuts[lead_key] = past_lead   # (the placeholder after them is the last packet)
+    # A keyframe hidden there (the Out keyframe of a lossless cut, see mp4edit.py) is no frame to
+    # go to, so it isn't listed; the maps keep it, for a cut to the end of this video.
+    past_end = {p for p, is_key in hidden if is_key} if shown else set()
+    if len(past_end) == len(hidden) == 1:
+        kfs.hidden_end = hidden[0][0]
+    return sorted(kfs.keys() - past_end), kfs

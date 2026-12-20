@@ -120,12 +120,14 @@ res = await svc.classify([ImageInput("a", data_b64=b64)],
 | `MAX_IMAGES_PER_CALL` | `64` | |
 | `FETCH_TIMEOUT_S` / `FETCH_CONCURRENCY` | `10` / `8` | |
 | `CACHE_PATH` | `image_detection/data/cache.sqlite3` | inside the package folder, regardless of the working directory |
+| `IMAGE_CACHE_MAX_ROWS` | `300000` | rows kept per cache table (about 84 MB per 100,000 images); the oldest are removed when the cache opens. `0` = no limit |
+| `IMAGE_DETECTION_ALLOWED_HOSTS` | (unset) | host names the API answers to besides this PC's own (`127.0.0.1`, `localhost`, `::1`), comma-separated; `*` = any. Requests from another website's page are always refused, and a POST must state its size (`Content-Length`) |
 | `MODEL_ID` | read from llama-server `/props` | the GGUF filename, used in cache keys |
 
 ## Tests
 
 ```powershell
-python -m pytest                      # 55 unit tests against a fake llama-server; no GPU needed
+python -m pytest                      # 120 unit tests against a fake llama-server; no GPU needed
 python scripts\acceptance.py          # live checklist against the running service + model
 python scripts\eval_labeled.py        # precision/recall per tag on tests\labeled\
 python scripts\eval_labeled.py --yes F:\yes --no F:\no --text "women with blonde hair"   # folder mode

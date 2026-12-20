@@ -4,9 +4,10 @@ A Windows desktop app that builds software from plain English. Describe an app (
 drag-and-drop window") and a local AI model creates the files, installs what is needed, runs it, reads the errors
 and fixes them, asking for your OK before risky steps.
 
-Everything runs on your computer. The model is served by
+Everything runs on your computer unless you choose otherwise. The model is served by
 [RulZ LLM Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/rulz-llm-suite); this app is the "hands" that edit files and run
-commands. No cloud services and no accounts.
+commands. It has no accounts of its own. A model on a rented computer or on OpenRouter is used only when you pick one
+(see below), and then your messages and files go there.
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent).
 
@@ -61,9 +62,31 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **History** lists every task in the project, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
+- **Check my app** runs your app, tries it out and tells you in plain words what works and what is broken, without
+  changing any file (the agent isn't even given the tools that write or delete files). For websites it opens the
+  pages and tries the main features (add, click, fill in, reload to see what was saved); for apps with their own
+  window it starts them and reads their output for errors, but it can't click buttons in those windows. Commands ask
+  first, as usual. When it finds problems, the conversation shows **Fix these**, which starts a normal task that
+  fixes them. If something did change while it ran (a command can), a warning names the files and **Undo last
+  task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files)
+  are not seen or undone, and without Git for Windows (a copy restore point) changes made by commands are not seen at
+  all, which the check then says. Commands it started in the background are stopped when it ends.
+- **Saved checks** ("Keep what works working"): once the agent gets a feature of a web app working, it saves a short
+  check for it: a page (a local address or an HTML file in the project), a few steps (type, click, ...) and texts that
+  must then be on the page, with no errors. It is saved only if it passes right away. After every later coding task
+  that changes files, the app runs the project's checks itself (one at a time, two minutes at most) and posts one
+  notice: "3 of 4 saved checks still work.", with a line for each broken one in plain words and for each that could
+  not run (the app could not start, time ran out). **Fix these** starts a task to fix the broken ones; **This changed
+  on purpose** retires them when you asked for the change. **Checks** in the top bar lists the checks with their last
+  result; **Run now**, **Run all now** and **Delete** are there (not during a task, and not from the phone). For pages
+  of a server, the app uses **Run my app** when it is running (and leaves it running), otherwise it starts the app with
+  the Run my app command and stops it again afterwards. Undo of a task also undoes the checks it saved or retired. At
+  most 20 checks per project; checks are kept in the app's data, not in the project.
 - **Share my app** packages the project into one file to give to other people: a single `.exe` for Electron
   apps (electron-builder, portable) and Python apps (PyInstaller, one file), or a `.zip` for websites. When it's
   done, the conversation names the file with a **Show in folder** button. Commands ask first, as usual.
+- **Save to GitHub** backs the project up to a private repository in your GitHub account. See
+  [Save to GitHub](#save-to-github) below.
 - **Notes** ("Things to always remember") are per-project notes, such as "use blue, not purple", sent with every
   request so they survive long conversations and summaries.
 - **Memory** under the message box shows how full the model's context is ("23% of 100K"), using the exact token
@@ -84,6 +107,16 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   agent reads them with its `read_pdf` tool, a few pages at a time, and can search them. It also reads PDFs that are in
   the project. Text only: scanned pages have none. Attached PDFs are copied to the app's data folder and go when their
   message is deleted. Practice tasks don't get the tool.
+- **Pictures**: the same paperclip (or a drop) also takes up to 4 PNG, JPEG or WebP pictures per message, 10 MB each, on
+  this computer only (the phone cannot attach them, but shows them as name chips). A picture is checked by its first
+  bytes, not its name, scaled down to at most 1,536 pixels on its long side and written anew (so camera and place
+  data are not kept); a WebP is stored as a PNG or JPEG. The model sees the pictures of the task you send them with.
+  Pictures are only accepted when the model in use can see images (a vision projector, `mmproj`, loaded in RulZ LLM
+  Suite, read from its `/props`); otherwise the message is refused with a sentence saying so and nothing is sent. In
+  later tasks a picture is replaced by a line of text. Each picture counts as about 1,000 tokens of the memory. The
+  picture files live in the app's data folder (`attachments/<project>/<id>/`), never in the conversation or the project
+  file; they are deleted with the request (delete, Run again, or when older history is folded into a summary), and
+  unused ones are swept a day after the project opens.
 - **Settings per mode** (0.23.0, RulZ LLM Suite 0.35.0): coding tasks use the model's **Coding** settings from RulZ LLM
   Suite, and reverse-engineering, practice and batch tasks its **Reverse engineering** settings: sampling, system prompt
   and load settings. Coding sampling set in this app's Model settings wins over the Suite's; for reverse engineering the
@@ -125,15 +158,151 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   the longest answer and thinking (on/off, reasoning effort, thinking budget and its message), saved per model; empty
   boxes use the recommended values (Qwen's for Qwen3-Coder). **How it loads** sets context length, GPU layers, expert
   offload for mixture-of-experts models (all experts, or those of the first N layers, kept in system RAM), flash
-  attention, KV cache types, the GPU split (all, one GPU, or a slider per GPU), and draft-model (MTP) speed-up and
+  attention, KV cache types, the GPU split (all, one GPU, one GPU filled first, or a slider per GPU), and draft-model (MTP) speed-up and
   tuning, with RulZ's memory estimate updating as you change them. **Draft model** picks which draft to use:
   automatic, the MTP layers built into the model, or any draft file in RulZ's models folder (for example another
   quantization's `mtp-*.gguf`). These are saved in RulZ LLM Suite as that model's load defaults, and a loaded model
   restarts with them. Load settings need RulZ LLM Suite 0.3.5 or later; the GPU split, draft tuning and estimate need
-  0.3.7 or later, the draft model choice needs 0.3.9 or later, and expert offload needs 0.14.0 or later.
+  0.3.7 or later, **Fill GPU n first** needs 0.83.0 or later, the draft model choice needs 0.3.9 or later, and expert offload needs 0.14.0 or later.
 - **Settings → Instructions for every project** adds your own instructions to the agent's system prompt in all
   projects. **Show my built-in instructions** displays the fixed part they're added to (it holds the tool and
   safety rules, so it can't be replaced).
+
+## Queue
+
+Line up several requests for the open project and let the agent work through them, one after another, while you do
+something else. Type a request and press **Add to queue** (beside **Send**; also while a task runs) instead of sending it.
+The **Queue** list above the message box shows each request with its state (waiting, running, done, stopped, failed),
+**Show** for the task a request started, and up, down and remove for requests that have not started.
+
+- **Start queue** runs the waiting requests in order. Each one is an ordinary task, with its own restore point and
+  **Undo last task**. Nothing is approved for you: at **Careful** and **Balanced** every command waits for your yes, a
+  question waits for your answer and an "I'm stuck" pause waits for you, here or on the phone, so choose **Hands-off**
+  if you'll be away. The conversation says so when the queue starts.
+- After a task that finished, the next request starts at once. The queue **pauses**, with the reason, when a task was
+  stopped, failed, ended because the model's replies kept getting cut off, or when the saved checks after it found
+  something broken or could not run: later requests usually build on earlier ones, so have a look, then press
+  **Start again** to go on with the next request (the one that failed is not run again; add it again if you want).
+  When the error was not the request's own (the connection or the server, the model could not be used, a rented
+  computer or OpenRouter refused), the queue pauses too, but **Start again** runs that request again.
+  When the list is done (also when you pressed **Pause** during the last request), the conversation says "The queue is
+  finished."
+- **Pause** pauses once the running task has finished; **Stop queue** stops it now and pauses. **Clear finished** takes
+  the done, stopped and failed requests off the list.
+- While the queue runs, also between two requests, everything that would start other work is refused with "The queue is
+  running. Pause it first.": typing a task, Undo, Redo, Delete, Run again, Fix this, Share my app, Check my app, Fix
+  these, Run now in Checks, batch runs and opening another project. Answering approvals and questions, notes, Stop and
+  adding to the queue keep working. A batch run and the queue never run together. Settings stay open, but the model, the
+  server address and the API key can only change once the queue is paused.
+- With a model on a rented computer or at OpenRouter, Start asks for your yes first (every time; the app checks it
+  itself). Before each request, and again where the task picks its model, the model is checked: the queue pauses if the
+  model went off this computer without that yes, or changed while it was off it.
+- The computer is kept from going to sleep while the queue runs (Windows' "prevent app suspension"); the display may
+  still turn off.
+- Up to 30 requests of up to 4,000 characters, text only (no attachments). The list is saved with the project. If the
+  app is closed while the queue runs, it opens paused ("The app was closed while the queue ran."), with the request that
+  was running marked stopped; it never carries on by itself.
+- **Known limit**: a task that ends by asking you something in its last message (rather than with the question tool)
+  counts as done, and the queue goes on with the next request.
+
+## Save to GitHub
+
+**Save to GitHub** in the top bar backs the open project up to a **private** repository under your own GitHub account.
+The app does every step itself; the model is never involved. It needs [Git for Windows](https://git-scm.com) and the
+[GitHub CLI](https://cli.github.com) (`gh`), signed in once with `gh auth login` in a terminal. Both are taken from
+the computer's PATH, never from the project folder. Git must be 2.32 or newer: the app runs it with none of your own
+git settings (no global or system config, an empty home folder for git, no hooks).
+
+- **The first save** asks for the repository's name (the project folder's name, cleaned up) and makes a new private
+  repository for it, with its wiki, issues and GitHub Actions turned off. If you already have a repository with that
+  name, pick another: the app only ever saves into a repository it made itself.
+- **Every save** shows what will be sent before anything leaves the computer: the repository (marked Private), how
+  many files and how big, what is left out, and the description of the save ("Saved from RulZ Coding Agent" and the
+  tasks since the last save). Nothing is sent until you press **Save to GitHub** there. When it's done, the
+  conversation shows a link to the repository.
+- **What is saved**: the project's files, following its own `.gitignore` files. Your own `.git` folder, if the
+  project has one, is never read or changed: the app keeps its own copy of the history in its data folder. It saves
+  one project folder: not a whole drive, your user folder, a folder that holds the app's own data, anything inside
+  Windows or Program Files, or a folder with more than 20,000 files.
+- **Always left out**: `node_modules/`, `.env`, `.env.*`, `*.env`, `.envrc`, `.dev.vars`, key and certificate
+  files (`*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `id_rsa*`, `id_ed25519*`,
+  `id_ecdsa*`), password vaults (`*.kdbx`), `.npmrc`, `.netrc`, `.pypirc`, `.yarnrc.yml`, `.git-credentials`,
+  `credentials` and `credentials.*`, `service-account*.json`, the folders `.aws/`, `.ssh/` and `.gnupg/`, Terraform
+  state and `*.tfvars`, `.venv/`, `venv/`, `__pycache__/`, `.DS_Store`, `Thumbs.db` and `.github/workflows/`
+  (workflows would run on GitHub on your Actions minutes). **Databases are never saved** (`*.db`, `*.sqlite`,
+  `*.sqlite3`): they often hold people's data and sign-ins. Names are matched the way Windows reads them, so `.env.`
+  or `.env ` (a trailing dot or space) counts as `.env`. If a `.gitignore` lets one of these back in (`!.env`), the
+  save stops rather than sending it. Folders that are git projects of their own are left out and named.
+- **What is checked**: every file that would be sent, up to the 50 MB limit, is read to its end, whatever its size.
+  Text files (UTF-8 or UTF-16) are read line by line; in binary files the readable text inside them is checked.
+  Pictures, PDFs, archives, fonts, WebAssembly, sound and video are sent after that check (the dialog lists them);
+  any other binary file stops the save. The dialog says how many files were checked.
+- **Stops the save**: files over 50 MB, folder and file links (symbolic links and junctions), a link that appears or a
+  file that changes while the save is being checked, binary files of a kind the check can't read, and anything that
+  looks like a password or key: private keys (also PGP), AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe,
+  Hugging Face, npm, SendGrid, Twilio and Azure storage keys, Google service account keys, JSON web tokens, passwords
+  in web addresses (`https://user:password@host`), and long random values given to names like `password`,
+  `secret`, `token` or `api_key`. A task title that looks
+  like it holds a key is left out of the save's description (the dialog says so). The dialog names the file and line and shows only the first 4 characters. Take the secret out (a
+  `.env` file is never sent), or press **Leave this file out**: that list is kept in the app's data, not in the
+  project, and holds at most 500 files and folders (leave out a whole folder instead).
+- **Limits of the check**: it looks for common kinds of keys, so it can't find every secret. Short or plain passwords
+  (`hunter2`, `password = summer2024`) look like any other word and are not found. Hard links (a second name for
+  the same file somewhere else on the disk) can't be told apart from ordinary files, so one inside the project is
+  sent. Long passwords made only of letters (`password = correcthorsebatterystaple`) are not found either. The app
+  checks that no folder in the project is a link just before and just after it reads the files; a program that swaps a
+  folder for a link in the few milliseconds between those checks is not caught. A secret that was already saved to
+  GitHub stays in the repository's history when you take it out later: change that password or key. Look over what
+  you save.
+- **Safe by design**: the app never makes a repository public and never forces a push. Before every push it checks
+  that the repository is still private, still the one it made (same id and name, not renamed or moved) and still
+  yours; otherwise it stops. If the repository on GitHub has changes the app didn't make, the save stops rather than
+  overwriting them. If the app's data folder was lost (a new PC), the next save carries on from what is on GitHub. If a
+  save was cut off and GitHub has anything other than the app's last save or the save it was sending, every save stops
+  until you have sorted it out on GitHub. If the project's saved repository details look damaged, the app
+  asks for a repository name again instead of using them.
+- **This computer only**: the phone can't start a save or see this dialog, and nothing else (a task, the queue, a
+  practice run, Undo, a check) runs while a save is going.
+
+## Coding practice
+
+**Coding practice** (the trophy button at the top of a project, or on the start page) measures how well the model in use
+writes small web pages on its own, so you can compare models and their settings.
+
+- **What it measures**: a built-in kit of 8 tasks. Six **build** tasks (a counter, a to-do list, a temperature
+  converter, a tip calculator, tabs, a sign-up form check) start from an empty folder; two **fix** tasks (a cart total,
+  a filter that drops the last item) start from a small page with a bug. Each task runs unattended for at most 15
+  minutes, and may only read and change files in its own folder and look at its own page (a file in that folder, never
+  an address, not even one on this computer): practice tasks can't run commands or use tool servers (whatever your
+  approval level), and skills stay off. Before grading, anything the task started and **Run my app** are stopped; if
+  they can't be, the task counts as could not grade. The app then grades the folder
+  itself, outside the project: it opens the page in a hidden window and clicks through the task's checks. A task
+  **works** or is **broken**; **could not grade** (the check window failed) and errors are shown but not counted.
+- **Scoreboard**: solved / tried for build and fix tasks and the average time per task, one line per model, settings
+  (mode, sampling, reply length, context size, your instructions; skills and tool servers off; project memory is not
+  part of it, as practice folders start empty) and kit version. Runs of different kit versions are never mixed. A run that ended early shows as **stopped**, with why.
+- **What stops a run**: **Stop after this task** or **Stop now**; the model, where it runs, the server address or its
+  settings changing during the run; the model's settings not being readable within 30 seconds; three tasks in a row failing with a
+  server or connection error; a rental or OpenRouter refusing the model; a task that does not stop within a minute of
+  its time limit; the app closing.
+- **Uses the GPU**: a run keeps the model busy the whole time, like a batch run. You choose all tasks, the build or fix
+  tasks, or one task, and 1 to 3 tries per task. Models on a rental or OpenRouter need their switch on, for every run.
+  Nothing else (a task, the queue, a batch run, a GitHub save) runs while it goes, and while it goes the practice
+  task can't be stopped, answered or changed from the project or the phone, and the settings the run depends on
+  (server, model, its load settings and mode, sampling, reply length, instructions, approval and the like) can't be
+  changed; the theme and phone access can. Stop the run in Coding practice first. The app also stays on the server
+  address the run started with: if RulZ LLM Suite stops answering there, tasks fail as server errors instead of
+  moving to another address.
+- **Folders**: each task runs in a new folder, `coding-practice\<run>\<task>-<try>` in the app's data folder
+  (`%APPDATA%\RulZ Coding Agent`), opened like a project but never added to your recent projects. **Open folder**
+  shows it. Your own project opens again when the run ends; if the app closes during a run, it opens again the next
+  time the app starts. Practice folders, with their Undo history, are deleted when the app starts 30 days after the
+  run (also the data of an old run whose folder you deleted yourself); the scores stay. Removing a run deletes its
+  folders at once (not while one of them is the open project, or a project is being opened; while folders are being
+  removed, opening or closing a project is refused). Data that can't be
+  deleted then (a locked file) is deleted at the next start. If the note of which project to reopen can't be read,
+  no run starts until you open your project yourself and delete `coding-return.json` in the app's data folder.
+- **From the phone**: the scoreboard and the runs, read only; runs start and stop on the computer.
 
 ## Phone access
 
@@ -153,10 +322,20 @@ approvals, follow the steps and changed files, run your app and undo, while ever
 Settings lists the phones connected now, and this window follows what the phone opens, closes or undoes. The app
 listens only on this computer's Tailscale address (port 7420), so only your own devices can reach it; each connection
 needs the pairing code, 10 wrong codes lock a device out for 10 minutes (also when tried side by side), web
-pages from other sites are turned away, a device can't hold more than 8 connections waiting for the code, and
+pages from other sites are turned away, a device can't hold more than 8 connections waiting for the code (16 in all), and
 **Make a new code** disconnects every phone using the old one. The phone can do what this window does, except change phone access, the RulZ LLM Suite
 address and API key, open dialogs, the browser or Explorer here. Notes added during a task, the buttons on messages,
-the agent's Plan and expert offload (MoE) are also only in this window.
+the agent's Plan, expert offload (MoE) and Save to GitHub are also only in this window.
+
+**Browse from the phone** (0.30.0): the phone's **Browse** tab lists the open project's files and shows a file's text,
+read-only. Only projects opened or created in this window at least once can be browsed (projects already in the
+recent list count); a folder opened only from the phone says to open it here once. A drive, your user folder, its
+Desktop, Documents, Downloads, Pictures, Music, Videos, OneDrive and AppData, and folders such as `.ssh` in it, are
+never browsable. Inside a project, sensitive names (`.env`, keys such as `*.pem` and `id_*`, `.ssh`, `.aws`, `.git`,
+and names with secret, credential, token or password) are listed with a lock and never shown, installed folders such
+as `node_modules` aren't opened, and files over 1 MB or that aren't text aren't shown. Since this version the phone's
+view of a task's changes also only shows files that task changed, and never sensitive names. The pairing code is
+still the key to this computer: a paired phone can start tasks and run commands here.
 
 ## Approvals
 
@@ -170,12 +349,20 @@ At every level it always asks before deleting, installing software for the whole
 touching anything outside the project folder, changing Windows settings, closing other programs, or sending
 anything to the internet (`git push`, publishing). A command with several of these risks names them all, and
 **Allow for this task** covers only those. Code that is hidden or put together while it runs (an encoded
-script that can't be decoded, `Invoke-Expression`, a downloaded program) is asked about every time; an encoded
+script that can't be decoded, `Invoke-Expression`, a downloaded program) is asked about every time, so those
+questions have no **Allow for this task** button; an encoded
 script that can be decoded is checked as what it really runs. It always refuses, with an explanation, to format
 or repartition disks, delete outside the project, edit the registry, turn off security software, shut down,
 restart or sign out of the PC, change its user accounts, or download and run scripts unchecked, however the
 command is written (quotes, escape characters,
 aliases, line breaks and encoded scripts are all seen through). Deleted files go to the Recycle Bin.
+
+Saved checks: saving one needs no approval; trying out its page the first time asks at the careful level, like the
+agent's own page checks (one question per run when the app runs them). Starting your app for them is asked like any
+command: at balanced and careful, and every time when the command has risks; it is never remembered, and **Allow
+for this task** on these questions counts only once (it never covers the agent's own commands). A start command the
+safety rules refuse never runs, and a check that needed it says it could not run. If the start script (`package.json`
+scripts, or the file the command names) changes between your yes and the start, the app is not started.
 
 The question starts on **Don't allow**, and its buttons wait a moment before they work, so a key pressed while
 typing can never approve anything. `Esc` in a dialog or menu only closes it; it stops the task only when nothing
@@ -197,8 +384,8 @@ else is open.
   When older turns are summarised and the model's last `set_plan` call goes with them, the unfinished checklist is
   given to the model again as a note, so a long task doesn't lose track of what is left. The note is taken out again
   when the task ends.
-- **Syntax check**: right after `write_file` or `edit_file`, a JavaScript (`.js`, `.cjs`, `.mjs`), Python (`.py`,
-  `.pyw`) or JSON file is checked for syntax errors, and an error (with its line) comes back with the result of the
+- **Syntax check**: right after `write_file` or `edit_file`, a JavaScript (`.js`, `.cjs`, `.mjs`), TypeScript or JSX
+  (`.ts`, `.tsx`, `.mts`, `.cts`, `.jsx`), Python (`.py`, `.pyw`), JSON or CSS file is checked for syntax errors, and an error (with its line) comes back with the result of the
   write, so the model fixes a typo at once instead of finding it a step later when the app won't start. Files are only
   parsed, never run: JSON and plain scripts inside this app, modules (`import` / `export`) by the computer's Node.js
   and Python files by the computer's Python, never by a program inside the project or on a network share. Without
@@ -206,13 +393,35 @@ else is open.
   JSON with comments (except `package.json`) and known JSON-with-comments files (`tsconfig.json`, `.vscode/`,
   `angular.json`, `biome.json` and others), JSX in a `.js` file, a web page script's own `module` or `require`,
   import attributes an older Node.js doesn't know, Python errors when the project's own `.venv` is a newer Python than
-  the one that checked, files over 1 MB and a check that takes more than 10 seconds. Other kinds of file (TypeScript,
-  HTML, CSS) are not checked.
+  the one that checked, files over 1 MB and a check that takes more than 10 seconds. TypeScript and JSX (0.28.0) are
+  parsed, never type-checked, by the TypeScript parser that comes with this app (loaded only when such a file is
+  written), and passed over when the project's own `node_modules/typescript` is newer. CSS (0.28.0; `.css` only, not
+  Sass or Less) is checked for balance only: an unclosed `{`, an extra `}`, or an unclosed comment or string. HTML is
+  not checked.
+- **Page screenshots**: when the model can see images, `check_page` takes a `screenshot` option (absent from its tools and
+  prompt otherwise). The picture is taken after the page's steps, scaled to at most 1,280 pixels, and comes back in one
+  message after the step's tool results. Only the newest screenshot of a task is sent to the model; older ones are
+  deleted from disk and become text. "Check my app" and saved checks take none.
 - **Checking pages**: `check_page` opens a local address (`localhost`) or an HTML file in the project in a hidden,
   sandboxed window with its own throwaway storage. It reports script errors, files that failed to load, and the text,
   buttons and fields the page shows, so the agent sees a broken or empty page that a server log wouldn't reveal.
   Internet addresses are refused, the page can't leave its own server or the project folder, and downloads,
-  pop-ups and permission requests (camera, notifications, …) are blocked.
+  pop-ups and permission requests (camera, notifications, …) are blocked. With `actions` the agent also tries the
+  page out in that window, in one call: up to 20 steps (click, type, select, press a key, wait, reload), naming
+  buttons and fields by the labels the report lists (`Delete #2` or `Delete near "milk"` when several share one).
+  The report says what each step did, stops at the first one that fails (a hidden, disabled or covered button),
+  lists errors after each step, and shows what text appeared or went away. Typing works with React fields; `alert`,
+  `confirm` and `prompt` are answered (OK, or the default text) without showing anything; links and windows that
+  would leave the app (redirects and frames included) are reported; and the page may send data (anything but
+  GET/HEAD) only to its own server or other servers on this computer. While it tries the page out, the page's own
+  requests that send data to the internet (fetch, forms, beacons, WebSockets) are blocked; pictures, styles
+  and scripts from the web still load. WebRTC is refused in the page and in its frames, and as a backup the window
+  allows no direct UDP for WebRTC. Service workers are refused and cleared after the check, and between checks the
+  check window keeps blocking anything that would send data to the internet, so nothing left behind can. A whole check,
+  steps included, takes at most 60 seconds. At the
+  **careful** level the agent asks before clicking and typing in the page (its own **Allow for this task**,
+  separate from file changes); after a try-out the task's changed files are checked again, since a local server
+  may save what a click sends it.
 - **Tool servers (MCP)**: read from `%APPDATA%\RulZ LLM Suite\mcp.json` (the same `mcpServers` format as Cursor and
   LM Studio). REA alone has 207 tools, about 240K tokens of descriptions, so none are sent up front: when a server
   is set up, the model gets `find_tools` (keyword search) and `load_tools`, and loaded tools are offered from the
@@ -234,6 +443,14 @@ else is open.
 - **Loop guard**: the same call three times in a row, five failures in a row, or the step limit (40 by default)
   pauses the task and asks you whether to keep going, try another way, or stop (at the step limit only keep
   going or stop).
+- **Get help from another model**: when the loop guard pauses a task (not at the step limit), the pause also offers
+  the other models of the model list. The one you pick carries on this task from where it is: the app loads it, reads
+  its context length and whether it sees pictures, tidies up the history if it has less room, and notes "Switched to
+  ... for the rest of this task." Your model setting is not changed, so the next task uses it again. A model on a
+  rented computer or at OpenRouter (which costs money) shows the same warning as the model list and needs your yes;
+  the app checks that yes itself, whatever the screen sends. If the model can't be loaded, the task stays with its
+  first model (loaded again if needed) and asks again. A recorded task stops recording at the switch, so a training
+  sample never mixes two models. Not offered in batch runs, practice tasks or **Check my app**.
 - **Context**: requests stay under ~80% of the model's context. Older tool results are shortened first; if that
   isn't enough, older turns are summarised. The system prompt and the current task are never dropped. Sizes are
   estimated at 3.2 characters per token, then corrected after every reply by the exact count llama.cpp reports
@@ -279,7 +496,7 @@ runs the suite's Apps workflow, which builds the installer and attaches it to a 
 
 ## Later
 
-Not in version 1: several agents at once, cloud models, web browsing, image input, a built-in code editor, git
+Not in version 1: several agents at once, models of your own in the cloud (only the ones RulZ LLM Suite lists), web browsing, image input, a built-in code editor, git
 branches, publishing apps, plug-ins.
 
 ## License

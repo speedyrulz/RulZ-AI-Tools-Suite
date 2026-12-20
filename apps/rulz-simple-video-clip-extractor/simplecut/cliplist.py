@@ -237,6 +237,7 @@ class ClipList:
         self.entries: list[ClipEntry] = []
         self.dropped = 0       # stored entries load() could not use
         self.replaced = False  # load() found a list made for another file of this name
+        self.unreadable = False   # load() found a stored list it could not read at all
         self.save_error = ""   # why the last save() failed ('' when it worked)
         # load() left something of the stored file out: the next save() keeps that file as
         # "<name>.old" instead of writing over the only copy.
@@ -246,6 +247,9 @@ class ClipList:
         """What load() could not bring back, for the status bar ('' when everything was read)."""
         if self.replaced:
             return "the clip list stored for this video belongs to another version of the file and was not loaded"
+        if self.unreadable:
+            return ("the clip list stored for this video could not be read; it will be kept as "
+                    f"{store_path(self.video)}.old when the list is next saved")
         if self.dropped:
             n = self.dropped
             return (f"{n} stored clip{'s' if n != 1 else ''} could not be read and "
@@ -266,9 +270,12 @@ class ClipList:
         try:
             with open(store_path(video), encoding="utf-8") as f:
                 d = json.load(f)
-        except (OSError, ValueError):
-            return lst
+        except FileNotFoundError:
+            return lst   # (nothing kept for this video yet)
+        except (OSError, ValueError, RecursionError):
+            d = None     # damaged, locked or not readable: the next save() keeps it (as .old)
         if not isinstance(d, dict) or d.get("kind") != LIST_KIND or not isinstance(d.get("clips"), list):
+            lst.unreadable = lst._keep_old = True
             return lst
         stamp, meta = lst.stamp, d.get("video")
         try:
@@ -295,9 +302,13 @@ class ClipList:
         self.save_error = ""
         try:
             if self._keep_old:
-                self._keep_old = False
                 if os.path.exists(path):
                     os.replace(path, path + ".old")
+                    try:
+                        os.utime(path + ".old")   # (its age counts from now: clean_store keeps it STALE_DAYS)
+                    except OSError:
+                        pass
+                self._keep_old = False   # (only once it is set aside: a failed rename is tried again)
             if not self.entries:
                 if os.path.exists(path):
                     os.remove(path)
@@ -431,6 +442,11 @@ class BatchExport(QObject):
         self._saved = self._failed = self._count = 0
         self._cancelling = False
         self.first_failure = ""    # of the last run: the first failed clip's message
+        self.save_error = ""       # of the last run: why the clip list first could not be saved
+        # (key, RepairExport) of the last clip with a distortion repair: the next clip with the
+        # same repair on the same frames takes its remap tables instead of building them again
+        # (seconds per clip at 4K). Held only while the run goes on: the tables are big.
+        self._repair_reuse = None
 
     @property
     def running(self) -> bool:
@@ -478,8 +494,30 @@ class BatchExport(QObject):
     # ---- internals
     def _start_run(self):
         self._saved = self._failed = self._count = 0
-        self.first_failure = ""
+        self.first_failure = self.save_error = ""
         self._next()
+
+    def _save(self, it: _Item):
+        """Store the list's statuses; the first failure of the run is kept for its report."""
+        if not it.clips.save() and not self.save_error:
+            self.save_error = it.clips.save_error or "the clip list could not be saved"
+
+    def _shared_repair(self, info: VideoInfo, e: ClipEntry, rx):
+        """The previous clip's repair export in place of rx when it does exactly the same (same
+        settings, frame size and orientation), or a new one on its pipeline when only the
+        clip's own rotation or flip differs. Either way its remap tables are built only once."""
+        if rx is None:
+            self._repair_reuse = None
+            return None
+        key = (json.dumps(e._repair_dict(), sort_keys=True), info.width, info.height, info.rotation)
+        prev = self._repair_reuse
+        if prev is not None and prev[0] == key:
+            old = prev[1]
+            if (old.rotation, old.flip) == (rx.rotation, rx.flip):
+                return old
+            rx = RepairExport(old.state, rx.rotation, rx.flip, rx.source_rotation, rx.coded_size)
+        self._repair_reuse = (key, rx)
+        return rx
 
     def _next(self):
         while self._queue:
@@ -490,6 +528,7 @@ class BatchExport(QObject):
                 if not os.path.isfile(it.info.path):
                     raise ValueError("The source video is no longer there.")
                 s = entry_settings(it.info, e, it.base, it.allow_lossless)
+                s.repair = self._shared_repair(it.info, e, s.repair)
                 out = entry_output_path(it.info, e, s, it.out_dir)
                 self._job = make_export_job(it.info, e.start, e.end, out, s, self)
             except Exception as err:  # noqa: BLE001 - whatever stops one clip must not stop the rest
@@ -511,6 +550,7 @@ class BatchExport(QObject):
 
     def _finish_run(self, cancelled: bool):
         self._item = None
+        self._repair_reuse = None   # (frees the remap tables)
         self._cancelling = False
         self.changed.emit()
         self.finished.emit(self._saved, self._failed, cancelled)
@@ -524,7 +564,7 @@ class BatchExport(QObject):
         self._failed += 1
         if not self.first_failure:
             self.first_failure = message
-        it.clips.save()
+        self._save(it)
 
     def _on_progress(self, f: float):
         if self._item is not None:
@@ -544,7 +584,7 @@ class BatchExport(QObject):
             # is kept rather than deleted and written again later)
             e.status, e.out_path, e.error = DONE, self._out, getattr(job, "warning", "") or ""
             self._saved += 1
-            it.clips.save()
+            self._save(it)
             self.exported.emit(self._out)
         elif cancelled:
             _remove(self._out)   # no half-written clip left behind
@@ -568,6 +608,7 @@ class ClipListPanel(QFrame):
     resetRequested = Signal(object)     # list of entries: export them again
     exportRequested = Signal()
     clearRequested = Signal()
+    framesRequested = Signal(object)    # list of entries: write every frame as PNG (status untouched)
 
     COLUMNS = ("#", "In", "Out", "Length", "Applied", "Status")
 
@@ -695,6 +736,9 @@ class ClipListPanel(QFrame):
         a_go = m.addAction("Go to clip")
         a_again = m.addAction("Export again")
         a_again.setEnabled(any(e.status in (DONE, FAILED) for e in sel))
+        a_frames = m.addAction("Export frames as PNG")
+        a_frames.setToolTip("Every frame of the selected clips as PNGs, a folder each, with each clip's own "
+                            "picture settings; the clips' export status stays as it is")
         a_remove = m.addAction("Remove")
         a_remove.setEnabled(any(e.status != RUNNING for e in sel))
         chosen = m.exec(self.tree.viewport().mapToGlobal(pos))
@@ -703,5 +747,7 @@ class ClipListPanel(QFrame):
                 self.goRequested.emit(clicked)
         elif chosen is a_again:
             self.resetRequested.emit(sel)
+        elif chosen is a_frames:
+            self.framesRequested.emit(sel)
         elif chosen is a_remove:
             self.removeRequested.emit(sel)

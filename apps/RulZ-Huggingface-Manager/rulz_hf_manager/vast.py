@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import copy
 import fnmatch
 import json
 import os
@@ -20,12 +21,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -536,6 +538,61 @@ class Remote:
         return self.call('info', timeout=60)
 
 
+# The transfer list, shared by the page tabs of one instance: each tab's timer asks for it every 5 s, and with N tabs
+# open that would be N ssh calls every 5 s to the same machine. Keyed by address (host, port, user), so an instance
+# that moved never gets the result of its old address. Only successes are kept.
+JOBS_SHARE_SECONDS = 4.5
+_jobs_lock = threading.Lock()
+# key -> {'at': done and 'start': started (monotonic), 'result': dict | None, 'call': the running Future | None}
+_jobs_shared: dict[tuple, dict] = {}
+
+
+def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
+    """The instance's transfer list (``Remote.call('jobs')``), blocking: run it in a worker thread. ``fresh=False``
+    (a timer refresh) reuses a result fetched less than JOBS_SHARE_SECONDS ago, or waits for a call that is already
+    running, instead of starting an ssh call. ``fresh=True`` (the user or an action asked) always makes a new call
+    that starts now, never joins an earlier one, and its result refreshes the shared entry."""
+    key = (conn.host.lower(), int(conn.port), conn.user)
+    mine: Future = Future()
+    with _jobs_lock:
+        started = time.monotonic()
+        for k in [k for k, e in _jobs_shared.items() if e['call'] is None and started - e['at'] > 60]:
+            del _jobs_shared[k]
+        entry = _jobs_shared.setdefault(key, {'at': 0.0, 'start': 0.0, 'result': None, 'call': None})
+        if not fresh:
+            if entry['call'] is not None:
+                joined = entry['call']
+            elif entry['result'] is not None and started - entry['at'] < JOBS_SHARE_SECONDS:
+                return copy.deepcopy(entry['result'])
+            else:
+                joined = None
+        else:
+            joined = None
+        if joined is None:
+            entry['call'] = mine
+    if joined is not None:
+        return copy.deepcopy(joined.result())
+    try:
+        result = Remote(conn).call('jobs', timeout=timeout)
+    except BaseException as e:
+        with _jobs_lock:
+            if entry['call'] is mine:
+                entry['call'] = None
+            # What was kept may be from before an action (a Cancel whose fresh look failed): no tab reuses it now,
+            # and an older call still running cannot put it back.
+            if started >= entry['start']:
+                entry['start'], entry['result'] = started, None
+        mine.set_exception(e)
+        raise
+    with _jobs_lock:
+        if entry['call'] is mine:
+            entry['call'] = None
+        if started >= entry['start']:  # a slower, older call finishing after a newer one does not overwrite it
+            entry['start'], entry['at'], entry['result'] = started, time.monotonic(), result
+    mine.set_result(result)
+    return copy.deepcopy(result)
+
+
 def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
     """Look the instance up on vast.ai again and return the first route that answers. The new address is saved as the
     attached one only when this instance is the attached one: following a transfer on another instance (attached
@@ -961,6 +1018,10 @@ class PlanItem:
     # Xet files) or the git blob id (plain git files). None when unknown (buckets, plans from before 1.8.3).
     sha256: str | None = None
     blob_id: str | None = None
+    # The commit the file was listed at (repo sources, layouts other than the cache one): the instance fetches this
+    # commit, not whatever the branch holds by then. ``rev`` stays the branch, so the same file planned at two
+    # commits is still one file.
+    commit: str | None = None
 
 
 def _identity(i: PlanItem) -> tuple:
@@ -1009,19 +1070,35 @@ def split_patterns(text: str | None) -> list[str]:
     return [p.strip() for p in re.split(r'[,;\s]+', text or '') if p.strip()]
 
 
-Checksum = dict[str, str | None]  # {'sha256': ..., 'blob_id': ...}, either or both None
+Checksum = dict[str, str | None]  # {'sha256': ..., 'blob_id': ...} (either or both None), plus 'commit' when pinned
 
 
-def _checksum(sha256: str | None = None, blob_id: str | None = None) -> Checksum:
-    return {'sha256': sha256, 'blob_id': blob_id}
+def _checksum(sha256: str | None = None, blob_id: str | None = None, commit: str | None = None) -> Checksum:
+    out: Checksum = {'sha256': sha256, 'blob_id': blob_id}
+    if commit:
+        out['commit'] = commit
+    return out
+
+
+def _listing_commit(source: Source) -> str | None:
+    """The commit a repo source's branch points at now (None for a bucket, or when the Hub does not say). A plan lists
+    its files at this commit and the instance fetches it, so a commit made in between cannot mix two versions."""
+    if source.kind == 'bucket':
+        return None
+    try:
+        sha = hub.open_fs(source.kind, source.repo_id, source.revision).revision_sha()  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001  (the listing that follows raises the real problem)
+        return None
+    return sha if isinstance(sha, str) and sha else None
 
 
 def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
     """(path in repo, size, path relative to the selection, checksum) for every file the source covers."""
-    fs = hub.open_fs(source.kind, source.repo_id, source.revision)
+    commit = _listing_commit(source)
+    fs = hub.open_fs(source.kind, source.repo_id, commit or source.revision)
     if source.whole:
         files = fs.list_files('')
-        return [(f.path, int(f.size or 0), f.path, _checksum(f.sha256, f.blob_id)) for f in files]
+        return [(f.path, int(f.size or 0), f.path, _checksum(f.sha256, f.blob_id, commit)) for f in files]
     # Files picked in the browser come with sizes; a pasted link does not, and may even name a folder.
     unknown = [p for p in source.paths if p not in source.dirs]
     info = _paths_info(fs, unknown) if unknown else {}
@@ -1034,11 +1111,11 @@ def list_source_files(source: Source) -> list[tuple[str, int, str, Checksum]]:
     out: list[tuple[str, int, str, Checksum]] = []
     for p in source.paths:
         if p in dirs:
-            out += [(f.path, int(f.size or 0), _relative(f.path, source), _checksum(f.sha256, f.blob_id))
+            out += [(f.path, int(f.size or 0), _relative(f.path, source), _checksum(f.sha256, f.blob_id, commit))
                     for f in fs.list_files(p)]
         else:
             size, checksum = info[p]
-            out.append((p, int(size or 0), _relative(p, source), checksum))
+            out.append((p, int(size or 0), _relative(p, source), {**checksum, 'commit': commit} if commit else checksum))
     return out
 
 
@@ -1095,7 +1172,9 @@ def build_plan(sources: list[Source], layout: str, include: list[str] | None = N
                 filtered += 1
                 continue
             items.append(PlanItem(src.kind, src.repo_id, src.revision, path, size, layout_dest(src, rel, layout),
-                                  sha256=checksum.get('sha256'), blob_id=checksum.get('blob_id')))
+                                  sha256=checksum.get('sha256'), blob_id=checksum.get('blob_id'),
+                                  # the cache layout keeps the branch: a download by commit writes no refs/<branch>
+                                  commit=None if layout == 'cache' else checksum.get('commit')))
     unique: dict[tuple, PlanItem] = {}  # a repo and one of its folders in the basket list a file twice
     for i in items:
         unique.setdefault((*_identity(i), i.dest), i)
@@ -1125,6 +1204,15 @@ def hf_token() -> str:
     return hub.configured_token() or hub.external_token() or ''
 
 
+def _job_item(i: PlanItem) -> dict:
+    """A plan item as the instance gets it: ``rev`` is the commit the file was planned at, when there is one."""
+    item = asdict(i)
+    commit = item.pop('commit', None)
+    if commit:
+        item['rev'] = commit
+    return item
+
+
 def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, send_token: bool,
                    workers: int = 4) -> dict:
     """Hand the plan to the instance ``conn`` reaches (the one the Send dialog showed). The Hugging Face token goes
@@ -1139,7 +1227,7 @@ def start_transfer(plan: Plan, dest: str, layout: str, title: str, conn: Conn, s
                         'Pick "Keep the repo\'s folders" or "In a new folder named after the repo".')
     _refuse_if_switched(conn, 'nothing was sent', 'Open Send again.')
     job = {'title': title, 'dest': dest, 'mode': layout, 'workers': workers,
-           'items': [asdict(i) for i in plan.items]}
+           'items': [_job_item(i) for i in plan.items]}
     token = hf_token() if send_token is True else ''
     return Remote(conn).call('start', timeout=120, job=job, token=token, source=runner_source())
 

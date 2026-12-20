@@ -12,7 +12,7 @@ import { SETTINGS_HREF } from './route'
 import { getRentLock, searchOffers, setRentLock, useRentLock } from './useGpus'
 import {
   bucketCheckText, bucketValid, hfSignInNote, type HfState,
-  blockerText, chooseOfferGate, clampIdle, isRentTarget, fmtBytes, initialChoice, instanceGate, instanceNote, instanceTitle, isFinalResult, postSend, rentGateForSend, sendBlocked,
+  blockerText, chooseOfferGate, clampIdle, isRentTarget, timerLine, fmtBytes, initialChoice, instanceGate, instanceNote, instanceTitle, isFinalResult, postSend, rentGateForSend, sendBlocked,
   sendCalls, sendResult, sendRoute, type InstancePreviewTarget, type SendChoice, type SendPreview, type SendResult, type SendTarget, type SendTargets
 } from './sendModel'
 import { SendCard } from './SendProgress'
@@ -325,6 +325,7 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
   const t = p.target
   const rentTarget = isRentTarget(t) ? t : null
   // The server's upload_text already names the assumed speed ("... at 100 Mbit/s ..."): say it once.
+  const timer = timerLine(p, c)
   const uploadsLine = useMemo(() => p.upload_text || (p.assumed_mbps && (p.datasets_upload_bytes || p.files_bytes) ? `Speed assumed: about ${p.assumed_mbps} Mbit/s.` : ''), [p])
   return (
     <div className="sd-prev">
@@ -401,6 +402,9 @@ function PreviewStage({ p, c, onChange, blocked, result, local }: { p: SendPrevi
           )}
         </div>
         {p.after.note && <p className="rz-faint sd-small">{p.after.note}</p>}
+        {timer && (timer.warn
+          ? <ul className="sd-warn" role="status" data-timer="warn"><li><I.Warn className="rz-icon" aria-hidden /><span><b>No start-up timer.</b> {timer.text}</span></li></ul>
+          : <p className="rz-faint sd-small" data-timer="info">{timer.text}</p>)}
         {p.after.options.filter((o) => !o.available && o.why).map((o) => <p key={o.key} className="rz-faint sd-small">{o.label}: {o.why}</p>)}
       </section>
 

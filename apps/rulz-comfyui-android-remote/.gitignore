@@ -1,0 +1,17 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+*.apk
+*.aab
+
+# Real workflows, prompts and node definitions pulled from a live server (private; see fixtures/README.md)
+fixtures/local/
+
+# Local agent instructions, not part of the project
+AGENTS.md
+CLAUDE.md

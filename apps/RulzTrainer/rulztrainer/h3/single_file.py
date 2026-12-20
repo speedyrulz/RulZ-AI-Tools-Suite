@@ -375,6 +375,39 @@ def load_audio_encoder_file(path: str | Path, config: dict | None = None):
     return model.eval().requires_grad_(False), mean.float(), std.float()
 
 
+AUDIO_CONSTANT_BUFFERS = ("filter", "zero_k_bias")  # kaiser-window filters and an all-zero bias: built, not learned
+
+
+def load_audio_vae_file(path: str | Path, config: dict | None = None):
+    """diffusers' AutoencoderKLMiniMaxH3Audio complete (encoder, decoder and their projections) from Comfy-Org's file
+    (fp32, CPU), and the latents_mean / latents_std it normalizes with. Unlike load_audio_encoder_file (the silence
+    latent's, which leaves the decoder unbuilt and loads non-strictly) every weight of the encoder and the decoder
+    must be in the file: a vocoder with random weights hisses where it should raise. Only the constant buffers the
+    model builds itself (AUDIO_CONSTANT_BUFFERS) may be absent."""
+    try:
+        from diffusers import AutoencoderKLMiniMaxH3Audio
+    except ImportError as e:
+        raise ImportError("MiniMax H3's audio VAE needs diffusers 0.41 or later") from e
+    state = read_state(path, torch.float32)
+    meta = file_metadata(path).get("minimax_h3_audio_vae")
+    mean = state.pop("latents_mean", None)
+    std = state.pop("latents_std", None)
+    if (mean is None or std is None) and meta:
+        info = json.loads(meta)
+        mean, std = torch.tensor(info["latents_mean"]), torch.tensor(info["latents_std"])
+    if mean is None or std is None:
+        raise ValueError(f"{Path(path).name}: no audio latents_mean / latents_std")
+    model = AutoencoderKLMiniMaxH3Audio(**(config or {}))  # on the CPU, its constant buffers built
+    want = list(model.state_dict())
+    found = audio_original_to_diffusers(state, want)
+    missing = sorted(k for k in set(want) - set(found) if k.rsplit(".", 1)[-1] not in AUDIO_CONSTANT_BUFFERS)
+    if missing:
+        raise ValueError(f"{Path(path).name} is not a complete MiniMax H3 audio VAE (missing {len(missing)} "
+                         f"weights, such as {missing[:3]})")
+    model.load_state_dict(found, strict=False)
+    return model.float().eval().requires_grad_(False), mean.float(), std.float()
+
+
 # ---------------------------------------------------------------- text encoder (Qwen3-VL-32B, 50 layers, text only)
 
 TE_PREFIXES = ("model.language_model.", "language_model.", "text_encoders.qwen3vl_32b.transformer.model.", "model.")

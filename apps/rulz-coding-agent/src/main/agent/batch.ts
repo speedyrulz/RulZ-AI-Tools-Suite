@@ -37,10 +37,17 @@ export class BatchStore {
 
   /** Reads the file once. Nothing is running when it is first read: a run still marked so was cut off. */
   load(): Promise<void> {
-    this.loaded ??= readJson<unknown>(this.path, []).then((raw) => {
-      const list = Array.isArray(raw) ? raw.filter(isRun) : []
-      this.runs = list.map(settleRun).sort((a, b) => b.createdAt - a.createdAt)
-    })
+    this.loaded ??= readJson<unknown>(this.path, []).then(
+      (raw) => {
+        const list = Array.isArray(raw) ? raw.filter(isRun) : []
+        this.runs = list.map(settleRun).sort((a, b) => b.createdAt - a.createdAt)
+      },
+      (err: unknown) => {
+        // A failed read isn't kept: the next call reads the file again instead of failing until restart.
+        this.loaded = null
+        throw err
+      }
+    )
     return this.loaded
   }
 
@@ -102,6 +109,8 @@ export interface BatchDeps {
    */
   model?: () => ModelChoice
   broadcast: (state: BatchState) => void
+  /** Throws when something else holds the lock (the queue, a coding practice run, a save to GitHub); checked again after the last await of start(). */
+  othersIdle?: () => void
   /** Milliseconds in a "minute per task"; tests make it small. */
   msPerMinute?: number
   now?: () => number
@@ -200,6 +209,7 @@ export class BatchRunner {
     if (!items.length) throw new Error('No tasks match.')
     // The overview took a moment: check again that nothing else got in.
     if (this.activeId) throw new Error('A batch run is already going.')
+    this.deps.othersIdle?.()
     if (session.isRunning || this.deps.session() !== session) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     const run: BatchRun = {
       id: randomUUID(),
@@ -409,7 +419,7 @@ export class BatchRunner {
 }
 
 /** Model replies that called tools, in the task's part of the conversation. */
-function toolRounds(session: ProjectSession, task: TaskRecord): number {
+export function toolRounds(session: ProjectSession, task: TaskRecord): number {
   const msgs = session.data.messages
   let start = -1
   for (let i = msgs.length - 1; i >= 0; i--) {
@@ -423,7 +433,7 @@ function toolRounds(session: ProjectSession, task: TaskRecord): number {
 }
 
 /** Why a task ended without a grade: the last error (or warning) the conversation shows for it. */
-function lastProblem(session: ProjectSession, task: TaskRecord): string {
+export function lastProblem(session: ProjectSession, task: TaskRecord): string {
   const notices = session.data.timeline.filter((i) => i.kind === 'notice' && i.taskId === task.id)
   const pick = [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'error') ?? [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'warn')
   const text = pick?.kind === 'notice' ? pick.text : ''

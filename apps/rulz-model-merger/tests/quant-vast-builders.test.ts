@@ -60,8 +60,13 @@ describe('vast helpers', () => {
     expect(wslEnv(undefined, { WSLENV: 'OLD/p' }).WSLENV).toBe('OLD/p')
   })
 
-  it('rentalEnv passes only the keys that are set', () => {
-    expect(rentalEnv({ VAST_API_KEY: 'k1234567', HF_TOKEN: null, CIVITAI_TOKEN: '' })).toEqual({ env: { VAST_API_KEY: 'k1234567' }, wslenv: ['VAST_API_KEY/u'] })
+  it('rentalEnv always passes all three names, a key that is not set as an empty string', () => {
+    // An absent name would let mqo's load_secrets read that token from its own .env file and send it to the machine.
+    expect(rentalEnv({ VAST_API_KEY: 'k1234567', HF_TOKEN: null, CIVITAI_TOKEN: '' })).toEqual({
+      env: { VAST_API_KEY: 'k1234567', HF_TOKEN: '', CIVITAI_TOKEN: '' },
+      wslenv: ['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u']
+    })
+    expect(rentalEnv({})).toEqual({ env: { VAST_API_KEY: '', HF_TOKEN: '', CIVITAI_TOKEN: '' }, wslenv: ['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'] })
   })
 
   it('masks every line that holds a stored key of 4 or more characters', () => {

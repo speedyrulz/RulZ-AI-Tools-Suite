@@ -4,12 +4,14 @@ import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { breakersToText, textToBreakers, textToWords } from '@shared/variety'
 import { modeSampling } from '@shared/modes'
-import type { SamplerSupport } from '@shared/cloud'
+import { isCloudModelId, type SamplerSupport } from '@shared/cloud'
+import { describedTools } from '@shared/tools'
 import { REASONING_EFFORTS, type ReasoningEffort, type SamplingParams } from '@shared/types'
 import { useApp } from '../../stores/app'
 import { useChat } from '../../stores/chat'
 import { modeDefaultsOf, useModels } from '../../stores/models'
 import { effectiveToolMode, findTool, tokensOf, useMcp } from '../../stores/mcp'
+import { useRag } from '../../stores/rag'
 import { NOT_SUPPORTED, supportsOf } from '../../lib/cloud'
 import { textToStops } from '../../lib/auditHelpers'
 import { formatCompact } from '../../lib/format'
@@ -294,6 +296,66 @@ export function VarietyFields({
 }
 
 const NO_TOOLS: string[] = []
+const NO_FOLDERS: string[] = []
+
+function TokenProbsSection() {
+  const on = useChat((s) => !!s.current?.tokenProbs)
+  const hasChat = useChat((s) => !!s.current)
+  const mutate = useChat((s) => s.mutateCurrent)
+  const toolsOn = useApp((s) => !!s.settings?.toolsEnabled)
+  return (
+    <Section title="Token probabilities">
+      <Field
+        inline
+        label="Keep each token's probability"
+        hint="Click the % button under a reply to see how sure the model was of each token, its other picks, and go on from one of them. Models on this PC and rentals only; not while tools are on."
+      >
+        <Switch disabled={!hasChat} checked={on} onCheckedChange={(v) => mutate((c) => ({ ...c, tokenProbs: v || undefined }))} />
+      </Field>
+      {on && toolsOn && <div className="text-[11px] text-warn-text">Tools are on: a reply that offers the model tools keeps no probabilities (llama-server sends none with tools).</div>}
+    </Section>
+  )
+}
+
+function DocumentsSection() {
+  const folders = useRag((s) => s.folders)
+  const attached = useChat((s) => s.current?.ragFolders ?? NO_FOLDERS)
+  const hasChat = useChat((s) => !!s.current)
+  const mutate = useChat((s) => s.mutateCurrent)
+  const setPage = useApp((s) => s.setPage)
+  const model = useApp((s) => s.settings?.rag?.embeddingModelId)
+  const toggle = (id: string, on: boolean): void =>
+    mutate((c) => {
+      const next = (c.ragFolders ?? []).filter((x) => x !== id && folders.some((f) => f.id === x))
+      if (on) next.push(id)
+      return { ...c, ragFolders: next.length ? next : undefined }
+    })
+  return (
+    <Section
+      title="Document folders"
+      action={
+        <button className="text-[11px] text-muted hover:text-accent" onClick={() => setPage('settings')}>
+          Manage
+        </button>
+      }
+    >
+      {!folders.length ? (
+        <div className="text-[11px] text-muted">Add folders of notes, PDFs or code in Settings ▸ Document folders; then tick them here and each message gets their most relevant parts.</div>
+      ) : (
+        <div className="space-y-1">
+          {folders.map((f) => (
+            <label key={f.id} className="flex items-center gap-2 text-[13px]" title={f.path}>
+              <input type="checkbox" disabled={!hasChat} checked={attached.includes(f.id)} onChange={(e) => toggle(f.id, e.target.checked)} />
+              <span className="min-w-0 flex-1 truncate">{f.name}</span>
+              <span className="shrink-0 text-[11px] text-faint">{f.state === 'indexing' ? 'indexing…' : f.state === 'error' ? 'error' : `${f.chunks} parts`}</span>
+            </label>
+          ))}
+          {!model && attached.length > 0 && <div className="text-[11px] text-warn-text">Choose an embedding model in Settings ▸ Document folders.</div>}
+        </div>
+      )}
+    </Section>
+  )
+}
 
 function ToolsSection() {
   const settings = useApp((s) => s.settings)
@@ -301,6 +363,7 @@ function ToolsSection() {
   const setPage = useApp((s) => s.setPage)
   const servers = useMcp((s) => s.servers)
   const activeTools = useChat((s) => s.current?.activeTools ?? NO_TOOLS)
+  const conversation = useChat((s) => s.current)
   const mutate = useChat((s) => s.mutateCurrent)
   if (!settings) return null
   const disabled = new Set(settings.disabledTools)
@@ -308,6 +371,10 @@ function ToolsSection() {
   const tools = connected.flatMap((s) => s.tools).filter((t) => !disabled.has(t.qualifiedName)).length
   const mode = effectiveToolMode()
   const loaded = activeTools.filter((n) => findTool(n))
+  // Models run by llama-server get tools loaded later described in the chat; only the others count against the budget.
+  const described = conversation && !isCloudModelId(conversation.modelId ?? '') ? describedTools(conversation.messages) : null
+  const listed = described ? loaded.filter((n) => !described.has(n)) : loaded
+  const describedCount = loaded.length - listed.length
   return (
     <Section
       title="Tools (MCP)"
@@ -324,7 +391,7 @@ function ToolsSection() {
         <div className="text-[11px] text-faint">
           {mode === 'all'
             ? 'All enabled tools are described to the model.'
-            : `On demand: the model loads tools as it needs them (≈${formatCompact(tokensOf(loaded))} of ${formatCompact(settings.toolBudgetTokens)} tokens used).`}
+            : `On demand: the model loads tools as it needs them (≈${formatCompact(tokensOf(listed))} of ${formatCompact(settings.toolBudgetTokens)} tokens used${describedCount ? `, not counting ${describedCount} described in the chat` : ''}).`}
         </div>
       )}
       {mode === 'dynamic' && (
@@ -488,6 +555,10 @@ export function InferencePanel() {
           <Textarea rows={8} className="font-mono text-xs" value={s.jsonSchema} onChange={(e) => setS('jsonSchema', e.target.value)} />
         )}
       </Section>
+
+      <TokenProbsSection />
+
+      <DocumentsSection />
 
       <Section title="Context">
         <Field label="When the chat outgrows the context">

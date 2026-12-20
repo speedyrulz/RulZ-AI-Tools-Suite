@@ -19,5 +19,5 @@
     }
   },
   "include": ["electron.vite.config.ts", "vitest.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "tests/**/*"],
-  "exclude": ["tests/quant-store.test.ts"]
+  "exclude": ["tests/quant-store.test.ts", "tests/extract-ui-store.test.ts", "tests/scores-ui-store.test.ts", "tests/diffmap-ui-store.test.ts", "tests/queue-ui-store.test.ts"]
 }

@@ -51,7 +51,7 @@
   ]
  },
  "audio_loss_weight": {
-  "long": "**Audio loss weight** (`audio_loss_weight`) is for LTX-2.3 and LTX-2.5 only. It is the weight of the audio loss on clips with sound: `loss = video + audio_loss_weight x audio`. Default 1.0, minimum 0, in steps of 0.1. `0` trains video only: the sound is still cached, but a batch with sound trains as a silent one.\n\nClips without a sound track, clips in **Spread over the whole video** mode, and pictures train video only and leave the audio layers untouched. The dataset log reports `Clips with sound: N of M`.",
+  "long": "**Audio loss weight** (`audio_loss_weight`) is for LTX-2.3, LTX-2.5 and MiniMax H3. It is the weight of the audio loss on clips with sound: `loss = video + audio_loss_weight x audio`. Default 1.0, minimum 0, in steps of 0.1. `0` trains video only: the sound is still cached, but a batch with sound trains as a silent one.\n\nClips without a sound track, clips in **Spread over the whole video** mode, and pictures train video only and leave the audio layers untouched. The dataset log reports `Clips with sound: N of M`.\n\nOn MiniMax H3 the weight also applies to sound recordings (see Voices and sound in the MiniMax H3 topic). At `0` an H3 clip trains on silence as before and recordings are left out. H3 sound is experimental and has not been tested on the real weights.",
   "topics": [
    "datasets",
    "ltx-2-5",
@@ -726,13 +726,19 @@
   ]
  },
  "holdout_images": {
-  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. A held-out photo that nearly matches a training photo is not unseen. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and cannot be combined with resolution step-up. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. To hold out a share of the photos instead of a fixed number, use [Or hold out N% of photos](setting:holdout_percent); the two cannot both be set. A held-out photo that nearly matches a training photo is not unseen. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "holdout_percent": {
+  "long": "Experimental. Holds out a share of the photos instead of a fixed number: the same photos, spread evenly through the set by file name, kept out of training with every crop made from them and swept like [Hold out N photos](setting:holdout_images). The count is the percentage of the set's photos, but at least 10 photos and never more than a fifth of the set, so a set under 50 photos holds out a fifth (fewer than 10), and 12% of 140 photos is 17. Default: 0 (off). From 0 to 20. Needs at least 10 photos. Cannot be set together with Hold out N photos; the run log says how many photos were held out. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
   "topics": [
    "likeness-probes"
   ]
  },
  "holdout_patience": {
-  "long": "Ends training when the held-out subject score has not improved for this many sweeps in a row. Default: 0, which never stops. With two or three held-out photos that score rests on very few pictures, so a small number can stop a run too early. Off during a race (the sweeps only report). Needs [Hold out N photos](setting:holdout_images) above 0. Experimental.",
+  "long": "Ends training when the held-out subject score has not improved for this many sweeps in a row. Default: 0, which never stops. With two or three held-out photos that score rests on very few pictures, so a small number can stop a run too early. Off during a race (the sweeps only report). With [Step up on the held-out photos](setting:step_up_holdout) on it is replaced by the count at the highest resolution. Needs [Hold out N photos](setting:holdout_images) above 0. Experimental.",
   "topics": [
    "likeness-probes"
   ]
@@ -1071,7 +1077,21 @@
   ]
  },
  "keel_lookahead_grace": {
-  "long": "Likeness probes without a gain before a lookahead pull: the pull comes after more than this many in a row, and not while the latest score is rising. Default 2, range 0 to 20. The count starts over after a pull or an accept. A larger value waits longer before pulling back.",
+  "long": "Likeness probes without a gain before a lookahead pull: the pull comes after more than this many in a row, and not while the latest score is rising. Default 2, range 0 to 20. The count starts over after a pull or an accept. A larger value waits longer before pulling back. With Use held-out photos on, it counts held-out sweeps instead of probes.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_holdout": {
+  "long": "Makes the lookahead follow the held-out photos' subject score from the region sweeps instead of the likeness probes: what the model learns of the subject on photos it never trained on. Off by default. Needs Hold out N photos (`holdout_images` above 0) and a Keel optimizer with Lookahead on; it is refused with a race, and on LTX-2 and Wan 2.2 A14B. The grace count then counts held-out sweeps. The sweeps read four noise levels (0.25, 0.5, 0.75 and 0.9; the first three are drawn as before), so the held-out best, `holdout_patience` and `region_steer_holdout` read a mean over four levels, and their scores are not comparable with runs on three. Turn on Pull lowers Max lr so the rate cannot climb back after a pull. If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log. Not with Step up resolution at each pull. With Resolution step-up it needs [Step up on the held-out photos](setting:step_up_holdout).",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_holdout_band": {
+  "long": "With Use held-out photos on, how far the held-out photos' subject score must rise, in percent points, to count as a gain (a new anchor) and to count as still rising (no pull). Default 0.5, the value used before this setting existed. 0 counts any rise at all, so the lookahead pulls back only when the score did not go up; a larger value pulls back sooner on a slow climb. Between 0 and 10. Stop after N sweeps without a better score and the held-out best file keep their own 0.5. Ignored unless Lookahead and Use held-out photos are on.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1100,6 +1120,69 @@
  },
  "keel_lookahead_pullback": {
   "long": "How far a lookahead pull moves the weights toward the anchor. 1 is all the way. Default 0.5, range 0.05 to 1. Applies only with Lookahead on.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_stage1_max": {
+  "long": "The most steps the starting timestep type runs, counted from its first step. Default 0 (no limit). At the maximum the first timestep switch happens even while the score improves: the weights are pulled back toward the anchor as a pull does (by Pull-back, with the pull rate), then the timesteps change. It works whichever source the lookahead follows, and with no probes or held-out sweeps to follow it is the only way the type switches (the early stops then wait for the switch). Needs the first timestep switch and Lookahead on; otherwise it is ignored. A resume past the maximum switches at the first step after the resume.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_stage1_min": {
+  "long": "The fewest steps the starting timestep type runs before a lookahead pull can switch it, counted from its first step. Default 0 (no limit). Before it, nothing is pulled: a pull that is due waits, and the first check after the minimum that is still a miss (and not rising) pulls at once. Needs the first timestep switch and Lookahead on; otherwise it is ignored. Must not be above the maximum when both are set.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_stage2_max": {
+  "long": "The most steps the second timestep type runs, counted from the step it began. Default 0 (no limit). At the maximum the second timestep switch happens even while the score improves, with a pull back toward the anchor first, as the first one does. Needs the second timestep switch and Lookahead on; otherwise it is ignored. The last type has no limits.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_stage2_min": {
+  "long": "The fewest steps the second timestep type (the one after the first switch) runs before a lookahead pull can switch it, counted from the step it began. Default 0 (no limit). Before it, nothing is pulled: a pull that is due waits, and the first check after the minimum that is still a miss (and not rising) pulls at once. Needs the second timestep switch and Lookahead on; otherwise it is ignored. Must not be above the maximum when both are set.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_step_up": {
+  "long": "Each Keel lookahead pull also moves training to the next resolution of Resolution step-up, so a pull can change the timestep sampling (its timestep switch, when one is set) and the resolution together. Default off. The pulls then decide the step-ups: Resolution step-up's own count of probes without improvement before the next resolution is not used, except when the lookahead has no likeness probes to follow, so that a run is never kept at its lowest resolution. A pull at the highest resolution changes nothing more, and the stop after probes without improvement at the highest resolution still applies. A pull made at a timestep type's maximum steps steps up too. The log says each one, for example \"Lookahead pull 2: timestep sampling style -> logit_normal, resolution 0.5 -> 1 MP (stage 3 of 3)\". A resume from a training state keeps the resolution and the count of pulls. Acts only with a Keel optimizer, Lookahead and Resolution step-up on; otherwise it is ignored and the log says so at the start. Refused with Use held-out photos, and with Step up on the held-out photos (one of the two steps the resolution up).",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch1": {
+  "long": "At the lookahead's first pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. For example style, then logit_normal, then identity, with a falling learning rate. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve). A LoRA is saved at each switch, as `<job>_switch1_<type that finished>_<step>.safetensors` (`switch2` for the second): it is the weights after the pull, the weight average when that is on, so a new run started from it starts from the average. These files are never deleted by Keep checkpoints or trimming.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch1_lr": {
+  "long": "The learning rate set at the lookahead's first pull, together with the timestep switch. Default 0, which keeps the normal pull setting. Below Min lr lands on Min lr; it must be below Max lr. Turn on Pull lowers Max lr so the rate cannot climb back.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch2": {
+  "long": "At the lookahead's second pull, changes the timestep sampling to this type (logit_normal, sigmoid, uniform, identity, content, style, logsnr or reference); empty means no switch. Needs the first switch. Pulls after that work as they do without switches. Acts only with a Keel optimizer and Lookahead on; otherwise it is ignored. Refused with a race, a fine-tune and `clean_share`, and on MiniMax-H3-Image and Wan 2.2 A14B. The early stops (likeness patience, step-up stop and held-out patience) wait until the last type is reached, then count from zero. Only a resume from a training state keeps the stage; a new run started from a LoRA file begins at the first type. On SDXL and LTX the target means exactly what it names (logit_normal does not become the family's reference curve). A LoRA is saved at this switch too (`switch2`), as for the first.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_switch2_lr": {
+  "long": "The learning rate set at the lookahead's second pull, together with the timestep switch. Default 0, which keeps the normal pull setting. Below Min lr lands on Min lr; it must be below Max lr. Turn on Pull lowers Max lr so the rate cannot climb back.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1514,6 +1597,12 @@
    "model-files"
   ]
  },
+ "module_dropout": {
+  "long": "Each training batch, every LoRA layer is skipped as a whole with this probability (that layer then gives the base model's own output), and the layers that are kept have their output multiplied by 1 / (1 - p) so the average strength stays the same. This is Drop-LoRA-Path (Samar Khanna, Nov 2026), a regularizer measured on language models only; it is not measured in RulZ AI Trainer yet. 0 (default) is off and the run is exactly the run without it; range 0 to 0.9; 0.1 to 0.3 is the range to try. It may help on a small set that is seen many times. One draw is made per batch (the paper draws per example; at batch size 1 they are the same). At least one layer is always kept. It is not LoRA dropout, which drops values at the adapter's input. It has no effect on a fine-tune, and a run that uses it trains without torch.compile.",
+  "topics": [
+   "module-dropout"
+  ]
+ },
  "multi_gpu": {
   "long": "**Multi-GPU** (`multi_gpu`) uses several GPUs. Values: `off` (default, a single GPU), `data_parallel` and `model_split`.\n\n- **Data parallel**: a model copy per GPU. Each trains its own images and the LoRA gradients are averaged. About 1.7x to 2x throughput.\n- **Model split**: blocks are divided across GPUs. With two GPUs it roughly halves the memory per GPU (about, depending on the split) and is not faster.\n\nUse **Devices** to list the GPUs. It cannot be combined with block swap (the run is refused). A full fine-tune refuses data parallel. SDXL accepts only data parallel (not model split); Wan 2.2 A14B accepts neither. With one GPU training and the other idle, leave it off and use the second-GPU switches instead.",
   "topics": [
@@ -1692,7 +1781,14 @@
   ]
  },
  "probe_every": {
-  "long": "Renders the likeness probes every N steps. Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "long": "Renders the likeness probes every N steps, or epochs: the choice beside the box ([Probe every: counted in](setting:probe_every_unit)). Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "probe_every_unit": {
+  "long": "What **Probe every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step. A race counts its probe rounds in steps: it refuses epochs here.",
   "topics": [
    "likeness-probes",
    "identity-training"
@@ -2022,7 +2118,13 @@
   ]
  },
  "region_sweep_every": {
-  "long": "Experimental. Runs the model again on the training pictures at three fixed noise levels with fixed noise, so a picture's learned share is measured against its own first sweep: a cleaner reading than the region watch's. Default: 0, which is off (with held-out photos, a sweep runs every epoch). The cost is 3 forward passes per picture per sweep, so sweeping every picture every epoch about doubles the training time; the first sweep takes all of them (all training pictures included in the sweep). In a race the sweeps only report. Not with the resolution step-up. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Limit the cost with [Pictures per sweep](setting:region_sweep_pictures).",
+  "long": "Experimental. Runs the model again on the training pictures at three fixed noise levels with fixed noise, so a picture's learned share is measured against its own first sweep: a cleaner reading than the region watch's. N counts epochs, or steps when [Region sweep every: counted in](setting:region_sweep_every_unit) is Steps. Default: 0, which is off (with held-out photos, a sweep runs every epoch). The cost is 3 forward passes per picture per sweep, so sweeping every picture every epoch about doubles the training time; the first sweep takes all of them (all training pictures included in the sweep). In a race the sweeps only report. Not with the resolution step-up, unless [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Limit the cost with [Pictures per sweep](setting:region_sweep_pictures).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_sweep_every_unit": {
+  "long": "Whether Region sweep every N counts epochs (a pass over the dataset; the default, as before 4.149.0) or steps. With held-out photos and N at 0, a sweep runs every epoch either way.",
   "topics": [
    "likeness-probes"
   ]
@@ -2068,7 +2170,7 @@
   ]
  },
  "resolution_step_up": {
-  "long": "**Resolution step-up** (`resolution_step_up`) trains the lowest selected resolution first. When the probe likeness score stops improving it moves to the next selected resolution. When it stops improving at the highest one, training stops and the final LoRA is saved. Default off. It is experimental.\n\nIt needs likeness probes (face/body references, probe every N steps) and replaces their early-stop patience. It is not used in a race, and it cannot be combined with region sweeps or held-out pictures. One run on one small Krea 2 set stalled at 0.25 MP until step 1600, nothing clearly moved after 0.5 MP began, and steps took twice as long, so the result is not settled. Two counts, **Probes w/o improvement before next resolution** and **at the highest before stopping**, control it (default 1 each).",
+  "long": "**Resolution step-up** (`resolution_step_up`) trains the lowest selected resolution first. When the probe likeness score stops improving it moves to the next selected resolution. When it stops improving at the highest one, training stops and the final LoRA is saved. Default off. It is experimental.\n\nIt needs likeness probes (face/body references, probe every N steps) and replaces their early-stop patience. It is not used in a race, and it cannot be combined with region sweeps or held-out pictures unless [Step up on the held-out photos](setting:step_up_holdout) is on: the held-out photos' score then decides the step-up and the stop instead of the probes. One run on one small Krea 2 set stalled at 0.25 MP until step 1600, nothing clearly moved after 0.5 MP began, and steps took twice as long, so the result is not settled. Two counts, **Probes w/o improvement before next resolution** and **at the highest before stopping**, control it (default 1 each).",
   "topics": [
    "training-resolutions"
   ]
@@ -2124,7 +2226,7 @@
   ]
  },
  "reward_probe_every": {
-  "long": "Gives the reward stage its own probe cadence. 0 (the default) means [Probe every N steps](setting:probe_every). Otherwise the likeness probes run after every this many reward steps (1 means each step, even when Probe every is 0) and only watch: they never end the stage. Each one reports the likeness and how much the pictures changed since the stage began. A baseline probe at the stage's start is run, or the last probe is reused when it scored the same weights. Needs face or body references. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "long": "Gives the reward stage its own probe cadence. 0 (the default) means [Probe every N (steps or epochs)](setting:probe_every). Otherwise the likeness probes run after every this many reward steps (1 means each step, even when Probe every is 0) and only watch: they never end the stage. Each one reports the likeness and how much the pictures changed since the stage began. A baseline probe at the stage's start is run, or the last probe is reused when it scored the same weights. Needs face or body references. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
   "topics": [
    "reward-fine-tuning",
    "likeness-probes"
@@ -2206,7 +2308,13 @@
   ]
  },
  "sample_every": {
-  "long": "Renders the sample prompts every this many steps. Default 250. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "long": "Renders the sample prompts every this many steps, or epochs: the choice beside the box ([Sample every: counted in](setting:sample_every_unit)). Default 250 steps. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_every_unit": {
+  "long": "What **Sample every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2275,7 +2383,7 @@
   ]
  },
  "sample_prompts": {
-  "long": "The prompts rendered as previews, one per line. Empty (default) means no samples. They are rendered every **Sample every N steps** and at the end. A line may end in `--seed N` to give that prompt its own seed; other flags are dropped.",
+  "long": "The prompts rendered as previews, one per line. Empty (default) means no samples. They are rendered every **Sample every N (steps or epochs)** and at the end. A line may end in `--seed N` to give that prompt its own seed; other flags are dropped.",
   "topics": [
    "getting-started"
   ]
@@ -2342,7 +2450,13 @@
   ]
  },
  "save_every": {
-  "long": "Saves a checkpoint every this many steps. Default 250. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "long": "Saves a checkpoint every this many steps, or epochs: the choice beside the box ([Save every: counted in](setting:save_every_unit)). Default 250 steps. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "save_every_unit": {
+  "long": "What **Save every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2354,7 +2468,13 @@
   ]
  },
  "save_state_every": {
-  "long": "Steps between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N steps**). Set a value to save states less often than LoRAs.",
+  "long": "Steps or epochs (the choice beside the box, [State every: counted in](setting:save_state_every_unit)) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N**, in its own unit). Set a value to save states less often than LoRAs.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "save_state_every_unit": {
+  "long": "What **State every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "training-states"
   ]
@@ -2369,6 +2489,36 @@
   "long": "**Zero terminal SNR** (`sdxl_zero_terminal_snr`) is a noise schedule that ends at pure noise, as v-prediction fine-tunes are made. Default off.\n\nA checkpoint's own `ztsnr` key turns it on by itself. Leave it off for SDXL base. Turn it on by hand only for a model made that way that does not say so.\n\nWith [sdxl_prediction](setting:sdxl_prediction) set to `epsilon` it is refused: zero terminal SNR needs v-prediction. Only SDXL has this option. For every other family it is ignored.",
   "topics": [
    "noise-levels"
+  ]
+ },
+ "mgit_first_step_chance": {
+  "long": "**First-step chance** (`mgit_first_step_chance`) is how often a training step hides every code of the picture, as generation does on its first step. Default 0.1 (ostris' value); from 0 to 1.\n\nOstris MGIT learns by guessing hidden picture codes. Generation starts with every code hidden, so some training steps do the same. It acts only with the `reference` timesteps, and the draw is applied last. Only Ostris MGIT has this option. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_feature_weight": {
+  "long": "**Picture-feature loss weight** (`mgit_feature_weight`) is the weight of the decoded-picture loss: the guessed codes are decoded to a picture and compared with the real one in a SigLIP 2 model's features. Default 1.0 (ostris' value); 0 turns it off.\n\nIt costs about 1.5 GB of GPU memory at 1 MP, makes the steps that use it (about 7 in 10) 70 to 80% longer (measured on an RTX 5090) and downloads `google/siglip2-base-patch16-naflex` once. See [Picture-feature cutoff](setting:mgit_feature_cutoff) for the steps it counts on. Only Ostris MGIT has this option. Experimental: its effect on likeness is not measured.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_feature_cutoff": {
+  "long": "**Picture-feature cutoff** (`mgit_feature_cutoff`) limits the decoded-picture loss to pictures with at least this share of their codes known. Default 0.2 (ostris' value); from 0 to 1.\n\nWith nearly all of the picture hidden, the decoded guess says little about the picture, so those pictures use only the code loss. Only Ostris MGIT has this option, and it does nothing while [Picture-feature loss weight](setting:mgit_feature_weight) is 0. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_temperature": {
+  "long": "**Preview temperature (first step)** (`mgit_temperature`) is how sharply previews and probes pick a hidden code on the first step: lower is sharper. Default 1.0 (ostris' value); above 0.\n\nThe temperature goes in a line to [the last-step value](setting:mgit_temperature_end). Only Ostris MGIT has this option; it changes previews, probes and the pictures self-training renders, nothing else. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
+  ]
+ },
+ "mgit_temperature_end": {
+  "long": "**Preview temperature (last step)** (`mgit_temperature_end`) is the temperature on the last preview step. Default 0.2 (ostris' value); 0 or more, and 0 takes the most likely code each time.\n\nThe steps between go in a line from [the first-step value](setting:mgit_temperature). Only Ostris MGIT has this option; it changes previews, probes and the pictures self-training renders, nothing else. Experimental: not measured in RulZ AI Trainer.",
+  "topics": [
+   "ostris-mgit"
   ]
  },
  "seed": {
@@ -2463,14 +2613,20 @@
    "multi-gpu"
   ]
  },
+ "step_up_holdout": {
+  "long": "**Step up on the held-out photos** (`step_up_holdout`) makes **Resolution step-up** follow the held-out photos' subject score from the region sweeps instead of the probe likeness score: what the model learns of the subject on photos it never trained on. Default off. It is experimental.\n\nWhen that score has not risen by more than half a point for **Probes w/o improvement before next resolution** sweeps in a row, the next resolution starts; at the highest resolution, **Probes w/o improvement at the highest before stopping** such sweeps end training. Both counts then count sweeps, not probes: one sweep an epoch unless [Region sweep every](setting:region_sweep_every) says otherwise. Each stage starts its own count with its first sweep.\n\nThe sweeps read every picture at the highest selected resolution for the whole run, whatever resolution is training, so one score runs through every stage and the held-out best file compares like with like. A sweep therefore costs what it would in a run at that resolution, and the gap between training and held-out pictures stays small until the last stage, because the training pictures are not trained at that size before it.\n\nIt needs [Hold out N photos](setting:holdout_images) or [Or hold out N% of photos](setting:holdout_percent). [Stop after N sweeps without a better score](setting:holdout_patience) is replaced by the count at the highest resolution. The likeness probes are still needed: if the sweeps cannot start or fail, the probes decide the step-up and the stop as they do without this setting, and the log says so. Not with Step up resolution at each pull, not in a race, and not available for LTX-2.3, LTX-2.5, Wan 2.2 A14B or Ostris MGIT. Ignored while Resolution step-up is off. No run on a real GPU has tried it yet.",
+  "topics": [
+   "training-resolutions"
+  ]
+ },
  "step_up_patience": {
-  "long": "**Probes w/o improvement before next resolution** (`step_up_patience`) is how many likeness probes in a row may show no gain before **Resolution step-up** moves to the next resolution. Default 1, minimum 1.\n\nIt applies only with Resolution step-up on, and it is experimental.",
+  "long": "**Probes w/o improvement before next resolution** (`step_up_patience`) is how many likeness probes in a row may show no gain before **Resolution step-up** moves to the next resolution. Default 1, minimum 1. With [Step up on the held-out photos](setting:step_up_holdout) on it counts held-out sweeps instead of probes.\n\nIt applies only with Resolution step-up on, and it is experimental.",
   "topics": [
    "training-resolutions"
   ]
  },
  "step_up_stop_patience": {
-  "long": "**Probes w/o improvement at the highest before stopping** (`step_up_stop_patience`) is how many likeness probes in a row may show no gain at the highest selected resolution before training stops. Default 1, minimum 1. It is a separate count from the one for moving to the next resolution.\n\nIt applies only with **Resolution step-up** on, and it is experimental.",
+  "long": "**Probes w/o improvement at the highest before stopping** (`step_up_stop_patience`) is how many likeness probes in a row may show no gain at the highest selected resolution before training stops. Default 1, minimum 1. With [Step up on the held-out photos](setting:step_up_holdout) on it counts held-out sweeps instead of probes, and one sweep is one epoch unless Region sweep every says otherwise, so 1 can end a run early. It is a separate count from the one for moving to the next resolution.\n\nIt applies only with **Resolution step-up** on, and it is experimental.",
   "topics": [
    "training-resolutions"
   ]
@@ -2557,7 +2713,7 @@
   ]
  },
  "train_frames": {
-  "long": "**Frames per training clip** (`train_frames`) is for video models. `1` (default) trains on pictures only and leaves video files (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) out. More trains every video file of the dataset as a clip of that many frames at 24 frames per second, with its caption file beside it. Pictures in the same dataset still train as stills. Range 1 to 361.\n\nThe count is snapped to what the model's VAE takes: PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region weights and the identity loss work on pictures only.",
+  "long": "**Frames per training clip** (`train_frames`) is for video models. `1` (default) trains on pictures only and leaves video files (`.mp4`, `.mov`, `.webm`, `.mkv`, `.avi`, `.m4v`) out. More trains every video file of the dataset as a clip of that many frames at 24 frames per second, with its caption file beside it. Pictures in the same dataset still train as stills. Range 1 to 361.\n\nThe count is snapped to what the model's VAE takes: PAN 2 and Wan 2.2 TI2V-5B round down to 4k + 1 (49 is 2 seconds), LTX-2.3 and LTX-2.5 down to 8k + 1 (49 is 2 seconds), MiniMax H3 up to 17n + 5 (39, 56, ...). Face crops, region weights and the identity loss work on pictures only.\n\nOn MiniMax H3, clips with their own sound also train their sound (experimental, not tested on the real weights). Sound recordings (`.wav`, `.mp3`, `.flac`, `.m4a`, `.aac`, `.ogg`, `.opus`) need no video, so this can stay at `1` for a dataset of pictures and recordings only.",
   "topics": [
    "datasets"
   ]
@@ -2569,7 +2725,7 @@
   ]
  },
  "train_video_mode": {
-  "long": "**Clip frames** (`train_video_mode`) says which frames of a video are taken. `fps` (default, \"Real time from the start\") keeps motion at its speed: the clip is the first seconds of the video at 24 fps, and a video too short for it is spread instead. `spread` squeezes the whole video onto the clip's frames, which speeds motion up. On LTX-2.3 and LTX-2.5, spread clips train video only, without sound.\n\nTrim your videos to the part you want for real time.",
+  "long": "**Clip frames** (`train_video_mode`) says which frames of a video are taken. `fps` (default, \"Real time from the start\") keeps motion at its speed: the clip is the first seconds of the video at 24 fps, and a video too short for it is spread instead. `spread` squeezes the whole video onto the clip's frames, which speeds motion up. On LTX-2.3, LTX-2.5 and MiniMax H3, spread clips train video only, without sound. Only clips in real time train with their own sound.\n\nTrim your videos to the part you want for real time.",
   "topics": [
    "datasets"
   ]
@@ -2593,7 +2749,13 @@
   ]
  },
  "training_maps_every": {
-  "long": "Steps between training-map captures. Default 0, which means once per epoch.",
+  "long": "Steps between training-map captures, or epochs when [Training maps every: counted in](setting:training_maps_every_unit) is Epochs. Default 0, which means once per epoch.",
+  "topics": [
+   "training-maps"
+  ]
+ },
+ "training_maps_every_unit": {
+  "long": "Whether the training maps' Every N counts steps or epochs (a pass over the dataset). With epochs the trainer works the steps out from the dataset when the run starts and writes them in the log. Default steps.",
   "topics": [
    "training-maps"
   ]
@@ -2722,6 +2884,36 @@
   "long": "**Z-Image variant** (`zimage_variant`) is Base or Turbo. Values: `auto` (default), `base`, `turbo`.\n\nIt sets the training adapter (Turbo only), the sample steps and CFG, and the fine-tune warning. `auto` reads the model name: \"turbo\" in it, but not \"de-turbo\" (trained as Base). Set it by hand when the file name does not say.\n\nOnly Z-Image has this choice. For every other family it is ignored.",
   "topics": [
    "turbo-lora"
+  ]
+ },
+ "high_noise_downscale": {
+  "long": "Experimental (arXiv 2608.04448). Above `high_noise_sigma` the fine detail is buried in the noise, so a batch whose sigmas are all above it trains on a second cached latent of each picture whose edges are this share of its bucket's (0.5 to 0.95; 0 = off, the default), after the first `high_noise_from` share of the steps. The sigma draw, the loss and the optimizer are unchanged. The paper: 1024 to 896 (0.875) at sigma above 0.5 from 25% of the steps cut training time by 14.6% with the LoRA close to a full-size run, measured on Anima LoRAs only. Costs a second latent cache per picture (more caching time and disk). Batches that use face or identity losses, id or body alignment, attention localization, background_kept, element boost, LoRA Isolation pairs or DOP, edit references, clips or sound train at full size. Untested here on a GPU.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "high_noise_from": {
+  "long": "Needs `high_noise_downscale`. The share of the run's steps (0 to 0.9, default 0.25) trained at full size first; the smaller latents start after it. The paper's late schedule, 0.25, kept the LoRA closest to a full-size run. Experimental.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "high_noise_sigma": {
+  "long": "Needs `high_noise_downscale`. A batch trains on the smaller latents only when every sigma in it is above this (0.05 to 0.95, default 0.5, the paper's value). Lower means more steps train small: faster, with more risk to fine detail. Experimental.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "nvfp4_stabilizer_rank": {
+  "long": "Experimental (FourTune, arXiv 2607.05711). Keeps each nvfp4 layer's top-r SVD part in bf16 beside the 4-bit residual, so the outliers leave the 4-bit part and the FP4 matmuls and the FP4 backward round less. 0 (default) is off; 16 to 64 is typical. Only when the model is quantized to nvfp4 on load, not for an already-nvfp4 file; needs nvfp4 layers computed natively (`nvfp4_matmul`). Adds r x (in + out) x 2 bytes per layer and one SVD per layer at load. Untested on a GPU so far.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "nvfp4_fused_lora": {
+  "long": "Experimental (FourTune, arXiv 2607.05711). Runs a plain LoRA's projections (and the stabilizer's) inside the FP4 path, with a custom FP4 matmul whose output adds them before storing. The paper measured 2.27x faster steps than bf16 LoRA on an RTX 5090, 1.82x of it from the LoRA fusion. Blackwell (RTX 50 / B200) only, plain LoRA only (not DoRA, LoKr or OFT); elsewhere the normal path runs. Needs nvfp4 layers computed natively (`nvfp4_matmul`). Off by default; untested on a GPU so far.",
+  "topics": [
+   "memory-and-speed"
   ]
  }
 }

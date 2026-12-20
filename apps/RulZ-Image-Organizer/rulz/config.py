@@ -7,7 +7,14 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Organizer"
-APP_VERSION = "1.6.0"
+APP_VERSION = "2.1.1"
+
+
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+
 
 IMAGE_EXTS = {
     ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif", ".webp",
@@ -20,6 +27,11 @@ DETECT_MAX_SIDE = 1600
 MIN_FACE_PX = 32
 # YuNet confidence needed to keep a detection.
 DETECT_SCORE = 0.82
+
+# Videos (see video.py): one frame is looked at every so many milliseconds ...
+VIDEO_EVERY_MS = 2000
+# ... and only faces of at least this many pixels (at detection scale) count in it.
+MIN_VIDEO_FACE_PX = 40
 
 # Cosine-similarity thresholds for SFace embeddings (see clustering.py).
 DEFAULT_MATCH_THRESHOLD = 0.40
@@ -45,9 +57,18 @@ def _data_dir_str() -> str:
 
 # Cached by the environment values: thumb_file()/face_crop_file() run once per grid tile (50k times for a big
 # timeline), and resolving the folder each time (Path.home(), Path objects, a mkdir) took seconds.
+def data_dir_unchecked() -> Path:
+    """data_dir() without making it (for a caller that reports a folder that can't be made)."""
+    return _data_root(os.environ.get("RULZ_DATA_DIR") or "", os.environ.get("LOCALAPPDATA") or "")
+
+
+def _data_root(override: str, local_appdata: str) -> Path:
+    return Path(override) if override else Path(local_appdata or Path.home()) / APP_NAME
+
+
 @lru_cache(maxsize=8)
 def _data_dir(override: str, local_appdata: str) -> Path:
-    root = Path(override) if override else Path(local_appdata or Path.home()) / APP_NAME
+    root = _data_root(override, local_appdata)
     root.mkdir(parents=True, exist_ok=True)
     return root
 

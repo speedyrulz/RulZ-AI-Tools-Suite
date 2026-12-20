@@ -34,6 +34,7 @@ import fnmatch
 import hashlib
 import inspect
 import json
+import logging
 import os
 import queue as queue_module
 import re
@@ -92,6 +93,8 @@ PROBE_METRICS = ("face", "body", "combined", "face_ema", "body_ema", "combined_e
                  "body_clarity")
 MACHINE_METRICS = ("disk_free_gb", "gpu_temp", "gpu_util", "gpu_mem_mb")
 METRICS = RUN_METRICS + PROBE_METRICS + MACHINE_METRICS
+# the error of a run closed because its instance left the fleet while the run was on record as running (settle_orphans)
+ORPHAN_NOTE = "its instance is no longer in the fleet: the run was not watched to its end"
 # the events a wait ends on unless told otherwise: the ones somebody has to look at
 WAIT_KINDS = ("watch", "run_done", "run_failed", "run_ended", "run_lost", "dispatch_failed", "instance_down",
               "instance_gone", "download_failed", "queue_empty", "update_failed", "send_failed", "send_alert")
@@ -119,6 +122,30 @@ PORTAL_PORT = 7870  # the WebUI's Instance Portal port in the container (the tem
 
 class Refused(Exception):
     """A request that can't be carried out; its message is the answer."""
+
+
+class StateDamaged(Refused):
+    """The Fleet's state file exists but cannot be read or parsed (and has no good backup): nothing is written over
+    it, since that would replace the queue, instances, races and watches with empty defaults."""
+
+
+LOG = logging.getLogger("rulz_fleet")
+STATE_READ_TRIES = 10  # reads of state.json (50 ms apart) before it counts as damaged: Windows refuses a read mid-replace
+
+
+def state_shape_ok(data: dict) -> bool:
+    """Whether the parts _read fills in have the types it expects (a hand edit or a damaged write can leave
+    {"queue": null}: that is a damaged file too, not something to crash on)."""
+    kinds = {"instances": dict, "ignored": list, "queue": dict, "watches": list, "settings": dict, "readers": dict}
+    if any(name in data and not isinstance(data[name], kind) for name, kind in kinds.items()):
+        return False
+    queue = data.get("queue") or {}
+    if any(name in queue and not isinstance(queue[name], list) for name in ("waiting", "active", "recent")):
+        return False
+    settings = data.get("settings") or {}
+    if "download" in settings and not isinstance(settings["download"], dict):
+        return False
+    return not ("seq" in data and (not isinstance(data["seq"], int) or isinstance(data["seq"], bool)))
 
 
 WINDOWS = os.name == "nt"
@@ -615,6 +642,9 @@ class Fleet:
         self.skip_discovery = skip_discovery
         self.lock = QueueLock(self.home / "state.lock")
         self.state_file = self.home / "state.json"
+        self.bak_file = self.home / "state.json.bak"  # the last good write
+        self.state_problem: str | None = None  # set by _read when state.json cannot be read and has no good backup
+        self.state_from_bak = False
         self.downloads_file = self.home / "downloads.json"
         self.downloads_lock = QueueLock(self.home / "downloads.lock")
         self.events_file = self.home / "events.jsonl"
@@ -638,7 +668,7 @@ class Fleet:
         key = (st.st_mtime_ns, st.st_size)
         if self._pull_cache and self._pull_cache[0] == key:
             return self._pull_cache[1]
-        data = self._read_json(self.state_file, {})
+        data = self._settings_state()
         settings = data.get("settings") if isinstance(data, dict) else None
         found = {k: settings.get(k) for k in ("pulls_dir", "pulls_roots", "move")} if isinstance(settings, dict) else {}
         if time.time() - st.st_mtime > 2:
@@ -712,20 +742,64 @@ class Fleet:
     def _moving(self, fresh: bool = False) -> bool:
         """A live process owns a move journal. fresh: read the state file now (not the cached copy)."""
         if fresh:
-            data = self._read_json(self.state_file, {})
+            data = self._settings_state()
             settings = data.get("settings") if isinstance(data, dict) else None
             move = settings.get("move") if isinstance(settings, dict) else None
         else:
             move = self._pull_settings().get("move")
         return storage.journal_live(move, "downloads")
 
+    def _settings_state(self) -> dict:
+        """The state file as it is, without the lock, for the download-folder settings: state.json.bak (the last
+        good write) when state.json is damaged, so a pull never goes to the default folder instead of the chosen one."""
+        status, data = self._load_state_file(self.state_file)
+        if status == "bad":
+            status, data = self._load_state_file(self.bak_file)
+        return data if status == "ok" and isinstance(data, dict) else {}
+
     # ---------------------------------------------------------------- storage
 
+    @staticmethod
+    def _load_state_file(path: Path) -> tuple[str, dict | None]:
+        """("missing", None) only when the file is not there (a new, empty state); ("ok", data); ("bad", None) when
+        it exists but cannot be read (after a few tries: Windows refuses a read while another process replaces the
+        file) or is not a JSON object."""
+        for attempt in range(STATE_READ_TRIES):
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                return "missing", None
+            except OSError:
+                if attempt < STATE_READ_TRIES - 1:
+                    time.sleep(0.05)
+                continue
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):  # ValueError includes UnicodeDecodeError; RecursionError: deep nesting
+                return "bad", None
+            return ("ok", data) if isinstance(data, dict) and state_shape_ok(data) else ("bad", None)
+        return "bad", None
+
     def _read(self) -> dict:
-        try:
-            data = json.loads(self.state_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        # Only a missing file means "new, empty state". A damaged state.json is replaced by state.json.bak (the last
+        # good write) when that parses; when neither does, read() still returns the defaults (for display) but
+        # state_problem is set, and edit() refuses to write them over the file.
+        self.state_problem = None
+        self.state_from_bak = False
+        status, data = self._load_state_file(self.state_file)
+        if status == "missing":
             data = {}
+        elif status == "bad":
+            backup_status, data = self._load_state_file(self.bak_file)
+            if backup_status == "ok":
+                LOG.warning("%s is damaged: using %s (the last good copy)", self.state_file, self.bak_file.name)
+                self.state_from_bak = True
+            else:
+                data = {}
+                self.state_problem = (f"The Fleet's state file {self.state_file} exists but cannot be read or "
+                                      f"parsed, and there is no good backup ({self.bak_file.name}), so nothing was "
+                                      "changed (it would be overwritten with an empty queue). Fix or move the file "
+                                      "by hand, keeping a copy.")
         data.setdefault("instances", {})
         data.setdefault("ignored", [])
         q = data.setdefault("queue", {})
@@ -752,8 +826,46 @@ class Fleet:
         """The state, read under the lock and written back when the block ends."""
         with self.lock:
             data = self._read()
+            if self.state_problem:  # never write defaults over a state file that exists but could not be read
+                raise StateDamaged(self.state_problem)
+            if self.state_from_bak:  # keep the damaged file (a copy) before anything acts on the restored state
+                self._keep_damaged_state()
             yield data
             self._write_json(self.state_file, data)
+            try:
+                self._write_json(self.bak_file, data)  # the last good copy
+            except OSError as e:
+                LOG.warning("could not write %s: %s", self.bak_file, e)
+
+    def _keep_damaged_state(self) -> None:
+        """Copy the damaged state.json to state.json.corrupt-<timestamp> (never overwriting an earlier one), once per
+        damaged content: an edit that is refused repeats this without a new copy each time."""
+        try:
+            damaged = self.state_file.read_bytes()
+            for kept in self.state_file.parent.glob(f"{self.state_file.name}.corrupt-*"):
+                if kept.stat().st_size == len(damaged) and kept.read_bytes() == damaged:
+                    return
+        except OSError:
+            pass  # (then copy: an extra copy is better than none)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time()))
+        target = self.state_file.with_name(f"{self.state_file.name}.corrupt-{stamp}")
+        n = 1
+        while target.exists():
+            n += 1
+            target = self.state_file.with_name(f"{self.state_file.name}.corrupt-{stamp}-{n}")
+        try:
+            shutil.copy2(self.state_file, target)
+        except OSError as e:
+            raise StateDamaged(f"The Fleet's state file {self.state_file} is damaged and could not be copied to "
+                               f"{target.name} before it is replaced from {self.bak_file.name}: {e}") from e
+        LOG.warning("kept the damaged %s as %s", self.state_file.name, target.name)
+
+    def check_state(self) -> None:
+        """Raise StateDamaged when the state file exists but cannot be read (and has no good backup)."""
+        with self.lock:
+            self._read()
+            if self.state_problem:
+                raise StateDamaged(self.state_problem)
 
     @staticmethod
     def _write_json(path: Path, data) -> None:
@@ -866,6 +978,8 @@ class Fleet:
     def forget_run(self, key: str) -> None:
         """Drop a run from the history. Its downloaded files stay."""
         rec = self.find_run(key)
+        if rec.get("state") == "running" and self.settle_orphans(rec["key"]):
+            rec = self.find_run(rec["key"])  # (its instance left the fleet: nothing looks at it any more)
         if rec.get("state") == "running":
             raise Refused("That run is still going.")
         self.run_path(rec["key"]).unlink(missing_ok=True)
@@ -898,6 +1012,8 @@ class Fleet:
         there is no Recycle Bin the folder is deleted outright ("binned" False); on a network share Windows deletes
         for good even into the bin. An instance folder left empty is removed too."""
         rec = self.find_run(key)
+        if rec.get("state") == "running" and self.settle_orphans(rec["key"]):
+            rec = self.find_run(rec["key"])
         if rec.get("state") == "running":
             raise Refused(f"{rec.get('job')}: that run is still going.")
         if self.downloading(rec["key"]):
@@ -981,6 +1097,37 @@ class Fleet:
             st["ignored"] = sorted(set(st["ignored"]) | {iid})
         with self.guard:
             self.remotes.pop(iid, None)
+        self.settle_orphans()  # (a run still going there is no longer looked at: it must not stay "running")
+
+    def settle_orphans(self, only: str | None = None) -> list[str]:
+        """Close the runs still on record as running that no look reaches any more: their instance is not in the
+        fleet (it was taken out with remove_instance, or the fleet's state was started afresh), or it is marked gone
+        (discover closes a gone instance's runs itself, with an event; this is for a record that says running all the
+        same). Such a run would say "running" for good and could never be forgotten or removed. It becomes "lost"
+        with the reason as its error, without an event: nothing new happened to the run. Should its instance join the
+        fleet again, or come back, the next look takes the run up as it is then (observe). An instance that is in the
+        fleet and off, out of reach or rebooting is not this case. Nothing is closed while the state file cannot be
+        read. `only`: that record alone. Returns the keys closed."""
+        closed: list[str] = []
+        with self.lock:
+            st = self._read()
+            if self.state_problem or self.state_from_bak:
+                return closed
+            found = [self.load_run(only)] if only else self.runs(state="running")
+            for rec in found:
+                if not isinstance(rec, dict) or rec.get("state") != "running":
+                    continue
+                inst = st["instances"].get(str(rec.get("instance")))
+                if inst is not None and not inst.get("gone"):
+                    continue
+                for field in ("auto_continued_at", "auto_continue_note", "auto_continue_tries", "seen_ended_at"):
+                    rec.pop(field, None)
+                why = ORPHAN_NOTE if inst is None else f"the instance is {inst.get('status') or 'gone'}"
+                rec.update(state="lost", ended=self.now(), lost_at=self.now(), lost_intended=None, final_pull=False,
+                           error=rec.get("error") or why)
+                self.save_run(rec)
+                closed.append(rec["key"])
+        return closed
 
     def set_instance(self, iid, **fields) -> dict:
         with self.edit() as st:
@@ -1181,6 +1328,8 @@ class Fleet:
                 current_id = (snap.get("job") or {}).get("run_id")
                 if current_id != rec.get("run_id"):
                     continue
+                if rec.get("error") == ORPHAN_NOTE:  # (its instance is back in the fleet and the run still goes)
+                    rec.pop("error")
             rec["state"] = state
             if state == "running":
                 running_key = key
@@ -1920,6 +2069,7 @@ class Fleet:
             args += ["--preset", entry["preset"]]
         for item in entry.get("set") or []:
             args += ["--set", item]
+        args += unit_overrides(entry.get("config"))
         if entry.get("race_rows"):
             args += ["--race-rows", ",".join(entry["race_rows"])]
         if entry.get("overwrite"):
@@ -2387,15 +2537,20 @@ class Fleet:
             entry.update(files_total=len(todo), bytes_total=sum(f["size"] for f in todo))
             entry["updated"] = self.now()
             self._download_write(entry)
+            missing: set = set()
             if todo:
                 args = (target, listing["base"], [f["path"] for f in todo], dest)
                 try:
                     inspect.signature(self.fetch).bind(*args, progress=progress)
                 except (TypeError, ValueError):
-                    self.fetch(*args)
+                    left = self.fetch(*args)
                 else:
-                    self.fetch(*args, progress=progress)
-            result.update(fetched=len(todo), mb=round(sum(f["size"] for f in todo) / 1e6, 1))
+                    left = self.fetch(*args, progress=progress)
+                # files asked for that were not in the tar (gone on the instance since the listing) are not counted
+                # as fetched; a fetch that returns nothing (a fake, an older one) counts every file, as before
+                missing = set(left) if isinstance(left, (list, tuple, set)) else set()
+            got = [f for f in todo if f["path"] not in missing]
+            result.update(fetched=len(got), mb=round(sum(f["size"] for f in got) / 1e6, 1))
             failure = None
         except (SystemExit, remote.Unreachable, ValueError, KeyError, OSError, subprocess.SubprocessError,
                 tarfile.TarError) as e:  # TarError: the stream broke (a dropped ssh)
@@ -2837,7 +2992,12 @@ class Fleet:
         if self.ticker is None:
             self.ticker = try_lock(self.home / "tick.lock")
             if self.ticker is not None:
-                self.recover()
+                try:
+                    self.recover()
+                except BaseException:  # let go (a damaged state file, say), so the next hold recovers first
+                    self.ticker.close()
+                    self.ticker = None
+                    raise
         return self.ticker is not None
 
     def release(self) -> None:
@@ -2865,6 +3025,8 @@ class Fleet:
     def tick(self, act: bool = True) -> dict[str, dict]:
         """One look at every instance. act=False only reads and records (runs, events, watches); with act the queue
         moves on and due files are downloaded."""
+        self.check_state()  # a damaged state file is "nothing known", never "nothing queued": no look, no ssh
+        self.settle_orphans()  # (a run on record as running whose instance left the fleet: no look reaches it)
         st = self.read()
         settings = st["settings"]
         if act and settings.get("auto_discover") and self.now() - st.get("discovered", 0) >= settings["discover_every"]:
@@ -2932,7 +3094,7 @@ class Fleet:
                     note = None
                 except (Refused, SystemExit, remote.Unreachable, OSError, ValueError) as e:
                     note = str(e) or type(e).__name__
-                    transient = isinstance(e, (SystemExit, remote.Unreachable, OSError)) or (
+                    transient = isinstance(e, (SystemExit, remote.Unreachable, OSError, StateDamaged)) or (
                         isinstance(e, Refused) and isinstance(e.__cause__, (SystemExit, remote.Unreachable, OSError)))
             def mark(r):
                 if transient:
@@ -2948,7 +3110,11 @@ class Fleet:
         True when it looked."""
         if not self.hold():
             return False
-        st = self.read()
+        with self.lock:
+            st = self._read()
+            problem = self.state_problem
+        if problem:  # a damaged state file is "nothing known", never "nothing to look at": say so
+            raise StateDamaged(problem)
         if not self.active(st):
             return False
         if self.now() - st.get("ticked", 0) < (every or st["settings"]["poll_every"]):
@@ -3005,7 +3171,7 @@ class Fleet:
             line = {"id": int(iid), "label": inst.get("label"), "gpu": inst.get("gpu"), "dph": inst.get("dph"),
                     "state": state, "status": inst.get("status"), "error": inst.get("error"),
                     "accept": inst.get("accept", True), "reserved": inst.get("reserved"),
-                    "webui_running": snap.get("webui_running"),
+                    "added": inst.get("added"), "webui_running": snap.get("webui_running"),
                     "disk_free_gb": snap.get("disk_free_gb"), "disk_total_gb": snap.get("disk_total_gb"),
                     "gpus": snap.get("gpus"), "datasets": snap.get("datasets"),
                     "age": round(now - snap["polled"]) if snap.get("polled") else None,
@@ -3131,44 +3297,168 @@ def _unconfirmed_zips(entry: dict, why: str) -> None:
                       "with Send to vast.ai, or Download it here first and send its folder.")
 
 
-def check_entries(fleet: Fleet, entries: list[dict]) -> list[dict]:
+NAME_TRIES = 30  # how many job names check_entries asks an instance about before it gives the refusal back
+
+
+def free_name_hint(message: str) -> str | None:
+    """The free job name an instance's refusal names ("('run_001' is free)"), or None."""
+    m = re.search(r"\((['\"])([^'\"]+)\1 is free\)", message or "")
+    return m.group(2) if m else None
+
+
+def name_taken_refusal(message: str) -> bool:
+    """Is this refusal of an instance's start about the job name: a run of that name runs or waits there, or its
+    folder holds an earlier run's files (rulz_agent.py cmd_start's texts, old installs' included)?"""
+    return "is already running or queued" in message or bool(re.search(r"already exists(?::| and holds)", message))
+
+
+def may_be_renamed(entry: dict) -> bool:
+    """May check_entries give this run another job name when its own is taken? Not a run sent with --overwrite (the
+    earlier run's folder is moved aside instead), a part of a split race (its name joins it to the other parts), or
+    a run that carries on from a training state (it may be the run of that name)."""
+    config = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+    return not (entry.get("overwrite") or entry.get("group") or entry.get("split")
+                or str(config.get("resume_state") or "").strip())
+
+
+def rename_entry(entry: dict, new: str) -> None:
+    """The entry under another job name: its job, its settings' job_name, and the name it came with (renamed_from,
+    kept from the first rename)."""
+    entry.setdefault("renamed_from", entry["job"])
+    entry["job"] = new
+    if isinstance(entry.get("config"), dict) and "job_name" in entry["config"]:
+        entry["config"] = dict(entry["config"], job_name=new)
+
+
+# each interval's own steps-or-epochs setting (since 4.149.0) and what a Trainer before it counts that interval in
+UNIT_DEFAULTS = {"save_every_unit": "steps", "save_state_every_unit": "steps", "sample_every_unit": "steps",
+                 "probe_every_unit": "steps", "training_maps_every_unit": "steps", "region_sweep_every_unit": "epochs"}
+UNITS_SINCE = "4.149.0"
+
+
+def unit_overrides(config) -> list[str]:
+    """--set for each interval the run counts otherwise than a Trainer before 4.149.0 would: such a Trainer drops
+    the unknown names of a sent config (load_report) and would count the interval in its old unit without a word; an
+    explicit --set it refuses instead ("A setting is invalid"), which check_entries turns into "update it first".
+    A Trainer from 4.149.0 on takes the same value either way."""
+    if not isinstance(config, dict):
+        return []
+    out = []
+    for key, old in UNIT_DEFAULTS.items():
+        value = config.get(key)
+        if isinstance(value, str) and value != old:
+            out += ["--set", f"{key}={value}"]
+    return out
+
+
+def units_refusal(message: str, job: str, iid) -> str:
+    """The words for a dry run an older Trainer refused over a unit it does not know, else ""."""
+    named = [k for k in UNIT_DEFAULTS if k in message]
+    if not named or "invalid" not in message.lower():
+        return ""
+    return (f"{job} counts an interval in its own unit ({', '.join(named)}), which the Trainer on instance {iid} is "
+            f"too old to read (before {UNITS_SINCE}): update it first (GPUs, Update), or count that interval in "
+            f"{'epochs' if named == ['region_sweep_every_unit'] else 'steps'}.")
+
+
+def check_entries(fleet: Fleet, entries: list[dict], taken=()) -> list[dict]:
     """The trainer's own checks on a reachable instance before anything is queued (start --dry-run). An entry that
     reads a Hugging Face zip dataset from the instance's datasets folder (hf_zip) is refused unless the dry run
-    passed (the instance has it)."""
+    passed (the instance has it).
+
+    Since 4.140.0 a job name that is taken is not refused: the entry is given the next free name (the trainer's own
+    numbering, runplan.numbered: run_001, run_002 ...), IN PLACE, before anything is queued, and its plan says so
+    ("renamed_from", and a "note" the pages show). Taken: a run of that name waits in the Fleet queue (or is
+    an earlier entry of this call), or the one instance the run can go to says a run of that name runs or waits there or its folder holds an
+    earlier run's files; the instance is asked again about each new name (NAME_TRIES at most). Not renamed: what
+    may_be_renamed names, and a run that several instances could take (another may have the name free, as before).
+    taken: more names no new name may be (the sends under way, which are not in the Fleet queue yet)."""
     st = fleet.read()
+    held = st.get("queue") or {}
+    ours = {e.get("id") for e in entries}
+    # (told apart as this PC's folders are told apart on Windows: a run's files are downloaded into one by its name)
+    more = {str(n).casefold() for n in taken}
+    taken = {str(e.get("job") or "").casefold() for e in (held.get("waiting") or []) + (held.get("active") or [])
+             if e.get("id") not in ours}
     plans = []
     for entry in entries:
-        pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
-                and not i.get("down") and entry.get("instance") in (None, int(iid))]
-        if not pool:
-            _unconfirmed_zips(entry, "no instance in reach to check it on")
-            plans.append({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
-            continue
-        inst = pool[0]
+        may = may_be_renamed(entry)
+        came = {k: entry[k] for k in ("job", "config", "renamed_from") if k in entry}
+        try:
+            plans.append(_checked(fleet, st, entry, taken, may, more))
+        except BaseException:  # refused (or the look failed): the entry keeps the name it came with
+            entry.pop("renamed_from", None)
+            entry.update(came)
+            raise
+        taken.add(entry["job"].casefold())
+    return plans
+
+
+def _checked(fleet: Fleet, st: dict, entry: dict, taken: set, may: bool, more: set = frozenset()) -> dict:
+    """check_entries for one entry: its plan. taken: the names in the Fleet queue and of the entries before it, which
+    the entry's own name may not be; more: names a NEW name may not be either (check_entries' taken)."""
+    from rulztrainer import runplan
+
+    why = ""
+    if entry["job"].casefold() in taken and may:
+        why = f"a run called {entry['job']} is already in the Fleet queue"
+        rename_entry(entry, next(c for c in runplan.numbered(entry["job"]) if c.casefold() not in taken | more))
+    taken = taken | more  # (from here on only new names are picked)
+    pool = [i for iid, i in st["instances"].items() if i.get("enabled", True) and not i.get("gone")
+            and not i.get("down") and entry.get("instance") in (None, int(iid))]
+
+    def said(plan: dict) -> dict:
+        """The plan with what happened to the name."""
+        if entry.get("renamed_from") and why:
+            plan = dict(plan, renamed_from=entry["renamed_from"])
+            text = f"named {entry['job']}: {why}"
+            plan["note"] = f"{text}. {plan['note']}" if plan.get("note") else text
+        return plan
+
+    if not pool:
+        _unconfirmed_zips(entry, "no instance in reach to check it on")
+        return said({"job": entry["job"], "checked": False, "note": "no instance in reach to check it on"})
+    inst = pool[0]
+    tries = 0
+    while True:
         done = fleet.remote_for(inst).agent(*fleet.start_args(entry, dry_run=True),
                                             config=config_bytes(entry["config"]))
         if done.returncode == 0:
             plan = json.loads(done.stdout)
-            plans.append({"job": entry["job"], "checked": inst["id"], "arch": plan.get("arch"),
-                          "steps": plan.get("steps"), "datasets": plan.get("datasets"), "changed": plan.get("changed")})
-            continue
+            return said({"job": entry["job"], "checked": inst["id"], "arch": plan.get("arch"),
+                         "steps": plan.get("steps"), "datasets": plan.get("datasets"),
+                         "changed": plan.get("changed")})
         message = (done.stderr or b"").decode("utf-8", "replace").strip()
         lacking = [n for n in entry.get("hf_zip") or [] if "Dataset folder not found" in message
                    and re.search(rf"datasets[/\\]{re.escape(n)}(?:[/\\,]|$|\s)", message)]
         if lacking:  # a Hugging Face zip dataset the instance does not have: no push of this computer brings it
             raise Refused(f"{entry['job']} on instance {inst['id']}: " + " ".join(
-                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to vast.ai, "
-                "or Download it here first and send its folder." for n in lacking))
+                f"{n} is a Hugging Face zip dataset that instance does not have: send this run with Send to "
+                "vast.ai, or Download it here first and send its folder." for n in lacking))
+        # the job name is taken on the one instance this run can go to: the next free name, and the instance is
+        # asked again (its own free name when it follows the numbering, which skips every taken folder at once)
+        if (may and len(pool) == 1 and tries < NAME_TRIES and done.returncode != remote.SSH_FAILED
+                and name_taken_refusal(message)):
+            tries += 1
+            first = entry.get("renamed_from") or entry["job"]
+            hint = free_name_hint(message)
+            if not (hint and runplan.is_numbered_from(entry["job"], hint) and hint.casefold() not in taken):
+                hint = next(c for c in runplan.numbered(entry["job"]) if c.casefold() not in taken)
+            why = why or (f"a run called {first} is already running or queued on instance {inst['id']}"
+                          if "is already running or queued" in message
+                          else f"{first} already has an earlier run's files on instance {inst['id']}")
+            rename_entry(entry, hint)
+            continue
         # not a reason to refuse: the dataset is pushed at the start, another instance may have the name free, or
         # this one just dropped out of reach
         fine_later = (entry.get("push") and ("Dataset folder not found" in message
                                              or "Regularisation folder not found" in message)) \
             or ("already exists" in message and len(pool) > 1) or done.returncode == remote.SSH_FAILED
         if not fine_later:
-            raise Refused(f"{entry['job']} on instance {inst['id']}: {message}")
+            raise Refused(units_refusal(message, entry["job"], inst["id"])
+                          or f"{entry['job']} on instance {inst['id']}: {message}")
         _unconfirmed_zips(entry, f"instance {inst['id']}: {message[:200]}")
-        plans.append({"job": entry["job"], "checked": inst["id"], "note": message})
-    return plans
+        return said({"job": entry["job"], "checked": inst["id"], "note": message})
 
 
 def cmd_status(fleet: Fleet, args) -> int:
@@ -3359,6 +3649,8 @@ def cmd_daemon(fleet: Fleet, args) -> int:
     settings_file = HERE.parents[1] / ".rulz_settings.json"
     notifier = notify.Notifier(lambda: notify.load(settings_file))
     reader = notify.FleetEventReader(fleet.home)
+    from rulztrainer import jobnotes  # the launcher's job notes: a reader of their own, whether or not a channel exists
+    job_notes = jobnotes.FleetNotes(fleet.home)
     try:
         while True:
             fleet.step(args.every)
@@ -3371,6 +3663,7 @@ def cmd_daemon(fleet: Fleet, args) -> int:
                         notifier.post(entry)
             except Exception as e:  # noqa: BLE001  (a bad channel must not stop the daemon)
                 print(f"[fleet] notify: {type(e).__name__}", file=sys.stderr, flush=True)
+            job_notes.poll()  # never raises; nothing without the launcher's folder or a Fleet that ran
             time.sleep(1.0)
     except KeyboardInterrupt:
         return 0

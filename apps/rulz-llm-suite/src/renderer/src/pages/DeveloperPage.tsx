@@ -1,4 +1,4 @@
-import { Check, Copy, Eraser, LoaderCircle, Play, RefreshCw, Square } from 'lucide-react'
+import { Check, CodeXml, Copy, Eraser, LoaderCircle, Play, RefreshCw, Square } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ApiRequestLog, ApiServerSettings } from '@shared/types'
 import { Badge, Button, Field, IconButton, Input, NumberInput, Select, Switch, Tooltip } from '../components/ui'
@@ -11,7 +11,7 @@ function Card({ title, children, action }: { title: string; children: ReactNode;
   return (
     <section className="rounded-xl border border-border bg-panel">
       <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-        <h2 className="text-[11px] font-semibold tracking-wide text-faint uppercase">{title}</h2>
+        <h2 className="text-xs font-semibold text-faint">{title}</h2>
         {action}
       </div>
       <div className="p-4">{children}</div>
@@ -114,10 +114,12 @@ export function DeveloperPage() {
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
             <h1 className="font-[family-name:var(--font-display)] text-base font-semibold">Developer</h1>
-            <div className="text-xs text-muted">Local OpenAI- and Anthropic-compatible API in front of your models.</div>
+            <div className="text-xs text-muted">
+              A local OpenAI- and Anthropic-compatible API in front of your models, for RulZ Coding Agent and other programs.
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span className={cn('size-2 rounded-full', running ? 'bg-ok' : 'bg-faint/50')} />
+          <div className="flex items-center gap-2" role="status">
+            <span aria-hidden className={cn('size-2 rounded-full', running ? 'bg-ok' : 'bg-faint/50')} />
             <span className="text-sm">
               {running ? (
                 <>
@@ -133,7 +135,21 @@ export function DeveloperPage() {
             {running ? 'Stop server' : 'Start server'}
           </Button>
         </div>
-        {status.error && <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">{status.error}</div>}
+        {status.error && (
+          <div role="alert" className="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-text">
+            {status.error}
+          </div>
+        )}
+        <div className="flex items-start gap-2 rounded-lg border border-border bg-panel px-4 py-3 text-xs text-muted">
+          <CodeXml size={15} aria-hidden className="mt-px shrink-0" />
+          <p className="min-w-0 flex-1">
+            RulZ Coding Agent uses each model&apos;s <span className="text-text">Coding</span> settings: open a model on{' '}
+            <button type="button" className="text-link underline decoration-link/35 hover:decoration-link" onClick={() => useApp.getState().setPage('models')}>
+              My Models
+            </button>{' '}
+            and choose <span className="text-text">Settings for: Coding</span> to give it its own load settings, sampling and system prompt.
+          </p>
+        </div>
 
         <Card title="Server settings">
           <div className="space-y-1">
@@ -156,7 +172,7 @@ export function DeveloperPage() {
                 </Button>
               </div>
             )}
-            <Field inline label="Reachable from" hint={s.bind === 'lan' ? 'Other devices on your network can use it; set an API key' : 'This computer only'}>
+            <Field inline label="Reachable from" hint={s.bind === 'lan' ? 'Other devices on your network can use it; set an API key' : 'Only programs on this computer can use it'}>
               <Select className="w-44" value={s.bind} onChange={(e) => set('bind', e.target.value as 'localhost' | 'lan')}>
                 <option value="localhost">This computer only</option>
                 <option value="lan">Local network</option>
@@ -191,6 +207,20 @@ export function DeveloperPage() {
             </Field>
             <Field
               inline
+              label="Let the API server unload idle models to make room"
+              hint="When a requested model won't fit in GPU memory, unload the least recently used idle models on this PC first. Off: the request is refused with model_wont_fit and nothing is unloaded"
+            >
+              <Switch checked={s.autoUnloadIdle === true} onCheckedChange={(v) => set('autoUnloadIdle', v)} />
+            </Field>
+            <Field
+              inline
+              label="Leave room for the answer"
+              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it"
+            >
+              <Switch checked={s.answerRoom !== false} onCheckedChange={(v) => set('answerRoom', v)} />
+            </Field>
+            <Field
+              inline
               label="Answer any model name"
               hint="A request for a model you don't have (like Claude Code asking for a Claude model) gets the loaded model, or the default model below, instead of an error"
             >
@@ -215,14 +245,14 @@ export function DeveloperPage() {
                     return (
                       <div key={i.instanceId} className="flex items-center gap-2 text-xs">
                         <span className="truncate font-medium">{i.modelName}</span>
-                        <Badge tone={i.status === 'ready' ? 'ok' : 'accent'}>{i.status}</Badge>
+                        <Badge tone={i.status === 'ready' ? 'ok' : 'accent'}>{i.status === 'ready' ? 'Ready' : i.status === 'loading' ? 'Loading' : 'Stopping'}</Badge>
                         {serverLoaded.has(i.instanceId) ? (
                           <Tooltip content="Loaded by an API request; unloads when idle">
-                            <Badge tone="accent">server</Badge>
+                            <Badge tone="accent">Server</Badge>
                           </Tooltip>
                         ) : (
                           <Tooltip content="Loaded from the app; stays loaded">
-                            <Badge>app</Badge>
+                            <Badge>App</Badge>
                           </Tooltip>
                         )}
                         {jit && <span className="text-faint">used {relativeTime(jit.lastUsedAt)}</span>}
@@ -278,6 +308,8 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
         {log.map((e) => (
           <button
             key={e.id}
+            aria-expanded={selected === e.id}
+            aria-controls="request-detail"
             onClick={() => setSelected(e.id === selected ? null : e.id)}
             className={cn('flex w-full items-center gap-2 border-b border-border/60 px-3 py-1.5 text-left hover:bg-hover/50', selected === e.id && 'bg-hover')}
           >
@@ -285,7 +317,7 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
             <span
               className={cn(
                 'w-8 shrink-0',
-                e.phase !== 'done' ? 'text-accent' : (e.status ?? 0) >= 400 ? 'text-danger' : 'text-ok'
+                e.phase !== 'done' ? 'text-accent-text' : (e.status ?? 0) >= 400 ? 'text-danger-text' : 'text-ok'
               )}
             >
               {e.phase === 'loading' ? 'load' : e.phase === 'running' ? '…' : e.status}
@@ -304,7 +336,7 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
         <div ref={bottom} />
       </div>
       {sel && (
-        <div className="max-h-56 space-y-1 overflow-y-auto border-t border-border px-4 py-3 text-xs">
+        <div id="request-detail" className="max-h-56 space-y-1 overflow-y-auto border-t border-border px-4 py-3 text-xs">
           <div>
             <span className="text-faint">Request</span> {sel.method} {sel.path} {sel.stream ? '(stream)' : ''}
           </div>
@@ -325,7 +357,12 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
               {sel.tokensPerSecond !== undefined && ` · ${sel.tokensPerSecond.toFixed(1)} tok/s`}
             </div>
           )}
-          {sel.error && <div className="whitespace-pre-wrap text-danger">{sel.error}</div>}
+          {sel.notes?.length ? (
+            <div>
+              <span className="text-faint">Before sending</span> {sel.notes.join(' · ')}
+            </div>
+          ) : null}
+          {sel.error && <div className="whitespace-pre-wrap text-danger-text">{sel.error}</div>}
         </div>
       )}
     </aside>

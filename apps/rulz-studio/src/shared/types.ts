@@ -18,15 +18,17 @@ export type ApiGraph = Record<string, ApiNode>
 // Servers
 // ---------------------------------------------------------------------------------------------
 export interface ServerConfig {
-  id: string // stable: 'launcher:<profile name>' or 'manual:<url>'
+  id: string // stable: 'launcher:<profile name>', 'manual:<url>' or 'rental:<label>'
   name: string // shown in the UI, e.g. "5060 Ti (:8188)"
   url: string // http://127.0.0.1:8188, no trailing slash
-  source: 'launcher' | 'manual'
+  source: 'launcher' | 'manual' | 'rental'
   enabled: boolean
   /** Linux path of the ComfyUI folder when the server runs in this PC's WSL (e.g. /home/<user>/ComfyUI);
    *  lets Studio read LoRA headers over \\wsl.localhost. Undefined for remote servers. */
   wslComfyRoot?: string
   wslDistro?: string // e.g. 'Ubuntu-24.04'
+  /** A rental: the computer it stands on, as a key for what is shared per machine (its address is a tunnel on 127.0.0.1). */
+  machineId?: string
 }
 
 export interface ServerStatus {
@@ -226,6 +228,21 @@ export type SeedMode = 'random' | 'fixed' | 'increment'
 export const MAX_SEED = Number.MAX_SAFE_INTEGER
 export type GpuChoice = 'both' | string // 'both' or a ServerConfig.id
 
+/** Wildcards: how the picks are made over a batch (one random pick per picture, or every combination once). */
+export type PickMode = 'random' | 'every'
+
+/** The prompt text with its `{a|b}` and `__list__` groups, and what is needed to make the same picks again. Kept on
+ *  a job and on its picture; the prompt that was really sent stays in `sentPrompt` and the settings. */
+export interface PromptPattern {
+  text: string
+  mode: PickMode
+  /** The first seed of the batch (the picks of random mode come from it and the picture's place in the batch). */
+  seed: number
+  seedMode: SeedMode
+  /** How many pictures the batch made. */
+  count: number
+}
+
 /** Everything needed to render one picture again. Stored in the settings file next to each result. */
 export interface JobSettings {
   recipeId: string
@@ -236,6 +253,10 @@ export interface JobSettings {
   /** Chosen file per model slot. */
   models: Record<string, string>
   loras: LoraPick[]
+  /** A saved ComfyUI workflow run as a form (recipeId 'workflow'): the snapshot it was made from (sha256 of its file in
+   *  <libraryDir>/Workflows), the workflow's name, and every value by field id. The job is built from this block alone;
+   *  values, models and loras above are then only copies for the gallery's search. Never sent to the phone. */
+  workflow?: { snapshot: string; name: string; values: Record<string, string | number | boolean> }
 }
 
 export interface BatchRequest {
@@ -277,11 +298,13 @@ export interface Job {
   tags?: string[]
   /** M3: the gallery picture an edit started from (filed on the result as LibraryItem.sourceItemId). */
   sourceItemId?: string
+  /** Wildcards: the prompt text this job's prompt was picked from (filed on the result as LibraryItem.promptPattern). */
+  promptPattern?: PromptPattern
 }
 
 /** Queue jobs whose settings differ (one per test cell). Seeds are used exactly as given. */
 export interface JobListRequest {
-  jobs: { settings: JobSettings }[] // 1..400
+  jobs: { settings: JobSettings; promptPattern?: PromptPattern }[] // 1..400 (the window's prompt batches hold 1..64)
   gpu: GpuChoice
   /** M5: the gallery picture the jobs started from (a reference video), copied to each job like BatchRequest's. */
   sourceItemId?: string
@@ -321,6 +344,8 @@ export interface LibraryItem {
   test?: TestRun
   /** M3: the gallery picture this edit started from (may since have been trashed). */
   sourceItemId?: string
+  /** Wildcards: the prompt text with its groups, when the prompt of this picture was picked from one. */
+  promptPattern?: PromptPattern
   width: number
   height: number
   createdAt: number

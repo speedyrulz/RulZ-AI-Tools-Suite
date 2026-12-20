@@ -14,7 +14,7 @@
   :root, :root[data-theme="dark"] {
     --bg: #050505; --panel: #0c0c0e; --panel-2: #141417; --hover: #1c1c21;
     --text: #f2f2f3; --muted: #a3a3ab; --faint: #82828c; --border: #232328; --border-strong: #34343b;
-    --accent: #ed000d; --accent-hover: #ff2633; --accent-text: #ffffff; --accent-soft: rgba(237, 0, 13, .13);
+    --accent: #ed000d; --accent-hover: #ff2633; --accent-fg: #ffffff; --accent-text: #ff6b72; --accent-soft: rgba(237, 0, 13, .13);
     --link: #ff5961; --good: #4ade80; --warn: #fbbf24;
     --warn-bg: #2a1a0c; --warn-border: #8a5a1f; --bad: #ff8a8e; --chip: #141417;
     --header: #050505; --shadow: none; color-scheme: dark;
@@ -22,7 +22,7 @@
   :root[data-theme="light"] {
     --bg: #ffffff; --panel: #f5f5f7; --panel-2: #ebebef; --hover: #e2e2e7;
     --text: #111114; --muted: #5f6068; --faint: #68696f; --border: #d9d9de; --border-strong: #c4c4cb;
-    --accent: #ed000d; --accent-hover: #c8000b; --accent-text: #ffffff; --accent-soft: rgba(237, 0, 13, .08);
+    --accent: #ed000d; --accent-hover: #c8000b; --accent-fg: #ffffff; --accent-text: #c8000b; --accent-soft: rgba(237, 0, 13, .08);
     --link: #d0000b; --good: #15803d; --warn: #a16207;
     --warn-bg: #fff4d6; --warn-border: #e8c15a; --bad: #b4000a; --chip: #ebebef;
     --header: #ffffff; --shadow: 0 1px 2px rgba(0,0,0,.06); color-scheme: light;
@@ -60,6 +60,15 @@
     width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--panel); color: var(--text); font: inherit; }
   textarea { min-height: 96px; resize: vertical; font-size: 14px; }
+  select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px;
+           background: var(--panel); color: var(--text); font: inherit; }
+  textarea.patterns { min-height: 72px; }
+  .saved-row, .inline-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  .saved-row .field, .inline-form .field { flex: 1; min-width: 200px; margin-bottom: 0; }
+  .inline-form { margin-top: 8px; }
+  .inline-form .ask { flex: 1 1 100%; color: var(--text); }
+  .saved { margin-bottom: 16px; }
+  .save-box { margin: 0 0 16px; }
   .row { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
   .row4 { display: grid; gap: 12px; grid-template-columns: repeat(4, 1fr); }
   @media (max-width: 720px) { .row, .row4 { grid-template-columns: 1fr 1fr; } }
@@ -70,7 +79,7 @@
   button, .btn { appearance: none; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
                  height: 36px; padding: 0 16px; border-radius: 8px; font: inherit; font-weight: 500; cursor: pointer;
                  text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
-  button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text);
+  button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
                                  box-shadow: 0 6px 20px -8px rgba(237, 0, 13, .8); }
   button.primary:disabled, .btn.primary:disabled { box-shadow: none; }
   #themeBtn, #historyRefresh, #pauseBtn, #resumeBtn, #cancelBtn, #newBtn, #backToRun, .hrow > button {
@@ -85,7 +94,7 @@
   .hidden { display: none !important; }
   .status-line { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
   .pill { padding: 2px 10px; border-radius: 999px; background: var(--chip); font-size: 13px; font-weight: 600; }
-  .pill.running { color: var(--accent); } .pill.paused { color: var(--warn); }
+  .pill.running { color: var(--accent-text); } .pill.paused { color: var(--warn); }
   .pill.done { color: var(--good); } .pill.failed, .pill.cancelled { color: var(--bad); }
   .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-bottom: 12px; }
   .stat { background: var(--chip); border-radius: 8px; padding: 8px 10px; }
@@ -124,6 +133,64 @@
   details { margin-top: 12px; font-size: 13px; }
   details ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); max-height: 220px; overflow: auto; }
   details li { overflow-wrap: anywhere; }
+  .desc-rows { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+  .desc-row, .rule-block { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
+  .desc-row .field { margin-bottom: 8px; }
+  .add-row { margin-bottom: 12px; }
+  .rule-block { margin-bottom: 12px; }
+  .rule-block h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; overflow-wrap: anywhere; }
+  .label-text { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .chips button { height: 30px; padding: 0 12px; border-radius: 999px; font-size: 13px; background: var(--chip); }
+  .chips button[aria-pressed="true"], .chips button[aria-pressed="true"]:hover:not(:disabled) {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+  .matched { font-size: 12px; color: var(--muted); }
+  button svg { width: 16px; height: 16px; margin-right: 6px; flex: none; }
+  button.icon-only svg { margin-right: 0; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+  .tabs button { background: transparent; border-color: transparent; border-radius: 6px 6px 0 0; height: 34px; margin-bottom: -1px; }
+  .tabs button:hover:not(:disabled) { background: var(--hover); border-color: transparent; }
+  .tabs button[aria-selected="true"], .tabs button[aria-selected="true"]:hover:not(:disabled) {
+    border-bottom: 2px solid var(--accent); color: var(--accent-text); }
+  .review-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 12px; }
+  @media (max-width: 720px) { .review-cols, .side-by-side { grid-template-columns: 1fr; } }
+  .review-cols h3, .rule-block h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+  .grid.small { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .mark-row { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
+  .mark-row button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; flex: 1 1 0; min-width: 0; gap: 4px; white-space: nowrap; }
+  .mark-row button.mark-right[aria-pressed="true"], .mark-row button.mark-right[aria-pressed="true"]:hover:not(:disabled) {
+    border-color: var(--good); color: var(--good); background: var(--chip); }
+  .mark-row button.mark-wrong[aria-pressed="true"], .mark-row button.mark-wrong[aria-pressed="true"]:hover:not(:disabled) {
+    border-color: var(--bad); color: var(--bad); background: var(--chip); }
+  .side-by-side { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .side-by-side textarea { min-height: 150px; }
+  textarea[readonly] { background: var(--panel-2); color: var(--muted); }
+  #queuePanel { margin-top: 0; font-size: 14px; }
+  #queuePanel summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+  #queuePanel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .queue-list { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+  .qrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border);
+          border-radius: 8px; background: var(--bg); }
+  .qinfo { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .qrow > button { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+  .pill.waiting { color: var(--muted); } .pill.skipped { color: var(--warn); }
+  .hrow .hbtns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .hrow .hbtns > button { height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
+  #signinPanel { margin-top: 0; font-size: 14px; }
+  #signinPanel summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+  #signinPanel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #signinPanel .qrow > button, #exportBtnOpen { height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
+  .signin-state { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 12px; margin: 12px 0; }
+  .signin-state p { margin: 0 0 8px; }
+  dialog#exportDialog { background: var(--panel); color: var(--text); border: 1px solid var(--border-strong);
+                        border-radius: 12px; padding: 16px; width: min(640px, calc(100vw - 32px)); box-shadow: var(--shadow); }
+  dialog#exportDialog::backdrop { background: rgba(0, 0, 0, .6); }
+  dialog#exportDialog h2 { font-size: 15px; margin: 0 0 12px; border-left: 3px solid var(--accent); padding-left: 8px; }
+  .link-btn { height: auto; padding: 0; border: 0; background: none; color: var(--link); font-size: 13px; font-weight: 400;
+              text-decoration: underline; border-radius: 4px; }
+  .link-btn:hover:not(:disabled):not(.primary) { background: none; border-color: transparent; }
+  progress.bar { width: 100%; height: 10px; display: block; margin: 8px 0; accent-color: var(--accent); }
+  .export-note { margin: 8px 0; }
 </style>
 </head>
 <body>
@@ -157,6 +224,7 @@
       <div class="field web-only">
         <label for="url">Website address</label>
         <input id="url" type="text" placeholder="https://example.com" autocomplete="url">
+        <div id="signinUse" class="check hidden" style="margin-top:6px"><input id="useSignin" type="checkbox" checked><label for="useSignin" style="margin:0;color:inherit;font-size:inherit">Use my saved sign-in for this site</label></div>
       </div>
       <div class="field folder-only hidden">
         <label for="folderPath">Folder</label>
@@ -166,32 +234,57 @@
         </div>
         <div class="check" style="margin-top:6px"><input id="recursive" type="checkbox" checked><label for="recursive" style="margin:0;color:inherit;font-size:inherit">Include subfolders</label></div>
       </div>
-      <div class="field">
-        <label for="prompt">Describe the images to keep</label>
-        <input id="prompt" type="text" placeholder="women with red hair">
+    </div>
+    <div id="descRows" class="desc-rows"></div>
+    <div class="actions add-row">
+      <button id="addRowBtn" type="button">Add another description</button>
+      <span id="addRowNote" class="hint" role="status"></span>
+    </div>
+    <div id="savedBox" class="saved hidden">
+      <div class="saved-row">
+        <div class="field">
+          <label for="savedSelect">Saved checklists</label>
+          <select id="savedSelect"></select>
+        </div>
+        <button id="useSavedBtn" type="button">Use</button>
+        <button id="renameSavedBtn" type="button">Rename</button>
+        <button id="deleteSavedBtn" type="button">Delete</button>
       </div>
+      <div id="renameForm" class="inline-form hidden">
+        <div class="field">
+          <label for="renameInput">New name</label>
+          <input id="renameInput" type="text" maxlength="80">
+        </div>
+        <button id="renameOkBtn" type="button">Rename</button>
+        <button id="renameCancelBtn" type="button">Cancel</button>
+      </div>
+      <div id="deleteForm" class="inline-form hidden">
+        <span id="deleteAsk" class="ask"></span>
+        <button id="deleteOkBtn" type="button">Delete</button>
+        <button id="deleteCancelBtn" type="button">Cancel</button>
+      </div>
+      <div id="savedError" class="error hidden"></div>
     </div>
-    <div class="actions">
-      <button id="genBtn">Generate checklist</button>
-      <span class="hint">The model turns your description into a checklist you can edit.</span>
-    </div>
-    <div id="genError" class="error hidden"></div>
+    <div class="hint">Each description gets its own checklist: <b>Generate checklist</b> has the model write one you can edit.</div>
 
     <div id="rubricBox" class="hidden" style="margin-top:16px">
       <h2>2. Check the checklist</h2>
-      <div class="field">
-        <label for="rubric">Checklist (edit it to be stricter or looser)</label>
-        <textarea id="rubric"></textarea>
-        <div class="hint">SUBJECT: who or what · REQUIRE: what must be visible · EXCLUDE: near-misses to reject · FALSE IF: when to say no</div>
+      <div id="ruleBlocks"></div>
+      <div id="modeBox" class="field hidden">
+        <span class="label-text" id="modeLabel">Keep a picture when</span>
+        <div class="source" role="radiogroup" aria-labelledby="modeLabel">
+          <label><input type="radio" name="mode" value="any" checked> <span><b>any</b> description matches</span></label>
+          <label><input type="radio" name="mode" value="all"> <span><b>all</b> descriptions match</span></label>
+        </div>
       </div>
       <div class="row4">
         <div class="field">
-          <label for="tagId">Tag name</label>
-          <input id="tagId" type="text">
-        </div>
-        <div class="field">
-          <label for="threshold">Save if confidence ≥</label>
-          <input id="threshold" type="number" min="0" max="1" step="0.05" value="0.7">
+          <label for="nearDups">Near-duplicates</label>
+          <select id="nearDups" title="Resized or re-compressed copies of a picture already checked are skipped; a larger copy is still checked and stands in for the smaller one.">
+            <option value="off">Off</option>
+            <option value="strict" selected>Strict</option>
+            <option value="loose">Loose</option>
+          </select>
         </div>
         <div class="field web-only">
           <label for="maxPages">Max pages</label>
@@ -223,13 +316,72 @@
           <div class="check"><input id="robots" type="checkbox"><label for="robots" style="margin:0;color:inherit;font-size:inherit">Respect robots.txt</label></div>
         </div>
       </div>
+      <div class="row web-only">
+        <div class="field">
+          <label for="followInclude">Only follow links containing</label>
+          <textarea id="followInclude" class="patterns" spellcheck="false" placeholder="/gallery/&#10;/photos/*2024"></textarea>
+        </div>
+        <div class="field">
+          <label for="followExclude">Never follow links containing</label>
+          <textarea id="followExclude" class="patterns" spellcheck="false" placeholder="login&#10;/tag/"></textarea>
+        </div>
+      </div>
+      <div class="hint web-only" style="margin-bottom:12px">One pattern per line. * matches anything. Leave empty to follow every link on the site.</div>
       <div class="actions">
         <button id="startBtn" class="primary">Crawl &amp; Download</button>
-        <span class="hint">Roughly 1–2 seconds per new image; repeats are instant.</span>
+        <button id="queueBtn" type="button">Add to queue</button>
+        <span class="hint">Roughly 1–2 seconds per new image for each description; repeats are instant.</span>
       </div>
       <div id="startError" class="error hidden"></div>
+      <div id="startNote" class="hint" role="status"></div>
     </div>
   </section>
+
+  <details class="panel" id="queuePanel">
+    <summary>Search queue <span id="queueCount" class="hint"></span></summary>
+    <p class="hint">Add searches with <b>Add to queue</b> in step 2. They run one after another, never two at once,
+      and the queue waits while any other search is running. After the app restarts the queue is paused until you press Resume queue.</p>
+    <div class="actions">
+      <button id="queuePauseBtn" type="button"></button>
+      <button id="queueSkipBtn" type="button"></button>
+      <button id="queueClearBtn" type="button">Clear finished</button>
+    </div>
+    <div id="queueNote" class="hint" role="status"></div>
+    <div id="queueList" class="queue-list"></div>
+    <div id="queueEmpty" class="empty">Nothing in the queue.</div>
+    <div id="queueError" class="error hidden"></div>
+  </details>
+
+  <details class="panel" id="signinPanel">
+    <summary>Sign-ins <span id="signinCount" class="hint"></span></summary>
+    <div id="signinLocalOnly" class="hint hidden" role="status">Sign-ins can only be used on this PC itself.</div>
+    <div id="signinControls">
+      <p class="hint">Some sites show their pictures only to signed-in visitors. Sign in once in a window the app opens,
+        and searches of that site can use the session.</p>
+      <div class="inline-form">
+        <div class="field">
+          <label for="signinUrl">Sign in to a site</label>
+          <input id="signinUrl" type="text" placeholder="https://example.com" autocomplete="url">
+        </div>
+        <button id="signinStartBtn" type="button">Open sign-in window</button>
+      </div>
+      <div id="signinState" class="signin-state hidden" role="status">
+        <p id="signinStateText"></p>
+        <div id="signinNote" class="hint"></div>
+        <div class="actions">
+          <button id="signinSaveBtn" type="button">Save sign-in</button>
+          <button id="signinCancelBtn" type="button">Discard</button>
+        </div>
+      </div>
+      <div id="signinError" class="error hidden" role="alert"></div>
+      <div id="signinList" class="queue-list"></div>
+      <div id="signinEmpty" class="empty">No saved sign-ins.</div>
+      <div class="hint">Some sites ban accounts that crawl. CAPTCHAs and two-step sign-in still need you in the window.
+        Google and some other sign-in providers may refuse an automated browser. When a session expires the search
+        reports it; sign in again.</div>
+      <div class="hint">Saved sign-ins stay on this PC only and can't be used from another device.</div>
+    </div>
+  </details>
 
   <section class="panel hidden" id="progress">
     <h2>3. Progress</h2>
@@ -257,15 +409,68 @@
       <h2 id="resultsTitle">4. Matches</h2>
       <button id="backToRun" class="hidden">Back to current search</button>
     </div>
+    <div id="resultsTabs" class="tabs hidden" role="tablist" aria-label="Results view">
+      <button id="tabMatches" type="button" role="tab" aria-selected="true" aria-controls="matchesPane">Matches</button>
+      <button id="tabReview" type="button" role="tab" aria-selected="false" aria-controls="reviewPane">Review</button>
+    </div>
+    <div id="matchesPane" role="tabpanel">
+    <div id="chips" class="chips hidden" role="group" aria-label="Show matches of"></div>
     <div class="slider">
       <label for="minConf" style="margin:0">Show confidence ≥ <b id="minConfVal">0.70</b></label>
       <input id="minConf" type="range" min="0.7" max="1" step="0.01" value="0.7">
       <span id="shownCount" class="hint"></span>
       <a id="zipBtn" class="btn primary" href="#">Download shown as zip</a>
+      <button id="exportBtnOpen" type="button" class="hidden">Export as training dataset</button>
+      <button id="sendBtn" type="button" class="hidden"
+              title="Opens every kept picture of this search in RulZ Image Preparer (the confidence slider does not change what is sent). Nothing is moved or copied.">Send to Image Preparer</button>
     </div>
+    <div id="sendNote" class="folder hint hidden" role="status"></div>
     <div id="folder" class="folder hint"></div>
+    <div id="patternsNote" class="folder hint"></div>
     <div id="grid" class="grid"></div>
     <div id="emptyMsg" class="empty">No matches yet.</div>
+    </div>
+    <div id="reviewPane" class="hidden" role="tabpanel">
+      <p class="hint">Mark what the model got right or wrong, one description at a time. <b>Right</b> means the picture really
+        matches the description, <b>Wrong</b> that it does not. Marks are saved in the search's folder.</p>
+      <div id="reviewChips" class="chips hidden" role="group" aria-label="Review the description"></div>
+      <div id="reviewNote" class="hint" role="status"></div>
+      <div class="review-cols">
+        <div>
+          <h3 id="rvMatchesTitle">Matches</h3>
+          <div id="rvMatches" class="grid small"></div>
+          <div id="rvMatchesEmpty" class="empty hidden">No matches for this description.</div>
+        </div>
+        <div>
+          <h3 id="rvNearTitle">Near-misses</h3>
+          <div id="rvNear" class="grid small"></div>
+          <div id="rvNearEmpty" class="empty hidden">No near-misses were kept for this description.</div>
+        </div>
+      </div>
+      <div class="rule-block" id="teachBox">
+        <h3 id="teachTitle">Teach it</h3>
+        <div id="teachCount" class="hint"></div>
+        <div class="side-by-side">
+          <div class="field">
+            <label for="oldRubric">Current checklist</label>
+            <textarea id="oldRubric" readonly></textarea>
+          </div>
+          <div class="field">
+            <label for="newRubric">New checklist (edit it)</label>
+            <textarea id="newRubric" spellcheck="false" placeholder="Press Suggest a tighter checklist, or write your own."></textarea>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="suggestBtn" type="button">Suggest a tighter checklist</button>
+          <button id="recheckBtn" type="button">Re-check this run</button>
+          <a id="exportBtn" class="btn hidden" href="#">Export labels</a>
+        </div>
+        <div id="suggestNote" class="hint" role="status"></div>
+        <div class="hint">Re-check judges the pictures already saved in this search again, with the new checklist of every description
+          where you wrote one. Nothing is downloaded, and the results go to a new search; this one stays as it is.</div>
+        <div id="reviewError" class="error hidden"></div>
+      </div>
+    </div>
   </section>
 
   <section class="panel" id="historyPanel">
@@ -274,9 +479,115 @@
       <button id="historyRefresh">Refresh</button>
     </div>
     <div id="historyList" class="history"></div>
+    <div id="historyError" class="error hidden"></div>
     <div id="historyEmpty" class="empty hidden">No past searches yet.</div>
   </section>
 </main>
+
+<dialog id="exportDialog" aria-labelledby="exportTitle">
+  <h2 id="exportTitle">Export as training dataset</h2>
+  <div id="exportForm">
+    <div class="field">
+      <label for="exTarget">Target folder</label>
+      <div class="folder-pick">
+        <input id="exTarget" type="text" placeholder="C:\datasets\my-set" spellcheck="false">
+        <button id="exBrowse" type="button">Browse…</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="exTrigger">Trigger word</label>
+        <input id="exTrigger" type="text" maxlength="200" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="exMinSide">Skip pictures smaller than (px, 0 = off)</label>
+        <input id="exMinSide" type="number" min="0" max="20000" value="0">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="exResize">Resize long edge to (px, empty = off)</label>
+        <input id="exResize" type="number" min="64" max="16384" placeholder="off">
+      </div>
+      <div class="field">
+        <div class="check"><input id="exCrop" type="checkbox"><label for="exCrop" style="margin:0;color:inherit;font-size:inherit">Crop to square around the subject</label></div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="exPrompt">Caption prompt</label>
+      <textarea id="exPrompt" spellcheck="false"></textarea>
+      <button id="exPromptReset" type="button" class="link-btn">Reset to default</button>
+    </div>
+    <div id="exEstimate" class="hint export-note" role="status"></div>
+    <div class="hint export-note">The originals are never changed. The folder must be empty or new.</div>
+    <div id="exError" class="error hidden" role="alert"></div>
+    <div class="actions" style="margin-top:12px">
+      <button id="exStart" type="button" class="primary">Start export</button>
+      <button id="exClose" type="button">Close</button>
+    </div>
+  </div>
+  <div id="exProgress" class="hidden">
+    <progress id="exBar" class="bar" max="1" value="0" aria-label="Export progress"></progress>
+    <div id="exStatus" class="export-note" role="status"></div>
+    <div id="exMessage" class="hint"></div>
+    <div id="exSummary" class="export-note"></div>
+    <div class="actions" style="margin-top:12px">
+      <button id="exCancel" type="button">Cancel</button>
+      <button id="exDone" type="button">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- One description (step 1) and its checklist (step 2); the page makes up to 8 of each. -->
+<template id="descRowTpl">
+  <div class="desc-row">
+    <div class="field">
+      <label class="d-label">Describe the images to keep</label>
+      <input class="d-prompt" type="text" placeholder="women with red hair" maxlength="300">
+    </div>
+    <div class="actions">
+      <button class="d-gen" type="button">Generate checklist</button>
+      <button class="d-remove" type="button">Remove</button>
+    </div>
+    <div class="d-gen-error error hidden"></div>
+  </div>
+</template>
+<template id="ruleBlockTpl">
+  <div class="rule-block hidden">
+    <h3 class="r-title"></h3>
+    <div class="field">
+      <label class="r-rubric-label">Checklist (edit it to be stricter or looser)</label>
+      <textarea class="r-rubric"></textarea>
+      <div class="hint">SUBJECT: who or what · REQUIRE: what must be visible · EXCLUDE: near-misses to reject · FALSE IF: when to say no</div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label class="r-tag-label">Tag name</label>
+        <input class="r-tag" type="text" maxlength="64" spellcheck="false">
+      </div>
+      <div class="field">
+        <label class="r-threshold-label">Save if confidence ≥</label>
+        <input class="r-threshold" type="number" min="0" max="1" step="0.05" value="0.7">
+      </div>
+    </div>
+    <div class="save-box">
+      <div class="inline-form">
+        <div class="field">
+          <label class="r-save-label">Save this description and checklist as</label>
+          <input class="r-save-name" type="text" maxlength="80">
+        </div>
+        <button class="r-save" type="button">Save checklist</button>
+      </div>
+      <div class="r-replace-form inline-form hidden">
+        <span class="r-replace-ask ask"></span>
+        <button class="r-replace-ok" type="button">Replace</button>
+        <button class="r-replace-cancel" type="button">Cancel</button>
+      </div>
+      <div class="r-save-note hint" role="status"></div>
+      <div class="r-save-error error hidden"></div>
+    </div>
+  </div>
+</template>
 
 <script>
 (() => {
@@ -298,18 +609,24 @@
     ["pages_crawled", "pages crawled"], ["pages_queued", "pages queued"], ["images_found", "images found"],
     ["images_fetched", "downloaded"], ["classified", "checked by model"], ["cached", "from cache"],
     ["matches", "matches saved"], ["originals", "full-size originals"], ["too_small_mp", "below min size"],
-    ["skipped", "too small"], ["duplicates", "duplicates"],
+    ["skipped", "too small"], ["duplicates", "duplicates"], ["near_duplicates", "near-duplicates skipped"],
     ["fetch_errors", "download errors"], ["errors", "model or save errors"], ["pages_failed", "pages failed"],
     ["pages_blocked", "pages skipped (robots.txt or redirected away)"],
+    ["images_blocked", "pictures skipped (robots.txt)"],
+    ["links_filtered", "links skipped (your link patterns)"],
+    ["near_misses", "near-misses kept"], ["seen_before", "seen before, skipped"],
   ];
   // Shown only when non-zero.
-  const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "skipped",
-                                  "originals", "too_small_mp", "pages_blocked"]);
+  const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "near_duplicates", "skipped",
+                                  "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered",
+                                  "near_misses", "seen_before"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
 
-  let runId = null, es = null, runThreshold = 0.7, status = null, liveFolder = null, runSource = "web";
+  let runId = null, es = null, status = null, liveFolder = null, runSource = "web";
+  let runTags = [], runMode = "any";  // the current search's descriptions [{id, prompt, threshold}] and mode
+  let runNote = "";  // the current search's link patterns, as a sentence
   let problems = [];  // the current search's Problems list, kept live from "problem" events
   const MAX_PROBLEMS = 100;
 
@@ -369,6 +686,9 @@
       if (h.server === "up") engineDown(false);
       else engineDown(true, "The model isn't running.",
                       paused ? "Your search is paused. Start the model, then press Resume:" : "Start it, then try again:");
+      // Send to: the server says so only for a page on this PC while the suite launcher is there
+      const ready = h.send_to_preparer === true;
+      if (ready !== sendReady) { sendReady = ready; setTimeout(updateTabs, 0); }
     } catch {
       engineDown(true, "Can't reach the app server.", "Is the app still running?");
     }
@@ -376,58 +696,404 @@
   pollHealth();
   setInterval(pollHealth, 5000);
 
-  // ---- step 1/2: rubric ----------------------------------------------------------------
-  $("genBtn").addEventListener("click", async () => {
-    const prompt = $("prompt").value.trim();
-    setError($("genError"), "");
-    if (!prompt) { setError($("genError"), "Describe the images you want first."); return; }
-    $("genBtn").disabled = true;
-    $("genBtn").textContent = "Generating…";
+  // ---- step 1/2: descriptions and their checklists ---------------------------------------
+  // Each description is a row in step 1 (description, Generate checklist, Remove) with its own block in
+  // step 2 (checklist, tag name, threshold, Save checklist). Up to MAX_ROWS of them.
+  const MAX_ROWS = 8;
+  const TAG_ID_RE = /^[a-z0-9][a-z0-9_]{0,63}$/;
+  const rows = [];
+  let rowKeys = 0;
+
+  function renumberRows() {
+    rows.forEach((r, i) => {
+      const n = i + 1, more = rows.length > 1;
+      r.label.textContent = more ? `Description ${n}: describe the images to keep` : "Describe the images to keep";
+      r.title.textContent = more ? `Description ${n}: ${r.prompt.value.trim() || "(no description yet)"}` : "";
+      show(r.title, more);
+      show(r.removeBtn, more);
+    });
+    $("addRowBtn").disabled = rows.length >= MAX_ROWS;
+    show($("modeBox"), rows.length > 1);
+    show($("rubricBox"), rows.some(r => !r.block.classList.contains("hidden")));
+  }
+
+  function addRow() {
+    if (rows.length >= MAX_ROWS) return null;
+    const key = ++rowKeys;
+    const wrap = $("descRowTpl").content.firstElementChild.cloneNode(true);
+    const block = $("ruleBlockTpl").content.firstElementChild.cloneNode(true);
+    const q = (root, cls) => root.querySelector(`.${cls}`);
+    const r = {
+      key, seq: 0, pendingReplace: null, wrap, block,
+      label: q(wrap, "d-label"), prompt: q(wrap, "d-prompt"), genBtn: q(wrap, "d-gen"),
+      removeBtn: q(wrap, "d-remove"), genError: q(wrap, "d-gen-error"),
+      title: q(block, "r-title"), rubric: q(block, "r-rubric"), tagId: q(block, "r-tag"),
+      threshold: q(block, "r-threshold"), saveName: q(block, "r-save-name"), saveBtn: q(block, "r-save"),
+      replaceForm: q(block, "r-replace-form"), replaceAsk: q(block, "r-replace-ask"),
+      replaceOk: q(block, "r-replace-ok"), replaceCancel: q(block, "r-replace-cancel"),
+      saveNote: q(block, "r-save-note"), saveError: q(block, "r-save-error"),
+    };
+    // Labels need ids to point at.
+    for (const [input, lab, name] of [[r.prompt, r.label, "prompt"], [r.rubric, q(block, "r-rubric-label"), "rubric"],
+                                      [r.tagId, q(block, "r-tag-label"), "tagId"],
+                                      [r.threshold, q(block, "r-threshold-label"), "threshold"],
+                                      [r.saveName, q(block, "r-save-label"), "saveName"]]) {
+      input.id = `${name}-${key}`;
+      lab.setAttribute("for", input.id);
+    }
+    r.genBtn.addEventListener("click", () => generate(r));
+    r.prompt.addEventListener("keydown", (e) => { if (e.key === "Enter") r.genBtn.click(); });
+    r.prompt.addEventListener("input", renumberRows);
+    r.removeBtn.addEventListener("click", () => removeRow(r));
+    r.saveBtn.addEventListener("click", () => saveChecklist(r, false));
+    r.saveName.addEventListener("input", () => { r.pendingReplace = null; show(r.replaceForm, false); });  // the question was about the old name
+    r.saveName.addEventListener("keydown", (e) => { if (e.key === "Enter") r.saveBtn.click(); });
+    r.replaceOk.addEventListener("click", () => { if (r.pendingReplace) saveChecklist(r, true, r.pendingReplace); });
+    r.replaceCancel.addEventListener("click", () => { r.pendingReplace = null; show(r.replaceForm, false); });
+    rows.push(r);
+    $("descRows").append(wrap);
+    $("ruleBlocks").append(block);
+    $("addRowNote").textContent = "";
+    renumberRows();
+    return r;
+  }
+
+  function removeRow(r) {
+    if (rows.length <= 1) return;
+    stopWaitingForGeneration(r);
+    rows.splice(rows.indexOf(r), 1);
+    r.wrap.remove();
+    r.block.remove();
+    renumberRows();
+    rows[0].prompt.focus();
+  }
+
+  $("addRowBtn").addEventListener("click", () => {
+    const r = addRow();
+    if (r) r.prompt.focus();
+  });
+
+  // A tag name no other row uses: base, else base_2, base_3 ... (at most 64 characters).
+  function uniqueId(base, row) {
+    const taken = new Set(rows.filter(o => o !== row).map(o => o.tagId.value.trim()));
+    if (!taken.has(base)) return base;
+    for (let n = 2; ; n++) {
+      const suffix = `_${n}`;
+      const id = base.slice(0, 64 - suffix.length) + suffix;
+      if (!taken.has(id)) return id;
+    }
+  }
+
+  function stopWaitingForGeneration(r) {
+    r.seq++;  // an older generation that finishes late is ignored
+    r.genBtn.disabled = false;
+    r.genBtn.textContent = "Generate checklist";
+    r.prompt.readOnly = false;
+  }
+
+  async function generate(r) {
+    const prompt = r.prompt.value.trim();
+    setError(r.genError, "");
+    if (!prompt) { setError(r.genError, "Describe the images you want first."); return; }
+    const seq = ++r.seq;
+    r.genBtn.disabled = true;
+    r.genBtn.textContent = "Generating…";
+    r.prompt.readOnly = true;  // the checklist is for this description: it cannot change while the model writes it
     try {
-      const r = await api("/api/rubric", { method: "POST", body: JSON.stringify({ prompt }) });
-      $("rubric").value = r.rubric;
-      $("tagId").value = r.id;
-      $("threshold").value = r.suggested_threshold;
-      show($("rubricBox"), true);
-      $("rubric").focus();
+      const res = await api("/api/rubric", { method: "POST", body: JSON.stringify({ prompt }) });
+      if (seq !== r.seq || !rows.includes(r)) return;  // a saved checklist was used meanwhile, or the row removed: it wins
+      fillChecklist(r, res.rubric, res.id, res.suggested_threshold, prompt.slice(0, 80));
     } catch (e) {
-      setError($("genError"), e.message);
+      if (seq === r.seq) setError(r.genError, e.message);
     } finally {
-      $("genBtn").disabled = false;
-      $("genBtn").textContent = "Generate checklist";
+      if (seq === r.seq) {
+        r.genBtn.disabled = false;
+        r.genBtn.textContent = "Generate checklist";
+        r.prompt.readOnly = false;
+      }
+    }
+  }
+
+  // A row's step 2 with a checklist in it: just generated, or picked from the saved ones (no model call).
+  function fillChecklist(r, rubric, id, threshold, saveAs) {
+    r.rubric.value = rubric;
+    r.tagId.value = uniqueId(id, r);
+    r.threshold.value = threshold;
+    r.saveName.value = saveAs;
+    r.saveNote.textContent = "";
+    setError(r.saveError, "");
+    show(r.replaceForm, false);
+    show(r.block, true);
+    renumberRows();
+    r.rubric.focus();
+  }
+
+  // ---- saved checklists ------------------------------------------------------------------
+  let saved = [];
+  const currentSaved = () => saved.find(c => c.name === $("savedSelect").value);
+  let renameTarget = null, deleteTarget = null;  // the checklist a form was opened for: it acts on that one
+
+  function closeSavedForms() {
+    renameTarget = deleteTarget = null;
+    show($("renameForm"), false);
+    show($("deleteForm"), false);
+    setError($("savedError"), "");
+  }
+
+  async function loadSaved(select) {
+    try { saved = (await api("/api/checklists")).checklists; } catch { return; }  // the select stays hidden
+    const sel = $("savedSelect");
+    sel.replaceChildren(...saved.map(c => el("option", { value: c.name }, c.name)));
+    if (select && saved.some(c => c.name === select)) sel.value = select;
+    show($("savedBox"), saved.length > 0);
+    closeSavedForms();
+  }
+
+  $("savedSelect").addEventListener("change", closeSavedForms);
+  $("useSavedBtn").addEventListener("click", () => {
+    const c = currentSaved();
+    if (!c) return;
+    closeSavedForms();
+    // The first row with neither a description nor a checklist, else a new row.
+    let r = rows.find(o => !o.prompt.value.trim() && !o.rubric.value.trim());
+    if (!r) {
+      if (rows.length >= MAX_ROWS) {
+        setError($("savedError"), `A search can have at most ${MAX_ROWS} descriptions. Remove one first.`);
+        return;
+      }
+      r = addRow();
+    }
+    stopWaitingForGeneration(r);  // a checklist still being generated must not replace this one
+    r.prompt.value = c.prompt;
+    setError(r.genError, "");
+    fillChecklist(r, c.rubric, c.tag_id, c.suggested_threshold ?? 0.7, c.name);
+  });
+
+  $("renameSavedBtn").addEventListener("click", () => {
+    const c = currentSaved();
+    if (!c) return;
+    closeSavedForms();
+    renameTarget = c.name;
+    $("renameInput").value = c.name;
+    show($("renameForm"), true);
+    $("renameInput").focus();
+    $("renameInput").select();
+  });
+  $("renameCancelBtn").addEventListener("click", closeSavedForms);
+  $("renameOkBtn").addEventListener("click", async () => {
+    const target = renameTarget, name = $("renameInput").value.trim();
+    if (target === null) return;
+    if (!name) { setError($("savedError"), "Type the new name."); return; }
+    if (name.length > 80) { setError($("savedError"), "The name can be at most 80 characters."); return; }
+    $("renameOkBtn").disabled = true;
+    try {
+      const r = await api("/api/checklists/rename", { method: "POST", body: JSON.stringify({ name: target, new_name: name }) });
+      await loadSaved(r.name);
+    } catch (e) {
+      setError($("savedError"), e.message);
+    } finally {
+      $("renameOkBtn").disabled = false;
     }
   });
-  $("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter") $("genBtn").click(); });
+  $("renameInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("renameOkBtn").click();
+    else if (e.key === "Escape") closeSavedForms();
+  });
+
+  $("deleteSavedBtn").addEventListener("click", () => {
+    const c = currentSaved();
+    if (!c) return;
+    closeSavedForms();
+    deleteTarget = c.name;
+    $("deleteAsk").textContent = `Delete the saved checklist '${c.name}'? Your past searches are not affected.`;
+    show($("deleteForm"), true);
+    $("deleteCancelBtn").focus();
+  });
+  $("deleteCancelBtn").addEventListener("click", closeSavedForms);
+  $("deleteOkBtn").addEventListener("click", async () => {
+    const target = deleteTarget;
+    if (target === null) return;
+    $("deleteOkBtn").disabled = true;
+    try {
+      await api("/api/checklists/delete", { method: "POST", body: JSON.stringify({ name: target }) });
+      await loadSaved();
+    } catch (e) {
+      setError($("savedError"), e.message);
+    } finally {
+      $("deleteOkBtn").disabled = false;
+    }
+  });
+
+  // Saves the row it sits in. `fixed`: exactly what got "already exists" (Replace sends this, not the
+  // fields as they are now).
+  async function saveChecklist(r, overwrite, fixed) {
+    setError(r.saveError, "");
+    r.saveNote.textContent = "";
+    const name = fixed ? fixed.name : r.saveName.value.trim();
+    const prompt = fixed ? fixed.prompt : r.prompt.value.trim();
+    const tag_id = fixed ? fixed.tag_id : r.tagId.value.trim();
+    const rubric = fixed ? fixed.rubric : r.rubric.value.trim();
+    if (!name) { setError(r.saveError, "Type a name to save it under."); return; }
+    if (name.length > 80) { setError(r.saveError, "The name can be at most 80 characters."); return; }
+    if (!prompt || prompt.length > 300) { setError(r.saveError, "The description must be 1 to 300 characters."); return; }
+    if (!rubric || rubric.length > 2000) { setError(r.saveError, "The checklist must be 1 to 2000 characters."); return; }
+    r.saveBtn.disabled = true;
+    try {
+      const res = await api("/api/checklists", { method: "POST", body: JSON.stringify({ name, prompt, tag_id, rubric, overwrite }) });
+      show(r.replaceForm, false);
+      r.pendingReplace = null;
+      r.saveNote.textContent = `Saved as '${res.name}'.`;
+      await loadSaved(res.name);
+    } catch (e) {
+      if (e.status === 409 && !overwrite && /already exists/.test(e.message)) {
+        r.pendingReplace = { name, prompt, tag_id, rubric };
+        r.replaceAsk.textContent = `A saved checklist named '${name}' already exists. Replace it with this one?`;
+        show(r.replaceForm, true);
+        r.replaceCancel.focus();
+      } else {
+        setError(r.saveError, e.message);
+      }
+    } finally {
+      r.saveBtn.disabled = false;
+    }
+  }
+  loadSaved();
+
+  // A running search's settings back in steps 1 and 2 (the page was reloaded while it ran).
+  function restoreForm(opts) {
+    const tags = (opts.tags && opts.tags.length) ? opts.tags
+      : [{ id: opts.tag_id, rubric: opts.rubric, threshold: opts.threshold, prompt: "" }];
+    while (rows.length > 1) removeRow(rows[rows.length - 1]);
+    tags.forEach((t, i) => {
+      const r = i === 0 ? rows[0] : addRow();
+      stopWaitingForGeneration(r);
+      r.prompt.value = t.prompt || "";
+      r.rubric.value = t.rubric || "";
+      r.tagId.value = t.id || "";
+      r.threshold.value = t.threshold ?? opts.threshold ?? 0.7;
+      r.saveName.value = (t.prompt || t.id || "").slice(0, 80);
+      show(r.block, true);
+    });
+    const mode = document.querySelector(`input[name="mode"][value="${opts.mode === "all" ? "all" : "any"}"]`);
+    if (mode) mode.checked = true;
+    if (["off", "strict", "loose"].includes(opts.near_duplicates)) $("nearDups").value = opts.near_duplicates;
+    if (!opts.recheck_from) {  // a re-check has no website or folder of its own: the form keeps what it has
+      const folderRun = !!opts.folder;
+      document.querySelector(`input[name="source"][value="${folderRun ? "folder" : "web"}"]`).checked = true;
+      if (folderRun) { $("folderPath").value = opts.folder; $("recursive").checked = opts.recursive !== false; }
+      else {
+        $("url").value = opts.url || "";
+        restoredUse = !!opts.use_signin;
+        delete $("signinUse").dataset.url;
+        $("useSignin").checked = !!opts.use_signin;
+      }
+    }
+    applySourceMode();
+    renumberRows();
+    checkSignin();
+  }
+
+  addRow();
 
   // ---- step 3: start a run ---------------------------------------------------------------
-  $("startBtn").addEventListener("click", async () => {
+  // The descriptions as the API takes them, or an error message.
+  function collectTags() {
+    const tags = [], seen = new Set();
+    for (const [i, r] of rows.entries()) {
+      const which = rows.length > 1 ? `Description ${i + 1}` : "The description";
+      const id = r.tagId.value.trim(), rubric = r.rubric.value.trim(), rawThreshold = r.threshold.value.trim();
+      const threshold = Number(rawThreshold);
+      if (!rubric) return `${which} has no checklist yet: generate one${rows.length > 1 ? " or remove it" : ""}.`;
+      if (rubric.length > 2000) return `${which}: the checklist can be at most 2000 characters.`;
+      if (!TAG_ID_RE.test(id)) return `${which}: the tag name must be lowercase letters, digits and underscores (at most 64), starting with a letter or digit.`;
+      if (seen.has(id)) return `Two descriptions have the tag name '${id}'. Give each its own.`;
+      // an empty box is Number("") = 0, which would save everything: refuse it, never send 0
+      if (rawThreshold === "" || !(threshold >= 0 && threshold <= 1)) return `${which}: the confidence must be between 0 and 1.`;
+      seen.add(id);
+      tags.push({ id, rubric, threshold, prompt: r.prompt.value.trim().slice(0, 300) });
+    }
+    return tags;
+  }
+
+  // The search the form describes, as the API takes it ({body, folderMode}); null, with the reason under the
+  // buttons, when the form is not ready.
+  function buildRequest() {
     setError($("startError"), "");
+    $("startNote").textContent = "";
     const folderMode = sourceMode() === "folder";
     const url = $("url").value.trim(), folder = $("folderPath").value.trim();
-    if (!folderMode && !url) { setError($("startError"), "Enter a website address."); return; }
-    if (folderMode && !folder) { setError($("startError"), "Choose a folder to scan."); return; }
+    if (!folderMode && !url) { setError($("startError"), "Enter a website address."); return null; }
+    if (folderMode && !folder) { setError($("startError"), "Choose a folder to scan."); return null; }
+    const tags = collectTags();
+    if (typeof tags === "string") { setError($("startError"), tags); return null; }
     const num = (id) => Number($(id).value);
     const body = {
       ...(folderMode ? { folder, recursive: $("recursive").checked } : { url }),
-      tag: { id: $("tagId").value.trim(), rubric: $("rubric").value.trim() },
-      threshold: num("threshold"), max_pages: num("maxPages"), max_depth: num("maxDepth"),
+      tags, mode: document.querySelector('input[name="mode"]:checked').value,
+      near_duplicates: $("nearDups").value,
+      threshold: tags[0].threshold, max_pages: num("maxPages"), max_depth: num("maxDepth"),
       max_images: num("maxImages"), page_delay_s: num("delay"), respect_robots: $("robots").checked,
       stay_in_path: $("stayInPath").checked,
       prefer_originals: $("originals").checked, min_megapixels: num("minMp"),
+      use_signin: useSigninFlag(),
     };
-    $("startBtn").disabled = true;
+    if (!folderMode) {  // folder scans ignore link patterns
+      const lines = (id) => $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      body.follow_include = lines("followInclude");
+      body.follow_exclude = lines("followExclude");
+      for (const [list, box] of [[body.follow_include, "Only follow links containing"],
+                                 [body.follow_exclude, "Never follow links containing"]]) {
+        if (list.length > 20) { setError($("startError"), `'${box}' can have at most 20 patterns.`); return null; }
+        if (list.some(p => p.length > 200)) { setError($("startError"), `Each pattern in '${box}' can be at most 200 characters.`); return null; }
+      }
+    }
+    return { body, folderMode };
+  }
+
+  $("startBtn").addEventListener("click", async () => {
+    if ($("startBtn").disabled) return;
+    $("startBtn").disabled = true;  // at once: a second click while the sign-in check runs starts nothing
+    // the "Use my saved sign-in" box must describe the address being started
+    const okStart = await signinChecked();
+    if (!okStart) { $("startBtn").disabled = false; if (okStart === false) signinNote(); return; }
+    const req = buildRequest();
+    if (!req) { $("startBtn").disabled = false; return; }
+    const { body, folderMode } = req;
     try {
       const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
-      startWatching(r.run_id, body.threshold, folderMode ? "folder" : "web");
+      startWatching(r.run_id, body, folderMode ? "folder" : "web");
     } catch (e) {
       setError($("startError"), e.message);
       $("startBtn").disabled = false;
     }
   });
 
+  $("queueBtn").addEventListener("click", async () => {
+    if ($("queueBtn").disabled) return;
+    $("queueBtn").disabled = true;
+    const okQueue = await signinChecked();
+    if (!okQueue) { $("queueBtn").disabled = false; if (okQueue === false) signinNote(); return; }
+    const req = buildRequest();
+    if (!req) { $("queueBtn").disabled = false; return; }
+    try {
+      await api("/api/queue", { method: "POST", body: JSON.stringify(req.body) });
+      $("startNote").textContent = "Added to the queue.";
+      $("queuePanel").open = true;
+      loadQueue();
+    } catch (e) {
+      setError($("startError"), e.message);
+    } finally {
+      $("queueBtn").disabled = false;
+    }
+  });
+
   function setFolder(folder) {
     liveFolder = folder;
-    if (view.live && folder) $("folder").textContent = `Saved to: ${folder}`;
+    if (view.live && folder) {
+      $("folder").textContent = `Saved to: ${folder}`;
+      view.name = folderName(folder);
+      updateTabs();
+    }
   }
 
   // A search still running after the page was reloaded (or the tab closed and reopened): show it with
@@ -436,7 +1102,9 @@
     try {
       const run = await api(`/api/runs/${id}`);
       if (FINAL.has(run.status)) return false;
-      startWatching(id, run.options.threshold, run.options.folder ? "folder" : "web");
+      restoreForm(run.options);  // every description, as the search was started
+      // a re-check reads files like a folder scan does
+      startWatching(id, run.options, run.options.folder || run.options.recheck_from ? "folder" : "web");
       return true;
     } catch (e) {
       console.warn("Couldn't show the running search again:", e);
@@ -451,18 +1119,24 @@
     } catch { /* the app is starting or gone; the health line says so */ }
   }
 
-  function startWatching(id, threshold, source) {
+  function startWatching(id, opts, source) {
     runId = id;
-    runThreshold = threshold;
+    runTags = tagsOf(opts);
+    runMode = opts.mode === "all" ? "all" : "any";
     runSource = source;
     liveFolder = null;
+    runNote = "";
+    status = null;  // the previous run's final status must not leak into this one (renderCounts, onerror)
     problems = [];
     matches.clear();
     showLive();
     setError($("runError"), "");
     show($("progress"), true);
     show($("newBtn"), false);
-    $("setup").querySelectorAll("input, textarea, button").forEach(e => e.disabled = true);
+    // A checklist still being generated would fill its row (and turn Generate back on) during the
+    // search: its answer is ignored from now on.
+    rows.forEach(stopWaitingForGeneration);
+    $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = true);
     renderStats({});
     $("progress").scrollIntoView({ behavior: "smooth", block: "start" });
     setTimeout(loadHistory, 1500);  // the new run's folder now exists
@@ -471,10 +1145,12 @@
     es = new EventSource(`/api/runs/${id}/events`);
     es.addEventListener("snapshot", (ev) => {
       const run = JSON.parse(ev.data).run;
-      run.matches.forEach(addMatch);
+      syncMatches(run.matches);
       renderStats(run.stats, run.current_page);
       renderErrors(run.errors);
       setFolder(run.folder);
+      runNote = patternsText(run.options);
+      if (view.live) $("patternsNote").textContent = runNote;
       setStatus(run.status, run.message);
     });
     es.addEventListener("problem", (ev) => {
@@ -487,6 +1163,7 @@
       renderStats(d.stats, d.current_page);
     });
     es.addEventListener("match", (ev) => addMatch(JSON.parse(ev.data).match));
+    es.addEventListener("replaced", (ev) => dropMatch(JSON.parse(ev.data).sha256));
     es.addEventListener("status", (ev) => {
       const d = JSON.parse(ev.data);
       setStatus(d.status, d.message);
@@ -494,6 +1171,10 @@
     es.onerror = () => {
       // The server closes the stream after a final status; EventSource would reconnect forever.
       if (FINAL.has(status)) { es.close(); es = null; }
+      else if (es && es.readyState === EventSource.CLOSED) {
+        // The browser gave up reconnecting (the app restarted mid-run, so /events now answers 404).
+        $("statusMsg").textContent = "Lost the connection to the app. Reload the page.";
+      }
     };
   }
 
@@ -520,8 +1201,12 @@
   }
 
   async function refreshSnapshot() {
+    const id = runId;
     try {
-      const run = await api(`/api/runs/${runId}`);
+      const run = await api(`/api/runs/${id}`);
+      if (id !== runId) return;  // another run is shown now: this answer is for the old one
+      // Saves that finished after the stream closed (a Cancel during a save) show here.
+      syncMatches(run.matches);
       renderErrors(run.errors);
       renderStats(run.stats, null);
       setFolder(run.folder);
@@ -565,16 +1250,35 @@
   $("resumeBtn").addEventListener("click", () => control("resume"));
   $("cancelBtn").addEventListener("click", () => control("cancel"));
   $("newBtn").addEventListener("click", () => {
-    $("setup").querySelectorAll("input, textarea, button").forEach(e => e.disabled = false);
+    $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = false);
+    renumberRows();  // Add another description stays off at 8
     $("setup").scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   // ---- results -----------------------------------------------------------------------------
-  // The grid shows either the current search (live) or a past one from the history list.
-  let view = { live: true, base: null, count: 0, shown: 0 };
+  // The grid shows either the current search (live) or a past one from the history list. With several
+  // descriptions, chips choose one (chip = its tag id) or "All" (chip = null).
+  let view = { live: true, base: null, count: 0, shown: 0, tags: [], mode: "any", chip: null };
+  let sendReady = false;  // Send to: this page is on this PC and the suite launcher is there (/api/health says so)
+
+  // A search's descriptions as [{id, prompt, threshold}], from run options or a past run's matches.json
+  // (one from "tag"/"threshold" for runs made before 1.11.0).
+  function tagsOf(doc) {
+    if (doc && Array.isArray(doc.tags) && doc.tags.length) {
+      return doc.tags.map(t => ({ id: t.id, prompt: t.prompt || "", rubric: t.rubric || "", threshold: t.threshold ?? doc.threshold ?? 0 }));
+    }
+    const id = doc && (doc.tag_id || (doc.tag && doc.tag.id));
+    return id ? [{ id, prompt: "", rubric: (doc && (doc.rubric || (doc.tag && doc.tag.rubric))) || "", threshold: doc.threshold ?? 0 }] : [];
+  }
+  // Sentence-case label for a description: its text, else its tag name.
+  function tagLabel(t) {
+    const text = (t.prompt || t.id.replace(/_/g, " ")).trim();
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  const visible = (m) => !m.replaced_by;
 
   function addMatch(m) {
-    if (matches.has(m.sha256)) return;
+    if (!visible(m) || matches.has(m.sha256)) return;  // hidden behind a larger copy: never shown
     matches.set(m.sha256, m);
     if (!view.live) return;
     // Only the new card is checked against the slider: re-checking every card for each new match
@@ -588,22 +1292,92 @@
     renderCounts();
   }
 
-  function showView(v, list, threshold, title, folder) {
-    view = { ...v, count: list.length, shown: 0 };
+  // The cards from a snapshot of the run (on connecting, and once more when it ends): matches not shown
+  // yet get a card, and matches now hidden behind a larger copy lose theirs.
+  function syncMatches(list) {
+    const keep = new Set();
+    for (const m of list || []) {
+      if (!visible(m)) continue;
+      keep.add(m.sha256);
+      addMatch(m);
+    }
+    for (const sha of [...matches.keys()]) if (!keep.has(sha)) dropMatch(sha);
+  }
+
+  // A larger copy of the picture now stands for this match: its card goes.
+  function dropMatch(sha256) {
+    if (!matches.delete(sha256) || !view.live) return;
+    const c = [...$("grid").children].find(x => x._match && x._match.sha256 === sha256);
+    if (!c) return;
+    if (!c.classList.contains("hidden")) view.shown--;
+    c.remove();
+    view.count = matches.size;
+    renderCounts();
+  }
+
+  // "Only follow links containing: a, b. Never follow links containing: c." for a search that used link patterns.
+  function patternsText(options) {
+    const inc = (options && options.follow_include) || [], exc = (options && options.follow_exclude) || [];
+    const parts = [];
+    if (inc.length) parts.push(`Only followed links containing: ${inc.join(", ")}.`);
+    if (exc.length) parts.push(`Never followed links containing: ${exc.join(", ")}.`);
+    return parts.join(" ");
+  }
+
+  // The slider's lowest value: the chosen description's threshold, or for All the lowest of them.
+  function sliderMin() {
+    const t = view.tags.find(x => x.id === view.chip);
+    if (t) return Number(t.threshold) || 0;
+    return view.tags.length ? Math.min(...view.tags.map(x => Number(x.threshold) || 0)) : 0;
+  }
+  function resetSlider() {
+    const min = sliderMin();
+    $("minConf").min = String(min);
+    $("minConf").value = String(min);
+    $("minConfVal").textContent = min.toFixed(2);
+  }
+
+  function renderChips() {
+    const box = $("chips");
+    const several = view.tags.length > 1;
+    show(box, several);
+    if (!several) { box.replaceChildren(); return; }
+    const chip = (label, id) => {
+      const b = el("button", { type: "button", "aria-pressed": String(view.chip === id) }, label);
+      b.addEventListener("click", () => {
+        view.chip = id;
+        renderChips();
+        resetSlider();
+        // each card's headline confidence and evidence are the chosen description's
+        $("grid").replaceChildren(...[...$("grid").children].map(c => card(c._match)));
+        renderMatches();
+      });
+      return b;
+    };
+    box.replaceChildren(chip("All", null), ...view.tags.map(t => chip(tagLabel(t), t.id)));
+  }
+
+  function showView(v, list, tags, mode, title, folder, note) {
+    const shownList = list.filter(visible);
+    view = { ...v, count: shownList.length, shown: 0, tags, mode, chip: null };
+    review = null;  // another search: its review is read again when the tab is opened
+    sendSay("");  // what was said about sending another search's pictures
+    selectTab("matches", false);
+    $("patternsNote").textContent = note || "";
     $("resultsTitle").textContent = title;
-    $("grid").replaceChildren(...list.map(card));
-    $("minConf").min = String(threshold);
-    $("minConf").value = String(threshold);
-    $("minConfVal").textContent = Number(threshold).toFixed(2);
+    $("grid").replaceChildren(...shownList.map(card));
+    renderChips();
+    resetSlider();
     $("folder").textContent = folder ? `Saved to: ${folder}` : "";
     show($("backToRun"), !v.live && runId !== null);
     show($("results"), true);
     renderMatches();
+    updateTabs();
   }
 
   function showLive() {
-    showView({ live: true, base: `/api/runs/${runId}` }, [...matches.values()], runThreshold, "4. Matches",
-             liveFolder);
+    showView({ live: true, base: `/api/runs/${runId}`, name: folderName(liveFolder) }, [...matches.values()], runTags, runMode, "4. Matches",
+             liveFolder, runNote);
   }
   $("backToRun").addEventListener("click", () => {
     showLive();
@@ -615,14 +1389,32 @@
     return `${m.width}×${m.height} · ${(m.width * m.height / 1e6).toFixed(1)} MP${m.original ? " · full-size original" : ""}`;
   }
 
+  // The descriptions an entry passed, as [{tag, confidence}] in the search's order.
+  function passedTags(m) {
+    const res = m.tags || {};
+    return view.tags.filter(t => res[t.id] && res[t.id].passed)
+                    .map(t => ({ tag: t, confidence: Number(res[t.id].confidence) }));
+  }
+
   function card(m) {
     const fileUrl = `${view.base}/files/${encodeURIComponent(m.file)}`;
-    const c = el("div", { class: "card", "data-conf": m.confidence });
+    const c = el("div", { class: "card" });
+    c._match = m;
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
     thumb.append(el("img", { src: fileUrl, alt: m.evidence || m.file, loading: "lazy" }));
     const meta = el("div", { class: "meta" });
-    meta.append(el("span", { class: "conf" }, `${Math.round(m.confidence * 100)}% confident`),
-                el("span", { class: "evidence" }, m.evidence || ""));
+    // A chip chosen: that description's confidence and evidence; else the match's own (best or weakest).
+    const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
+    const head = own ? { confidence: Number(own.confidence), evidence: own.evidence } : m;
+    meta.append(el("span", { class: "conf" }, `${Math.round(head.confidence * 100)}% confident`),
+                el("span", { class: "evidence" }, head.evidence || ""));
+    if (view.tags.length > 1) {
+      const got = passedTags(m);
+      if (got.length) {
+        meta.append(el("span", { class: "matched" },
+          `Matched: ${got.map(g => `${tagLabel(g.tag)} ${Math.round(g.confidence * 100)}%`).join(" · ")}`));
+      }
+    }
     if (sizeText(m)) meta.append(el("span", { class: "dims" }, sizeText(m)));
     const links = el("div", { class: "links" });
     links.append(el("a", { href: fileUrl, download: m.file }, "Download"));
@@ -633,7 +1425,19 @@
     return c;
   }
 
-  function passes(c, min) { return Number(c.dataset.conf) >= min - 1e-9; }
+  // Is this card shown at slider value `min`? One description: its confidence. A chip: that description,
+  // only if it passed. All: in Any mode any passing description, in All mode the top-level confidence
+  // (the lowest of its descriptions).
+  function passes(c, min) {
+    const m = c._match, lo = min - 1e-9;
+    if (view.tags.length <= 1) return Number(m.confidence) >= lo;
+    if (view.chip !== null) {
+      const r = (m.tags || {})[view.chip];
+      return !!(r && r.passed && Number(r.confidence) >= lo);
+    }
+    if (view.mode === "all") return Number(m.confidence) >= lo;
+    return passedTags(m).some(g => g.confidence >= lo);
+  }
 
   // The slider moved or the view changed: re-check every card.
   function renderMatches() {
@@ -654,13 +1458,728 @@
     show($("emptyMsg"), view.count === 0);
     $("emptyMsg").textContent = !view.live || FINAL.has(status) ? "No matching images were found." : "No matches yet.";
     const zip = $("zipBtn");
-    zip.href = view.base ? `${view.base}/zip?min_confidence=${min}` : "#";
+    const tag = view.chip !== null ? `&tag=${encodeURIComponent(view.chip)}` : "";
+    zip.href = view.base ? `${view.base}/zip?min_confidence=${min}${tag}` : "#";
     show(zip, view.shown > 0);
+    updateTabs();
+    show($("exportBtnOpen"), exportable());
   }
   $("minConf").addEventListener("input", () => {
     $("minConfVal").textContent = Number($("minConf").value).toFixed(2);
     renderMatches();
   });
+
+  // ---- review and teach (1.12.0) ---------------------------------------------------------------
+  // The Review tab of a finished search (the current one or a past one): matches and near-misses side by side,
+  // Right / Wrong marks for one description at a time (saved in the search's folder), a suggested tighter
+  // checklist, a re-check of the pictures already saved, and an export of the marks.
+  const SVG_OPEN = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">';
+  // Lucide icons (ISC licence), stroke 2, drawn in the text colour.
+  const ICONS = {
+    thumbsUp: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
+    thumbsDown: '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>',
+    arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    arrowDown: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    skipForward: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
+  };
+  function icon(name) {  // fixed markup from ICONS above, never page or search text
+    const t = document.createElement("template");
+    t.innerHTML = SVG_OPEN + ICONS[name] + "</svg>";
+    return t.content.firstElementChild;
+  }
+  function iconButton(name, text, attrs = {}) {
+    const b = el("button", { type: "button", ...attrs });
+    b.append(icon(name), el("span", {}, text));
+    return b;
+  }
+
+  const NEAR_MIN = 0.2;  // a near-miss: the model's chance of "yes" was at least this
+  let tab = "matches";
+  let review = null;  // the open review: {name, near, labels, capped, capMsg, tag, newRubric, busy, shown}
+
+  function folderName(path) { return (path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop(); }
+  // The model's chance of "yes" for one description's result (its confidence is for its own answer).
+  function pYes(r) { const c = Number(r.confidence); return r.match ? c : 1 - c; }
+  const reviewBase = () => `/api/history/${encodeURIComponent(review.name)}`;
+  const reviewTag = () => view.tags.find(t => t.id === review.tag) || view.tags[0];
+
+  function reviewable() { return !!view.name && (!view.live || FINAL.has(status)); }
+  function updateTabs() {
+    const on = reviewable();
+    show($("resultsTabs"), on);
+    show($("exportBtnOpen"), on && view.shown > 0);
+    show($("sendBtn"), on && sendReady && view.count > 0);
+    if (!on && tab === "review") selectTab("matches");
+  }
+  function selectTab(t, load = true) {
+    tab = t;
+    $("tabMatches").setAttribute("aria-selected", String(t === "matches"));
+    $("tabReview").setAttribute("aria-selected", String(t === "review"));
+    show($("matchesPane"), t === "matches");
+    show($("reviewPane"), t === "review");
+    if (t === "review" && load) openReview();
+  }
+  $("tabMatches").addEventListener("click", () => selectTab("matches"));
+  $("tabReview").addEventListener("click", () => selectTab("review"));
+
+  async function openReview() {
+    const name = view.name;
+    if (!name) return;
+    if (review && review.name === name) { renderReview(); return; }
+    setError($("reviewError"), "");
+    try {
+      const d = await api(`/api/history/${encodeURIComponent(name)}/review`);
+      if (name !== view.name) return;  // another search is shown now
+      review = { name, near: d.near_misses, labels: d.labels, capped: d.near_misses_capped, capMsg: d.capped_message,
+                 tag: view.tags.length ? view.tags[0].id : null, newRubric: {}, busy: false, shown: { matches: [], near: [] } };
+      renderReview();
+    } catch (e) {
+      setError($("reviewError"), `Couldn't open the review: ${e.message}`);
+    }
+  }
+
+  function renderReview() {
+    if (!review || !view.tags.length) return;
+    const tag = reviewTag();
+    review.tag = tag.id;
+    const chips = $("reviewChips");
+    show(chips, view.tags.length > 1);
+    chips.replaceChildren(...(view.tags.length > 1 ? view.tags : []).map(t => {
+      const b = el("button", { type: "button", "aria-pressed": String(t.id === tag.id) }, tagLabel(t));
+      b.addEventListener("click", () => { review.tag = t.id; renderReview(); });
+      return b;
+    }));
+    $("reviewNote").textContent = review.capped ? review.capMsg : "";
+    const base = reviewBase();
+    const matchList = [...$("grid").children].map(c => c._match)
+      .filter(m => { const r = (m.tags || {})[tag.id]; return r && r.passed; });
+    const nearList = review.near.filter(n => n.tags[tag.id] && pYes(n.tags[tag.id]) >= NEAR_MIN - 1e-9)
+      .sort((a, b) => pYes(b.tags[tag.id]) - pYes(a.tags[tag.id]));
+    review.shown = { matches: matchList, near: nearList };
+    $("rvMatchesTitle").textContent = `Matches (${matchList.length})`;
+    $("rvNearTitle").textContent = `Near-misses (${nearList.length})`;
+    show($("rvMatchesEmpty"), matchList.length === 0);
+    show($("rvNearEmpty"), nearList.length === 0);
+    $("rvMatches").replaceChildren(...matchList.map(m =>
+      reviewCard("match", m.file, `${base}/files/${encodeURIComponent(m.file)}`, m.tags[tag.id], m)));
+    $("rvNear").replaceChildren(...nearList.map(n =>
+      reviewCard("near", n.key, `${base}/near-miss/${n.sha256}`, n.tags[tag.id], n)));
+    updateTeach();
+  }
+
+  function reviewCard(kind, key, fileUrl, r, entry) {
+    const c = el("div", { class: "card" });
+    const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
+    thumb.append(el("img", { src: fileUrl, alt: r.evidence || "picture", loading: "lazy" }));
+    const meta = el("div", { class: "meta" });
+    const conf = Math.round(Number(r.confidence) * 100);
+    meta.append(el("span", { class: "conf" }, kind === "match" ? `${conf}% confident` : `Said ${r.match ? "yes" : "no"}, ${conf}% sure`),
+                el("span", { class: "evidence" }, r.evidence || ""));
+    if (sizeText(entry)) meta.append(el("span", { class: "dims" }, sizeText(entry)));
+    meta.append(markRow(key));
+    c.append(thumb, meta);
+    return c;
+  }
+
+  // Right / Wrong for one picture and the chosen description. A mark toggles: the same button again clears it.
+  function markRow(key) {
+    const row = el("div", { class: "mark-row", role: "group", "aria-label": "Does this picture match the description?" });
+    const right = iconButton("thumbsUp", "Right", { class: "mark-right", "aria-pressed": "false" });
+    const wrong = iconButton("thumbsDown", "Wrong", { class: "mark-wrong", "aria-pressed": "false" });
+    const paint = () => {
+      const v = ((review.labels[review.tag]) || {})[key];
+      right.setAttribute("aria-pressed", String(v === true));
+      wrong.setAttribute("aria-pressed", String(v === false));
+    };
+    right.addEventListener("click", () => setMark(key, true, row, paint));
+    wrong.addEventListener("click", () => setMark(key, false, row, paint));
+    paint();
+    row.append(right, wrong);
+    return row;
+  }
+
+  async function setMark(key, want, row, paint) {
+    const r = review, tagId = r.tag;
+    const marks = r.labels[tagId] || (r.labels[tagId] = {});
+    const prev = marks[key];
+    const value = prev === want ? null : want;
+    const put = (v) => { if (v === undefined || v === null) delete marks[key]; else marks[key] = v; };
+    setError($("reviewError"), "");
+    put(value);
+    paint();
+    updateTeach();
+    const buttons = row.querySelectorAll("button");
+    buttons.forEach(b => b.disabled = true);  // one request per picture at a time: the last click wins on the server too
+    try {
+      await api(`/api/history/${encodeURIComponent(r.name)}/labels`,
+                { method: "POST", body: JSON.stringify({ tag_id: tagId, key, value }) });
+    } catch (e) {
+      put(prev);
+      if (review === r) { paint(); updateTeach(); }
+      setError($("reviewError"), `Couldn't save the mark: ${e.message}`);
+    } finally {
+      buttons.forEach(b => b.disabled = false);
+    }
+  }
+
+  function updateTeach() {
+    const tag = reviewTag(), marks = review.labels[tag.id] || {};
+    let fp = 0, missed = 0, marked = 0;
+    for (const m of review.shown.matches) { const v = marks[m.file]; if (v !== undefined) marked++; if (v === false) fp++; }
+    for (const n of review.shown.near) { const v = marks[n.key]; if (v !== undefined) marked++; if (v === true) missed++; }
+    const wrong = fp + missed;
+    $("teachTitle").textContent = view.tags.length > 1 ? `Teach it: ${tagLabel(tag)}` : "Teach it";
+    $("teachCount").textContent = wrong
+      ? `${wrong} marked wrong: ${fp} wrongly kept, ${missed} missed.`
+      : "Mark a match Wrong, or a near-miss Right, to get a suggestion.";
+    $("suggestBtn").disabled = wrong === 0 || review.busy;
+    $("recheckBtn").disabled = review.busy;
+    const ex = $("exportBtn");
+    show(ex, marked > 0);
+    ex.href = `${reviewBase()}/labels-export?tag=${encodeURIComponent(tag.id)}`;
+    $("oldRubric").value = tag.rubric || "";
+    $("newRubric").value = review.newRubric[tag.id] || "";
+    $("suggestNote").textContent = "";
+  }
+
+  $("newRubric").addEventListener("input", () => { if (review) review.newRubric[review.tag] = $("newRubric").value; });
+
+  $("suggestBtn").addEventListener("click", async () => {
+    const r = review, tag = reviewTag();
+    setError($("reviewError"), "");
+    r.busy = true;
+    $("suggestBtn").disabled = true;
+    $("suggestBtn").textContent = "Suggesting…";
+    try {
+      const res = await api(`/api/history/${encodeURIComponent(r.name)}/suggest`,
+                            { method: "POST", body: JSON.stringify({ tag_id: tag.id }) });
+      if (review !== r) return;
+      r.newRubric[tag.id] = res.rubric;
+      if (reviewTag().id === tag.id) {
+        $("newRubric").value = res.rubric;
+        $("suggestNote").textContent = `Based on ${res.examples} picture${res.examples === 1 ? "" : "s"} marked wrong ` +
+          `(${res.false_positives} wrongly kept, ${res.missed} missed). Edit it if you like, then re-check.`;
+      }
+    } catch (e) {
+      setError($("reviewError"), e.message);
+    } finally {
+      r.busy = false;
+      $("suggestBtn").textContent = "Suggest a tighter checklist";
+      if (review === r) { const note = $("suggestNote").textContent; updateTeach(); $("suggestNote").textContent = note; }
+    }
+  });
+
+  $("recheckBtn").addEventListener("click", async () => {
+    const r = review;
+    setError($("reviewError"), "");
+    // The new checklist of every description where one was written, else the old one.
+    const tags = view.tags.map(t => ({
+      id: t.id, rubric: (r.newRubric[t.id] || "").trim() || t.rubric, threshold: t.threshold, prompt: t.prompt || "",
+    }));
+    const bad = tags.find(t => !t.rubric || t.rubric.length > 2000);
+    if (bad) { setError($("reviewError"), `The checklist for '${bad.id}' must be 1 to 2000 characters.`); return; }
+    r.busy = true;
+    $("recheckBtn").disabled = true;
+    $("suggestBtn").disabled = true;
+    try {
+      const res = await api(`/api/history/${encodeURIComponent(r.name)}/recheck`, { method: "POST", body: JSON.stringify({ tags }) });
+      await watchRun(res.run_id);
+    } catch (e) {
+      setError($("reviewError"), e.message);
+    } finally {
+      r.busy = false;
+      if (review === r) updateTeach();
+    }
+  });
+
+  // A search that was just started by the server (a re-run, a re-check, the queue): watch it live, or if it is
+  // already over, open it from Past searches.
+  async function watchRun(id) {
+    if (await resumeWatching(id)) return;
+    try {
+      const run = await api(`/api/runs/${id}`);
+      await openByName(folderName(run.folder));
+    } catch (e) {
+      $("historyError").textContent = `Couldn't open the new search: ${e.message}`;
+      show($("historyError"), true);
+    }
+  }
+  async function openByName(name) {
+    await loadHistory();
+    const it = historyItems.find(x => x.id === name);
+    if (it) await openHistory(it);
+  }
+
+  // ---- the search queue (1.12.0) -------------------------------------------------------------------
+  // The page asks the server for the queue every 3 seconds (and after each of its own actions); the server
+  // runs the queue, so it carries on with the page closed.
+  let queue = { items: [], paused: false, readonly: false, note: "" };
+  let queueKey = "", queueSeen = false;
+  const QUEUE_STATE = { waiting: "Waiting", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped" };
+
+  async function loadQueue() {
+    let q;
+    try { q = await api("/api/queue"); } catch { return; }
+    const key = JSON.stringify(q);
+    if (!queueSeen) { queueSeen = true; if (q.items.length) $("queuePanel").open = true; }
+    if (key === queueKey) return;
+    queueKey = key;
+    queue = q;
+    renderQueue();
+  }
+  async function queueAction(path, body) {
+    setError($("queueError"), "");
+    try {
+      queue = await api(`/api/queue/${path}`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
+      queueKey = JSON.stringify(queue);
+      renderQueue();
+    } catch (e) {
+      setError($("queueError"), e.message);
+    }
+  }
+
+  function renderQueue() {
+    const items = queue.items;
+    const waiting = items.filter(i => i.state === "waiting").length;
+    const running = items.some(i => i.state === "running");
+    const finished = items.some(i => ["done", "failed", "skipped"].includes(i.state));
+    const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.fk : null;
+    $("queueCount").textContent = items.length ? `(${waiting} waiting${running ? ", 1 running" : ""})` : "";
+    const pauseBtn = $("queuePauseBtn");
+    pauseBtn.replaceChildren(icon(queue.paused ? "play" : "pause"), el("span", {}, queue.paused ? "Resume queue" : "Pause queue"));
+    pauseBtn.dataset.fk = "pause";
+    $("queueSkipBtn").replaceChildren(icon("skipForward"), el("span", {}, "Skip current"));
+    $("queueSkipBtn").dataset.fk = "skip";
+    $("queueSkipBtn").disabled = !running;
+    $("queueClearBtn").disabled = !finished;
+    $("queueClearBtn").dataset.fk = "clear";
+    $("queueNote").textContent = queue.readonly
+      ? "The queue was saved by a newer version of the app, so it is shown here but can't be changed."
+      : [queue.paused && waiting ? "The queue is paused: press Resume queue to start the first waiting search." : "", queue.note]
+          .filter(Boolean).join(" ");
+    show($("queueEmpty"), items.length === 0);
+    $("queueList").replaceChildren(...items.map((it, n) => {
+      const row = el("div", { class: "qrow" });
+      const info = el("div", { class: "qinfo" });
+      info.append(el("b", {}, it.label));
+      if (it.error) info.append(el("div", { class: "hint" }, it.error));
+      row.append(el("span", { class: `pill ${it.state}` }, QUEUE_STATE[it.state] || it.state), info);
+      const add = (b, fk, fn) => { b.dataset.fk = `${fk}-${it.id}`; b.addEventListener("click", fn); row.append(b); };
+      if (it.state === "waiting") {
+        add(iconButton("arrowUp", "Up"), "up", () => queueAction("move", { id: it.id, direction: "up" }));
+        add(iconButton("arrowDown", "Down"), "down", () => queueAction("move", { id: it.id, direction: "down" }));
+        add(iconButton("x", "Remove"), "rm", () => queueAction("remove", { id: it.id }));
+      } else if (it.state === "running" && it.run_id) {
+        add(el("button", { type: "button" }, "Watch"), "watch", () => watchRun(it.run_id));
+      } else if (it.folder && (it.state === "done" || it.state === "failed")) {
+        add(el("button", { type: "button" }, "View"), "view", () => openByName(it.folder));
+      }
+      return row;
+    }));
+    if (focus) {
+      const again = [...document.querySelectorAll("#queuePanel [data-fk]")].find(b => b.dataset.fk === focus && !b.disabled);
+      if (again) again.focus();
+    }
+  }
+  $("queuePauseBtn").addEventListener("click", () => queueAction(queue.paused ? "resume" : "pause"));
+  $("queueSkipBtn").addEventListener("click", () => queueAction("skip"));
+  $("queueClearBtn").addEventListener("click", () => queueAction("clear"));
+  setInterval(loadQueue, 3000);
+  loadQueue();
+
+  // ---- sign-ins (1.13.0) -----------------------------------------------------------------------
+  // The saved sign-in of a site: the search form offers it (when there is one for the typed address) and the
+  // Sign-ins panel makes, lists and forgets them. Every sign-in route answers 403 from another device.
+  let signinsAllowed = true, signinPoll = null, checkTimer = null, checkSeq = 0;
+
+  function signinsLocalOnly() {
+    signinsAllowed = false;
+    show($("signinControls"), false);
+    show($("signinLocalOnly"), true);
+    show($("signinUse"), false);
+    $("signinCount").textContent = "";
+    if (signinPoll) { clearInterval(signinPoll); signinPoll = null; }
+  }
+
+  let restoredUse = null;  // a restored search's own choice, used (once) when its box appears
+  async function checkSignin() {
+    const seq = ++checkSeq, url = $("url").value.trim();
+    const box = $("signinUse");
+    if (!signinsAllowed || sourceMode() === "folder" || !url) { show(box, false); delete box.dataset.url; restoredUse = null; return; }
+    try {
+      const r = await api(`/api/signins/check?url=${encodeURIComponent(url)}`);
+      if (seq !== checkSeq) return;
+      const was = !box.classList.contains("hidden");
+      box.dataset.url = url;  // the address this answer is about
+      delete box.dataset.failed;
+      show(box, !!r.saved);
+      if (r.saved && !was) $("useSignin").checked = restoredUse ?? true;  // ticked by default when it appears
+      restoredUse = null;
+    } catch (e) {
+      if (seq !== checkSeq) return;
+      // Not known (the app busy, a bad address): Start says so once, a second press searches without a sign-in.
+      restoredUse = null;
+      if (e.status === 403) signinsLocalOnly();
+      else if (e.status === 422) { show(box, false); box.dataset.url = url; delete box.dataset.failed; }  // no sign-in can exist here
+      else { show(box, false); delete box.dataset.url; box.dataset.failed = url; }  // asked again at Start
+    }
+  }
+  function scheduleCheck() {
+    clearTimeout(checkTimer);
+    restoredUse = null;  // the address was edited: a restored search's choice no longer applies
+    checkSeq++;  // an answer still on its way is about the old address
+    checkTimer = setTimeout(checkSignin, 400);
+  }
+  // Before a search starts: when the box's answer is not about the address as it is now, ask again at once.
+  // True when the search may start. False when this last check showed or hid "Use my saved sign-in": the person
+  // looks at it and presses again, so a search never starts signed in (or out) without the box having been seen.
+  async function signinChecked() {
+    const box = $("signinUse"), shownBefore = !box.classList.contains("hidden");
+    // The address can still change while a check runs: ask again until the answer is about the address as it is.
+    for (let i = 0; i < 5; i++) {
+      if (!signinsAllowed || sourceMode() === "folder" || box.dataset.url === $("url").value.trim()) break;
+      if (i > 0 && box.dataset.failed === $("url").value.trim()) break;  // asked again once: it still fails
+      clearTimeout(checkTimer);
+      await checkSignin();
+    }
+    if (!signinsAllowed || sourceMode() === "folder" || !$("url").value.trim()) return true;
+    if (box.dataset.url !== $("url").value.trim() && box.dataset.failed !== $("url").value.trim()) {  // the address kept changing
+      $("startNote").textContent = "Still checking this address for a saved sign-in. Press again.";
+      scheduleCheck();
+      return null;
+    }
+    if (box.dataset.failed && box.dataset.failed === $("url").value.trim()) {
+      delete box.dataset.failed;
+      box.dataset.url = $("url").value.trim();  // the second press searches without a sign-in
+      if (box.dataset.noted === box.dataset.url) return true;  // said once already for this address: go on
+      box.dataset.noted = box.dataset.url;
+      $("startNote").textContent = "Could not check whether this site has a saved sign-in. Press again to search without one.";
+      return null;  // stop once; the note is already shown
+    }
+    return shownBefore === !box.classList.contains("hidden");
+  }
+  $("url").addEventListener("input", scheduleCheck);
+  document.querySelectorAll('input[name="source"]').forEach(r => r.addEventListener("change", scheduleCheck));
+
+  function signinNote() {
+    $("startNote").textContent = $("signinUse").classList.contains("hidden")
+      ? "There is no saved sign-in for this address. Press again to search without one."
+      : "This site has a saved sign-in. Check \u201cUse my saved sign-in\u201d, then press again.";
+  }
+
+  function useSigninFlag() {
+    const box = $("signinUse");
+    return sourceMode() !== "folder" && !box.classList.contains("hidden") && $("useSignin").checked
+      && box.dataset.url === $("url").value.trim();
+  }
+
+  function paintSigninState(s) {
+    const box = $("signinState");
+    show(box, !!s.active);
+    $("signinStartBtn").disabled = !!s.active;
+    if (!s.active) { $("signinNote").textContent = ""; return; }
+    $("signinStateText").textContent = s.closed
+      ? `The window was closed. Save what it had (${s.cookies} cookie${s.cookies === 1 ? "" : "s"}) or discard it?`
+      : `A Chromium window is open at ${s.site}. Sign in there yourself; the app never sees your password.`;
+    $("signinNote").textContent = s.note || "";
+  }
+  async function refreshSigninState() {
+    if (!signinsAllowed) return;
+    try {
+      const s = await api("/api/signin/state");
+      paintSigninState(s);
+      if (s.active) $("signinPanel").open = true;  // a window still open (or closed, waiting for Save) is shown
+      if (s.active && !signinPoll) signinPoll = setInterval(refreshSigninState, 2000);
+      if (!s.active && signinPoll) { clearInterval(signinPoll); signinPoll = null; }
+    } catch (e) {
+      if (e.status === 403) signinsLocalOnly();
+    }
+  }
+
+  async function loadSignins() {
+    if (!signinsAllowed) return;
+    let list;
+    try { list = (await api("/api/signins")).signins || []; }
+    catch (e) { if (e.status === 403) signinsLocalOnly(); return; }
+    $("signinCount").textContent = list.length ? `(${list.length})` : "";
+    show($("signinEmpty"), list.length === 0);
+    $("signinList").replaceChildren(...list.map((s) => {
+      const row = el("div", { class: "qrow" });
+      const info = el("div", { class: "qinfo" });
+      const when = (s.saved || "").replace("T", " ").slice(0, 16);
+      const bits = [when ? `saved ${when}` : "", `${s.cookies} cookie${s.cookies === 1 ? "" : "s"}`,
+                    s.expires ? `expires ${s.expires.replace("T", " ").slice(0, 16)}` : ""].filter(Boolean);
+      info.append(el("b", {}, s.site), el("div", { class: "hint" }, bits.join(" · ")));
+      const forget = el("button", { type: "button", "aria-label": `Forget the sign-in for ${s.site}` }, "Forget");
+      forget.addEventListener("click", async () => {
+        if (!confirm(`Forget the saved sign-in for ${s.site}?`)) return;
+        setError($("signinError"), "");
+        forget.disabled = true;
+        try {
+          await api("/api/signins/forget", { method: "POST", body: JSON.stringify({ site: s.site }) });
+        } catch (e) {
+          if (e.status === 403) { signinsLocalOnly(); return; }
+          setError($("signinError"), e.message);
+        } finally {
+          forget.disabled = false;
+        }
+        await loadSignins();
+        checkSignin();
+      });
+      row.append(info, forget);
+      return row;
+    }));
+  }
+
+  async function signinAction(path, body, button) {
+    setError($("signinError"), "");
+    button.disabled = true;
+    let started = false;
+    try {
+      const s = await api(path, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
+      if (path.endsWith("/start")) {
+        started = true;
+        paintSigninState(s);
+        if (!signinPoll) signinPoll = setInterval(refreshSigninState, 2000);
+      }
+    } catch (e) {
+      if (e.status === 403) { signinsLocalOnly(); return; }
+      setError($("signinError"), e.message);
+    } finally {
+      if (!started) button.disabled = false;  // after a start, paintSigninState decides
+    }
+    await refreshSigninState();
+    if (!path.endsWith("/start")) { await loadSignins(); checkSignin(); }
+  }
+  $("signinStartBtn").addEventListener("click", () => {
+    const url = $("signinUrl").value.trim();
+    if (!url) { setError($("signinError"), "Enter the address of the site to sign in to."); return; }
+    signinAction("/api/signin/start", { url }, $("signinStartBtn"));
+  });
+  $("signinSaveBtn").addEventListener("click", () => signinAction("/api/signin/save", null, $("signinSaveBtn")));
+  $("signinCancelBtn").addEventListener("click", () => signinAction("/api/signin/cancel", null, $("signinCancelBtn")));
+  loadSignins();
+  refreshSigninState();
+  checkSignin();
+
+  // ---- export as a training dataset (1.13.0) ---------------------------------------------------
+  // The pictures shown (the chosen description and the confidence slider) copied to a folder as picture + .txt.
+  let exCtx = null;        // {name, min, tag} of the search the dialog was opened for
+  let exJob = null;        // id of the export being followed
+  let exTimer = null, exSeq = 0, defaultPrompt = "";
+
+  function exportable() { return reviewable() && view.shown > 0; }
+
+  function exBody() {
+    const resize = $("exResize").value.trim();
+    return {
+      trigger: $("exTrigger").value.trim(),
+      min_side: Math.max(0, Math.floor(Number($("exMinSide").value) || 0)),
+      resize_long_edge: resize === "" ? null : Math.floor(Number(resize)),
+      crop_square: $("exCrop").checked,
+      caption_prompt: $("exPrompt").value,
+    };
+  }
+
+  async function refreshEstimate() {
+    const seq = ++exSeq;
+    if (!exCtx) return;
+    $("exEstimate").textContent = "Counting the pictures…";
+    try {
+      const r = await api("/api/export/estimate", { method: "POST", body: JSON.stringify({
+        run: exCtx.name, min_confidence: exCtx.min, tag: exCtx.tag, crop_square: $("exCrop").checked }) });
+      if (seq !== exSeq) return;
+      const secs = Math.max(1, Math.round(r.estimate_s));
+      const time = secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`;
+      $("exEstimate").textContent = r.total
+        ? `${r.total} picture${r.total === 1 ? "" : "s"}, about ${time} on the GPU.`
+        : "No pictures match that confidence and description.";
+    } catch (e) {
+      if (seq === exSeq) $("exEstimate").textContent = `Could not estimate: ${e.message}`;
+    }
+  }
+  $("exCrop").addEventListener("change", refreshEstimate);
+
+  async function loadExportSettings() {
+    try {
+      const s = await api("/api/export-settings");
+      defaultPrompt = s.default_caption_prompt || "";
+      $("exTarget").value = s.target || "";
+      $("exTrigger").value = s.trigger || "";
+      $("exMinSide").value = s.min_side || 0;
+      $("exResize").value = s.resize_long_edge || "";
+      $("exCrop").checked = !!s.crop_square;
+      $("exPrompt").value = s.caption_prompt || defaultPrompt;
+    } catch { /* the form keeps its defaults */ }
+  }
+
+  function exShow(progress) {
+    show($("exportForm"), !progress);
+    show($("exProgress"), progress);
+  }
+
+  async function openExport() {
+    const dlg = $("exportDialog");
+    if (exJob) { exShow(true); }  // an export is still being followed: show it again
+    else {
+      setError($("exError"), "");
+      exShow(false);
+      exCtx = { name: view.name, min: Number($("minConf").value), tag: view.chip !== null ? view.chip : null };
+      await loadExportSettings();
+      refreshEstimate();
+    }
+    if (!dlg.open) dlg.showModal();
+    (exJob ? $("exCancel") : $("exTarget")).focus();
+  }
+  $("exportBtnOpen").addEventListener("click", openExport);
+  $("exClose").addEventListener("click", () => $("exportDialog").close());
+  $("exDone").addEventListener("click", () => $("exportDialog").close());
+  $("exPromptReset").addEventListener("click", () => { $("exPrompt").value = defaultPrompt; });
+  $("exBrowse").addEventListener("click", async () => {
+    $("exBrowse").disabled = true;
+    try {
+      const r = await api("/api/pick-folder", { method: "POST" });
+      if (r.folder) $("exTarget").value = r.folder;
+    } catch (e) {
+      setError($("exError"), `${e.message} Type or paste the folder path instead.`);
+    } finally {
+      $("exBrowse").disabled = false;
+    }
+  });
+
+  function exPaint(j) {
+    const total = j.total || 0;
+    $("exBar").max = Math.max(1, total);
+    $("exBar").value = j.done || 0;
+    const sk = j.skipped || {};
+    const running = j.status === "running";
+    $("exStatus").textContent = `${j.done} of ${total} done · ${j.written} written · skipped: ${sk.small || 0} small, ` +
+      `${sk.refused || 0} refused, ${sk.failed || 0} failed`;
+    $("exMessage").textContent = j.message || "";
+    const hadFocus = document.activeElement === $("exCancel");
+    show($("exCancel"), running);
+    show($("exDone"), !running);
+    if (!running && hadFocus) $("exDone").focus();
+    if (running && j.message && j.message.startsWith("Cancelling")) $("exCancel").disabled = true;
+    if (!running) $("exCancel").disabled = false;
+    if (running) { $("exSummary").textContent = ""; return; }
+    const word = { done: "Finished", cancelled: "Cancelled", failed: "Failed" }[j.status] || j.status;
+    $("exSummary").textContent = `${word}: ${j.written} picture${j.written === 1 ? "" : "s"} written to ${j.target}`;
+  }
+
+  async function exPoll() {
+    if (!exJob) return;
+    const id = exJob;
+    try {
+      const j = await api(`/api/export/${encodeURIComponent(id)}`);
+      if (id !== exJob) return;
+      exPaint(j);
+      if (j.status !== "running") { exJob = null; return; }
+    } catch (e) {
+      if (id !== exJob) return;
+      if (e.status === 404) { exJob = null; $("exCancel").disabled = false; $("exMessage").textContent = "That export is no longer known to the app."; show($("exCancel"), false); show($("exDone"), true); return; }
+      // a failed poll (the app busy or restarting) is tried again
+    }
+    exTimer = setTimeout(exPoll, 1000);
+  }
+
+  $("exStart").addEventListener("click", async () => {
+    if (!exCtx) return;
+    setError($("exError"), "");
+    const target = $("exTarget").value.trim();
+    if (!target) { setError($("exError"), "Choose the target folder."); return; }
+    const opts = exBody();
+    if (opts.resize_long_edge !== null && !(opts.resize_long_edge >= 64 && opts.resize_long_edge <= 16384)) {
+      setError($("exError"), "Resize long edge to a value from 64 to 16384, or leave it empty."); return;
+    }
+    $("exStart").disabled = true;
+    try {
+      let r;
+      try {
+        r = await api(`/api/history/${encodeURIComponent(exCtx.name)}/export-dataset`, { method: "POST",
+          body: JSON.stringify({ ...opts, target, min_confidence: exCtx.min, tag: exCtx.tag }) });
+      } catch (e) {
+        // an export started earlier (this page reloaded meanwhile) is still running: follow that one
+        const cur = e.status === 409 ? (await api("/api/export-running").catch(() => ({}))).export : null;
+        if (!cur) throw e;
+        $("exCancel").disabled = false;
+        exJob = cur.id;
+        exShow(true);
+        exPaint(cur);
+        $("exMessage").textContent = "An export started earlier is still running: it is shown here.";
+        $("exCancel").focus();
+        clearTimeout(exTimer);
+        exTimer = setTimeout(exPoll, 1000);
+        return;
+      }
+      // the options are remembered once the export has started (a failed save never stops it)
+      api("/api/export-settings", { method: "POST", body: JSON.stringify({ ...opts, target }) }).catch(() => {});
+      $("exCancel").disabled = false;
+      exJob = r.id;
+      exPaint({ done: 0, total: r.total, written: 0, skipped: {}, status: "running", message: "Starting…", target });
+      exShow(true);
+      $("exCancel").focus();
+      clearTimeout(exTimer);
+      exPoll();
+    } catch (e) {
+      setError($("exError"), e.message);
+    } finally {
+      $("exStart").disabled = false;
+    }
+  });
+  $("exCancel").addEventListener("click", async () => {
+    if (!exJob) return;
+    $("exCancel").disabled = true;
+    try {
+      const j = await api(`/api/export/${encodeURIComponent(exJob)}/cancel`, { method: "POST" });
+      exPaint(j);
+      if (j.status !== "running") { exJob = null; clearTimeout(exTimer); }  // it had already ended
+    } catch (e) {
+      $("exMessage").textContent = e.message;
+      $("exCancel").disabled = false;
+    }
+  });
+
+  // ---- send to Image Preparer -----------------------------------------------------------------
+  // The server picks the pictures (every kept one of the search named here) and asks the suite launcher, which asks
+  // you before anything opens. A search that did not finish is allowed, and the answer says so.
+  function sendSay(text) { $("sendNote").textContent = text; show($("sendNote"), !!text); }
+  $("sendBtn").addEventListener("click", async () => {
+    const name = view.name;
+    if (!name) return;
+    $("sendBtn").disabled = true;
+    sendSay("Asking the launcher…");
+    try {
+      const r = await api(`/api/history/${encodeURIComponent(name)}/send-to-preparer`, { method: "POST" });
+      if (name !== view.name) return;  // another search is shown now
+      let text = `Asked the launcher to open ${r.sent} picture${r.sent === 1 ? "" : "s"} in RulZ Image Preparer.`;
+      if (r.incomplete) text += ` This search was ${{ cancelled: "cancelled", failed: "stopped by an error" }[r.status] || "interrupted"}, so the list is incomplete.`;
+      if (r.skipped) text += ` ${r.skipped} kept picture${r.skipped === 1 ? " is" : "s are"} not in the list: the file${r.skipped === 1 ? " is" : "s are"} gone or cannot be sent.`;
+      sendSay(text);
+    } catch (e) {
+      sendSay(`Couldn't send: ${e.message}`);
+    } finally {
+      $("sendBtn").disabled = false;
+    }
+  });
+
+  async function rerunNew(it, btn) {
+    show($("historyError"), false);
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/history/${encodeURIComponent(it.id)}/rerun-new`, { method: "POST" });
+      await watchRun(r.run_id);
+    } catch (e) {
+      $("historyError").textContent = `Couldn't start it: ${e.message}`;
+      show($("historyError"), true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
 
   // ---- history -------------------------------------------------------------------------------
   const HISTORY_STATUS = { ...STATUS_TEXT, interrupted: "Interrupted" };
@@ -669,7 +2188,16 @@
     try { return new URL(url).host; } catch { return url || "?"; }
   }
   function where(it) {
+    if (it.source === "recheck") return `re-check of ${it.start_url || "?"}`;
     return it.source === "folder" ? `folder ${it.start_url || "?"}` : hostOf(it.start_url);
+  }
+  // Every description of a past search: "Red hair + Smiling (all must match)".
+  function whatText(it) {
+    const ids = (it.tags && it.tags.length) ? it.tags : (it.tag ? [it.tag] : []);
+    if (!ids.length) return "?";
+    const prompts = it.prompts || [];
+    const text = ids.map((id, i) => tagLabel({ id, prompt: prompts[i] || "" })).join(" + ");
+    return ids.length > 1 && it.mode === "all" ? `${text} (all must match)` : text;
   }
 
   $("browseBtn").addEventListener("click", async () => {
@@ -684,20 +2212,33 @@
     }
   });
 
+  let historyItems = [];
+  const NO_SEEN_NOTE = "This search was made before 1.12.0, so pictures are downloaded again; ones the model already checked are instant.";
+
   async function loadHistory() {
     let items = [];
     try { items = await api("/api/history"); } catch { return; }
+    historyItems = items;
     show($("historyEmpty"), items.length === 0);
     $("historyList").replaceChildren(...items.map((it) => {
       const row = el("div", { class: "hrow" });
       const when = (it.started || "").replace("T", " ").slice(0, 16);
       const info = el("div", { class: "hinfo" });
-      info.append(el("b", {}, `${it.tag || "?"}`), el("span", { class: "hint" }, ` in ${where(it)}`),
+      info.append(el("b", {}, whatText(it)), el("span", { class: "hint" }, ` in ${where(it)}`),
                   el("div", { class: "hint" }, `${when} · ${it.matches} match${it.matches === 1 ? "" : "es"}`));
       const pill = el("span", { class: `pill ${it.status}` }, HISTORY_STATUS[it.status] || it.status);
       const btn = el("button", {}, "View");
       btn.addEventListener("click", () => openHistory(it));
-      row.append(info, pill, btn);
+      const btns = el("div", { class: "hbtns" });
+      btns.append(btn);
+      if (it.source !== "recheck" && !["running", "paused", "starting"].includes(it.status)) {
+        const again = el("button", { type: "button", title: "Starts a new search like this one that skips the pictures it saw" },
+                         "Run again, new images only");
+        again.addEventListener("click", () => rerunNew(it, again));
+        btns.append(again);
+        if (!it.has_seen) info.append(el("div", { class: "hint" }, NO_SEEN_NOTE));
+      }
+      row.append(info, pill, btns);
       return row;
     }));
   }
@@ -710,8 +2251,9 @@
     } else {
       try {
         const doc = await api(`/api/history/${encodeURIComponent(it.id)}`);
-        showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}` }, doc.matches,
-                 doc.threshold ?? 0, `Past search: ${it.tag || "?"} in ${where(it)}`, doc.folder);
+        showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}`, name: it.id }, doc.matches,
+                 tagsOf(doc), doc.mode === "all" ? "all" : "any", `Past search: ${whatText(it)} in ${where(it)}`,
+                 doc.folder, patternsText(doc.options));
       } catch (e) {
         alert(`Couldn't open that search: ${e.message}`);
         return;

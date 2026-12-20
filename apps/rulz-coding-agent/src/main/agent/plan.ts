@@ -1,5 +1,6 @@
 // The agent's own checklist for a task (the set_plan tool): reading what the model sent, forgiving
 // the usual variations, and the texts that go back to the model.
+import { contentText } from '@shared/content'
 import type { PlanItem, WireMessage } from '@shared/types'
 
 export const PLAN_TOOL = 'set_plan'
@@ -128,6 +129,6 @@ export function planInHistory(messages: WireMessage[]): boolean {
   return messages.some(
     (m) =>
       (m.role === 'assistant' && !!m.tool_calls?.some((c) => c.function.name === PLAN_TOOL)) ||
-      (m.role === 'user' && m.content.includes(PLAN_NOTE_START))
+      (m.role === 'user' && contentText(m.content).includes(PLAN_NOTE_START))
   )
 }

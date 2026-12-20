@@ -13,8 +13,8 @@ import {
   type JobListRequest,
   type LibraryItem,
   type OtherJob,
-  type Recipe,
   type RecipeVariant,
+  type ServerConfig,
   type ServerStatus
 } from '@shared/types'
 import {
@@ -31,13 +31,45 @@ import {
 } from '../contracts'
 import type { StudioComfyClient } from '../comfy/client'
 import { jobInputRefs } from '../recipes/build'
+import { isRentalServerId, type RentalJobs, type RentalService } from '../rental/contract'
 import { makeId, normalizeSeed, seedFor } from './ids'
 import { loadState, saveState, type Persisted, type PersistedStop, type Speed } from './jobs'
 import { isRtx50 } from '@shared/video'
+import { WORKFLOW_COUNT_MAX, WORKFLOW_FAMILY, WORKFLOW_RECIPE_ID } from '@shared/workflows'
+import { readMp4Facts } from '../workflows/mp4'
+import { WORKFLOW_NOT_RENTED, isWorkflowJob, type WorkflowRunner } from '../workflows/runner'
+import { outputsOf } from '../workflows/savers'
 import { blocker, pickServer, type PickCandidate } from './pick'
-import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB } from './util'
+import { cleanGpuName, describeComfyError, errMsg, hostKey, sleep, sniffExt, toGiB, wholeFile } from './util'
+
+/** What a render queue that has run empty did: for the job note (one per queue, not one per picture). */
+export interface QueueDone {
+  /** Jobs that ended done / failed since the queue was last empty (cancelled ones are not counted). */
+  done: number
+  failed: number
+  /** The earliest start (startedAt, else createdAt; ms) of those jobs, and when the queue ran empty (ms). */
+  startedAt: number
+  endedAt: number
+  /** Ids of the first and the last of those jobs to end. */
+  firstId: string
+  lastId: string
+}
 
 export interface SchedulerExtras {
+  /** Called once each time the queue runs empty: after a job ends and no job is left unfinished. Not called when the
+   *  last job to end was cancelled (you emptied the queue yourself). A job still waiting (for a server that is off, say)
+   *  keeps the queue from being empty. The tally lives in memory only: when the app quits with work
+   *  unfinished (nothing is reported then), jobs that ended before the quit are not counted after the restart, so the
+   *  next call counts only what ends after it (low, never twice, as each job ends once). Errors thrown are ignored. */
+  onQueueDone?: (r: QueueDone) => void
+  /** Builds and measures the jobs of workflow forms. Without it no such job can run. */
+  workflows?: WorkflowRunner
+  /** The rented card. Its unavailable() must say 'wait', never 'gone', until it has read its own state after a start:
+   *  'gone' fails the jobs. Without it, jobs of a rental wait. */
+  rental?: Pick<RentalService, 'unavailable' | 'files' | 'fileSize' | 'jobsChanged'>
+  /** Reads the LoRAs of this PC, so that loraInfo knows them. Asked before a rental's job with a LoRA nobody has listed
+   *  in this run is built: the kind of LoRA decides which node loads it. */
+  readLoras?: (serverId: string) => Promise<unknown>
   /** Tries to read a finished job's history before falling back to the file name (default 6). */
   collectAttempts?: number
   /** Wait between those tries, ms (default 2000, so about 10 s in all). */
@@ -54,7 +86,14 @@ export interface SchedulerExtras {
 
 /** The scheduler as created here: stop() resolves once work in flight has settled (or after stopWaitMs), so the caller
  *  can close the library after it. */
-export type StudioScheduler = Omit<Scheduler, 'stop'> & { stop(): Promise<void> }
+export type StudioScheduler = Omit<Scheduler, 'stop'> & {
+  stop(): Promise<void>
+  /** Queues the jobs of a workflow form, each with its final values. Kept off the Scheduler contract on purpose: what
+   *  the phone can reach has no way to make such a job. */
+  submitWorkflow(req: { jobs: JobSettings[]; gpu: string }): { batchId: string; jobIds: string[] }
+  /** What the rental's manager asks about the jobs of one rental (RentalDeps.jobs). */
+  rentalJobs(serverId: string): RentalJobs
+}
 
 /** /system_stats with unknown RAM figures as undefined (the parser gives NaN for a missing field). */
 type Stats = Omit<SystemStats, 'ramTotalGiB' | 'ramFreeGiB'> & { ramTotalGiB?: number; ramFreeGiB?: number }
@@ -101,6 +140,17 @@ interface ServerRt {
   misses: Map<string, number>
 }
 
+/** What a workflow job meets on one server. */
+interface WorkflowFit {
+  /** Node classes the server lacks. */
+  missing: string[]
+  ramNeedGiB: number
+  /** Why the job must be the only Studio job on the machine, if it must. */
+  alone?: string
+  /** The server could not be asked. */
+  error?: string
+}
+
 interface Built {
   graph: ApiGraph
   modelKey: string
@@ -108,6 +158,27 @@ interface Built {
   /** The input refs to upload before sending. Undefined for a graph restored from jobs.json (not kept there): such a
    *  job is built again before it is sent anew, so its inputs are uploaded again. */
   inputs?: InputRef[]
+}
+
+/** Everything the queue takes from the recipe of a job. planOf() is the only place that looks a recipe up. */
+interface Plan {
+  label: string
+  family: string
+  /** Tags every picture of this kind gets, before the request's own. */
+  tags: string[]
+  /** Whether a batch writes a seed into the job's values (a plain upscale has none). */
+  takesSeed: boolean
+  previewMethod?: string
+  /** The chosen variant's memory figures and card rules. Undefined: the recipe has no such variant. */
+  variant?: Pick<RecipeVariant, 'ramGiB' | 'vramMiB' | 'prefersNvfp4' | 'requiresRtx50'>
+  /** The node whose files are the result. */
+  output: { node: string; kind: 'image' | 'video' }
+  /** The job of a workflow form: its outputs are read from the job itself (`output` means nothing), its models are
+   *  never reused and never counted as held, and it may have to run alone on its machine. */
+  workflow?: boolean
+  /** The stored pictures the job reads; throws when a required one is missing. */
+  refs(): InputRef[]
+  build(jobId: string): Built & { inputs: InputRef[]; sentPrompt: string }
 }
 
 type EventWithPrompt = Extract<ComfyEvent, { promptId: string }>
@@ -120,6 +191,9 @@ const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 const MISS_LIMIT = 3
 const LOST = 'Lost: the server restarted before this job finished'
 const SIZE_RETRY_MS = 30_000
+/** A stop whose server has not answered for this long without a break no longer holds its machine: a server that is gone
+ *  for good never confirms it, and the queue would wait for ever. By then a load that went on shows in the free RAM. */
+const SILENT_STOP_MS = 300_000
 const EMA_ALPHA = 0.3
 const MAX_ORPHANS = 100
 /** A job whose POST keeps getting no usable answer (5xx, not JSON, nothing) is failed after this many resends. */
@@ -128,7 +202,18 @@ const MAX_RESENDS = 3
 const LORA_FALLBACK_GIB = 2
 /** Where the inputs go in a server's input folder (inputUploadName() names them 'rulz-studio/<sha>.png'). */
 const UPLOAD_SUBFOLDER = 'rulz-studio'
-const INPUT_GONE = "The picture to edit is gone from Studio's input folder"
+const INPUT_GONE = "The picture to edit is gone from RulZ Render's input folder"
+const WORKFLOW_LOST = 'This job has lost its workflow. Run it again from the Workflows page.'
+const WORKFLOW_ONLY_FORM = 'A workflow can only be run from its own form on the Workflows page.'
+const ON_OWN_CARD = 'You can run it again on your own card.'
+const RENTAL_AWAY = 'Waiting for the rental to be connected'
+/** How long an emptied rental gets until its numbers are believed, until it is asked again, and how often. */
+const ROOM_SETTLES_MS = 15_000
+const ROOM_AGAIN_MS = 60_000
+const ROOM_TRIES = 3
+const EMPTIED_MARGIN_GIB = 2
+/** Files looked for by name per picture output of a workflow whose history is gone. */
+const PROBE_MAX = 64
 
 export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioScheduler {
   const now = deps.now ?? Date.now
@@ -150,6 +235,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** GiB a job is still loading: held back from free RAM until its first progress event and a successful stats read
    *  of the same machine started after it. */
   const reserve = new Map<string, Reservation>()
+  /** Workflow jobs on a server that must be alone on its machine (persisted). */
+  const exclusive = new Set<string>()
+  /** Machines kept free in this dispatch pass, and the job they are kept for: it must run alone and waits only for
+   *  that. Without it, the jobs behind it could keep the machine busy for ever. */
+  const heldFree = new Map<string, string>()
   /** Number of the last stats read started, and per machine the newest started read that succeeded with RAM figures. */
   let statsTicket = 0
   const machineFresh = new Map<string, number>()
@@ -161,6 +251,10 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const collecting = new Set<string>()
   const queuedSeq = new Map<string, number>()
   const stops: Stop[] = []
+  /** Servers that were switched off or removed while Studio runs: one may still be at work on a prompt of ours. */
+  const formerHandles = new Map<string, ServerHandle>()
+  /** Since when the server of a stop has not answered, without a break. Counted anew after a restart of Studio. */
+  const silentSince = new WeakMap<Stop, number>()
   /** Jobs sent with their own prompt id whose POST got no answer yet (persisted). */
   const unconfirmed = new Set<string>()
   /** Jobs whose POST /prompt is in flight right now. */
@@ -172,6 +266,10 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const FETCH_TRIES = 5
   const usedIds = new Set<string>()
   const usedBatchIds = new Set<string>()
+  /** Failed jobs that were rendered on a rental, but whose result never reached this PC (persisted). */
+  const missing = new Set<string>()
+  /** Per rental: its jobs that were cleared from the list (persisted). */
+  const cleared = new Map<string, { done: number; missing: number }>()
   /** Per server: sha256 of the inputs uploaded to it in this run of Studio (never saved). Forgotten when the server
    *  goes offline, restarts or is replaced, so a resend after that uploads again. */
   const uploaded = new Map<string, Set<string>>()
@@ -179,10 +277,15 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const uploadEpoch = new Map<string, number>()
   /** Per job whose input upload failed: not tried again before this time (ms, deps.now clock). */
   const uploadRetryAt = new Map<string, number>()
+  /** Rentals asked to let go of the models they keep, so that the next job fits: for which job, when, how often in a
+   *  row, and whether the rental took the request. */
+  const roomAsked = new Map<string, { job: string; at: number; times: number; done: boolean }>()
   let dispatchSeq = 0
   let pollsStarted = 0
   let started = false
   let stopped = false
+  /** What has ended since the queue was last empty (for onQueueDone). */
+  let episode: { done: number; failed: number; startedAt: number; firstId: string; lastId: string } | undefined
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let requestTimer: ReturnType<typeof setTimeout> | undefined
   let saveTimer: ReturnType<typeof setTimeout> | undefined
@@ -195,8 +298,55 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   let again = false
   /** Set by stop() after its final write: nothing is written after that. */
   let flushed = false
+  /** Set when start() refused to read jobs.json (locked, or damaged and not movable): from then on nothing is written,
+   *  so the stop() of the quit that follows never writes an empty list over the real file. */
+  let loadFailed = false
   /** Collects in flight (stop() waits for them). */
   const running = new Set<Promise<void>>()
+
+  /** What the queue needs to know about a job of this kind; undefined when its recipe is not there. */
+  function planOf(settings: JobSettings): Plan | undefined {
+    if (isWorkflowJob(settings)) {
+      const runner = deps.workflows
+      const { workflow } = settings
+      if (!runner || !workflow) return undefined
+      return {
+        label: workflow.name,
+        family: WORKFLOW_FAMILY,
+        tags: ['workflow'],
+        takesSeed: false, // the form's seeds are final already
+        previewMethod: 'auto',
+        variant: { ramGiB: 0, vramMiB: 0 },
+        output: { node: '', kind: 'image' },
+        workflow: true,
+        refs: () => runner.build(settings, 'check').inputs,
+        build: (jobId) => {
+          const b = runner.build(settings, jobId)
+          // a key of its own per job: what a workflow leaves on a server is never taken as held
+          return { graph: b.graph, modelKey: `workflow:${jobId}`, inputs: b.inputs, sentPrompt: b.sentPrompt }
+        }
+      }
+    }
+    const recipe = deps.recipes.get(settings.recipeId)
+    if (!recipe) return undefined
+    const { task } = recipe
+    return {
+      label: recipe.label,
+      family: String(recipe.family ?? ''),
+      // a video is tagged 'video' and 'video: text' / 'video: reference', never as an edit
+      tags:
+        task === 'text-to-video' ? ['video', 'video: text'] : task === 'reference-to-video' ? ['video', 'video: reference'] : task && task !== 'text-to-image' ? ['edit', `edit: ${task}`] : [],
+      takesSeed: recipe.params.some((p) => p.key === 'seed'),
+      previewMethod: recipe.previewMethod,
+      variant: recipe.variants.find((v) => v.id === settings.variantId),
+      output: { node: recipe.output.node, kind: recipe.output.kind === 'video' ? 'video' : 'image' },
+      refs: () => jobInputRefs(recipe, settings, { required: true }),
+      build: (jobId) => {
+        const b = deps.recipes.build(settings, jobId, deps.loraInfo)
+        return { graph: b.graph, modelKey: b.modelKey, models: b.models, inputs: b.inputs ?? [], sentPrompt: b.sentPrompt }
+      }
+    }
+  }
 
   const find = (id: string): Job | undefined => jobs.find((j) => j.id === id)
   const unref = <T>(t: T): T => {
@@ -219,7 +369,10 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     for (const [jobId, r] of reserve) {
       if (liveReserve(r) && jobs.some((j) => j.id === jobId && isTracked(j))) res.push({ jobId, gib: r.gib, machine: r.machine })
     }
-    return { version: 1, jobs, speeds, built, unconfirmed: open, stops: stops.map((st) => ({ ...st })), reserve: res }
+    const flows = jobs.filter((j) => isTracked(j) && isWorkflowJob(j.settings))
+    const alone = flows.length > 0 ? { exclusive: flows.filter((j) => exclusive.has(j.id)).map((j) => j.id) } : {}
+    const rental = missing.size > 0 || cleared.size > 0 ? { rental: { missing: [...missing], cleared: Object.fromEntries(cleared) } } : {}
+    return { version: 1, jobs, speeds, built, unconfirmed: open, stops: stops.map((st) => ({ ...st })), reserve: res, ...alone, ...rental }
   }
 
   /** Why the last writeNow failed (when it returned false). */
@@ -228,6 +381,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** Writes jobs.json now. True when it is on disk; false when the write failed (logged, and the reason is kept). */
   function writeNow(): boolean {
     if (flushed) return true // after stop()'s final write: the file stays as it was flushed
+    if (loadFailed) return false // jobs.json could not be read: leave it as it is
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = undefined
     if (progressTimer) clearTimeout(progressTimer)
@@ -237,7 +391,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       return true
     } catch (e) {
       lastSaveError = errMsg(e)
-      console.warn(`RulZ Studio: could not save jobs.json: ${lastSaveError}`)
+      console.warn(`RulZ Render: could not save jobs.json: ${lastSaveError}`)
       return false
     }
   }
@@ -245,6 +399,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   function doEmit(): void {
     lastEmit = Date.now()
     deps.onJobs(list())
+    try {
+      deps.rental?.jobsChanged()
+    } catch (e) {
+      console.warn(`RulZ Render: telling the rental about the jobs failed: ${errMsg(e)}`)
+    }
   }
 
   /** At most five notices a second; the last state is always delivered. */
@@ -326,6 +485,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       if (!rt) {
         rt = newRt(h)
         rts.set(id, rt)
+        // what was noted while the rental was away did not know its machine
+        if (isRental(h.config)) {
+          for (const r of reserve.values()) if (r.serverId === id) r.machine = machineOf(h.config)
+          for (const st of stops) if (st.serverId === id) st.machine = machineOf(h.config)
+        }
         if (started && !stopped) connect(rt)
       } else rt.handle = h
       out.push(rt)
@@ -335,6 +499,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       rt.disconnect?.()
       rts.delete(id)
       forgetUploads(id)
+      // a rental that is away is not asked at its old address: that port may be another program's by now
+      if (!isRentalServerId(id)) formerHandles.set(id, rt.handle)
     }
     return out
   }
@@ -351,8 +517,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   /** RAM a queued job's models take, from sizes already read (no new reads); the variant's figure otherwise. */
   function cachedNeedGiB(rt: ServerRt, j: Job): number {
-    const variant = deps.recipes.get(j.settings.recipeId)?.variants.find((v) => v.id === j.settings.variantId)
-    const fallback = variant?.ramGiB ?? 0
+    const fallback = planOf(j.settings)?.variant?.ramGiB ?? 0
     const models = builts.get(j.id)?.models
     if (!models || models.length === 0) return fallback
     let total = 0
@@ -364,12 +529,17 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return toGiB(total)
   }
 
-  const machineOf = (c: { url: string; wslDistro?: string }): string => hostKey(c.url, c.wslDistro)
+  const isRental = (c: ServerConfig): boolean => c.source === 'rental' || isRentalServerId(c.id)
+
+  /** A rental is never this PC, even if it does not say which computer it is. */
+  const machineOf = (c: ServerConfig): string => hostKey(c.url, c.wslDistro, c.machineId ?? (isRental(c) ? c.id : undefined))
 
   /** The machine key and name of a server by id, also when it is not enabled right now. */
   function serverInfo(serverId: string): { machine: string; name: string } {
     const c = rts.get(serverId)?.handle.config ?? deps.servers().find((h) => h.config.id === serverId)?.config
-    return c ? { machine: machineOf(c), name: c.name } : { machine: ANY_MACHINE, name: serverId }
+    if (c) return { machine: machineOf(c), name: c.name }
+    // a rental that is away takes nothing from the cards of this PC
+    return isRentalServerId(serverId) ? { machine: serverId, name: 'the rental' } : { machine: ANY_MACHINE, name: serverId }
   }
 
   function setReserve(jobId: string, serverId: string, gib: number): void {
@@ -459,7 +629,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return {
       id,
       online: rt.online,
-      error: rt.online ? undefined : rt.error,
+      // a rental that is away: what its manager says, not the bare network error of its tunnel
+      error: rt.online ? undefined : ((isRental(rt.handle.config) ? deps.rental?.unavailable(id)?.reason : undefined) ?? rt.error),
       checkedAt: rt.checkedAt,
       comfyVersion: rt.stats?.comfyVersion,
       gpuName: cleanGpuName(rt.stats?.gpuName),
@@ -553,7 +724,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   /** Affinity follows what really happened on the server, also for jobs Studio no longer follows (cancelled). */
   function noteOutcome(job: Job, rt: ServerRt, e: EventWithPrompt): void {
-    if (e.type === 'execution_success') setHeld(rt, job) // the models were loaded and the job ran through
+    if (e.type === 'execution_success' && isWorkflowJob(job.settings)) clearHeld(rt) // it may have loaded anything
+    else if (e.type === 'execution_success') setHeld(rt, job) // the models were loaded and the job ran through
     else if (e.type === 'execution_error' || e.type === 'execution_interrupted') clearHeld(rt)
     if (!TERMINAL.has(job.state)) confirm(job)
   }
@@ -593,8 +765,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         rt.lastPromptId = e.promptId
         markRunning(job, rt)
         {
-          // sampling has begun, so the models are loaded; free RAM is trusted again after the next good stats read
-          const r = reserve.get(job.id)
+          // sampling has begun, so the models are loaded; free RAM is trusted again after the next good stats read.
+          // Not for a workflow: it may load more models after its first sampler, so its RAM stays set aside to the end
+          const r = isWorkflowJob(job.settings) ? undefined : reserve.get(job.id)
           if (r && r.afterTicket === undefined) {
             r.afterTicket = statsTicket
             requestPoll()
@@ -603,7 +776,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         job.progress = { value: e.value, max: e.max, node: e.node }
         // for the time-left estimate: when sampling began and ended (a video then decodes for about a minute in silence)
         if (!job.sampling) job.sampling = { startedAt: now() }
-        if (e.max > 0 && e.value >= e.max && job.sampling.doneAt === undefined) job.sampling.doneAt = now()
+        // a workflow can have several samplers: the end of one says nothing about the job
+        if (e.max > 0 && e.value >= e.max && job.sampling.doneAt === undefined && !isWorkflowJob(job.settings)) job.sampling.doneAt = now()
         touchProgress()
         break
       case 'execution_success':
@@ -633,12 +807,35 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     resends.delete(job.id)
     fetchFails.delete(job.id)
     reserve.delete(job.id)
+    exclusive.delete(job.id)
     cold.delete(job.id)
     queuedSeq.delete(job.id)
     builts.delete(job.id)
     uploadRetryAt.delete(job.id)
     saveNow()
+    noteEnded(job, state)
     kick()
+  }
+
+  /** Tallies a job's end and, when no unfinished job is left, tells deps.onQueueDone once. */
+  function noteEnded(job: Job, state: 'done' | 'failed' | 'cancelled'): void {
+    if (!deps.onQueueDone) return
+    try {
+      if (state !== 'cancelled') {
+        const begun = job.startedAt ?? job.createdAt
+        episode ??= { done: 0, failed: 0, startedAt: begun, firstId: job.id, lastId: job.id }
+        episode[state] += 1
+        episode.startedAt = Math.min(episode.startedAt, begun)
+        episode.lastId = job.id
+      }
+      if (jobs.some((j) => !TERMINAL.has(j.state))) return
+      const ep = episode
+      episode = undefined
+      // the last job was cancelled: you ended this queue yourself, so there is nothing to tell you
+      if (ep && state !== 'cancelled') deps.onQueueDone({ ...ep, endedAt: job.finishedAt ?? now() })
+    } catch {
+      // a note never touches the queue
+    }
   }
 
   function toCollecting(job: Job): void {
@@ -649,13 +846,102 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     void collect(job, {})
   }
 
+  // ------------------------------------------------------------------ the rented card
+
+  /** The rental a job is for, if it is for one. */
+  const rentalIdOf = (j: Job): string | undefined => [j.pinnedServerId, j.serverId].find(isRentalServerId)
+
+  const goneText = (reason: string): string => (/own card/i.test(reason) ? reason : `${reason.trim().replace(/([^.!?])$/, '$1.')} ${ON_OWN_CARD}`)
+
+  /** Ends the jobs of a rental that cannot come back. They are never moved to a card of this PC. Nothing is ended while
+   *  the rental is only away. */
+  function failGone(): void {
+    const { rental } = deps
+    if (!rental || stopped) return
+    const asked = new Map<string, string | undefined>()
+    const gone = (id: string): string | undefined => {
+      if (!asked.has(id)) {
+        const u = rental.unavailable(id)
+        asked.set(id, u?.state === 'gone' ? goneText(u.reason) : undefined)
+      }
+      return asked.get(id)
+    }
+    for (const job of jobs) {
+      // a result being filed right now is let through; if that fails, the next look ends the job
+      if (TERMINAL.has(job.state) || collecting.has(job.id)) continue
+      const id = rentalIdOf(job)
+      const why = id ? gone(id) : undefined
+      if (why === undefined) continue
+      const have = job.state === 'collecting' ? filed(job.id, 1) : null
+      if (have) {
+        // its picture was filed before Studio could note that it is done (a recipe's job has one output)
+        job.resultIds = [have.id]
+        finish(job, 'done')
+      } else if (job.state === 'collecting') finishMissing(job, why)
+      else finish(job, 'failed', why)
+    }
+    const left = stops.filter((st) => !isRentalServerId(st.serverId) || gone(st.serverId) === undefined)
+    if (left.length === stops.length) return
+    stops.splice(0, stops.length, ...left)
+    writeNow()
+  }
+
+  /** A job that ends without its result, though the server had rendered it. */
+  function finishMissing(job: Job, error: string): void {
+    if (isRentalServerId(job.serverId) && !stopped) missing.add(job.id)
+    finish(job, 'failed', error)
+  }
+
+  /** Why a job cannot go to its rental now. `fail`: never. */
+  function rentalHold(id: string, refs?: Built['models']): { fail: boolean; reason: string } | undefined {
+    const { rental } = deps
+    if (!rental) return { fail: false, reason: RENTAL_AWAY }
+    const u = rental.unavailable(id)
+    if (u) return u.state === 'gone' ? { fail: true, reason: goneText(u.reason) } : { fail: false, reason: u.reason }
+    if (!rts.has(id)) return { fail: false, reason: RENTAL_AWAY }
+    const files = refs ? rental.files(id, refs) : { state: 'ready' as const }
+    return files.state === 'ready' ? undefined : { fail: files.state === 'refuse', reason: files.reason }
+  }
+
+  /** Puts the job on hold (or ends it) when its rental cannot take it now. True when it may go on. */
+  function rentalTakes(job: Job, id: string, refs?: Built['models']): boolean {
+    const hold = rentalHold(id, refs)
+    if (!hold) return true
+    if (hold.fail) finish(job, 'failed', hold.reason)
+    else setWait(job, hold.reason)
+    return false
+  }
+
+  function rentalJobs(serverId: string): RentalJobs {
+    const before = cleared.get(serverId)
+    const out: RentalJobs = { open: 0, done: before?.done ?? 0, missing: before?.missing ?? 0 }
+    for (const j of jobs) {
+      if (rentalIdOf(j) !== serverId) continue
+      if (!TERMINAL.has(j.state)) out.open++
+      else if (j.state === 'failed' && missing.has(j.id)) {
+        out.done++
+        out.missing++
+      } else if (j.state === 'done') out.done++
+    }
+    return out
+  }
+
+  /** Looks for this server's jobs again at the next poll. Set on the record of now: the one a long request began with
+   *  may have been replaced meanwhile (another address), and nobody polls that one any more. */
+  function lookAgain(job: Job, rt: ServerRt): void {
+    rt.needsReconcile = true
+    const cur = job.serverId ? rts.get(job.serverId) : undefined
+    if (cur) cur.needsReconcile = true
+  }
+
   // ------------------------------------------------------------------ collecting results
 
   async function builtFor(job: Job): Promise<Built | undefined> {
     const have = builts.get(job.id)
     if (have) return have
     try {
-      const b = deps.recipes.build(job.settings, job.id, deps.loraInfo)
+      const b = planOf(job.settings)?.build(job.id)
+      if (!b) return undefined
       const made = { graph: b.graph, modelKey: b.modelKey, models: b.models }
       builts.set(job.id, made)
       return made
@@ -665,10 +951,10 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   }
 
   /** The output files of the recipe's output node: pictures for an image recipe, the .mp4 for a video recipe. */
-  function filesOf(entry: HistoryEntry | null, recipe: Recipe | undefined): HistoryOutputFile[] {
+  function filesOf(entry: HistoryEntry | null, plan: Plan | undefined): HistoryOutputFile[] {
     if (!entry) return []
-    const nodes = recipe ? [recipe.output.node] : Object.keys(entry.outputs)
-    const want = recipe?.output.kind === 'video' ? 'video' : 'image'
+    const nodes = plan ? [plan.output.node] : Object.keys(entry.outputs)
+    const want = plan?.output.kind ?? 'image'
     const out: HistoryOutputFile[] = []
     for (const n of nodes) for (const f of entry.outputs[n] ?? []) if (f.type === 'output' && f.kind === want) out.push(f)
     return out
@@ -699,6 +985,43 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return found
   }
 
+  /** A workflow's files, output by output in the order of its form. Only what its own save nodes wrote. */
+  function workflowFiles(entry: HistoryEntry, graph: ApiGraph, jobId: string): HistoryOutputFile[] {
+    return outputsOf(graph, jobId).flatMap((o) => (entry.outputs[o.node] ?? []).filter((f) => f.type === 'output' && f.kind === o.kind))
+  }
+
+  /** The same files by their names, when the server's history does not know the job (it was restarted). In the same
+   *  order, so a picture keeps its number when this pass takes over from one that read the history. */
+  async function probeWorkflow(client: ComfyClient, graph: ApiGraph, jobId: string): Promise<{ file: HistoryOutputFile; bytes?: Uint8Array }[]> {
+    const found: { file: HistoryOutputFile; bytes?: Uint8Array }[] = []
+    for (const o of outputsOf(graph, jobId)) {
+      const cut = o.prefix.lastIndexOf('/')
+      const stem = o.prefix.slice(cut + 1)
+      for (let n = 1; n <= (o.kind === 'video' ? 1 : PROBE_MAX); n++) {
+        const no = String(n).padStart(5, '0')
+        // with sound, Video Combine writes the silent clip first and the finished one beside it
+        const names =
+          o.kind === 'image'
+            ? [`${stem}_${no}_.png`]
+            : o.vhs
+              ? [`${stem}_${no}-audio.mp4`, `${stem}_${no}.mp4`, `${stem}_${no}-audio.webm`, `${stem}_${no}.webm`]
+              : [`${stem}_${no}_.mp4`, `${stem}_${no}_.webm`]
+        let hit: { file: HistoryOutputFile; bytes: Uint8Array } | undefined
+        for (const filename of names) {
+          const file: HistoryOutputFile = { filename, subfolder: o.prefix.slice(0, Math.max(0, cut)), type: 'output', kind: o.kind }
+          const bytes = await client.fetchFile(file)
+          if (!bytes) continue
+          hit = { file, bytes }
+          break
+        }
+        if (!hit) break
+        // filed before: its place in the order counts, its bytes are not needed
+        found.push(filed(jobId, found.length + 1) ? { file: hit.file } : hit)
+      }
+    }
+    return found
+  }
+
   function collect(job: Job, o: { immediate?: boolean; lost?: boolean }): Promise<void> {
     const p = collectNow(job, o)
     running.add(p)
@@ -709,6 +1032,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   async function collectNow(job: Job, o: { immediate?: boolean; lost?: boolean }): Promise<void> {
     if (collecting.has(job.id) || stopped) return
     collecting.add(job.id)
+    const added: LibraryItem[] = []
+    /** The server said before that it had finished the job. */
+    const wasDone = job.state === 'collecting'
     try {
       if (!job.promptId || !job.serverId) {
         finish(job, 'failed', LOST)
@@ -722,7 +1048,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         saveNow()
       }
       const client = rt.handle.client
-      const recipe = deps.recipes.get(job.settings.recipeId)
+      const plan = planOf(job.settings)
       let entry: HistoryEntry | null = null
       try {
         for (let i = 0; i < (o.immediate ? 1 : attempts); i++) {
@@ -731,7 +1057,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           await sleep(retryMs)
         }
       } catch {
-        rt.needsReconcile = true // the server cannot be reached: try again when it answers
+        lookAgain(job, rt) // the server cannot be reached: try again when it answers
         return
       }
       if (TERMINAL.has(job.state) || stopped) return
@@ -739,30 +1065,56 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         finish(job, 'failed', entry.error ?? 'The server reported an error')
         return
       }
-      let pics: { file: HistoryOutputFile; bytes?: Uint8Array }[] = filesOf(entry, recipe).map((file) => ({ file }))
+      // a workflow's outputs are told from the job that was sent
+      const flow = plan?.workflow ? (await builtFor(job))?.graph : undefined
+      if (plan?.workflow && !flow) {
+        finish(job, 'failed', 'Could not rebuild the job to file its pictures')
+        return
+      }
+      const listed = flow ? (entry ? workflowFiles(entry, flow, job.id) : []) : filesOf(entry, plan)
+      let pics: { file: HistoryOutputFile; bytes?: Uint8Array }[] = listed.map((file) => ({ file }))
       if (pics.length === 0) {
         try {
-          pics = await probeByName(client, job.id, recipe?.output.kind === 'video')
+          pics = flow ? await probeWorkflow(client, flow, job.id) : await probeByName(client, job.id, plan?.output.kind === 'video')
         } catch {
-          rt.needsReconcile = true
+          lookAgain(job, rt)
           return
         }
       }
       if (pics.length === 0) {
-        finish(job, 'failed', o.lost ? LOST : 'The server finished, but no picture was found')
+        // with a history entry the workflow is not lost, even when nobody was watching it end
+        if (flow && entry) finish(job, 'failed', 'The workflow ran through, but its save nodes wrote no picture or video.')
+        else {
+          const why = o.lost ? LOST : 'The server finished, but no picture was found'
+          if (entry || wasDone) finishMissing(job, why)
+          else finish(job, 'failed', why)
+        }
         return
       }
       const built = await builtFor(job)
       if (!built) {
-        finish(job, 'failed', 'Could not rebuild the job to file its pictures')
+        finishMissing(job, 'Could not rebuild the job to file its pictures')
         return
       }
       const cfg = rt.handle.config
       const execS = entry?.execStartMs !== undefined && entry.execEndMs !== undefined ? (entry.execEndMs - entry.execStartMs) / 1000 : undefined
       // set once: the library names files from this time, and a retried collect must find the files it wrote before
-      job.finishedAt ??= now()
+      if (job.finishedAt === undefined) {
+        // stop() may have run during the awaits above: its final write is done, so this time could not be saved
+        if (stopped || TERMINAL.has(job.state)) return
+        job.finishedAt = now()
+        // the files are named from it: a restart after the first one is filed must pick the same time, so nothing is
+        // filed until jobs.json holds it
+        if (!writeNow()) {
+          job.finishedAt = undefined
+          job.waitReason = `Filing the picture again soon: jobs.json could not be saved (${lastSaveError || 'unknown error'})`
+          lookAgain(job, rt)
+          touch()
+          return
+        }
+        emitJobs()
+      }
       const items: LibraryItem[] = []
-      const added: LibraryItem[] = []
       // done only when every output is filed; outputs filed before (a restart while collecting) are kept as they are
       for (let i = 0; i < pics.length; i++) {
         const have = filed(job.id, i + 1)
@@ -770,52 +1122,71 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           items.push(have)
           continue
         }
+        const rented = isRentalServerId(job.serverId)
         let bytes: Uint8Array | null | undefined = pics[i].bytes
+        if (bytes && rented && !wholeFile(bytes)) bytes = undefined
         if (!bytes) {
           try {
             bytes = await client.fetchFile(pics[i].file)
+            // a tunnel breaks more often than a cable: half a picture is fetched again, never filed
+            if (bytes && rented && !wholeFile(bytes)) throw new Error('only a part of it arrived')
           } catch (e) {
             // the output still sits on the server (timeout, reset, 5xx): stay collecting and try again, a few times
             if (TERMINAL.has(job.state) || stopped) return
-            // pictures of this job filed before the failure are announced now: a retry finds them filed and skips them
-            if (added.length > 0) deps.onLibraryAdded(added)
+            // a definite refusal (403, 404, ...) will not change on a retry; 408 and 429 are only "later"
+            if (e instanceof ComfyHttpError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
+              fetchFails.delete(job.id)
+              finishMissing(job, errMsg(e))
+              return
+            }
             const n = (fetchFails.get(job.id) ?? 0) + 1
             if (n >= FETCH_TRIES) {
               fetchFails.delete(job.id)
-              finish(job, 'failed', errMsg(e))
+              finishMissing(job, rented ? `Could not fetch ${pics[i].file.filename} from the rental: ${errMsg(e)}` : errMsg(e))
               return
             }
             fetchFails.set(job.id, n)
             job.waitReason = `Could not fetch ${pics[i].file.filename} (try ${n} of ${FETCH_TRIES}): ${errMsg(e)}; trying again soon`
-            rt.needsReconcile = true
+            lookAgain(job, rt)
             touch()
             return
           }
           fetchFails.delete(job.id) // the tries count per picture: a fetch that worked starts the next one afresh
         }
         if (!bytes) {
-          finish(job, 'failed', `The server no longer has ${pics[i].file.filename}`)
+          finishMissing(job, `The server no longer has ${pics[i].file.filename}`)
           return
         }
         if (addsClosed) return // quitting: the library may be closed; the job stays collecting for the next start
         const meta = pics[i].file.meta
+        // Video Combine tells nothing about its clip, so the clip itself is asked; what stays unknown stays out
+        const facts = flow && pics[i].file.kind === 'video' ? readMp4Facts(bytes) : undefined
         const item = await deps.library.add({
           job: { ...job },
           outputIndex: i + 1,
           bytes,
           ext: sniffExt(bytes, pics[i].file.filename),
-          ...(recipe?.output.kind === 'video'
-            ? { video: { width: meta?.width, height: meta?.height, fps: meta?.fps, frames: meta?.frames, durationS: meta?.duration } }
+          ...(facts || plan?.output.kind === 'video'
+            ? {
+                video: {
+                  width: meta?.width ?? facts?.width,
+                  height: meta?.height ?? facts?.height,
+                  fps: meta?.fps ?? facts?.fps,
+                  frames: meta?.frames ?? facts?.frames,
+                  durationS: meta?.duration ?? facts?.durationS
+                }
+              }
             : {}),
           apiPrompt: built.graph,
           server: { id: cfg.id, name: cfg.name, url: cfg.url, gpuName: cleanGpuName(rt.stats?.gpuName) },
-          recipeLabel: recipe?.label ?? job.settings.recipeId,
-          family: String(recipe?.family ?? '')
+          recipeLabel: plan?.label ?? job.settings.recipeId,
+          family: plan?.family ?? ''
         })
         items.push(item)
         added.push(item)
       }
-      const wasCold = cold.has(job.id)
+      // a workflow loads its models every time, so its time with the loads is its time
+      const wasCold = cold.has(job.id) && !plan?.workflow
       const seconds = execS ?? (job.startedAt !== undefined ? (job.finishedAt - job.startedAt) / 1000 : undefined)
       job.resultIds = items.map((i) => i.id)
       finish(job, 'done')
@@ -824,7 +1195,6 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         const prev = speeds[key]
         speeds[key] = { s: prev ? prev.s * (1 - EMA_ALPHA) + seconds * EMA_ALPHA : seconds, n: (prev?.n ?? 0) + 1 }
       }
-      if (added.length > 0) deps.onLibraryAdded(added)
     } catch (e) {
       // after stop() a failure is the library closing under us: the job stays collecting for the next start
       if (TERMINAL.has(job.state) || stopped) return
@@ -837,14 +1207,18 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         touch()
         return
       }
-      finish(job, 'failed', errMsg(e))
+      finishMissing(job, errMsg(e))
     } finally {
+      // pictures filed in this pass are announced on every way out (done, failed, retry later): a retry finds them
+      // filed and skips them, so nothing is announced twice
+      // not after stop(): the library may be closed by then, and the window is going away
+      if (added.length > 0 && !stopped) deps.onLibraryAdded(added)
       collecting.delete(job.id)
     }
   }
 
   const speedKey = (job: Job, serverId: string): string =>
-    `${job.settings.recipeId}/${job.settings.variantId}@${serverId}`
+    `${job.settings.recipeId}/${job.settings.workflow?.snapshot ?? job.settings.variantId}@${serverId}`
 
   // ------------------------------------------------------------------ polling, verifying and recovery
 
@@ -871,6 +1245,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     rt.polled = true
     rt.checkedAt = now()
     if (!wasOnline && tracked(rt).length > 0) rt.needsReconcile = true
+    // the tries to fetch a result were lost to the connection: they start afresh on the new one
+    if (!wasOnline && isRental(rt.handle.config)) for (const j of tracked(rt)) fetchFails.delete(j.id)
     const queue = rt.queue as QueueState
     if (rt.needsReconcile) {
       rt.needsReconcile = false
@@ -946,7 +1322,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         gib: r && liveReserve(r) ? r.gib : 0,
         since: pollsStarted,
         notBefore: now() + postTimeoutMs + 2 * pollMs,
-        ...serverInfo(job.serverId)
+        ...serverInfo(job.serverId),
+        ...(exclusive.has(job.id) ? { exclusive: true as const } : {})
       })
     }
     const r = resends.get(job.id) ?? { n: 0 }
@@ -959,6 +1336,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
     unconfirmed.delete(job.id)
     reserve.delete(job.id)
+    exclusive.delete(job.id)
     cold.delete(job.id)
     queuedSeq.delete(job.id)
     job.state = 'waiting'
@@ -992,10 +1370,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** Asks the server to drop a prompt of Studio's; on failure the next poll tries again. */
   async function tryStop(stop: Stop): Promise<void> {
     const rt = rts.get(stop.serverId)
-    if (!rt) return
+    // a server switched off in Studio may still be at work on it
+    const client = (rt?.handle ?? formerHandles.get(stop.serverId))?.client
+    if (!client) return
     try {
-      await rt.handle.client.deletePending([stop.promptId])
-      if (await rt.handle.client.interruptIfRunning(stop.promptId)) clearHeld(rt)
+      await client.deletePending([stop.promptId])
+      if ((await client.interruptIfRunning(stop.promptId)) && rt) clearHeld(rt)
     } catch {
       // unreachable: retried at the next poll
     }
@@ -1018,11 +1398,56 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
   }
 
+  /** Notes which stops wait for a server that does not answer. One that was switched off or removed is asked here, as
+   *  no poll reaches it. */
+  async function watchSilence(): Promise<void> {
+    await Promise.all(
+      [...stops].map(async (st) => {
+        const rt = rts.get(st.serverId)
+        let answers = rt?.online === true
+        const former = rt ? undefined : formerHandles.get(st.serverId)
+        if (former && !inflight.has(st.jobId)) {
+          try {
+            const asked = now()
+            const queue = await former.client.queue()
+            answers = true
+            if (inQueue(queue, st.promptId)) await tryStop(st)
+            else if (asked >= (st.notBefore ?? 0) && stops.includes(st)) {
+              stops.splice(stops.indexOf(st), 1)
+              writeNow()
+            }
+          } catch {
+            // gone, or only slow: the silence is counted
+          }
+        }
+        if (answers) {
+          silentSince.delete(st)
+          if (st.givenUp) {
+            delete st.givenUp
+            writeNow()
+          }
+          return
+        }
+        const since = silentSince.get(st)
+        if (since === undefined) silentSince.set(st, now())
+        else if (!st.givenUp && now() - since >= SILENT_STOP_MS && now() >= (st.notBefore ?? 0)) {
+          st.givenUp = true
+          writeNow()
+        }
+      })
+    )
+  }
+
+  /** Whether a stop still holds its machine. It stays on the list either way, and counts again once its server answers. */
+  const holds = (st: Stop): boolean => st.givenUp !== true
+
   async function pollOnce(): Promise<void> {
     const servers = syncServers()
+    failGone()
     const seq = dispatchSeq
     const mine = ++pollsStarted
     await Promise.all(servers.map((rt) => pollServer(rt, seq, mine).catch(() => undefined)))
+    await watchSilence()
     emitServers()
   }
 
@@ -1070,7 +1495,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       add(r.serverId, r.machine, r.name, r.gib)
     }
     // cancelled or abandoned prompts the server may still be loading
-    for (const st of stops) add(st.serverId, st.machine, st.name ?? st.serverId, st.gib)
+    for (const st of stops) if (holds(st)) add(st.serverId, st.machine, st.name ?? st.serverId, st.gib)
     let gib = 0
     for (const v of by.values()) gib += v.gib
     return { gib, by }
@@ -1100,6 +1525,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   async function sizeOf(rt: ServerRt, folder: string, file: string): Promise<number | undefined> {
     const key = sizeKey(rt, folder, file)
+    if (isRental(rt.handle.config)) {
+      // no file to look at: the rental's manager knows what it put there
+      const size = deps.rental?.fileSize(rt.handle.config.id, { folder, file })
+      sizeCache.set(key, { size, at: now() })
+      return size
+    }
     const hit = sizeCache.get(key)
     if (hit && (hit.size !== undefined || now() - hit.at < SIZE_RETRY_MS)) return hit.size
     let size: number | undefined
@@ -1112,7 +1543,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return size
   }
 
-  async function ramNeedGiB(rt: ServerRt, built: Built, variant: RecipeVariant): Promise<number> {
+  async function ramNeedGiB(rt: ServerRt, built: Built, variant: NonNullable<Plan['variant']>): Promise<number> {
     const models = built.models ?? []
     let total = 0
     for (const m of models) {
@@ -1173,21 +1604,127 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     touch()
   }
 
+  /** What a workflow job meets on rt. */
+  async function workflowFit(rt: ServerRt, graph: ApiGraph): Promise<WorkflowFit> {
+    const runner = deps.workflows as WorkflowRunner
+    try {
+      const missing = await runner.missing(rt.handle, graph)
+      if (missing.length > 0) return { missing, ramNeedGiB: 0 }
+      const need = await runner.need(rt.handle, graph, (folder, file) => sizeOf(rt, folder, file))
+      const all = toGiB(need.bytes)
+      const total = rt.stats?.ramTotalGiB
+      // more than the machine has: ComfyUI swaps the models in and out, as when you run it there yourself. It then gets
+      // the machine to itself, and its largest file must fit
+      const over = total !== undefined && all + deps.getSettings().ramMarginGiB > total
+      const alone = need.exclusive ?? (over ? 'its models need more memory than the machine has' : undefined)
+      return { missing, ramNeedGiB: over ? toGiB(need.largest) : all, ...(alone ? { alone } : {}) }
+    } catch {
+      return { missing: [], ramNeedGiB: 0, error: `${rt.handle.config.name} did not say which nodes it has` }
+    }
+  }
+
+  /** Why `job` cannot start on rt's machine because a job there must be alone, or because it must be itself. A job that
+   *  is only being collected is off the server, so it does not count. */
+  function notAlone(job: Job, rt: ServerRt, alone: string | undefined): string | undefined {
+    const { name } = rt.handle.config
+    const machine = machineOf(rt.handle.config)
+    const here = (m: string | undefined): boolean => m === undefined || m === ANY_MACHINE || m === machine
+    const answers = (serverId: string): boolean => rts.get(serverId)?.online === true
+    const others = jobs.filter(
+      (j) => j !== job && j.serverId !== undefined && (j.state === 'queued' || j.state === 'running') && here(reserve.get(j.id)?.machine ?? serverInfo(j.serverId).machine)
+    )
+    const stopping = stops.filter((st) => here(st.machine) && holds(st))
+    const own = others.find((j) => exclusive.has(j.id))
+    if (own || stopping.some((st) => st.exclusive)) {
+      const silent = own?.serverId !== undefined && !answers(own.serverId) ? `, on ${serverInfo(own.serverId).name}, which does not answer: cancel that job to go on` : ''
+      return `${name}: a workflow that must run alone is on this machine${silent}`
+    }
+    if (alone && (others.length > 0 || stopping.length > 0)) return `${name}: other RulZ Render jobs are on this machine, and this workflow must run alone (${alone})`
+    return undefined
+  }
+
+  /** The reasons outside the RAM and feed rules why rt cannot take the job now. */
+  function blockedBy(job: Job, rt: ServerRt, fit: WorkflowFit | undefined): string | undefined {
+    const { name } = rt.handle.config
+    if (fit?.error) return fit.error
+    if (fit && fit.missing.length > 0) return `${name} lacks nodes this workflow uses (${fit.missing.join(', ')})`
+    const keeper = heldFree.get(machineOf(rt.handle.config))
+    if (keeper !== undefined && keeper !== job.id) return `${name} is kept free for a workflow that must run alone`
+    return notAlone(job, rt, fit?.alone)
+  }
+
+  /** A job that must run alone could not start because others are on the machine: nothing new starts there in this pass,
+   *  so its turn comes. */
+  function keepFree(job: Job, pool: ServerRt[], fits: Map<string, WorkflowFit>): void {
+    for (const rt of pool) {
+      const fit = fits.get(rt.handle.config.id)
+      const machine = machineOf(rt.handle.config)
+      if (!rt.online || !fit?.alone || heldFree.has(machine)) continue
+      if (notAlone(job, rt, fit.alone)) heldFree.set(machine, job.id)
+    }
+  }
+
+  /**
+   * A rental runs nothing but Studio's jobs, so what fills its memory while it is idle are the models of the job before.
+   * ComfyUI keeps those until something makes it let go: without this the next job would wait for ever, and the rental
+   * would cost money until its limit (seen live on 2026-12-16, H3 video after Krea 2). True when the job was dealt with.
+   */
+  async function makeRoom(job: Job, rt: ServerRt, c: PickCandidate, margin: number): Promise<boolean> {
+    const free = rt.handle.client.freeMemory
+    if (!free || !c.online || c.feedBusy || c.blockedBy || c.studioJobs > 0 || c.ramFreeGiB === undefined) return false
+    if (c.ramFreeGiB - c.reservedGiB >= c.ramNeedGiB + margin) return false // it waits for something else
+    const last = roomAsked.get(c.id)
+    const asked = last?.job === job.id ? last : undefined
+    if (asked && now() - asked.at >= ROOM_AGAIN_MS && asked.times >= ROOM_TRIES) {
+      roomAsked.delete(c.id)
+      finish(job, 'failed', `This needs ${c.ramNeedGiB.toFixed(1)} GiB of free RAM on ${c.name}, which has only ${Math.max(0, c.ramFreeGiB).toFixed(1)}, ${asked.done ? 'even with no other model loaded' : 'and ComfyUI there did not let go of the models it keeps'}.`)
+      return true
+    }
+    setWait(job, `Making room in the memory of ${c.name}`)
+    if (asked && now() - asked.at < ROOM_AGAIN_MS) return true
+    const ask = { job: job.id, at: now(), times: (asked?.times ?? 0) + 1, done: false }
+    roomAsked.set(c.id, ask)
+    clearHeld(rt) // whatever it held is gone after this
+    try {
+      await free.call(rt.handle.client)
+      ask.done = true
+    } catch {
+      // asked again in a minute
+    }
+    return true
+  }
+
   async function tryDispatch(job: Job, servers: ServerRt[]): Promise<void> {
-    const recipe = deps.recipes.get(job.settings.recipeId)
-    const variant = recipe?.variants.find((v) => v.id === job.settings.variantId)
-    if (!recipe || !variant) {
+    const plan = planOf(job.settings)
+    const variant = plan?.variant
+    if (!plan && isWorkflowJob(job.settings)) {
+      finish(job, 'failed', WORKFLOW_LOST)
+      return
+    }
+    if (!plan || !variant) {
       finish(job, 'failed', `Unknown recipe or variant: ${job.settings.recipeId} / ${job.settings.variantId}`)
       return
     }
     // an input upload failed a moment ago: wait out the pause (the wait reason says why) instead of spinning
     const retryAt = uploadRetryAt.get(job.id)
     if (retryAt !== undefined && now() < retryAt) return
+    const rentalId = isRentalServerId(job.pinnedServerId) ? job.pinnedServerId : undefined
+    if (rentalId) {
+      if (plan.workflow) {
+        finish(job, 'failed', WORKFLOW_NOT_RENTED)
+        return
+      }
+      if (!rentalTakes(job, rentalId)) return
+      if (!builts.get(job.id)?.inputs && deps.readLoras && job.settings.loras.some((l) => !deps.loraInfo(l.file))) {
+        await deps.readLoras(rentalId).catch(() => undefined) // a LoRA that stays unknown is for files() to judge
+        if (job.state !== 'waiting' || stopped) return
+      }
+    }
     let built = builts.get(job.id)
     if (!built || built.inputs === undefined) {
       try {
-        const b = deps.recipes.build(job.settings, job.id, deps.loraInfo)
-        built = { graph: b.graph, modelKey: b.modelKey, models: b.models, inputs: b.inputs ?? [] }
+        const b = plan.build(job.id)
+        built = { graph: b.graph, modelKey: b.modelKey, models: b.models, inputs: b.inputs }
         builts.set(job.id, built)
         job.sentPrompt = b.sentPrompt
       } catch (e) {
@@ -1195,21 +1732,28 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         return
       }
     }
-    const pool = job.pinnedServerId ? servers.filter((s) => s.handle.config.id === job.pinnedServerId) : servers
+    // its model files first: their sizes are known once they are there
+    if (rentalId && !rentalTakes(job, rentalId, built.models ?? [])) return
+    // a rental bills by the hour: only a job that names it goes there
+    const pool = servers.filter((s) => (job.pinnedServerId ? s.handle.config.id === job.pinnedServerId : !isRental(s.handle.config)))
     if (job.pinnedServerId && pool.length === 0) {
-      setWait(job, `${job.pinnedServerId} is not enabled`)
+      setWait(job, rentalId ? RENTAL_AWAY : `${job.pinnedServerId} is not enabled`)
       return
     }
     const cands: PickCandidate[] = []
     /** What each holds-proof rested on: checked again right before the send. */
     const proofs = new Map<string, { heldPrompt?: string; epoch: number }>()
+    /** For a workflow job: what each online server has and needs for it. */
+    const fits = new Map<string, WorkflowFit>()
     for (const rt of pool) {
       const id = rt.handle.config.id
       const feedBusy = jobs.some((j) => j.serverId === id && j.state === 'queued')
       // the proof costs two requests: only for a server that could take the job now
-      const holds = rt.online && !feedBusy && (await provenHeld(rt, built))
+      const holds = !plan.workflow && rt.online && !feedBusy && (await provenHeld(rt, built))
       if (holds) proofs.set(id, { heldPrompt: rt.heldPrompt, epoch: rt.heldEpoch })
-      const ramNeed = !rt.online ? 0 : holds ? await loraNeedGiB(rt, built) : await ramNeedGiB(rt, built, variant)
+      const fit = plan.workflow && rt.online ? await workflowFit(rt, built.graph) : undefined
+      if (fit) fits.set(id, fit)
+      const ramNeed = !rt.online ? 0 : fit ? fit.ramNeedGiB : holds ? await loraNeedGiB(rt, built) : await ramNeedGiB(rt, built, variant)
       cands.push({
         id,
         name: rt.handle.config.name,
@@ -1217,6 +1761,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         online: rt.online,
         feedBusy,
         holds,
+        rental: isRental(rt.handle.config),
         ramFreeGiB: rt.stats?.ramFreeGiB,
         vramFreeMiB: rt.stats?.vramFreeMiB,
         reservedGiB: reservedGiB(rt),
@@ -1235,22 +1780,44 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
     if (req.requiresRtx50 && job.pinnedServerId && cands.length === 1 && cands[0].online && cands[0].gpuName && !isRtx50(cands[0].gpuName)) {
       // pinned to a card this can never run on: waiting would be forever
-      finish(job, 'failed', `${cands[0].name} is an ${cands[0].gpuName}, and ${recipe?.label ?? 'this recipe'} needs an RTX 50 card. Pick a different card.`)
+      finish(job, 'failed', `${cands[0].name} is an ${cands[0].gpuName}, and ${plan.label} needs an RTX 50 card. Pick a different card.`)
       return
     }
-    const never = neverFits(req.requiresRtx50 ? cands.filter((c) => !c.gpuName || isRtx50(c.gpuName)) : cands, req.ramMarginGiB, built.modelKey)
+    const lacks = (id: string): boolean => (fits.get(id)?.missing.length ?? 0) > 0
+    if (cands.length > 0 && cands.every((c) => c.online && lacks(c.id))) {
+      // every server was asked (an offline one would still be waited for)
+      const what = cands.map((c) => `${c.name}: ${fits.get(c.id)?.missing.join(', ')}`).join('; ')
+      finish(job, 'failed', `No server has every node this workflow uses. Missing on ${what}`)
+      return
+    }
+    const able = cands.filter((c) => !lacks(c.id))
+    const never = neverFits(req.requiresRtx50 ? able.filter((c) => !c.gpuName || isRtx50(c.gpuName)) : able, req.ramMarginGiB, built.modelKey)
     if (never) {
       finish(job, 'failed', never)
       return
     }
+    // nothing is awaited between this and the pick, so what is on the machines cannot change
+    for (const c of cands) {
+      const rt = rts.get(c.id)
+      if (rt && c.online) c.blockedBy = blockedBy(job, rt, fits.get(c.id))
+    }
+    // emptied a moment ago: what is free now is all it can have, so the margin for other programs is not asked for
+    const emptied = rentalId ? roomAsked.get(rentalId) : undefined
+    if (emptied?.done && emptied.job === job.id && now() - emptied.at >= ROOM_SETTLES_MS) req.ramMarginGiB = Math.min(req.ramMarginGiB, EMPTIED_MARGIN_GIB)
     const pick = pickServer(cands, req)
     if ('reason' in pick) {
+      keepFree(job, pool, fits)
+      if (rentalId && pool.length === 1 && (await makeRoom(job, pool[0], cands[0], req.ramMarginGiB))) return
       setWait(job, /WSL RAM/.test(pick.reason) ? pick.reason + offlineNote(pool) : pick.reason)
       return
     }
     const chosen = cands.find((c) => c.id === pick.id) as PickCandidate
-    const rt = rts.get(pick.id) as ServerRt
-    if (chosen.ramNeedGiB > 0) {
+    const rt = rts.get(pick.id)
+    if (!rt) {
+      again = true // it left the list during this pass
+      return
+    }
+    if (chosen.ramNeedGiB > 0 || plan.workflow) {
       // the pass awaited file sizes and proofs since the stats were read: the RAM line is checked on fresh numbers
       try {
         await readStats(rt)
@@ -1269,10 +1836,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         feedBusy: jobs.some((j) => j.serverId === pick.id && j.state === 'queued'),
         ramFreeGiB: rt.stats?.ramFreeGiB,
         vramFreeMiB: rt.stats?.vramFreeMiB,
-        reservedGiB: reservedGiB(rt)
+        reservedGiB: reservedGiB(rt),
+        blockedBy: blockedBy(job, rt, fits.get(pick.id))
       }
       const why = blocker(fresh, req)
       if (why) {
+        keepFree(job, [rt], fits)
         setWait(job, `Waiting: ${why}${/WSL RAM/.test(why) ? offlineNote(pool) : ''}`)
         return
       }
@@ -1283,7 +1852,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       again = true
       return
     }
-    await send(job, rt, built, recipe, chosen)
+    // this pass awaited: the rental may have been stopped, or may be losing its files, since it was asked
+    if (rentalId && !rentalTakes(job, rentalId, built.models ?? [])) return
+    if (fits.get(pick.id)?.alone) exclusive.add(job.id)
+    roomAsked.delete(pick.id)
+    await send(job, rt, built, plan, chosen)
   }
 
   /** A message when the job can never be sent: its RAM need plus the margin is more than every server's machine has
@@ -1295,6 +1868,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (totals.some((t) => t === undefined)) return undefined
     if (!cands.every((c, i) => c.ramNeedGiB + margin > (totals[i] as number))) return undefined
     const c = cands[0]
+    if (c.rental) {
+      return (
+        `Needs ${(c.ramNeedGiB + margin).toFixed(1)} GiB of RAM on ${c.name} (models + ${margin} GiB margin), ` +
+        `more than it has in all (${(totals[0] as number).toFixed(1)} GiB)`
+      )
+    }
     return (
       `Needs ${(c.ramNeedGiB + margin).toFixed(1)} GiB of WSL RAM (models + ${margin} GiB margin), ` +
       `more than the server's machine has in all (${(totals[0] as number).toFixed(1)} GiB)`
@@ -1311,7 +1890,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
    * nothing on disk can say it was sent (a crash then sends it again after the restart), polls do not follow it,
    * and a cancel ends it without anything to take back.
    */
-  async function send(job: Job, rt: ServerRt, built: Built, recipe: Recipe, cand: PickCandidate): Promise<void> {
+  async function send(job: Job, rt: ServerRt, built: Built, plan: Plan, cand: PickCandidate): Promise<void> {
     job.state = 'queued'
     job.serverId = rt.handle.config.id
     job.promptId = undefined
@@ -1326,7 +1905,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (cand.ramNeedGiB > 0) setReserve(job.id, rt.handle.config.id, cand.ramNeedGiB)
     const inputs = built.inputs ?? []
     if (inputs.length === 0) {
-      await post(job, rt, built, recipe)
+      await post(job, rt, built, plan)
       return
     }
     // Uploads run beside the dispatch pass, so one slow upload does not hold back the other servers: the job stays
@@ -1343,14 +1922,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       // a poll that began during the upload has a snapshot from before the POST: it must not count a miss
       queuedSeq.set(job.id, ++dispatchSeq)
-      await post(job, rt, built, recipe)
-    })().catch((e) => console.warn(`RulZ Studio: sending ${job.id} failed: ${errMsg(e)}`))
+      await post(job, rt, built, plan)
+    })().catch((e) => console.warn(`RulZ Render: sending ${job.id} failed: ${errMsg(e)}`))
     running.add(p) // stop() waits for it (bounded)
     void p.finally(() => running.delete(p))
   }
 
   /** POST /prompt with Studio's own prompt id (the job is already claimed on rt and its inputs are there). */
-  async function post(job: Job, rt: ServerRt, built: Built, recipe: Recipe): Promise<void> {
+  async function post(job: Job, rt: ServerRt, built: Built, plan: Plan): Promise<void> {
     uploadRetryAt.delete(job.id)
     const promptId = randomUUID()
     job.promptId = promptId
@@ -1364,7 +1943,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     }
     // the intent with its prompt id is on disk before the server can have it
     emitJobs()
-    const extra: { previewMethod?: string; promptId?: string } = { previewMethod: recipe.previewMethod, promptId }
+    const extra: { previewMethod?: string; promptId?: string } = { previewMethod: plan.previewMethod, promptId }
     let res: { promptId: string; number: number }
     try {
       res = await rt.handle.client.queuePrompt(built.graph, extra)
@@ -1419,6 +1998,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
    *  searched for. With a pause, the job is not tried again before uploadRetryMs. */
   function uploadRollback(job: Job, rt: ServerRt, reason: string, pause: boolean): void {
     reserve.delete(job.id)
+    exclusive.delete(job.id)
     cold.delete(job.id)
     queuedSeq.delete(job.id)
     unconfirmed.delete(job.id)
@@ -1476,7 +2056,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       if (uploaded.get(serverId)?.has(sha)) continue
       const store = deps.inputs
       if (!store) {
-        finish(job, 'failed', "Studio's input folder is not available, so the picture to edit cannot be sent")
+        finish(job, 'failed', "RulZ Render's input folder is not available, so the picture to edit cannot be sent")
         return false
       }
       let bytes: Uint8Array | null
@@ -1557,14 +2137,16 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   async function dispatchPass(): Promise<void> {
     const servers = syncServers()
+    failGone()
     if (servers.some((r) => !r.polled)) await poll()
     else if (jobs.some((j) => j.state === 'waiting')) await freshStats(servers)
+    heldFree.clear()
     for (const job of jobs.filter((j) => j.state === 'waiting')) {
       if (job.state !== 'waiting' || stopped) continue
       try {
         await tryDispatch(job, servers)
       } catch (e) {
-        console.warn(`RulZ Studio: dispatch of ${job.id} failed: ${errMsg(e)}`)
+        console.warn(`RulZ Render: dispatch of ${job.id} failed: ${errMsg(e)}`)
       }
     }
   }
@@ -1602,11 +2184,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     const wasRunning = job.state === 'running'
     const serverId = job.serverId
     const promptId = job.promptId
+    const alone = exclusive.has(job.id) ? { exclusive: true as const } : {}
     finish(job, 'cancelled')
     const rt = serverId ? rts.get(serverId) : undefined
     if (wasRunning && rt) clearHeld(rt) // stopped part-way: what is loaded is unknown
     if (!serverId || !promptId) return
-    const stop: Stop = { serverId, promptId, jobId: job.id, gib, since: pollsStarted, ...serverInfo(serverId) }
+    const stop: Stop = { serverId, promptId, jobId: job.id, gib, since: pollsStarted, ...serverInfo(serverId), ...alone }
     stops.push(stop)
     writeNow()
     await tryStop(stop)
@@ -1616,33 +2199,29 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   /** Edits read stored inputs: each must be in the input store, or the request is refused in plain words. */
   function checkInputs(settings: JobSettings): void {
-    const recipe = deps.recipes.get(settings.recipeId)
-    if (!recipe) return // the dispatch fails the job with its own message
-    const refs = jobInputRefs(recipe, settings, { required: true }) // also refuses a missing picture or mask
+    const plan = planOf(settings)
+    if (!plan) return // the dispatch fails the job with its own message
+    const refs = plan.refs() // also refuses a missing picture or mask
     if (refs.length === 0) return
-    if (!deps.inputs) throw new Error("Studio's input folder is not available, so the picture to edit cannot be sent")
+    if (!deps.inputs) throw new Error("RulZ Render's input folder is not available, so the picture to edit cannot be sent")
     for (const ref of refs) if (!deps.inputs.info(ref)) throw new Error(INPUT_GONE)
   }
 
   /** Whether the job's recipe has a seed (a plain upscale has none: no seed may be written into its values). An
    *  unknown recipe keeps the old behaviour; its job fails at dispatch anyway. */
   function takesSeed(settings: JobSettings): boolean {
-    const recipe = deps.recipes.get(settings.recipeId)
-    return !recipe || recipe.params.some((p) => p.key === 'seed')
+    return planOf(settings)?.takesSeed ?? true
   }
 
   /** 'edit' and 'edit: <task>' for edit recipes, before the given tags (no duplicates); undefined when none. */
   function tagsFor(settings: JobSettings, given: string[] | undefined): string[] | undefined {
-    const task = deps.recipes.get(settings.recipeId)?.task
-    // a video is tagged 'video' and 'video: text' / 'video: reference', never as an edit
-    const edit =
-      task === 'text-to-video' ? ['video', 'video: text'] : task === 'reference-to-video' ? ['video', 'video: reference'] : task && task !== 'text-to-image' ? ['edit', `edit: ${task}`] : []
     const out: string[] = []
-    for (const t of [...edit, ...(given ?? [])]) if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t)
+    for (const t of [...(planOf(settings)?.tags ?? []), ...(given ?? [])]) if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t)
     return out.length > 0 ? out : undefined
   }
 
   function submit(req: BatchRequest): { batchId: string; jobIds: string[] } {
+    if (isWorkflowJob(req.settings)) throw new Error(WORKFLOW_ONLY_FORM)
     checkInputs(req.settings)
     const tags = tagsFor(req.settings, undefined)
     // the picture may have been trashed since the edit began: the job is kept, the link is dropped
@@ -1683,6 +2262,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (entries.length < 1 || entries.length > TEST_MAX_CELLS) {
       throw new Error(`A test queues 1 to ${TEST_MAX_CELLS} pictures, not ${entries.length}.`)
     }
+    if (entries.some((entry) => isWorkflowJob(entry.settings))) throw new Error(WORKFLOW_ONLY_FORM)
     for (const entry of entries) checkInputs(entry.settings)
     // like submit(): a picture trashed since the clip began only drops the link
     const sourceItemId =
@@ -1697,6 +2277,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const tags = tagsFor(entry.settings, req.tags)
       const settings = structuredClone(entry.settings)
       if (takesSeed(settings)) settings.values.seed = normalizeSeed(settings.values.seed)
+      const promptPattern = entry.promptPattern ? structuredClone(entry.promptPattern) : undefined
       jobs.push({
         id,
         batchId,
@@ -1709,7 +2290,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         resultIds: [],
         ...(req.testId ? { testId: req.testId } : {}),
         ...(tags ? { tags: [...tags] } : {}),
-        ...(sourceItemId ? { sourceItemId } : {})
+        ...(sourceItemId ? { sourceItemId } : {}),
+        ...(promptPattern ? { promptPattern } : {})
       })
       jobIds.push(id)
     })
@@ -1719,30 +2301,74 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       saveNow()
       syncServers()
     } catch (e) {
-      console.warn(`RulZ Studio: after queueing a test: ${errMsg(e)}`)
+      console.warn(`RulZ Render: after queueing a test: ${errMsg(e)}`)
     }
+    void dispatch().catch(() => undefined)
+    return { batchId, jobIds }
+  }
+
+  /** One batch of workflow jobs. All are checked before the first is queued: the snapshot is there, every value has its
+   *  place, and the pictures are in the input store. */
+  function submitWorkflow(req: { jobs: JobSettings[]; gpu: string }): { batchId: string; jobIds: string[] } {
+    if (req.jobs.length < 1 || req.jobs.length > WORKFLOW_COUNT_MAX) throw new Error(`Run between 1 and ${WORKFLOW_COUNT_MAX} at a time.`)
+    if (isRentalServerId(req.gpu)) throw new Error(WORKFLOW_NOT_RENTED)
+    for (const settings of req.jobs) {
+      if (settings.recipeId !== WORKFLOW_RECIPE_ID || !settings.workflow || !deps.workflows) throw new Error('That is not a run of a workflow form.')
+      checkInputs(settings)
+    }
+    const t = now()
+    const batchId = makeId(t, random, usedBatchIds)
+    const jobIds: string[] = []
+    req.jobs.forEach((given, i) => {
+      const id = makeId(t, random, usedIds)
+      const settings = structuredClone(given)
+      const tags = tagsFor(settings, undefined)
+      jobs.push({
+        id,
+        batchId,
+        index: i,
+        settings,
+        sentPrompt: String(settings.values.prompt ?? ''),
+        state: 'waiting',
+        pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+        createdAt: t,
+        resultIds: [],
+        ...(tags ? { tags } : {})
+      })
+      jobIds.push(id)
+    })
+    saveNow()
+    syncServers()
     void dispatch().catch(() => undefined)
     return { batchId, jobIds }
   }
 
   /** The variant's RAM figure (no file sizes are known yet at start). */
   function ramGiBOf(j: Job): number {
-    return deps.recipes.get(j.settings.recipeId)?.variants.find((v) => v.id === j.settings.variantId)?.ramGiB ?? 0
+    return planOf(j.settings)?.variant?.ramGiB ?? 0
   }
 
   async function start(): Promise<void> {
     if (started) return
-    const saved = loadState(jobsFile)
+    let saved: Persisted
+    try {
+      saved = loadState(jobsFile)
+    } catch (e) {
+      loadFailed = true
+      throw e
+    }
     // pictures written just before a crash may be missing from the index: let the library see them first
     if (saved.jobs.some((j) => j.state === 'collecting')) {
       try {
         await deps.library.rebuild()
       } catch (e) {
-        console.warn(`RulZ Studio: library rebuild at start failed: ${errMsg(e)}`)
+        console.warn(`RulZ Render: library rebuild at start failed: ${errMsg(e)}`)
       }
     }
     jobs = saved.jobs
     speeds = saved.speeds
+    for (const id of saved.rental?.missing ?? []) missing.add(id)
+    for (const [id, c] of Object.entries(saved.rental?.cleared ?? {})) cleared.set(id, { ...c })
     for (const j of jobs) {
       usedIds.add(j.id)
       usedBatchIds.add(j.batchId)
@@ -1753,12 +2379,15 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       // some outputs were filed before the restart: collect the rest (the server says how many there are)
       if (deps.library.has(j.id)) j.state = 'collecting'
       // a load that may be in progress keeps its RAM set aside, as before the restart; the usual events release it
-      if ((j.state === 'queued' || (j.state === 'running' && !j.progress)) && j.serverId) {
+      // a workflow's load is never over before it ends
+      const flow = isWorkflowJob(j.settings)
+      if ((j.state === 'queued' || (j.state === 'running' && (!j.progress || flow))) && j.serverId) {
         cold.add(j.id)
+        if (flow && (saved.exclusive === undefined || saved.exclusive.includes(j.id))) exclusive.add(j.id)
         const was = saved.reserve?.find((r) => r.jobId === j.id)
         setReserve(j.id, j.serverId, Math.max(was?.gib ?? 0, ramGiBOf(j)))
         const r = reserve.get(j.id) as Reservation
-        if (r.machine === ANY_MACHINE && was?.machine) r.machine = was.machine
+        if ((r.machine === ANY_MACHINE || r.machine === j.serverId) && was?.machine) r.machine = was.machine
       }
     }
     for (const st of saved.stops ?? []) {
@@ -1805,6 +2434,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     stop,
     submit,
     submitJobs,
+    submitWorkflow,
+    rentalJobs,
     list,
     others,
     status,
@@ -1820,7 +2451,14 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       for (const j of jobs.filter((x) => !TERMINAL.has(x.state))) await cancelJob(j)
     },
     clearFinished() {
+      // a rental's finished jobs stay counted: its manager decides by them what may be thrown away
+      for (const id of new Set(jobs.map(rentalIdOf))) {
+        if (id === undefined) continue
+        const { done, missing: lost } = rentalJobs(id)
+        if (done > 0) cleared.set(id, { done, missing: lost })
+      }
       jobs = jobs.filter((j) => !TERMINAL.has(j.state))
+      missing.clear() // only ended jobs are in it, and those are counted in `cleared` now
       saveNow()
     }
   }

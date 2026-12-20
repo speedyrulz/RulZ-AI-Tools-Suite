@@ -28,7 +28,7 @@ import { CompareFrame } from './CompareView'
 import { FullSizeFrame } from './FullSizeOverlay'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** The picture of one verification cell: the cached image, or a short word while it loads. */
 function VerifyImage({ job, file, title, className }: { job: QuantVerifyJob; file: string | null; title: string; className?: string }) {

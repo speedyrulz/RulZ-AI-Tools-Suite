@@ -40,6 +40,8 @@ describe('toUncPath / sourcePath', () => {
     expect(sourcePath('/m', 'checkpoint', 'x/y.safetensors')).toBe('/m/checkpoints/x/y.safetensors')
     expect(sourcePath('/m/', 'diffusion', 'a b.safetensors')).toBe('/m/diffusion_models/a b.safetensors')
     expect(sourcePath('/m', 'lora', 'sub/x.safetensors')).toBe('/m/loras/sub/x.safetensors')
+    // Another file than "a.safetensors".
+    expect(sourcePath('/m', 'diffusion', ' a.safetensors')).toBe('/m/diffusion_models/ a.safetensors')
   })
   it('rejects .. and absolute names', () => {
     expect(() => sourcePath('/m', 'diffusion', '../x.safetensors')).toThrow()
@@ -62,7 +64,10 @@ describe('scripts', () => {
     expect(mv).toContain("SRC='/o/a b/it'\\''s.safetensors'")
     expect(mv).toContain("DIR='/m/x y/merged'")
     expect(mv).toContain('mv -n --')
-    expect(mv).not.toMatch(/\brm\b/)
+    // Only the part file (and the 0.17.0 part name of the same file), and after a proven cross-filesystem copy the
+    // source, are ever removed (audit B9).
+    const removes = ['rm -f -- "$PART"', 'rm -f -- "$PART"; exit 5', 'rm -f -- "$SRC"', 'rm -f -- "$PART" "$DIRABS/.$BASE.rulz-part"']
+    expect(mv.match(/\brm\b[^\n']*/g)?.every((m) => removes.includes(m))).toBe(true)
     expect(mv).not.toContain('\r')
     const res = buildResolveModelsScript({ ...DEFAULT_SETTINGS.ownServer, modelsDir: '/m o/d' })
     expect(res).toContain("cd '/m o/d'")

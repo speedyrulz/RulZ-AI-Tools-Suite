@@ -42,9 +42,23 @@ def clock_status(clocks: dict, lead) -> dict:
     return {"clock": None, "clock_racers": {n: c.to_dict() for n, c in clocks.items()}, "clock_of": lead.name}
 
 
-def forward_backward(job):
+def forward_backward(job, k: int = 0, copy: int = 0):
     """Forward + backward of one batch of one configuration on one model copy (the trainer's `work`, with the
-    configuration's settings in the job). Returns (loss value, per-image multipliers, None)."""
+    configuration's settings in the job). Returns (loss value, per-image multipliers, None). Module dropout
+    (cfg.module_dropout, through ctx.module_drop) draws around it: k is the batch's place among its copy's batches of
+    the step, copy the copy's place among its lane's copies (not its GPU: rows with one seed then draw alike)."""
+    ctx = job[10]
+    drop = getattr(ctx, "module_drop", None)
+    silent = len(job) <= 11 or job[11] is None  # (no sound in the batch: its audio layers do not run)
+    from .trainer import audio_only_batch
+
+    if silent and audio_only_batch(job[1]):  # sound recordings in a lane whose audio loss is 0: nothing to train (the
+        return 0.0, [1.0] * len(job[1]), None  # video side is zeros): no forward, no backward
+    with drop(ctx.cfg, job, k, copy, silent) if drop is not None else contextlib.nullcontext():
+        return _forward_backward(job)
+
+
+def _forward_backward(job):
     from . import lora as lora_mod
     from .archs import get_arch
     from .dataset import batch_loss_mask
@@ -53,10 +67,13 @@ def forward_backward(job):
     (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, ctx = job[:11]
     sound = job[11] if len(job) > 11 else None  # a batch with sound (LTX-2.3): (audio latents, their noise)
     cfg = ctx.cfg
-    from .trainer import audio_trains
+    from .trainer import audio_only_batch, audio_trains, noise_audio
 
     if sound is not None and not audio_trains(cfg):  # audio_loss_weight 0: a silent batch (the step leaves it out too)
         sound = None
+    audio_only = audio_only_batch(batch)
+    if audio_only and sound is None:  # (forward_backward answers this first; kept for a direct caller)
+        return 0.0, [1.0] * len(batch), None
     latents = latents.to(rdev, torch.float32)
     embeds, mask, sigma, noise = embeds.to(rdev), mask.to(rdev), sigma.to(rdev), noise.to(rdev)
     s = sigma.view(-1, *([1] * (latents.ndim - 1)))  # a still [B, C, h, w] or a clip [B, C, T, h, w]
@@ -67,17 +84,18 @@ def forward_backward(job):
     audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
     if sound is not None:  # noised to the batch's sigmas with its own noise, as the single-copy step does
         a_lat, a_noise = sound[0].to(rdev, torch.float32), sound[1].to(rdev, torch.float32)
-        sa = sigma.view(-1, 1, 1)
         arch = getattr(ctx, "arch", None) or get_arch(cfg)
-        pred, pred_audio = rmodel(noisy_in, sigma * 1000.0, embeds, mask, **arch.model_kwargs(
-            None, audio=((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16)))
+        audio_in, audio_target = noise_audio(arch, sigma, a_lat, a_noise)  # at the audio's own level (arch.audio_sigma)
+        pred, pred_audio = rmodel(noisy_in, sigma * 1000.0, embeds, mask, **arch.model_kwargs(None, audio=audio_in))
         pred = pred.float()
-        audio_per = (pred_audio.float() - (a_noise - a_lat)).pow(2).mean(dim=(1, 2))
+        audio_per = (pred_audio.float() - audio_target).pow(2).mean(dim=(1, 2))
         del pred_audio
     else:
         pred = rmodel(noisy_in, sigma * 1000.0, embeds, mask).float()
-    sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
-    if regions is not None and cfg.region_weights:
+    sq = None if audio_only else elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
+    if audio_only:  # no video loss for a recording: its sound's alone (below)
+        pass
+    elif regions is not None and cfg.region_weights:
         sq = sq * regions.weight.to(rdev)
     elif regions is not None and cfg.region_class_weights:  # fixed class weights (no watch or steering in a race)
         from . import regionwatch
@@ -86,11 +104,12 @@ def forward_backward(job):
         class_w = regionwatch.weight_maps([rm.parts for rm in regions.meta], [fixed] * len(batch), sq) if fixed else None
         if class_w is not None:
             sq = sq * class_w
-    pair_masks = batch_loss_mask(batch)  # LoRA Isolation's pairs: the stranger's background stays out of the loss
-    if pair_masks is not None:
+    pair_masks = None if audio_only else batch_loss_mask(batch)  # LoRA Isolation's pairs: the stranger's background
+    if pair_masks is not None:  # stays out of the loss
         sq = apply_loss_mask(sq, pair_masks)
-    per = sq.mean(dim=tuple(range(1, sq.ndim)))
-    if regions is not None and cfg.region_weights and cfg.region_prior_weight > 0 and bool(regions.prior.any()):
+    per = None if audio_only else sq.mean(dim=tuple(range(1, sq.ndim)))
+    if not audio_only and regions is not None and cfg.region_weights and cfg.region_prior_weight > 0 \
+            and bool(regions.prior.any()):
         lora_mod.set_multiplier(rinj, 0.0)
         try:
             with torch.no_grad(), same_placeholder_noise(rmodel, audio_seed):
@@ -100,17 +119,19 @@ def forward_backward(job):
         pm = regions.prior.to(rdev).float()
         prior = ((pred - base_pred).pow(2) * pm).sum(dim=(1, 2, 3)) / (pm.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
         per = per + cfg.region_prior_weight * prior
+    watched = per  # the loss watch compares the video's loss alone, as the single-copy step does
     if audio_per is not None:
-        per = per + float(cfg.audio_loss_weight) * audio_per
+        per = float(cfg.audio_loss_weight) * audio_per if per is None else per + float(cfg.audio_loss_weight) * audio_per
     weights = (getattr(ctx, "arch", None) or get_arch(cfg)).loss_weight(cfg, sigma)
     look = ctx.look(batch, cur_step) if getattr(ctx, "look", None) else None
     if look is not None:  # look_warmup: the look filter's outliers ease in
         weights = weights * torch.tensor(look, device=weights.device, dtype=weights.dtype)
     mults: list[float] = []
     if ctx.loss_watch is not None:
-        per_cpu, sig_cpu = per.detach().cpu().tolist(), sigma.detach().cpu().tolist()
+        per_cpu, sig_cpu = (per if watched is None else watched).detach().cpu().tolist(), sigma.detach().cpu().tolist()
         for it, lv, sv in zip(batch, per_cpu, sig_cpu):
-            if getattr(it, "reg", False):  # a regularisation picture: never recorded, judged or throttled
+            # a regularisation picture or a sound recording: never recorded, judged or throttled
+            if getattr(it, "reg", False) or getattr(it, "audio_only", False):
                 mults.append(1.0)
                 continue
             ctx.loss_watch.observe(cur_step, it.key, float(lv), float(sv))
@@ -129,10 +150,11 @@ def forward_backward(job):
 def work_list(entry):
     """One model copy's batches of a step, one after another: [(result, seconds, image tokens)]."""
     out = []
-    for job in entry[1]:
+    for k, job in enumerate(entry[1]):
         t0 = time.perf_counter()
-        res = forward_backward(job)  # its .item() waits for the GPU, so this is the batch's own time
-        out.append((res, time.perf_counter() - t0, job[2][0, 0].numel()))
+        ctx = job[10]
+        res = forward_backward(job, k, getattr(ctx, "copy_of", {}).get(entry[0], 0))  # its .item() waits for the GPU, so
+        out.append((res, time.perf_counter() - t0, job[2][0, 0].numel()))  # this is the batch's own time
     return out
 
 
@@ -278,9 +300,11 @@ class RaceParallelMixin:
         """One optimizer step for every lane at the same moment: the batches of each, one model copy per GPU in
         threads, then each configuration's own optimizer step."""
         from .dataset import load_batch
+        from .archs import refuse_without_velocity
         from .trainer import (audio_trains, bad_gradients, current_lr, draw_sigmas, free_cuda, sigma_tokens,
                               step_grad_norm)
 
+        refuse_without_velocity(getattr(self, "arch", None), "race_parallel")  # (_forward_backward's own formulas)
         t_step = time.perf_counter()
         while True:
             entries, owners, step_images = [], [], {}
@@ -294,7 +318,9 @@ class RaceParallelMixin:
                 if getattr(self, "look_outliers", None):  # look_warmup: this lane's weights for the outliers
                     look = (lambda batch, step, _cfg=cfg, _b=st.get("batcher"): self._look_factors(
                         batch, step, _cfg, _b, _cfg.batch_size * _cfg.gradient_accumulation))
-                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), look=look, arch=self.arch)
+                ctx = SimpleNamespace(cfg=cfg, loss_watch=st.get("loss_watch"), look=look, arch=self.arch,
+                                      module_drop=getattr(self, "_module_drop", None),  # module_dropout: a lane's copies are 0, 1, ...
+                                      copy_of={r: i for i, r in enumerate(reps)})
                 per_rep: list[list] = [[] for _ in reps]
                 step_sigma = None  # keel_pair_sigma: the lane's one sigma this step
                 for k in job_order(counts):

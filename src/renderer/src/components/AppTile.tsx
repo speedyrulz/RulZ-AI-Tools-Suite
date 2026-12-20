@@ -1,4 +1,4 @@
-import { ArrowUpCircle, ArrowUpRight, CircleDashed, Download, FolderOpen, FolderSearch, MoreHorizontal, Trash2, Wrench, X } from 'lucide-react'
+import { ArrowUpCircle, ArrowUpRight, CircleDashed, Download, FolderOpen, FolderSearch, Globe, MoreHorizontal, Square, Trash2, Wrench, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { enterAction } from '@shared/search'
 import { tileMenu, type TileMenuItem } from '@shared/tileMenu'
@@ -9,6 +9,7 @@ import { act, isActive } from '../stores/apps'
 import { canInstall, jobDetail, useJob } from './AppActions'
 import { EnterHint, StatusBadge, type ItemProps } from './AppCard'
 import { RemoveDialog } from './RemoveDialog'
+import { StopDialog } from './StopDialog'
 import { Badge, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, ProgressBar } from './ui'
 
 /**
@@ -26,7 +27,7 @@ function tileBadge(view: AppView): ReactNode {
       </Badge>
     )
   }
-  if (!view.running && !view.missing && !i.needsSetup && !view.updateAvailable) return null
+  if (!view.running && !view.missing && !i.needsSetup && !view.updateAvailable && !view.held) return null
   return <StatusBadge view={view} />
 }
 
@@ -43,6 +44,7 @@ export function AppTile({ view, onOpen, onInstall, enterHint }: ItemProps) {
   const job = useJob(view)
   const live = isActive(job) ? job : null
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [confirmStop, setConfirmStop] = useState(false)
   const action = enterAction(view, job)
 
   const badge = live ? null : enterHint ? null : tileBadge(view)
@@ -57,6 +59,18 @@ export function AppTile({ view, onOpen, onInstall, enterHint }: ItemProps) {
         return (
           <MenuItem key={kind} icon={<ArrowUpRight />} onSelect={onOpen}>
             Open page
+          </MenuItem>
+        )
+      case 'browser':
+        return (
+          <MenuItem key={kind} icon={<Globe />} onSelect={() => void act(() => invoke('apps:openBrowser', id))}>
+            Open in browser
+          </MenuItem>
+        )
+      case 'stop':
+        return (
+          <MenuItem key={kind} icon={<Square />} onSelect={() => setConfirmStop(true)}>
+            Stop…
           </MenuItem>
         )
       case 'update':
@@ -165,6 +179,7 @@ export function AppTile({ view, onOpen, onInstall, enterHint }: ItemProps) {
         <MenuContent>{items.map(itemFor)}</MenuContent>
       </Menu>
       {confirmRemove && <RemoveDialog view={view} onClose={() => setConfirmRemove(false)} />}
+      {confirmStop && <StopDialog view={view} onClose={() => setConfirmStop(false)} />}
     </div>
   )
 }

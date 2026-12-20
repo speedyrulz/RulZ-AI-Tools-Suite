@@ -11,7 +11,9 @@ vi.mock('electron', () => ({ shell: {}, app: { getPath: () => tmpdir() } }))
 // Nothing is really started: each start hands back a stand-in for the program, which the test lets start or fail.
 vi.mock('../src/main/process', async (original) => ({
   ...(await original<typeof import('../src/main/process')>()),
-  launchDetached: vi.fn()
+  launchDetached: vi.fn(),
+  // A starter that ends at once is followed by a look at what runs from the folder: none here.
+  programsRunningFrom: vi.fn(async () => [])
 }))
 
 const { AppManager, LAUNCH_REPEAT_MS } = await import('../src/main/apps')
@@ -80,6 +82,49 @@ async function installed(...ids: string[]): Promise<InstanceType<typeof AppManag
     ...extra
   })
 }
+
+describe("the launcher's own start of an app (ownStart)", () => {
+  it('tells how long ago it was, whether it still runs, and how long a repeat is dropped', async () => {
+    const m = await installed('image-preparer')
+    expect(m.ownStart('image-preparer')).toEqual({ ago: null, alive: false, repeatLeft: 0 })
+    await m.launch('image-preparer')
+    clock += 1000
+    expect(m.ownStart('image-preparer')).toEqual({ ago: 1000, alive: true, repeatLeft: LAUNCH_REPEAT_MS - 1000 })
+    clock += LAUNCH_REPEAT_MS
+    expect(m.ownStart('image-preparer')).toEqual({ ago: LAUNCH_REPEAT_MS + 1000, alive: true, repeatLeft: 0 })
+    // No time is left exactly when a start goes through again.
+    await m.launch('image-preparer')
+    expect(starts).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('whether an app can be sent something (receiveProblem)', () => {
+  const ID = 'image-preparer'
+  const receive = (text: string): Promise<void> => writeFile(join(dir, ID, 'rulz-receive.json'), text)
+
+  it('asks for an update until the file is there and lists the kind', async () => {
+    const m = await installed(ID)
+    const update = 'Update RulZ Image Preparer first, then send again.'
+    expect(await m.receiveProblem(ID, 'folder')).toBe(update)
+    for (const bad of ['{', '[]', '{"version":2,"kinds":["folder"]}', '{"version":1,"kinds":["pictures"]}']) {
+      await receive(bad)
+      expect(await m.receiveProblem(ID, 'folder'), bad).toBe(update)
+    }
+    await receive('{"version":1,"kinds":["folder","pictures"]}')
+    expect(await m.receiveProblem(ID, 'folder')).toBeNull()
+    expect(await m.receiveProblem(ID, 'lora')).toBe(update)
+  })
+
+  it('says what is wrong with the install', async () => {
+    const m = await installed(ID, 'image-grid')
+    expect(await m.receiveProblem('rulz-trainer', 'folder')).toContain("isn't installed")
+    // An app that receives nothing.
+    expect(await m.receiveProblem('image-grid', 'folder')).toContain('Update')
+    await receive('{"version":1,"kinds":["folder"]}')
+    await rm(join(dir, ID, 'app.exe'))
+    expect(await m.receiveProblem(ID, 'folder')).toContain('is missing')
+  })
+})
 
 describe('a start right after a start of the same app', () => {
   it('is dropped without an error: two starts sent together open the app once', async () => {

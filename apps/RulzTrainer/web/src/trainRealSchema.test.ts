@@ -46,7 +46,7 @@ describe('the real settings list', () => {
   const SHARED_PAIRS = ['datasets', 'sample_height'] // second setting of a pair that edits one control (dataset_dir + datasets, sample_width + sample_height)
 
   it('draws every control of every setting that is not level config by exactly one item', () => {
-    expect(shown.length).toBe(401) // 395, + automagic_compile_slabs (4.80.0), + the model link (transformer_link),
+    expect(shown.length).toBe(431) // 426 before 4.149.0's six units of their own (save_, save_state_, sample_, probe_, training_maps_ and region_sweep_every_unit) in place of every_unit; 425 before 4.141.0's step_up_holdout; 420 before 4.127.0's nvfp4_stabilizer_rank, nvfp4_fused_lora and three high_noise_ settings; 417 before 4.126.0's keel_lookahead_step_up, keel_lookahead_holdout_band and holdout_percent; 416 before 4.124.0's every_unit; 411 before 4.122.0's five mgit_ settings (Ostris MGIT); 410 before 4.120.0's module_dropout; 406 before 4.119.0's four keel_lookahead_stage1 / stage2 _min / _max settings; 401 before 4.118.0's five keel_lookahead_holdout / _switch settings; 395, + automagic_compile_slabs (4.80.0), + the model link (transformer_link),
     // + sample_sampler, sample_lcm_noise, sample_lcm_noise_end and sample_downscale (4.81.0)
     const wrong: string[] = []
     for (const s of shown) {
@@ -61,7 +61,10 @@ describe('the real settings list', () => {
 
   it('leaves out only the five tool settings and the second of two settings that share a control: seven in all', () => {
     const own = new Set(items.map((it) => it.id))
-    const left = shown.filter((s) => !own.has(s.key)).map((s) => s.key).sort()
+    // (an interval's steps-or-epochs setting is drawn inside the interval's tile, as its unit)
+    const units = new Set(items.flatMap((it) => (it.unit ? [it.unit] : [])))
+    expect([...units].sort()).toEqual(['probe_every_unit', 'region_sweep_every_unit', 'sample_every_unit', 'save_every_unit', 'save_state_every_unit', 'training_maps_every_unit'])
+    const left = shown.filter((s) => !own.has(s.key) && !units.has(s.key)).map((s) => s.key).sort()
     expect(left.length).toBe(7)
     expect(left.filter((k) => SHARED_PAIRS.includes(k))).toEqual(['datasets', 'sample_height'])
     expect(left.filter((k) => !SHARED_PAIRS.includes(k)).every((k) => shown.find((s) => s.key === k)!.section_order === 9)).toBe(true)

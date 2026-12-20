@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<input id="celsius"> <button id="convert">Convert</button>
+<p id="result"></p>
+<script>
+document.getElementById('convert').onclick = () => {
+  const c = parseFloat(document.getElementById('celsius').value)
+  document.getElementById('result').textContent = 'Fahrenheit: ' + (c * 9 / 5 + 32).toFixed(1)
+}
+</script>
+</body>
+</html>

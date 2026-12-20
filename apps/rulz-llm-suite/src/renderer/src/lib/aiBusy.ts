@@ -8,9 +8,10 @@ import { useBatch } from '../stores/batch'
 import { isChatBusy, useChat } from '../stores/chat'
 import { useNovel } from '../stores/novel'
 import { useWbench } from '../stores/wbench'
+import { compareRunning } from './compareFlag'
 import { gateBusyReason } from './modelLock'
 
-export type AiBusySource = 'writing' | 'wbench'
+export type AiBusySource = 'writing' | 'wbench' | 'compare'
 
 /**
  * Why a new AI job cannot start now, as a short sentence, or null when nothing is running.
@@ -36,6 +37,7 @@ export function aiBusyReason(except?: AiBusySource, opts?: { local?: boolean; cl
     if (n.gen || n.checkRun || n.interviewRun) return 'A Writing action is running.'
   }
   if (except !== 'wbench' && useWbench.getState().running) return 'A writing benchmark is running.'
+  if (except !== 'compare' && compareRunning()) return 'A side-by-side compare is running.'
   // Anything else holding the one model gate (an adventure, a phone's Writing action, a guided step, a batch run, another
   // app's mode reload). This window's own jobs are told apart above; the gate itself is the real check.
   return opts?.cloud ? null : gateBusyReason()

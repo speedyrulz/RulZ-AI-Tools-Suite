@@ -10,20 +10,30 @@ $wpf = "$fx\WPF"
 New-Item -ItemType Directory -Force bin | Out-Null
 
 if ($Test) {
-    & $csc /nologo /out:bin\TournamentTests.exe /r:System.Core.dll /r:System.Windows.Forms.dll src\Tournament.cs src\KeyRouting.cs tests\TournamentTests.cs
+    # System.Web.Extensions reads the suite's shared test cases (tests\fixtures\send-to.json in the repository root).
+    & $csc /nologo /unsafe /out:bin\TournamentTests.exe /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+        /r:System.Web.Extensions.dll "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
+        src\Tournament.cs src\KeyRouting.cs src\Support.cs src\LoadedImage.cs src\SingleInstance.cs src\SendTo.cs `
+        tests\SendToTests.cs tests\TournamentTests.cs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & .\bin\TournamentTests.exe
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # The Send to tests must never look at the real send folder: RULZ_SEND_DIR set to a blank means "none". (A truly empty
+    # value deletes a variable in .NET, so it is one space.)
+    $oldSend = $env:RULZ_SEND_DIR
+    $env:RULZ_SEND_DIR = ' '
+    try { & .\bin\TournamentTests.exe; $testExit = $LASTEXITCODE } finally { $env:RULZ_SEND_DIR = $oldSend }
+    if ($testExit -ne 0) { exit $testExit }
 }
 
-& $csc /nologo /target:winexe /platform:anycpu /optimize+ `
+& $csc /nologo /target:winexe /platform:anycpu /optimize+ /unsafe `
     "/out:bin\RulZ Image Tournament.exe" `
     /win32icon:assets\app.ico /win32manifest:app.manifest `
     "/resource:assets\logo.png,RulZ.ImageTournament.logo.png" `
     "/resource:assets\logo-light.png,RulZ.ImageTournament.logo-light.png" `
+    "/resource:assets\mark.png,RulZ.ImageTournament.mark.png" `
+    "/resource:assets\mark-light.png,RulZ.ImageTournament.mark-light.png" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
-    src\*.cs
+    /recurse:src\*.cs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($Test) {
     # Run in its own process, so the check doesn't keep the .exe open in this PowerShell session.

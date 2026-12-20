@@ -12,13 +12,14 @@ from pathlib import Path
 from nicegui import ui
 
 from . import APP_NAME, state, vastui
+from . import settings as settings_mod
 from .app import make_vast_ui
 from .jobs import ACTIVE_STATES, display_state
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
 
 PAGES = (("Wizard", "auto_fix_high", "/wizard", "wizard"), ("Dataset", "library_music", "/dataset", "dataset"),
          ("Train", "tune", "/train", "train"), ("Monitor", "insights", "/monitor", "monitor"),
-         ("Compare", "compare", "/compare", "compare"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
+         ("Compare", "compare", "/compare", "compare"), ("Try it", "music_note", "/tryit", "tryit"), ("Rent GPUs", "cloud_queue", "/rent", "rent"),
          ("Fleet", "dns", "/fleet", "fleet"), ("Settings", "settings", "/settings", "settings"))
 
 # state -> (word, icon, tone). Status is always a word plus an icon, never colour alone.
@@ -26,6 +27,7 @@ STATUS = {
     "starting": ("Starting", "hourglass_top", "ok"), "downloading": ("Downloading", "download", "ok"),
     "encoding": ("Encoding", "graphic_eq", "ok"), "training": ("Training", "play_circle", "ok"),
     "analysing": ("Analysing", "equalizer", "ok"), "transcribing": ("Transcribing", "lyrics", "ok"),
+    "timing": ("Timing lyrics", "timer", "ok"),
     "captioning": ("Captioning", "subtitles", "ok"), "separating": ("Separating", "call_split", "ok"),
     "comparing": ("Comparing", "compare_arrows", "ok"),
     "sampling": ("Sampling", "music_note", "ok"), "scoring": ("Scoring", "analytics", "ok"), "exporting": ("Exporting", "inventory_2", "ok"),
@@ -108,6 +110,9 @@ def running_badge_state() -> str:
 def frame(active: str = "") -> Iterator[PageLook]:
     """The top bar and the content column of one page. Yields the tab's look (dark or light)."""
     look = PageLook()
+    damaged = settings_mod.take_warning()  # a damaged settings file was kept aside: tell the user once
+    if damaged:
+        ui.notify(damaged, type="warning", multi_line=True, timeout=0, close_button=True)
     vast_ui = make_vast_ui(active)
     look.vast_ui = vast_ui  # type: ignore[attr-defined]
     ui.page_title(APP_NAME)

@@ -331,6 +331,7 @@ async function ask(ctx: PlanCtx, s: Session, build: (context: string) => PlanPro
     sampling: { ...base, stop: [], avoidWords: [], dryMultiplier: 0, xtcProbability: 0 },
     // 0.61.0: a Planning model that is not the project's loaded its own adapters; the project's strengths are for the Writing model.
     adapters: s.ownAdapters ? null : s.project.adapters,
+    resumeKey: `writing:${s.project.id}`,
     action: 'interview',
     prose: true,
     seed: seedsFor(base.seed, 1)[0],

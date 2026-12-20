@@ -85,6 +85,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
     "Timesteps & loss": (
         "timestep_sampling", "logit_mean", "logit_std", "sigmoid_scale", "timestep_shift", "resolution_shift", "clean_share",
         "logsnr_mean", "logsnr_std", "timestep_buckets",
+        "mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff",
         "loss_weighting", "loss_type",
         "sigma_min", "sigma_max", "content_power", "element_boost", "element_boost_weight", "element_boost_areas",
         "element_boost_cycle_on", "element_boost_cycle_off", "element_boost_until_epochs", "element_boost_until_steps",
@@ -98,7 +99,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "loss_watch_healthy_mult", "loss_watch_exclude_after"),
     "LoRA rank & layers": (
         "lora_rank", "lora_alpha", "lora_targets", "lora_blocks", "train_text_embedder", "lora_dropout",
-        "network_type", "lokr_factor", "oft_block_size", "oft_constraint", "oft_scaled_lr", "boft_stages", "dora"),
+        "module_dropout", "network_type", "lokr_factor", "oft_block_size", "oft_constraint", "oft_scaled_lr", "boft_stages", "dora"),
     # eva: one pass over the union of the EVA rows' layers; a row's lora_down starts as the first `rank` directions
     # (eva_rho is the run's, and must be 1.0 in a race; eva_whiten is each row's own)
     "LoRA start": ("lora_init", "eva_batches", "eva_tau", "eva_whiten"),
@@ -116,7 +117,7 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
 }
 ALLOWED = {k for keys in RACE_KEYS.values() for k in keys}
 # what a relay (race_follow) cannot change: the winner's weights must fit every configuration's LoRA as they are
-SHAPE_KEYS = tuple(k for k in RACE_KEYS["LoRA rank & layers"] if k != "lora_dropout")  # (oftlora_oft_lr_ratio and
+SHAPE_KEYS = tuple(k for k in RACE_KEYS["LoRA rank & layers"] if k not in ("lora_dropout", "module_dropout"))  # (oftlora_oft_lr_ratio and
 #                                                                          combined_lokr_lr_ratio, rates, sit under LR & optimizer)
 REGION_KEYS = ("face_loss_weight", "body_loss_weight", "background_loss_weight", "face_margin", "region_feather_cells",
                "hull_regions", "hull_ring_cells")
@@ -862,6 +863,7 @@ def configure_backward(cfg, models) -> None:
         Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
         Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
         L.configure_fused_lora(m, getattr(cfg, "fused_lora", False))
+        L.configure_nvfp4_fused_lora(m, getattr(cfg, "nvfp4_fused_lora", False))
 
 
 @torch.no_grad()

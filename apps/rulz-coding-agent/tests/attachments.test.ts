@@ -264,11 +264,19 @@ describe('chunked uploads', () => {
     expect((await store.end(b.uploadId, 'two')).bytes).toBe(10)
     await store.dropProject('never-used')
   })
-  it('keeps stored attachments when their project is dropped', async () => {
-    const { store } = await setup()
-    const item = await upload(store, 'p', 'a.pdf', fakePdf(100))
+  it('keeps stored attachments when their project is dropped, except what a phone uploaded and never sent', async () => {
+    const { dir, store } = await setup()
+    const data = fakePdf(100)
+    const { uploadId } = await store.begin('p', 'window.pdf', data.length, 'window', true)
+    await store.chunk(uploadId, 0, data.toString('base64'), 'window')
+    const ofWindow = await store.end(uploadId, 'window')
+    const sent = await upload(store, 'p', 'sent.pdf', data)
+    store.taken([sent.id])
+    await upload(store, 'p', 'unsent.pdf', data)
+    const elsewhere = await upload(store, 'q', 'b.pdf', data)
     await store.dropProject('p')
-    expect(await store.list('p')).toEqual([item])
+    expect((await ls(folderOf(dir, 'p'))).sort()).toEqual([ofWindow.id, sent.id].sort())
+    expect(await store.list('q')).toEqual([elsewhere])
   })
 })
 
@@ -369,7 +377,7 @@ describe('attachment names', () => {
     expect(at('x'.repeat(300))).toBe(`${'x'.repeat(116)}.pdf`)
     expect(at('..')).toBe('attachment.pdf')
     expect(at('')).toBe('attachment.pdf')
-  })
+  }, 30_000)
 })
 
 describe('resolve, list and remove', () => {

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QListWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QPoint, Signal
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QListWidget, QMenu, QVBoxLayout, QWidget
 
 from posematch.library import LibraryError, remove_library, remove_source
 from posematch.library.datadir import DB_NAME
@@ -22,7 +22,7 @@ from .dialogs import ConfirmDialog, LibraryDialog
 from .errors import HostError
 from .names import engine_label
 from .settings import Settings
-from .widgets import Button, Label, ProgressBar, SectionHeader
+from .widgets import Button, IconButton, Label, ProgressBar, SectionHeader
 
 
 class LibraryPanel(QFrame):
@@ -46,7 +46,14 @@ class LibraryPanel(QFrame):
         col = QVBoxLayout(self)
         col.setContentsMargins(pad, pad, pad, pad)
         col.setSpacing(int(theme.SPACE["space-2.5"]))
-        col.addWidget(SectionHeader("Library", "folder"))
+        self.header = SectionHeader("Library", "folder")
+        # The new look keeps the rare, destructive Remove library in a menu (shown there only).
+        self.more_button = IconButton("ellipsis", "More library actions", "sm")
+        self.more_button.setVisible(False)
+        self.more_button.clicked.connect(self.open_more_menu)
+        self.header.addAction(self.more_button)
+        self.more_menu: QMenu | None = None
+        col.addWidget(self.header)
 
         pick = QHBoxLayout()
         self.combo = QComboBox()
@@ -111,6 +118,25 @@ class LibraryPanel(QFrame):
         self.sources.itemSelectionChanged.connect(self._sync_buttons)
         self.refresh()
 
+    def apply_look(self, new: bool) -> None:
+        """The old look shows Remove library as a button; the new one keeps it in a menu."""
+        pad = 20 if new else 14
+        theme.set_margins(self.layout(), pad, pad, pad, pad, 12 if new else 10)
+        self.remove_library_button.setVisible(not new)
+        self.more_button.setVisible(new)
+        self.sources.setMinimumHeight(theme.pick(70, 84))
+        self.sources.setMaximumHeight(theme.pick(110, 132))
+
+    def open_more_menu(self) -> None:
+        """The new look's menu of library actions."""
+        menu = QMenu(self)
+        remove = menu.addAction("Remove library…")
+        remove.setEnabled(self.remove_library_button.isEnabled())
+        remove.triggered.connect(lambda _checked=False: self.confirm_remove_library())
+        menu.aboutToHide.connect(menu.deleteLater)
+        self.more_menu = menu
+        menu.popup(self.more_button.mapToGlobal(QPoint(0, self.more_button.height())))
+
     # -- state ------------------------------------------------------------------------------
     def current_library(self) -> str | None:
         data = self.combo.currentData()
@@ -120,9 +146,10 @@ class LibraryPanel(QFrame):
         self._engine_id, self._engine_name = engine_id, engine_name
         self._show_info()
 
-    def refresh(self, select: str | None = None) -> None:
+    def refresh(self, select: str | None = None, *, notify: bool = True) -> bool:
         """Read the saved libraries again and show them; ``select`` (or the remembered library)
-        is chosen. Emits library_selected when the chosen library changes."""
+        is chosen. Emits library_selected when the chosen library changes (not when ``notify`` is
+        False). Returns whether the chosen library changed."""
         before = self.current_library()
         try:
             self._libraries = list_libraries(self._data_dir) if (self._data_dir / DB_NAME).exists() else []
@@ -144,8 +171,9 @@ class LibraryPanel(QFrame):
         self._show_info()
         self._sync_buttons()
         after = self.current_library()
-        if after != before:
+        if after != before and notify:
             self.library_selected.emit(after or "")
+        return after != before
 
     def _info(self) -> LibraryInfo | None:
         name = self.current_library()
@@ -183,6 +211,7 @@ class LibraryPanel(QFrame):
         self.add_button.setEnabled(idle and has)
         self.remove_source_button.setEnabled(idle and has and bool(self.sources.selectedItems()))
         self.remove_library_button.setEnabled(idle and has)
+        self.more_button.setEnabled(idle and has)
         self.analyse_button.setEnabled(idle and has)
 
     def _on_combo(self, _index: int) -> None:
@@ -194,7 +223,14 @@ class LibraryPanel(QFrame):
     # -- editing ----------------------------------------------------------------------------
     def _open(self, dialog: QWidget) -> None:
         self.dialog = dialog
+        dialog.finished.connect(lambda _result, d=dialog: self._dialog_finished(d))
         dialog.open()
+
+    def _dialog_finished(self, dialog: QWidget) -> None:
+        """A dialog ended: free it (a hidden dialog with a parent would live as long as the panel)."""
+        if self.dialog is dialog:
+            self.dialog = None
+        dialog.deleteLater()
 
     def open_new_dialog(self) -> None:
         dialog = LibraryDialog(self._data_dir, parent=self)
@@ -211,10 +247,13 @@ class LibraryPanel(QFrame):
     def _saved(self, name: str) -> None:
         self.summary.setVisible(False)
         self._show_error("")
-        self.refresh(select=name)
-        self.library_edited.emit()
-        if self.current_library() == name:
-            self.library_selected.emit(name)
+        changed = self.refresh(select=name, notify=False)
+        # One signal, so the window reads the references once and writes its settings once:
+        # library_selected reloads and remembers the library; library_edited only reloads.
+        if changed or self.current_library() == name:
+            self.library_selected.emit(self.current_library() or "")
+        else:
+            self.library_edited.emit()
 
     def remove_selected_source(self) -> None:
         info, items = self._info(), self.sources.selectedItems()

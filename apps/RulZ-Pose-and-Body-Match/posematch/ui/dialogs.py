@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -274,6 +275,38 @@ def pick_card(cards, saved: str | None):
     return cards[0]
 
 
+class _CardRelay(QObject):
+    """Carries card lookup answers from the lookup thread to the UI thread. It lives as long as the
+    app, so the thread never holds (and never drops the last reference to) a dialog: a Qt object
+    freed from a plain Python thread can crash the process."""
+
+    listed = Signal(object, object, object)  # the dialog's token, the cards (or []), the error (or None)
+
+
+_relay: _CardRelay | None = None
+
+
+def _card_relay() -> _CardRelay:
+    """The relay, made on first use on the UI thread (dialogs are only built there)."""
+    global _relay
+    if _relay is None:
+        _relay = _CardRelay()
+    return _relay
+
+
+def _lookup_cards(lister: Callable[[], list], token: object, relay: _CardRelay) -> None:
+    """The lookup thread: no widget and no dialog is touched here."""
+    try:
+        cards, error = list(lister()), None
+    except Exception as exc:  # noqa: BLE001 - the reason is shown; the saved card name is kept
+        cards = []
+        error = f"{type(exc).__name__}: {exc}" if not isinstance(exc, gpu.GpuError) else str(exc)
+    try:
+        relay.listed.emit(token, cards, error)
+    except (RuntimeError, TypeError):
+        pass  # the app is shutting down
+
+
 class SettingsDialog(BaseDialog):
     """Engine, card, idle-unload minutes and theme.
 
@@ -300,6 +333,8 @@ class SettingsDialog(BaseDialog):
         self._running = run
         self.cards: list = []
         self.card_error: str | None = None
+        self._cards_pending = False  # the card lookup (nvidia-smi, in a thread) has not answered yet
+        self._closed = False  # a lookup that answers after the dialog closed is dropped
         self.body.addWidget(Label("Engine", "caption", "faint"))
         self.engine_combo = QComboBox()
         for name, label, _gpu in ENGINES:
@@ -352,18 +387,58 @@ class SettingsDialog(BaseDialog):
         self.cancel_button.clicked.connect(self.reject)
         self.apply_button.clicked.connect(self.apply)
 
+        self._card_token = object()  # which dialog a relayed answer belongs to
+        _card_relay().listed.connect(self._on_relay_listed, Qt.ConnectionType.QueuedConnection)
+        self.finished.connect(self._on_finished)
         self._list_cards(card_lister)
         self.engine_combo.currentIndexChanged.connect(self._engine_changed)
         self._engine_changed()
         self._initial = self.values()  # what the dialog showed when it opened
 
-    def _list_cards(self, lister: Callable[[], list] | None) -> None:
-        lister = lister or gpu.list_cards
+    def cards_pending(self) -> bool:
+        """True until the card lookup has answered."""
+        return self._cards_pending
+
+    def _on_finished(self, _result: int = 0) -> None:
+        self._closed = True
         try:
-            self.cards = list(lister())
-        except Exception as exc:  # noqa: BLE001 - the reason is shown; the saved card name is kept
-            self.cards = []
-            self.card_error = f"{type(exc).__name__}: {exc}" if not isinstance(exc, gpu.GpuError) else str(exc)
+            _card_relay().listed.disconnect(self._on_relay_listed)
+        except (RuntimeError, TypeError):
+            pass  # already disconnected
+
+    def _list_cards(self, lister: Callable[[], list] | None) -> None:
+        """Look the cards up in a thread (nvidia-smi can take a while, or hang up to its timeout);
+        until it answers, the combo holds the saved card name, so Apply keeps working."""
+        lister = lister or gpu.list_cards
+        self._cards_pending = True
+        self._fill_cards([], None)
+        self.card_note.setText("Looking up the graphics cards…")
+        self.card_note.setToken("muted")
+        self.card_note.setVisible(True)
+        # The thread gets the token and the relay, never the dialog (see _CardRelay).
+        threading.Thread(target=_lookup_cards, args=(lister, self._card_token, _card_relay()),
+                         name="posematch-cards", daemon=True).start()
+
+    def _on_relay_listed(self, token, cards, error) -> None:
+        if token is self._card_token:
+            self._on_cards_listed(cards, error)
+
+    def _on_cards_listed(self, cards, error) -> None:
+        if self._closed or not self._cards_pending:
+            return  # the dialog closed before the answer came
+        shown = self.values()["device"]
+        untouched = shown == self._initial["device"]
+        self._cards_pending = False
+        self._fill_cards(cards, error)
+        self._engine_changed()
+        # What the dialog "showed when it opened" now includes the picked card, as it did when the
+        # lookup was synchronous; a card the user changed meanwhile stays a change.
+        if untouched:
+            self._initial["device"] = self.values()["device"]
+
+    def _fill_cards(self, cards: list, error: str | None) -> None:
+        self.cards = list(cards)
+        self.card_error = error
         self.card_combo.clear()
         # the card shown: the running one; for an engine that runs on the CPU, the saved one
         running_device = str(self._running["device"])
@@ -378,7 +453,10 @@ class SettingsDialog(BaseDialog):
             self.card_combo.addItem(keep, keep)
         if self.card_error:
             self.card_note.setText(f"The cards could not be listed: {self.card_error}. The saved card name is kept.")
+            self.card_note.setToken("warn-text")
             self.card_note.setVisible(True)
+        elif not self._cards_pending:
+            self.card_note.setVisible(False)  # the "looking up" note is done
 
     def selected_engine(self) -> str:
         return self.engine_combo.currentData()
@@ -388,7 +466,7 @@ class SettingsDialog(BaseDialog):
 
     def _engine_changed(self) -> None:
         # RTMW3D-x runs on the CPU only: the card list is switched off and the device is "cpu".
-        self.card_combo.setEnabled(self._needs_card() and self.card_combo.count() > 0)
+        self.card_combo.setEnabled(self._needs_card() and self.card_combo.count() > 0 and not self._cards_pending)
 
     def values(self) -> dict:
         engine = self.selected_engine()

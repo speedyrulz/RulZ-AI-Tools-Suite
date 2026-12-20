@@ -1,17 +1,50 @@
 import { BookOpen, Plus, RefreshCw, Settings as SettingsIcon, Signpost } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { CaptureQueue } from '../components/CaptureQueue'
 import { LogoMark } from '../components/Logo'
 import { Button, IconButton, Input, Sheet, Spinner, TopBar } from '../components/ui'
+import { WaitingTexts } from '../components/WaitingTexts'
 import { formatNumber, relativeTime } from '../lib/format'
+import { streak, wordsToday } from '../lib/goals'
+import { canOpenFromCopy, FROM_COPY_LINE, newThingsHint, NOT_ON_PHONE } from '../lib/waiting'
+import { useGoals } from '../stores/goals'
 import { useLink } from '../stores/link'
+import { useOffline } from '../stores/offline'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
+
+/** Today's words against the daily goal, and the run of days the goal was met. Shown only while a goal is set. */
+function GoalCard() {
+  const goal = useGoals((s) => s.goal)
+  const days = useGoals((s) => s.days)
+  if (goal <= 0) return null
+  const now = Date.now()
+  const words = wordsToday({ goal, days }, now)
+  const run = streak({ goal, days }, now)
+  const met = words >= goal
+  return (
+    <div className="space-y-2 rounded-2xl border border-border bg-panel px-4 py-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="text-[15px] font-medium">{met ? 'Goal met today' : `${formatNumber(words)} of ${formatNumber(goal)} words today`}</p>
+        {run > 0 && <p className="shrink-0 text-[13px] text-muted">{run === 1 ? '1 day in a row' : `${run} days in a row`}</p>}
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-track" role="progressbar" aria-label="Words today" aria-valuemin={0} aria-valuemax={goal} aria-valuenow={Math.min(words, goal)}>
+        <div className="h-full bg-accent transition-[width]" style={{ width: `${Math.min(100, Math.round((words / goal) * 100))}%` }} />
+      </div>
+    </div>
+  )
+}
 
 /** The projects in the computer's Writing folder: open one, or start a new one. */
 export function Projects() {
   const projects = useProject((s) => s.projects)
   const loading = useProject((s) => s.listLoading)
   const error = useProject((s) => s.listError)
+  // The list comes from the phone's copy: only projects that were opened on this phone before can be opened.
+  const listFromCopy = useProject((s) => s.listFromCopy)
+  const copies = useOffline((s) => s.projects)
+  const copiesKnown = useOffline((s) => s.loaded)
+  const connected = useLink((s) => s.state.kind === 'connected')
   const loadList = useProject((s) => s.loadList)
   const go = useUi((s) => s.go)
   const computer = useLink((s) => s.computers.find((c) => c.id === s.currentId))
@@ -19,6 +52,8 @@ export function Projects() {
   const [title, setTitle] = useState('')
   const [opening, setOpening] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // A ref as well: a second Enter can arrive before the screen has re-rendered with busy set.
+  const creatingNow = useRef(false)
 
   useEffect(() => void loadList(), [loadList])
 
@@ -32,7 +67,8 @@ export function Projects() {
   }
 
   const create = async (): Promise<void> => {
-    if (!title.trim()) return
+    if (creatingNow.current || busy || !title.trim()) return
+    creatingNow.current = true
     setBusy(true)
     try {
       if (await useProject.getState().create(title)) {
@@ -41,6 +77,7 @@ export function Projects() {
         go('workspace')
       }
     } finally {
+      creatingNow.current = false
       setBusy(false)
     }
   }
@@ -64,24 +101,32 @@ export function Projects() {
       </TopBar>
       <div className="px-safe pb-safe min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-lg space-y-3 px-4 py-4">
-          <Button className="w-full" onClick={() => go('adventures')}><Signpost size={18} /> Adventures</Button>
-          <Button size="lg" variant="primary" className="w-full" onClick={() => setCreating(true)}>
+          <GoalCard />
+          <CaptureQueue />
+          <WaitingTexts />
+          <Button className="w-full" disabled={!connected} onClick={() => go('adventures')}><Signpost size={18} /> Adventures</Button>
+          <Button size="lg" variant="primary" className="w-full" disabled={!connected} onClick={() => setCreating(true)}>
             <Plus size={18} /> New project
           </Button>
+          {newThingsHint(connected) && <p className="px-1 text-[12.5px] text-muted">{newThingsHint(connected)}</p>}
           {error && <p className="rounded-lg border border-danger-border bg-danger-bg p-3 text-[14px] text-danger-text">{error}</p>}
           {!loading && !error && projects.length === 0 && <p className="py-10 text-center text-[14px] text-faint">No projects yet. Start one here, or in the Writing page on the computer.</p>}
-          {projects.map((p) => (
-            <button key={p.folder} className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening} onClick={() => void open(p.folder)}>
+          {listFromCopy && projects.length > 0 && <p className="px-1 text-[12.5px] text-faint">{FROM_COPY_LINE}</p>}
+          {projects.map((p) => {
+            const noCopy = !canOpenFromCopy({ listFromCopy, loaded: copiesKnown, copies, folder: p.folder })
+            return (
+            <button key={p.folder} className="flex w-full items-center gap-3 rounded-2xl border border-border bg-panel px-4 py-3.5 text-left active:bg-hover disabled:opacity-60" disabled={!!opening || noCopy} onClick={() => void open(p.folder)}>
               <BookOpen size={21} className="shrink-0 text-accent" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[16px] font-medium">{p.title}</span>
                 <span className="block truncate text-[13px] text-faint">
-                  {formatNumber(p.words)} words · {relativeTime(Date.parse(p.updatedAt) || 0)}
+                  {noCopy ? NOT_ON_PHONE : `${formatNumber(p.words)} words · ${relativeTime(Date.parse(p.updatedAt) || 0)}`}
                 </span>
               </span>
               {opening === p.folder && <Spinner className="text-accent" />}
             </button>
-          ))}
+            )
+          })}
         </div>
       </div>
       <Sheet

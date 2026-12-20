@@ -25,6 +25,7 @@ namespace RulZImageGrid
             var layout = GridLayout.Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
             int w = Math.Max(1, (int)Math.Round(layout.Width * scale));
             int h = Math.Max(1, (int)Math.Round(layout.Height * scale));
+            cancel.ThrowIfCancellationRequested(); // before allocating what can be a 2 GB bitmap
             var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
             var zoom = new ScaleTransform(scale, scale);
             zoom.Freeze();
@@ -114,37 +115,109 @@ namespace RulZImageGrid
             }
         }
 
-        public static void Save(BitmapSource bmp, string path, bool jpg, int quality, bool keepAlpha)
+        /// <summary>Encodes and saves in one go. Use <see cref="Prepare"/> instead to find out before a long render.</summary>
+        public static void Save(BitmapSource bmp, string path, bool jpg, int quality, bool keepAlpha,
+            CancellationToken cancel = default)
         {
-            BitmapEncoder enc;
-            if (jpg)
+            using (var pending = Prepare(path)) pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
+        }
+
+        /// <summary>
+        /// First half of a save: creates the temporary file next to the target, so a folder that can't be written to
+        /// fails at once instead of after a render that may take minutes. Dispose it (the file is removed unless
+        /// <see cref="PendingSave.Complete"/> swapped it in).
+        /// </summary>
+        public static PendingSave Prepare(string path) => new PendingSave(path);
+
+        /// <summary>Test seam: runs before each write of an encode, so a test can cancel part way through.</summary>
+        internal static Action EncodeWriteHook = null;
+
+        public sealed class PendingSave : IDisposable
+        {
+            readonly string path, tmp;
+            FileStream fs;
+            bool swapped;
+
+            internal PendingSave(string path)
             {
-                enc = new JpegBitmapEncoder { QualityLevel = Math.Max(1, Math.Min(100, quality)) };
-                enc.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0)));
-            }
-            else
-            {
-                enc = new PngBitmapEncoder();
-                var src = keepAlpha ? (BitmapSource)new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0)
-                                    : new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0);
-                enc.Frames.Add(BitmapFrame.Create(src));
-            }
-            // Write to a temporary file in the same folder first, so a failed save never leaves a half-written image
-            // and an existing file is only replaced once the new one is complete. The short random name can't clash
-            // with the user's own files (CreateNew refuses to overwrite) and is never longer than the target's name
-            // could be.
-            string tmp = SiblingName(path, ".tmp");
-            bool created = false; // only ever delete a file this save made
-            try
-            {
-                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                this.path = path;
+                // Write to a temporary file in the same folder first, so a failed save never leaves a half-written image
+                // and an existing file is only replaced once the new one is complete. The short random name can't clash
+                // with the user's own files (CreateNew refuses to overwrite) and is never longer than the target's name
+                // could be.
+                try
                 {
-                    created = true;
-                    enc.Save(fs);
+                    tmp = SiblingName(path, ".tmp");
+                    fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 }
-                SwapIn(tmp, path);
+                catch (Exception ex) when (!(ex is OutOfMemoryException))
+                {
+                    throw new IOException($"Can't save to \"{path}\": {ex.Message}", ex);
+                }
             }
-            finally { if (created) TryDelete(tmp); }
+
+            /// <summary>
+            /// Encodes into the temporary file and swaps it in. A cancel is honoured while encoding and once more just
+            /// before the swap, never after the swap has started (the old file may already be moved aside by then).
+            /// </summary>
+            public void Complete(BitmapSource bmp, bool jpg, int quality, bool keepAlpha, CancellationToken cancel = default)
+            {
+                BitmapEncoder enc;
+                if (jpg)
+                {
+                    enc = new JpegBitmapEncoder { QualityLevel = Math.Max(1, Math.Min(100, quality)) };
+                    enc.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0)));
+                }
+                else
+                {
+                    enc = new PngBitmapEncoder();
+                    var src = keepAlpha ? (BitmapSource)new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0)
+                                        : new FormatConvertedBitmap(bmp, PixelFormats.Bgr24, null, 0);
+                    enc.Frames.Add(BitmapFrame.Create(src));
+                }
+                cancel.ThrowIfCancellationRequested();
+                try { enc.Save(new CancelableStream(fs, cancel)); }
+                // The encoder may report the stopped write as some other error: while a stop was asked for, it is one.
+                catch (Exception) when (cancel.IsCancellationRequested) { throw new OperationCanceledException(cancel); }
+                fs.Dispose(); // the file must be closed before it can be moved
+                fs = null;
+                cancel.ThrowIfCancellationRequested(); // the last point where a stop is honoured
+                SwapIn(tmp, path);
+                swapped = true;
+            }
+
+            public void Dispose()
+            {
+                try { fs?.Dispose(); }
+                catch (IOException) { }
+                fs = null;
+                if (!swapped) TryDelete(tmp); // only ever delete the file this save made
+            }
+        }
+
+        /// <summary>Passes writes to the file, but throws once a stop is asked for, so a long encode ends early.</summary>
+        sealed class CancelableStream : Stream
+        {
+            readonly Stream inner;
+            readonly CancellationToken cancel;
+            public CancelableStream(Stream inner, CancellationToken cancel) { this.inner = inner; this.cancel = cancel; }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                EncodeWriteHook?.Invoke();
+                cancel.ThrowIfCancellationRequested();
+                inner.Write(buffer, offset, count);
+            }
+
+            public override bool CanRead => inner.CanRead;
+            public override bool CanSeek => inner.CanSeek;
+            public override bool CanWrite => inner.CanWrite;
+            public override long Length => inner.Length;
+            public override long Position { get => inner.Position; set => inner.Position = value; }
+            public override void Flush() => inner.Flush();
+            public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+            public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+            public override void SetLength(long value) => inner.SetLength(value);
         }
 
         /// <summary>A short random name in the target's folder that isn't taken.</summary>

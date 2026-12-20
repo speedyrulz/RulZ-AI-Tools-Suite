@@ -4,10 +4,28 @@ import * as SliderPrimitive from '@radix-ui/react-slider'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { X } from 'lucide-react'
-import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { createContext, forwardRef, useContext, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
 import { clampTo } from '../lib/auditHelpers'
 import { parseNumberDraft } from '../lib/input'
+
+/**
+ * The label and hint of the Field a control sits in, so the control is named by the label it shows (screen readers,
+ * and a click on the label text no longer does nothing for assistive tech). A control with its own aria-label keeps it.
+ */
+const FieldContext = createContext<{ labelId: string; hintId?: string } | null>(null)
+
+function useFieldAria(props: { 'aria-label'?: string; 'aria-labelledby'?: string; 'aria-describedby'?: string }): {
+  'aria-labelledby'?: string
+  'aria-describedby'?: string
+} {
+  const field = useContext(FieldContext)
+  if (!field) return {}
+  return {
+    'aria-labelledby': props['aria-label'] || props['aria-labelledby'] ? props['aria-labelledby'] : field.labelId,
+    'aria-describedby': props['aria-describedby'] ?? field.hintId
+  }
+}
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger'
 
@@ -23,7 +41,7 @@ export const Button = forwardRef<
   HTMLButtonElement,
   ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: 'sm' | 'md' | 'lg' }
 >(function Button({ variant = 'secondary', size = 'md', className, ...props }, ref) {
-  return (
+  const button = (
     <button
       ref={ref}
       className={cn(
@@ -35,6 +53,16 @@ export const Button = forwardRef<
       {...props}
     />
   )
+  // A disabled button gets no pointer events, so its title (often the reason it is disabled) would never show:
+  // the wrapper carries it instead.
+  if (props.disabled && props.title) {
+    return (
+      <span className="inline-flex" title={props.title}>
+        {button}
+      </span>
+    )
+  }
+  return button
 })
 
 export const IconButton = forwardRef<
@@ -64,9 +92,11 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
   { className, ...props },
   ref
 ) {
+  const aria = useFieldAria(props)
   return (
     <input
       ref={ref}
+      {...aria}
       className={cn(
         'h-8.5 w-full rounded-lg border border-border bg-panel px-2.5 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none disabled:pointer-events-none disabled:opacity-45',
         className
@@ -92,8 +122,10 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
 )
 
 export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  const aria = useFieldAria(props)
   return (
     <select
+      {...aria}
       className={cn(
         'h-8.5 w-full rounded-lg border border-border bg-panel px-2 text-[13px] focus:border-accent focus:outline-none',
         className
@@ -109,16 +141,21 @@ export function Switch({
   checked,
   onCheckedChange,
   disabled,
-  id
+  id,
+  'aria-label': ariaLabel
 }: {
   checked: boolean
   onCheckedChange: (v: boolean) => void
   disabled?: boolean
   id?: string
+  'aria-label'?: string
 }) {
+  const aria = useFieldAria({ 'aria-label': ariaLabel })
   return (
     <SwitchPrimitive.Root
       id={id}
+      aria-label={ariaLabel}
+      {...aria}
       checked={checked}
       onCheckedChange={onCheckedChange}
       disabled={disabled}
@@ -135,7 +172,8 @@ export function Slider({
   max,
   step = 1,
   onChange,
-  disabled
+  disabled,
+  'aria-label': ariaLabel
 }: {
   value: number
   min: number
@@ -143,7 +181,9 @@ export function Slider({
   step?: number
   onChange: (v: number) => void
   disabled?: boolean
+  'aria-label'?: string
 }) {
+  const aria = useFieldAria({ 'aria-label': ariaLabel })
   return (
     <SliderPrimitive.Root
       className="relative flex h-5 w-full touch-none items-center select-none data-[disabled]:opacity-40"
@@ -157,7 +197,7 @@ export function Slider({
       <SliderPrimitive.Track className="relative h-1 grow rounded-full bg-track">
         <SliderPrimitive.Range className="absolute h-full rounded-full bg-accent" />
       </SliderPrimitive.Track>
-      <SliderPrimitive.Thumb className="block size-3.5 rounded-full border-2 border-accent bg-panel shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50" />
+      <SliderPrimitive.Thumb aria-label={ariaLabel} {...aria} className="block size-3.5 rounded-full border-2 border-accent bg-panel shadow" />
     </SliderPrimitive.Root>
   )
 }
@@ -280,8 +320,8 @@ export function Badge({ children, tone = 'neutral', className }: { children: Rea
   const tones = {
     neutral: 'bg-subtle text-muted border-subtle-border',
     accent: 'bg-accent-soft text-accent-text border-accent/40',
-    warn: 'bg-warn/10 text-warn border-warn/25',
-    danger: 'bg-danger/10 text-danger border-danger/30',
+    warn: 'bg-warn/10 text-warn-text border-warn/25',
+    danger: 'bg-danger-bg text-danger-text border-danger-border',
     ok: 'bg-ok/10 text-ok border-ok/25'
   }
   return (
@@ -300,26 +340,69 @@ export function ProgressBar({ value, className, tone = 'accent' }: { value: numb
 }
 
 export function Field({ label, hint, children, inline }: { label: ReactNode; hint?: ReactNode; children: ReactNode; inline?: boolean }) {
+  const id = useId()
+  const ctx = { labelId: `${id}-label`, hintId: hint ? `${id}-hint` : undefined }
   if (inline) {
     return (
-      <div className="flex items-center justify-between gap-3 py-1">
-        <div className="min-w-0">
-          <div className="text-[13px]">{label}</div>
-          {hint && <div className="text-[11px] text-faint">{hint}</div>}
+      <FieldContext.Provider value={ctx}>
+        <div className="flex items-center justify-between gap-3 py-1">
+          <div className="min-w-0">
+            <div id={ctx.labelId} className="text-[13px]">
+              {label}
+            </div>
+            {hint && (
+              <div id={ctx.hintId} className="text-[11px] text-faint">
+                {hint}
+              </div>
+            )}
+          </div>
+          <div className="shrink-0">{children}</div>
         </div>
-        <div className="shrink-0">{children}</div>
-      </div>
+      </FieldContext.Provider>
     )
   }
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[13px]">{label}</span>
-        {hint && <span className="text-[11px] text-faint">{hint}</span>}
+    <FieldContext.Provider value={ctx}>
+      <div className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <span id={ctx.labelId} className="text-[13px]">
+            {label}
+          </span>
+          {hint && (
+            <span id={ctx.hintId} className="text-[11px] text-faint">
+              {hint}
+            </span>
+          )}
+        </div>
+        {children}
       </div>
-      {children}
-    </div>
+    </FieldContext.Provider>
   )
+}
+
+/**
+ * Arrow keys for a row of tabs or radio buttons (WAI-ARIA): Left/Up and Right/Down move to the previous or next one,
+ * Home and End to the first or last, and the one reached is chosen and focused. Use as the group's onKeyDown.
+ */
+export function rovingKeys<T>(e: KeyboardEvent<HTMLElement>, values: readonly T[], current: T, choose: (v: T) => void): void {
+  const i = values.indexOf(current)
+  const last = values.length - 1
+  const next =
+    e.key === 'ArrowRight' || e.key === 'ArrowDown'
+      ? i >= last ? 0 : i + 1
+      : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+        ? i <= 0 ? last : i - 1
+        : e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? last
+            : -1
+  if (next < 0 || !values.length) return
+  e.preventDefault()
+  choose(values[next])
+  // The chosen button is focused once it has re-rendered as the selected one.
+  const group = e.currentTarget
+  requestAnimationFrame(() => (group.querySelector('[aria-selected="true"], [aria-checked="true"]') as HTMLElement | null)?.focus())
 }
 
 /**

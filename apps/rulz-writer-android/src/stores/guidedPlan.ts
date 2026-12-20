@@ -61,7 +61,10 @@ interface GuidedPlanStore {
   intent: GuideIntent | null
 
   reset: () => void
-  applyGet: (folder: string, got: GuidedGetResult) => void
+  /** `mark`: planEventMark() taken when the request was sent; with it, a plan a newer event brought meanwhile is kept. */
+  applyGet: (folder: string, got: GuidedGetResult, mark?: number) => void
+  /** Counts guided:planChanged events applied; taken before a guided:get is sent. */
+  planEventMark: () => number
   setPlan: (change: GuidedPlanChange) => void
   loadJobs: (jobs: GuidedPlanJob[]) => void
   refreshPlan: () => Promise<void>
@@ -132,6 +135,10 @@ function keepKnown<T>(map: Record<string, T>, plan: GuidedPlanFile | null): Reco
 export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
   const dismissed = new Set<string>()
   let refreshSeq = 0
+  let planEvents = 0
+  // Which request owns `starting` and `applying`: an answer that settles late must not clear the flag of a newer request.
+  let startSeq = 0
+  let applySeq = 0
 
   const failed = (e: unknown): string => {
     const message = planError(e)
@@ -150,27 +157,38 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
       set({ ...FRESH })
     },
 
-    applyGet: (folder, got) => {
+    planEventMark: () => planEvents,
+
+    applyGet: (folder, got, mark) => {
       const same = get().folder !== null && sameFolder(get().folder!, folder)
-      const plan = got.plan ?? null
-      set((s) => ({
-        ...(same ? {} : { ...FRESH }),
-        folder,
-        supported: !planUnsupported(got),
-        sceneRanges: got.sceneRanges === true,
-        // Read again on every load, so a reconnect to an older computer turns the new controls off.
-        actsCanon: got.actsCanon === true,
-        twoModels: got.twoModels === true,
-        plan,
-        damaged: got.planDamaged ?? null,
-        edits: keepKnown(same ? s.edits : {}, plan),
-        actDrafts: keepKnown(same ? s.actDrafts : {}, plan),
-        conflicts: keepKnown(same ? s.conflicts : {}, plan)
-      }))
+      set((s) => {
+        // A guided:planChanged event that came while this answer was on its way brought a newer plan: the older one is not
+        // installed. Only then: without such an event the answer is the truth, even with a lower rev (the file was made anew).
+        const eventSince = mark !== undefined && planEvents !== mark
+        const older = same && eventSince && s.plan !== null && got.plan != null && got.plan.rev < s.plan.rev
+        const plan = older ? s.plan : (got.plan ?? null)
+        return {
+          ...(same ? {} : { ...FRESH }),
+          folder,
+          supported: !planUnsupported(got),
+          sceneRanges: got.sceneRanges === true,
+          // Read again on every load, so a reconnect to an older computer turns the new controls off.
+          actsCanon: got.actsCanon === true,
+          twoModels: got.twoModels === true,
+          plan,
+          damaged: older ? s.damaged : (got.planDamaged ?? null),
+          edits: keepKnown(same ? s.edits : {}, plan),
+          actDrafts: keepKnown(same ? s.actDrafts : {}, plan),
+          conflicts: keepKnown(same ? s.conflicts : {}, plan)
+        }
+      })
     },
 
     setPlan: (change) => {
       if (!mine(change.folder)) return
+      // Events come in order on one connection, so each is the newest; counted so a guided:get answer sent before it
+      // does not replace it.
+      planEvents++
       set((s) => ({
         supported: true,
         plan: change.plan,
@@ -189,10 +207,11 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
       const folder = get().folder
       if (!folder) return
       const seq = ++refreshSeq
+      const mark = planEvents
       try {
         const got = await link.invoke('guided:get', folder)
         // A newer reload, or another project, supersedes this answer.
-        if (seq === refreshSeq && mine(folder)) get().applyGet(folder, got)
+        if (seq === refreshSeq && mine(folder)) get().applyGet(folder, got, mark)
       } catch {
         // The next event or reload brings it.
       }
@@ -214,6 +233,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
       }
       if (get().starting || get().ownJobs.some((id) => get().jobs[id] && isPlanJobRunning(get().jobs[id]))) return null
       set({ starting: true, lastRequest: req })
+      const token = ++startSeq
       try {
         const job = await link.invoke('guided:planJob', req)
         if (!mine(req.folder)) return null
@@ -224,7 +244,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         failed(e)
         return null
       } finally {
-        set({ starting: false })
+        if (token === startSeq) set({ starting: false })
       }
     },
 
@@ -260,7 +280,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
 
     editChapters: (proposalId, fn) => {
       const proposal = findProposal(get().plan, proposalId)
-      if (!proposal || proposal.kind !== 'chapters') return
+      if (!proposal || proposal.kind !== 'chapters' || get().applying === proposalId) return
       const edit = get().edits[proposalId]
       const list = edit?.kind === 'chapters' ? edit.chapters : proposal.chapters
       set((s) => ({ edits: { ...s.edits, [proposalId]: { kind: 'chapters', chapters: fn(list) } } }))
@@ -268,7 +288,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
 
     editScenes: (proposalId, fn) => {
       const proposal = findProposal(get().plan, proposalId)
-      if (!proposal || proposal.kind !== 'scenes') return
+      if (!proposal || proposal.kind !== 'scenes' || get().applying === proposalId) return
       const edit = get().edits[proposalId]
       const list = edit?.kind === 'scenes' ? edit.scenes : proposal.scenes
       set((s) => ({ edits: { ...s.edits, [proposalId]: { kind: 'scenes', scenes: fn(list) } } }))
@@ -284,6 +304,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         return false
       }
       set({ applying: proposalId })
+      const token = ++applySeq
       try {
         const res = await link.invoke('guided:applyProposal', built.request)
         if (!mine(folder)) return false
@@ -310,7 +331,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         failed(e)
         return false
       } finally {
-        set({ applying: null })
+        if (token === applySeq) set({ applying: null })
       }
     },
 
@@ -347,7 +368,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
 
     editActs: (proposalId, fn) => {
       const proposal = actProposalOf(get().plan)
-      if (!proposal || proposal.id !== proposalId) return
+      if (!proposal || proposal.id !== proposalId || get().applying === proposalId) return
       const draft = get().actDrafts[proposalId] ?? actDraftOfProposal(proposal)
       set((s) => ({ actDrafts: { ...s.actDrafts, [proposalId]: fn(draft) } }))
     },
@@ -367,6 +388,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         return false
       }
       set({ applying: proposalId })
+      const token = ++applySeq
       try {
         const res = await link.invoke('guided:applyProposal', { folder, proposalId, kind: 'acts', guide: built.guide })
         if (!mine(folder)) return false
@@ -393,7 +415,7 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         failed(e)
         return false
       } finally {
-        set({ applying: null })
+        if (token === applySeq) set({ applying: null })
       }
     },
 

@@ -40,6 +40,7 @@ class Recommendation:
     evaluate: dict
     facts: list[dict]
     open_questions: list[str]
+    scan: Any = None  # the DatasetScan it was made from (race.py recomputes it with a side chosen)
 
     def config(self) -> dict:
         return {key: coerce(key, c.value) for key, c in self.choices.items() if key in KEYS}
@@ -103,7 +104,11 @@ def _matches(conditions, scan, goals):
     return True
 
 
-def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goals) -> Recommendation:
+def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goals,
+              pins: dict[str, Setting] | None = None) -> Recommendation:
+    """pins (race.py: a disputed setting's race side chosen): settings applied after the base, the variant and the
+    adjust rules, that the closing rules below may not drop or reset (an automagic side keeps the rate its source
+    used). The rules still act on everything else, as they would had the file recommended the pinned values."""
     model = k.models[model_id]
     choices, notes, warnings = {}, [], list(scan.warnings) if scan else []
     def put(key, value, why, confidence='GUESS', sources=None, origin='default'):
@@ -156,18 +161,20 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     wizard('look_warmup', False, 'No outliers are available from saved look scans.')
     if model_id in ('wan22_14b', 'wan22_14b_i2v'):
         wizard('isolation', False, "LoRA Isolation is not available for Wan 2.2 A14B: its trigger-free pass draws noise levels of its own, which could fall in the idle expert's range.")
+    elif model_id == 'ostris_mgit':
+        wizard('isolation', False, "LoRA Isolation is left off for Ostris MGIT: its trigger-free pass (DOP weight) is refused there, because this model has no noise levels to hold it against.")
     else:
         wizard('isolation', bool(trigger), 'Keeps the subject face off other people; needs a trigger word.')
     wizard('batch_size', 1, 'Small batches with more steps beat large batches for LoRAs.')
     wizard('optimizer', 'adamw8bit', 'AdamW with 8-bit state uses less memory.')
     wizard('learning_rate', 0.0002 if model_id == 'qwen_image21' else 0.0001, 'The usual LoRA learning rate; lower it if samples look burnt.')
     wizard('network_type', 'oft' if model_id == 'krea2' else 'lora', 'The wizard character recipe for this model.')
-    rank = 8 if model_id == 'qwen_image21' else 16 if model_id in ('flux2_klein', 'flux2_klein4b', 'zimage', 'anima', 'minimax_h3', 'minimax_h3_image', 'p_h3_image') else 32
+    rank = 8 if model_id == 'qwen_image21' else 16 if model_id in ('flux2_klein', 'flux2_klein4b', 'zimage', 'anima', 'ostris_mgit', 'minimax_h3', 'minimax_h3_image', 'p_h3_image') else 32
     wizard('lora_rank', rank, 'The wizard character rank leaves room for face detail.')
     wizard('lora_alpha', float(rank), 'Alpha equal to rank keeps the adapter scale at 1.')
     if model_id not in ('wan22_14b', 'wan22_14b_i2v'):
         wizard('lora_ema', 0.98, 'Weight averaging improves likeness and reduces checkpoint swings.')
-    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'anima', 'wan22_5b', 'ltx2', 'ltx25'):  # not Wan 2.2 A14B: it draws inside each expert's range and ignores this
+    if model_id in ('minimax_h3', 'minimax_h3_image', 'p_h3_image', 'sdxl', 'flux2_klein', 'flux2_klein4b', 'zimage', 'anima', 'ostris_mgit', 'wan22_5b', 'ltx2', 'ltx25'):  # not Wan 2.2 A14B: it draws inside each expert's range and ignores this
         wizard('timestep_sampling', 'reference', 'Uses the model reference timestep schedule.')
     if model_id in ('krea2', 'qwen_image21', 'flux3_klein', 'moss_image', 'ideogram4', 'fibo2'):
         wizard('resolution_shift', True, 'Shifts the noise levels by image size, as the sampler does; 1024 px learns slowly without it.')
@@ -204,6 +211,10 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
             deferred.append((rule, {k: v for k, v in rule.set.items() if k in cadence_keys}))
             if rule.note:
                 notes.append(rule.note)
+    pinned = {}
+    if pins:
+        apply(pins, 'race_side')
+        pinned = {key: choices[key] for key in pins}
     spec = model.steps
     crop = choices.get('crop_augment').value if 'crop_augment' in choices else 'none'
     factor = 1 if model_id == 'ideogram4' else {'face': 1.6, 'face+bust': 2.2}.get(crop, 1)
@@ -227,6 +238,10 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
             for key in ('sample_every', 'probe_every'):
                 if key not in settings and key != reference and (key != 'probe_every' or folders):
                     put(key, choices[reference].value, choices[reference].why, origin='rule:' + rule.id)
+    probe_every = choices['probe_every'].value if 'probe_every' in choices else 0
+    if isinstance(probe_every, (int, float)) and not isinstance(probe_every, bool) and probe_every > 0 \
+            and 'likeness_patience' not in choices:
+        wizard('likeness_patience', 5, "Stops the run after five probes without a new best, so it does not erode past its peak (the trainer's own wizard sets 5).")
     if 'keep_checkpoints' not in choices:
         wizard('keep_checkpoints', 0 if steps // max(1, choices['save_every'].value) <= 10 else 8,
                'Keep all checkpoints when there are at most ten; otherwise keep the newest eight.')
@@ -267,9 +282,11 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if 'resolution_shift' in choices and choices['resolution_shift'].value and 'timestep_sampling' in choices \
             and str(choices['timestep_sampling'].value) == 'reference':
         wizard('resolution_shift', False, 'The reference noise levels already carry the model shift; this setting has no effect with them.')
+    choices.update(pinned)
     unknown = sorted(key for key in choices if key not in KEYS)
     if unknown:
         warnings.append('Not exported, RulZ AI Trainer has no such setting: ' + ', '.join(unknown) + '.')
     if any(c.confidence == 'GUESS' for c in choices.values()):
         warnings.append('Some settings are reasoned defaults without direct evidence.')
-    return Recommendation(model_id, goals, choices, steps, warnings, notes, model.evaluate, model.facts, model.open_questions)
+    return Recommendation(model_id, goals, choices, steps, warnings, notes, model.evaluate, model.facts, model.open_questions,
+                          scan)

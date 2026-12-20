@@ -2,6 +2,9 @@ import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import { splitArgs } from './process'
+import { explicitConfig, type FillPlan } from '../models/fillSplit'
+import type { EngineOptionsPlan } from './engineOptions'
+import { PROMPT_CACHE_MIN_TOKENS, type CacheGrant } from './promptCache'
 
 /** "pattern=buffer" rules from the settings text: one per line or comma (llama.cpp splits on commas too), blanks dropped. */
 export function overrideTensorRules(text: string): string[] {
@@ -20,12 +23,27 @@ export interface ServerArgsInput {
   adapters?: { path: string }[]
   /** The GPUs in llama.cpp's device order with their free memory, when known. Inkling loop models with an automatic split use it. */
   gpus?: { index: number; freeBytes: number }[]
+  /** Fast resume: where llama-server keeps long processed prompts on disk, when this load takes part. */
+  cacheDisk?: CacheGrant | null
+  /** The engine options this load gets (see engineOptionsFor); absent = none, as for rentals. */
+  engineOptions?: Pick<EngineOptionsPlan, 'moeCache' | 'ngramSuffix'>
+  /** Where the server keeps which experts its GPU cache holds, for a load that gets the cache and remembers it (--moe-cache-file). */
+  moeCacheFile?: string | null
+  /**
+   * "Fill one GPU first": the plan this load follows (planFill, worked out once from one reading of the free memory). Without
+   * it a fill config passes no split at all, like Auto: that is what rentals and a failed reading get.
+   */
+  fillPlan?: FillPlan | null
 }
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
-export function buildServerArgs({ model, config: c, port, alias, adapters = [], gpus }: ServerArgsInput): string[] {
+export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan, moeCacheFile }: ServerArgsInput): string[] {
+  // A fill plan is passed as the equivalent custom split, so the arguments are exactly what the plan's estimate rated.
+  const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [
     '--model', model.path,
+    // A model whose per-layer embedding table ships as a file of its own (Qwen4) fails to load without it.
+    ...(model.ple ? ['--ple', model.ple.path] : []),
     '--host', '127.0.0.1',
     '--port', String(port),
     '--alias', alias,
@@ -43,7 +61,12 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   if (c.contextLength !== null) args.push('--ctx-size', String(c.contextLength))
   if (c.gpuLayers !== 'auto') args.push('--n-gpu-layers', String(c.gpuLayers))
 
-  if (c.cpuMoe === 'all') args.push('--cpu-moe')
+  // The cache sizes itself from free memory and keeps the experts in RAM; --cpu-moe / --n-cpu-moe would fight it.
+  // A fill plan that holds the whole model needs no cache, and the cache would not keep to the plan or its limit.
+  if (engineOptions?.moeCache && !(config.splitMode === 'fill' && fillPlan?.cacheUnneeded)) {
+    args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
+    if (moeCacheFile) args.push('--moe-cache-file', moeCacheFile)
+  } else if (c.cpuMoe === 'all') args.push('--cpu-moe')
   else if (typeof c.cpuMoe === 'number') args.push('--n-cpu-moe', String(c.cpuMoe))
   const rules = overrideTensorRules(c.overrideTensors)
   if (rules.length) args.push('--override-tensor', rules.join(','))
@@ -70,7 +93,8 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   }
   if (c.useDraft && model.draft?.kind) {
     // Built-in MTP layers run on the main model's weights, so there is no file and no separate offload.
-    args.push('--spec-type', `draft-${model.draft.kind}`)
+    // A second --spec-type would replace the first, so the types go in one comma-separated list.
+    args.push('--spec-type', engineOptions?.ngramSuffix ? `draft-${model.draft.kind},ngram-suffix` : `draft-${model.draft.kind}`)
     if (!model.draft.builtIn) args.push('--spec-draft-model', model.draft.path)
     if (c.draftTokens !== null) args.push('--spec-draft-n-max', String(c.draftTokens))
     if (c.draftMinTokens !== null) args.push('--spec-draft-n-min', String(c.draftMinTokens))
@@ -79,6 +103,8 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
     if (c.draftGpu !== 'auto' && !model.draft.builtIn) args.push('--spec-draft-ngl', c.draftGpu === 'gpu' ? 'all' : '0')
     if (kv.draftK !== 'f16') args.push('--spec-draft-type-k', kv.draftK)
     if (kv.draftV !== 'f16') args.push('--spec-draft-type-v', kv.draftV)
+  } else if (engineOptions?.ngramSuffix) {
+    args.push('--spec-type', 'ngram-suffix')
   }
   // Plain --lora (scale 1): --lora-scaled splits on ':' and breaks on Windows paths. Scales are set after loading.
   for (const a of adapters) args.push('--lora', a.path)
@@ -110,6 +136,9 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   }
   if (s.xtcProbability !== null) args.push('--xtc-probability', String(s.xtcProbability))
   if (s.xtcThreshold !== null) args.push('--xtc-threshold', String(s.xtcThreshold))
+  if (cacheDisk) {
+    args.push('--cache-disk', cacheDisk.dir, '--cache-disk-min-tokens', String(PROMPT_CACHE_MIN_TOKENS), '--cache-disk-max-size', String(cacheDisk.maxMiB))
+  }
   if (c.extraArgs.trim()) args.push(...splitArgs(c.extraArgs))
   return args
 }

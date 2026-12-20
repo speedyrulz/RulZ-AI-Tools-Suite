@@ -8,10 +8,22 @@ import type {
   ServerLogEvent,
   ServerState
 } from './types'
-import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe } from './merge'
-import type { LoraMergeCheck, LoraMergeInspectRequest, LoraMergeJob, LoraMergeRecipe } from './loraMerge'
+import type { MergeCheck, MergeInspectRequest, MergeJob, MergeRecipe, MergeSourceKind } from './merge'
+import type {
+  LoraMergeCheck,
+  LoraMergeInspectRequest,
+  LoraMergeJob,
+  LoraMergeRecipe,
+  LoraRankTable,
+  LoraRankTableProgress,
+  LoraRankTableRequest
+} from './loraMerge'
+import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
+import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
+import type { GridScores, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
+import type { QueueAddRequest, QueueState } from './queue'
 import type {
   QuantJob,
   QuantLogEvent,
@@ -72,10 +84,33 @@ export interface IpcInvoke {
   /** Starts a LoRA merge in the app (worker thread). Rejects when the recipe is invalid or a merge is running. */
   'loraMerge:start': (recipe: LoraMergeRecipe) => LoraMergeJob
   'loraMerge:cancel': (jobId: string) => LoraMergeJob
+  /** The share of each layer's energy kept at a few target ranks, for the LoRAs as they are weighted (one LoRA is
+   *  enough). Computed in the worker thread; progress comes on 'loraMerge:tableProgress'. Rejects when cancelled. */
+  'loraMerge:rankTable': (req: LoraRankTableRequest) => LoraRankTable
+  /** Stops the rank table being computed; true when there was one. */
+  'loraMerge:rankTableCancel': () => boolean
   /** LoRA merges of this session, newest first. */
   'loraMerge:jobs': () => LoraMergeJob[]
   /** LoRA names in <models>/loras (relative, forward slashes), read from disk; works without a running server. */
   'loraMerge:list': () => string[]
+  /** Model names in <models>/checkpoints or <models>/diffusion_models (relative, forward slashes), read from disk;
+   *  works without a running server. */
+  'extract:models': (kind: MergeSourceKind) => string[]
+  /** Reads both models' headers and checks that a LoRA can be extracted. Never loads weights. */
+  'extract:inspect': (req: ExtractInspectRequest) => ExtractCheck
+  /** Starts an extract in WSL (CPU only). Rejects when the recipe is invalid, the check blocks, or one is running. */
+  'extract:start': (recipe: ExtractRecipe) => ExtractJob
+  'extract:cancel': (jobId: string) => ExtractJob
+  /** Extracts of this session, newest first. */
+  'extract:jobs': () => ExtractJob[]
+  /** Reads both models' headers and checks that they can be compared, and returns the kept result when it still fits the
+   *  files as they are now. Never loads weights. */
+  'diff:inspect': (req: DiffInspectRequest) => DiffInspection
+  /** Starts a comparison in WSL (CPU only, read only). Rejects when the check blocks or a comparison or extract runs. */
+  'diff:start': (recipe: DiffRecipe) => DiffJob
+  'diff:cancel': (jobId: string) => DiffJob
+  /** The running comparison, or the last one that ended in this session; null when there was none. */
+  'diff:state': () => DiffJob | null
   /** Reads and checks a template workflow (API-format JSON). With no path it opens a file dialog; null if cancelled. */
   'grid:loadTemplate': (path?: string) => GridTemplateInfo | null
   /** Starts a sample grid on the current server. Rejects when the request is invalid, the queue was not accepted, or a
@@ -101,7 +136,7 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
   /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
   'quant:probe': () => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
@@ -188,6 +223,36 @@ export interface IpcInvoke {
   'machines:unfavorite': (machineId: number) => VastMachinesList
   /** Diffusion-model files for the Sweep's "Model file" columns (relative to diffusion_models), from disk. */
   'grid:listModelFiles': () => string[]
+  /** The saved scores of a grid (scores.json), the Model A alone images kept, and why scoring cannot run. Read only. */
+  'grid:scores': (gridId: string) => GridScores
+  /** Scores a finished or stopped sweep against a reference (a column, or Model A alone, which renders one image per page
+   *  first when none is kept or `rerender` is true). One job at a time. Rejects with a plain message when it cannot start. */
+  'grid:scoreStart': (gridId: string, reference: ScoreReference, rerender: boolean) => ScoreJobState
+  /** Stops the running scoring or reference render of this grid; earlier saved scores stay. */
+  'grid:scoreCancel': (gridId: string) => ScoreJobState | null
+  /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
+  'grid:scoreState': () => ScoreJobState | null
+  /** The job queue: its entries, whether it runs, and what it waits for. */
+  'queue:get': () => QueueState
+  /** Adds a job (the same recipe the page's start button sends). Rejects when the recipe is not valid, the queue is full or
+   *  locked, or the recipe's file cannot be read. Never starts the queue. */
+  'queue:add': (req: QueueAddRequest) => QueueState
+  /** Starts the queue: the waiting jobs run one after another until none is left, a job fails (when the queue stops then)
+   *  or "pause" is pressed. Also cancels a pending "pause after this job". */
+  'queue:start': () => QueueState
+  /** The job going now ends normally, then the queue stops. */
+  'queue:pause': () => QueueState
+  /** Cancels the job going now (the service's own cancel); the queue goes on with the next one. */
+  'queue:cancelCurrent': () => QueueState
+  /** Removes a waiting or ended entry. */
+  'queue:remove': (id: string) => QueueState
+  /** Moves a waiting entry one place up (-1) or down (1) among the waiting ones. */
+  'queue:move': (id: string, dir: -1 | 1) => QueueState
+  /** Makes an ended entry wait again, at the end of the list, with a new stamp. */
+  'queue:retry': (id: string) => QueueState
+  /** Removes every ended entry. */
+  'queue:clearFinished': () => QueueState
+  'queue:setStopOnFailure': (value: boolean) => QueueState
 }
 
 /** Push channels (main -> renderer). */
@@ -197,7 +262,12 @@ export interface IpcEvents {
   'comfy:status': ConnectionStatus
   'merge:job': MergeJob
   'loraMerge:job': LoraMergeJob
+  'loraMerge:tableProgress': LoraRankTableProgress
+  'extract:job': ExtractJob
+  'diff:job': DiffJob
   'grid:job': GridJob
+  /** The state of the scoring or reference render changed. */
+  'grid:score': ScoreJobState
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */
   'history:changed': null
   'quant:job': QuantJob
@@ -206,6 +276,8 @@ export interface IpcEvents {
   'quant:verifyJob': QuantVerifyJob
   /** The list of kept reports changed (a measurement finished, an import, a delete). */
   'quant:reportsChanged': null
+  /** The whole queue state changed (progress of the job going stays on the job's own events). */
+  'queue:state': QueueState
 }
 
 export type InvokeChannel = keyof IpcInvoke
@@ -217,4 +289,7 @@ export interface RulzApi {
     ...args: Parameters<IpcInvoke[K]>
   ): Promise<Awaited<ReturnType<IpcInvoke[K]>>>
   on<K extends EventChannel>(channel: K, listener: (payload: IpcEvents[K]) => void): () => void
+  /** Hands the unsaved quantization mixes to the main process while the window unloads (a synchronous call, so the page
+   *  is not gone before it is sent). Returns false when the main process refused. */
+  saveMixesOnUnload(reportId: string, mixes: QuantMix[]): boolean
 }

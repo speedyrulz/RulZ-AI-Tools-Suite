@@ -60,9 +60,14 @@ def test_load_names_twelve_options_and_how_many_more(run):
 def test_load_of_the_repos_example_appends_nothing(run):
     s = one(run, "load_example")
     assert s["file_same"] and s["appended"] == ""
-    # 381 before 4.81.0's sample_sampler, sample_lcm_noise, sample_lcm_noise_end and sample_downscale
-    assert ". 385 newer options use their defaults: preset, experiment," in s["status"]
-    assert s["status"].endswith(" and 373 more")
+    # 381 before 4.81.0's sample_sampler, sample_lcm_noise, sample_lcm_noise_end and sample_downscale; 385 before 4.118.0's
+    # keel_lookahead_holdout, keel_lookahead_switch1 / 2 and their lrs; 390 before 4.119.0's four keel_lookahead_stage1 /
+    # stage2 _min / _max step limits; 394 before 4.120.0's module_dropout; 395 before 4.122.0's five mgit_ settings;
+    # 400 before keel_lookahead_step_up and keel_lookahead_holdout_band; 402 before holdout_percent;
+    # 403 before 4.127.0's nvfp4_stabilizer_rank, nvfp4_fused_lora and three high_noise_ settings; 408 before 4.141.0's
+    # step_up_holdout; 409 before 4.149.0's own unit for each interval (six new, the example names two, every_unit gone)
+    assert ". 413 newer options use their defaults: preset, experiment," in s["status"]
+    assert s["status"].endswith(" and 401 more")
 
 
 def test_load_of_a_file_that_cannot_be_written_says_so(run):

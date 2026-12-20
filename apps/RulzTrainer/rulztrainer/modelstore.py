@@ -7,7 +7,8 @@ Interface (all functions are safe to call from a worker thread; none imports tor
     list_entries(models_dir=None, hf_cache=None, *, root=None, fresh=False) -> list[Entry]
         What can be offered for deletion, largest first. Entry kinds:
           "models"  <models_dir>/<org>__<repo> folders holding weight files (>= MIN_BYTES)
-          "hf"      Hugging Face hub cache model repos (models--org--repo, >= MIN_BYTES)
+          "hf"      Hugging Face hub cache model repos (models--org--repo, >= MIN_BYTES), their files in the cache's
+                    shared store (<cache>/blobs, huggingface_hub 2.x) included
           "linked"  <models_dir>/linked/<hash>/<name> (a model link's download)
           "sent"    <models_dir>/sent/<digest>/<name> (uploaded from the PC: cannot be downloaded again)
           "bucket"  single large files below <models_dir>/bucket (the provisioned model bucket)
@@ -101,11 +102,12 @@ NOT_MODEL_PREFIXES = ("tokenizer__", "strangers__", ".")
 #   Qwen/Qwen3-VL-4B-Instruct: the Krea 2 / FIBO 2.0 / FLUX.3 single-file tokenizer (krea2/single_file.py)
 #   google/umt5-xxl: Wan 2.2's tokenizer fallback (wan22/loading.py)
 #   circlestone-labs/Anima-Base-v1.0-Diffusers: Anima's tokenizer / config helper (anima/loading.py HELPER_REPO)
+#   google/siglip2-base-patch16-naflex: the SigLIP 2 features of Ostris MGIT's decoded-picture loss (mgit/losses.py)
 # InsightFace lives in ~/.insightface, outside every folder looked at here.
 HELPER_REPOS = frozenset(r.lower() for r in (
     "facebook/sam3", "facebook/dinov2-base", "google/siglip2-base-patch16-384",
     "minchul/cvlface_adaface_vit_base_webface4m", "Qwen/Qwen3-8B", "Qwen/Qwen3-4B", "Qwen/Qwen3-VL-4B-Instruct",
-    "google/umt5-xxl", "circlestone-labs/Anima-Base-v1.0-Diffusers"))
+    "google/umt5-xxl", "circlestone-labs/Anima-Base-v1.0-Diffusers", "google/siglip2-base-patch16-naflex"))
 # processes that may hold any model: while one runs, nothing is deleted (`python -m <module>`)
 MODEL_PROCESS_MODULES = ("rulztrainer.train", "rulztrainer.loratest", "rulztrainer.probeworker",
                          "rulztrainer.renderhelper", "rulztrainer.intruders")
@@ -132,7 +134,8 @@ class Entry:
     kind: str  # models | hf | linked | sent | bucket
     label: str  # the repo id, or the file / folder name
     path: str
-    size_bytes: int  # bytes a deletion frees: real files only (a symlink counts 0, its target is never touched)
+    size_bytes: int  # bytes a deletion frees: real files only (a symlink counts 0, its target is never touched),
+    # and for hf the files of the cache's shared store that only this repo uses
     redownloadable: bool
     note: str = ""
     known: bool = False  # a repo id this code itself names (presets, defaults, download tables)
@@ -216,6 +219,65 @@ def _has_weights(path: Path) -> bool:
         if any(n.lower().endswith(WEIGHT_SUFFIXES) for n in names):
             return True
     return False
+
+
+SHARED_NAME_RE = re.compile(r"^[0-9a-f]{64}$")
+SHARED_MARKER = ".huggingface-shared-blobs"
+CACHE_REPO_PREFIXES = ("models--", "datasets--", "spaces--")
+
+
+def _regular(path: Path) -> bool:
+    """A real file, not a link; False when it cannot be looked at (Path.is_file raises on a folder closed to us)."""
+    import stat as _stat
+
+    try:
+        return _stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _shared_target(link: Path, cache: Path) -> Path | None:
+    """The file in the cache's shared store a repo's blobs/<etag> links to, else None. huggingface_hub 2.x keeps a
+    large file once for the whole cache, in <cache>/blobs/<2 hex>/<64 hex>, and a repo's own blob is a link to it. A
+    link to anywhere else is never followed."""
+    try:
+        if not link.is_symlink():
+            return None
+        target = os.path.abspath(os.path.join(os.path.abspath(link.parent), os.readlink(link)))
+    except OSError:
+        return None
+    name = os.path.basename(target)
+    if not SHARED_NAME_RE.match(name):
+        return None
+    store = cache / "blobs"
+    mine = store / name[:2] / name
+    if os.path.normcase(target) != os.path.normcase(os.path.abspath(mine)):
+        return None
+    if os.path.islink(store) or os.path.islink(mine.parent) or not _regular(mine):
+        return None
+    return mine
+
+
+def _shared_files(repo_dir: Path, cache: Path) -> dict[Path, int]:
+    """{file in the shared store: its bytes} of everything a cache repo links to, each file once."""
+    out: dict[Path, int] = {}
+    for link in _children(repo_dir / "blobs"):
+        target = _shared_target(link, cache)
+        if target is not None and target not in out:
+            with contextlib.suppress(OSError):
+                out[target] = target.stat().st_size
+    return out
+
+
+def _shared_users(cache: Path) -> dict[Path, set[str]]:
+    """{file in the shared store: the cache folders (model, dataset and space repos) that link to it}, read from the
+    links themselves."""
+    users: dict[Path, set[str]] = {}
+    for d in _children(cache):
+        if d.name.startswith(CACHE_REPO_PREFIXES) and not d.is_symlink() and d.is_dir():
+            for target in _shared_files(d, cache):
+                users.setdefault(target, set()).add(d.name)
+    return users
 
 
 def _default_hf_cache() -> Path | None:
@@ -317,17 +379,23 @@ def list_entries(models_dir=None, hf_cache=None, *, root=None, fresh: bool = Fal
     # B: the Hugging Face hub cache (listed by folder: scan_cache_dir leaves out the repos it calls corrupted, such as
     # a first download that stopped before its snapshot, which are just the ones that waste disk)
     if cache is not None:
+        users = _shared_users(cache)
         for d in _children(cache):
             if not d.name.startswith("models--") or d.is_symlink() or not d.is_dir():
                 continue
             repo = d.name[len("models--"):].replace("--", "/", 1)
             if repo.lower() in HELPER_REPOS:
                 continue
-            size, _ = _measure(d, fresh)
-            if size < MIN_BYTES:
+            own, _ = _measure(d, fresh)
+            shared = _shared_files(d, cache)
+            kept = sum(n for f, n in shared.items() if users.get(f, set()) - {d.name})
+            size = own + sum(shared.values()) - kept  # what deleting this one frees
+            if size + kept < MIN_BYTES:
                 continue
-            out.append(Entry(f"hf:{repo}", "hf", repo, str(d), size, True, "Hugging Face download cache",
-                             is_known(repo), repo))
+            note = "Hugging Face download cache"
+            if kept >= MIN_BYTES // 10:  # (less would read 0.0 GB)
+                note += f"; {kept / 1024 ** 3:.1f} GB more is shared with other downloads and stays until they go too"
+            out.append(Entry(f"hf:{repo}", "hf", repo, str(d), size, True, note, is_known(repo), repo))
     # C: model links and files sent from the PC
     for kind, note, again in (("linked", "from a link", True),
                               ("sent", "uploaded from your PC; cannot be downloaded again", False)):
@@ -985,11 +1053,50 @@ def _remove(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _delete_hf(e: Entry, cache: Path) -> None:
-    """The chosen models--org--repo folder and nothing else. Not the library's delete_revisions: it picks revisions
-    by commit hash across the whole cache, so a fork sharing a commit would lose its files too. rmtree removes
-    symlinks (the snapshots' links to blobs) without following them."""
-    shutil.rmtree(e.path)
+def _shared_sweeper():
+    """huggingface_hub's own removal of one file of the shared store: under its lock, only when nothing links to the
+    file any more. A private module (nothing public deletes one repo): None when this version does not have it."""
+    try:
+        from huggingface_hub.utils._shared_blobs import sweep_shared_blob
+
+        return sweep_shared_blob
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _delete_hf(e: Entry, cache: Path, result: Result) -> None:
+    """The chosen models--org--repo folder, and the files of the cache's shared store nothing else links to. Not the
+    library's delete_revisions: it picks revisions by commit hash across the whole cache, so a fork sharing a commit
+    would lose its files too. rmtree removes symlinks (the snapshots' links to blobs) without following them. The
+    shared files' bytes are added to result.freed_bytes here: _delete_one measures the repo's own folder only."""
+    shared = _shared_files(Path(e.path), cache)
+    me = Path(e.path).name
+    users = _shared_users(cache)
+    own = {f: size for f, size in shared.items() if not users.get(f, set()) - {me}}
+    sweep = _shared_sweeper() if own else None
+    # before anything is removed: without its links, a shared file has no owner left. The library keeps a file whose
+    # store has no marker or whose list of users (.refs) is missing.
+    if own and (sweep is None or not _regular(cache / "blobs" / SHARED_MARKER)
+                or not all(_regular(f.with_name(f.name + ".refs")) for f in own)):
+        raise RuntimeError("its files in the cache's shared store cannot be removed from here, so nothing was deleted; "
+                           "`hf cache rm` in a terminal may do it")
+    try:
+        shutil.rmtree(e.path)
+    finally:  # also after a removal that stopped half way
+        # The links decide, read again now, not only the library's .refs list: a cache that was copied can hold a
+        # link the list does not name, and the library would remove that file.
+        users = _shared_users(cache)
+        for f, size in own.items():
+            if users.get(f):
+                continue
+            with contextlib.suppress(Exception):
+                sweep(f, cache_dir=cache)
+            if not _regular(f):
+                result.freed_bytes += size
+    left = sum(size for f, size in own.items() if _regular(f) and not users.get(f))
+    if left:
+        raise RuntimeError(f"{left / 1024 ** 3:.1f} GB of its files are still in the cache's shared store; "
+                           "`hf cache prune` in a terminal may remove them")
 
 
 def _sent_record(e: Entry, models: Path) -> Path | None:
@@ -1070,7 +1177,7 @@ def _delete_one(i: str, e: Entry | None, needed: dict, places: dict, models: Pat
     error = ""
     try:
         if e.kind == "hf":
-            _delete_hf(e, cache)
+            _delete_hf(e, cache, result)
         else:
             for p in parts:
                 _remove(p)

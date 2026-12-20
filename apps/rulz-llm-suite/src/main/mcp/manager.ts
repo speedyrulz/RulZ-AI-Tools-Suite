@@ -4,7 +4,10 @@ import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotoc
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { McpConfigState, McpServerConfig, McpServerStatus, McpToolInfo, ToolResult, WireToolCall } from '@shared/types'
 import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool, type FileToolDeps } from '../files/fileTools'
+import { WEB_TOOL_DEFS } from '../web/tools'
+import { PYTHON_TOOL_DEF } from '../python/sandbox'
 import type { FileToolScope } from '@shared/types'
+import { toolDefinition } from '@shared/tools'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
 import { contentToText, EMPTY_CONFIG, parseMcpConfig, qualifyToolName, qualifyToolNames, readMcpConfigFile } from './config'
@@ -43,7 +46,7 @@ export class McpManager {
       name: FILE_TOOLS_SERVER,
       transport: 'builtin',
       state: 'connected',
-      tools: FILE_TOOL_DEFS.map((t) => ({
+      tools: [...FILE_TOOL_DEFS, ...WEB_TOOL_DEFS, PYTHON_TOOL_DEF].map((t) => ({
         qualifiedName: qualifyToolName(FILE_TOOLS_SERVER, t.name),
         server: FILE_TOOLS_SERVER,
         name: t.name,
@@ -65,7 +68,11 @@ export class McpManager {
     /** Reads PDFs for the built-in read_pdf tool, off the main thread. Without one the tool answers that it is unavailable. */
     private readonly pdf?: PdfReader,
     /** Answers the built-in load_skill tool. */
-    private readonly skills?: FileToolDeps['skills']
+    private readonly skills?: FileToolDeps['skills'],
+    /** Runs the built-in web tools (0.77.0). */
+    private readonly web?: FileToolDeps['web'],
+    /** Runs the built-in run_python tool (0.78.0). */
+    private readonly python?: FileToolDeps['python']
   ) {}
 
   private withAppServers(servers: Record<string, McpServerConfig>): Record<string, McpServerConfig> {
@@ -401,14 +408,7 @@ export class McpManager {
   ): { type: 'function'; function: { name: string; description: string; parameters: unknown } }[] {
     return this.availableTools(disabled)
       .filter((t) => !only || only.has(t.qualifiedName))
-      .map((t) => ({
-        type: 'function' as const,
-        function: {
-          name: t.qualifiedName,
-          description: t.description ?? `${t.name} (from ${t.server})`,
-          parameters: t.inputSchema ?? { type: 'object', properties: {} }
-        }
-      }))
+      .map(toolDefinition)
   }
 
   /** Runs a tool. Aborting `signal` stops the call and tells the server it was cancelled. */
@@ -423,7 +423,7 @@ export class McpManager {
       } catch {
         return { text: `The tool arguments were not valid JSON: ${call.arguments}`, isError: true }
       }
-      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills })
+      const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web, python: this.python })
       if (signal?.aborted) return stopped
       return res.text.length > MAX_RESULT_CHARS
         ? { ...res, text: `${res.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${res.text.length - MAX_RESULT_CHARS} characters]` }

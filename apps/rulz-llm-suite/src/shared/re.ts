@@ -93,7 +93,7 @@ export const RE_GOALS: { label: string; text: string }[] = [
 export const CLONE_FILE_TOOLS = ['rulz__write_file', 'rulz__read_file']
 
 /** Built-in tools practice sessions (attended or batch) are never offered: their prompts and recorded data stay as they are. */
-export const PRACTICE_HIDDEN_TOOLS = ['rulz__read_pdf', 'rulz__grep']
+export const PRACTICE_HIDDEN_TOOLS = ['rulz__read_pdf', 'rulz__grep', 'rulz__web_search', 'rulz__fetch_url', 'rulz__run_python']
 
 /** Starting points for "Specific pieces"; the text fills the details box. */
 export const CLONE_PIECES: { label: string; text: string }[] = [
@@ -186,7 +186,8 @@ export function isStaticReTool(server: string, name: string): boolean {
   if (server === 'calc') return name === 'calc'
   // read_pdf and grep read file contents anywhere on this computer, so they follow the normal approval rules.
   // (grep alone also runs unasked inside the session's own files: see runsWithoutAsking.)
-  if (server === 'rulz') return name !== 'read_pdf' && name !== 'grep'
+  // The web tools send text to the internet, and run_python runs the model's code, so they always ask too.
+  if (server === 'rulz') return name !== 'read_pdf' && name !== 'grep' && name !== 'web_search' && name !== 'fetch_url' && name !== 'run_python'
   return server === 'rea' && STATIC_SET.has(name)
 }
 

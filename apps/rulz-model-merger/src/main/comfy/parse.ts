@@ -79,7 +79,7 @@ export function parseSystemStats(json: unknown): SystemStatsInfo {
  * Options of a combo input. ComfyUI has two encodings: the old `[["a","b"], {...}]` and the newer
  * `["COMBO", {"options": [...]}]`.
  */
-function comboOptions(spec: unknown): string[] {
+export function comboOptions(spec: unknown): string[] {
   if (!Array.isArray(spec) || spec.length === 0) return []
   const first = spec[0]
   if (Array.isArray(first)) return first.filter((x): x is string => typeof x === 'string')

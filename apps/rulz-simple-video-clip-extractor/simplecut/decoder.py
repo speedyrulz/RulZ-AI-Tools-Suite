@@ -64,7 +64,7 @@ class Decoder:
     def __init__(self, path: str, keyframes: list[float] | None = None):
         self.container = av.open(path)
         self.stream = self.container.streams.video[0]
-        self.stream.thread_type = "AUTO"
+        self.stream.codec_context.thread_type = "AUTO"
         self._gen = None
         self.current: VideoFrame | None = None
         self.eof = False

@@ -1,7 +1,7 @@
 {
   "name": "rulz-writer-android",
   "productName": "RulZ Writer for Android",
-  "version": "0.13.0",
+  "version": "0.19.1",
   "description": "Write in RulZ LLM Suite's Writing mode from an Android phone, over Tailscale.",
   "author": "RulZ",
   "license": "MIT",
@@ -18,32 +18,32 @@
     "android:release": "npm run android:sync && node scripts/gradle.mjs assembleRelease"
   },
   "dependencies": {
-    "@capacitor/android": "8.5.3",
+    "@capacitor/android": "8.7.1",
     "@capacitor/app": "8.1.2",
     "@capacitor/browser": "8.0.5",
-    "@capacitor/core": "8.5.3",
+    "@capacitor/core": "8.7.1",
     "@capacitor/local-notifications": "8.3.1",
     "@capacitor/preferences": "8.0.1",
-    "@radix-ui/react-dialog": "1.3.1",
-    "@radix-ui/react-switch": "1.4.1",
+    "@radix-ui/react-dialog": "1.3.4",
+    "@radix-ui/react-switch": "1.4.4",
     "clsx": "2.1.1",
     "lucide-react": "0.544.0",
-    "react": "19.2.0",
-    "react-dom": "19.2.0",
-    "sonner": "2.0.7",
-    "tailwind-merge": "3.3.1",
-    "zustand": "5.0.8"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sonner": "2.0.8",
+    "tailwind-merge": "3.7.3",
+    "zustand": "5.1.0"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.5.3",
-    "@tailwindcss/vite": "4.1.14",
+    "@capacitor/cli": "8.7.1",
+    "@tailwindcss/vite": "4.3.5",
     "@types/node": "24.7.2",
-    "@types/react": "19.2.2",
-    "@types/react-dom": "19.2.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "5.0.4",
-    "tailwindcss": "4.1.14",
+    "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
-    "vite": "7.1.9",
+    "vite": "7.3.8",
     "vitest": "4.1.12"
   }
 }

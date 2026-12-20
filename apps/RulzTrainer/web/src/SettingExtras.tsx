@@ -78,6 +78,15 @@ export function AlphaNote() {
   return note ? <div className="tf tf--wide se"><Note kind="alpha" text={note.text} bad={note.warn} /></div> : null
 }
 
+/** Under the datasets: what a ticked dataset's control folder means for this model (a warning when it cannot train edits). */
+export function EditNote() {
+  const { data } = useExtras('edit')
+  const note = data?.edit
+  if (!note) return null
+  if ('error' in note) return <div className="tf tf--wide se"><Note kind="edit" text={note.error} bad /></div>
+  return <div className="tf tf--wide se"><Note kind="edit" text={note.text} bad={note.warn} /></div>
+}
+
 /** Preset buttons for the clean-end schedule, and what the schedule typed means. */
 export function CleanEnd() {
   const ctx = useTrain()
@@ -149,7 +158,7 @@ export function StillShortcuts() {
 }
 
 const VIEWS: Record<ExtraKind, () => ReactElement | null> = {
-  steps: StepsReadout, alpha: AlphaNote, clean: CleanEnd, sample: SampleSize, still: StillShortcuts
+  steps: StepsReadout, alpha: AlphaNote, clean: CleanEnd, sample: SampleSize, still: StillShortcuts, edit: EditNote
 }
 
 /** Drawn after a setting in a card (HelpersAfter calls it): the extras whose anchor the setting is. */

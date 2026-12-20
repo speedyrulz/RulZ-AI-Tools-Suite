@@ -16,12 +16,19 @@ from .cache import TagResult
 from .config import Settings
 from .preprocess import PreparedImage
 from .prompts import (
+    BOX_MAX_TOKENS,
+    BOX_PROMPT,
+    BOX_SCALE,
+    BOX_SLACK,
+    CAPTION_MAX_TOKENS,
     EXPAND_SCHEMA,
     EXPAND_SYSTEM_PROMPT,
     EXPAND_USER_TEMPLATE,
+    REFINE_SCHEMA,
     RETRY_SUFFIX,
     SYSTEM_PROMPT,
     build_classify_schema,
+    build_refine_message,
     build_user_message,
 )
 
@@ -188,7 +195,7 @@ class LlamaClient:
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None, url: str | None = None):
         self.s = settings
         self.url = (url or settings.llama_url).rstrip("/")
-        self._client = client or httpx.AsyncClient(timeout=settings.request_timeout_s)
+        self._client = client or httpx.AsyncClient(timeout=settings.request_timeout_s, trust_env=False)
         self._owns_client = client is None
         self.stats = Stats()
         self._model_id: str | None = settings.model_id
@@ -283,8 +290,10 @@ class LlamaClient:
         if finish == "length":
             return "truncated"
         try:
-            parse_classify_output(content, tag_ids)
+            _, missing = parse_classify_output(content, tag_ids)
         except OutputParseError:
+            return "parse"
+        if tag_ids and len(missing) == len(tag_ids):  # every tag missing, e.g. {"results":{}}: no answer at all
             return "parse"
         return None
 
@@ -315,6 +324,88 @@ class LlamaClient:
             body["max_tokens"] *= 2
             body["messages"][1]["content"] += RETRY_SUFFIX
         raise ModelError(f"rubric expansion failed: {last_err}")
+
+    async def refine_rubric(self, rubric: str, wrong: Sequence[tuple[str, str]]) -> str:
+        """One text call: a tighter version of `rubric` given the model's own evidence for pictures a person
+        marked wrong ((kind, evidence) pairs, see prompts.build_refine_message)."""
+        body = {
+            "model": "qwen3-vl-8b",
+            "temperature": 0,
+            "max_tokens": 800,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "rubric", "schema": REFINE_SCHEMA}},
+            "messages": [
+                {"role": "system", "content": EXPAND_SYSTEM_PROMPT},
+                {"role": "user", "content": build_refine_message(rubric, wrong)},
+            ],
+        }
+        last_err: Exception | None = None
+        for _ in range(2):
+            content, finish, _ = await self._chat(body)
+            try:
+                text = extract_json_object(content)["rubric"]
+                if isinstance(text, str) and text.strip() and finish != "length":
+                    return " ".join(text.split())
+                last_err = OutputParseError("empty or truncated checklist")
+            except (OutputParseError, KeyError, TypeError) as e:
+                last_err = e
+            body["max_tokens"] *= 2
+            body["messages"][1]["content"] += RETRY_SUFFIX
+        raise ModelError(f"checklist suggestion failed: {last_err}")
+
+    # ---- captions and subject boxes (1.13.0, the training export) ---------------------------------
+
+    def _vision_body(self, image: PreparedImage, text: str, max_tokens: int) -> dict:
+        return {
+            "model": "qwen3-vl-8b",
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": image.data_url}},
+                        {"type": "text", "text": text},
+                    ],
+                }
+            ],
+        }
+
+    async def caption(self, image: PreparedImage, prompt: str) -> str:
+        """One model call: a caption for the picture, whitespace collapsed to one line. "" when the model
+        refuses or says nothing (see clean_caption). Retried once, with more room, when the answer is empty
+        or was cut off before any full sentence."""
+        max_tokens = CAPTION_MAX_TOKENS
+        for attempt in range(2):
+            self.stats.calls += 1
+            content, finish, _ = await self._chat(self._vision_body(image, prompt, max_tokens))
+            cut = finish == "length"
+            text = clean_caption(content, cut_off=cut)
+            fragment = cut and text[-1:] not in (".", "!", "?")  # cut off before its first full sentence ended
+            if (text and not fragment) or is_refusal(content):  # a refusal at temperature 0 would be the same again
+                return text
+            if attempt == 0:
+                self.stats.note_retry("cut-off caption" if text else "empty caption")
+                max_tokens *= 2
+        return text  # after the retry: the best there is (a fragment, or "")
+
+    async def subject_box(self, image: PreparedImage) -> tuple[float, float, float, float] | None:
+        """One model call: the box around the main subject as 0..1 fractions (x1, y1, x2, y2), or None when
+        the answer holds no usable box (also after one retry)."""
+        max_tokens = BOX_MAX_TOKENS
+        for attempt in range(2):
+            self.stats.calls += 1
+            content, finish, _ = await self._chat(self._vision_body(image, BOX_PROMPT, max_tokens))
+            box = parse_box(content)
+            if box is not None:
+                return box
+            # Only a cut-off answer is worth asking again (with more room): the same request at temperature 0
+            # gives the same answer.
+            if attempt == 0 and finish == "length":
+                self.stats.note_retry("no box")
+                max_tokens *= 2
+                continue
+            return None
+        return None
 
     # ---- server info -----------------------------------------------------------------
 
@@ -364,3 +455,57 @@ class LlamaClient:
         except (ValueError, KeyError, IndexError, TypeError):
             pass
         raise ModelServerDown("could not determine model id from llama-server")
+
+
+# ---- captions and boxes (1.13.0) -----------------------------------------------------------------------
+
+_REFUSAL_RE = re.compile(
+    r"^\W*(?:i['’]?m sorry|i am sorry|sorry\b|i can(?:'|’)?t|i cannot|i can not|i am unable|i['’]?m unable|"
+    r"i['’]?m not able|i am not able|unable to|as an ai\b)",
+    re.IGNORECASE,
+)
+REFUSAL_MAX_CHARS = 300  # a long text that merely starts with "I cannot" is a caption; a refusal is short
+
+
+def is_refusal(text: str) -> bool:
+    """A short answer that opens like a refusal ("I'm sorry, but I can't ..."), not a caption."""
+    t = text.strip()
+    return bool(t) and len(t) <= REFUSAL_MAX_CHARS and _REFUSAL_RE.match(t) is not None
+
+
+def clean_caption(text: str, cut_off: bool = False) -> str:
+    """The caption as one line of text; "" for an empty answer or a refusal. An answer cut off by the token
+    limit is trimmed back to its last full sentence (kept as it is when it has none)."""
+    t = " ".join(text.split())
+    if not t or is_refusal(t):
+        return ""
+    if cut_off:
+        end = max(t.rfind(". "), t.rfind("! "), t.rfind("? "))
+        if t[-1:] in ".!?":
+            return t
+        t = t[: end + 1] if end > 0 else t
+    return t
+
+
+def parse_box(text: str) -> tuple[float, float, float, float] | None:
+    """(x1, y1, x2, y2) as 0..1 fractions from the model's {"box": [x1, y1, x2, y2]} in 0..1000 coordinates, or
+    None: not JSON, not four numbers, a coordinate more than BOX_SLACK outside 0..1000 (a pixel answer, not a
+    box), or no area (x2 <= x1 or y2 <= y1). Coordinates a little outside 0..1000 are clamped to the edge."""
+    try:
+        obj = extract_json_object(text)
+    except OutputParseError:
+        return None
+    raw = obj.get("box", obj.get("bbox", obj.get("bbox_2d"))) if isinstance(obj, dict) else None
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    vals: list[float] = []
+    for v in raw:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            return None
+        if v < -BOX_SLACK or v > BOX_SCALE + BOX_SLACK:
+            return None
+        vals.append(min(BOX_SCALE, max(0.0, float(v))) / BOX_SCALE)
+    x1, y1, x2, y2 = vals
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2

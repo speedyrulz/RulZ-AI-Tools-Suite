@@ -1,9 +1,15 @@
 """Load and validate the data-only recommendation knowledge base."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+import re
 import yaml
+from .race_keys import ALLOWED as RACE_ALLOWED, NAME_PATTERN as RACE_NAME_PATTERN
 from .trainer_keys import ARCH_NAMES
+
+# libyaml's loader reads the knowledge files several times faster; the same results as SafeLoader (checked on the
+# real knowledge/ folder by a test), and the pure Python loader where libyaml is not built in.
+_YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
 
 
 class KnowledgeError(Exception):
@@ -21,6 +27,24 @@ class Setting:
     source_value: Any = None  # the rate as the source quoted it, when it was converted to alpha = rank
     source_alpha: float | None = None
     source_rank: float | None = None
+    race_sides: list['RaceSide'] = field(default_factory=list)  # a DISP base setting's alternatives (race.py)
+
+
+@dataclass
+class RaceSide:
+    """One alternative of a disputed setting, raced against the recommendation (race.py). `set` holds what choosing
+    it pins, parsed like base settings; it always includes the disputed key itself."""
+    name: str
+    why: str
+    set: dict[str, Setting]
+    confidence: str
+    sources: list[str]
+
+
+# Race row names the Optimizer gives its own rows (race.py): a side may not use them.
+RACE_RESERVED_NAMES = ('current', 'twin')
+# What a race cannot run (the trainer's race.validate refuses them).
+RACE_REFUSED = {'optimizer': ('prodigyplus',), 'network_type': ('delora', 'psoft')}
 
 
 @dataclass
@@ -127,12 +151,38 @@ def _setting(key, value, parent):
     return Setting(key, converted, why, confidence, sources, op, amount, alpha, rank)
 
 
+def _race_sides(key, value, why, confidence, sources):
+    """The optional race_sides list of one setting: shape errors raise ValueError (a load error); what the sides may
+    contain is checked by validate()."""
+    data = value.get('race_sides')
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise ValueError(f'{key}: race_sides must be a list')
+    sides = []
+    for item in data:
+        if not isinstance(item, dict) or 'name' not in item:
+            raise ValueError(f'{key}: each race side must be a mapping with a name')
+        if not isinstance(item.get('set'), dict) or not item['set']:
+            raise ValueError(f"{key}: race side {item['name']} needs a set of settings")
+        parent = {'why': item.get('why', why), 'confidence': item.get('confidence', confidence),
+                  'sources': item.get('sources', sources)}
+        sides.append(RaceSide(str(item['name']), parent['why'], _settings(item['set'], parent),
+                              parent['confidence'], parent['sources']))
+    return sides
+
+
+def _with_sides(setting, value):
+    setting.race_sides = _race_sides(setting.key, value, setting.why, setting.confidence, setting.sources)
+    return setting
+
+
 def _settings(data, parent=None):
     parent = parent or {}
     for key, value in data.items():
         if not isinstance(value, dict) or 'value' not in value:
             raise ValueError(f'{key}: setting must be a mapping with a value')
-    return {key: _setting(key, value, parent) for key, value in data.items()}
+    return {key: _with_sides(_setting(key, value, parent), value) for key, value in data.items()}
 
 
 def _flaws(data):
@@ -143,7 +193,7 @@ def _flaws(data):
 
 def _read(path):
     try:
-        value = yaml.safe_load(path.read_text(encoding='utf-8'))
+        value = yaml.load(path.read_text(encoding='utf-8'), Loader=_YAML_LOADER)
         if not isinstance(value, dict):
             raise ValueError('root must be a mapping')
         return value
@@ -196,13 +246,44 @@ def validate(k: Knowledge, trainer_keys: set[str]) -> list[str]:
         for ref in refs:
             if ref not in sources:
                 problems.append(f'{where}: unknown source {ref}')
-    def settings(values, sources, where):
+    def settings(values, sources, where, base=False):
         for key, value in values.items():
             if key not in trainer_keys:
                 problems.append(f'{where}: unknown TrainConfig key {key}')
             check(value, sources, f'{where}.{key}')
             if value.op not in (None, 'mul', 'add', 'min', 'max'):
                 problems.append(f'{where}.{key}: unknown operation {value.op}')
+            if value.race_sides:
+                race_sides(key, value, sources, f'{where}.{key}', base)
+    def race_sides(key, value, sources, where, base):
+        if not base:
+            problems.append(f"{where}: race_sides belong on a model's base settings only")
+            return
+        if value.confidence != 'DISP':
+            problems.append(f'{where}: race_sides need confidence DISP (a disputed setting)')
+        if not 1 <= len(value.race_sides) <= 3:
+            problems.append(f'{where}: race_sides must list 1 to 3 sides')
+        names = [side.name for side in value.race_sides]
+        for name in sorted({n for n in names if names.count(n) > 1}):
+            problems.append(f'{where}: race side name {name} is used twice')
+        for side in value.race_sides:
+            here = f'{where}.race_sides.{side.name}'
+            if not re.fullmatch(RACE_NAME_PATTERN, side.name):
+                problems.append(f'{here}: a race row name must be 1-40 letters, digits or _ . + -')
+            if side.name.lower() in RACE_RESERVED_NAMES:
+                problems.append(f'{here}: {side.name} is the name of the Optimizer\'s own row')
+            for other in side.set:
+                if other not in RACE_ALLOWED:
+                    problems.append(f'{here}: {other} cannot change inside a race (a race shares it)')
+            for refused_key, refused in RACE_REFUSED.items():
+                if refused_key in side.set and str(side.set[refused_key].value).lower() in refused:
+                    problems.append(f'{here}: {refused_key} {side.set[refused_key].value} cannot be raced')
+            mine = side.set.get(key)
+            if mine is None:
+                problems.append(f'{here}: the side must set {key} itself')
+            elif mine.op is None and mine.value == value.value and value.op is None:
+                problems.append(f'{here}: {key} is the same as the recommendation ({value.value})')
+            settings(side.set, sources, here)
     def flaws(items, sources, where):
         for flaw in items:
             if flaw.symptom not in k.symptoms:
@@ -217,7 +298,7 @@ def validate(k: Knowledge, trainer_keys: set[str]) -> list[str]:
         sources = {**k.general_sources, **model.sources}
         if model.id not in ARCH_NAMES:
             problems.append(f'{model.id}: unknown arch id')
-        settings(model.base, sources, f'{model.id}.base')
+        settings(model.base, sources, f'{model.id}.base', base=True)
         for variant in model.variants:
             settings(variant.get('base', {}), sources, f'{model.id}.variants')
         for rule in model.adjust:

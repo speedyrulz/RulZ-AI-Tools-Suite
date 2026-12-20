@@ -42,7 +42,7 @@ def test_adding_folders_runs_in_the_background(win, boxes, tmp_path):
     assert paths[2:] == [a2, a10, b1]  # folder by folder, natural order inside each
     assert sorted(paths[:2]) == sorted([top_png, top_jpg])
     assert win.model.items[2]["caption"] == "a cat"
-    assert boxes == ["Images share a caption file"]  # top.png + top.jpg
+    assert boxes == ["Files share a caption file"]  # top.png + top.jpg
     assert "Added 5 image(s)" in win.statusBar().currentMessage()
 
 

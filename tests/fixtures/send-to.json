@@ -1,0 +1,717 @@
+{
+ "paths": [
+  {
+   "kind": "folder",
+   "path": "F:\\cats",
+   "ok": true,
+   "why": "plain"
+  },
+  {
+   "kind": "folder",
+   "path": "c:\\a b\\100% & (x) ^!\\\u00e9\u65e5\u672c",
+   "ok": true,
+   "why": "odd but legal characters"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\a.b\\c",
+   "ok": true,
+   "why": "dot inside"
+  },
+  {
+   "kind": "folder",
+   "path": "Z:\\mapped",
+   "ok": true,
+   "why": "mapped drive passes"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\",
+   "ok": false,
+   "why": "whole drive"
+  },
+  {
+   "kind": "folder",
+   "path": "F:",
+   "ok": false,
+   "why": "no path"
+  },
+  {
+   "kind": "folder",
+   "path": "F:cats",
+   "ok": false,
+   "why": "relative to the drive's current folder"
+  },
+  {
+   "kind": "folder",
+   "path": "\\\\server\\share",
+   "ok": false,
+   "why": "network path"
+  },
+  {
+   "kind": "folder",
+   "path": "\\\\wsl.localhost\\Ubuntu\\home",
+   "ok": false,
+   "why": "network path"
+  },
+  {
+   "kind": "folder",
+   "path": "\\\\?\\F:\\cats",
+   "ok": false,
+   "why": "device path"
+  },
+  {
+   "kind": "folder",
+   "path": "\\\\.\\PhysicalDrive0",
+   "ok": false,
+   "why": "device path"
+  },
+  {
+   "kind": "folder",
+   "path": "F:/cats",
+   "ok": false,
+   "why": "forward slash"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\cats/dogs",
+   "ok": false,
+   "why": "forward slash"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\cats\\..\\dogs",
+   "ok": false,
+   "why": "parent part"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\.\\cats",
+   "ok": false,
+   "why": "dot part"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\cats\\",
+   "ok": false,
+   "why": "trailing backslash"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\\\cats",
+   "ok": false,
+   "why": "empty part"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\cats.",
+   "ok": false,
+   "why": "trailing dot"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\cats \\a",
+   "ok": false,
+   "why": "trailing space"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\CON",
+   "ok": false,
+   "why": "device name"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\x\\nul.txt",
+   "ok": false,
+   "why": "device name with extension"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\x\\Lpt1",
+   "ok": false,
+   "why": "device name"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\console",
+   "ok": true,
+   "why": "only starts like a device name"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\a\u0007b",
+   "ok": false,
+   "why": "control character"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\a\nb",
+   "ok": false,
+   "why": "line break"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\a*b",
+   "ok": false,
+   "why": "wildcard"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\a\"b",
+   "ok": false,
+   "why": "quote"
+  },
+  {
+   "kind": "folder",
+   "path": "cats",
+   "ok": false,
+   "why": "relative"
+  },
+  {
+   "kind": "folder",
+   "path": "",
+   "ok": false,
+   "why": "empty"
+  },
+  {
+   "kind": "folder",
+   "path": "\u00e9:\\cats",
+   "ok": false,
+   "why": "not a drive letter"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": true,
+   "why": "1024 characters"
+  },
+  {
+   "kind": "folder",
+   "path": "F:\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "ok": false,
+   "why": "1025 characters"
+  },
+  {
+   "kind": "pictures",
+   "path": "F:\\cats\\a.jpg",
+   "ok": true,
+   "why": "plain"
+  },
+  {
+   "kind": "pictures",
+   "path": "F:\\cats\\A.JPEG",
+   "ok": true,
+   "why": "upper case"
+  },
+  {
+   "kind": "pictures",
+   "path": "F:\\cats\\a.avif",
+   "ok": true,
+   "why": "avif"
+  },
+  {
+   "kind": "pictures",
+   "path": "F:\\cats\\a.txt",
+   "ok": false,
+   "why": "not a picture"
+  },
+  {
+   "kind": "pictures",
+   "path": "F:\\cats\\a.jpg:s.jpg",
+   "ok": false,
+   "why": "stream"
+  },
+  {
+   "kind": "pictures",
+   "path": "F:\\cats",
+   "ok": false,
+   "why": "no extension"
+  },
+  {
+   "kind": "pictures",
+   "path": "F:\\cats\\a.jpg.exe",
+   "ok": false,
+   "why": "not a picture"
+  },
+  {
+   "kind": "lora",
+   "path": "F:\\out\\x\\x.safetensors",
+   "ok": true,
+   "why": "plain"
+  },
+  {
+   "kind": "lora",
+   "path": "F:\\out\\x.pt",
+   "ok": false,
+   "why": "not safetensors"
+  }
+ ],
+ "loraNames": [
+  {
+   "name": "x.safetensors",
+   "ok": true
+  },
+  {
+   "name": "krea2/my lora \u00e9.safetensors",
+   "ok": true
+  },
+  {
+   "name": "X.SAFETENSORS",
+   "ok": true
+  },
+  {
+   "name": "krea2\\x.safetensors",
+   "ok": false
+  },
+  {
+   "name": "/x.safetensors",
+   "ok": false
+  },
+  {
+   "name": "a//x.safetensors",
+   "ok": false
+  },
+  {
+   "name": "../x.safetensors",
+   "ok": false
+  },
+  {
+   "name": "a/./x.safetensors",
+   "ok": false
+  },
+  {
+   "name": "c:/x.safetensors",
+   "ok": false
+  },
+  {
+   "name": "x.pt",
+   "ok": false
+  },
+  {
+   "name": "",
+   "ok": false
+  },
+  {
+   "name": "a\tb.safetensors",
+   "ok": false
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.safetensors",
+   "ok": true
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.safetensors",
+   "ok": false
+  }
+ ],
+ "requests": [
+  {
+   "why": "plain",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "unknown extra field is ignored",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000,
+    "note": "x"
+   }
+  },
+  {
+   "why": "organizer folder",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "image-organizer",
+    "to": "image-preparer",
+    "kind": "folder",
+    "paths": [
+     "F:\\cats"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "organizer pictures",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "image-organizer",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "tournament one picture",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "image-tournament",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "tournament folder",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "image-tournament",
+    "to": "image-preparer",
+    "kind": "folder",
+    "paths": [
+     "F:\\cats"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "preparer to captioner",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "image-preparer",
+    "to": "training-captioner",
+    "kind": "folder",
+    "paths": [
+     "F:\\cats"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "captioner to trainer",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "training-captioner",
+    "to": "rulz-trainer",
+    "kind": "folder",
+    "paths": [
+     "F:\\cats"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "trainer to studio",
+   "ok": true,
+   "data": {
+    "version": 1,
+    "from": "rulz-trainer",
+    "to": "rulz-studio",
+    "kind": "lora",
+    "paths": [
+     "F:\\out\\x\\x.safetensors"
+    ],
+    "at": 1765780000000,
+    "lora": "krea2/x.safetensors"
+   }
+  },
+  {
+   "why": "lora without a name",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-trainer",
+    "to": "rulz-studio",
+    "kind": "lora",
+    "paths": [
+     "F:\\out\\x\\x.safetensors"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "lora with a bad name",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-trainer",
+    "to": "rulz-studio",
+    "kind": "lora",
+    "paths": [
+     "F:\\out\\x\\x.safetensors"
+    ],
+    "at": 1765780000000,
+    "lora": "../x.safetensors"
+   }
+  },
+  {
+   "why": "pair not in the table",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "rulz-trainer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "to itself",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "image-preparer",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "unknown receiver",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "notepad",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "prototype name",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "__proto__",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "version 2",
+   "ok": false,
+   "data": {
+    "version": 2,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "version as text",
+   "ok": false,
+   "data": {
+    "version": "1",
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "version true",
+   "ok": false,
+   "data": {
+    "version": true,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "no paths",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "paths not a list",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": "F:\\cats\\a.jpg",
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "path not text",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     1
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "two folders",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "image-organizer",
+    "to": "image-preparer",
+    "kind": "folder",
+    "paths": [
+     "F:\\cats",
+     "F:\\dogs"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "one bad path spoils all",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg",
+     "\\\\s\\x\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "kind unknown",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "file",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": 1765780000000
+   }
+  },
+  {
+   "why": "no time",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ]
+   }
+  },
+  {
+   "why": "time as text",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": "1765780000000"
+   }
+  },
+  {
+   "why": "time true",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": true
+   }
+  },
+  {
+   "why": "negative time",
+   "ok": false,
+   "data": {
+    "version": 1,
+    "from": "rulz-image-crawler",
+    "to": "image-preparer",
+    "kind": "pictures",
+    "paths": [
+     "F:\\cats\\a.jpg"
+    ],
+    "at": -1
+   }
+  },
+  {
+   "why": "a list",
+   "ok": false,
+   "data": []
+  },
+  {
+   "why": "null",
+   "ok": false,
+   "data": null
+  },
+  {
+   "why": "text",
+   "ok": false,
+   "data": "x"
+  }
+ ]
+}

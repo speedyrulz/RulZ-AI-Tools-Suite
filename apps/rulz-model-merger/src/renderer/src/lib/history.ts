@@ -7,17 +7,19 @@ import { formatUsd } from './quantVast'
 import { VERIFY_JOB_STATUS, verifyJobIsActive, verifyMeanSsim, seedsText } from './quantVerify'
 import type { HistoryEntry } from '@shared/history'
 import type { MergeRecipe } from '@shared/merge'
+import { extractJobIsActive, extractRecipeSummary, extractStatusView, validExtractName } from './extract'
 import { GRID_STATUS, formatDate, round4 } from './grid'
 import { LORA_JOB_STATUS, loraJobIsActive, recipeSummary as loraRecipeSummary, validLoraOutputName, type LoraRow } from './loraMerge'
 import { JOB_STATUS, jobIsActive, splitName, validOutputName } from './merge'
-import { gridRowKind, type GridJob, type GridRequest } from '@shared/grid'
+import { blockKeysLabel, gridRowKind, type GridAxis, type GridJob, type GridRequest } from '@shared/grid'
 
-export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'quantize' | 'measure' | 'verify' | 'grids'
+export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'extracts' | 'quantize' | 'measure' | 'verify' | 'grids'
 
 export const HISTORY_FILTERS: Array<{ value: HistoryFilter; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'merges', label: 'Merges' },
   { value: 'loraMerges', label: 'LoRA merges' },
+  { value: 'extracts', label: 'Extracts' },
   { value: 'quantize', label: 'Quantize' },
   { value: 'measure', label: 'Measure' },
   { value: 'verify', label: 'Verify' },
@@ -36,7 +38,7 @@ function safe<T>(fn: () => T, fallback: T): T {
   }
 }
 
-const KINDS = ['merge', 'loraMerge', 'quantize', 'quantMeasure', 'quantVerify', 'grid']
+const KINDS = ['merge', 'loraMerge', 'extract', 'quantize', 'quantMeasure', 'quantVerify', 'grid']
 
 /** True when the entry has the shape the page needs at all: a known kind and a job with an id. */
 export function entryReadable(e: HistoryEntry | null | undefined): boolean {
@@ -66,12 +68,15 @@ const MERGE_KIND_LABEL: Record<MergeRecipe['mode'], string> = {
   bake: 'Bake'
 }
 
-/** Merge / Bake / Add difference / Per block / LoRA merge / Grid. */
+/** Merge / Bake / Add difference / Per block / LoRA merge (LoRA shrink for one LoRA) / Grid. */
 export function entryKindLabel(e: HistoryEntry): string {
   return safe(() => {
     if (e.kind === 'merge') return MERGE_KIND_LABEL[e.job.recipe.mode] ?? 'Merge'
     if (e.kind === 'quantMeasure') return 'Measure'
     if (e.kind === 'quantVerify') return 'Verify'
+    if (e.kind === 'extract') return 'Extract'
+    // One LoRA shrunk to a smaller rank is not a merge: the entry says so.
+    if (e.kind === 'loraMerge' && e.job.recipe.inputs.length === 1) return 'LoRA shrink'
     return e.kind === 'loraMerge' ? 'LoRA merge' : e.kind === 'quantize' ? 'Quantize' : e.kind === 'grid' ? 'Grid' : 'Entry'
   }, 'Entry')
 }
@@ -82,6 +87,7 @@ export function entryStatus(e: HistoryEntry): { label: string; tone: 'ok' | 'war
   return safe(() => {
     if (e.kind === 'merge') return JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'loraMerge') return LORA_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
+    if (e.kind === 'extract') return extractStatusView(e.job)
     if (e.kind === 'quantize') return QUANT_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
     if (e.kind === 'quantMeasure') {
       const status = MEASURE_JOB_STATUS[e.job.status] ?? UNKNOWN_STATUS
@@ -96,35 +102,42 @@ const stem = (name: string | null | undefined): string =>
   typeof name === 'string' && name ? splitName(name).file.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf)$/i, '') : '?'
 const num = (v: unknown): string => String(round4(finite(v)))
 
-/** The setting a grid sweeps; its value is left out of the merge summary because every column differs. */
+/** A setting a grid sweeps; its value is left out of the merge summary because every column (or row) differs. */
 export interface SweepOmit {
-  kind: 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile'
+  kind: 'ratio' | 'multiplier' | 'loraStrength' | 'modelFile' | 'blockRatio'
   loraIndex: number | null
+  /** blockRatio: the blocks the sweep sets (they are not counted as fixed blocks). */
+  blockKeys?: string[]
 }
 
-function loraText(r: MergeRecipe, omitIndex: number | null): string {
+function loraText(r: MergeRecipe, omitIndexes: number[]): string {
   return asArr(r.loras)
     .map((l, i) => ({ l, i }))
     .filter(({ l }) => !!l && !!l.name)
     .map(({ l, i }) => {
-      if (i === omitIndex) return stem(l.name)
+      if (omitIndexes.includes(i)) return stem(l.name)
       const clip = r.kind === 'checkpoint' && l.clipStrength !== l.strength ? ` (text ${num(l.clipStrength)})` : ''
       return `${stem(l.name)} × ${num(l.strength)}${clip}`
     })
     .join(', ')
 }
 
-/** One line about a merge recipe: its sources and numbers. `omit` leaves a swept setting out. */
-export function mergeRecipeSummary(r: MergeRecipe, omit: SweepOmit | null = null): string {
+/** One line about a merge recipe: its sources and numbers. `omit` leaves the swept setting (or two settings) out. */
+export function mergeRecipeSummary(r: MergeRecipe, omit: SweepOmit | SweepOmit[] | null = null): string {
   if (!r || typeof r !== 'object') return ''
-  const loras = loraText(r, omit?.kind === 'loraStrength' ? omit.loraIndex : null)
+  const swept = omit === null || omit === undefined ? [] : Array.isArray(omit) ? omit : [omit]
+  const has = (kind: SweepOmit['kind']): boolean => swept.some((o) => o?.kind === kind)
+  const loras = loraText(r, swept.filter((o) => o?.kind === 'loraStrength' && o.loraIndex !== null).map((o) => o.loraIndex as number))
   if (r.mode === 'bake') return loras ? `${stem(r.a)} + ${loras}` : stem(r.a)
   let base: string
-  if (r.mode === 'addDifference') base = `${stem(r.a)} + (${stem(r.b)} − ${stem(r.c)})${omit?.kind === 'multiplier' ? '' : ` × ${num(r.multiplier)}`}`
+  if (r.mode === 'addDifference') base = `${stem(r.a)} + (${stem(r.b)} − ${stem(r.c)})${has('multiplier') ? '' : ` × ${num(r.multiplier)}`}`
   else if (r.mode === 'blocks') {
-    const rest = omit?.kind === 'ratio' ? '' : `, the rest ${num(r.ratio)}`
-    base = `${stem(r.a)} / ${stem(r.b)} per block (${Object.keys(r.blocks ?? {}).length} changed${rest})`
-  } else if (omit?.kind === 'ratio') base = `${stem(r.a)} + ${stem(r.b)}`
+    const rest = has('ratio') ? '' : `, the rest ${num(r.ratio)}`
+    // Blocks a sweep sets are not fixed changes: they are not counted.
+    const sweptKeys = new Set(swept.flatMap((o) => (o?.kind === 'blockRatio' ? asArr(o.blockKeys) : [])))
+    const changed = Object.keys(r.blocks ?? {}).filter((k) => !sweptKeys.has(k)).length
+    base = `${stem(r.a)} / ${stem(r.b)} per block (${changed} changed${rest})`
+  } else if (has('ratio')) base = `${stem(r.a)} + ${stem(r.b)}`
   else base = `${stem(r.a)} × ${num(r.ratio)} + ${stem(r.b)} × ${num(1 - finite(r.ratio))}`
   return loras ? `${base}; LoRAs: ${loras}` : base
 }
@@ -133,14 +146,28 @@ function gridRows(req: GridRequest | undefined): number {
   return gridRowKind(req ?? ({} as GridRequest)) === 'seeds' ? asArr(req?.seeds).length : asArr(req?.prompts).length
 }
 
-function axisName(req: GridRequest | undefined): string {
-  const a = req?.axis
+function axisName(a: GridAxis | undefined, recipe: MergeRecipe | undefined): string {
   if (!a) return 'Setting'
   if (a.kind === 'ratio') return 'Ratio'
   if (a.kind === 'multiplier') return 'Multiplier'
   if (a.kind === 'modelFile') return 'Model file'
-  const l = a.loraIndex !== null && a.loraIndex !== undefined ? asArr(req?.recipe?.loras)[a.loraIndex] : undefined
+  if (a.kind === 'blockRatio') {
+    const keys = asArr(a.blockKeys).filter((k) => typeof k === 'string')
+    return keys.length > 0 ? `${blockKeysLabel(keys)} ratio` : 'Block ratio'
+  }
+  const l = a.loraIndex !== null && a.loraIndex !== undefined ? asArr(recipe?.loras)[a.loraIndex] : undefined
   return `${l ? stem(l.name) : 'LoRA'} strength`
+}
+
+/** "Ratio 0 to 1 (5 values)" for one setting of a grid. */
+function axisSummary(a: GridAxis | undefined, recipe: MergeRecipe | undefined): string {
+  const values = asArr(a?.values)
+  const range = values.length > 0 ? ` ${num(values[0])} to ${num(values[values.length - 1])}` : ''
+  return `${axisName(a, recipe)}${range} (${values.length} values)`
+}
+
+function sweepOmit(a: GridAxis | undefined): SweepOmit | null {
+  return a ? { kind: a.kind, loraIndex: a.loraIndex ?? null, blockKeys: asArr(a.blockKeys).filter((k) => typeof k === 'string') } : null
 }
 
 /** A short recipe summary (sources and numbers) for any entry; '' when it cannot be read. */
@@ -148,6 +175,7 @@ export function entrySummary(e: HistoryEntry): string {
   return safe(() => {
     if (e.kind === 'merge') return mergeRecipeSummary(e.job.recipe)
     if (e.kind === 'loraMerge') return loraRecipeSummary(e.job.recipe)
+    if (e.kind === 'extract') return extractRecipeSummary(e.job.recipe)
     if (e.kind === 'quantize') return quantEntrySummary(e.job)
     if (e.kind === 'quantMeasure') return measureEntrySummary(e.job)
     if (e.kind === 'quantVerify') return verifyEntrySummary(e.job)
@@ -157,12 +185,12 @@ export function entrySummary(e: HistoryEntry): string {
       const names = asArr(req.axis.models).map((m) => stem(m)).join(', ')
       return `Model file (${asArr(req.axis.models).length} files), ${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}. ${names}`
     }
-    const values = asArr(req?.axis?.values)
     const rows = gridRows(req)
-    const rowText = `${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}`
-    const range = values.length > 0 ? ` ${num(values[0])} to ${num(values[values.length - 1])}` : ''
-    const omit = req?.axis ? { kind: req.axis.kind, loraIndex: req.axis.loraIndex ?? null } : null
-    return `${axisName(req)}${range} (${values.length} values), ${rowText}. ${mergeRecipeSummary(req?.recipe, omit)}`
+    // With a second setting every prompt or seed is a page of X across and Y down.
+    const rowText = `${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} ${req?.axisY ? 'page' : 'row'}${rows === 1 ? '' : 's'}`
+    const settings = req?.axisY ? `${axisSummary(req.axis, req.recipe)} by ${axisSummary(req.axisY, req.recipe)}` : axisSummary(req?.axis, req?.recipe)
+    const omit = [sweepOmit(req?.axis), sweepOmit(req?.axisY)].filter((o): o is SweepOmit => o !== null)
+    return `${settings}, ${rowText}. ${mergeRecipeSummary(req?.recipe as MergeRecipe, omit)}`
   }, '')
 }
 
@@ -174,11 +202,14 @@ export function entryOutput(e: HistoryEntry): string | null {
       return o ? (o.movedTo ?? o.wslPath ?? o.relPath ?? null) : null
     }
     if (e.kind === 'loraMerge') return e.job.output?.wslPath ?? null
+    if (e.kind === 'extract') return e.job.output?.wslPath ?? null
     if (e.kind === 'quantize') return e.job.output?.wslPath ?? null
     if (e.kind === 'quantMeasure' || e.kind === 'quantVerify') return null
     const done = asArr(e.job.cells).filter((c) => c?.status === 'done').length
     if (done === 0) return null
-    return `${asArr(e.job.request?.axis?.values).length} x ${gridRows(e.job.request)} grid, ${done} image${done === 1 ? '' : 's'}`
+    const req = e.job.request
+    const size = req?.axisY ? `${asArr(req.axis?.values).length} x ${asArr(req.axisY.values).length} x ${gridRows(req)}` : `${asArr(req?.axis?.values).length} x ${gridRows(req)}`
+    return `${size} grid, ${done} image${done === 1 ? '' : 's'}`
   }, null)
 }
 
@@ -194,6 +225,8 @@ export function entrySearchText(e: HistoryEntry): string {
       parts.push(e.job.output?.relPath ?? '', e.job.output?.wslPath ?? '', e.job.output?.movedTo ?? '')
     } else if (e.kind === 'loraMerge') {
       parts.push(e.job.recipe?.outputName ?? '', ...asArr(e.job.recipe?.inputs).map((i) => i?.name ?? ''), e.job.output?.wslPath ?? '')
+    } else if (e.kind === 'extract') {
+      parts.push(e.job.recipe?.a ?? '', e.job.recipe?.b ?? '', e.job.recipe?.outputName ?? '', e.job.output?.loraName ?? '', e.job.output?.wslPath ?? '')
     } else if (e.kind === 'quantize') {
       parts.push(e.job.recipe?.source ?? '', e.job.recipe?.outputName ?? '', e.job.output?.modelName ?? '', e.job.output?.wslPath ?? '', quantFormatLabel(e.job.recipe?.format ?? '', e.job.mix), e.job.mix?.mixName ?? '')
     } else if (e.kind === 'quantMeasure') {
@@ -213,6 +246,7 @@ export function matchesFilter(e: HistoryEntry, filter: HistoryFilter): boolean {
   if (filter === 'all') return true
   if (filter === 'merges') return e?.kind === 'merge'
   if (filter === 'loraMerges') return e?.kind === 'loraMerge'
+  if (filter === 'extracts') return e?.kind === 'extract'
   if (filter === 'quantize') return e?.kind === 'quantize'
   if (filter === 'measure') return e?.kind === 'quantMeasure'
   if (filter === 'verify') return e?.kind === 'quantVerify'
@@ -259,10 +293,12 @@ export function mergePageWillChange(current: MergeRecipe, incoming: MergeRecipe)
   return snapshotOf({ ...current, outputName: '' }) !== snapshotOf({ ...incoming, outputName: '' })
 }
 
-/** The form rows of a saved LoRA merge recipe; at least two rows, so the form keeps its usual shape. */
+/** The form rows of a saved LoRA merge recipe: one row per input. A one-LoRA shrink gets just its row (an empty row
+ *  next to it would block the start); a recipe with no inputs gets two empty rows, the form's usual shape. */
 export function loraRowsFromRecipe(recipe: LoraMergeRecipe): LoraRow[] {
   const rows = recipe.inputs.slice(0, MAX_LORA_MERGE_INPUTS).map((i) => ({ name: i.name, weight: i.weight }))
-  while (rows.length < 2) rows.push({ name: '', weight: 1 })
+  const wanted = rows.length === 1 && recipe.mode === 'shrink' ? 1 : 2
+  while (rows.length < wanted) rows.push({ name: '', weight: 1 })
   return rows
 }
 
@@ -353,6 +389,8 @@ export interface RerunContext {
   connected: boolean
   merges: Array<{ status: Parameters<typeof jobIsActive>[0] }>
   loraMerges: Array<{ status: Parameters<typeof loraJobIsActive>[0] }>
+  /** Extracts of this session (optional so older callers keep working). */
+  extracts?: Array<{ status: Parameters<typeof extractJobIsActive>[0] }>
   /** Quantize runs of this session (optional so older callers keep working). */
   quantizes?: Array<{ status: Parameters<typeof quantJobIsActive>[0] }>
   /** Measurements of this session. */
@@ -373,6 +411,11 @@ export function rerunBlockReason(e: HistoryEntry, ctx: RerunContext): string | n
   if (e.kind === 'loraMerge') {
     if (ctx.loraMerges.some((j) => loraJobIsActive(j.status))) return 'A LoRA merge is running.'
     if (!validLoraOutputName(e.job.recipe.outputName)) return 'The output name of this merge is not valid. Reopen it and give the output a valid name.'
+    return null
+  }
+  if (e.kind === 'extract') {
+    if ((ctx.extracts ?? []).some((j) => extractJobIsActive(j.status))) return 'An extract is running. Wait for it or cancel it.'
+    if (!validExtractName(e.job.recipe.outputName)) return 'The output name of this extract is not valid. Reopen it and give the output a valid name.'
     return null
   }
   if (e.kind === 'quantVerify') {
@@ -396,4 +439,10 @@ export function rerunBlockReason(e: HistoryEntry, ctx: RerunContext): string | n
     return null
   }
   return null
+}
+
+/** Why "Add to queue" is off on the Merge page: the form's reasons only, in the same order and words as the Merge button. A merge
+ *  that is running or starting does not matter here, because the queue waits for it. */
+export function mergeQueueReason(s: MergeStartState): string | null {
+  return mergeStartReason({ ...s, jobs: [], starting: false })
 }

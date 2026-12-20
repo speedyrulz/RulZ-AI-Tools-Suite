@@ -19,11 +19,11 @@ def _gpu_label(row):
 
 
 class _Bridge(QObject):
-    done = Signal(object, object, object, str, str)  # rows, hidden rows, model, ignore-list error, error
+    done = Signal(object, object, object, str, str, int)  # rows, hidden, model, ignore-list error, error, search
 
 
 class VastDialog(QDialog):
-    def __init__(self, s, n_selected, n_all, parent=None, api_factory=vast.VastApi, hf_size=vast.hf_size):
+    def __init__(self, s, n_selected, n_all, parent=None, api_factory=vast.VastApi, hf_size=vast.hf_size, n_clips=0):
         super().__init__(parent)
         self.setWindowTitle("Caption on vast.ai")
         self.resize(980, 720)
@@ -35,6 +35,8 @@ class VastDialog(QDialog):
         self.show_hidden = False
         self.ignore_error = ""
         self.model = None
+        self._search_gen = 0    # bumped when the choices change: a search that ends after that is dropped
+        self._searching = None  # the generation of the search under way
         self.bridge = _Bridge()
         self.bridge.done.connect(self._searched)
         self.saved_key = None   # a key pasted and saved here: the window stores it in Settings
@@ -63,6 +65,10 @@ class VastDialog(QDialog):
         if n_selected and not n_all:
             self.which.setCurrentIndex(1)
         form.addRow("Images", self.which)
+        if n_clips:  # video clips are never sent: the instance's model reads one picture per request
+            note = QLabel(f"vast.ai captions images only: {n_clips:,} video clip(s) left out.")
+            note.setWordWrap(True)
+            form.addRow("", note)
 
         self.model_box = QComboBox()
         for m in vast.MODELS:
@@ -152,7 +158,8 @@ class VastDialog(QDialog):
         lay.addLayout(buttons)
         self._model_changed()
         # the fit and the disk size depend on these: an offer listed for other values may not fit
-        for sig in (self.which.currentIndexChanged, self.slots.valueChanged, self.ctx.valueChanged):
+        for sig in (self.which.currentIndexChanged, self.slots.valueChanged, self.ctx.valueChanged,
+                    self.c_repo.textChanged, self.c_file.textChanged, self.c_mmproj.textChanged):
             sig.connect(lambda *_: self._clear_offers())
         self._show_key()
 
@@ -189,6 +196,10 @@ class VastDialog(QDialog):
         self._clear_offers()
 
     def _clear_offers(self):
+        self._search_gen += 1  # a search still under way was for the old choices: its offers are not shown
+        if self._searching is not None:  # so a new search may start now
+            self._searching = None
+            self.search_btn.setEnabled(True)
         self.rows, self.hidden = [], []
         self.table.setRowCount(0)
         self.search_note.setText("")
@@ -213,9 +224,9 @@ class VastDialog(QDialog):
             return
         ctx, slots, n, token = self.ctx.value(), self.slots.value(), self.n_images(), self.hf_token.text().strip()
         side = int(self.s.get("max_image_side", 1024))
-        self.search_btn.setEnabled(False)
-        self.search_note.setText("Searching…")
         self._clear_offers()
+        gen = self._searching = self._search_gen
+        self.search_btn.setEnabled(False)
         self.search_note.setText("Searching…")
 
         def run():
@@ -226,12 +237,16 @@ class VastDialog(QDialog):
                 else:
                     m = vast.model_by_key(key)
                 found = vast.search_offers(self.api_factory(k), m, ctx, slots, n, max_side=side)
-                self.bridge.done.emit(found.rows, found.hidden, m, found.error, "")
+                self.bridge.done.emit(found.rows, found.hidden, m, found.error, "", gen)
             except Exception as e:  # noqa: BLE001
-                self.bridge.done.emit([], [], None, "", str(e))
+                self.bridge.done.emit([], [], None, "", str(e), gen)
         threading.Thread(target=run, daemon=True).start()
 
-    def _searched(self, rows, hidden, model, ignore_err, err):
+    def _searched(self, rows, hidden, model, ignore_err, err, gen=None):
+        if gen is not None:
+            if gen != self._searching:  # the choices changed since it started: its offers may not fit them
+                return
+            self._searching = None
         self.search_btn.setEnabled(True)
         if err:
             self.search_note.setText("")

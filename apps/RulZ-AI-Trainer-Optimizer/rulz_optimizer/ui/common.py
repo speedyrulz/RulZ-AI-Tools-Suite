@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
+import asyncio
 import logging
+import os
+import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -16,8 +19,9 @@ from typing import Any, Callable, Iterator
 
 from nicegui import app, run, ui
 from starlette.responses import FileResponse, Response
+from starlette.requests import Request
 
-from .. import APP_NAME, __version__, bridge, settings
+from .. import APP_NAME, __version__, bridge, settings, thumbs
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook
 
 log = logging.getLogger("rulz_optimizer")
@@ -123,14 +127,38 @@ class AppState:
 # Small helpers
 # ---------------------------------------------------------------------------------------------------------------------
 
+def image_element(src: str, alt: str, **attrs: Any) -> ui.element:
+    """An <img> whose attributes are set as values, never parsed from a props string: a file name with a quote or a
+    backslash would break (or add to) the attributes otherwise."""
+    img = ui.element("img")
+    img.props["src"] = src
+    img.props["alt"] = alt
+    for key, value in attrs.items():
+        img.props[key.replace("_", "-")] = value
+    return img
+
+
 def conf_chip(conf: str | None) -> ui.element:
     conf = (conf or "GUESS").upper()
     word, icon = CONF_LOOK.get(conf, (conf.capitalize(), "help_outline"))
-    chip = ui.element("span").classes(f"rz-conf {conf}").props(f'aria-label="{CONF_HELP.get(conf, word)}"')
+    chip = ui.element("span").classes(f"rz-conf {conf}")
+    chip.props["aria-label"] = CONF_HELP.get(conf, word)
     with chip:
         ui.icon(icon)
         ui.label(word)
         ui.tooltip(CONF_HELP.get(conf, word))
+    return chip
+
+
+def your_run_chip(job: str) -> ui.element:
+    """The chip of a setting copied from one of the user's runs (a word and an icon, neutral): it is not a rating."""
+    tip = f"Copied from your run {job}" if job else "Copied from your run"
+    chip = ui.element("span").classes("rz-conf YOURRUN")
+    chip.props["aria-label"] = tip
+    with chip:
+        ui.icon("person")
+        ui.label("Your run")
+        ui.tooltip(tip)
     return chip
 
 
@@ -177,6 +205,19 @@ def parse_folders(text: str) -> list[Path]:
 def get_trainer() -> bridge.TrainerInstall | None:
     hint = settings.get().trainer_dir
     return bridge.find_trainer(Path(hint) if hint else None)
+
+
+def run_roots(extra: str = "") -> list[Path]:
+    """The folders searched for runs: the trainer's output, the vast.ai run folders, the settings' extra roots and,
+    when given, one more folder typed on the Runs tab."""
+    from .. import runs
+
+    trainer = get_trainer()
+    out = list(runs.default_roots(trainer.root if trainer else None))
+    out += [Path(p).expanduser() for p in settings.get().run_roots if p]
+    if extra:
+        out.append(Path(clean_path(extra)).expanduser())
+    return out
 
 
 def export_dir() -> Path:
@@ -248,23 +289,200 @@ class Output:
         self.label.set_visibility(bool(text))
 
 
+# What the tray supervisor (rulz_tray.py) is told before it quits the app: the blocking calls that start another program
+# or write to the trainer's folders. Ending the app in the middle of one cuts it off.
+_BUSY_LABELS = {"ask": "A question to an AI helper", "validate": "A config check", "queue_local": "A run being queued",
+                "queue_vast": "A run being queued on vast.ai", "ask_flaws": "An AI look at sample images",
+                "dataset_check_run": "A dataset check"}
+_inflight: dict[int, str] = {}
+_inflight_lock = threading.Lock()
+_inflight_next = 0
+
+
 async def io(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     """Run a blocking function off the UI thread."""
-    return await run.io_bound(fn, *args, **kwargs)
+    global _inflight_next
+    label = _BUSY_LABELS.get(getattr(fn, "__name__", ""))
+    if label is None:
+        return await run.io_bound(fn, *args, **kwargs)
+    with _inflight_lock:
+        _inflight_next += 1
+        token = _inflight_next
+        _inflight[token] = label
+    try:
+        return await run.io_bound(fn, *args, **kwargs)
+    finally:
+        with _inflight_lock:
+            _inflight.pop(token, None)
+
+
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
+def rulz_status() -> dict:
+    """What rulz_tray.py asks before it quits the app: {"busy", "what", "urls"}. Cheap and never raises."""
+    try:
+        with _inflight_lock:
+            what = list(dict.fromkeys(_inflight.values()))
+    except Exception:  # noqa: BLE001
+        what = []
+    return {"busy": bool(what), "what": " and ".join(what), "urls": []}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Exporting a config: the job name, and never replacing a file without asking
+# ---------------------------------------------------------------------------------------------------------------------
+
+_WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+JOB_NAME_HELP = ("Job name: letters, digits, _ . - only; it cannot start with - or ., end with ., or be a Windows "
+                 "device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9).")
+
+
+def job_name_problem(name: str) -> str | None:
+    """None when `name` is fine as a job name (it becomes <job>.yaml and is passed to rulz_fleet.py --job), else the
+    reason to show."""
+    name = name or ""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name[0] in "-." or name.endswith("."):
+        return JOB_NAME_HELP
+    if name.split(".")[0].upper() in _WINDOWS_DEVICES:  # Windows reads CON.txt as the console too
+        return JOB_NAME_HELP
+    return None
+
+
+async def confirm(question: str, yes: str, detail: str = "", no: str = "Cancel") -> bool:
+    """A small question with two buttons. Cancel is the default (it has the focus) and Esc closes the dialog as Cancel."""
+    with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+        ui.label(question).classes("rz-dialog-title")
+        if detail:
+            ui.label(detail).classes("text-sm rulz-muted rz-pre")
+        with ui.row().classes("w-full justify-end gap-2"):
+            secondary_button(no, on_click=lambda: dialog.submit(False)).props("autofocus")
+            secondary_button(yes, on_click=lambda: dialog.submit(True))
+    try:
+        result = await dialog
+    finally:
+        if not dialog.is_deleted:
+            dialog.delete()
+    return result is True
+
+
+def _path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _fingerprint(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+async def write_config(write: Callable[[Path, bool], Path], path: Path, written: dict[str, tuple[int, int] | None]) -> Path | None:
+    """Write a config file without silently replacing one. `write(path, overwrite)` does the writing (off the UI
+    thread). A file this page wrote and that is still as it left it (`written` holds its mtime and size) is replaced
+    as before; any other existing file, also one that changed or was put there since, is only replaced after the user
+    says so. Returns the path, or None when the user kept the existing file."""
+    key = _path_key(path)
+    try:
+        silent = key in written and (not await io(os.path.exists, path) or await io(_fingerprint, path) == written[key])
+        result = await io(write, path, silent)
+    except FileExistsError:
+        if not await confirm(f"Replace {path.name}?", "Replace", f"It is already in {path.parent}.\nThe old file is lost."):
+            return None
+        result = await io(write, path, True)
+    written[key] = await io(_fingerprint, path)
+    return result
+
+
+# Starting the RulZ AI Trainer WebUI takes a while before webui_running() says so: the button stays off meanwhile.
+WEBUI_COOLDOWN_S = 10.0
+
+
+async def start_webui(button: ui.button, out: Output) -> None:
+    trainer = get_trainer()
+    if trainer is None:
+        out.show("RulZ AI Trainer not found: set its folder in Settings.", False)
+        return
+    button.disable()
+    try:
+        out.show(await io(bridge.open_webui, trainer), None)
+        await asyncio.sleep(WEBUI_COOLDOWN_S)
+    finally:
+        button.enable()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Files: only the known run folders are ever served
 # ---------------------------------------------------------------------------------------------------------------------
 
-_run_roots: dict[str, Path] = {}
+_run_roots: dict[str, Path] = {}  # token -> resolved run folder
+_run_tokens: dict[str, str] = {}  # normcase(resolved run folder) -> token
+_run_lock = threading.Lock()
 
 
 def run_token(run_path: Path) -> str:
+    """A random token for a run folder, made the first time the folder is seen and kept for the process."""
     resolved = Path(run_path).resolve()
-    token = hashlib.sha1(str(resolved).lower().encode("utf-8")).hexdigest()[:12]
-    _run_roots[token] = resolved
-    return token
+    key = os.path.normcase(str(resolved))
+    with _run_lock:
+        token = _run_tokens.get(key)
+        if token is None:
+            token = secrets.token_urlsafe(16)
+            _run_tokens[key] = token
+            _run_roots[token] = resolved
+        return token
 
 
 def probe_url(run_path: Path, image: Path) -> str | None:
@@ -277,6 +495,11 @@ def probe_url(run_path: Path, image: Path) -> str | None:
     if rel.suffix.lower() not in IMAGE_SUFFIXES:
         return None
     return f"/run-file/{token}/{urllib.parse.quote(rel.as_posix())}"  # '#', '?', '%' in names stay in the path
+
+
+def thumb_url(url: str) -> str:
+    """The small copy of a probe_url() image, for the grids; the plain URL stays the full-size file."""
+    return url + "?thumb=1"
 
 
 def resolve_run_file(token: str, rel: str) -> Path | None:
@@ -304,11 +527,27 @@ def register_routes() -> None:
     _routes_done = True
 
     @app.get("/run-file/{token}/{rel:path}")
-    def run_file(token: str, rel: str):
+    def run_file(token: str, rel: str, thumb: str = ""):
         target = resolve_run_file(token, rel)
         if target is None:
             return Response(status_code=404)
+        small = thumbs.thumbnail(target) if thumb else None
+        if small is not None:
+            # no-cache: the browser asks again, so a probe image that was made anew is never shown old
+            return Response(small, media_type="image/webp", headers={"Cache-Control": "no-cache"})
         return FileResponse(target)
+
+    @app.get("/_rulz/status")
+    def rulz_status_route() -> dict:
+        return rulz_status()
+
+    @app.post("/_rulz/quit")
+    def rulz_quit_route(request: Request):
+        return rulz_quit_answer(request, lambda: _quit_server())
+
+
+def _quit_server() -> None:
+    app.shutdown()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -351,12 +590,28 @@ def build_main_page() -> None:
             for key, label, icon in TABS:
                 ui.tab(key, label=label, icon=icon)
         state.tabs = tabs
+        waiting: dict[str, Callable[[], None]] = {}  # a tab built when it is first opened, however that happens
+
+        def build_waiting(key: Any) -> None:
+            make = waiting.pop(key, None)
+            if make is not None:
+                make()
+
+        tabs.on_value_change(lambda e: build_waiting(e.value))
         with ui.tab_panels(tabs, value="recommend", animated=False).classes("w-full").style("background: transparent"):
             builders = {"recommend": recommend_page.build, "runs": runs_page.build, "advisor": advisor_page.build,
                         "knowledge": knowledge_page.build, "settings": settings_page.build}
             for key, _label, _icon in TABS:
-                with ui.tab_panel(key).classes("p-0 pt-3 gap-3"):
-                    builders[key](state)
+                with ui.tab_panel(key).classes("p-0 pt-3 gap-3") as panel:
+                    if key == "knowledge":  # the largest tab and read-only: no other tab needs it built
+                        waiting[key] = lambda panel=panel: _build_into(panel, knowledge_page.build, state)
+                    else:
+                        builders[key](state)
+
+
+def _build_into(panel: ui.element, build: Callable[[AppState], None], state: AppState) -> None:
+    with panel:
+        build(state)
 
 
 def section(title: str, icon: str, subtitle: str = "") -> ui.card:
@@ -372,8 +627,11 @@ def section(title: str, icon: str, subtitle: str = "") -> ui.card:
     return card
 
 
-def settings_table(rows: list[tuple[str, str, str, str, str]]) -> None:
-    """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection)."""
+def settings_table(rows: list[tuple]) -> None:
+    """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection). A row may
+    carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
+    confidence column shows the "Your run" chip instead of a rating), then a third: {"on_click": fn} for a "Race these"
+    button under the why, or {"blocked": text} for the same button switched off with the reason in words."""
     with ui.element("table").classes("rz-set-table"):
         with ui.element("thead"):
             with ui.element("tr"):
@@ -381,15 +639,56 @@ def settings_table(rows: list[tuple[str, str, str, str, str]]) -> None:
                     with ui.element("th"):
                         ui.label(head)
         with ui.element("tbody"):
-            for key, value, why, conf, sources in rows:
+            for key, value, why, conf, sources, *extra in rows:
+                note = extra[0] if extra else None
+                run_job = extra[1] if len(extra) > 1 else None
+                race = extra[2] if len(extra) > 2 else None
                 with ui.element("tr"):
-                    for css, text in (("key", key), ("val", value), ("why", why)):
+                    for css, text in (("key", key), ("val", value)):
                         with ui.element("td").classes(css):
                             ui.label(text)
+                    with ui.element("td").classes("why"):
+                        ui.label(why)
+                        if note:
+                            ui.label(note).classes("text-xs rulz-muted")
+                        if race:
+                            race_button(race)
                     with ui.element("td"):
-                        conf_chip(conf)
+                        if run_job is not None:
+                            your_run_chip(run_job)
+                        else:
+                            conf_chip(conf)
                     with ui.element("td").classes("src"):
                         ui.label(sources)
+
+
+RACE_TIP = ("Train the recommendation and the other side or sides of this disputed setting on the same images, "
+            "and read which one wins from the likeness probes.")
+
+
+def race_button(race: dict) -> ui.button:
+    """The "Race these" button of a disputed setting's row (see settings_table for the race dict)."""
+    btn = secondary_button("Race these", "compare_arrows", race.get("on_click"), small=True)
+    with btn:
+        ui.tooltip(RACE_TIP)
+    if race.get("blocked"):
+        btn.disable()
+        ui.label(str(race["blocked"])).classes("text-xs rulz-muted")
+    return btn
+
+
+def provider_choices() -> tuple[dict[str, str], dict[str, Any], str | None]:
+    """The Ask AI providers as the Advisor page lists them: ({id: label, "(not installed)" when missing}, {id: path or
+    None}, the id that starts selected: Settings' default when it is installed, else the first installed one, else
+    None). Looks for the programs on PATH: run it off the UI thread when it matters."""
+    from .. import advisor
+
+    found = advisor.available()
+    options = {p: advisor.PROVIDER_LABELS[p] + ("" if found[p] else " (not installed)") for p in advisor.PROVIDERS}
+    wanted = settings.get().advisor
+    first = wanted if wanted in advisor.PROVIDERS and found.get(wanted) else \
+        next((p for p in advisor.PROVIDERS if found.get(p)), None)
+    return options, found, first
 
 
 def python_is_windows() -> bool:

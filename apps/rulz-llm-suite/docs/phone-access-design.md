@@ -39,10 +39,15 @@ Differences from Coding Agent:
    that follows is ignored (`known === hash`) and nobody else hears about it. After every successful save, outline /
    project / state patch, entry create, delete and restore, the store emits `novel:changed` (`text` with the new
    hash, `deleted`, or `state`) to every listener: the window and the phone. The renderer already ignores a change
-   whose hash equals its buffer's base hash, so its own saves are harmless.
+   whose hash equals its buffer's base hash, so its own saves are harmless. A save by the window is followed by a `state`
+   for the phones too (word counts, entry names); the window does not get it, and the save does not wait for it.
 2. **Open projects are reference-counted by owner.** Owners are the window (`'window'`) and each phone connection
    (`'phone:<clientId>'`). `openProject` adds the owner, `closeProject` removes it, and the watcher stops and the
-   project is dropped only when no owner is left. A phone connection that closes releases all its projects.
+   project is dropped only when no owner is left. A phone connection that closes releases all its projects. When a
+   phone connects again (same Tailscale address and device name), its earlier connection is dropped at once and
+   nothing that still arrives on it is run: a late save could otherwise replace newer text. Its projects are released
+   once the requests that were already running are done. Opens and closes of one connection for one project run in the
+   order they came, so a close sent while the open still runs lets go of the project.
 3. **One journal per file belongs to the desktop.** The phone never calls `novel:journal`/`novel:discardJournal`; it
    keeps an unsaved draft on the phone itself (Capacitor Preferences) and offers it back after a restart.
 

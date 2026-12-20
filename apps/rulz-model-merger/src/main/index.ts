@@ -1,15 +1,24 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import type { DiffJob } from '@shared/diffmap'
+import type { ExtractJob } from '@shared/extract'
 import type { GridJob } from '@shared/grid'
+import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
-import type { LoraMergeJob } from '@shared/loraMerge'
+import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { normalizeServerUrl } from './comfy/parse'
+import { DiffService } from './diffmap/service'
+import { DiffStore } from './diffmap/store'
+import { ExtractService } from './extract/service'
+import { finalNoter } from './finalNote'
 import { GridService } from './grid/service'
+import { ScoreService } from './grid/scores'
 import { HistoryStore } from './history/store'
 import { broadcast, handle } from './ipc'
 import { KeyStore } from './keys'
@@ -20,14 +29,20 @@ import { MergeRunner } from './merge/runner'
 import { QuantReportStore } from './quant/reports'
 import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } from './quant/ignoredMachines'
 import { QuantService } from './quant/service'
+import { UnloadSaves } from './quant/unloadSave'
 import { OwnServer } from './server/ownServer'
+import { buildAdapters } from './queue/adapters'
+import { heavyBusyWhat } from './queue/busy-what'
+import { freeOwnServerIfIdle } from './queue/free'
+import { QueueService, type QueueHost } from './queue/service'
+import { QueueStore } from './queue/store'
 import { runPreflight } from './server/preflight'
 import { cleanupOldTempScripts, createWslRunner } from './server/wsl'
 import { SettingsStore } from './settings'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
-const isPrimaryInstance = app.requestSingleInstanceLock()
+const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
@@ -38,13 +53,23 @@ let settings!: SettingsStore
 let ownServer!: OwnServer
 let mergeRunner!: MergeRunner
 let loraMerge!: LoraMergeService
+let extract!: ExtractService
+let diff!: DiffService
 let quant!: QuantService
 let grids!: GridService
+let scores!: ScoreService
 let history!: HistoryStore
+/** The job queue (queue.json): runs the jobs added with "Add to queue" one after another, through the services above. */
+let queue!: QueueService
 /** Cloud keys, encrypted with Electron safeStorage in <userData>/keys.json. Values never leave the main process. */
 let keyStore!: KeyStore
 /** history.json writes still in progress (awaited before the app quits). */
 const pendingHistoryWrites = new Set<Promise<void>>()
+/** Mix saves handed over while a window unloaded (awaited before the app quits); a failed one is shown in a dialog. */
+const unloadSaves = new UnloadSaves({
+  save: (reportId, mixes) => quant.saveMixes(reportId, mixes),
+  fail: (message) => dialog.showErrorBox('Quantization mixes not saved', message)
+})
 /** Servers the app did not start whose queue the user agreed to share, this session only. */
 const acceptedSharedQueues = new Set<string>()
 
@@ -165,6 +190,41 @@ async function importEnvKeys(path?: string): Promise<QuantKeysStatus> {
   return quant.keysStatus()
 }
 
+/** What the queue needs from the app: what is busy, where jobs would go now, and /free for the own idle server. */
+function queueHost(): QueueHost {
+  return {
+    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, diff, quant, grids, scores }),
+    target: async () => {
+      const c = await connectionStatus()
+      if (!c.url || !c.reachable) return { ok: false, reason: c.error ?? 'No ComfyUI server is reachable. Start the own server or check the connection.' }
+      if (!c.own && !c.sharedQueueAccepted) {
+        return { ok: false, reason: 'This server was not started by the app. Accept its shared queue first (Server page).' }
+      }
+      return { ok: true, target: c.own ? { mode: 'own' } : { mode: 'url', url: c.url } }
+    },
+    place: () => {
+      const c = settings.get().connection
+      if (c.mode === 'own') return { mode: 'own' }
+      try {
+        return { mode: 'url', url: normalizeServerUrl(c.url) }
+      } catch {
+        return null
+      }
+    },
+    wsl: () => {
+      const o = settings.get().ownServer
+      return { distro: o.distro, comfyDir: o.comfyDir, modelsDir: o.modelsDir }
+    },
+    // Only the server this app started, and only when nothing is queued or running on it. Never any other server.
+    freeOwnServer: async () => {
+      await freeOwnServerIfIdle(
+        () => ownServer.state(),
+        (url) => new ComfyClient(url, { timeoutMs: 10_000 })
+      )
+    }
+  }
+}
+
 function registerIpc(): void {
   handle('app:version', () => app.getVersion())
   handle('settings:get', () => settings.get())
@@ -200,7 +260,18 @@ function registerIpc(): void {
   handle('loraMerge:start', (recipe) => loraMerge.start(recipe))
   handle('loraMerge:cancel', (id) => loraMerge.cancel(id))
   handle('loraMerge:jobs', () => loraMerge.jobs())
+  handle('loraMerge:rankTable', (req) => loraMerge.rankTable(req))
+  handle('loraMerge:rankTableCancel', () => loraMerge.cancelRankTable())
   handle('loraMerge:list', () => loraMerge.list())
+  handle('extract:models', (kind) => extract.models(kind))
+  handle('extract:inspect', (req) => extract.inspect(req))
+  handle('extract:start', (recipe) => extract.start(recipe))
+  handle('extract:cancel', (id) => extract.cancel(id))
+  handle('extract:jobs', () => extract.jobs())
+  handle('diff:inspect', (req) => diff.inspect(req))
+  handle('diff:start', (recipe) => diff.start(recipe))
+  handle('diff:cancel', (id) => diff.cancel(id))
+  handle('diff:state', () => diff.state())
   handle('quant:probe', () => quant.probe())
   handle('quant:listModels', () => quant.list())
   handle('quant:inspect', (name) => quant.inspect(name))
@@ -218,7 +289,14 @@ function registerIpc(): void {
   handle('quant:report', (id) => quant.report(id))
   handle('quant:importReport', (path) => quant.importReport(path))
   handle('quant:setReportSource', (id, source) => quant.setReportSource(id, source))
-  handle('quant:saveMixes', (id, mixes) => quant.saveMixes(id, mixes))
+  // Tracked so the quit waits for a save still being written when the last window closes.
+  handle('quant:saveMixes', (id, mixes) =>
+    unloadSaves.track(quant.saveMixes(id, mixes), () => BrowserWindow.getAllWindows().every((w) => w.isDestroyed()))
+  )
+  // Unsaved mix edits at unload (close or reload): answered at once, written in the background and waited for on quit. The
+  // write goes through the report store's queue, after any save the renderer sent before. quant.dispose() does not stop
+  // saveMixes (it is not guarded by `disposed`), so a hand-over during quit still lands.
+  ipcMain.on('quant:saveMixesOnUnload', (event, reportId, mixes) => unloadSaves.handle(event, reportId, mixes))
   handle('quant:deleteReport', (id) => quant.deleteReport(id))
   handle('quant:exportRecipe', (reportId, mixId) => quant.exportRecipe(reportId, mixId))
   handle('quant:buildMix', (req) => quant.buildMix(req))
@@ -254,14 +332,28 @@ function registerIpc(): void {
   handle('grid:delete', (id) => grids.delete(id))
   handle('grid:setFavourites', (id, cells) => grids.setFavourites(id, cells))
   handle('grid:listModelFiles', () => grids.listModelFiles())
+  handle('grid:scores', (id) => scores.scores(id))
+  handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
+  handle('grid:scoreCancel', (id) => scores.cancel(id))
+  handle('grid:scoreState', () => scores.state())
+  handle('queue:get', () => queue.get())
+  handle('queue:add', (req) => queue.add(req))
+  handle('queue:start', () => queue.start())
+  handle('queue:pause', () => queue.pause())
+  handle('queue:cancelCurrent', () => queue.cancelCurrent())
+  handle('queue:remove', (id) => queue.remove(id))
+  handle('queue:move', (id, dir) => queue.move(id, dir))
+  handle('queue:retry', (id) => queue.retry(id))
+  handle('queue:clearFinished', () => queue.clearFinished())
+  handle('queue:setStopOnFailure', (value) => queue.setStopOnFailure(value))
   handle('history:list', async () => {
     const entries: HistoryEntry[] = [...(await history.list())]
     for (const job of await grids.list()) if (job.status !== 'running') entries.push({ kind: 'grid', job })
     return entries.sort((a, b) => b.job.createdAt - a.job.createdAt)
   })
   handle('history:remove', async (kind, id) => {
-    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
-      throw new Error('Only merges, LoRA merges, quantize runs, measurements and verifications can be removed here.')
+    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'extract' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
+      throw new Error('Only merges, LoRA merges, extracted LoRAs, quantize runs, measurements and verifications can be removed here.')
     }
     if (typeof id !== 'string' || id === '') throw new Error('That entry is not known.')
     await history.remove(kind, id)
@@ -294,7 +386,8 @@ function createWindow(): void {
   })
   mainWindow = win
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
   })
@@ -368,17 +461,21 @@ async function main(): Promise<void> {
   })
   history = new HistoryStore({ dir: app.getPath('userData') })
   const FINAL = ['done', 'error', 'cancelled']
+  /** A note for the launcher when a job first reaches a final status (not for its later edits). */
+  const noteFinal = finalNoter()
   /** Keeps history.json in step with a merge or LoRA merge in a final status (also later updates such as
    *  Move into models). The store ignores identical updates, so only real changes are broadcast. */
   const recordFinal = (
     entry:
       | { kind: 'merge'; job: MergeJob }
       | { kind: 'loraMerge'; job: LoraMergeJob }
+      | { kind: 'extract'; job: ExtractJob }
       | { kind: 'quantize'; job: QuantJob }
       | { kind: 'quantMeasure'; job: QuantMeasureJob }
       | { kind: 'quantVerify'; job: QuantVerifyJob }
   ): void => {
     if (!FINAL.includes(entry.job.status)) return
+    noteFinal(entry)
     const write = history
       .record(entry)
       .then((changed) => {
@@ -402,6 +499,21 @@ async function main(): Promise<void> {
   loraMerge.on('job', (job: LoraMergeJob) => {
     broadcast('loraMerge:job', job)
     recordFinal({ kind: 'loraMerge', job })
+  })
+  loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
+
+  extract = new ExtractService({ wsl, settings: () => settings.get().ownServer, appVersion: app.getVersion(), otherRunning: () => diff.isBusy })
+  diff = new DiffService({
+    wsl,
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    results: new DiffStore(join(app.getPath('userData'), 'diffs')),
+    otherRunning: () => extract.isBusy
+  })
+  diff.on('job', (job: DiffJob) => broadcast('diff:job', job))
+  extract.on('job', (job: ExtractJob) => {
+    broadcast('extract:job', job)
+    recordFinal({ kind: 'extract', job })
   })
 
   keyStore = new KeyStore(app.getPath('userData'), safeStorage)
@@ -468,6 +580,8 @@ async function main(): Promise<void> {
       const r = mainWindow ? await dialog.showSaveDialog(mainWindow, opts) : await dialog.showSaveDialog(opts)
       return r.canceled || !r.filePath ? null : r.filePath
     },
+    externalBusy: () => scores.renderingMessage(),
+    deleteBlocked: (id) => scores.deleteMessage(id),
     trashItem: (path) => shell.trashItem(path),
     openPath: async (path) => {
       const err = await shell.openPath(path)
@@ -475,14 +589,34 @@ async function main(): Promise<void> {
     }
   })
   grids.on('job', (job: GridJob) => broadcast('grid:job', job))
+  scores = new ScoreService({
+    wsl,
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    gridsDir: join(app.getPath('userData'), 'grids'),
+    grids,
+    client: (url) => new ComfyClient(url),
+    getConnection: () => connectionStatus(),
+    engineDir: (distro) => quant.engineInstallDir(distro)
+  })
+  scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
+
+  queue = new QueueService({
+    store: new QueueStore(join(app.getPath('userData'), 'queue.json')),
+    adapters: buildAdapters({ merge: mergeRunner, lora: loraMerge, extract, quant, grids, wsl, settings: () => settings.get().ownServer, ownRecord: () => ownServer.record() }),
+    host: queueHost(),
+    onState: (state) => broadcast('queue:state', state)
+  })
+  await queue.load()
 
   registerIpc()
   createWindow()
   // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
   void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
 
-  app.on('second-instance', () => {
-    if (!mainWindow) return
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+    if (!mainWindow || sentInBackground(data)) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()
@@ -494,11 +628,25 @@ async function main(): Promise<void> {
     e.preventDefault()
     quitting = true
     // A run stopped by the quit records its final status; wait for those history writes before leaving.
-    void Promise.all([ownServer.dispose(), quant.dispose()])
+    // A running LoRA merge or extract is cancelled so its partial file in the staging folder is removed (a move is waited for).
+    // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
+    // saved as interrupted. Its last write is awaited with the history writes below.
+    const queueSaved = queue.dispose()
+    // A merge or sweep whose checks are still running must not reach a server after this either.
+    mergeRunner.close()
+    grids.close()
+    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), diff.dispose(), scores.dispose()])
       .catch(() => undefined)
-      .then(() => Promise.all([...pendingHistoryWrites]))
+      .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved]))
       .catch(() => undefined)
       .finally(() => app.quit())
+  })
+  // When the quit starts in the app (menu Exit), the windows close only after before-quit has run, so a hand-over made
+  // while a window unloads starts after that wait. will-quit comes once every window is closed: hold it for those writes.
+  app.on('will-quit', (e) => {
+    if (unloadSaves.size === 0) return
+    e.preventDefault()
+    void unloadSaves.whenIdle().finally(() => app.quit())
   })
 }
 

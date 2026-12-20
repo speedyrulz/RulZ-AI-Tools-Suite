@@ -516,6 +516,10 @@ def test_files_pick_by_kind_and_step(install, capsys):
     assert paths("--what", "best") == ["a_best.safetensors"]
     assert paths("--what", "loras", "--step", "200") == ["a_000200.safetensors"]
     assert len(paths("--what", "all")) == 4 + 2 + 3
+    # a LoRA saved at a timestep switch is listed, but is not the checkpoint of its step
+    (d / "a_switch1_style_000200.safetensors").write_bytes(b"x")
+    assert paths("--what", "loras", "--step", "200") == ["a_000200.safetensors"]
+    assert "a_switch1_style_000200.safetensors" in paths("--what", "loras")
 
 
 def test_files_maps_fetch_the_training_maps_folder(install, capsys):
@@ -676,8 +680,9 @@ def test_a_folder_whose_run_saved_nothing_is_free(install, capsys):
 
 def test_a_taken_name_is_told_the_free_one(install, capsys):
     (make_job("old") / "old.safetensors").write_bytes(b"")
-    (make_job("old_2") / "state_000100").mkdir()
-    assert "'old_3' is free" in run(capsys, "start", "--job", "old", "--from", "old")[2]
+    (make_job("old_001") / "state_000100").mkdir()
+    # (the trainer's numbering since 4.140.0: old_001, old_002 ...; old_2, old_3 before)
+    assert "'old_002' is free" in run(capsys, "start", "--job", "old", "--from", "old")[2]
 
 
 def test_a_job_name_in_use_is_refused(install, capsys, running_job):

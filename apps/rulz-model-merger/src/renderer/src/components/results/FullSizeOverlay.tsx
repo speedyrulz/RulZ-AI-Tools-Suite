@@ -3,13 +3,15 @@ import { Save, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cellAt, columnValueUnavailable } from '../../lib/grid'
-import { columnLabel, gridDimensions, keyDirection, neighbour, rowLabel, sameCell, slotOf } from '../../lib/results'
+import { cellWhereText, columnLabel, gridDimensions, keyDirection, neighbour, neighbourOnPage, rowLabel, sameCell, slotOf, type Direction } from '../../lib/results'
 import { useResults } from '../../stores/results'
 import { Badge, Button } from '../ui'
 import { saveCellImage, saveMix } from './actions'
 import { CellImage, StarButton } from './parts'
+import { ScoreLine } from './ScoreLine'
 
-/** The open cell large. Arrow keys move along the row and column, Esc closes; focus stays inside and returns to the cell. */
+/** The open cell large. Arrow keys move along the row and column (within the page, with a second setting), Esc closes;
+ *  focus stays inside and returns to the cell. */
 export function FullSizeOverlay({ job }: { job: GridJob }) {
   const open = useResults((s) => s.open)
   const setOpen = useResults((s) => s.setOpen)
@@ -21,11 +23,20 @@ export function FullSizeOverlay({ job }: { job: GridJob }) {
     <FullSizeFrame
       cols={cols}
       rows={rows}
+      move={(from, dir) => neighbourOnPage(job, from, dir)}
+      where={open ? cellWhereText(job, open) : undefined}
       title={open ? columnLabel(job, open.col) : ''}
       description={open ? rowLabel(job, open.row, 200) : ''}
       done={done}
       headerExtra={open ? <StarButton job={job} cell={open} /> : null}
-      image={open ? <CellImage job={job} cell={open} className="mx-auto max-h-[calc(100vh-190px)] w-auto max-w-full object-contain" /> : null}
+      image={
+        open ? (
+          <div className="text-center">
+            <CellImage job={job} cell={open} className="mx-auto max-h-[calc(100vh-220px)] w-auto max-w-full object-contain" />
+            <ScoreLine job={job} cell={open} className="mt-2 text-[13px] text-muted tabular-nums" />
+          </div>
+        ) : null
+      }
       footerExtra={
         open ? (
           <>
@@ -62,7 +73,9 @@ export function FullSizeFrame({
   headerExtra,
   image,
   footerExtra,
-  footerNote
+  footerNote,
+  move,
+  where
 }: {
   cols: number
   rows: number
@@ -74,6 +87,10 @@ export function FullSizeFrame({
   image: ReactNode
   footerExtra?: ReactNode
   footerNote?: string | null
+  /** The cell an arrow key leads to. Default: the neighbour in a cols x rows grid. */
+  move?: (from: GridCellRef, dir: Direction) => GridCellRef
+  /** Where the cell is, in words. Default: "Column 2 of 4, row 1 of 3". */
+  where?: string
 }) {
   const open: GridCellRef | null = useResults((s) => s.open)
   const setOpen = useResults((s) => s.setOpen)
@@ -91,7 +108,7 @@ export function FullSizeFrame({
             const dir = keyDirection(e.key)
             if (!dir || !open || e.ctrlKey || e.metaKey || e.altKey) return
             e.preventDefault()
-            const next = neighbour(cols, rows, open, dir)
+            const next = move ? move(open, dir) : neighbour(cols, rows, open, dir)
             if (!sameCell(next, open)) setOpen(next)
           }}
         >
@@ -109,7 +126,7 @@ export function FullSizeFrame({
                 <div className="flex shrink-0 items-center gap-2">
                   {slot && <Badge tone="accent">Picked as {slot}</Badge>}
                   <span className="text-xs text-faint tabular-nums">
-                    Column {open.col + 1} of {cols}, row {open.row + 1} of {rows}
+                    {where ?? `Column ${open.col + 1} of ${cols}, row ${open.row + 1} of ${rows}`}
                   </span>
                   {headerExtra}
                   <DialogPrimitive.Close className="rounded-md p-1.5 text-muted hover:bg-hover hover:text-text" aria-label="Close">
@@ -121,7 +138,7 @@ export function FullSizeFrame({
                 {image}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3">
-                <p className="text-xs text-faint">Arrow keys move to the next cell. Esc closes.{footerNote ? ` ${footerNote}` : ''}</p>
+                <p className="text-xs text-faint">Arrow keys move to the next cell{where?.startsWith('Page') ? ' on this page' : ''}. Esc closes.{footerNote ? ` ${footerNote}` : ''}</p>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" disabled={!done} aria-pressed={slot === 'A'} onClick={() => assign('A', open)}>
                     Set as A

@@ -129,9 +129,14 @@ def _drop() -> None:
     global _model, _release_pending
     _model, _release_pending = None, False
     gc.collect()
-    torch = sys.modules.get("torch")
-    if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
-        torch.cuda.empty_cache()
+    # A release() while a warm-up is in its first `import torch` finds the module only half set up (no `cuda`
+    # yet): nothing has reached the GPU then, so there is nothing to hand back.
+    cuda = getattr(sys.modules.get("torch"), "cuda", None)
+    try:
+        if cuda is not None and cuda.is_available() and cuda.is_initialized():
+            cuda.empty_cache()
+    except AttributeError:
+        pass
 
 
 def release() -> None:
@@ -174,12 +179,14 @@ def _run(rgb: np.ndarray, prompt: str, confidence: float, mask_threshold: float,
 
 
 def find(img: np.ndarray, prompt: str, confidence: float = 0.5, mask_threshold: float = 0.5,
-         best_only: bool = False) -> tuple[np.ndarray, list[float]]:
+         best_only: bool = False, _released: int | None = None) -> tuple[np.ndarray, list[float]]:
     """Mask of what `prompt` describes in a BGR/BGRA/gray image (any depth).
 
     Returns (mask, scores): a bool mask at MASK_MAX_SIDE or smaller, the union of every match whose
     score is at least `confidence` (only the highest-scoring one with best_only), and the scores kept.
     An empty mask (and no scores) means nothing was found.
+    _released is for warm_up(): the release count it was queued at; if release() was called since, nothing is
+    run, with the lock held so a release() between the check and the lock can't be missed (empty result).
     """
     small = imageio.to_8bit(imageio.shrink(img, MASK_MAX_SIDE))
     if small.ndim == 2 or small.shape[2] == 1:
@@ -190,8 +197,12 @@ def find(img: np.ndarray, prompt: str, confidence: float = 0.5, mask_threshold: 
     # closed straight after opening) found nothing to drop while the warm-up went on to load SAM and kept it.
     with _lock:
         try:
+            if _released is not None and _released != _releases:
+                return np.zeros(rgb.shape[:2], bool), []
             import torch
 
+            if _released is not None and _released != _releases:  # released during the import: skip the load
+                return np.zeros(rgb.shape[:2], bool), []
             with torch.inference_mode():
                 return _run(rgb, prompt, confidence, mask_threshold, best_only)
         finally:
@@ -211,6 +222,6 @@ def warm_up(released: int | None = None) -> None:
     if released is not None and released != _releases:
         return
     try:
-        find(np.zeros((64, 64, 3), np.uint8), "object")
+        find(np.zeros((64, 64, 3), np.uint8), "object", _released=released)
     except Exception:  # noqa: BLE001 - the real call reports problems
         pass

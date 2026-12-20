@@ -5,20 +5,57 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import socket
 import sys
 import urllib.request
 
-from . import APP_NAME, __version__, settings
+from . import APP_NAME, __version__, hostcheck, settings
 
 PING_PATH = "/api/rulz-ping"
 DEFAULT_PORT = 8775
 
 
+def _bare_host(host: str) -> str:
+    """The listen address as the server takes it: "[::1]" -> "::1" (uvicorn wants IPv6 without brackets)."""
+    v = (host or "").strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1].strip()
+    return v
+
+
+def _is_ipv6(host: str) -> bool:
+    return ":" in host
+
+
+def _local_url(host: str, port: int, name: str | None = None) -> str:
+    """Base URL to reach the server from this PC. The default and wildcard addresses are reached on loopback (`name`,
+    else 127.0.0.1; "::" on [::1]); any other address on itself, IPv6 in brackets with a zone id as %25."""
+    if host == "::":
+        target = "[::1]"
+    elif _is_ipv6(host):
+        target = "[" + host.replace("%", "%25") + "]"
+    elif host in ("", "0.0.0.0", "127.0.0.1", "localhost"):
+        target = name or "127.0.0.1"
+    else:
+        target = host
+    return f"http://{target}:{port}"
+
+
 def _port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    family = socket.AF_INET6 if _is_ipv6(host) else socket.AF_INET
+    try:
+        s = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:  # no IPv6 on this PC
+        return False
+    with s:
         if sys.platform != "win32":
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6 and hasattr(socket, "IPV6_V6ONLY"):
+            try:  # like the server's own socket (asyncio sets IPv6-only), so an IPv4 listener does not count
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            except OSError:
+                pass
         try:
             s.bind((host, port))
             return True
@@ -26,9 +63,22 @@ def _port_free(host: str, port: int) -> bool:
             return False
 
 
-def _already_running(port: int) -> bool:
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so it opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def strict_port_message(port: int, environ=None) -> str | None:
+    """Set RULZ_STRICT_PORT=1 (the tray launcher does) and a busy port is an error, not a move to the next free one:
+    the tray icon watches one port. The message to print, or None when the app may move on."""
+    env = os.environ if environ is None else environ
+    return f"Port {port} is in use by another program." if env.get("RULZ_STRICT_PORT") == "1" else None
+
+
+def _already_running(port: int, host: str = "127.0.0.1") -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{PING_PATH}", timeout=1.5) as r:
+        with urllib.request.urlopen(f"{_local_url(host, port)}{PING_PATH}", timeout=1.5) as r:
             return json.loads(r.read().decode()).get("app") == APP_NAME
     except Exception:  # noqa: BLE001
         return False
@@ -42,32 +92,40 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-browser", action="store_true", help="Do not open a browser window on start")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = parser.parse_args(argv)
+    args.no_browser = args.no_browser or background_mode()  # RULZ_BACKGROUND acts as --no-browser
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     for noisy in ("httpx", "httpx2", "httpcore", "httpcore2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    host = args.host or cfg.host or "127.0.0.1"
+    host = _bare_host(args.host or cfg.host or "127.0.0.1")
     port = args.port or cfg.port or DEFAULT_PORT
-    url = f"http://localhost:{port}"
+    url = _local_url(host, port, "localhost")
 
     if not _port_free(host, port):
         # an earlier start may have fallen back to a later port: look for it on the whole fallback range
-        running = next((p for p in range(port, port + 30) if not _port_free(host, p) and _already_running(p)), None)
+        running = next((p for p in range(port, port + 30)
+                        if not _port_free(host, p) and _already_running(p, host)), None)
         if running is not None:
-            url = f"http://localhost:{running}"
+            url = _local_url(host, running, "localhost")
             print(f"{APP_NAME} is already running at {url} - opening it.")
             if not args.no_browser:
                 import webbrowser
                 webbrowser.open(url)
             return
+        message = strict_port_message(port)
+        if message:
+            print(message, file=sys.stderr, flush=True)
+            sys.exit(1)
         for candidate in range(port + 1, port + 30):
             if _port_free(host, candidate):
                 print(f"Port {port} is busy, using {candidate} instead.")
-                port, url = candidate, f"http://localhost:{candidate}"
+                port, url = candidate, _local_url(host, candidate, "localhost")
                 break
 
     from nicegui import app, ui
+
+    hostcheck.install(app, host)  # DNS rebinding: on loopback only loopback Host headers are answered
 
     from .ui import advisor_page, knowledge_page, recommend_page, runs_page, settings_page, theme  # noqa: F401
     from .ui import common
@@ -85,9 +143,9 @@ def main(argv: list[str] | None = None) -> None:
 
     print(f"\n  {APP_NAME} {__version__}")
     print(f"  Open {url} in your browser  (Ctrl+C to stop)\n")
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    if not hostcheck.is_loopback(host):
         print("  WARNING: listening on the network. Anyone who can reach this port can read your run folders "
-              "and start the AI helpers.\n")
+              "and start the AI helpers. The Host header check is off.\n")
 
     ui.run(
         host=host,

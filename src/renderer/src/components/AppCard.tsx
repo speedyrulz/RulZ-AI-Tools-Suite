@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Sparkles, Wrench } from 'lucide-react'
+import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Pin, Sparkles, Wrench } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
 import type { AppView } from '@shared/types'
 import { cn, formatVersion } from '../lib/format'
@@ -40,6 +40,12 @@ export function StatusBadge({ view, showNew = true }: { view: AppView; showNew?:
         <ArrowUpCircle className="size-3" /> Update {view.latest ? formatVersion(view.latest.version) : ''}
       </Badge>
     )
+  if (view.held)
+    return (
+      <Badge>
+        <Pin className="size-3" /> Held
+      </Badge>
+    )
   if (!i.managed)
     return (
       <Badge>
@@ -70,6 +76,11 @@ export function versionText(view: AppView): string {
   if (!view.installed) return view.latest?.label ?? ''
   if (!view.installed.version) return 'Installed'
   return view.installed.versionLabel ?? formatVersion(view.installed.version)
+}
+
+/** The installed version as text, or null when the install has none recorded (versionText says "Installed" then). */
+export function knownVersionText(view: AppView): string | null {
+  return view.installed?.version ? versionText(view) : null
 }
 
 /** Enter and Space open the card, as a click does. Keys pressed on a button inside it are that button's. */
@@ -195,7 +206,7 @@ export function AppRow({ view, onOpen, onInstall, showCategory = true, enterHint
       ) : (
         <span className="w-[128px] shrink-0 truncate text-right text-xs text-faint">{versionText(view)}</span>
       )}
-      <div className="flex w-[210px] shrink-0 justify-end">
+      <div className="flex min-w-[210px] shrink-0 justify-end">
         <AppActions view={view} onInstall={onInstall} compact />
       </div>
     </div>

@@ -4,6 +4,7 @@ import { familyLabel } from '../../lib/create'
 import { splitFile } from '../../lib/format'
 import { DEFAULT_STRENGTHS, MODE_LABELS, checkpointBase, effectiveCard, visibleGroups, type TestMode } from '../../lib/test-spec'
 import { useCatalog } from '../../stores/catalog'
+import { useRental } from '../../stores/rental'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { useTests } from '../../stores/tests'
 import { Button, Card, Checkbox, Field, Segmented, Select } from '../ui'
@@ -57,7 +58,8 @@ function CheckpointEditor() {
   const statuses = useServers((s) => s.statuses)
   const [hand, setHand] = useState(false)
   const recipe = recipes.find((r) => r.id === base?.recipeId)
-  const gpu = effectiveCard(card, servers, statuses)
+  const rental = useRental((s) => s.state?.rental ?? null)
+  const gpu = effectiveCard(card, servers, statuses, rental)
   const serverId = gpu === 'both' ? undefined : gpu
   const online = selectOnlineIds({ servers, statuses }).join(',')
 

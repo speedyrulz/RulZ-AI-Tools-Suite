@@ -41,7 +41,7 @@ function AnswerForm({ round }: { round: GuidedRound }) {
     <div className="space-y-4">
       {round.recap && (
         <div className="space-y-0.5">
-          <p className="text-[11px] font-semibold tracking-wide text-faint uppercase">Here is what I plan for this scene</p>
+          <p className="text-xs font-semibold text-faint">Here is what I plan for this scene</p>
           <p className="text-[13px]">{round.recap}</p>
         </div>
       )}

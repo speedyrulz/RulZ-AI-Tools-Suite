@@ -1,0 +1,80 @@
+name: Auto tag
+
+# Tags a release when a push to main changes a component's version (the components and their version files are in
+# .claude/ship.json): {id}-v{version} for an app, v{version} for the launcher, on the pushed commit. The tag then runs
+# apps.yml or release.yml, which build and publish the release, exactly as a hand-pushed tag does.
+#
+# A tag pushed with the workflow's GITHUB_TOKEN starts no push run (GitHub's rule), but a workflow_dispatch does, so
+# after pushing each tag this starts its release workflow on the tag (apps.yml for an app, release.yml for the
+# launcher). No personal token is needed. A source app's tag also needs app-branches.yml, which makes the source tag the
+# launcher's "Other versions" installs from, so that is started too, once, after the last tag.
+#
+# Run it by hand (Actions > Auto tag > Run workflow) with a before and after commit to tag a bump that was merged
+# before this workflow existed, e.g. before = <merge commit>^1, after = <merge commit>.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      before:
+        description: 'Commit to compare from (e.g. a merge commit followed by ^1)'
+        required: true
+      after:
+        description: 'Commit to compare to, and to tag'
+        required: true
+
+permissions:
+  contents: write
+  actions: write   # gh workflow run
+
+concurrency:
+  group: auto-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Find version bumps
+        id: find
+        env:
+          BEFORE: ${{ github.event_name == 'workflow_dispatch' && inputs.before || github.event.before }}
+          AFTER: ${{ github.event_name == 'workflow_dispatch' && inputs.after || github.sha }}
+        run: |
+          after=$(git rev-parse --verify "$AFTER^{commit}")
+          before=$BEFORE
+          if [ "$before" != "0000000000000000000000000000000000000000" ]; then before=$(git rev-parse --verify "$BEFORE^{commit}"); fi
+          git ls-remote --tags origin | sed 's#.*refs/tags/##; s#\^{}##' | sort -u > "$RUNNER_TEMP/tags.txt"
+          python3 .github/scripts/auto_tag.py "$before" "$after" --existing "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/new.txt"
+          echo "after=$after" >> "$GITHUB_OUTPUT"
+          echo "Tags to create:"; cat "$RUNNER_TEMP/new.txt"
+      - name: Push tags
+        env:
+          AFTER: ${{ steps.find.outputs.after }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s "$RUNNER_TEMP/new.txt" ] || { echo "No version changed."; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branches=no
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            git tag "$tag" "$AFTER"
+            # One tag per push: GitHub starts no workflows for a push of more than three tags at once.
+            git push origin "refs/tags/$tag"
+            # The launcher's tags are v{version}; every other tag is an app's.
+            if [[ "$tag" == v* ]]; then wf=release.yml; else wf=apps.yml; fi
+            gh workflow run "$wf" --ref "$tag"
+            # A source app (its tag prefix is in app-branches.yml's APPS list): its source tag is made there.
+            if grep -qE ":${tag%-v*}-v\s*$" .github/workflows/app-branches.yml; then branches=yes; fi
+            echo "- \`$tag\` on ${AFTER:0:7}, release started ($wf)" >> "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/new.txt"
+          # On main: it splits main's latest commit and makes every source tag that is missing.
+          if [ "$branches" = yes ]; then
+            gh workflow run app-branches.yml --ref main
+            echo "- source tags started (app-branches.yml)" >> "$GITHUB_STEP_SUMMARY"
+          fi

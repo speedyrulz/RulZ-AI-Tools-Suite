@@ -3,10 +3,16 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import socket
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+
+try:  # the route of POST /_rulz/quit reads its annotation from here
+    from starlette.requests import Request
+except ImportError:  # (NiceGUI, and with it Starlette, is not installed: the start says so)
+    Request = None  # type: ignore[assignment,misc]
 
 from . import APP_NAME, WEBUI_VERSION, settings, state, vastui
 from .vastui import is_local_viewer
@@ -109,13 +115,120 @@ def make_vast_ui(active: str = "", local: bool | None = None) -> vastui.VastUI |
     return vastui.VastUI(build_kit(active, local=local))
 
 
+def _own_process_alive(job) -> bool:
+    """True while a process this WebUI started for `job` is still running. A job found again from its record after a
+    restart is not counted: it is not a child of this process, so Quit would not end it."""
+    proc = getattr(job, "_proc", None) or getattr(job, "proc", None)
+    return proc is not None and proc.poll() is None
+
+
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
+def rulz_status() -> dict:
+    """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = work
+    this process started, which ending it would kill or cut off: a training run, a race, a dataset preparation, an
+    encode, a send to a vast.ai instance, Render on this PC, a Compare export (Keep this one), a Fleet download to this
+    computer. Runs on a vast.ai instance (the Fleet) and the waiting queue are not busy. Cheap and never raises:
+    whatever cannot be read counts as not busy."""
+    what: list[str] = []
+    try:
+        st = state.get()
+        for job, label in ((st.jobs, "A training run"), (st.race, "A race"), (st.prep, "A dataset preparation"),
+                           (st.encoder, "An encode"), (st.tryit, "A Try it render")):
+            if _own_process_alive(job):
+                what.append(label)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        mgr = getattr(vastui.SERVICES, "manager", None)
+        if mgr is not None and len(mgr.sends(active=True)) > 0:
+            what.append("A send to a vast.ai instance")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fleet_page = sys.modules.get(f"{__package__}.fleet_page")
+        helpers = getattr(fleet_page, "RENDER_HELPERS", None)
+        if helpers is not None and any(helpers.running(i) for i in list(helpers._procs)):
+            what.append("Render on this PC")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        compare_page = sys.modules.get(f"{__package__}.compare_page")
+        exports = getattr(compare_page, "exports_running", None)
+        if callable(exports) and exports() > 0:
+            what.append("A Compare export")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fleet = getattr(vastui.SERVICES, "fleet", None)  # only a Fleet already made: asking must not make one
+        downloads = getattr(fleet, "downloads", None)
+        if callable(downloads) and any(isinstance(e, dict) and e.get("state") not in ("done", "failed")
+                                       for e in list(downloads() or [])):
+            what.append("A Fleet download")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"busy": bool(what), "what": " and ".join(what), "urls": []}
+
+
 def register_pages() -> None:
     """Register the pages and routes with NiceGUI. Safe to call again after NiceGUI's globals were reset (the tests)."""
     from nicegui import app, ui
     from starlette.responses import RedirectResponse
 
     from . import (compare_page, dataset_page, fleet_page, monitor_page, player, rent_page, settings_page, train_page,
-                   wizard_page)
+                   tryit_page, wizard_page)
     from .jobs import list_runs
 
     if not hasattr(app.config, "reconnect_timeout"):
@@ -136,6 +249,7 @@ def register_pages() -> None:
     ui.page("/train")(train_page.build)
     ui.page("/monitor")(monitor_page.build)
     ui.page("/compare")(compare_page.build)
+    ui.page("/tryit")(tryit_page.build)
     ui.page("/rent")(rent_page.build)
     ui.page("/fleet")(fleet_page.build)  # MT 0.9.0: nothing of it on a vast.ai instance (fleet_page.build checks)
     ui.page("/settings")(settings_page.build)
@@ -144,6 +258,20 @@ def register_pages() -> None:
     @app.get(PING_PATH)
     def ping() -> dict:
         return {"app": APP_NAME, "version": WEBUI_VERSION}
+
+    @app.get("/_rulz/status")
+    def status() -> dict:
+        return rulz_status()
+
+    @app.post("/_rulz/quit")
+    def quit_route(request: Request):
+        return rulz_quit_answer(request, lambda: _quit_server())
+
+
+def _quit_server() -> None:
+    from nicegui import app
+
+    app.shutdown()
 
 
 def favicon() -> Path | None:
@@ -160,6 +288,12 @@ def _port_free(host: str, port: int) -> bool:
             return True
         except OSError:
             return False
+
+
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -202,7 +336,7 @@ def main(argv: list[str] | None = None) -> None:
         print("  WARNING: listening on the network. Anyone who can reach this port can start training runs on this "
               "computer and read its audio folders.\n")
     ui.run(host=args.host, port=args.port, title=APP_NAME, favicon=favicon(), dark=theme.saved_dark(), reload=False,
-           show=args.open, show_welcome_message=False, reconnect_timeout=10.0)
+           show=args.open and not background_mode(), show_welcome_message=False, reconnect_timeout=10.0)
 
 
 if __name__ == "__main__":

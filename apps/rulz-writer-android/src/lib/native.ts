@@ -7,22 +7,76 @@ import { Preferences } from '@capacitor/preferences'
 
 export const isNative = Capacitor.isNativePlatform()
 
-export async function loadPref<T>(key: string, fallback: T): Promise<T> {
-  try {
-    const raw = isNative ? (await Preferences.get({ key })).value : localStorage.getItem(key)
-    return raw ? (JSON.parse(raw) as T) : fallback
-  } catch {
-    return fallback
-  }
+const readRaw = async (key: string): Promise<string | null> => (isNative ? (await Preferences.get({ key })).value : localStorage.getItem(key))
+const writeRaw = async (key: string, raw: string): Promise<void> => {
+  if (isNative) await Preferences.set({ key, value: raw })
+  else localStorage.setItem(key, raw)
 }
 
-export async function savePref(key: string, value: unknown): Promise<void> {
-  const raw = JSON.stringify(value)
+/**
+ * Why a read gave the fallback although there may be something stored. `unreadable`: the value is damaged, and was put
+ * aside under a key of its own, so the key may be written again. `failed`: the phone did not give the value (or the
+ * damaged one could not be put aside): writing the key now would replace something that was never seen.
+ */
+export type PrefTrouble = 'unreadable' | 'failed'
+
+/** What can be used of a stored value. Not `sound`: something in it is not what it should be. */
+export type PrefCheck<T> = (value: unknown) => { value: T; sound: boolean }
+
+/**
+ * Reads a value; the fallback when there is none. `onTrouble` is told when the fallback does not mean "nothing
+ * stored": whoever keeps the only copy of something under the key has to know. A value that is not sound by `check` is
+ * put aside like one that can't be read at all, and what can be used of it is given.
+ */
+export async function loadPref<T>(key: string, fallback: T, onTrouble?: (why: PrefTrouble) => void, check?: PrefCheck<T>): Promise<T> {
+  let raw: string | null | undefined
   try {
-    if (isNative) await Preferences.set({ key, value: raw })
-    else localStorage.setItem(key, raw)
+    raw = await readRaw(key)
   } catch {
-    // Nothing else to try; the value lasts until the app closes.
+    onTrouble?.('failed')
+    return fallback
+  }
+  if (!raw) return fallback
+  let value = fallback
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    const found = check ? check(parsed) : { value: parsed as T, sound: true }
+    if (found.sound) return found.value
+    value = found.value
+  } catch {
+    // Not even JSON: the fallback.
+  }
+  // Keep what was there: the next save would overwrite it, and it may still be worth repairing by hand.
+  const kept = await putAside(key, raw)
+  onTrouble?.(kept ? 'unreadable' : 'failed')
+  return kept ? value : fallback
+}
+
+/** Keeps a damaged value under a key of its own, never over an earlier one. False when it could not be kept. */
+async function putAside(key: string, raw: string): Promise<boolean> {
+  try {
+    for (let n = 1; n <= 50; n++) {
+      const aside = n === 1 ? `${key}.corrupt` : `${key}.corrupt-${n}`
+      const there = await readRaw(aside)
+      // The same damage was put aside before (the app was closed before the key was written again).
+      if (there === raw) return true
+      if (there) continue
+      await writeRaw(aside, raw)
+      return true
+    }
+  } catch {
+    // Told below.
+  }
+  return false
+}
+
+/** Saves a value. Resolves false when it could not be kept (the value then lasts only until the app closes). */
+export async function savePref(key: string, value: unknown): Promise<boolean> {
+  try {
+    await writeRaw(key, JSON.stringify(value))
+    return true
+  } catch {
+    return false
   }
 }
 

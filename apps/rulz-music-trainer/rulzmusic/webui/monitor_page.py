@@ -21,11 +21,14 @@ from .widgets import card, page_title
 
 REMOTE_FILE = "remote.json"
 RUNS_SCAN_SECONDS = 5.0  # the run list is scanned (off the event loop) at most this often
+RACE_RESCAN_SECONDS = 15.0  # the folders next to a run are searched for its race at most this often
+SAMPLE_FILE_TRIES = 5  # a sample listed in status.json whose file is not there is looked for this many times
 SCORES_HINT = ("Small changes are normal: compare by ear. A step is worth keeping when drift rises clearly above its "
                "spread and nothing is flagged.")
-EXPORT_KEYS = ("delta", "lora", "peft_folder", "sa3_lora", "notice", "license")
+EXPORT_KEYS = ("delta", "lora", "peft_folder", "sa3_lora", "notice", "license", "workflow")
 EXPORT_LABELS = {
     "lora": "LoRA",
+    "workflow": "ComfyUI workflow",
     "peft_folder": "PEFT folder",
     "sa3_lora": "Stable Audio 3 LoRA",
     "notice": "Notice",
@@ -214,7 +217,7 @@ def fmt_pm(value, spread) -> str:
 
 
 def chart_options(losses: list, palette: dict[str, str]) -> dict:
-    """The loss chart: a thin accent line, grid lines in the border colour."""
+    """The loss chart: a thin line in chart-1 (data lines are never red), grid lines in the border colour."""
     axis = {"axisLine": {"lineStyle": {"color": palette["border"]}}, "axisLabel": {"color": palette["faint"]},
             "splitLine": {"lineStyle": {"color": palette["border"]}}, "nameTextStyle": {"color": palette["muted"]}}
     return {
@@ -224,13 +227,13 @@ def chart_options(losses: list, palette: dict[str, str]) -> dict:
                     "textStyle": {"color": palette["text"]}},
         "xAxis": {"type": "value", "name": "step", "nameLocation": "middle", "nameGap": 22, "min": 0, **axis},
         "yAxis": {"type": "value", "scale": True, **axis},
-        "series": [{"type": "line", "showSymbol": False, "data": losses, "lineStyle": {"width": 1.5, "color": palette["accent"]},
-                    "itemStyle": {"color": palette["accent"]}}],
+        "series": [{"type": "line", "showSymbol": False, "data": losses, "lineStyle": {"width": 1.5, "color": palette["chart1"]},
+                    "itemStyle": {"color": palette["chart1"]}}],
     }
 
 
 def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
-    """The style drift chart: an accent line per probe step, with the seed spread as a subtle band."""
+    """The style drift chart: a chart-1 line per probe step, with the seed spread as a subtle band."""
     axis = {"axisLine": {"lineStyle": {"color": palette["border"]}}, "axisLabel": {"color": palette["faint"]},
             "splitLine": {"lineStyle": {"color": palette["border"]}}, "nameTextStyle": {"color": palette["muted"]}}
     line: list = []
@@ -255,7 +258,7 @@ def drift_chart_options(summary: list, palette: dict[str, str]) -> dict:
         "yAxis": {"type": "value", "scale": True, **axis},
         "series": [
             {"type": "line", "name": "Style drift", "showSymbol": True, "data": line,
-             "lineStyle": {"width": 1.5, "color": palette["accent"]}, "itemStyle": {"color": palette["accent"]}},
+             "lineStyle": {"width": 1.5, "color": palette["chart1"]}, "itemStyle": {"color": palette["chart1"]}},
             {"type": "line", "name": "Spread low", "showSymbol": False, "stack": "band", "data": low,
              "lineStyle": hidden, "itemStyle": {"color": palette["border"]}},
             {"type": "line", "name": "Spread band", "showSymbol": False, "stack": "band", "data": band,
@@ -281,6 +284,19 @@ def read_remote(job_dir: str | Path | None) -> dict | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def exports_present(job_dir: Path, status: dict) -> set[str]:
+    """The export entries of status.json whose file exists. Only plain relative paths are looked up on disk: an
+    exists() on a share named in status.json would contact that server (see jobs.safe_relative). Blocks on a slow disk:
+    call it from a worker thread."""
+    raw = status.get("exports") if isinstance(status.get("exports"), dict) else {}
+    out: set[str] = set()
+    for k, v in raw.items():
+        rel = v.strip() if isinstance(v, str) else ""
+        if rel and safe_relative(rel) and (Path(job_dir) / rel).exists():
+            out.add(str(k))
+    return out
 
 
 def remote_tag(remote: dict | None) -> str:
@@ -484,21 +500,31 @@ async def sync_samples(job_dir: Path, status: dict, view: dict | None = None, sa
     job_dir = Path(job_dir)
     built = view["samples_built"] if view is not None else set()
     cards = view["step_cards"] if view is not None else {}
+    gen = view["samples_gen"] if view is not None else 0
     samples = [s for s in (status.get("samples") or []) if isinstance(s, dict)]
     accepted: list[Path] = []
     for s in sorted(samples, key=lambda s: (s.get("step", 0), str(s.get("name", "")))):
+        if view is not None and view["samples_gen"] != gen:  # the view was reset (another run): stop adding cards
+            return accepted
         key = (s.get("step"), s.get("name"))
         if key in built:
             continue
         rel = s.get("path")
         if not rel or not isinstance(rel, str) or not safe_relative(rel):
+            built.add(key)  # an unsafe path stays unsafe: handled, never looked at again
             continue
         wav = job_dir / rel
         try:
             wav.resolve().relative_to(job_dir.resolve())
         except (OSError, ValueError):
+            built.add(key)  # outside the run folder: handled
             continue
         if not wav.is_file():
+            if view is not None:  # the file may still be on its way: look a few more times, then give up on it
+                missing = view.setdefault("samples_missing", {})
+                missing[key] = missing.get(key, 0) + 1
+                if missing[key] >= SAMPLE_FILE_TRIES:
+                    built.add(key)
             continue
         built.add(key)
         accepted.append(wav)
@@ -555,7 +581,7 @@ def build_power_card() -> None:
                 (notify_ok if ok else notify_error)(msg)
                 refresh()
 
-            button("Arm", icon="bolt", on_click=arm, kind="primary").mark("power-arm")
+            button("Arm", icon="bolt", on_click=arm).mark("power-arm")  # the view's one primary is the Stop button
             button("Disarm", icon="block", on_click=disarm).mark("power-disarm")
         lines_box = ui.column().classes("w-full gap-1").mark("power-lines")
         cancel_box = ui.row().classes("w-full items-center")  # the Cancel button exists only while counting
@@ -603,7 +629,8 @@ def build() -> None:
     view: dict = {"dir": None, "samples_built": set(), "step_cards": {}, "chart_key": None, "cp_key": None,
                   "runs_key": None, "log": None, "samples_busy": False, "runs": None, "runs_at": float("-inf"),
                   "runs_busy": False, "scores_key": None, "scores_list": [], "probe_summary": [], "score_step": None,
-                  "race_key": None}
+                  "race_key": None, "samples_gen": 0, "samples_missing": {}, "tick_busy": False, "tick_again": False,
+                  "race_scan": {"job": None, "stamp": None, "at": float("-inf"), "dir": None}}
 
     def current_active_run() -> tuple[Path | None, bool]:
         if hasattr(state, "active_run"):
@@ -720,7 +747,8 @@ def build() -> None:
         # ------------------------------------------------------------------------------------------------------
         def reset_view(job_dir: Path | None) -> None:
             view.update(dir=job_dir, samples_built=set(), step_cards={}, chart_key=None, cp_key=None, log=None,
-                        scores_key=None, scores_list=[], probe_summary=[], score_step=None, ft_key=None)
+                        scores_key=None, scores_list=[], probe_summary=[], score_step=None, ft_key=None,
+                        samples_gen=view["samples_gen"] + 1, samples_missing={})  # a running sample builder stops
             ft_card.set_visibility(False)
             samples_box.clear()
             samples_hint.set_visibility(True)
@@ -912,22 +940,45 @@ def build() -> None:
                 direct = _read_race(job_dir)
                 if direct is not None:
                     return job_dir, direct
-                try:
-                    siblings = sorted(job_dir.parent.iterdir())
-                except OSError:
-                    siblings = []
-                for d in siblings:
-                    if not d.is_dir() or d.name.startswith("."):
-                        continue
-                    info = _read_race(d)
-                    if info is not None:
-                        runs = [r for r in (info.get("runs") or []) if isinstance(r, dict)]
-                        if any(_run_matches(r, job_dir) for r in runs):
-                            return d, info
+                d = sibling_race_dir(job_dir)
+                if d is not None:
+                    info = _read_race(d)  # the race's own file is read fresh; only which folder it is, is remembered
+                    runs = [r for r in ((info or {}).get("runs") or []) if isinstance(r, dict)]
+                    if info is not None and any(_run_matches(r, job_dir) for r in runs):
+                        return d, info
+                    view["race_scan"]["at"] = float("-inf")  # it is gone or no longer lists this run: search again
             return None, None
 
-        def sync_race(job_dir: Path | None) -> dict | None:
-            _, info = current_race(job_dir)
+        def sibling_race_dir(job_dir: Path) -> Path | None:
+            """The race folder next to `job_dir` that lists it as one of its runs. Reading every sibling's race.json
+            costs a lot with hundreds of run folders (and more on a network drive), so the answer is kept for the
+            run and searched again only when the output folder's listing changed or RACE_RESCAN_SECONDS passed."""
+            cache = view["race_scan"]
+            try:
+                stamp = job_dir.parent.stat().st_mtime_ns
+            except OSError:
+                stamp = None
+            if (cache["job"] == str(job_dir) and cache["stamp"] == stamp
+                    and time.monotonic() - cache["at"] < RACE_RESCAN_SECONDS):
+                return cache["dir"]
+            found = None
+            try:
+                siblings = sorted(job_dir.parent.iterdir())
+            except OSError:
+                siblings = []
+            for d in siblings:
+                if not d.is_dir() or d.name.startswith("."):
+                    continue
+                info = _read_race(d)
+                if info is not None:
+                    runs = [r for r in (info.get("runs") or []) if isinstance(r, dict)]
+                    if any(_run_matches(r, job_dir) for r in runs):
+                        found = d
+                        break
+            cache.update(job=str(job_dir), stamp=stamp, at=time.monotonic(), dir=found)
+            return found
+
+        def sync_race(job_dir: Path | None, info: dict | None) -> dict | None:
             if info is None:
                 race_card.set_visibility(False)
                 view["race_key"] = None
@@ -992,14 +1043,12 @@ def build() -> None:
                 for line in lines:
                     ui.label(line).classes("text-sm")
 
-        def sync_files(job_dir: Path, status: dict) -> None:
+        def sync_files(job_dir: Path, status: dict, present: set) -> None:
+            """`present`: which export entries exist on disk (looked up in the worker thread, see exports_present)."""
             cps = [str(c) for c in (status.get("checkpoints") or []) if c]
             raw_exports = status.get("exports") if isinstance(status.get("exports"), dict) else {}
             candidates = {str(k): str(v).strip() for k, v in raw_exports.items()
                           if isinstance(v, str) and v.strip()}
-            # Only plain relative paths are looked up on disk: an exists() on a share named in status.json would
-            # contact that server (see jobs.safe_relative). Other rows are still listed; open_path refuses them.
-            present = {k for k, rel in candidates.items() if safe_relative(rel) and (job_dir / rel).exists()}
             if present:
                 exports = {k: rel for k, rel in candidates.items() if k in present or not safe_relative(rel)}
             else:
@@ -1050,7 +1099,7 @@ def build() -> None:
                 view["runs_busy"] = False
                 view["runs_at"] = time.monotonic()
             try:
-                tick()  # show the result now rather than at the next second
+                await tick()  # show the result now rather than at the next second
             except Exception:  # noqa: BLE001 - the client may be gone
                 pass
 
@@ -1085,13 +1134,13 @@ def build() -> None:
                         if str(Path(r["path"])) != str(view["dir"]):
                             button("Open", icon="visibility", on_click=lambda p=r["path"]: open_run(p)).props("dense")
 
-        def open_run(path: str) -> None:
+        async def open_run(path: str) -> None:
             st.monitor_job = path
-            tick()
+            await tick()
 
-        def back_to_current() -> None:
+        async def back_to_current() -> None:
             st.monitor_job = ""
-            tick()
+            await tick()
 
         async def _confirm_stop_run(job_dir: Path) -> None:
             if await confirm("Stop this run?", "The trainer saves a checkpoint and exports the LoRA first, then ends. "
@@ -1105,8 +1154,27 @@ def build() -> None:
                         return
                     notify_ok("Stop requested: the trainer saves a checkpoint and exports first.")
                     return
-                request_stop(job_dir)
+                try:
+                    request_stop(job_dir)
+                except OSError as e:
+                    notify_error(f"Could not ask the run to stop: {e.strerror or e}")
+                    return
                 notify_ok("Stop requested: the trainer saves a checkpoint and exports first.")
+
+        async def _confirm_stop_local_race(race_mgr, was_running: bool) -> None:
+            if not await confirm("Stop the race?", "The current run saves and exports; the runs not started yet are "
+                                 "cancelled.", ok_label="Stop the race"):
+                return
+            still = callable(getattr(race_mgr, "is_running", None)) and race_mgr.is_running()
+            if was_running and not still:  # it ended while the dialog was open
+                notify_error("The race has already ended: nothing was stopped.")
+                return
+            try:
+                race_mgr.request_stop()
+            except OSError as e:
+                notify_error(f"Could not ask the race to stop: {e.strerror or e}")
+                return
+            notify_ok("Stop requested: the current run saves and ends, and the rest of the race is stopped.")
 
         async def _confirm_stop_remote_race(info: dict) -> None:
             if await confirm("Stop the whole race?", "The run that is training saves a checkpoint and exports the LoRA "
@@ -1188,9 +1256,7 @@ def build() -> None:
             race_running = bool(race_mgr is not None and callable(getattr(race_mgr, "is_running", None))
                                 and race_mgr.is_running())
             if race_mgr is not None and (race_running or (race_info is not None and is_current(job_dir))):
-                race_mgr.request_stop()
-                notify_ok("Stop requested: the current run saves and ends, and the rest of the race is stopped.")
-                return None
+                return _confirm_stop_local_race(race_mgr, race_running)
             if job_dir is None:
                 return None
             remote = read_remote(job_dir)
@@ -1199,18 +1265,65 @@ def build() -> None:
             return _confirm_stop_run(job_dir)
 
         # ------------------------------------------------------------------------------------------------------
-        def tick() -> None:
+        def gather() -> dict:
+            """Everything one tick reads from disk (status.json, remote.json, race files, the log, the exports), in one
+            go, in a worker thread: with many run folders or a slow drive these reads take long enough to freeze every
+            page if they run on the event loop."""
             job_dir = selected()
+            snap: dict = {"job_dir": job_dir, "active": current_active_run(), "race": (None, None),
+                          "remote_race": (None, None), "remote": None, "status": None, "running": False,
+                          "stoppable": False, "log": "", "present": set(), "is_current": False}
+            snap["race"] = current_race(job_dir)  # also with no run chosen: a race that runs is shown through its run
+            if job_dir is None:
+                return snap
+            snap["remote_race"] = remote_race_for(job_dir, st.output_root())  # MT 0.9.0: a race on vast.ai
+            rr_folder, rr_info = snap["remote_race"]
+            if rr_info is not None and rr_folder is not None and Path(job_dir) == rr_folder:
+                return snap  # the race's own folder: its card is the view (no run to read)
+            cur, running_now = snap["active"]
+            snap["is_current"] = bool(cur and Path(job_dir).resolve() == Path(cur).resolve() and running_now)
+            remote = read_remote(job_dir)
+            status = read_status(job_dir)
+            snap.update(remote=remote, status=status,
+                        running=snap["is_current"] or is_remote_running(job_dir, remote, status),
+                        stoppable=remote_stoppable(remote) if remote is not None else False,
+                        log=tail_lines(job_dir / LOG_FILE, 200))
+            if status:
+                snap["present"] = exports_present(job_dir, status)
+            return snap
+
+        async def tick() -> None:
+            """Read (worker thread), then draw. One tick runs at a time; a call that arrives meanwhile (a click on Open,
+            a finished scan) makes one more round run, so the page never shows an older read than the newest request."""
+            if view["tick_busy"]:
+                view["tick_again"] = True
+                return
+            view["tick_busy"] = True
+            try:
+                while True:
+                    view["tick_again"] = False
+                    chosen = st.monitor_job
+                    snap = await run.io_bound(gather)
+                    if chosen != st.monitor_job:  # another run was chosen while reading: read that one
+                        continue
+                    apply_tick(snap)
+                    if not view["tick_again"]:
+                        break
+            finally:
+                view["tick_busy"] = False
+
+        def apply_tick(snap: dict) -> None:
+            job_dir = snap["job_dir"]
             if job_dir != view["dir"]:
                 reset_view(job_dir)
-            race_info = sync_race(job_dir)
-            rr_folder, rr_info = remote_race_for(job_dir, st.output_root())  # MT 0.9.0: a race on vast.ai
+            race_info = sync_race(job_dir, snap["race"][1])
+            rr_folder, rr_info = snap["remote_race"]
             sync_remote_race(rr_folder, rr_info, job_dir)
             if rr_info is not None and rr_folder is not None and Path(job_dir) == rr_folder:
                 empty.set_visibility(False)  # the race's own folder: its card is the view (no run, no local race action)
                 live.set_visibility(False)
                 open_btn.set_visibility(True)
-                current_dir, _ = current_active_run()
+                current_dir, _ = snap["active"]
                 back_btn.set_visibility(bool(st.monitor_job and current_dir and Path(st.monitor_job) != Path(current_dir)))
                 job_name.set_text(rr_folder.name)
                 tag = remote_tag({"instance": rr_info.get("instance"), "label": "race"})
@@ -1224,23 +1337,23 @@ def build() -> None:
             empty.set_visibility(not has)
             live.set_visibility(has)
             open_btn.set_visibility(job_dir is not None)
-            current_dir, _ = current_active_run()
+            current_dir, _ = snap["active"]
             back_btn.set_visibility(bool(st.monitor_job and current_dir and Path(st.monitor_job) != Path(current_dir)))
             race_mgr = getattr(st, "race", None)
             race_running = bool(race_info is not None and race_mgr is not None
                                 and callable(getattr(race_mgr, "is_running", None)) and race_mgr.is_running())
             if job_dir is not None:
                 job_name.set_text(job_dir.name)
-                remote = read_remote(job_dir)
+                remote = snap["remote"]
                 tag = remote_tag(remote)
                 remote_label.set_text(tag)
                 remote_label.set_visibility(bool(tag))
-                status = read_status(job_dir)
-                running = is_current(job_dir) or is_remote_running(job_dir, remote, status)
+                status = snap["status"]
+                running = snap["running"]
                 name = display_state(status, running)
                 badge.set(name)
                 # a sent run's Stop shows only while the Fleet's record of it (by its entry) runs
-                can_stop = remote_stoppable(remote) if remote is not None else (running and name in ACTIVE_STATES)
+                can_stop = snap["stoppable"] if remote is not None else (running and name in ACTIVE_STATES)
                 stop_btn.set_visibility(can_stop or (race_running and not st.monitor_job))
                 if status:
                     update_progress(status, name)
@@ -1250,11 +1363,11 @@ def build() -> None:
                     if not view["samples_busy"] and len(view["samples_built"]) < len(status.get("samples") or []):
                         view["samples_busy"] = True
                         background_tasks.create(run_samples(job_dir, status), name="monitor-samples")
-                    sync_files(job_dir, status)
+                    sync_files(job_dir, status, snap["present"])
                 else:
                     step_label.set_text("Waiting for the trainer to write its first status...")
                     bar.set_value(0)
-                text = tail_lines(job_dir / LOG_FILE, 200)
+                text = snap["log"]
                 if text != view["log"]:
                     view["log"] = text
                     log_label.set_text(text)
@@ -1306,5 +1419,5 @@ def build() -> None:
         back_btn.on_click(back_to_current)
         open_btn.on_click(lambda: open_path(view["dir"], None) if view["dir"] else None)
         stop_btn.on_click(stop)
-        tick()
+        ui.timer(0.05, tick, once=True)  # the first look, as soon as the page is up
         ui.timer(1.0, tick)

@@ -55,6 +55,8 @@ export class QuantReportStore {
 
   /** Throws Error('That report is not known.') for an unknown or invalid id. */
   async get(id: string): Promise<{ meta: QuantReportMeta; report: QuantReport; mixes: QuantMix[] }> {
+    // Queued writes land first, so a reload never reads mixes older than a save that was handed over.
+    await this.queue.catch(() => undefined)
     const entry = await this.requireEntry(id)
     const mixes = await this.readMixes(id)
     return { meta: entry.meta, report: entry.report, mixes }

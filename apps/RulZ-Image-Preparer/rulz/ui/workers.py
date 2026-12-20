@@ -12,8 +12,9 @@ import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
 from .. import config, imageio
-from ..filters import ADJUSTMENTS, BEST, is_noop, process, process_cached
-from ..shadows import ShadowEdit
+from ..ai_jpeg import Cancelled
+from ..filters import ADJUSTMENTS, BEST, is_gray, process, process_cached
+from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
 
 
 
@@ -169,6 +170,36 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=()) -> list[Path]
     return paths
 
 
+def _plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None):
+    """(copy, img, shadow) for one picture of Save all: whether its file can be copied as it is, the decoded
+    picture (at COPY_CHECK_SIDE when it is only being checked for a copy), and the shadow areas to use.
+
+    A copy is right when nothing would change: no slider up (color noise removal doesn't count on a grayscale
+    picture, which has none), and no painted area left (one fully erased again doesn't count). Re-encoding
+    would only add loss and size."""
+    can = imageio.can_copy_unchanged(data)
+    others = any(settings.get(k, 0) > 0 for k in ADJUSTMENTS if k != "color")
+    color = settings.get("color", 0) > 0
+    painted = shadow is not None and shadow.active
+    copy = can and not others
+    # Only a picture that would be copied is decoded small. With color noise removal on, its grayscale
+    # decides, so a non-JPEG (which has no small decode) is decoded in full and used for the processing too.
+    small = COPY_CHECK_SIDE if copy and not (color and data[:2].tobytes() != b"\xff\xd8") else None
+    img = imageio.decode(data, name, small)
+    if copy and color and not is_gray(img):
+        copy = False
+    if painted:
+        h, w = imageio._full_size(data, img) or img.shape[:2]
+        f = min(1.0, MASK_MAX_SIDE / max(h, w))  # a mask of the picture's shape, small: not a full-size one
+        if not render_mask(shadow, max(1, round(h * f)), max(1, round(w * f)), feather=False).any():
+            shadow = None
+        elif copy:
+            copy = False
+    if small and not copy:
+        img = imageio.decode(data, name)
+    return copy, img, shadow
+
+
 class SaveAll(QThread):
     progress = Signal(int, str)  # pictures done so far, file name being started ("" at the end)
     finished_all = Signal(int, list)  # saved count, [(name, error)]
@@ -203,16 +234,18 @@ class SaveAll(QThread):
                 self.progress.emit(state["done"], src.name)
             try:
                 data = imageio.read(src)  # read once for the decoding, the checks and the copy
-                copy = is_noop(settings) and (shadow is None or not shadow.active) and imageio.can_copy_unchanged(data)
                 # Decoded also when it's copied, so a file that can't be read is reported, not copied; for
                 # that check a big JPEG is decoded at 1/8 size, several times faster.
-                img = imageio.decode(data, src.name, COPY_CHECK_SIDE if copy else None)
+                copy, img, shadow = _plan_save(data, src.name, settings, shadow)
                 if copy:
-                    data.tofile(str(dst))  # nothing to change: re-encoding would only add loss and size
-                else:
-                    imageio.save(dst, process(img, settings, self.mode, shadow=shadow), imageio.icc_profile(data))
+                    imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
+                else:  # with the color profile and the camera details (no GPS location, thumbnails...)
+                    imageio.save(dst, process(img, settings, self.mode, shadow=shadow, cancel=lambda: self._cancel),
+                                 imageio.icc_profile(data), imageio.camera_exif(data))
                 del img, data
                 ok = True
+            except Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
+                return
             except Exception as e:  # noqa: BLE001
                 ok = False
                 with lock:
@@ -221,6 +254,7 @@ class SaveAll(QThread):
                 state["done"] += 1
                 state["saved"] += ok
 
+        imageio.sweep_parts(dst for _, dst, _, _ in self.jobs)  # what a save killed mid-way left
         with ThreadPoolExecutor(self.workers()) as ex:
             list(ex.map(one, enumerate(self.jobs)))
         self.progress.emit(len(self.jobs), "")

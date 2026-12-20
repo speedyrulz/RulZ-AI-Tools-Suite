@@ -31,7 +31,7 @@ Double-click **`launch.bat`**. It builds the app first if needed. You can also d
 
 The app needs nothing beyond Windows 10/11 (.NET Framework 4.8 is built into Windows 10 version 1903 and later, and Windows 11). You can also run `bin\RulZ Image Tournament.exe` directly, or pass images and folders to it on the command line.
 
-Only one copy runs at a time. Starting it again while it's open (with **Send to**, a double-click, or files dropped on the `.exe`) brings the open window to the front and adds those images to its tournament.
+Only one copy runs at a time. Starting it again while it's open (with **Send to**, a double-click, or files dropped on the `.exe`) brings the open window to the front and adds those images to its tournament. This works from the first start too, while the app asks which look you want; images handed over then are kept on disk until they're in the saved tournament, so they aren't lost if the app is ended before its window appears. This also holds when the open copy runs as administrator. If the open window doesn't respond for a minute (for example while it moves a very large file to another drive), the new launch says so instead of opening a second window, since two windows would overwrite each other's saved tournament; try again a moment later.
 
 ## Install (optional)
 
@@ -42,6 +42,18 @@ Double-click **`install.bat`** to install the app for your user account. It does
 - adds a **Send to** shortcut, so you can right-click images or a folder and choose *Send to → RulZ Image Tournament*
 
 Run `install.bat` again to update the installed copy after changing the code. `uninstall.bat` removes the app and shortcuts, and asks before deleting your settings. It never touches your images or Losers folders.
+
+## Send the champion to Image Preparer
+
+When the tournament is decided, a **Send to Image Preparer** button appears beside **Show in Explorer**. It hands the
+champion picture to RulZ Image Preparer through the RulZ AI Tools Suite launcher: the launcher asks you first, then opens
+Image Preparer with the picture. The picture itself is not changed, moved or copied.
+
+The button shows only when the launcher has been run on this PC (its shortcut in `%APPDATA%\RulZ AI Tools Suite\send`) and
+nothing else is going on in the window. The app leaves a small request file in that folder's `requests` folder and asks
+Windows to open the launcher's shortcut; it never starts the launcher or another app itself. To use another folder (tests,
+a portable copy), set `RULZ_SEND_DIR`; set and blank, it turns Send to off. The rules are in the suite's
+`docs/send-to-contract.md`, and `build.ps1 -Test` runs the suite's shared test cases for them.
 
 ## Build
 
@@ -90,7 +102,7 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
   - *Delete permanently*. It asks you to confirm when you choose it, and again at the first pick after the app starts if it is still selected from last time.
   - *Leave in place*, if you only want to find a favorite
 - **Undo** works for *Move* and *Leave in place*, and moves the file back. Images you added after the pick stay in the tournament. Undo is disabled after recycling or deleting.
-- If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched.
+- If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched. On network drives that can't tell files apart this way, two images with the same name, size and date count as the same file, so such a loser is left in place too.
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
 - **Shuffle** randomizes the order of newly added images.
 - **Keep zoom** keeps the zoom and position from one match to the next. This is handy for comparing the same detail across a burst of similar shots.
@@ -100,7 +112,7 @@ The first time the app starts, it asks you to choose a look, Dark or Light. Clos
 
 ![The first-run "Choose your look" window](docs/screenshots/05-choose-your-look.png)
 
-Progress is saved a moment after every pick, and when the app closes. If the app is closed mid-tournament, it offers to resume the next time it starts (answering No there discards the saved tournament). If some of the images can't be found then (for example, a drive isn't connected yet), it says how many and asks before going on without them. If you answer No to that second question, the saved tournament is kept until you start a new one (adding images then asks before replacing it), so you can connect the drive and start the app again. Options are saved as soon as you change them (the Losers folder box when you leave it). Settings (including the look) and progress are stored in `%APPDATA%\RulZ Image Tournament`.
+Progress is saved a moment after every pick, and when the app closes. If saving fails (another program holds the file, or the folder is read-only or full), the app keeps trying and tells you once: after three failed tries in a row, or when you close it with the last save failed. If the app is closed mid-tournament, it offers to resume the next time it starts (answering No there discards the saved tournament). A pick whose losing image was already moved, recycled or deleted when the app ended (a Windows shutdown or crash before the save) is recorded when you resume, rather than reported as a missing image. If some of the images can't be found then (for example, a drive isn't connected yet), it says how many and asks before going on without them. If you answer No to that second question, the saved tournament is kept until you start a new one (adding images then asks before replacing it), so you can connect the drive and start the app again. A saved tournament is never deleted without you choosing it: if another program has the file open at startup, it is left alone for the next start, and if it is damaged (or was saved by a newer version of the app), it is kept next to it as `tournament.txt.unreadable-<date>` and the app tells you. Options are saved as soon as you change them (the Losers folder box when you leave it). Settings (including the look) and progress are stored in `%APPDATA%\RulZ Image Tournament`.
 
 To keep them somewhere else, set the `RULZ_TOURNAMENT_DATA` environment variable to a folder before starting the app. It then uses `<that folder>\RulZ Image Tournament` and leaves the normal settings and saved tournament alone. This is handy for testing or a portable copy, for example:
 
@@ -108,6 +120,31 @@ To keep them somewhere else, set the `RULZ_TOURNAMENT_DATA` environment variable
 set RULZ_TOURNAMENT_DATA=D:\Portable\TournamentData
 "RulZ Image Tournament.exe"
 ```
+
+## The new look (preview)
+
+The app is moving to the new RulZ look, one app at a time. Until it becomes the default, the old look opens and
+**Try the new UI** at the right end of its toolbar switches to the new one, at once: the tournament, the zoom and
+your options stay as they are. **Back to the old UI** in the new look's settings switches back. The choice is
+remembered.
+
+![The new look during a match](docs/screenshots/06-new-look-preview.png)
+
+In the new look:
+
+- A narrow bar on the left holds the RulZ mark, a ring with the share of matches decided, and **Help**, the theme
+  and **Settings** at its foot.
+- The header names the round and the match, says how many images and matches are left, and says plainly what
+  happens to the image you don't keep. **Add images**, **Add folder**, the view switch, **Fit** and **Undo** sit at
+  its right; in a narrow window they show only their icons, with tooltips.
+- **Keep left** and **Keep right** are under the images. They light up when you press their key.
+- **Settings** opens a panel with the loser choice (each explained), the Losers folder, *Include subfolders*,
+  *Shuffle*, *Keep zoom between matches*, the theme, a **page size** slider (75% to 110%, 90% until you choose another), **New tournament** and
+  **Back to the old UI**. **Help** lists the keys and how the bracket works. Esc closes either panel.
+- Questions (resume, missing images, deleting permanently) open in the app's own dialogs instead of Windows
+  message boxes, with clearer buttons such as **Resume** and **Start over**.
+
+The tournament, the keys and what happens to your files are the same in both looks.
 
 ## Supported formats
 
@@ -121,3 +158,17 @@ Open source under the [MIT License](LICENSE).
 
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
+
+The new look's icons are from [Lucide](https://lucide.dev) 0.544.0, drawn from their path data:
+
+> ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All
+> other copyright (c) for Lucide are held by Lucide Contributors 2022.
+>
+> Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+> granted, provided that the above copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING
+> ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+> DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+> WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
+> USE OR PERFORMANCE OF THIS SOFTWARE.

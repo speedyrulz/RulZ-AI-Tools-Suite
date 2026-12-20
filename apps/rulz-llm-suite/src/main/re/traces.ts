@@ -3,6 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import type { ApiReSession, ReExportOptions, ReExportResult, ReKind, ReSession, ReTraceInfo, WireMessage } from '@shared/types'
+import { describedTools } from '@shared/tools'
 import type { RecordedRound } from '../chat/service'
 import { writeTextAtomic } from '../util/jsonFile'
 
@@ -134,7 +135,8 @@ export class TraceStore {
       }
       const tools = { ...st.tools }
       let toolsChanged = false
-      for (const t of round.tools) {
+      // Tools described in the chat are not in the prompt's list, but tools.json keeps every definition the model was offered.
+      for (const t of [...round.tools, ...(round.offered ?? [])]) {
         const n = toolName(t)
         if (n && JSON.stringify(tools[n]) !== JSON.stringify(t)) {
           tools[n] = t
@@ -335,9 +337,10 @@ export function buildSample(
   })
   messages.push({ role: 'assistant', content: final.content, ...(final.reasoning ? { reasoning_content: final.reasoning } : {}) })
 
-  // The tools offered at the end, plus any the session called that were unloaded before then.
+  // The tools offered at the end, plus any the session called that were unloaded before then. A tool the chat described
+  // in a load result is not added: the model saw it there, not in the list at the start.
   const tools = [...request.tools]
-  const have = new Set(tools.map(toolName))
+  const have = new Set([...tools.map(toolName), ...describedTools(request.messages)])
   const called = new Set(messages.flatMap((m) => m.tool_calls?.map((c) => c.function.name) ?? []))
   for (const n of called) {
     if (!have.has(n) && toolsSeen[n]) {
@@ -359,7 +362,12 @@ export function scrub(text: string): string {
  * invalid "\u" escape behind.
  */
 export function sampleLine(sample: TrainingSample): string {
-  return JSON.stringify(sample, (_key, value: unknown) => (typeof value === 'string' ? scrub(value) : value))
+  return scrubbedLine(sample)
+}
+
+/** Any value as one JSON line, with email addresses replaced in its strings (the rule of sampleLine). */
+export function scrubbedLine(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => (typeof v === 'string' ? scrub(v) : v))
 }
 
 /** A session to export: a chat with its RE details, or an API session (`source` names the app). */

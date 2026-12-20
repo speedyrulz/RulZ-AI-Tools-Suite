@@ -1,0 +1,61 @@
+{
+ "1": {
+  "inputs": {
+   "image": "example.png"
+  },
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "Load Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "3": {
+  "inputs": {},
+  "class_type": "PreviewImage",
+  "_meta": {
+   "title": "Preview Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "5": {
+  "inputs": {
+   "text": "own text"
+  },
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "CLIP Text Encode (Prompt)",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "6": {
+  "inputs": {
+   "image": [
+    "1",
+    0
+   ]
+  },
+  "class_type": "ImageInvert",
+  "_meta": {
+   "title": "Invert Image Colors",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ },
+ "7": {
+  "inputs": {
+   "images": [
+    "6",
+    0
+   ]
+  },
+  "class_type": "PreviewImage",
+  "_meta": {
+   "title": "Preview Image",
+   "cnr_id": "comfy-core",
+   "ver": "0.48.0"
+  }
+ }
+}

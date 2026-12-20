@@ -1,0 +1,66 @@
+# RulZ Workflow to Bucket Helper
+
+A small web app that turns a ComfyUI workflow into a ready-to-download Hugging Face Storage Bucket for a cloud GPU pod.
+Upload a workflow JSON and type a bucket name. The app finds every model and custom node pack the workflow needs and
+builds a public bucket `<you>/<name>` with:
+
+- `ComfyUI/models/<folder>/<file>`: every model, in the folder its loader expects
+- `ComfyUI/user/default/workflows/<workflow>.json`: the workflow
+- `ComfyUI/custom_nodes/install_custom_nodes.sh`: clones every custom node pack and installs its requirements
+- `README.md`: the exact command to download the bucket into `/workspace/` and run the install script
+
+It runs on Windows and you use it in your browser. A ComfyUI inside WSL works too.
+
+## Recent versions
+
+- **0.2.0** (launcher 1.50.0): runs on Windows instead of inside WSL. Setup makes a Python environment in the app
+  folder, the ComfyUI folder is `C:\ai\ComfyUI` by default, and **Find** lists the ComfyUI folders on this PC,
+  including the RulZ ComfyUI Launcher's folders inside WSL. When a coding agent starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself.
+- **0.1.0**: first release in the suite (launcher 1.38.0). It is in the launcher's **ComfyUI** category,
+  installed from source.
+
+## Install and start
+
+It needs Python 3.10 or newer.
+
+1. In the launcher, open **RulZ Workflow to Bucket Helper** and press **Install**. Setup creates a Python environment
+   in the app folder (`.venv`) and installs what it needs.
+2. Press **Launch**. A console window starts the app and your browser opens <http://localhost:7865> once it
+   answers. Close the console window to stop it.
+
+`WF2BUCKET_PORT` changes the port.
+
+### Coming from 0.1.0 (the WSL version)
+
+- Log in to Hugging Face once on Windows (see Settings): the login made inside WSL is not seen from Windows.
+- Your ComfyUI inside WSL still works: press **Find**, or type `\\wsl.localhost\<distro>\home\<you>\ComfyUI`.
+  Reading and uploading through WSL is slower than from a Windows drive.
+- The old Python environment inside WSL is no longer used: remove it in WSL with `rm -rf ~/.venvs/comfy-wf2bucket`.
+
+## Settings
+
+- **ComfyUI folder**: `C:\ai\ComfyUI` by default, else `ComfyUI` in your home folder (`COMFYUI_DIR`, or the field
+  on the page). **Find** lists the ComfyUI folders on this PC, including the RulZ ComfyUI Launcher's folders inside
+  WSL (this can start WSL). A `ComfyUI_windows_portable` folder is read from its `ComfyUI` subfolder. The folder is
+  only read, never changed.
+- **Hugging Face login**: the token from `hf auth login` on Windows is used by default: run
+  `.venv\Scripts\hf.exe auth login` in the app folder once, or set `HF_TOKEN`. A token pasted into the page stays
+  in the browser and is never written to disk or logged by the app.
+- **Custom node versions** are read from each pack's `.git` folder, with Git or, without it, as plain text.
+- Only the app's own page can use it: other web pages cannot make it read a folder or build a bucket.
+
+## How it works
+
+1. **Analyze**: reads the workflow and finds its model files and custom node packs.
+2. **Candidates**: lists Hugging Face sources for every model, with size, downloads and whether it is gated. Only an
+   exact file name with the same size as your local file is picked for you; you confirm or change every row (copy
+   from Hugging Face, upload from your PC, or skip). **Verify SHA256** compares your local file with the one online.
+3. **Plan**: a dry run that shows every destination path, its source and the sizes. Nothing is written.
+4. **Build**: creates the bucket (it asks first if the bucket exists; nothing in a bucket is ever deleted) and copies
+   or uploads each item. Files of the same size already in the bucket are skipped, and one failing item does not stop
+   the others. Gated models need a licence tick per item.
+
+The bucket is **public**: anyone with its name can download what you put in it.
+
+[README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Workflow-to-Bucket-Helper/README.md#readme)

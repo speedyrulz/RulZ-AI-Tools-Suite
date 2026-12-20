@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
-from datetime import datetime
+from contextlib import nullcontext
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -25,21 +28,57 @@ _DATETIME_ORIGINAL = 36867
 _DATETIME_DIGITIZED = 36868
 _DATETIME = 306
 _ORIENTATION = 274
+_GPS_IFD = 0x8825
 
 
 class LoadedImage:
     """An image decoded (and EXIF-rotated) at reduced size."""
 
-    def __init__(self, image: Image.Image, full_size: tuple[int, int], taken_at: float | None):
+    def __init__(self, image: Image.Image, full_size: tuple[int, int], taken_at: float | None,
+                 position: tuple[float, float] | None = None):
         self.image = image
         self.full_size = full_size  # oriented size of the original file
         self.taken_at = taken_at
+        self.position = position    # (latitude, longitude) from its EXIF
 
     def bgr(self) -> np.ndarray:
         return np.ascontiguousarray(np.asarray(self.image)[:, :, ::-1])
 
 
-def load(path: str, max_side: int) -> LoadedImage:
+def _profile_to_srgb(im: Image.Image, icc: bytes) -> Image.Image:
+    """Convert from the photo's embedded colour profile to sRGB, from the picture's own mode (a CMYK photo must
+    go through its CMYK profile before it is turned into RGB). Transparency is kept for the white background that
+    comes after: a palette picture becomes RGBA first (its colours are RGB), RGBA goes through as RGBA, and a grey
+    picture with alpha has its alpha set aside while the grey goes through its profile. Best effort: the picture is
+    returned as it is (palette pictures as RGBA) when the profile is sRGB already, doesn't fit the mode or can't be
+    read."""
+    if im.mode in ("P", "PA"):
+        im = im.convert("RGBA")
+    if im.mode not in ("RGB", "RGBA", "CMYK", "L", "LA"):
+        return im
+    try:
+        import io
+
+        from PIL import ImageCms
+
+        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        if ImageCms.getProfileDescription(src).strip().lower().startswith("srgb"):
+            return im
+        dst = ImageCms.createProfile("sRGB")
+        if im.mode == "LA":
+            alpha = im.getchannel("A")
+            out = ImageCms.profileToProfile(im.convert("L"), src, dst, outputMode="RGB").convert("RGBA")
+            out.putalpha(alpha)
+            return out
+        mode = "RGBA" if im.mode == "RGBA" else "RGB"
+        return ImageCms.profileToProfile(im, src, dst, outputMode=mode)
+    except Exception:  # noqa: BLE001 - a broken profile must not stop the export
+        return im
+
+
+def load(path: str, max_side: int, srgb: bool = False) -> LoadedImage:
+    """Decode the photo (EXIF-oriented, RGB, at most ``max_side`` on the long side). ``srgb``: apply the embedded
+    colour profile first, on the photo's own mode (before any conversion to RGB)."""
     with Image.open(path) as im:
         w, h = im.size
         exif = im.getexif()
@@ -47,13 +86,17 @@ def load(path: str, max_side: int) -> LoadedImage:
         if orientation in (5, 6, 7, 8):
             w, h = h, w
         taken = _exif_date(exif)
+        position = _exif_position(exif)
         if getattr(im, "n_frames", 1) > 1:
             im.seek(0)
         if im.format in ("JPEG", "MPO"):  # MPO: JPEG with a second (3D / depth) frame, common from phones
             # Decode at a reduced scale – much faster for big camera files.
             im.draft("RGB", (max_side, max_side))
         im.load()
+        icc = im.info.get("icc_profile") if srgb else None
         im = ImageOps.exif_transpose(im)
+        if icc:
+            im = _profile_to_srgb(im, icc)
         if im.mode != "RGB":
             if im.mode in _HIGH_DEPTH:
                 im = _to_8bit(im)
@@ -66,7 +109,7 @@ def load(path: str, max_side: int) -> LoadedImage:
                 im = im.convert("RGB")
         if max(im.size) > max_side:
             im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        return LoadedImage(im, (w, h), taken)
+        return LoadedImage(im, (w, h), taken, position)
 
 
 _HIGH_DEPTH = ("I;16", "I;16L", "I;16B", "I;16N", "I", "F")
@@ -88,6 +131,46 @@ def _to_8bit(im: Image.Image) -> Image.Image:
     return Image.fromarray(gray, "L").convert("RGB")
 
 
+_EPOCH = datetime(1970, 1, 1)
+
+
+def _offset_seconds(month: int, day: int, hour: int, minute: int) -> float:
+    """This PC's UTC offset (local minus UTC) on that date and time of day, read from 1971, the earliest year
+    Windows answers for. An approximation for dates before 1970: today's time zone and daylight saving rules."""
+    try:
+        proxy = datetime(1971, month, min(day, 28) if month == 2 else day, hour, minute)
+        return (proxy - _EPOCH).total_seconds() - proxy.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return 0.0
+
+
+def local_timestamp(dt: datetime) -> float:
+    """Unix seconds for a naive local date and time, negative before 1970. ``datetime.timestamp()`` raises
+    OSError on Windows before 1970, so those dates are worked out by hand with this PC's UTC offset on the same
+    day of 1971 (see ``_offset_seconds``: not exact where the offset or daylight saving rules were different)."""
+    if dt >= datetime(1970, 1, 2):
+        return dt.timestamp()
+    return (dt - _EPOCH).total_seconds() - _offset_seconds(dt.month, dt.day, dt.hour, dt.minute)
+
+
+def local_datetime(ts: float) -> datetime:
+    """The naive local date and time of unix seconds ``ts``; unlike ``datetime.fromtimestamp`` it also works for
+    negative values (dates before 1970) on Windows. Raises ValueError/OverflowError for absurd values."""
+    if ts >= 86400:
+        return datetime.fromtimestamp(ts)
+    utc = _EPOCH + timedelta(seconds=ts)
+    return utc + timedelta(seconds=_offset_seconds(utc.month, utc.day, utc.hour, utc.minute))
+
+
+def read_taken_at(path: str) -> float | None:
+    """The date the photo was taken, from the EXIF in the file now (None: no date in it, or it can't be read)."""
+    try:
+        with Image.open(path) as im:
+            return _exif_date(im.getexif())
+    except Exception:  # noqa: BLE001 - not a picture any more, unreadable: no date
+        return None
+
+
 def _exif_date(exif) -> float | None:
     values = []
     try:
@@ -102,11 +185,82 @@ def _exif_date(exif) -> float | None:
         try:
             s = str(v).strip().replace("\x00", "")[:19]
             dt = datetime.strptime(s, "%Y:%m:%d %H:%M:%S")
-            if dt.year > 1900:
-                return dt.timestamp()
+            if dt.year >= 1800 and not _placeholder(dt):
+                return local_timestamp(dt)
         except (ValueError, OverflowError, OSError):
             continue
     return None
+
+
+def _placeholder(dt: datetime) -> bool:
+    """The "no date" of some programs (day zero of their calendars), which nobody took a photo on."""
+    return (dt.year, dt.month, dt.day) == (1899, 12, 30) or dt == datetime(1900, 1, 1)
+
+
+def _exif_position(exif) -> tuple[float, float] | None:
+    """(latitude, longitude) in degrees from the photo's GPS data; None when there is none or it makes no sense.
+    0, 0 is what cameras write without a fix, not a place."""
+    try:
+        gps = exif.get_ifd(_GPS_IFD)
+        lat = _degrees(gps.get(2), gps.get(1), "S", 90)
+        lon = _degrees(gps.get(4), gps.get(3), "W", 180)
+    except Exception:  # noqa: BLE001 - damaged GPS data: no position
+        return None
+    if lat is None or lon is None or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+        return None
+    return lat, lon
+
+
+def _degrees(value, ref, negative: str, limit: int) -> float | None:
+    if value is None:
+        return None
+    parts = [float(v) for v in value]
+    if not 1 <= len(parts) <= 3 or any(not math.isfinite(p) or p < 0 for p in parts):
+        return None
+    deg = sum(p / 60 ** n for n, p in enumerate(parts))
+    if deg > limit:
+        return None
+    if isinstance(ref, bytes):
+        ref = ref.decode("ascii", "ignore")
+    return -deg if str(ref or "").strip("\x00 ").upper().startswith(negative) else deg
+
+
+# ---- what a picture looks like (for look-alike photos, see duplicates.py) --------------------------------------------
+_HASH_SIDE = 32
+_PLAIN = 8.0  # grey levels left once a smooth gradient is taken away: a clear sky has 0 to 7, photos 11 and up
+
+
+def _hash_tables():
+    n = _HASH_SIDE
+    k = np.arange(n)
+    dct = np.cos(np.pi * (2 * k[None, :] + 1) * k[:, None] / (2 * n))
+    # the 64 slowest waves across the picture, without the flat one (its brightness)
+    waves = sorted(((u, v) for u in range(n) for v in range(n) if u or v),
+                   key=lambda t: (t[0] ** 2 + t[1] ** 2, t))[:64]
+    y, x = np.mgrid[0:n, 0:n]
+    plane, _ = np.linalg.qr(np.stack([np.ones(n * n), x.ravel(), y.ravel()], 1).astype(np.float64))
+    return dct, np.array([w[0] for w in waves]), np.array([w[1] for w in waves]), plane
+
+
+_DCT, _WAVE_U, _WAVE_V, _PLANE = _hash_tables()
+
+
+def look_hashes(img: Image.Image) -> tuple[int | None, int | None]:
+    """Two 64-bit hashes of what the picture looks like, as signed integers (SQLite's): which of its 64 slowest waves
+    are strong (pHash), and where it gets brighter from left to right (dHash). A resized, recompressed or slightly
+    brighter copy differs in a few bits. (None, None) for a picture too plain to compare: a wall, a clear sky."""
+    gray = img.convert("L")
+    small = np.asarray(gray.resize((_HASH_SIDE, _HASH_SIDE), Image.Resampling.BOX), dtype=np.float64)
+    flat = small.ravel()
+    if float((flat - _PLANE @ (_PLANE.T @ flat)).std()) < _PLAIN:
+        return None, None
+    waves = (_DCT @ small @ _DCT.T)[_WAVE_U, _WAVE_V]
+    steps = np.asarray(gray.resize((9, 8), Image.Resampling.BOX), dtype=np.int16)
+    return _signed64(waves > np.median(waves)), _signed64((steps[:, 1:] > steps[:, :-1]).ravel())
+
+
+def _signed64(bits: np.ndarray) -> int:
+    return int.from_bytes(np.packbits(bits).tobytes(), "big", signed=True)
 
 
 def save_thumbnail(img: Image.Image, dest: Path) -> None:
@@ -143,12 +297,14 @@ def save_crop(crop: Image.Image, dest: Path) -> None:
     crop.save(dest, "JPEG", quality=88)
 
 
-def fingerprint(path: str, size: int) -> str:
-    """Cheap content fingerprint used to recognise moved/renamed files."""
+def fingerprint(file: str | BinaryIO, size: int) -> str:
+    """Cheap content fingerprint used to recognise moved/renamed files; "" when it can't be read. ``file`` is a path,
+    or a file open for reading, which stays open."""
     h = hashlib.blake2b(digest_size=12)
     h.update(str(size).encode())
     try:
-        with open(path, "rb") as f:
+        with nullcontext(file) if hasattr(file, "read") else open(file, "rb") as f:
+            f.seek(0)
             h.update(f.read(65536))
             if size > 131072:
                 f.seek(-65536, os.SEEK_END)

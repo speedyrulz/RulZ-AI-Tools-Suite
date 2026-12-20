@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
+import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { fakeToolConfig } from '../helpers/fakeTools'
@@ -68,7 +69,7 @@ beforeAll(async () => {
   const electronPath = (await import('electron')).default as unknown as string
   app = await electron.launch({
     executablePath: electronPath,
-    args: [appRoot],
+    args: [...windowArgs(), appRoot],
     env: {
       ...process.env,
       RULZ_AGENT_USER_DATA: userData,
@@ -78,7 +79,7 @@ beforeAll(async () => {
       ELECTRON_RENDERER_URL: ''
     }
   })
-  page = await app.firstWindow()
+  page = await firstWindow(app)
 })
 
 afterAll(async () => {
@@ -158,6 +159,9 @@ describe('RulZ Coding Agent', () => {
   })
 
   it('stops while the model is generating', async () => {
+    // "Fixed it." shows before that task has ended (it still looks at the files); a message sent before then becomes
+    // a note for it ("Not sent, because the task ended first") instead of a new task. Wait until it has ended.
+    await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'hidden', timeout: 30_000 })
     const box = page.getByRole('textbox', { name: 'What should I build or change?' })
     await box.fill('Do something slow')
     await box.press('Enter')
@@ -167,7 +171,7 @@ describe('RulZ Coding Agent', () => {
 
   it('undoes the last task, then goes back past two tasks from History', async () => {
     // The stopped task made no changes; undo it with the button.
-    await page.getByRole('button', { name: 'Undo last task' }).click()
+    await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
     await page.getByText(/^Undone: "Do something slow"/).waitFor()
 
@@ -198,6 +202,8 @@ describe('RulZ Coding Agent', () => {
   it('shows the Memory meter, keeps notes and instructions, and packages the app with "Share my app"', async () => {
     // 3000 cached + 1000 new prompt tokens + 96 written, of a 64K context.
     await page.getByRole('meter', { name: 'Memory 6% full' }).waitFor()
+    // Only that it is there: opening it would run the real GitHub CLI, which tests never do (see tests/github.test.ts).
+    await page.getByRole('button', { name: 'Save to GitHub' }).waitFor()
 
     await page.getByRole('button', { name: 'Notes' }).click()
     await page.getByRole('textbox', { name: 'Things to always remember' }).fill('Use blue, not purple.')
@@ -231,6 +237,30 @@ describe('RulZ Coding Agent', () => {
       .poll(() => mock.loadConfigPosts)
       .toEqual([{ config: { contextLength: 32768, splitMode: 'custom', tensorSplit: '50,50', draftTokens: 3 }, reload: true }])
     await page.screenshot({ path: join(shots, '6-model-settings.png') })
+
+    // "Fill GPU n first": chosen per GPU, with a limit, and shown again after saving.
+    const split = page.getByRole('combobox', { name: 'GPU split' })
+    await expect
+      .poll(() => split.locator('option').allInnerTexts())
+      .toEqual(['All, automatically', 'One GPU only', 'Fill GPU0 first: RTX 4090', 'Fill GPU1 first: RTX 3090', 'Custom split'])
+    await split.selectOption({ label: 'Fill GPU1 first: RTX 3090' })
+    await page.getByText('9 layers on GPU0, 40 on GPU1').waitFor()
+    const limit = page.getByRole('spinbutton', { name: 'Most VRAM to use on GPU1 (GB)' })
+    expect(await limit.inputValue()).toBe('')
+    expect(await limit.getAttribute('placeholder')).toBe('Auto')
+    await limit.fill('12.5')
+    await page.getByText('29 layers on GPU0, 20 on GPU1').waitFor()
+    await page.screenshot({ path: join(shots, '6-model-fill-gpu.png') })
+    await page.getByRole('button', { name: 'Save and restart model' }).click()
+    await expect.poll(() => mock.loadConfigPosts[1]).toEqual({ config: { splitMode: 'fill', mainGpu: 1, fillLimitGb: 12.5 }, reload: true })
+    await page.getByRole('button', { name: 'Cancel', exact: true }).waitFor({ state: 'detached' })
+    expect(await split.inputValue()).toBe('fill:1')
+    expect(await limit.inputValue()).toBe('12.5')
+    // Emptying the limit goes back to Auto.
+    await limit.fill('')
+    await limit.press('Enter')
+    await page.getByRole('button', { name: 'Save and restart model' }).click()
+    await expect.poll(() => mock.loadConfigPosts[2]).toEqual({ config: { fillLimitGb: null }, reload: true })
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Change the AI model' }).click()
     await page.getByRole('menuitem', { name: 'Model settings…' }).waitFor()

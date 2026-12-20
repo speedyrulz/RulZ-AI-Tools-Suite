@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<input id="todo-input" placeholder="New to-do">
+<button id="add-btn">Add</button>
+<ul id="list"></ul>
+<p id="count">Items: 0</p>
+<script>
+const items = []
+const list = document.getElementById('list')
+function render() {
+  list.replaceChildren()
+  items.forEach((text, i) => {
+    const li = document.createElement('li')
+    const span = document.createElement('span')
+    span.textContent = text
+    const b = document.createElement('button')
+    b.textContent = 'Remove'
+    b.onclick = () => { items.splice(i, 1); render() }
+    li.append(span, ' ', b)
+    list.append(li)
+  })
+  document.getElementById('count').textContent = 'Items: ' + items.length
+}
+document.getElementById('add-btn').onclick = () => {
+  const input = document.getElementById('todo-input')
+  const text = input.value.trim()
+  if (text) items.push(text)
+  input.value = ''
+  render()
+}
+render()
+</script>
+</body>
+</html>

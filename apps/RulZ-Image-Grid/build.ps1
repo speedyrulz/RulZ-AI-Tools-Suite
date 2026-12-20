@@ -30,25 +30,31 @@ $refs = @(
     "$fw\System.dll", "$fw\System.Core.dll", "$fw\System.Xaml.dll",
     "$wpf\WindowsBase.dll", "$wpf\PresentationCore.dll", "$wpf\PresentationFramework.dll"
 ) | ForEach-Object { "-r:$_" }
-$sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object { $_.FullName }
+# src\OldUi and src\NewUi hold the two looks while the new one is a preview.
+$sources = Get-ChildItem (Join-Path $root 'src') -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
 $exe = Join-Path $out 'RulZ Image Grid.exe'
-
-if ($Test) {
-    $testExe = Join-Path $out 'ImageGridTests.exe'
-    & $csc -nologo -target:exe -platform:anycpu -optimize+ -langversion:latest -main:ImageGridTests `
-        "-out:$testExe" $refs $sources (Join-Path $root 'tests\ImageGridTests.cs')
-    if ($LASTEXITCODE -ne 0) { throw "Test build failed ($LASTEXITCODE)" }
-    & $testExe
-    if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)" }
-}
 
 $assets = Join-Path $root 'assets'
 $resources = @(
     "-resource:$(Join-Path $root 'src\Theme.xaml'),RulZ.ImageGrid.Theme.xaml",
+    "-resource:$(Join-Path $root 'src\NewUi\NewTheme.xaml'),RulZ.ImageGrid.NewTheme.xaml",
+    "-resource:$assets\mark.png,RulZ.ImageGrid.mark.png",
+    "-resource:$assets\mark-light.png,RulZ.ImageGrid.mark-light.png",
     "-resource:$assets\logo.png,RulZ.ImageGrid.logo.png",
     "-resource:$assets\logo-light.png,RulZ.ImageGrid.logo-light.png",
     "-resource:$assets\app.ico,RulZ.ImageGrid.app.ico"
 )
+
+if ($Test) {
+    # Every file in tests\ is compiled in, with the app's resources, so the window tests can load the theme.
+    $testExe = Join-Path $out 'ImageGridTests.exe'
+    $testSources = Get-ChildItem (Join-Path $root 'tests') -Filter *.cs | ForEach-Object { $_.FullName }
+    & $csc -nologo -target:exe -platform:anycpu -optimize+ -langversion:latest -main:ImageGridTests `
+        "-out:$testExe" $resources $refs $sources $testSources
+    if ($LASTEXITCODE -ne 0) { throw "Test build failed ($LASTEXITCODE)" }
+    & $testExe
+    if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)" }
+}
 
 & $csc -nologo -target:winexe -platform:anycpu -optimize+ -langversion:latest `
     "-out:$exe" "-win32manifest:$(Join-Path $root 'src\app.manifest')" "-win32icon:$assets\app.ico" `

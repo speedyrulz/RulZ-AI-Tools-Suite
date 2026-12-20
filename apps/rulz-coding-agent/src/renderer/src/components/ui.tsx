@@ -3,7 +3,7 @@ import * as Menu from '@radix-ui/react-dropdown-menu'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
 import { X } from 'lucide-react'
-import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { cn } from '../lib/format'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger'
@@ -309,21 +309,60 @@ export function NumberInput({
   className?: string
   label?: string
 }) {
+  // The text being typed. null means "show the value prop". While typing, onChange is called only for numbers
+  // inside [min, max]; the rest is committed on blur or Enter (empty = null, out of range = clamped, junk = reverted).
+  const [draft, setDraft] = useState<string | null>(null)
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  // While the box has focus, a value coming back from an earlier keystroke's save (1 while 15 is typed) must not
+  // replace the text being typed; blur or Enter commits the draft.
+  const focusedRef = useRef(false)
+  useEffect(() => {
+    const d = draftRef.current
+    if (d === null || focusedRef.current) return
+    const same = d.trim() === '' ? value === null : Number(d) === value
+    if (!same) setDraft(null)
+  }, [value])
+  const inRange = (n: number) => (min === undefined || n >= min) && (max === undefined || n <= max)
+  const commit = (el: HTMLInputElement) => {
+    const text = draftRef.current
+    setDraft(null)
+    if (text === null || el.validity.badInput) return
+    if (text.trim() === '') {
+      if (value !== null) onChange(null)
+      return
+    }
+    const n = Number(text)
+    if (!Number.isFinite(n)) return
+    const clamped = Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n))
+    if (clamped !== value) onChange(clamped)
+  }
   return (
     <Input
       type="number"
       aria-label={label}
       className={cn('h-7.5 w-24 text-right tabular-nums', className)}
-      value={value ?? ''}
+      value={draft ?? value ?? ''}
       placeholder={placeholder}
       min={min}
       max={max}
       step={step}
       onChange={(e) => {
         const raw = e.target.value
-        if (raw === '') return onChange(null)
+        setDraft(raw)
+        if (raw === '') return
         const n = Number(raw)
-        if (Number.isFinite(n)) onChange(n)
+        if (Number.isFinite(n) && inRange(n)) onChange(n)
+      }}
+      onFocus={() => {
+        focusedRef.current = true
+      }}
+      onBlur={(e) => {
+        focusedRef.current = false
+        commit(e.currentTarget)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit(e.currentTarget)
       }}
     />
   )

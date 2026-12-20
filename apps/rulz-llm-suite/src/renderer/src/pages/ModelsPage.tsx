@@ -1,23 +1,26 @@
-import { Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Play, RefreshCw, Repeat, Search, Tag, Trash2 } from 'lucide-react'
+import { ArrowUpCircle, Cloud, Ellipsis, Eye, FilterX, FolderOpen, FolderSearch, Gauge, Globe, Minimize2, Play, RefreshCw, Repeat, Search, Tag, Trash2, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { adapterChoices } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { displayName, labelOf } from '@shared/modelLabels'
+import { qualityLine, type QualityMeasurement } from '@shared/quality'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { AdapterConvertDialog } from '../components/models/AdapterConvertDialog'
 import { BenchmarkView } from '../components/models/BenchmarkView'
+import { QuantizeDialog } from '../components/models/QuantizeDialog'
 import { EstimateView, useEstimate } from '../components/models/EstimateView'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { ColorDot, FilterSelect, LabelEditor, TagBadges } from '../components/models/ModelLabels'
 import { ModeDefaultsEditor, type ModeScope } from '../components/models/ModeDefaultsEditor'
 import { Badge, Button, Dialog, DropdownMenu, IconButton, Input, type MenuItem } from '../components/ui'
-import { errorMessage, invoke } from '../lib/api'
+import { errorMessage, invoke, on } from '../lib/api'
 import { badgesFor, priceLine, priceShort } from '../lib/cloud'
-import { cn, formatBytes, formatTokens } from '../lib/format'
+import { cn, formatBytes, formatTokens, relativeTime } from '../lib/format'
 import { activeFilterCount, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../lib/modelFilters'
 import { useApp } from '../stores/app'
 import { useModels } from '../stores/models'
+import { updateSummary, useModelUpdates } from '../stores/modelUpdates'
 
 type SortKey = 'name' | 'size' | 'modified'
 
@@ -41,9 +44,16 @@ export function ModelsPage() {
   const [trashTarget, setTrashTarget] = useState<ModelEntry | null>(null)
   const [adapterTrash, setAdapterTrash] = useState<AdapterEntry | null>(null)
   const [convertOpen, setConvertOpen] = useState(false)
+  /** The quantize dialog: open, with the model it was opened for (0.79.0). */
+  const [quantize, setQuantize] = useState<{ modelId: string | null } | null>(null)
   const [benchId, setBenchId] = useState<string | null>(null)
   // Set by "Edit label…": the details panel opens with the label's name field focused.
   const [labelFocus, setLabelFocus] = useState(0)
+  const updates = useModelUpdates((s) => s.report)
+  const checkUpdates = useModelUpdates((s) => s.check)
+  useEffect(() => void useModelUpdates.getState().init(), [])
+  const updateOf = (id: string) => updates.models.find((u) => u.modelId === id)
+  const updateCount = updates.models.filter((u) => u.state === 'updated').length
 
   const list = useMemo(() => {
     const filtered = models.filter((m) => matchesSearch(m, query, labels) && passesFilters(m, filters, labels))
@@ -78,6 +88,7 @@ export function ModelsPage() {
           <div className="min-w-0 flex-1">
             <h1 className="font-[family-name:var(--font-display)] text-base font-semibold">My Models</h1>
             <div className="truncate text-xs text-muted">
+              {updateCount > 0 && <span className="text-accent-text">{updateCount} update{updateCount === 1 ? '' : 's'} on Hugging Face · </span>}
               {localModels.length} models · {formatBytes(totalSize)}{models.length - cloudCount > localModels.length ? ` · ${models.length - cloudCount - localModels.length} on vast.ai` : ''}{cloudCount > 0 ? ` · ${cloudCount} at OpenRouter` : ''} · <span className="font-mono">{settings?.modelsDir}</span>
             </div>
           </div>
@@ -95,6 +106,17 @@ export function ModelsPage() {
           </Button>
           <Button size="sm" onClick={() => setConvertOpen(true)}>
             <Repeat size={14} /> Convert PEFT adapter
+          </Button>
+          <Button size="sm" onClick={() => setQuantize({ modelId: null })}>
+            <Minimize2 size={14} /> Quantize
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void checkUpdates()}
+            disabled={updates.running}
+            title={updates.checkedAt ? `Last checked ${relativeTime(updates.checkedAt)}` : 'Compares your models with their Hugging Face repositories'}
+          >
+            <ArrowUpCircle size={14} className={updates.running ? 'animate-pulse' : undefined} /> {updates.running ? 'Checking…' : 'Check for updates'}
           </Button>
           <Button size="sm" onClick={() => void doRescan()} disabled={scanning}>
             <RefreshCw size={14} className={scanning ? 'animate-spin' : undefined} /> Rescan
@@ -138,7 +160,7 @@ export function ModelsPage() {
             <div className="py-16 text-center text-sm text-muted">No .gguf models found in this folder.</div>
           ) : (
             <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
-              <thead className="sticky top-0 z-10 bg-bg text-left text-[11px] text-faint uppercase">
+              <thead className="sticky top-0 z-10 bg-bg text-left text-xs text-faint">
                 <tr>
                   <th className="border-b border-border py-2 pl-3 font-medium">Model</th>
                   <th className="w-28 border-b border-border py-2 font-medium">Architecture</th>
@@ -148,7 +170,7 @@ export function ModelsPage() {
                   <th className="w-20 border-b border-border py-2 text-right font-medium">Size</th>
                   <th className="w-28 border-b border-border py-2" />
                 </tr>
-                <tr className="normal-case">
+                <tr>
                   <th className="border-b border-border py-1.5 pr-3 pl-3 font-normal">
                     <div className="flex gap-1">
                       {/* Only where the models differ (a filter that is set always shows, to clear it). */}
@@ -205,14 +227,29 @@ export function ModelsPage() {
                     <Fragment key={m.id}>
                     {firstCloud && (
                       <tr>
-                        <td colSpan={7} className="border-b border-border pt-5 pb-2 pl-3 text-[11px] font-semibold tracking-wide text-faint uppercase">
-                          OpenRouter <span className="font-normal normal-case tabular-nums">· {cloudCount}</span>
+                        <td colSpan={7} className="border-b border-border pt-5 pb-2 pl-3 text-xs font-semibold text-faint">
+                          OpenRouter <span className="font-normal tabular-nums">· {cloudCount}</span>
                         </td>
                       </tr>
                     )}
                     <tr
                       onClick={() => setSelectedId(m.id)}
-                      className={cn('group cursor-default', selectedId === m.id ? 'bg-accent-soft/50' : 'hover:bg-hover/50')}
+                      // Keyboard: Tab reaches each row, Enter or Space opens its details (the mouse does it with a click).
+                      tabIndex={0}
+                      aria-current={selectedId === m.id ? 'true' : undefined}
+                      aria-label={`${label?.name || m.name}: show details and settings`}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setSelectedId(m.id)
+                        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                          e.preventDefault()
+                          const row = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.currentTarget.previousElementSibling
+                          ;(row instanceof HTMLTableRowElement && row.tabIndex === 0 ? row : null)?.focus()
+                        }
+                      }}
+                      className={cn('group cursor-default focus-visible:outline-offset-[-2px]', selectedId === m.id ? 'bg-accent-soft/50' : 'hover:bg-hover/50')}
                     >
                       <td className="border-b border-border py-2 pr-3 pl-3">
                         <div className="flex items-center gap-1.5">
@@ -221,7 +258,7 @@ export function ModelsPage() {
                             {label?.name || m.name}
                           </span>
                           <TagBadges label={label} max={3} />
-                          {(m.mmproj || m.cloud?.info.vision) && <Eye size={12} className="shrink-0 text-accent" aria-label="Vision" />}
+                          {(m.mmproj || m.cloud?.info.vision) && <Eye size={12} className="shrink-0 text-muted" aria-label="Takes images" />}
                           {m.cloud && (
                             <Badge>
                               <Globe size={11} /> OpenRouter
@@ -234,9 +271,21 @@ export function ModelsPage() {
                           )}
                           {inst && <Badge tone={inst.status === 'ready' ? 'ok' : 'accent'}>{inst.status === 'ready' ? (m.cloud ? 'Connected' : 'Loaded') : m.cloud ? 'Connecting' : 'Loading'}</Badge>}
                           {m.error && <Badge tone="danger">Unreadable</Badge>}
+                          {updateOf(m.id)?.state === 'updated' && (
+                            <span title={updateSummary(updateOf(m.id)!)}>
+                              <Badge tone="accent">
+                                <ArrowUpCircle size={11} /> Update
+                              </Badge>
+                            </span>
+                          )}
+                          {updateOf(m.id)?.state === 'removed' && (
+                            <span title={updateSummary(updateOf(m.id)!)}>
+                              <Badge tone="warn">Removed upstream</Badge>
+                            </span>
+                          )}
                         </div>
                         {label?.name && <div className="truncate text-[11px] text-muted">{m.name}</div>}
-                        <div className="truncate text-[11px] text-faint">{m.remote ? 'Runs on a rented instance. Edit it on the vast.ai page.' : m.cloud ? `Runs at OpenRouter. Edit it on the OpenRouter page. ${priceLine(m.cloud.info)}` : m.folder || '/'}</div>
+                        <div className="truncate text-[11px] text-faint">{m.remote ? 'Runs on a rented instance. Edit it on the vast.ai page.' : m.cloud ? `Runs at OpenRouter. Edit it on the OpenRouter page. ${priceLine(m.cloud.info)}` : m.folder || 'Models folder'}</div>
                         {fits.length > 0 && (
                           <div className="truncate text-[11px] text-faint" title={fits.map((a) => a.name).join(', ')}>
                             Adapters: {fits.map((a) => a.name).join(', ')}
@@ -273,6 +322,7 @@ export function ModelsPage() {
                               ...(!m.remote && !m.cloud
                                 ? ([
                                     { label: 'Benchmark load settings…', icon: <Gauge size={13} />, onSelect: () => setBenchId(m.id), disabled: !!m.error },
+                                    { label: 'Quantize…', icon: <Minimize2 size={13} />, onSelect: () => setQuantize({ modelId: m.id }), disabled: !!m.error },
                                     { label: 'Show in Explorer', icon: <FolderOpen size={13} />, onSelect: () => void invoke('shell:showItem', m.path) },
                                     'sep',
                                     { label: 'Move to Recycle Bin…', icon: <Trash2 size={13} />, onSelect: () => setTrashTarget(m), danger: true }
@@ -363,6 +413,7 @@ export function ModelsPage() {
       </Dialog>
 
       <AdapterConvertDialog open={convertOpen} onClose={() => setConvertOpen(false)} />
+      <QuantizeDialog open={!!quantize} modelId={quantize?.modelId ?? null} onClose={() => setQuantize(null)} />
     </div>
   )
 }
@@ -375,7 +426,7 @@ function AdaptersSection({ adapters, models, onTrash }: { adapters: AdapterEntry
         Adapters <span className="font-normal text-faint tabular-nums">· {adapters.length}</span>
       </h2>
       <table className="w-full table-fixed border-separate border-spacing-0 text-[13px]">
-        <thead className="text-left text-[11px] text-faint uppercase">
+        <thead className="text-left text-xs text-faint">
           <tr>
             <th className="border-b border-border py-2 pl-3 font-medium">Adapter</th>
             <th className="w-28 border-b border-border py-2 font-medium">Architecture</th>
@@ -395,7 +446,7 @@ function AdaptersSection({ adapters, models, onTrash }: { adapters: AdapterEntry
                     {a.name}
                   </div>
                   {a.error ? (
-                    <div className="truncate text-[11px] text-danger" title={a.error}>
+                    <div className="truncate text-[11px] text-danger-text" title={a.error}>
                       Unreadable: {a.error}
                     </div>
                   ) : (
@@ -452,6 +503,30 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
     )
   }, [model.id])
 
+  // Quality numbers measured after quantizing (kept by path, size and modified time, so a replaced file shows none).
+  const [quality, setQuality] = useState<QualityMeasurement | null>(null)
+  const notAFile = !!model.cloud || !!model.remote
+  useEffect(() => {
+    setQuality(null)
+    if (notAFile) return
+    let alive = true
+    const load = (): void => void invoke('quantize:quality', model.path).then((q) => alive && setQuality(q), () => undefined)
+    load()
+    // A measurement that ends while this panel is open: asked again each time a file's numbers arrive.
+    let seen = 0
+    const off = on('quantize:progress', (p) => {
+      const n = p.measure?.results.length ?? 0
+      if (n !== seen) {
+        seen = n
+        if (n) load()
+      }
+    })
+    return () => {
+      alive = false
+      off()
+    }
+  }, [model.path, model.sizeBytes, model.modifiedAt, notAFile])
+
   const i = model.info
   const cloud = model.cloud
   const rows: [string, string | undefined][] = cloud
@@ -469,6 +544,7 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
     ['Name in file', i?.name],
     ['Parameters', i?.sizeLabel],
     ['Quantization', i?.quantization],
+    ['Measured quality', quality ? qualityLine(quality) : undefined],
     ['Trained context', i?.contextLength?.toLocaleString()],
     ['Layers', i?.blockCount?.toString()],
     ['Embedding size', i?.embeddingLength?.toString()],
@@ -502,12 +578,13 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
           )}
         </div>
         <IconButton size="sm" label="Close" onClick={onClose}>
-          ✕
+          <X size={16} />
         </IconButton>
       </div>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
-        {model.error && <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">{model.error}</div>}
+        {model.error && <div className="rounded-md border border-danger-border bg-danger-bg p-2 text-xs text-danger-text">{model.error}</div>}
         <LabelEditor ref={labelRef} model={model} />
+        {!model.remote && !cloud && <UpdateSection model={model} />}
         <dl className="grid grid-cols-[120px_1fr] gap-x-3 gap-y-1.5 text-xs">
           {rows
             .filter(([, v]) => v)
@@ -531,7 +608,7 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
             <>
               <div>
                 <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Default load settings</h3>
+                  <h3 className="text-xs font-semibold text-faint">Default load settings</h3>
                   {custom ? <Badge tone="accent">Custom</Badge> : <Badge>App defaults</Badge>}
                 </div>
                 {config && <LoadSettingsForm model={model} config={config} onChange={setConfig} estimate={estimate} remote={model.remote} />}
@@ -557,7 +634,11 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
           <Button
             variant="ghost"
             onClick={async () => {
-              await invoke('models:setDefaults', model.id, null)
+              try {
+                await invoke('models:setDefaults', model.id, null)
+              } catch (e) {
+                return void toast.error(`Could not reset the load settings: ${errorMessage(e)}`)
+              }
               setCustom(false)
               if (settings) setConfig(settings.defaultLoadConfig)
               toast.success('Using app default settings')
@@ -572,7 +653,11 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
             disabled={!config}
             onClick={async () => {
               if (!config) return
-              await invoke('models:setDefaults', model.id, config)
+              try {
+                await invoke('models:setDefaults', model.id, config)
+              } catch (e) {
+                return void toast.error(`Could not save the load settings: ${errorMessage(e)}`)
+              }
               setCustom(true)
               toast.success('Saved default load settings')
             }}
@@ -582,5 +667,60 @@ function ModelDetails({ model, focusLabel, onClose, onBenchmark }: { model: Mode
         )}
       </div>
     </aside>
+  )
+}
+
+/** Where the model came from on Hugging Face and whether a newer version is there (0.71.0). */
+function UpdateSection({ model }: { model: ModelEntry }) {
+  const u = useModelUpdates((s) => s.report.models.find((m) => m.modelId === model.id))
+  const running = useModelUpdates((s) => s.report.running)
+  const queuing = useModelUpdates((s) => s.queuing.includes(model.id))
+  const check = useModelUpdates((s) => s.check)
+  const download = useModelUpdates((s) => s.downloadUpdate)
+  const loaded = useModels((s) => s.instances.some((i) => i.modelId === model.id))
+  if (!u) {
+    return (
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="text-muted">Not checked for updates yet.</span>
+        <Button size="sm" variant="ghost" disabled={running} onClick={() => void check(model.id)}>
+          <ArrowUpCircle size={12} /> Check
+        </Button>
+      </div>
+    )
+  }
+  const changed = u.files.filter((f) => f.state === 'changed')
+  return (
+    <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-semibold text-faint">Hugging Face</h3>
+        {u.state === 'updated' ? <Badge tone="accent">Update</Badge> : u.state === 'removed' ? <Badge tone="warn">Removed upstream</Badge> : u.state === 'current' ? <Badge tone="ok">Newest</Badge> : <Badge>Unknown</Badge>}
+      </div>
+      <a className="block truncate font-mono text-accent-text hover:underline" href={`https://huggingface.co/${u.repo}`} target="_blank" rel="noreferrer">
+        {u.repo}
+      </a>
+      <p className="text-muted">
+        {updateSummary(u)} Checked {relativeTime(u.checkedAt)}
+        {u.lastModified ? `; the repository last changed ${relativeTime(Date.parse(u.lastModified))}` : ''}.
+      </p>
+      {changed.length > 0 && (
+        <ul className="space-y-0.5 text-muted">
+          {changed.map((f) => (
+            <li key={f.localPath} className="truncate" title={f.path}>
+              {f.path.split('/').pop()}: {formatBytes(f.localBytes)} → {f.remoteBytes !== null ? formatBytes(f.remoteBytes) : '?'}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap justify-end gap-1.5">
+        <Button size="sm" variant="ghost" disabled={running} onClick={() => void check(model.id)}>
+          Check again
+        </Button>
+        {u.state === 'updated' && (
+          <Button size="sm" disabled={queuing || loaded} title={loaded ? 'Unload the model first: Windows does not let a file in use be replaced.' : 'The old files go to the Recycle Bin once the new ones are checked.'} onClick={() => void download(model.id)}>
+            <ArrowUpCircle size={12} /> Download update
+          </Button>
+        )}
+      </div>
+    </div>
   )
 }

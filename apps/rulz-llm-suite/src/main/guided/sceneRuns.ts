@@ -1110,6 +1110,7 @@ export class GuidedSceneRuns {
       messages: fit.built.result.messages,
       sampling: project.sampling,
       adapters: m.ownAdapters ? null : project.adapters,
+      resumeKey: `writing:${project.id}`,
       action: q.action,
       seed,
       maxTokens: q.replyTokens,

@@ -27,7 +27,7 @@ vi.mock('../src/main/models/safetensors', () => ({
 }))
 vi.mock('../src/main/merge/inspect', () => ({
   describeModelFile: (name: string, header: { fileBytes: number } | null, error?: string) => ({ name, readable: !!header, error: error ?? null, sizeBytes: header?.fileBytes ?? null }),
-  normalizeKeys: (h: { tensors: Record<string, unknown> }) => ({ prefix: '', keys: new Map(Object.entries(h.tensors)) }),
+  comparableKeys: (h: { tensors: Record<string, unknown> }) => new Map(Object.entries(h.tensors)),
   blockNodeOptions: (...a: unknown[]) => blockOpts(...a),
   describeLoraFile: (name: string, header: { fileBytes: number } | null, aHeader: unknown, error: string | null) => ({ name, readable: !!header, error, sizeBytes: header?.fileBytes ?? null, aHeader }),
   isTextEncoderLoraKey: (k: string) => /lora_te|text_encoder/.test(k),
@@ -196,6 +196,14 @@ describe('start: refusals', () => {
     expect(job.recipe.blocks).toEqual({ input: 0.3, middle: 0.9, out: 0.3 })
     const q = f.client.queued[0] as { extra: { extra_pnginfo: { modelmerger_recipe: { recipe: MergeRecipe } } } }
     expect(q.extra.extra_pnginfo.modelmerger_recipe.recipe.blocks).toEqual({ input: 0.3, middle: 0.9, out: 0.3 })
+  })
+  it('a merge whose checks are running when the app closes is not sent', async () => {
+    const f = setup()
+    const p = f.runner.start(recipe)
+    f.runner.close()
+    await expect(p).rejects.toThrow('The app is closing.')
+    expect(f.client.queued).toHaveLength(0)
+    expect(f.runner.isBusy()).toBe(false)
   })
   it('allows one merge at a time', async () => {
     const f = setup()

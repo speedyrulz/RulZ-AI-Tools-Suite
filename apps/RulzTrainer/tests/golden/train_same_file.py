@@ -40,13 +40,18 @@ def cases(tmp: Path) -> dict:
     merge = [{"path": str(tmp / "loras" / "a.safetensors"), "strength": 0.8, "expert": "both"},
              {"path": str(tmp / "loras" / "b.safetensors"), "strength": 1.25, "expert": "both"}]
     base = {"output_dir": out, "datasets": [{"path": d1}]}
+    # (a race runs on likeness probes: references and a probe prompt needed, else the trainer's first checks refuse it)
     racing = {"output_dir": out, "dataset_dir": d1, "race": True, "probe_every": 50,
-              "face_refs": [str(tmp / "data1" / "a.png")]}  # (a race runs on likeness probes: references needed)
+              "face_refs": [str(tmp / "data1" / "a.png")], "probe_face_prompt": "a photo of ohwx"}
+    # (a hand-made model path is no single-file download: with the files source the run fails at its first download;
+    # the Hugging Face source reads any repo id)
+    from rulztrainer.app.rules import HF_SOURCE
     return {
         "default": {"set": base},
-        "custom_path": {"set": {**base, "model_preset": "Custom path / repo id", "model_path": "acme/some-model"}},
+        "custom_path": {"set": {**base, "model_preset": "Custom path / repo id", "model_path": "acme/some-model",
+                                "model_source": HF_SOURCE}},
         "loaded_type_unnamed_path": {"file": {"job_name": "typed", "output_dir": out, "dataset_dir": d1,
-                                              "model_path": "acme/some-model", "model_arch": "krea2"}},
+                                              "model_path": "acme/some-model", "model_arch": "krea2", "model_source": "hf"}},
         "pinned_2b_corner": {"file": {"job_name": "corner", "output_dir": out, "dataset_dir": d1,
                                       "model_source": "files", "model_path": "krea/Krea-2-Raw",
                                       "transformer_file": own, "model_arch": "krea2"}},
@@ -240,10 +245,12 @@ class Run(CF.Run):
         r = client.get("/api/v1/draft/config.yaml")
         out["download"] = r.text if r.status_code == 200 else None
         job = ui.draft().config().job_name
+        # (a queue of its own before the Start too: the classic side's queue holds this case's job name, and since
+        # 4.140.0 a Start under a name that waits in the queue is numbered, where the classic side started with none)
+        queue = self.fresh_queue(f"n_{name}")
         r = client.post("/api/v1/draft/start", json=ident(), headers=head)
         out["start_answer"] = [r.status_code, r.json().get("message"), r.json().get("notices")]
         out["start"] = self.job_config(job)
-        queue = self.fresh_queue(f"n_{name}")
         r = client.post("/api/v1/draft/queue", json=ident(), headers=head)
         out["queue_answer"] = [r.status_code, r.json().get("message"), r.json().get("notices")]
         out["queue"] = self.queued_yaml(queue)

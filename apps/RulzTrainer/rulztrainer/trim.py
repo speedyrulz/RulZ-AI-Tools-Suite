@@ -8,7 +8,8 @@ free the space. It follows the `<job>_replaced_<time>` idea.
 The files that count as step checkpoints come from ckptnames.parse (the one parser pruning, resume and the check run
 use): <prefix>_<6-digit step>[_r<rank>][_high_noise|_low_noise]. A race configuration's own set (a different prefix)
 is counted on its own, so each set keeps its newest N. Never moved: the final file, the best files (<prefix>_best,
-_best_face, _best_body, _holdout_best: they are never numbered), state folders, subfolders (an earlier trim's
+_best_face, _best_body, _holdout_best: they are never numbered; the LoRAs saved at a timestep switch,
+<job>_switch<n>_<type>_<step>, end in six digits but are kind "switch"), state folders, subfolders (an earlier trim's
 included) and every file that is not a step checkpoint. A job that is running or waiting in the queue is refused.
 """
 from __future__ import annotations
@@ -83,7 +84,7 @@ def trim_checkpoints(job_dir, keep: int, busy=(), dry_run: bool = True, now: flo
     for p in job_dir.iterdir():
         if not p.is_file():
             continue  # state folders, an earlier _trimmed_ folder, reports
-        c = ckptnames.parse(p.name)
+        c = ckptnames.parse(p.name, job=job_dir.name)  # (the switch files, _switch<n>_, never move)
         if c is None or c.kind != "step" or c.step is None:
             continue  # the final file, the best files and everything else stay
         if c.stem == job_dir.name:

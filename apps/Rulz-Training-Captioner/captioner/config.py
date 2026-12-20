@@ -6,15 +6,28 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+# video clips (2.0.0): the six types RulZ Trainer reads; frames are cut with ffmpeg (video.py)
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
+MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
+VIDEO_SYSTEM = ("You caption short video clips for training text-to-video models. "
+                "You are shown frames from one clip in time order.")
+VIDEO_USER = "Write one caption for the whole clip: the subject, what happens, and how the camera moves."
 
 APP_DIR = (Path(os.environ["RULZ_CAPTIONER_DIR"]) if os.environ.get("RULZ_CAPTIONER_DIR")
            else Path(os.environ.get("APPDATA", str(Path.home()))) / "RulzCaptioner")
 SETTINGS_FILE = APP_DIR / "settings.json"
 PROMPTS_FILE = APP_DIR / "prompts.json"
+
+
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
 
 DEFAULT_SETTINGS = {
     # backend: "managed" (app launches llama-server) or "external" (OpenAI-compatible URLs)
@@ -36,18 +49,31 @@ DEFAULT_SETTINGS = {
     "temperature": 0.4,
     "max_tokens": 400,
     "max_image_side": 1024,
+    "video_frames": 4,  # still frames sent with each clip, 1-8 (video.py)
+    "video_max_side": 768,  # long side of a clip's frames (the smaller of this and max_image_side is used)
+    "video_system": VIDEO_SYSTEM,  # a clip uses these two instead of the main prompt and any folder's own
+    "video_user": VIDEO_USER,
     "skip_existing": True,
     "prefix": "",
     "suffix": "",
+    "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
+    "folder_settings": {},  # per folder system/user/prefix/suffix/trigger overrides (folder_settings.py)
+    "trainer_dir": "",  # RulZ Trainer's folder (has rulztrainer/config.py); blank = look next to this app
+    "export": {},  # Export dataset: parent folder, metadata, leave_out_flagged, repeats {folder key: N}
     "single_line": True,
     "disable_thinking": True,
     "thinking_budget": 1024,  # max thinking tokens when thinking is enabled; -1 = unlimited
     "flag_words": "",   # caption check: words and phrases to flag, comma separated
+    "required_words": "",  # caption check: words a caption must have (placeholders allowed), comma separated
+    "banned_words": "",    # caption check: words a caption must not have; Edit > Remove banned words, comma separated
     "review_skip": "",  # caption check: the checks switched off (codes from check.CHECKS, comma separated)
     "thumb_size": 180,
     "last_dir": "",
     "last_prompt": "Natural language",
     "theme": "",  # "dark" or "light"; blank until the first-run "Choose your look" prompt is answered
+    "ui": "old",  # "old" or "new": the new look is a preview (2.4.0); "old" is not written to the file
+    "page_size": 90,  # the new look's page size in percent (75 to 110 in steps of 5); 90 is not written
+    "prompt_folded": False,  # the new look's prompt panel is folded to a strip; False is not written
     "vast_api_key": "",  # Caption on vast.ai; blank = VAST_API_KEY or the vastai CLI's key file
     "hf_token": "",      # optional, sent only into a vast.ai instance's environment (the models need none)
 }
@@ -131,17 +157,37 @@ def _load(path):
         return BAD
 
 
+REPLACE_TRIES = 5     # another program reading the file (RulZ Image Organizer) blocks replacing it
+REPLACE_WAIT = 0.05   # meanwhile; this runs on the UI thread, so the wait is short
+
+
 def _save(path, data):
     """Write `data` as JSON. Returns False, writing nothing, for a file that is protected during this
-    run (see _load): it may hold settings worth keeping."""
+    run (see _load): it may hold settings worth keeping. Also False when it can't be written (the
+    file is held open by another program, a full disk): the old file stays as it was, and a quitting
+    app is not stopped by an error."""
     if path in _protected:
         return False
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
-    return True
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:
+                if attempt + 1 == REPLACE_TRIES:
+                    raise
+                time.sleep(REPLACE_WAIT)
+    except (OSError, ValueError, TypeError):
+        return False
+    finally:
+        try:
+            os.remove(tmp)  # gone after a good replace; left behind by a failed one
+        except OSError:
+            pass
 
 
 def _fits(value, default):
@@ -171,11 +217,36 @@ def load_settings():
             _set_aside(SETTINGS_FILE, copy=True)
     elif saved is not MISSING and saved is not BAD:
         _set_aside(SETTINGS_FILE)  # valid JSON, but not settings (a list, null…)
+    if s["ui"] not in UI_LOOKS:
+        s["ui"] = "old"
+    s["page_size"] = clean_page_size(s["page_size"])
     return s
 
 
+UI_LOOKS = ("old", "new")
+PAGE_MIN, PAGE_MAX, PAGE_STEP, PAGE_DEFAULT = 75, 110, 5, 90
+
+
+def clean_page_size(value):
+    """A page size the new look can use: a whole 5% step from 75 to 110 (90 for anything else)."""
+    if isinstance(value, bool):
+        return PAGE_DEFAULT
+    try:
+        number = int(round(float(value) / PAGE_STEP)) * PAGE_STEP
+    except (TypeError, ValueError, OverflowError):
+        return PAGE_DEFAULT
+    return min(PAGE_MAX, max(PAGE_MIN, number))
+
+
 def save_settings(s):
-    return _save(SETTINGS_FILE, s)
+    data = dict(s)
+    if data.get("ui") == "old":  # the defaults of the look switch are not written
+        data.pop("ui")
+    if data.get("page_size") == PAGE_DEFAULT:
+        data.pop("page_size")
+    if data.get("prompt_folded") is False:
+        data.pop("prompt_folded")
+    return _save(SETTINGS_FILE, data)
 
 
 def _prompt(x):

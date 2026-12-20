@@ -340,6 +340,35 @@ def test_comfyui_copy_takes_only_the_configurations_files(world, tmp_path):
     assert [p.name for p in target.rglob("*.safetensors")] == ["race-lowdrop_lr_mid_dropped.safetensors"]
 
 
+def test_send_to_studio_takes_only_the_configurations_files(world, tmp_path, monkeypatch):
+    """The twin of the Copy to ComfyUI test above (send-to-studio is opted in to the gate for the same reason): a
+    configuration's own LoRA is copied and asked for, another configuration's file is not found, and nothing else moves."""
+    from rulztrainer import rulz_sendto as rs
+    from rulztrainer import sendto
+
+    send = tmp_path / "send"
+    (send / "requests").mkdir(parents=True)
+    (send / "launcher.lnk").write_bytes(b"shortcut")
+    monkeypatch.setenv("RULZ_SEND_DIR", str(send))
+    started = []
+    world.hooks.sendto = sendto.SendTo(module=rs, start=started.append)
+    target = tmp_path / "comfy_loras"
+    target.mkdir()
+    (world.root / "settings.json").write_text(json.dumps({"comfy_loras": str(target)}), encoding="utf-8")
+    own = next(world.root.rglob("race-lowdrop_lr_mid_dropped.safetensors"))
+    demo_runs.demo_lora(own, 5)  # (the demo's stub has no LoRA layers: a real tiny one)
+    url = f"/api/v1/runs/{enc(low(world, 'lr_mid'))}/send-to-studio"
+    r = world.client.post(url, json={"name": "race-lowdrop_lr_low_000100.safetensors"}, headers=world.token)
+    assert r.status_code == 404
+    assert list((send / "requests").iterdir()) == [] and list(target.rglob("*.safetensors")) == []
+    r = world.client.post(url, json={"name": "race-lowdrop_lr_mid_dropped.safetensors"}, headers=world.token)
+    assert r.status_code == 200, r.text
+    assert [p.name for p in target.rglob("*.safetensors")] == ["race-lowdrop_lr_mid_dropped.safetensors"]
+    (req,) = [json.loads(p.read_text(encoding="utf-8")) for p in (send / "requests").iterdir()]
+    assert req["paths"] == [os.path.abspath(str(own))] and req["lora"] == "race-lowdrop_lr_mid_dropped.safetensors"
+    assert started == [send / "launcher.lnk"]
+
+
 # ---------------------------------------------------------------- the gate, over the route table
 
 
@@ -347,6 +376,8 @@ OPTED_IN = {("GET", "/api/v1/runs/{run_id}"), ("GET", "/api/v1/runs/{run_id}/sta
             ("GET", "/api/v1/runs/{run_id}/pictures"), ("GET", "/api/v1/runs/{run_id}/config"),
             ("GET", "/api/v1/runs/{run_id}/saved"), ("GET", "/api/v1/runs/{run_id}/files/{path:path}"),
             ("GET", "/api/v1/runs/{run_id}/kept/{path:path}"), ("POST", "/api/v1/runs/{run_id}/comfyui"),
+            # Send to RulZ Render is Copy to ComfyUI plus a request (a configuration's own LoRA files go the same way)
+            ("POST", "/api/v1/runs/{run_id}/send-to-studio"),
             ("GET", "/api/v1/compare/scale"), ("GET", "/api/v1/compare/settings"),
             ("GET", "/api/v1/compare/race-parts"),
             # slice 2 (tests/test_race_tools.py): the Compare tools, each filtered to the configuration's own files
@@ -399,7 +430,8 @@ def snapshot(root: Path) -> dict:
 
 # the routes that take run ids in their JSON body (a route list cannot tell): each with the body that reaches its
 # resolve, and what it must answer for a configuration
-BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/queue-again"): "refused",
+BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/remove-plan"): "409",
+                  ("POST", "/api/v1/runs/queue-again"): "refused",
                   ("POST", "/api/v1/runs/queue-again/plan"): "refused"}
 # POST routes under /runs/ that take no run id at all (4.105.0): the Fleet commit takes a plan id from the plan route
 # above, Import old runs takes nothing

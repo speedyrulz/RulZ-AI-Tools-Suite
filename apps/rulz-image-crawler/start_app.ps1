@@ -1,6 +1,7 @@
 # One-click launcher: starts llama-server (unless it's already running), waits for the model to load,
 # starts the crawler app, and opens it in the browser. Closing this window or pressing Ctrl+C stops
-# everything it started.
+# everything it started. With -Hidden (Start Image Crawler.bat runs it that way under the tray icon, see
+# rulz_tray.py) there is no console window: Quit in the tray menu ends this script and everything it started.
 #
 #   powershell -ExecutionPolicy Bypass -File start_app.ps1
 #   powershell -ExecutionPolicy Bypass -File start_app.ps1 -Gpu 1 -NoBrowser
@@ -12,11 +13,16 @@ param(
     [int]$LlamaPort   = 8080,
     [string]$Gpu      = "all",   # "all", or nvidia-smi indexes like "0" or "0,1"; one model per GPU
     [int]$TimeoutSec  = 180,     # how long to wait for the model to load
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$Hidden              # no console window (tray mode): children get no window of their own
 )
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+
+# RULZ_BACKGROUND (1, true, yes or on): a coding agent is testing the app, so it opens no browser tab, as with -NoBrowser.
+function Test-BackgroundMode { return @("1", "true", "yes", "on") -contains "$env:RULZ_BACKGROUND".Trim().ToLowerInvariant() }
+if (Test-BackgroundMode) { $NoBrowser = [switch]$true }
 $logDir = Join-Path $root "logs"
 New-Item -ItemType Directory -Force $logDir | Out-Null
 
@@ -128,6 +134,10 @@ function Assert-ReusableServer([string]$url, [int]$port) {
     }
 }
 
+# Child programs run without a window of their own: in tray mode this script has no console to share, and a
+# child that made one would show a console window.
+$childWindow = if ($Hidden) { @{ NoNewWindow = $true } } else { @{ WindowStyle = "Hidden" } }
+
 $started = @()
 try {
     # The app's own environment (made by the RulZ AI Tools Suite launcher) when there is one, else Python on PATH.
@@ -157,7 +167,7 @@ try {
             Write-Host "GPU $g has only $free MiB free: another program is using it; the model may fail to load there or run slowly." -ForegroundColor Yellow
         }
         Write-Host "Starting the model on GPU $g (port $gpuPort, log: $log)"
-        $proc = Start-Process powershell -PassThru -WindowStyle Hidden `
+        $proc = Start-Process powershell -PassThru @childWindow `
             -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
             -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                             "`"$root\image_detection\scripts\start_llama_server.ps1`"", "-Gpu", $g, "-Port", $gpuPort)
@@ -191,7 +201,7 @@ try {
     $appLog = Join-Path $logDir "crawler-app.log"
     Write-Host "Starting the app (log: $appLog)" -NoNewline
     $env:LLAMA_URLS = ($ready | ForEach-Object { $_.Url }) -join ","
-    $app = Start-Process $python -PassThru -WindowStyle Hidden -WorkingDirectory $root `
+    $app = Start-Process $python -PassThru @childWindow -WorkingDirectory $root `
         -RedirectStandardOutput "$appLog.out" -RedirectStandardError $appLog `
         -ArgumentList @("-m", "crawler_app", "--port", $Port)
     [LauncherJob]::Add($app.Handle)
@@ -203,7 +213,8 @@ try {
     Write-Host ""
     Write-Host "RulZ Image Crawler is running at $appUrl" -ForegroundColor Green
     Write-Host "Matched images are saved under $root\output"
-    Write-Host "Close this window or press Ctrl+C to stop everything."
+    if ($Hidden) { Write-Host "Quit it from its tray icon (right-click) to stop everything." }
+    else { Write-Host "Close this window or press Ctrl+C to stop everything." }
     Wait-Process -Id $app.Id
     Write-Host "The app stopped. See $appLog"
 }

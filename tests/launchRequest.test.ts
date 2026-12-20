@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CATALOG } from '@shared/catalog'
-import { cleanAppId, cleanLaunchData, launchIdInArgs, parseLaunchArg } from '@shared/launchRequest'
+import { cleanAppId, cleanLaunchData, isSendData, isTrayData, launchIdInArgs, parseLaunchArg, parseSendArg } from '@shared/launchRequest'
 
 const A = CATALOG[0].id
 const B = CATALOG[1].id
@@ -60,5 +60,21 @@ describe('launchIdInArgs', () => {
 
   it('is null for anything else', () => {
     for (const bad of [undefined, null, 3, '', '--rulz-launch=nope', 'C:\\x.exe']) expect(launchIdInArgs(bad)).toBeNull()
+  })
+})
+
+describe('--rulz-send', () => {
+  it('is found anywhere in a command line, and only as a whole', () => {
+    expect(parseSendArg(['C:\\Apps\\RulZ AI Tools Suite.exe', '--rulz-send'])).toBe(true)
+    expect(parseSendArg(['electron.exe', '.', '--RULZ-SEND', '--original-process-start-time=1'])).toBe(true)
+    for (const bad of ['--rulz-send=1', 'rulz-send', '--rulz-sends', '']) expect(parseSendArg(['x.exe', bad]), bad).toBe(false)
+    expect(parseSendArg([])).toBe(false)
+  })
+
+  it('is told apart from the other data of a second copy', () => {
+    expect(isSendData({ send: true })).toBe(true)
+    for (const bad of [null, undefined, true, [], {}, { send: 1 }, { launch: A }, { tray: true }, Object.create({ send: true })]) expect(isSendData(bad)).toBe(false)
+    expect(isTrayData({ send: true })).toBe(false)
+    expect(cleanLaunchData({ send: true })).toBeNull()
   })
 })

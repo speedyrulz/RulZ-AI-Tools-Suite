@@ -35,10 +35,10 @@ Auto picks bf16 from 30 GB of card memory, int8 from 15 GB, else nvfp4.
 
 Ideogram's recipe and Fizgig's values, none run in RulZ AI Trainer yet:
 
-- a LoRA of rank 16 with alpha 16
+- a LoRA of rank 16 with alpha 16 (a character: see below)
 - AdamW8bit at 1e-4 (Fizgig's tested Fast preset used rank 16 at 1e-4 to 2e-4; Ideogram's own recipe is rank 256, AdamW at 1e-5, batch 48 on 8 GPUs)
 - *reference* timesteps (Ideogram's official 4.6 distribution: logit-normal, mean 1 shifted by the picture's size, std 1)
-- 512 + 768 px buckets for a character
+- for a character (since 4.147.0, after the community's 4.6 character runs): rank 128 with alpha 128, plain AdamW at 1e-5 (adamw8bit on a card under 22 GB), 1024 px (was 512 + 768 px), 4000 to 7000 steps. AdamW8bit at 1e-4 burnt and distorted a character very quickly; the best real-person runs trained rank 128 at 1e-5 and 1024 px only, with no overbaking at 5000 steps
 - batch size ([batch_size](setting:batch_size)) 1
 - no turbo LoRA (none exists)
 

@@ -479,3 +479,32 @@ def test_stale_lock_that_cannot_be_renamed_gives_up_after_the_wait(mfile, monkey
         rm.ignore(3)
     assert time.monotonic() - started < 5
     assert lock.read_text() == "someone-else"
+
+
+def test_fresh_lock_that_replaced_the_stale_one_before_our_rename_is_put_back(mfile, monkeypatch):
+    """We see the lock stale, but before our rename another app takes it over and makes its own fresh lock. Our rename
+    then moves that live lock: it must go back under the lock name, and we must wait instead of writing."""
+    mfile.parent.mkdir(parents=True)
+    mfile.write_text(json.dumps({"version": 1}), encoding="utf-8")
+    lock = mfile.with_name(mfile.name + ".lock")
+    lock.write_text("dead-app")
+    old = time.time() - rm.LOCK_STALE - 5
+    os.utime(lock, (old, old))
+    real_rename = os.rename
+    raced = []
+
+    def rename(a, b):
+        if not raced and ".stale-" in str(b):
+            raced.append(True)
+            os.remove(a)  # another app took the stale lock over first ...
+            Path(a).write_text("other-app")  # ... and made its own fresh lock
+        return real_rename(a, b)
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(rm, "LOCK_WAIT", 0.3)
+    with pytest.raises(rm.MachinesError, match="Another app"):
+        rm.ignore(3)
+    assert raced
+    assert lock.read_text() == "other-app"
+    assert data(mfile) == {"version": 1}
+    assert not list(mfile.parent.glob("*.stale-*"))

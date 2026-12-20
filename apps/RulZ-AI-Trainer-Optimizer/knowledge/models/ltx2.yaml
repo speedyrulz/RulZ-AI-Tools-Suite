@@ -2,7 +2,7 @@
 id: ltx2
 name: LTX-2.3
 kind: video
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   LTX-2.3 is Lightricks' 22B audio-video model supported for text-to-video LoRAs with sound on stills and clips.
   It has never been run on the real model in RulZ AI Trainer. Character likeness, step counts and resolution
@@ -40,24 +40,39 @@ facts:
   - text: "Audio tends to overtrain before video. Musubi users keep the audio learning rate at about 0.2 to 0.5 times the video rate, while one AI Toolkit user found an audio loss multiplier of 2 fixed corrupted audio. Community reports, not measured here."
     confidence: DISP
     sources: [ltx_musubi_2026_07, ltx_ait_2026_06]
-  - text: "Steps: characters lock at about 1,250 to 1,500 steps; motion and style runs go to 10k steps and beyond. Community reports (several users), not measured here; the recipe's 2,000 maximum is a guess."
+  - text: "Steps: characters lock at about 1,250 to 1,500 steps; motion and style runs go to 10k steps and beyond. A careful user's four character LoRAs peaked at about 2,500-3,000 steps for 57-70 photos (about 75-80 steps per photo) and at about 6,000-7,500 for photos plus 59-83 voice clips; another saw good likeness at 1,200 that kept improving to 3,200. Video-only characters lost identity at 6-7k steps. Community reports (several users), not measured here."
     confidence: CONF
-    sources: [ltx_ait_2026_06, ltx_musubi_2026_07]
+    sources: [ltx_ait_2026_06, ltx_musubi_2026_07, ltx_char_2026_03]
   - text: "Low memory: int8 with convrot beat fp8 in quality and speed for two Musubi users; nvfp4 gave static in one report and NF4 on 16 GB gave a poor result in another. Community reports, not measured here."
     confidence: CONF
     sources: [ltx_musubi_2026_07, ltx_ait_2026_06]
   - text: "LoKr files broke in ComfyUI for several users on LTX-2.3 (black output or load errors, and some found LoKr slower); a plain LoRA is the safe choice. Community reports, not measured here."
     confidence: CONF
     sources: [ltx_ait_2026_06]
-  - text: "Sigmoid timesteps gave bad results on LTX-2.3 for one user; the shifted logit-normal default matches Lightricks' trainer. One report plus the trainer's docs, not measured here."
-    confidence: REP
-    sources: [ltx_musubi_2026_07, ltx_trainer]
-  - text: "Captions: short, visible-only captions worked best for users, with the trigger once and no man or woman class word. Community reports (one or two users), not measured here."
-    confidence: REP
-    sources: [ltx_ait_2026_06]
+  - text: "Sigmoid timesteps gave bad results on LTX-2.3 for one user, another advises sigmoid with flow shift 1.0, and a third found weighted worked well; most posted commands use musubi-tuner's shifted logit-normal default, which matches Lightricks' trainer. No A/B. Community reports plus the trainer's docs, not measured here."
+    confidence: DISP
+    sources: [ltx_musubi_2026_07, ltx_trainer, ltx_char_2026_03]
+  - text: "Captions: short, visible-only captions worked best for users, with the trigger once and no man or woman class word (at most a plain female or male, never descriptive adjectives about the person); give each character a unique name. For voice clips, quote the speech with the speaker. Community reports (four or more users), not measured here."
+    confidence: CONF
+    sources: [ltx_ait_2026_06, ltx_char_2026_03]
   - text: "Train the bf16 dev checkpoint, never the distilled one: the LTX repo note recommends training the bf16 model, and users found fp8 checkpoints fell apart with a LoRA."
     confidence: DOC
     sources: [ltx_trainer, ltx_musubi_2026_07]
+  - text: "Learning rate: 1e-4 (AdamW or AdamW8bit, constant, about 100 warm-up steps) is the usual character rate in musubi-tuner and AI Toolkit; 7e-5 is used for motion, 2e-4 was reported for likeness, and one user lowered it because it overfit. Prodigy at 1.0 gave a resemblance by 1,200 steps for two users. Community reports (many users), not measured here."
+    confidence: CONF
+    sources: [ltx_char_2026_03]
+  - text: "Rank: Lightricks' trainer and AI Toolkit default to 32; users find 16-32 enough for a face and use 64 for motion or style; rank 64 degraded audio faster than 32 in image-only runs for one user. Community reports, not measured here."
+    confidence: CONF
+    sources: [ltx_char_2026_03, ltx_trainer]
+  - text: "Photos and clips: video-only characters stalled at about 80% likeness; photos set the identity faster, and one user's 2,000 video steps followed by 700 photo-only steps fixed the face. Keep photos and clips balanced so lip sync is not harmed. Photo-only LoRAs work for text-to-video but lose some likeness when used for image-to-video. Community reports, not measured here."
+    confidence: REP
+    sources: [ltx_char_2026_03]
+  - text: "Resolution: users train stills at 768-1024 px and clips at about 512x320; 25 photos at 256 px had no effect in 4,000 steps where 512 px learned the face (one user). LTX struggles with small faces: add wide shots, close-ups and more than one resolution. Community reports, not measured here."
+    confidence: REP
+    sources: [ltx_char_2026_03]
+  - text: "Full fine-tune: Lightricks' trainer has a full fine-tune mode but nobody posted a config or result for it. The full-weight runs reported used memory tricks with no learning rate given: BAdam (one block at a time, about 50 GB on a 96 GB card, 10k steps on a 21,000-pair edit set and still learning) and Q-APOLLO (about 19.5 GB on a 24 GB card at 256 px, batch 1, no gradient accumulation, its author said the same final validation loss as full precision). An fp8 base failed to learn where bf16 did (three or more users). A face-ID full fine-tune failed for lack of data, and its author advised training a LoRA instead since a LoRA is extracted anyway. Community reports, not measured here."
+    confidence: REP
+    sources: [ltx_ft_2026_06]
 base:
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ltx_trainer]}
   lora_rank: {value: 32, why: "Lightricks' ltx-trainer t2v LoRA example default; untested for character likeness here.", confidence: DOC, sources: [ltx_trainer]}
@@ -65,7 +80,7 @@ base:
   learning_rate: {value: 1.0e-4, why: "Lightricks' ltx-trainer t2v LoRA example default; untested for character likeness here.", confidence: DOC, sources: [ltx_trainer]}
   optimizer: {value: adamw8bit, why: "A memory-saving starting choice; untested on this model here.", confidence: GUESS, sources: [trainer_ltx2]}
   timestep_sampling: {value: reference, why: "Lightricks' shifted logit-normal timesteps over the clip's video tokens, shared with audio.", confidence: DOC, sources: [ltx_trainer, trainer_ltx2]}
-  resolutions: {value: [0.25], why: "512 squared pixels (multiples of 32); an untested character training size.", confidence: GUESS, sources: [trainer_ltx2]}
+  resolutions: {value: [0.25], why: "512 squared pixels (multiples of 32); an untested character training size. Users train stills at 768-1024 px, and 256 px stills had no effect for one user, so add 0.5 or 1.0 if memory allows.", confidence: GUESS, sources: [trainer_ltx2, ltx_char_2026_03]}
   train_frames: {value: 1, why: "A character LoRA from photos trains them as one-frame videos, as PAN 2 and Wan 2.2 do (LoRA Isolation takes photos only); clips with sound (49 frames, about 2 s at 24 fps) are for motion and audio and untested.", confidence: GUESS, sources: [trainer_ltx2]}
   sample_frames: {value: 49, why: "About 2 s at 24 fps on the 8k+1 frame grid; untested here.", confidence: GUESS, sources: [trainer_ltx2]}
   region_weights: {value: false, why: "LTX-2.3's 32 px latent cells do not support 16 px region maps (capabilities.py).", confidence: DOC, sources: [trainer_ltx2]}
@@ -76,13 +91,13 @@ base:
   probe_cfg: {value: 1.0, why: "Match the distilled LoRA preview guidance.", confidence: DOC, sources: [ltx_official, trainer_ltx2]}
   training_adapter: {value: "", why: "No training adapter is specified for this family; untested here.", confidence: GUESS, sources: [trainer_ltx2]}
 steps:
-  epochs: 20
-  min: 500
-  max: 2000
+  epochs: 35
+  min: 1000
+  max: 3000
   round_to: 50
-  why: "A tentative range up to Lightricks' ltx-trainer example's ~2000 steps; character training steps have never been measured on the real model."
-  confidence: GUESS
-  sources: [ltx_trainer, trainer_ltx2]
+  why: "Users report character likeness at about 1,200-3,200 steps on photos (one careful user's photo-only peaks at 2,500-3,000 for 57-70 photos, about 75-80 steps per photo); 35 epochs with face and bust crops is about that per photo, capped at 3,000 like the trainer Wizard's default. Photos plus voice clips peaked later (5,000-8,000) and need a higher cap. Not measured on the real model here."
+  confidence: CONF
+  sources: [ltx_char_2026_03, ltx_ait_2026_06]
 adjust: []
 evaluate:
   strength: "Start at 1.0; character likeness and audio fidelity are untested."
@@ -91,10 +106,28 @@ evaluate:
   cfg: "1.0 with distilled turbo LoRA (3.0 video / 7.0 audio without)."
   notes:
     - "Compare checkpoints and clips (with sound) by eye and ear; likeness, motion and audio have not been measured."
-flaws: []
+flaws:
+  - symptom: identity_bleed
+    causes:
+      - "a class word in the captions"
+      - "no other people in the set"
+    fixes:
+      - action: "Remove the class word, keep the trigger, and add about 20-40 images with other people (with three repeats of the character set); one user then used the LoRA up to about strength 1.5."
+        why: "One user's reported fix."
+        confidence: REP
+        sources: [ltx_char_2026_03]
+  - symptom: peaked_early
+    causes:
+      - "identity lost at 6-7k steps (video-only set)"
+    fixes:
+      - set: {learning_rate: {value: 7.0e-5}}
+        why: "The lower rate users keep for motion; advised with a larger, more varied set when identity faded at 6-7k steps."
+        confidence: REP
+        sources: [ltx_char_2026_03]
 open_questions:
   - "What rank, learning rate, resolution and number of steps produce good character likeness?"
   - "How well do joint audio-video clips and still images balance likeness, motion and voice on the real model?"
+  - "Shifted logit-normal vs sigmoid vs weighted timesteps for a person: no A/B posted."
 sources:
   ltx_official:
     kind: official
@@ -125,3 +158,17 @@ sources:
     people: 6
     url: null
     note: "Audio learning rate at 0.2 to 0.5 times the video rate; int8 convrot better than fp8 (2 users); bf16 dev checkpoint, not fp8 files; sigmoid timesteps bad on 2.3 (one user, 2026-03); motion runs of 10k steps and beyond."
+  ltx_char_2026_03:
+    kind: community
+    where: "banodoco Discord #ltx_training, AI Toolkit Discord #ltx2 and #general"
+    date: "2026-03"
+    people: 10
+    url: null
+    note: "Character LoRAs on LTX-2.3 from 2026-01 to 2026-06: 1e-4 for likeness, 7e-5 for motion; photo-only peaks at about 75-80 steps per photo (2,500-3,000 for 57-70 photos), photos plus clips 5-8k; video-only stalls near 80%; 256 px stills without effect for one user; no class words, quoted speech; bleed fixed with images of other people."
+  ltx_ft_2026_06:
+    kind: community
+    where: "banodoco Discord #ltx_training"
+    date: "2026-06"
+    people: 5
+    url: null
+    note: "Full-weight LTX-2.3 runs from 2026-04 to 2026-06: BAdam on a 96 GB card (edit model, 10k steps, no LR given), Q-APOLLO on a 24 GB card, fused-backward AdamW in a musubi-tuner fork; fp8 base did not learn where bf16 did; a face-ID full fine-tune failed for lack of data."

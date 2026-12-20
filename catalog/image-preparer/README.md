@@ -27,7 +27,13 @@ JPEG artifact removal has two modes (switch next to its slider):
   Apache-2.0), a neural network made for JPEG artifact removal, run on your NVIDIA GPU. Much
   cleaner results; about 1 s per 2 MP and 6–8 s per 24 MP photo. The first time you pick it, the
   app offers a one-time setup: PyTorch with CUDA (~3 GB) and the model file (288 MB, checksum
-  verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`.
+  verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`. Without a usable NVIDIA GPU it
+  still runs, on the CPU, but takes minutes per picture: the editor and Save all then say so.
+
+On a large photo the editor first shows a quick screen-sized **Draft** of Color noise removal and
+shadow changes, then the full-size result. JPEG artifact removal and Detail recovery can't be shown
+on a shrunken picture, so once a full-size result with either of them is on screen, the editor keeps it
+until the next full-size result instead of showing a draft without them.
 
 ## Shadow areas
 
@@ -106,12 +112,35 @@ NVIDIA GPU (about 2 GB of video memory).
   formats are kept; a file is never written over any picture in the list (`_prepared` is added instead).
   Pictures with nothing to change are copied as they are, so they lose nothing to re-compression.
   JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
-  restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG
-  and WebP files, so it looks the same in other apps; other details (camera, date, location) are only
-  kept in pictures copied as they are.
+  restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG,
+  WebP and TIFF files, so it looks the same in other apps.
+- Camera details: cleaned-up, shadow-lifted and cropped JPEG, PNG and WebP pictures keep the camera's make
+  and model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed,
+  aperture, ISO, exposure bias, metering, flash, focal length, lens). Everything else is left out, on
+  purpose: the GPS location, thumbnails, the camera maker's notes, XMP, comments, serial numbers and IDs.
+  The picture is saved upright, so it isn't turned again in other apps. BMP and TIFF pictures get none.
+  Pictures **Save all** copies unchanged keep everything, GPS location included.
 
 Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF; a gray TIFF
-with transparency loses it when it's cleaned up, and a cleaned-up TIFF loses its color profile).
+with transparency loses it when it's cleaned up).
+
+## Send to other RulZ apps
+
+With the RulZ AI Tools Suite launcher installed, pictures can come here from other RulZ apps, and the saved folder can
+go on to the Training Captioner. Nothing is moved or copied by either.
+
+- **Receiving:** the Image Crawler, Image Organizer and Image Tournament can send pictures, and the Image Organizer a
+  folder (its pictures and its subfolders'). They arrive in the list with a note in the status bar such as "Added 12
+  pictures from RulZ Image Crawler"; the window comes forward. The note also counts what was already in the list, what
+  was not found, and pictures of a type this app cannot open (GIF, HEIC, AVIF, JPEG XL). While a save runs or a dialog
+  is open, they wait and are added when it is over.
+- **Sending:** after **Save all**, the box that says where the pictures were saved has a **Send to Training Captioner**
+  button beside **Open folder**. It sends the whole output folder, also files that were already in it, and it shows only
+  when at least one picture was saved. When some failed or you cancelled, the box says the folder is incomplete. A folder
+  on a network share or a whole drive is refused with a message.
+- It only works while the launcher's `%APPDATA%\RulZ AI Tools Suite\send` folder exists (`RULZ_SEND_DIR` names another
+  one, or blank for none); without it the button is not shown and nothing is looked for. The launcher asks you before it
+  opens anything.
 
 ## Running
 

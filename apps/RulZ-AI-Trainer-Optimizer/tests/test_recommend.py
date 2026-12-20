@@ -32,7 +32,7 @@ def test_zimage_base_and_turbo():
     assert base['model_arch'] == 'zimage'
     assert base['model_path'] == 'Tongyi-MAI/Z-Image'
     assert base['lora_rank'] == 16 and base['lora_alpha'] == 16.0
-    assert base['learning_rate'] == 1e-4
+    assert base['learning_rate'] == 2e-4  # Base trains at 2e-4 (RulZ AI Trainer 4.147.0); Turbo keeps 1e-4
     assert base['timestep_sampling'] == 'reference'
     assert (base['sample_steps'], base['sample_cfg']) == (30, 4.0)
     assert base['training_adapter'] == ''
@@ -41,6 +41,7 @@ def test_zimage_base_and_turbo():
     assert turbo['training_adapter'] == 'auto'
     assert (turbo['sample_steps'], turbo['sample_cfg']) == (8, 1.0)
     assert (turbo['probe_steps'], turbo['probe_cfg']) == (8, 1.0)
+    assert turbo['learning_rate'] == 1e-4
 
 
 def test_anima_variants():
@@ -60,6 +61,22 @@ def test_anima_variants():
     big = recommend(knowledge, model.id, None, Goals(variant='anima_29b')).config()
     assert big['model_path'] == 'Gazingstars123/Anima-2.9B' and big['sample_model_path'] == ''
     assert (big['sample_steps'], big['sample_cfg']) == (20, 4.5)
+
+
+def test_ostris_mgit():
+    from rulz_optimizer.knowledge import load, validate
+    from rulz_optimizer.trainer_keys import ARCH_NAMES, KEYS, MODEL_PRESETS
+    knowledge = load()
+    model = knowledge.models['ostris_mgit']
+    assert 'ostris_mgit' in ARCH_NAMES and MODEL_PRESETS[model.model_preset] == model.model_path
+    assert not validate(knowledge, set(KEYS))
+    config = recommend(knowledge, model.id, None, Goals()).config()
+    assert config['model_arch'] == 'ostris_mgit' and config['model_path'] == 'ostris/ostris_mgit_preview'
+    assert (config['optimizer'], config['learning_rate'], config['lora_rank'], config['lora_alpha']) == ('adamw8bit', 1e-4, 16, 16.0)
+    assert config['timestep_sampling'] == 'reference' and config['isolation'] is False
+    assert (config['sample_steps'], config['sample_cfg']) == (30, 3.5)
+    assert (config['probe_steps'], config['probe_cfg']) == (30, 3.5)
+    assert config['turbo_lora'] == '' and config['training_adapter'] == ''
 
 
 def test_wan22_5b():
@@ -197,6 +214,26 @@ def test_wan22_14b_i2v():
     assert all(choice.confidence != 'MEAS' for choice in rec.choices.values())
 
 
+def test_minimax_h3_clips(dataset):
+    from pathlib import Path
+    from rulz_optimizer.knowledge import load
+    knowledge = load()
+    stills = scan([dataset])
+    mixed = scan([dataset])
+    mixed.videos = [Path('clip.mp4')]
+
+    def clip_settings(data, vram=None):
+        config = recommend(knowledge, 'minimax_h3', data, Goals(vram_gb=vram)).config()
+        return config.get('train_frames', 1), config.get('video_resolution')
+
+    assert clip_settings(stills)[0] == 1  # no clips in the set: stills only
+    assert clip_settings(mixed) == (73, 512)
+    assert clip_settings(mixed, 32) == (73, 512)
+    assert clip_settings(mixed, 24) == (39, 384)
+    for frames in (73, 39):
+        assert frames % 17 == 5  # a length H3 takes as it is
+
+
 def test_variant(knowledge):
     rec = recommend(knowledge, 'minimax_h3', None, Goals(variant='ref2va'))
     assert rec.config()['model_path'].endswith('#ref2va')
@@ -232,3 +269,19 @@ def test_steps_and_base(knowledge, dataset, tmp_path):
     spec['epochs'] = 2
     assert recommend(knowledge, 'krea2', data, Goals()).steps == 1000
     assert rec.config()['probe_every'] and rec.config()['face_refs'] and rec.config()['body_refs']
+
+
+def test_ideogram46_character_recipe_follows_the_trainers_wizard():
+    """Ideogram 4.6 (knowledge 2026-12-19): RulZ AI Trainer 4.147.0's character set-up from the community's runs."""
+    from rulz_optimizer.knowledge import load
+    knowledge = load()
+    model = knowledge.models['ideogram46']
+    assert model.model_path == 'ideogram-ai/Ideogram-4.6-dev'
+    config = recommend(knowledge, 'ideogram46', None, Goals(vram_gb=24)).config()
+    assert config['model_arch'] == 'ideogram46'
+    assert (config['lora_rank'], config['lora_alpha']) == (128, 128.0)
+    assert (config['optimizer'], config['learning_rate']) == ('adamw', 1e-5)
+    assert config['resolutions'] == [1.0] and config['timestep_sampling'] == 'reference'
+    assert (config['sample_steps'], config['sample_cfg']) == (12, 1.0)
+    small = recommend(knowledge, 'ideogram46', None, Goals(vram_gb=16)).config()
+    assert small['optimizer'] == 'adamw8bit' and small['learning_rate'] == 1e-5

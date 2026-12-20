@@ -10,7 +10,7 @@ export const SUITE_REPO = 'speedyrulz/RulZ-AI-Tools-Suite'
 export const CATEGORIES: { name: string; blurb: string }[] = [
   { name: 'Training', blurb: 'Train LoRAs for image, video, music and language models' },
   { name: 'Datasets', blurb: 'Caption and clean up training images' },
-  { name: 'Models', blurb: 'Find, check and share your model files' },
+  { name: 'Models', blurb: 'Find, check, share and shrink your model files' },
   { name: 'Images', blurb: 'Collect, sort, compare and lay out pictures' },
   { name: 'Video', blurb: 'Cut and repair clips' },
   { name: 'LLM', blurb: 'Run local language models and build apps with them' },
@@ -41,6 +41,7 @@ export const CATALOG: CatalogApp[] = [
     },
     launch: {
       target: 'run_webui.bat',
+      icon: 'assets\\icon.ico',
       options: [
         {
           id: 'tailscale',
@@ -49,6 +50,14 @@ export const CATALOG: CatalogApp[] = [
             'Also serves the WebUI over HTTPS to your own Tailscale devices (tailscale serve). Needs Tailscale ' +
             'installed and logged in, with HTTPS certificates on for the tailnet.',
           env: { RULZ_TAILSCALE: '1' }
+        },
+        {
+          id: 'console',
+          label: 'Show console window',
+          hint:
+            'Starts the app in a console window that shows its output, as before. Closing that window stops the app. ' +
+            'Off: the app runs with an icon in the system tray (notification area) instead.',
+          env: { RULZ_CONSOLE: '1' }
         }
       ]
     },
@@ -58,11 +67,16 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulzTrainer',
+    receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    webui: { port: 7870, trayName: 'RulZ AI Trainer' },
+    gpuHeavy: true,
+    needsTorch: true,
+    longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and the training libraries (about 4 GB).',
       'Base models (about 10 to 35 GB each, up to 50 GB for the biggest) are downloaded later from the WebUI, into this folder.',
-      'Launch opens a console window and the WebUI in your browser. Closing the console stops it.',
-      'Turn on Tailscale remote access on this page to use the WebUI from your laptop or phone; the console shows its address.'
+      'Launch puts an icon in the system tray and opens the app in your browser. Right-click the icon to open the app again, open its log, or quit it.',
+      'Turn on Tailscale remote access on this page to use the WebUI from your laptop or phone; the tray icon menu has Open Tailscale address.'
     ],
     worksWith: [
       { id: 'trainer-optimizer', why: 'Suggests starting settings, reads runs from here and queues new ones.' },
@@ -88,25 +102,42 @@ export const CATALOG: CatalogApp[] = [
     description:
       'Train LoRAs (or full fine-tunes) for ACE-Step 1.5 (2B and XL, MIT weights) from songs with lyrics and captions, ' +
       'and for Stable Audio 3 (instrumental music and sound effects). Render samples with WebUI players, compare ' +
-      'checkpoints by ear and export LoRAs for ComfyUI. Trains on this PC or on rented vast.ai GPUs. MiniMax-Music3, ' +
-      'HeartMuLa and YuE2 are planned.',
+      'checkpoints by ear and export LoRAs for ComfyUI. Trains on this PC or on rented vast.ai GPUs. YuE2 and HeartMuLa ' +
+      '(songs with vocals) train too, so far checked on tiny test models only. MiniMax-Music3 is planned.',
     category: 'Training',
     repo: SUITE_REPO,
     path: 'apps/rulz-music-trainer',
     tagPrefix: 'music-trainer-v',
     branch: 'app/music-trainer',
     install: { kind: 'source', setup: [{ label: 'Installing the Python environment and CUDA PyTorch', run: ['install.bat'] }] },
-    launch: { target: 'run_webui.bat' },
+    launch: {
+      target: 'run_webui.bat',
+      icon: 'assets\\icon.ico',
+      options: [
+        {
+          id: 'console',
+          label: 'Show console window',
+          hint:
+            'Starts the app in a console window that shows its output, as before. Closing that window stops the app. ' +
+            'Off: the app runs with an icon in the system tray (notification area) instead.',
+          env: { RULZ_CONSOLE: '1' }
+        }
+      ]
+    },
     requirements: [
       { id: 'python', note: 'Python 3.10 to 3.12' },
       { id: 'nvidia', note: 'NVIDIA CUDA GPU; 16 GB of VRAM is enough for ACE-Step 1.5 2B' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulzMusicTrainer',
+    webui: { port: 7880, trayName: 'RulZ Music Trainer' },
+    gpuHeavy: true,
+    needsTorch: true,
+    longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
       'The first run of a model downloads it into the Hugging Face cache: about 11 GB for ACE-Step 1.5, 3.5 GB for Stable Audio 3 Small, 10.5 GB for Medium.',
-      'Launch opens a console and the WebUI in your browser. Closing the console stops it.',
+      'Launch puts an icon in the system tray and opens the app in your browser. Right-click the icon to open the app again, open its log, or quit it.',
       'Train only on music you have the rights to: your own, licensed, or public domain.'
     ],
     highlights: ['ACE-Step 1.5 and Stable Audio 3', 'Players for every sample', 'ComfyUI-ready exports', 'Runs on a 16 GB GPU'],
@@ -123,17 +154,34 @@ export const CATALOG: CatalogApp[] = [
     tagPrefix: 'llm-trainer-v',
     branch: 'app/llm-trainer',
     install: { kind: 'source', setup: [{ label: 'Installing the Python environment and CUDA PyTorch', run: ['install.bat'] }] },
-    launch: { target: 'run_webui.bat' },
+    launch: {
+      target: 'run_webui.bat',
+      icon: 'assets\\icon.ico',
+      options: [
+        {
+          id: 'console',
+          label: 'Show console window',
+          hint:
+            'Starts the app in a console window that shows its output, as before. Closing that window stops the app. ' +
+            'Off: the app runs with an icon in the system tray (notification area) instead.',
+          env: { RULZ_CONSOLE: '1' }
+        }
+      ]
+    },
     requirements: [
       { id: 'python', note: 'Python 3.12' },
       { id: 'nvidia', note: 'NVIDIA CUDA GPU with 16 GB of VRAM' },
       { id: 'git', optional: true, note: "Fetches llama.cpp's converter for GGUF export and lets the launcher update it" }
     ],
     folderName: 'RulzLlmTrainer',
+    webui: { port: 7890, trayName: 'RulZ LLM Trainer' },
+    gpuHeavy: true,
+    needsTorch: true,
+    longJob: true,
     notes: [
       'Setup downloads CUDA PyTorch and libraries (about 4 GB).',
       'Base models come from Hugging Face, for example Qwen3-8B (about 16 GB).',
-      'Launch opens a console and the WebUI in your browser on port 7890. Closing the console stops it.'
+      'Launch puts an icon in the system tray and opens the app in your browser at http://localhost:7890. Right-click the icon to open the app again, open its log, or quit it.'
     ],
     worksWith: [
       { id: 'llm-suite', why: 'Exports sessions you can train on here, and loads the finished adapters.' }
@@ -166,15 +214,29 @@ export const CATALOG: CatalogApp[] = [
         }
       ]
     },
-    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    launch: {
+      target: 'start-windows.bat',
+      icon: 'assets\\icon.ico',
+      options: [
+        {
+          id: 'console',
+          label: 'Show console window',
+          hint:
+            'Starts the app in a console window that shows its output, as before. Closing that window stops the app. ' +
+            'Off: the app runs with an icon in the system tray (notification area) instead.',
+          env: { RULZ_CONSOLE: '1' }
+        }
+      ]
+    },
     requirements: [
       { id: 'python', note: 'Python 3.10 or newer. RulZ AI Trainer is optional, and only for Validate and Queue.' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ AI Trainer Optimizer',
+    webui: { port: 8775, settingsDir: 'RulZ-AI-Trainer-Optimizer', trayName: 'RulZ AI Trainer Optimizer' },
     notes: [
       'Setup installs NiceGUI, PyYAML and Pillow. The app does not train anything and needs no GPU.',
-      'Launch opens a console window and the app in your browser at http://localhost:8775. Closing the console stops it.',
+      'Launch puts an icon in the system tray and opens the app in your browser at http://localhost:8775. Right-click the icon to open the app again, open its log, or quit it.',
       'RulZ AI Trainer is optional. Validate and Queue need an install on this PC, and vast.ai also needs the fleet set up there. A trainer folder next to this app is found by itself.',
       'The recommendations are a starting point. They have not yet been checked against a finished training run.',
       'Settings are kept in %APPDATA%\\RulZ-AI-Trainer-Optimizer, separate from the program.'
@@ -216,22 +278,37 @@ export const CATALOG: CatalogApp[] = [
         }
       ]
     },
-    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    launch: {
+      target: 'start-windows.bat',
+      icon: 'assets\\icon.ico',
+      options: [
+        {
+          id: 'console',
+          label: 'Show console window',
+          hint:
+            'Starts the app in a console window that shows its output, as before. Closing that window stops the app. ' +
+            'Off: the app runs with an icon in the system tray (notification area) instead.',
+          env: { RULZ_CONSOLE: '1' }
+        }
+      ]
+    },
     requirements: [
-      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'python', note: 'Python 3.11 or newer' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Model Library',
+    webui: { port: 8785, settingsDir: 'RulZ-Model-Library', trayName: 'RulZ Model Library' },
     notes: [
       'Setup installs NiceGUI. The app needs no GPU.',
-      'Launch opens a console window and the app in your browser at http://localhost:8785. Closing the console stops it.',
+      'Launch puts an icon in the system tray and opens the app in your browser at http://localhost:8785. Right-click the icon to open the app again, open its log, or quit it.',
       'Folders in WSL are read by a small helper that runs inside the distro with its own python3, which is much faster than reading them from Windows.',
       'Civitai lookups send only the file’s SHA-256, and only when you ask or turn on automatic lookup.',
       'Settings and the index are kept in %APPDATA%\\RulZ-Model-Library, separate from the program.'
     ],
     worksWith: [
       { id: 'rulz-trainer', why: 'Trains the LoRAs that this app lists and links to their runs.' },
-      { id: 'llm-suite', why: 'Stores its models in a folder this app lists.' }
+      { id: 'llm-suite', why: 'Stores its models in a folder this app lists.' },
+      { id: 'quantization-optimizer', why: 'Builds the nvfp4 and int8 mixed models that this app lists.' }
     ],
     highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run', 'Safe rename, move and delete'],
     keywords: ['models', 'checkpoints', 'safetensors', 'gguf', 'duplicates', 'civitai']
@@ -309,6 +386,8 @@ export const CATALOG: CatalogApp[] = [
       { id: 'python', optional: true, note: 'For the calc tool of Reverse Engineering mode' }
     ],
     folderName: 'RulZ LLM Suite',
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Needs a llama.cpp build with llama-server.exe; set its folder in the app under Settings ▸ Engine.',
       'Models are read from C:\\LLM unless you pick another folder under Settings ▸ Models.',
@@ -404,6 +483,9 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'Rulz Training Captioner',
+    receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'You also need a vision-capable GGUF model and its mmproj file (Qwen-VL, Gemma 3, MiniCPM-V…).',
       'Settings and saved prompts are kept in %APPDATA%\\RulzCaptioner, separate from the program.'
@@ -473,7 +555,20 @@ export const CATALOG: CatalogApp[] = [
         }
       ]
     },
-    launch: { target: 'Start Image Crawler.bat', icon: 'assets\\icon.ico' },
+    launch: {
+      target: 'Start Image Crawler.bat',
+      icon: 'assets\\icon.ico',
+      options: [
+        {
+          id: 'console',
+          label: 'Show console window',
+          hint:
+            'Starts the app in a console window that shows its output, as before. Closing that window stops the app. ' +
+            'Off: the app runs with an icon in the system tray (notification area) instead.',
+          env: { RULZ_CONSOLE: '1' }
+        }
+      ]
+    },
     requirements: [
       { id: 'python', minVersion: '3.11', note: 'Python 3.11 or newer' },
       { id: 'nvidia', note: 'NVIDIA GPU with about 12 GB of VRAM or more' },
@@ -492,9 +587,12 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'RulZ Image Crawler',
+    webui: { port: 8000, trayName: 'RulZ Image Crawler' },
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Setup downloads the Qwen3-VL vision model (about 9.7 GB) and a Chromium browser for crawling (about 150 MB).',
-      'Launch opens a console window and the app in your browser. Closing the console stops it.',
+      'Launch puts an icon in the system tray and opens the app in your browser. Right-click the icon to open the app again, open its log, or quit it.',
       'Matched images are saved in the output folder inside the install folder.'
     ],
     worksWith: [
@@ -536,6 +634,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Image Preparer',
+    receives: { file: 'rulz-receive.json', kinds: ['folder', 'pictures'] },
     notes: [
       'Setup installs the app’s Python packages (about 250 MB).',
       'Best quality JPEG mode is optional: the first time you pick it, the app offers to install CUDA PyTorch ' +
@@ -604,6 +703,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Pose and Body Match',
+    needsTorch: true,
     notes: [
       'Setup downloads CUDA PyTorch and the app’s libraries, about 3 GB.',
       'Before the first analysis, run “Setup models.bat” in the app folder once. It shows the license notes of the model files, asks, and then downloads about 1.01 GB.',
@@ -643,24 +743,81 @@ export const CATALOG: CatalogApp[] = [
         }
       ]
     },
-    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    launch: {
+      target: 'start-windows.bat',
+      icon: 'assets\\icon.ico',
+      options: [
+        {
+          id: 'console',
+          label: 'Show console window',
+          hint:
+            'Starts the app in a console window that shows its output, as before. Closing that window stops the app. ' +
+            'Off: the app runs with an icon in the system tray (notification area) instead.',
+          env: { RULZ_CONSOLE: '1' }
+        }
+      ]
+    },
     requirements: [
       { id: 'python', note: 'Python 3.10 or newer' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Huggingface Manager',
+    webui: { port: 8765, settingsDir: 'RulZ-HF-Manager', trayName: 'RulZ Huggingface Manager' },
     notes: [
       'Setup installs the app’s Python packages (about 110 MB).',
-      'Launch opens a console window and the app in your browser. Closing the console stops it.',
+      'Launch puts an icon in the system tray and opens the app in your browser. Right-click the icon to open the app again, open its log, or quit it.',
       'Add a Hugging Face access token (Write) under Settings. It is kept in %APPDATA%\\RulZ-HF-Manager, ' +
         'separate from the program.',
       'Sending to vast.ai needs ssh (built into Windows 10 and 11) and your ssh key in your vast.ai account.'
     ],
     worksWith: [
-      { id: 'rulz-trainer', why: 'Creates the LoRAs and model cards this app uploads.' }
+      { id: 'rulz-trainer', why: 'Creates the LoRAs and model cards this app uploads.' },
+      { id: 'workflow-to-bucket', why: 'Builds Hugging Face buckets from ComfyUI workflows, which this app manages.' }
     ],
     highlights: ['Repos and buckets in one table', 'Move, copy, rename in one commit', 'Send to vast.ai', 'Bucket sync'],
     keywords: ['hf', 'hugging face', 'hub', 'upload', 'repos', 'buckets']
+  },
+  {
+    id: 'quantization-optimizer',
+    name: 'RulZ Model Quantization Optimizer',
+    tagline: 'Measures which layers of a model can go to nvfp4 and builds the mix',
+    description:
+      'Finds, layer by layer, which parts of a ComfyUI image or video model can go to nvfp4 (smallest and fastest on ' +
+      'RTX 50 cards) and which should stay at int8 or bf16, then builds one mixed .safetensors file that ComfyUI loads ' +
+      'as it is, and checks it against the original with SSIM and LPIPS on your own workflow. Write the job in the ' +
+      'job builder, choose the mix from the measurement and compare the result with the original, all in the app. ' +
+      'Start a measurement, ' +
+      'a dry run with the cost estimate, a verify or a build on this PC or on a rented vast.ai GPU, and follow each ' +
+      'job live: its step, progress, time, cost and log. A vast.ai job destroys its instance when it ends or is ' +
+      'stopped, and the vast.ai page shows every instance on your account.',
+    category: 'Models',
+    repo: SUITE_REPO,
+    path: 'apps/RulZ-Model-Quantization-Optimizer',
+    tagPrefix: 'quantization-optimizer-v',
+    branch: 'app/quantization-optimizer',
+    install: { kind: 'source', setup: [] },
+    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    requirements: [
+      { id: 'python', note: 'Jobs run with the Python of your ComfyUI folder (C:\\ai\\ComfyUI\\venv by default)' },
+      { id: 'nvidia', optional: true, note: 'Local jobs need an NVIDIA card; nvfp4 speed is measured on RTX 50 cards only' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
+    folderName: 'RulZ Model Quantization Optimizer',
+    gpuHeavy: true,
+    longJob: true,
+    notes: [
+      'Needs a Windows ComfyUI install with its own venv (C:\\ai\\ComfyUI by default; another one can be set in Settings). The app installs nothing into it.',
+      'Launch opens the app in its own window. It keeps running in the background while a job runs; Quit (the power button) stops it, and jobs keep running without it.',
+      'It uses the vast.ai, Hugging Face and Civitai keys saved in Settings > Keys; a .env file in the install folder wins over them. The saved Hugging Face and Civitai tokens stay on this PC: a vast.ai run gets only tokens put in .env.',
+      'Local jobs that use the graphics card wait in a queue, one at a time. A large model also needs a lot of RAM: close other memory-heavy programs first.',
+      'Its job list, logs and settings are kept in %LOCALAPPDATA%\\RulZ Model Quantization Optimizer, separate from the program.'
+    ],
+    worksWith: [
+      { id: 'model-merger', why: 'Also quantizes to int8, nvfp4 or a measured mix, with the same engine.' },
+      { id: 'model-library', why: 'Lists the mixed models this app builds next to your other model files.' }
+    ],
+    highlights: ['Per-layer nvfp4 / int8 mix', 'Checked on your own workflow', 'Local or vast.ai jobs', 'Live step, cost and log'],
+    keywords: ['quantize', 'quantization', 'nvfp4', 'int8', 'fp4', 'mixed precision', 'vast', 'mqo']
   },
   {
     id: 'comfyui-launcher',
@@ -680,6 +837,8 @@ export const CATALOG: CatalogApp[] = [
     launch: { target: 'RulZ ComfyUI Launcher.exe' },
     requirements: [{ id: 'nvidia', optional: true, note: 'Only to pick a GPU for a server and to show its memory' }],
     folderName: 'RulZ ComfyUI Launcher',
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed. The launcher does not install either.',
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
@@ -689,8 +848,10 @@ export const CATALOG: CatalogApp[] = [
       { id: 'rulz-trainer', why: 'Finds your ComfyUI folder through this app to copy finished LoRAs there.' },
       { id: 'model-merger', why: 'Merges models using a ComfyUI server, including one you start here.' },
       { id: 'pose-match', why: 'Drag its matching images onto the ComfyUI page of a server started here.' },
-      { id: 'rulz-studio', why: 'Reads the servers set up here and sends its pictures to them.' }
+      { id: 'rulz-studio', why: 'Reads the servers set up here and sends its pictures to them.' },
+      { id: 'workflow-to-bucket', why: 'Packs the workflows you run here into a bucket for a cloud GPU pod.' }
     ],
+    phoneApp: 'comfyui-android-remote',
     highlights: ['Several servers at once', 'Per-server GPU and arguments', 'Live log and GPU memory', 'RulZFlow page option'],
     keywords: ['comfy', 'wsl', 'servers']
   },
@@ -718,6 +879,8 @@ export const CATALOG: CatalogApp[] = [
     launch: { target: 'RulZ Model Merger.exe' },
     requirements: [{ id: 'nvidia', optional: true, note: 'To run the own ComfyUI server on a GPU and show GPU memory' }],
     folderName: 'RulZ Model Merger',
+    gpuHeavy: true,
+    longJob: true,
     notes: [
       'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed (by default ~/ComfyUI in Ubuntu-24.04). The app does not install either.',
       'The own server keeps its output, input and user folders in ~/.rulz-model-merger/comfy inside WSL and reads the models of your ComfyUI folder.',
@@ -725,17 +888,18 @@ export const CATALOG: CatalogApp[] = [
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
     worksWith: [
-      { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' }
+      { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' },
+      { id: 'quantization-optimizer', why: 'Runs the same measurement as a tracked job, here or on a rented vast.ai GPU.' }
     ],
     highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
     keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
   },
   {
     id: 'rulz-studio',
-    name: 'RulZ Studio',
+    name: 'RulZ Render',
     tagline: 'Renders pictures and clips on your ComfyUI servers without workflows',
     description:
-      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and Studio queues ' +
+      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and RulZ Render queues ' +
       'the work over your ComfyUI servers, shows live previews and files every result in a gallery that remembers ' +
       'exactly how it was made. It also edits pictures (image to image, inpaint, upscale), makes video clips, tests ' +
       'LoRAs in labelled grids, and can expand, rewrite or vary a prompt with a model in RulZ LLM Suite. It reads the ' +
@@ -747,27 +911,73 @@ export const CATALOG: CatalogApp[] = [
     branch: 'main',
     install: {
       kind: 'installer',
-      asset: '^RulZ-Studio-Setup-[\\d.]+\\.exe$',
-      uninstallName: 'RulZ Studio',
-      shortcutName: 'RulZ Studio'
+      // Version 0.15.0 renamed the app: its setup file, installed-apps entry and shortcuts say RulZ Render now, while the
+      // program file (launch.target below) and the data folder kept the old name so that updates keep working. The
+      // older setup files stay installable from "Other versions".
+      asset: '^RulZ-(?:Render|Studio)-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ Render',
+      shortcutName: 'RulZ Render',
+      formerNames: ['RulZ Studio']
     },
     launch: { target: 'RulZ Studio.exe' },
     requirements: [
       { id: 'nvidia', optional: true, note: 'The ComfyUI servers it sends work to need a graphics card; the video recipes need an RTX 50 card' }
     ],
-    folderName: 'RulZ Studio',
+    // Only new installs use this folder; an install made before 0.15.0 stays where it is.
+    folderName: 'RulZ Render',
+    receives: { file: 'resources\\rulz-receive.json', kinds: ['lora'] },
     notes: [
-      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. Studio never starts or stops a server; use RulZ ComfyUI Launcher for that.',
-      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio. Pictures are kept in the library folder you choose (by default RulZ Studio in your Pictures folder), each with a settings file.',
+      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. RulZ Render never starts or stops a server; use RulZ ComfyUI Launcher for that.',
+      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio (the app was called RulZ Studio up to version 0.14.0). Pictures are kept in the library folder you choose (new libraries are called RulZ Render in your Pictures folder by default; an existing one keeps its name), each with a settings file.',
       'The prompt helper talks to RulZ LLM Suite on this PC (http://127.0.0.1:1234 by default). Start its server and share a model in its Developer tab.',
-      'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
+      'Installs with its own setup program (silently), and can be removed from Windows Settings too.',
+      'The phone app (RulZ Render for Android) needs Tailscale on this computer and the phone (same account), and phone access turned on under Settings ▸ Phone access.'
     ],
+    phoneApp: 'studio-android',
     worksWith: [
-      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that Studio sends its pictures to.' },
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that RulZ Render sends its pictures to.' },
       { id: 'llm-suite', why: 'Its local server writes the prompts for Expand, Rewrite and Variations.' }
     ],
     highlights: ['Recipes instead of workflows', 'Batches over several servers', 'Edits, video and LoRA test grids', 'Prompt helper'],
-    keywords: ['studio', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
+    keywords: ['studio', 'render', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
+  },
+  {
+    id: 'workflow-to-bucket',
+    name: 'RulZ Workflow to Bucket Helper',
+    tagline: 'Packs a ComfyUI workflow and its models into a Hugging Face bucket',
+    description:
+      'Upload a ComfyUI workflow and name a bucket: it finds every model the workflow loads and every custom node ' +
+      'pack it needs, looks up a Hugging Face source for each model, shows the whole plan before anything is ' +
+      'written, then builds a public Hugging Face Storage Bucket laid out like a ComfyUI folder. Download that bucket ' +
+      'into /workspace on a rented GPU pod and run its install script, and the workflow is ready to run there. ' +
+      'Models are copied server-side on Hugging Face where they can be, or uploaded from your PC.',
+    category: 'ComfyUI',
+    repo: SUITE_REPO,
+    path: 'apps/RulZ-Workflow-to-Bucket-Helper',
+    tagPrefix: 'workflow-to-bucket-v',
+    branch: 'app/workflow-to-bucket',
+    install: {
+      kind: 'source',
+      setup: [{ label: 'Installing the Python environment', run: ['setup.bat'] }]
+    },
+    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    requirements: [
+      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
+    folderName: 'RulZ Workflow to Bucket Helper',
+    notes: [
+      'Runs on Windows. Setup creates a Python environment in the app folder (.venv) and installs FastAPI and huggingface_hub (about 60 MB).',
+      'Launch opens a console window that runs the app and opens http://localhost:7865 in your browser. Close the window to stop it.',
+      'It uses the Hugging Face login of hf auth login on Windows, or a token you paste into the page, which stays in your browser.',
+      'Your ComfyUI folder (C:\\ai\\ComfyUI by default) is only read, never changed. Find on the page also lists the ComfyUI folders of the RulZ ComfyUI Launcher, inside WSL. Buckets it builds are public.'
+    ],
+    worksWith: [
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers whose workflows you pack into a bucket here.' },
+      { id: 'hf-manager', why: 'Manages the Hugging Face buckets this app builds.' }
+    ],
+    highlights: ['Models and custom nodes found', 'Hugging Face sources per model', 'Dry-run plan first', 'Pod install script'],
+    keywords: ['bucket', 'hugging face', 'huggingface', 'workflow', 'runpod', 'pod', 'cloud', 'custom nodes', 'comfy']
   }
 ]
 

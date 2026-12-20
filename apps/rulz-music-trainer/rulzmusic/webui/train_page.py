@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import time
 from pathlib import Path
 
 from nicegui import run, ui
@@ -15,7 +16,8 @@ from .runconfig import (ADAPTER_LABELS, AUDIO_SOURCES, BASE_PRECISIONS, DEFAULT_
                         FINETUNE_EXPLAIN, FINETUNE_OPTIMIZER_LABELS, PROBE_DEVICES, apply_finetune_switch,
                         form_defaults, list_deltas, race_refusal, ranks_of, PROBE_SCORES, SA3_ADAPTER_LABELS, SA3_VARIANT_LABELS, SCHEDULERS, SCORE_LABELS,
                         TRAIN_VARIANTS, TRAIN_VARIANT_LABELS, job_dir_of, run_config_fields, sa3_adapters,
-                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate)
+                        sa3_max_seconds, sa3_variants, to_config, to_yaml, validate, YUE2_DEFAULTS,
+                        HEARTMULA_DEFAULTS)
 from .theme import button
 from .widgets import bound_fields, card, folder_input, page_title, set_hint
 
@@ -56,7 +58,7 @@ def build() -> None:
     race_settings = _race_settings()
     default_race_setting = next(iter(race_settings), "rank")
     for key, value in (("family", "acestep15"), ("adapter", "lora"), ("dora", False), ("lokr_factor", 8),
-                       ("base_precision", "bf16"), ("probes_enabled", True), ("probes_seeds", 4),
+                       ("base_precision", "bf16"), ("section_crops", False), ("probes_enabled", True), ("probes_seeds", 4),
                        ("probes_neutral", DEFAULT_NEUTRAL_CAPTION), ("probes_scores", list(PROBE_SCORES)),
                        ("probes_device", "auto"), ("race_setting", default_race_setting), ("race_values", "")):
         form.setdefault(key, value)
@@ -66,6 +68,12 @@ def build() -> None:
     if form.get("race_setting") not in race_settings:
         form["race_setting"] = default_race_setting
     syncing = {"busy": False}
+    # The part of refresh that reads the disk (the dataset's rights file, the run folders' delta list) runs in a worker
+    # thread ~300 ms after the dataset or output folder changed, and only the newest result is shown. Validation and
+    # the YAML are a few ms of pure code and stay in refresh, so an edit shows at once.
+    slow = {"dirty": False, "running": False, "last": 0.0, "first": True, "key": None,
+            "rights": {"source": "unknown", "note": ""}}
+    delta_cache: dict = {"root": None, "items": {}}
     with frame("train") as look:
         vast_ui = getattr(look, "vast_ui", None)
 
@@ -95,15 +103,77 @@ def build() -> None:
             race_job = getattr(st, "race", None)
             return bool(race_job is not None and race_job.is_running())
 
+        def sync_deltas() -> None:
+            """The "Continue from a delta" choices, from the last scan of the output folder (see compute_slow)."""
+            root = str(form.get("output_root") or "")
+            found = delta_cache["items"] if delta_cache["root"] == root else {}
+            deltas = {"": "Start fresh (no delta)", **found}
+            if form.get("ft_resume") and form["ft_resume"] not in deltas:
+                deltas[form["ft_resume"]] = form["ft_resume"]
+            was_busy = syncing["busy"]
+            syncing["busy"] = True
+            try:
+                if ft_resume_sel.options != deltas:
+                    ft_resume_sel.set_options(deltas, value=form.get("ft_resume") or "")
+                elif ft_resume_sel.value != (form.get("ft_resume") or ""):
+                    ft_resume_sel.set_value(form.get("ft_resume") or "")
+            finally:
+                syncing["busy"] = was_busy
+
+        def slow_key() -> tuple:
+            return (str(form.get("dataset") or ""), str(form.get("output_root") or ""))
+
+        def compute_slow(key: tuple) -> dict:
+            """What reads the disk, for one dataset folder and output folder. Runs in a worker thread."""
+            dataset_dir, root = key
+            rights = dataset.read_rights(dataset_dir) if dataset_dir and Path(dataset_dir).is_dir() \
+                else {"source": "unknown", "note": ""}
+            return {"key": key, "rights": rights, "deltas": list_deltas(root)}
+
+        def paint_rights() -> None:
+            rights = slow["rights"]
+            if rights["source"] == "unknown":
+                rights_line.set_text("Rights for this dataset are not set (Dataset page): exports will say unknown.")
+            else:
+                rights_line.set_text(f"Rights: {dataset.RIGHTS_SOURCES[rights['source']]}. The trainer reads them from the dataset folder.")
+
+        def apply_slow(res: dict) -> None:
+            delta_cache["root"], delta_cache["items"] = res["key"][1], res["deltas"]
+            slow["key"], slow["rights"] = res["key"], res["rights"]
+            sync_deltas()
+            if extract_pick.options != res["deltas"]:
+                extract_pick.set_options(res["deltas"])
+            paint_rights()
+
+        async def slow_tick() -> None:
+            if not slow["dirty"] or slow["running"] or time.monotonic() - slow["last"] < 0.3:
+                return
+            slow["dirty"], slow["running"] = False, True
+            key = slow_key()
+            try:
+                res = await run.io_bound(compute_slow, key)
+            except Exception:  # noqa: BLE001  (a worker failure leaves the old result; the next edit tries again)
+                return
+            finally:
+                slow["running"] = False
+            if not slow["dirty"] and key == slow_key():  # else the form changed meanwhile: a newer result is on its way
+                apply_slow(res)
+
         def refresh() -> None:
             if syncing["busy"]:
                 return
             is_sa3 = str(form.get("family") or "acestep15") == "stableaudio3"
+            is_yue2 = str(form.get("family") or "acestep15") == "yue2"
+            is_heart = str(form.get("family") or "acestep15") == "heartmula"
+            is_lm = is_yue2 or is_heart  # one variant, LoRA only
             syncing["busy"] = True
             try:
                 if family_toggle.value != (form.get("family") or "acestep15"):
                     family_toggle.set_value(str(form.get("family") or "acestep15"))
-                if is_sa3:
+                if is_lm:
+                    variant_opts = {"3b": "3B"}
+                    adapter_opts = {"lora": "LoRA"}
+                elif is_sa3:
                     sa3_vars = sa3_variants()
                     variant_opts = {v: SA3_VARIANT_LABELS.get(v, v) for v in sa3_vars}
                     adapter_opts = {a: SA3_ADAPTER_LABELS.get(a, a) for a in sa3_adapters()}
@@ -128,28 +198,29 @@ def build() -> None:
                     lr_num.set_value(form.get("lr"))
                 if ft_switch.value != bool(form.get("ft_enabled")):
                     ft_switch.set_value(bool(form.get("ft_enabled")))
-                deltas = {"": "Start fresh (no delta)", **list_deltas(form.get("output_root"))}
-                if form.get("ft_resume") and form["ft_resume"] not in deltas:
-                    deltas[form["ft_resume"]] = form["ft_resume"]
-                if ft_resume_sel.options != deltas:
-                    ft_resume_sel.set_options(deltas, value=form.get("ft_resume") or "")
-                elif ft_resume_sel.value != (form.get("ft_resume") or ""):
-                    ft_resume_sel.set_value(form.get("ft_resume") or "")
             finally:
                 syncing["busy"] = False
-            is_lokr = not is_sa3 and str(form.get("adapter") or "lora") == "lokr"
+            sync_deltas()
+            is_lokr = not is_sa3 and not is_lm and str(form.get("adapter") or "lora") == "lokr"
+            ace = not is_sa3 and not is_lm
             lora_row.set_visibility(not is_lokr)
             rank_num.set_visibility(not is_lokr)
             alpha_num.set_visibility(not is_lokr)
             lokr_factor_num.set_visibility(is_lokr)
             lr_lokr_hint.set_visibility(is_lokr)
-            dora_chk.set_visibility(not is_sa3)
-            xl_hint.set_visibility(not is_sa3)
-            adapter_hint.set_visibility(not is_sa3)
-            base_prec_sel.set_visibility(not is_sa3)
-            int8_hint.set_visibility(not is_sa3)
+            dora_chk.set_visibility(ace)
+            xl_hint.set_visibility(ace)
+            adapter_hint.set_visibility(ace)
+            base_prec_sel.set_visibility(ace)
+            int8_hint.set_visibility(ace)
             grad_ckpt_sw.set_visibility(not is_sa3)
-            lyrics_hint.set_visibility(not is_sa3)
+            yue2_hint.set_visibility(is_yue2)
+            heart_hint.set_visibility(is_heart)
+            variant_sel.set_visibility(not is_lm)
+            adapter_sel.set_visibility(not is_lm)
+            section_sw.set_visibility(ace)
+            section_hint.set_visibility(ace)
+            lyrics_hint.set_visibility(ace)
             sa3_license_row.set_visibility(is_sa3)
             sa3_hint.set_visibility(is_sa3)
             if is_sa3:
@@ -192,17 +263,41 @@ def build() -> None:
             else:
                 race_note_label.set_text(setting_info.get("note", "") if isinstance(setting_info, dict) else "")
             yaml_view.set_content(to_yaml(cfg) if cfg else "# fix the fields above to see the config")
-            rights = dataset.read_rights(form["dataset"]) if form.get("dataset") and Path(str(form["dataset"])).is_dir() \
-                else {"source": "unknown", "note": ""}
-            if rights["source"] == "unknown":
-                rights_line.set_text("Rights for this dataset are not set (Dataset page): exports will say unknown.")
-            else:
-                rights_line.set_text(f"Rights: {dataset.RIGHTS_SOURCES[rights['source']]}. The trainer reads them from the dataset folder.")
+            if slow["first"]:  # the first paint is complete: the rights line and the choices are right from the start
+                slow["first"] = False
+                apply_slow(compute_slow(slow_key()))
+            elif slow_key() != slow["key"]:  # only a new dataset or output folder needs the disk again
+                slow["dirty"], slow["last"] = True, time.monotonic()
 
         async def on_family_change(e) -> None:
             if syncing["busy"]:
                 return
             chosen_family = str(e.value or "acestep15")
+            if chosen_family == "yue2":
+                if form.get("family") != "yue2" and not await confirm_yue2_license():
+                    syncing["busy"] = True
+                    try:
+                        family_toggle.set_value(str(form.get("family") or "acestep15"))
+                    finally:
+                        syncing["busy"] = False
+                    return
+                form["family"] = "yue2"
+                form["license_accepted"] = True
+                form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
+                form.update(YUE2_DEFAULTS)
+                if form.get("timestep_mode") == "reference":
+                    form["timestep_mode"] = "logit_normal"
+                prompt_list.refresh()
+                refresh()
+                return
+            if chosen_family == "heartmula":
+                form["family"] = "heartmula"
+                form["license_accepted"] = False
+                form["variant"], form["adapter"], form["dora"] = "3b", "lora", False
+                form.update(HEARTMULA_DEFAULTS)
+                prompt_list.refresh()
+                refresh()
+                return
             if chosen_family == "stableaudio3":
                 if not bool(st.settings.sa3_license_accepted):
                     accepted = await ensure_sa3_license(st)
@@ -239,12 +334,28 @@ def build() -> None:
                 refresh()
             else:
                 form["family"] = "acestep15"
+                form["license_accepted"] = False
                 if form.get("variant") not in TRAIN_VARIANTS:
                     form["variant"] = "base"
                 if form.get("adapter") not in ADAPTER_LABELS:
                     form["adapter"] = "lora"
                 prompt_list.refresh()
                 refresh()
+
+        async def confirm_yue2_license() -> bool:
+            with ui.dialog() as dialog, ui.card().classes("max-w-xl"):
+                ui.label("YuE2 is non-commercial").classes("text-lg")
+                ui.label("YuE2-3B's weights are under CC BY-NC 4.0: a LoRA trained on them, and the songs made with "
+                         "it, may not be used commercially. The first run downloads about 8 GB (the ComfyUI bf16 "
+                         "checkpoint, MERT-v2-FullSong and the community tokenizer head).").classes("rz-hint")
+                ui.link("YuE2-3B model page", "https://huggingface.co/m-a-p/YuE2-3B", new_tab=True).classes("rz-link")
+                with ui.row():
+                    button("I understand", kind="primary", on_click=lambda: dialog.submit(True)).mark("yue2-accept")
+                    button("Cancel", on_click=lambda: dialog.submit(False)).mark("yue2-cancel")
+            try:
+                return bool(await dialog)
+            finally:
+                dialog.delete()
 
         text, number, select, switch = bound_fields(form, lambda: refresh())
 
@@ -308,6 +419,20 @@ def build() -> None:
                            hint="Empty leaves loudness as it is; -14 is typical").props("placeholder=-14 stack-label") \
                         .mark("loudness-lufs")
                 grad_ckpt_sw = switch("Gradient checkpointing", "gradient_checkpointing")
+                yue2_hint = ui.label("YuE2: one LoRA on both experts (the one that writes the song's codec tokens and "
+                                     "the one that renders them), as ai-toolkit trains it. 60 s crops; about 24 GB "
+                                     "of GPU memory. Non-commercial weights. Not yet run on real weights.") \
+                    .classes("rz-hint rz-faint").mark("yue2-hint")
+                heart_hint = ui.label("HeartMuLa: one LoRA on the backbone and the codebook decoder, trained on "
+                                      "HeartCodec tokens from the start of each song (120 s by default). Apache-2.0 "
+                                      "weights, about 24.5 GB to download. HeartMuLa published no training code, "
+                                      "and this has not yet been run on real weights.") \
+                    .classes("rz-hint rz-faint").mark("heartmula-hint")
+                section_sw = switch("Section crops (each crop with the lyrics sung in it)", "section_crops")
+                section_sw.mark("section-crops")
+                section_hint = ui.label("Needs lyric timings: run Prepare with Time lyric lines. Songs without them "
+                                        "train as before. Not yet measured against plain crops.") \
+                    .classes("rz-hint rz-faint").mark("section-crops-hint")
 
             with card("Optimisation", "tune"):
                 with ui.row().classes("w-full no-wrap gap-3"):
@@ -325,6 +450,10 @@ def build() -> None:
                 with ui.row().classes("w-full no-wrap gap-3"):
                     number("Seed", "seed", integer=True)
                     number("Save every (steps)", "save_every", minimum=0, integer=True, hint="0 saves only at the end")
+                with ui.row().classes("w-full no-wrap gap-3"):
+                    number("Weight average (EMA decay)", "ema_decay", minimum=0, maximum=0.999, fmt="%g",
+                           hint="0 is off. 0.98: samples, probes and exports use a running average of the LoRA") \
+                        .mark("ema-decay")
 
         with card("Full fine-tune", "tune", FINETUNE_EXPLAIN):
             ft_switch = ui.switch("Full fine-tune (train the model's weights, not a LoRA)",
@@ -369,9 +498,13 @@ def build() -> None:
                 extract_btn = button("Extract LoRA", icon="unarchive", kind="secondary").mark("extract-run")
             extract_results = ui.column().classes("w-full gap-1")
 
-            def refresh_extract_choices() -> None:
-                options = list_deltas(form.get("output_root"))
-                if extract_pick.options != options:
+            async def refresh_extract_choices() -> None:
+                """Every 10 s: look for new delta files (in a worker thread); an edit then updates the choices."""
+                root = str(form.get("output_root") or "")
+                options = await run.io_bound(list_deltas, root)
+                if options != delta_cache["items"] or root != delta_cache["root"]:
+                    delta_cache["root"], delta_cache["items"] = root, options
+                    sync_deltas()
                     extract_pick.set_options(options)
 
             async def run_extract() -> None:
@@ -395,7 +528,6 @@ def build() -> None:
                         ui.label(str(p)).classes("rulz-mono text-sm")
 
             extract_btn.on_click(run_extract)
-            refresh_extract_choices()
             ui.timer(10.0, refresh_extract_choices)
 
         with card("Samples", "music_note", "Short renders during training, to hear what the LoRA learns."):
@@ -708,3 +840,4 @@ def build() -> None:
         refresh()
         watch_running()
         ui.timer(2.0, watch_running)
+        ui.timer(0.1, slow_tick)  # the debounced slow part of refresh

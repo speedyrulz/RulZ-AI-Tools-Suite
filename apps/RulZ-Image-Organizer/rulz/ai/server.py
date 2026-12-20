@@ -188,8 +188,8 @@ def _kill(servers: list[_Server]):
         if srv.alive() and os.name == "nt":
             try:  # not in a job: taskkill finds its child processes itself
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(srv.popen.pid)],
-                               capture_output=True, creationflags=CREATE_NO_WINDOW)
-            except OSError:
+                               capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
                 srv.popen.kill()
         elif srv.alive():
             srv.popen.kill()

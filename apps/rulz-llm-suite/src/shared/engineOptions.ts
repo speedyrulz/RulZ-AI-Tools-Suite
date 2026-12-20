@@ -1,0 +1,34 @@
+// Which extra arguments decide what the engine options (automatic MoE GPU cache, repeated-text speed-up) would. Shared so that
+// the load form can say "the extra argument wins" with the same rule the load uses.
+
+/** Splits a command-line string into arguments, honouring double quotes. */
+export function splitArgs(input: string): string[] {
+  const out: string[] = []
+  const re = /"((?:[^"\\]|\\.)*)"|(\S+)/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(input))) out.push(m[1] !== undefined ? m[1].replace(/\\"/g, '"') : m[2])
+  return out
+}
+
+/** The flags the extra arguments set, normalised the way llama.cpp reads them (--x_y is --x-y, --x=y is --x). */
+function extraFlags(extraArgs: string): string[] {
+  const out: string[] = []
+  for (const token of splitArgs(extraArgs)) {
+    if (!token.startsWith('-')) continue
+    const name = token.split('=')[0]
+    out.push(name.startsWith('--') ? name.replace(/_/g, '-') : name)
+  }
+  return out
+}
+
+const MOE_EXTRA_FLAGS = new Set(['--cpu-moe', '-cmoe', '--n-cpu-moe', '-ncmoe'])
+
+/** The extra argument that says where the experts go (so the automatic cache would fight it), or null. */
+export function moeCacheExtraArg(extraArgs: string): string | null {
+  return extraFlags(extraArgs).find((f) => MOE_EXTRA_FLAGS.has(f) || f.startsWith('--moe-cache')) ?? null
+}
+
+/** The extra argument that sets --spec-type already, or null. */
+export function specTypeExtraArg(extraArgs: string): string | null {
+  return extraFlags(extraArgs).find((f) => f === '--spec-type') ?? null
+}

@@ -1,0 +1,204 @@
+import { EventEmitter } from 'node:events'
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_RECIPE } from '@shared/merge'
+import { DEFAULT_SETTINGS } from '@shared/types'
+import { memoryProblem } from '../src/main/extract/check'
+import { buildAdapters, type AdapterServices } from '../src/main/queue/adapters'
+import { heavyBusyWhat } from '../src/main/queue/busy-what'
+
+const GIB = 1024 ** 3
+
+interface Calls {
+  scripts: string[]
+}
+
+function make(over: Partial<Record<'merge' | 'lora' | 'extract' | 'quant' | 'grids', unknown>> = {}, opts: { free?: string; record?: boolean; readFile?: (p: string) => Promise<string> } = {}) {
+  const calls: Calls = { scripts: [] }
+  const services = {
+    merge: Object.assign(new EventEmitter(), { jobs: () => [], isBusy: () => false }, over.merge ?? {}),
+    lora: Object.assign(new EventEmitter(), { jobs: () => [] }, over.lora ?? {}),
+    extract: Object.assign(new EventEmitter(), { jobs: () => [] }, over.extract ?? {}),
+    quant: Object.assign(new EventEmitter(), { jobs: () => [], cancel: () => undefined }, over.quant ?? {}),
+    grids: Object.assign(new EventEmitter(), {}, over.grids ?? {}),
+    wsl: {
+      run: async (_d: string, script: string) => {
+        calls.scripts.push(script)
+        if (script.includes('RULZ_STAGING') || script.includes('models')) {
+          // resolveModelsDir answers with the models folder; the free-space script answers with the numbers
+        }
+        if (script.includes('RULZ_AVAIL')) return { code: 0, stdout: opts.free ?? '', stderr: '' }
+        return { code: 0, stdout: '/home/j/ComfyUI/models\n', stderr: '' }
+      },
+      spawn: () => {
+        throw new Error('no')
+      }
+    },
+    settings: () => DEFAULT_SETTINGS.ownServer,
+    ownRecord: () => (opts.record === false ? null : { distro: 'Ubuntu', baseDir: '/home/j/rulz-base' }),
+    readFile: opts.readFile
+  }
+  return { adapters: buildAdapters(services as unknown as AdapterServices), calls, services }
+}
+
+const mergeRecipe = { ...DEFAULT_RECIPE, a: 'a.safetensors', b: 'b.safetensors', outputName: 'out' }
+const info = (size: number | null): unknown => ({ name: 'x', readable: true, sizeBytes: size })
+const check = (over: Record<string, unknown> = {}): unknown => ({ a: info(5 * GIB), b: info(4 * GIB), c: null, problems: [], warnings: [], ramNeededBytes: null, ramFreeBytes: null, ...over })
+
+describe('merge adapter precheck', () => {
+  it('memory over 0.8 of what is free is a soft memory case with the page\'s words; below it is not', async () => {
+    const tight = make({ merge: { inspect: async () => check({ ramNeededBytes: 40 * GIB, ramFreeBytes: 45 * GIB }) } })
+    expect((await tight.adapters.merge.precheck(mergeRecipe)).memory).toEqual({
+      hard: false,
+      message: 'The merge may need about 40.0 GiB of memory and only 45.0 GiB is free. It may run slowly or fail.'
+    })
+    const ok = make({ merge: { inspect: async () => check({ ramNeededBytes: 35 * GIB, ramFreeBytes: 45 * GIB }) } })
+    expect((await ok.adapters.merge.precheck(mergeRecipe)).memory).toBeNull()
+    const unknown = make({ merge: { inspect: async () => check() } })
+    expect((await unknown.adapters.merge.precheck(mergeRecipe)).memory).toBeNull()
+  })
+
+  it('inspect problems are kept; the largest source against the free space of the output folder', async () => {
+    const m = make({ merge: { inspect: async () => check({ problems: ['A is not compatible with B.'] }) } }, { free: 'RULZ_AVAIL=1000\nRULZ_AVAIL=1000\n' })
+    const r = await m.adapters.merge.precheck(mergeRecipe)
+    expect(r.problems[0]).toBe('A is not compatible with B.')
+    expect(r.problems[1]).toContain('needs about 5.0 GiB')
+    // The folder asked is the own server's output folder.
+    expect(m.calls.scripts.some((s) => s.includes('/home/j/rulz-base/output'))).toBe(true)
+  })
+
+  it('unknown free space or an unknown size never blocks, and a server by URL has no folder to ask', async () => {
+    const unknownFree = make({ merge: { inspect: async () => check() } }, { free: '' })
+    expect((await unknownFree.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
+    const noSize = make({ merge: { inspect: async () => check({ a: info(null), b: info(null) }) } }, { free: 'RULZ_AVAIL=1\n' })
+    expect((await noSize.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
+    const url = make({ merge: { inspect: async () => check() } }, { free: 'RULZ_AVAIL=1\n', record: false })
+    expect((await url.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
+    expect(url.calls.scripts).toEqual([])
+  })
+
+  it('a merge needs a target, and WSL only when it goes to the own server', () => {
+    const m = make()
+    expect(m.adapters.merge.needsTarget).toBe(true)
+    expect(m.adapters.merge.usesWsl({ mode: 'own' })).toBe(true)
+    expect(m.adapters.merge.usesWsl({ mode: 'url', url: 'http://h:1' })).toBe(false)
+    expect(m.adapters.grid.needsTarget).toBe(true)
+    expect(m.adapters.grid.usesWsl({ mode: 'own' })).toBe(false)
+  })
+})
+
+describe('extract adapter precheck', () => {
+  const ex = (needed: number | null, free: number | null, problems: string[] = []) =>
+    make({ extract: { inspect: async () => ({ a: null, b: null, problems, warnings: [], ramNeededBytes: needed, ramFreeBytes: free }) } })
+  const recipe = { kind: 'diffusion', a: 'a', b: 'b', rank: 8, outputName: 'o' }
+
+  it('takes the memory sentence out of the problems and hands it over as a hard memory case', async () => {
+    const text = memoryProblem(30 * GIB, 10 * GIB)
+    const r = await ex(30 * GIB, 10 * GIB, ['Model A was not found.', text]).adapters.extract.precheck(recipe)
+    expect(r.problems).toEqual(['Model A was not found.'])
+    expect(r.memory).toEqual({ hard: true, message: text })
+    expect(text).toBe('This needs about 30.0 GiB of memory and only 10.0 GiB is free. Close other programs or use a lower rank.')
+  })
+
+  it('enough memory or unknown memory is no memory case', async () => {
+    expect((await ex(10 * GIB, 30 * GIB).adapters.extract.precheck(recipe)).memory).toBeNull()
+    expect((await ex(null, null).adapters.extract.precheck(recipe)).memory).toBeNull()
+  })
+})
+
+describe('LoRA merge adapter precheck', () => {
+  const recipe = { inputs: [{ name: 'a', weight: 1 }], mode: 'concat', rank: 8, dtype: 'source', outputName: 'o' }
+  const lm = (est: number | null, free: string) => make({ lora: { inspect: async () => ({ problems: [], warnings: [], estimatedBytes: est }) } }, { free })
+
+  it('the estimate against the smaller free space; unknown numbers never block', async () => {
+    expect((await lm(5 * GIB, 'RULZ_AVAIL=100000000000\nRULZ_AVAIL=1000\n').adapters.loraMerge.precheck(recipe)).problems[0]).toContain('needs about 5.0 GiB')
+    expect((await lm(5 * GIB, '').adapters.loraMerge.precheck(recipe)).problems).toEqual([])
+    expect((await lm(null, 'RULZ_AVAIL=1\n').adapters.loraMerge.precheck(recipe)).problems).toEqual([])
+    expect((await lm(1000, 'RULZ_AVAIL=100000\n').adapters.loraMerge.precheck(recipe)).problems).toEqual([])
+  })
+})
+
+describe('stamps', () => {
+  const grid = { recipe: mergeRecipe, axis: { kind: 'ratio', loraIndex: null, values: [0, 1] }, prompts: ['p'], seed: 1, templatePath: 'C:\\w\\wf.json' }
+
+  it('a sweep is stamped with the SHA-256 of the workflow text, a byte order mark dropped like the service does', async () => {
+    const same = async (p: string) => (p === 'C:\\w\\wf.json' ? '{"a":1}' : '')
+    const bom = async () => '\uFEFF{"a":1}'
+    const other = async () => '{"a":2}'
+    const a = await make({}, { readFile: same }).adapters.grid.stamp(grid)
+    const b = await make({}, { readFile: bom }).adapters.grid.stamp(grid)
+    const c = await make({}, { readFile: other }).adapters.grid.stamp(grid)
+    expect(a).toMatch(/^[0-9a-f]{64}$/)
+    expect(b).toBe(a)
+    expect(c).not.toBe(a)
+    await expect(
+      make({}, {
+        readFile: async () => {
+          throw new Error('ENOENT')
+        }
+      }).adapters.grid.stamp(grid)
+    ).rejects.toThrow('ENOENT')
+  })
+
+  it('a mix build is stamped with the mix settings, the report and its source file', async () => {
+    const report = (settings: unknown, source: string | null, sha = 'r1') => ({
+      report: async () => ({ meta: { reportSha256: sha, source }, mixes: [{ id: 'm', settings }] })
+    })
+    const req = { reportId: 'r', mixId: 'm', outputName: 'o' }
+    const base = await make({ quant: report({ pins: { a: 1, b: 2 }, cap: 3 }, 'x.safetensors') }).adapters.quantMix.stamp(req)
+    // the same data in another key order
+    expect(await make({ quant: report({ cap: 3, pins: { b: 2, a: 1 } }, 'x.safetensors') }).adapters.quantMix.stamp(req)).toBe(base)
+    // changed settings, another source file (setReportSource), another report
+    expect(await make({ quant: report({ pins: { a: 1, b: 9 }, cap: 3 }, 'x.safetensors') }).adapters.quantMix.stamp(req)).not.toBe(base)
+    expect(await make({ quant: report({ pins: { a: 1, b: 2 }, cap: 3 }, 'y.safetensors') }).adapters.quantMix.stamp(req)).not.toBe(base)
+    expect(await make({ quant: report({ pins: { a: 1, b: 2 }, cap: 3 }, 'x.safetensors', 'r2') }).adapters.quantMix.stamp(req)).not.toBe(base)
+    await expect(make({ quant: { report: async () => ({ meta: {}, mixes: [] }) } }).adapters.quantMix.stamp(req)).rejects.toThrow('not saved any more')
+  })
+
+  it('a mix whose report has no source file is refused the way Build refuses it', async () => {
+    const q = make({ quant: { report: async () => ({ meta: { source: null }, mixes: [] }) } })
+    expect((await q.adapters.quantMix.precheck({ reportId: 'r', mixId: 'm', outputName: 'o' })).problems).toEqual(['Pick the model file this report was measured on first.'])
+  })
+})
+
+describe('jobs', () => {
+  it('a sweep that is done with failed cells reports the count; find asks the service', async () => {
+    const job = { id: 'g1', status: 'done', error: null, cells: [{ status: 'done' }, { status: 'error' }, { status: 'error' }] }
+    const m = make({ grids: { start: async () => job, getJob: async (id: string) => (id === 'g1' ? job : null) } })
+    expect(await m.adapters.grid.start({})).toEqual({ id: 'g1', status: 'done', error: null, failedCells: 2 })
+    expect(await m.adapters.grid.find('g1')).toMatchObject({ failedCells: 2 })
+    expect(await m.adapters.grid.find('nope')).toBeNull()
+  })
+
+  it('events are mapped, and the unsubscribe stops them', () => {
+    const m = make()
+    const seen: unknown[] = []
+    const off = m.adapters.extract.onJob((j) => seen.push(j))
+    m.services.extract.emit('job', { id: 'e1', status: 'saving', error: null, extra: 1 })
+    off()
+    m.services.extract.emit('job', { id: 'e1', status: 'done', error: null })
+    expect(seen).toEqual([{ id: 'e1', status: 'saving', error: null }])
+  })
+})
+
+describe('what counts as busy', () => {
+  const idle = {
+    merge: { isBusy: () => false },
+    lora: { isBusy: () => false, isTableRunning: () => false },
+    extract: { isBusy: false },
+    diff: { isBusy: false },
+    quant: { isBusy: () => false },
+    grids: { isBusy: () => false },
+    scores: { isBusy: () => false }
+  }
+  it('names each heavy thing, a running rank table included', () => {
+    expect(heavyBusyWhat(idle)).toBeNull()
+    expect(heavyBusyWhat({ ...idle, merge: { isBusy: () => true } })).toBe('a merge')
+    expect(heavyBusyWhat({ ...idle, lora: { isBusy: () => false, isTableRunning: () => true } })).toBe('the rank table')
+    expect(heavyBusyWhat({ ...idle, lora: { isBusy: () => true, isTableRunning: () => false } })).toBe('a LoRA merge')
+    expect(heavyBusyWhat({ ...idle, extract: { isBusy: true } })).toBe('an extract')
+    expect(heavyBusyWhat({ ...idle, diff: { isBusy: true } })).toBe('a comparison')
+    expect(heavyBusyWhat({ ...idle, quant: { isBusy: () => true } })).toBe('a quantize run')
+    expect(heavyBusyWhat({ ...idle, grids: { isBusy: () => true } })).toBe('a sweep')
+    expect(heavyBusyWhat({ ...idle, scores: { isBusy: () => true } })).toBe('the scores or a reference image')
+  })
+})

@@ -1,6 +1,7 @@
 import { Cloud, Ruler, Shrink, ShieldCheck } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { AddToQueueButton } from '../components/queue/AddToQueueButton'
 import { EngineCard } from '../components/quant/EngineCard'
 import { CalibrationCard, DeviceCard, MeasureCheckCard, MeasureRunCard, WorkflowCard, useMeasureSection } from '../components/quant/MeasureCards'
 import { RentalCard, WhereCard } from '../components/quant/VastCards'
@@ -10,14 +11,14 @@ import { RunCard } from '../components/quant/RunCard'
 import { SourceCard } from '../components/quant/SourceCard'
 import { VerifyCheckCard, VerifyDeviceCard, VerifyRunCard, VerifySettingsCard, VerifyTargetCard, VerifyWorkflowCard, useVerifySection } from '../components/quant/VerifyCards'
 import { Button, PageTitle, Segmented, Tooltip } from '../components/ui'
-import { quantBlockReason } from '../lib/quant'
+import { quantBlockReason, quantQueueReason } from '../lib/quant'
 import { measureJobIsActive } from '../lib/quantMeasure'
 import { verifyJobIsActive } from '../lib/quantVerify'
 import { blockState, useQuant, type QuantSection } from '../stores/quant'
-import { useKeys } from '../stores/keys'
 import { useMeasure } from '../stores/quantMeasure'
 import { useMix } from '../stores/quantMix'
 import { useVerify } from '../stores/quantVerify'
+import { useMeasureStartReason, useVerifyStartReason } from '../stores/startReason'
 
 const SECTIONS: Array<{ value: QuantSection; label: string }> = [
   { value: 'quick', label: 'Quick' },
@@ -34,7 +35,7 @@ const INTRO: Record<QuantSection, string> = {
 }
 
 /** A primary button with its reason beside it while it is off. */
-function Action({ reason, children }: { reason: string | null; children: ReactNode }) {
+function Action({ reason, children, extra }: { reason: string | null; children: ReactNode; extra?: ReactNode }) {
   return (
     <div className="flex items-center gap-4">
       {reason ? (
@@ -46,6 +47,7 @@ function Action({ reason, children }: { reason: string | null; children: ReactNo
       ) : (
         children
       )}
+      {extra}
       {reason && <span className="text-[13px] text-muted">{reason}</span>}
     </div>
   )
@@ -58,12 +60,13 @@ function QuickSection() {
   const start = useQuant((s) => s.start)
   const lpipsBusy = useQuant((s) => s.lpipsInstalling)
   const reason = quantBlockReason({ ...state, measureBusy, verifyBusy, lpipsBusy })
+  const queueReason = quantQueueReason({ ...state, measureBusy, verifyBusy, lpipsBusy })
   return (
     <>
       <EngineCard />
       <SourceCard />
       <QuickCard />
-      <Action reason={reason}>
+      <Action reason={reason} extra={<AddToQueueButton reason={queueReason} onAdd={() => useQuant.getState().addToQueue()} />}>
         <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
           <Shrink size={18} />
           Quantize
@@ -76,31 +79,9 @@ function QuickSection() {
 
 function MeasureSection() {
   useMeasureSection()
-  // Worked out again whenever any of its inputs change.
-  const q = useQuant(useShallow((s) => ({ probe: s.probe, probing: s.probing, probeError: s.probeError, source: s.source, info: s.info, inspecting: s.inspecting, inspectError: s.inspectError, jobs: s.jobs })))
-  void q
-  const keysStatus = useKeys((s) => s.status)
-  const keysError = useKeys((s) => s.error)
-  void keysStatus
-  void keysError
   const where = useMeasure((s) => s.form.target)
-  const reason = useMeasure((s) => {
-    void s.loadingWorkflow
-    void s.form
-    void s.workflow
-    void s.check
-    void s.checking
-    void s.checkError
-    void s.confirmed
-    void s.jobs
-    void s.starting
-    void s.offer
-    void s.offerKey
-    void s.offerBusy
-    void s.offerError
-    void s.confirmedCapUsd
-    return s.startReason()
-  })
+  // Worked out again whenever any store it reads changes (the Quantize, Measure, Verify and keys stores).
+  const reason = useMeasureStartReason()
   const start = useMeasure((s) => s.start)
   const renting = where === 'vast'
   return (
@@ -125,23 +106,8 @@ function MeasureSection() {
 
 function VerifySection() {
   useVerifySection()
-  // Worked out again whenever any of its inputs change.
-  const q = useQuant(useShallow((s) => ({ probe: s.probe, probing: s.probing, probeError: s.probeError, jobs: s.jobs })))
-  void q
-  void useMeasure((s) => s.jobs)
-  const reason = useVerify((s) => {
-    void s.loadingWorkflow
-    void s.target
-    void s.form
-    void s.workflow
-    void s.check
-    void s.checking
-    void s.checkError
-    void s.confirmed
-    void s.jobs
-    void s.starting
-    return s.startReason()
-  })
+  // Worked out again whenever any store it reads changes (the Quantize, Measure, Verify and keys stores).
+  const reason = useVerifyStartReason()
   const start = useVerify((s) => s.start)
   return (
     <>

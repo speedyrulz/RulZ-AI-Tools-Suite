@@ -1,14 +1,21 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { scores, speedByCandidate, type WritingBenchRun } from '@shared/writingBench'
+import { ScoreSource } from '../judge/ScoreSource'
 
 /** Candidates by rating (Elo from the run's votes in vote order). */
 export function Scoreboard({ run }: { run: WritingBenchRun }) {
+  const judged = run.pairs.some((p) => p.judge)
+  const voted = run.pairs.some((p) => p.vote !== null && p.vote !== 'skip')
+  const [pick, setBy] = useState<'you' | 'judge'>(voted ? 'you' : 'judge')
+  const by = judged ? pick : 'you'
   const rows = useMemo(() => {
     const speeds = new Map(speedByCandidate(run).map((s) => [s.candidateId, s]))
-    return [...scores(run)].sort((a, b) => b.rating - a.rating).map((s) => ({ ...s, label: run.candidates.find((c) => c.id === s.candidateId)?.label ?? 'Unknown', speed: speeds.get(s.candidateId) }))
-  }, [run])
+    return [...scores(run, by)].sort((a, b) => b.rating - a.rating).map((s) => ({ ...s, label: run.candidates.find((c) => c.id === s.candidateId)?.label ?? 'Unknown', speed: speeds.get(s.candidateId) }))
+  }, [run, by])
   const rate = (v: number | null | undefined): string => (v === null || v === undefined ? '—' : v.toFixed(1))
   return (
+    <div className="space-y-2">
+    {judged && <ScoreSource by={by} onChange={setBy} />}
     <div className="overflow-hidden rounded-lg border border-border">
       <table className="w-full text-[13px]">
         <thead className="bg-panel-2 text-[11px] tracking-wide text-faint uppercase">
@@ -37,8 +44,11 @@ export function Scoreboard({ run }: { run: WritingBenchRun }) {
         </tbody>
       </table>
       <p className="border-t border-border/60 px-3 py-1.5 text-[11.5px] text-faint">
-        Ratings start at 1000 and move with each vote. Skipped pairs do not count. Only your votes in this run are used.
+        {by === 'judge'
+          ? "Ratings from the judge model's verdicts in this run, in the order they came."
+          : 'Ratings start at 1000 and move with each vote. Skipped pairs do not count. Only your votes in this run are used.'}
       </p>
+    </div>
     </div>
   )
 }

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { isAbsolute } from 'node:path'
-import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
+import type { AdapterEntry, ApiReSession, ReOverview, RePracticeInfo, ApiRequestLog, ApiServerSettings, ApiServerStatus, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, MoeCacheResult } from '@shared/types'
 import { isCloudModelId, isLocalInstance } from '@shared/cloud'
 import { fileName } from '@shared/draft'
 import { modeLoad, modePromptExtra, reloadFor, type AppMode, type ModelModeDefaults } from '@shared/modes'
@@ -10,7 +10,10 @@ import { API_RE_ID, RE_OUTCOMES, RE_SESSION_HEADER } from '@shared/re'
 import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
 import { BatchApiError, type ReBatchApi } from '../re/batchApi'
-import type { InstanceManager } from '../engine/instances'
+import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
+import type { PdfReader } from '../pdf/reader'
+import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
+import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
   adaptersFromRemote,
@@ -61,10 +64,14 @@ const PROXY_POST = new Set([
   '/rerank'
 ])
 const PROXY_GET = new Set(['/props', '/slots', '/metrics', '/lora-adapters'])
+/** Proxied POSTs that only count or format text: nothing of them stays in the model server's prompt cache. */
+const NO_PROMPT_POST = new Set(['/tokenize', '/detokenize', '/apply-template', '/v1/messages/count_tokens', '/v1/chat/completions/input_tokens', '/v1/responses/input_tokens'])
 /** GET or POST /v1/models/{id}/load-config reads or changes a model's saved load settings. */
 const LOAD_CONFIG_SUFFIX = '/load-config'
 /** POST /v1/models/{id}/unload stops every running instance of a model. */
 const UNLOAD_SUFFIX = '/unload'
+/** GET /v1/moe-cache reads, POST gives back or takes again the GPU cache of loaded models. */
+const MOE_CACHE_PATH = '/v1/moe-cache'
 /** GET or POST /v1/re/sessions/{id} reads or describes and grades an RE session another app runs. */
 const RE_SESSIONS_PREFIX = '/v1/re/sessions/'
 /** GET /v1/re/overview: every RE session, the practice tasks and the prompt templates. */
@@ -157,6 +164,11 @@ export interface ApiServerDeps {
     /** Takes the model gate; the release function, or the sentence saying who holds it. */
     takeGate?: (holder: string) => (() => void) | string
   }
+  /**
+   * Reads the PDFs and Office files other apps send inside a request (documents.ts). Without it only text documents
+   * are read, and a request with another kind is refused.
+   */
+  documentReader?: PdfReader
   /** RE sessions other apps run through the server (ids as the app sent them). */
   re?: {
     enabled: () => boolean
@@ -190,6 +202,10 @@ export class ApiServer {
   private loading = new Map<string, Promise<LoadedInstance>>()
   /** Model id → until when a request with X-RulZ-Mode keeps its model leased. */
   private leases = new Map<string, number>()
+  /** Documents already read, by their bytes: a client resends a document on every turn of its conversation. */
+  private readonly documents = new DocumentCache()
+  /** The orders other programs sent their tools in, so the same tools in another order do not change the prompt's start. */
+  private readonly toolOrders = new ToolOrders()
 
   constructor(private readonly deps: ApiServerDeps) {}
 
@@ -302,6 +318,10 @@ export class ApiServer {
     const fail = (status: number, message: string, type?: string, code?: string): void => {
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(errorBody(message, type, code))
       finish(status, message)
+    }
+    /** What the server changed in the request before sending it on, for the request log. */
+    const note = (text: string): void => {
+      entry.notes = [...(entry.notes ?? []), text]
     }
     /** The body as a JSON object; on anything else the request has been answered and this gives null. */
     const jsonBody = async (): Promise<Record<string, unknown> | null> => {
@@ -457,6 +477,55 @@ export class ApiServer {
           }
         }
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(this.loadConfigEntry(model, preview)))
+        return finish(200)
+      }
+      if (path === MOE_CACHE_PATH && (method === 'GET' || method === 'POST')) {
+        let action: 'release' | 'restore' | null = null
+        let asked: unknown = url.searchParams.get('model') ?? undefined
+        if (method === 'POST') {
+          const json = await jsonBody()
+          if (!json) return
+          if (json.action !== 'release' && json.action !== 'restore') return fail(400, 'action must be "release" or "restore".', 'invalid_request_error')
+          if (json.model !== undefined && (typeof json.model !== 'string' || !json.model.trim())) return fail(400, 'model must be a model id.', 'invalid_request_error')
+          action = json.action
+          asked = json.model
+        }
+        let only: ModelEntry | undefined
+        if (typeof asked === 'string' && asked.trim()) {
+          only = this.resolveApi(asked.trim())
+          if (!only) return fail(404, 'Model not found.', 'not_found_error')
+          if (only.remote) return fail(409, remoteRefusal(only, 'change its GPU cache'), 'invalid_request_error')
+          if (only.cloud) return fail(409, cloudRefusal(only, 'change its GPU cache'), 'invalid_request_error')
+        }
+        const targets = this.deps.instances.list().filter((i) => isLocalInstance(i) && i.status === 'ready' && i.moeCache && (!only || i.modelId === only.id))
+        if (only && !targets.length) {
+          return fail(409, `${only.name} has no GPU cache loaded: it is not loaded, or the model has no experts, or the llama.cpp build or the settings do not give it one.`, 'invalid_request_error')
+        }
+        const row = (i: LoadedInstance, extra: object = {}): object => {
+          const m = this.deps.getModels().find((x) => x.id === i.modelId)
+          return { id: m ? publicModelId(m, this.deps.getModels()) : i.modelId, state: i.moeCache!.state, configured_mib: i.moeCache!.configuredMiB, reclaimed_mib: i.moeCache!.reclaimedMiB, ...extra }
+        }
+        if (method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'moe_cache', models: targets.map((i) => row(i)) }))
+          return finish(200)
+        }
+        let results: PromiseSettledResult<MoeCacheResult>[] = []
+        try {
+          // Through the model gate, like an unload: refused (the holder's sentence) while a job holds it. One failing model
+          // does not hide the others' results.
+          const run = () => Promise.allSettled(targets.map((i) => this.deps.instances.setMoeCache(i.instanceId, action!)))
+          results = targets.length ? (this.deps.loadGate ? await this.deps.loadGate.guard(run) : await run()) : []
+        } catch (err) {
+          return fail(503, (err as Error).message, 'server_error')
+        }
+        const models = targets.map((i, n) => {
+          const r = results[n]
+          const now = this.deps.instances.get(i.instanceId) ?? i
+          if (r.status === 'rejected') return row(now, { ok: false, error: (r.reason as Error).message })
+          return row({ ...now, moeCache: r.value.moeCache }, { ok: r.value.ok, ...(r.value.ok ? {} : { error: r.value.error }) })
+        })
+        const all = models.every((m) => (m as { ok: boolean }).ok)
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'moe_cache', ok: all, models }))
         return finish(200)
       }
       if (method === 'POST' && path.startsWith('/v1/models/') && path.endsWith(UNLOAD_SUFFIX)) {
@@ -683,6 +752,19 @@ export class ApiServer {
           inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : undefined, !!model.cloud)
         } catch (err) {
           if (clientGone) return
+          if (err instanceof LoadNeedsUnloadError) {
+            const all = this.deps.getModels()
+            const ids = err.plan.unload.map((u) => {
+              const m = all.find((x) => x.id === u.modelId)
+              return m ? publicModelId(m, all) : u.modelName
+            })
+            return fail(
+              409,
+              `${err.plan.message} The API server does not unload models by itself: unload ${ids.length > 1 ? 'them' : 'it'} first (POST /v1/models/{id}/unload with ${ids.map((id) => `"${id}"`).join(', ')}), or turn on "Let the API server unload idle models to make room" in RulZ LLM Suite (Developer page, API server).`,
+              'invalid_request_error',
+              'model_wont_fit'
+            )
+          }
           return fail(503, model.cloud ? (err as Error).message : `Could not load ${model.name}: ${(err as Error).message}`, 'server_error')
         }
         // Nobody is waiting for the answer any more; don't make the model generate it.
@@ -698,6 +780,42 @@ export class ApiServer {
         return fail(409, `${model.name} runs on the rental ${inst.host.label}, and this request says it must not use a rental.`, 'invalid_request_error')
       }
 
+      // Documents become text and pictures here, once it is known whether the model that answers reads images. An
+      // OpenRouter model gets the request as it was sent.
+      if (json && !model.cloud && DOCUMENT_PATHS.has(path) && hasDocuments(path, json)) {
+        const stop = new AbortController()
+        onClientGone = () => stop.abort()
+        try {
+          const read = await expandDocuments(path, json, { reader: this.deps.documentReader, vision: !!inst.hasVision, signal: stop.signal, cache: this.documents })
+          if (clientGone) return
+          if (read) {
+            json = read.json
+            rewritten = true
+            note(documentNote(read.stats))
+          }
+        } catch (err) {
+          if (clientGone) return
+          if (err instanceof DocumentProblem) return fail(400, err.message, 'invalid_request_error')
+          throw err
+        } finally {
+          onClientGone = null
+        }
+      }
+      // Small fixes that keep the model server's saved prompt usable and a reply from ending without an answer.
+      if (json && !model.cloud && method === 'POST') {
+        const fixed = fixRequest(path, json, {
+          toolOrders: this.toolOrders,
+          answerRoom: settings.answerRoom !== false,
+          thinkingOff: inst.config.thinking === 'off',
+          serverBudget: inst.config.thinkingBudget,
+          effort: inst.effort
+        })
+        if (fixed) {
+          json = fixed.json
+          rewritten = true
+          for (const line of fixed.notes) note(line)
+        }
+      }
       if (json && inst.config.sampling.override && SAMPLING_PATHS.has(path)) {
         json = overrideSampling(json, inst.config.sampling)
         rewritten = true
@@ -739,7 +857,18 @@ export class ApiServer {
       this.emit()
       try {
         if (inst.cloud) await this.proxyCloud(res, inst, method, path, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
-        else await this.proxy(req, res, inst, path + url.search, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
+        else {
+          // Fast resume: the server may save this text, so that it came from another app is on disk before it is sent.
+          const ended = method === 'POST' && !NO_PROMPT_POST.has(path) ? await this.deps.instances.trackPrompt?.(inst.instanceId, 'api') : undefined
+          try {
+            // A client that left meanwhile: nothing is sent to the model.
+            if (!clientGone) await this.proxy(req, res, inst, path + url.search, body, entry, finish, (abort) => (onClientGone = abort), capture, entry.model ?? inst.modelName)
+          } finally {
+            // The Messages API counts only the tokens that were not cached, so the size of the prompt is not known there.
+            const known = path !== '/v1/messages' && entry.promptTokens !== undefined
+            ended?.(known ? entry.promptTokens! + (entry.completionTokens ?? 0) : undefined)
+          }
+        }
       } finally {
         release()
         if (requestMode && !inst.cloud) this.lease(inst.modelId)
@@ -933,8 +1062,10 @@ export class ApiServer {
   private ensureLoaded(modelId: string, mode?: AppMode, cloud = false): Promise<LoadedInstance> {
     let p = this.loading.get(modelId)
     if (!p) {
-      // A load from here goes through the model gate (an OpenRouter model loads nothing on this PC).
-      const ensure = () => this.deps.instances.ensure(modelId, mode)
+      // A load from here goes through the model gate (an OpenRouter model loads nothing on this PC). A model that would
+      // only fit after unloading idle models is refused (409 model_wont_fit), unless the settings let the server unload them.
+      const autoUnload = this.deps.getSettings().autoUnloadIdle ? 'auto' : 'ask'
+      const ensure = () => this.deps.instances.ensure(modelId, mode, { autoUnload })
       p = (cloud || !this.deps.loadGate ? ensure() : this.deps.loadGate.guard(ensure))
         .then(({ instance, started }) => {
           // An OpenRouter model has nothing to unload when idle, so it is never tracked as server-loaded.

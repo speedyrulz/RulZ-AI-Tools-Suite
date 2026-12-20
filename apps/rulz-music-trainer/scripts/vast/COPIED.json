@@ -131,5 +131,12 @@
     "source_version": "4.33.0",
     "status": "adapted",
     "source_sha256": "0c20f40ae6d11b8687c35cdc1d0aea32579037223dc36360e5b420e72db4f46e"
+  },
+  {
+    "file": "scripts/vast/rulz_boot.py",
+    "source": "apps/RulzTrainer/scripts/vast/rulz_boot.py",
+    "source_version": "4.153.0",
+    "status": "adapted",
+    "source_sha256": "f45550ef60ff4812d974c56bb273b127500c7579eb4e368ad2de656e0f1f6123"
   }
 ]

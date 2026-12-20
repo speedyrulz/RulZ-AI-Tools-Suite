@@ -34,7 +34,7 @@ from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAM
                                 AUTOMAGIC, KEEL, KEEL_FB, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
-                                weight_noise_reason)
+                                module_dropout_reason, weight_noise_reason)
 
 # ---------------------------------------------------------------- controls
 
@@ -239,6 +239,7 @@ N_BLOCKS["ideogram4"] = 34
 N_BLOCKS["ideogram46"] = 34  # Ideogram 4.6: the same backbone
 N_BLOCKS["zimage"] = 30  # Z-Image: 30 main blocks (the 2 noise-refiner and 2 context-refiner blocks stay resident)
 N_BLOCKS["anima"] = 28  # Anima Base and Turbo: 28 blocks (the community's Anima 2.9B has 40: family_blocks)
+N_BLOCKS["ostris_mgit"] = 36  # Ostris MGIT: 36 Qwen3 blocks (read from the file's shapes; the preview's weights will change)
 for _t in ("adaln", "text_in", "embed"):
     EXTRA_TARGETS[_t] = (EXTRA_TARGETS[_t][0] + ("ideogram4", "ideogram46"), EXTRA_TARGETS[_t][1])
 N_BLOCKS["minimax_h3"] = 50
@@ -440,6 +441,16 @@ def sync_weight_noise(cfg, boxes, why) -> None:
     reason = weight_noise_reason(cfg)
     if not reason and cfg.network_type == "hra":
         reason = "HRA trains Householder vectors, not plain weights, so noise is not added to them."
+    for box in boxes:
+        (box.disable if reason else box.enable)()
+    why.text = reason
+    why.visible = bool(reason)
+
+
+def sync_module_dropout(cfg, boxes, why) -> None:
+    """Grey out the Module dropout control where it does nothing (a fine-tune has no LoRA modules) and say why in `why`
+    (a hint)."""
+    reason = module_dropout_reason(cfg)
     for box in boxes:
         (box.disable if reason else box.enable)()
     why.text = reason
@@ -707,11 +718,26 @@ _VIDEO = {"family": list(VIDEO_ARCHS)}
 _RELAY = _T("race_follow")
 _NOT_RELAY = {"key": "race_follow", "truthy": False}
 _DRIFT = {"key": "race_drop_drift", "above": 0, "empty": 0}
+_HIGH_NOISE_ON = {"key": "high_noise_downscale", "above": 0, "empty": 0}  # the smaller-latents trio
 _PAIRED_ON = _ALL(_NOT_RELAY, _T("race_drop_lowest"))
 _MARGIN_ON = _ALL(_PAIRED_ON, {"key": "race_drop_margin", "above": 0,
                                "empty": TrainConfig.__dataclass_fields__["race_drop_margin"].default})
 _AUTOMAGIC_ON = _IN("optimizer", *AUTOMAGIC)
+
+
+def _TS_USED_BY(*samplings) -> dict:
+    """A timestep sampling's settings show while the run's own sampling uses them, or a timestep switch of Keel's
+    lookahead (a Keel optimizer with Lookahead on) that is set to one of these samplings does."""
+    on = _ALL(_IN("optimizer", *KEEL), _T("keel_lookahead"))
+    return {"any": [_IN("timestep_sampling", *samplings), _ALL(on, _IN("keel_lookahead_switch1", *samplings)),
+                    _ALL(on, _IN("keel_lookahead_switch2", *samplings))]}
+
+
+# the timestep settings and the samplings that read them (the classic page shows each by VISIBLE's entry)
+TS_PARAMS = {"logsnr_mean": ("logsnr",), "logsnr_std": ("logsnr",), "content_power": ("content", "style"),
+             "sigmoid_scale": ("sigmoid",), "logit_mean": ("logit_normal",), "logit_std": ("logit_normal",)}
 _H3_FL2VA = _ALL({"family": ["minimax_h3"]}, {"h3_fl2va": True})
+_H3_IMAGE = {"family": ["minimax_h3_image"]}
 
 VISIBLE: dict[str, dict] = {
     # ---- Model
@@ -723,6 +749,8 @@ VISIBLE: dict[str, dict] = {
     "zimage_variant": {"family": ["zimage"]},
     "sdxl_prediction": {"family": ["sdxl"]},
     "sdxl_zero_terminal_snr": {"family": ["sdxl"]},
+    **{k: {"family": ["ostris_mgit"]} for k in ("mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff",
+                                                "mgit_temperature", "mgit_temperature_end")},
     "wan_experts": _WAN14,
     "expert_switch_every": _ALL(_WAN14, _IN("wan_experts", "both")),
     # ---- GPUs and memory
@@ -740,13 +768,18 @@ VISIBLE: dict[str, dict] = {
     "fused_lora": _T("int8_matmul"),
     "nvfp4_backward": _T("nvfp4_matmul"),
     "nvfp4_backward_cache": _IN("nvfp4_backward", "fp4"),
+    "nvfp4_stabilizer_rank": _T("nvfp4_matmul"),
+    "nvfp4_fused_lora": _T("nvfp4_matmul"),
     # ---- Data
     "step_up_patience": _T("resolution_step_up"),
     "step_up_stop_patience": _T("resolution_step_up"),
+    "step_up_holdout": _T("resolution_step_up"),
+    "high_noise_sigma": _HIGH_NOISE_ON,
+    "high_noise_from": _HIGH_NOISE_ON,
     "train_frames": _VIDEO,
     "train_video_mode": _VIDEO,
     "video_resolution": _VIDEO,
-    "audio_loss_weight": _ALL(_VIDEO, {"family": list(LTX_ARCHS)}),
+    "audio_loss_weight": _ALL(_VIDEO, {"family": list(capabilities.SOUND_FAMILIES)}),  # LTX-2.3 / 2.5 and MiniMax H3
     **{k: _NOT_IN("crop_augment", "none") for k in (
         "crop_augment_min_px", "crop_face_scale", "crop_bust_scale", "crop_augment_weight", "crop_face_caption",
         "crop_bust_caption", "crop_skip_face_frac", "crop_skip_cover")},
@@ -791,16 +824,17 @@ VISIBLE: dict[str, dict] = {
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
-        "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain",
-        "keel_face_gain_max", "keel_face_gain_beta")},
+        "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace",
+        "keel_lookahead_holdout", "keel_lookahead_switch1", "keel_lookahead_switch1_lr",
+        "keel_lookahead_stage1_min", "keel_lookahead_stage1_max", "keel_lookahead_switch2", "keel_lookahead_switch2_lr",
+        "keel_lookahead_stage2_min", "keel_lookahead_stage2_max", "keel_face_gain", "keel_face_gain_max",
+        "keel_face_gain_beta")},
+    "keel_lookahead_holdout_band": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL), _T("keel_lookahead_holdout")),
+    "keel_lookahead_step_up": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL), _T("keel_lookahead"),
+                                   _T("resolution_step_up")),
     "keel_body_weight": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_FB)),
     # ---- Loss and timesteps
-    "logsnr_mean": _IN("timestep_sampling", "logsnr"),
-    "logsnr_std": _IN("timestep_sampling", "logsnr"),
-    "content_power": _IN("timestep_sampling", "content", "style"),
-    "sigmoid_scale": _IN("timestep_sampling", "sigmoid"),
-    "logit_mean": _IN("timestep_sampling", "logit_normal"),
-    "logit_std": _IN("timestep_sampling", "logit_normal"),
+    **{key: _TS_USED_BY(*names) for key, names in TS_PARAMS.items()},
     # ---- Samples
     "sample_start_images": {"any": [{"family": ["wan22_14b_i2v"]}, _H3_FL2VA]},
     "sample_end_images": _H3_FL2VA,
@@ -810,8 +844,10 @@ VISIBLE: dict[str, dict] = {
     "turbo_lora_strength": _NOT_IN("turbo_mode", "none"),
     "sample_frames": _VIDEO,
     "sample_lora": _IN("sample_lora_mode", "file"),
-    "sample_lcm_noise": _IN("sample_sampler", "lcm"),
-    "sample_lcm_noise_end": _IN("sample_sampler", "lcm"),
+    # (the sampler, speed boost and int8 attention switches act for MiniMax-H3-Image alone: trainer.py reads them there)
+    **{k: _H3_IMAGE for k in ("sample_int8_attention", "sample_speed_boost", "sample_sampler")},
+    "sample_lcm_noise": _ALL(_H3_IMAGE, _IN("sample_sampler", "lcm")),
+    "sample_lcm_noise_end": _ALL(_H3_IMAGE, _IN("sample_sampler", "lcm")),
     "sample_lora_strength": _NOT_IN("sample_lora_mode", "none"),
     # ---- Likeness scoring
     "nlf_model": _IN("body_score", "smplx", "smplx_ratio"),
@@ -826,7 +862,8 @@ VISIBLE: dict[str, dict] = {
                                        "region_steer_holdout", "region_steer_subject_ahead")},
     "look_warmup_start": _T("look_warmup"),
     "look_warmup_epochs": _T("look_warmup"),
-    **{k: _T("training_maps") for k in ("training_maps_images", "training_maps_every", "training_maps_trigger_off")},
+    **{k: _T("training_maps") for k in ("training_maps_images", "training_maps_every", "training_maps_every_unit",
+                                                     "training_maps_trigger_off")},
     **{k: _T("isolation") for k in ("isolation_class", "isolation_kind", "dop_weight", "dop_every", "isolation_pairs",
                                     "isolation_pair_weight", "isolation_balance", "isolation_keep_optimizer")},
     **{k: _T("likeness_normalize") for k in ("face_scale_span", "face_scale_curve", "body_scale_span",
@@ -964,6 +1001,11 @@ def visible(key: str, values, effective_family: str | None = None, family: str |
     if family is None:
         family = visibility_family(values, effective_family)
     return condition_holds(cond, values, family, effective_family or family)
+
+
+def ts_params_shown(values) -> dict[str, bool]:
+    """{setting: shown} for the timestep settings of TS_PARAMS, on a form's values (anything with .get)."""
+    return {key: visible(key, values) for key in TS_PARAMS}
 
 
 def form_visible(form, key: str) -> bool:
@@ -1246,10 +1288,12 @@ ROLES = {  # what wire(role, *keys) hangs on the keys' controls (Form.w, else Fo
     "finetune": "finetune: the learning rate and optimizer a fine-tune wants (on_finetune)",
     "merge_loras": "merge_loras: the list's experts follow the family (a family callback)",
     "lora_blocks": "lora_blocks and the block checkboxes: each follows the other",
-    "optimizer_family": "the optimizer: the model's rules again (SDXL's Keel face gain hangs on it)",
+    "optimizer_family": "the optimizer, or Keel's Lookahead switch: the model's rules again (SDXL's Keel face gain "
+                        "and the lookahead's timestep switches hang on them)",
     "alpha_scale": "Scale LR to alpha = rank: greyed out where it does nothing",
     "start_lr": "learning_rate and the Automagic / Keel Start lr box: each follows the other",
     "weight_noise": "the weight noise controls: greyed out where it does nothing",
+    "module_dropout": "the module dropout control: greyed out on a fine-tune",
     "schedule": "the schedule, warm-up and final share: greyed out where they do nothing",
     "prodigyplus": "the optimizer: prodigyplus locks learning rate, weight average and grad clip, and gives them back",
     "turbo_mode": "the turbo mode: the sample steps / CFG follow it",
@@ -1797,6 +1841,11 @@ class RulesEngine:
                           [w["weight_noise"], w["weight_noise_mode"], w["weight_noise_bound_norm"]],
                           self.label("weight_noise"))
 
+    def sync_module_dropout(self, _=None) -> None:
+        w = self.w
+        sync_module_dropout(SimpleNamespace(finetune=bool(w["finetune"].value)), [w["module_dropout"]],
+                            self.label("module_dropout"))
+
     def sync_schedule(self, _=None) -> None:
         w = self.w
         try:
@@ -2077,6 +2126,8 @@ class RulesEngine:
                 self.start_lr.on_value_change(lambda e, lr=ctl: self.sync_start_lr(lr, e))
             elif role == "weight_noise":
                 ctl.on_value_change(self.sync_weight_noise)
+            elif role == "module_dropout":
+                ctl.on_value_change(self.sync_module_dropout)
             elif role == "schedule":
                 ctl.on_value_change(self.sync_schedule)
             elif role == "prodigyplus":

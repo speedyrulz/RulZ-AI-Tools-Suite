@@ -5,6 +5,8 @@ would change and the change itself can't differ. No Qt and no disk here.
 """
 import re
 
+from . import check
+
 REPLACE, START, END = "replace", "start", "end"
 ACTIONS = [(REPLACE, "Find and replace"), (START, "Add to the start"), (END, "Add to the end")]
 
@@ -44,11 +46,25 @@ def make_edit(action, find="", text="", case=False, words=False, regex=False):
     def add(caption):
         if not caption.strip():
             return caption, 0
-        # "OHWX,a man" already has "ohwx, ": case and spaces don't make it new
+        # "OHWX,a man" already has "ohwx, ": case and spaces don't make it new. But "a " is not found
+        # at the start of "apple on table", nor " cat" at the end of "a tomcat": when the added text
+        # ends (starts) with a letter and the caption goes on with one, it is the middle of a word.
+        want = text.strip().lower()
+
+        def word(c):  # one character (or none) that belongs to a word: letters, digits, "_" ("cat_woman")
+            return c.isalnum() or c == "_"
         if action == START:
-            return (caption, 0) if caption.lstrip().lower().startswith(text.strip().lower()) else (text + caption, 1)
+            head = caption.lstrip().lower()
+            have = head.startswith(want)
+            if have and word(want[-1:]) and word(head[len(want):len(want) + 1]):
+                have = False
+            return (caption, 0) if have else (text + caption, 1)
         body = caption.rstrip()
-        return (caption, 0) if body.lower().endswith(text.strip().lower()) else (body + text, 1)
+        low = body.lower()
+        have = low.endswith(want)
+        if have and word(want[:1]) and word(low[:len(low) - len(want)][-1:]):
+            have = False
+        return (caption, 0) if have else (body + text, 1)
     return add
 
 
@@ -62,3 +78,53 @@ def plan(captions, edit):
             changes.append((key, new))
             places += n
     return changes, places
+
+
+# ---- banned words: removing them from captions
+_SPACES = re.compile(r"[ \t]{2,}")
+_COMMAS = re.compile(r"([,;])(?:\s*[,;])+")
+_BEFORE_MARK = re.compile(r"\s+([,.;:!?])")
+_COMMA_BEFORE_STOP = re.compile(r"[,;]\s*(?=[.!?])")
+
+
+def tidy_after_removal(text):
+    """What is left of a caption once words were taken out: no double spaces, no empty list items
+    ("a, , b" -> "a, b"), no separator at the start or the end, no space before a comma or period."""
+    text = _SPACES.sub(" ", text)
+    text = _BEFORE_MARK.sub(r"\1", text)
+    text = _COMMAS.sub(r"\1", text)
+    text = _COMMA_BEFORE_STOP.sub("", text)
+    return text.strip().lstrip(" ,;").rstrip(" ,;").strip()
+
+
+def remove_words(caption, words):
+    """(caption without `words`, number removed). Whole words or phrases, any case; just the words go, no
+    grammar repair. Without a match the caption is returned as it is. A caption that nothing is left of
+    comes back as "" (the caller decides what to do with it)."""
+    rx = check.word_regex([w.strip() for w in words if w and w.strip()])
+    if rx is None:
+        return caption, 0
+    new, n = rx.subn("", caption)
+    if not n:
+        return caption, 0
+    new = tidy_after_removal(new)
+    return (new if new.strip(" \t\r\n,;.:!?-") else ""), n
+
+
+def plan_removal(captions, words):
+    """What taking `words` out of `captions`, a list of (key, caption), would do: ([(key, new caption)] for
+    the ones that change, [(key, caption, new caption)] for the same with the old text (for a preview),
+    words removed in all, keys of captions that would be left empty and are skipped)."""
+    changes, preview, removed, empty = [], [], 0, []
+    for key, caption in captions:
+        new, n = remove_words(caption, words)
+        if not n:
+            continue
+        if not new:
+            empty.append(key)
+            continue
+        if new != caption:
+            changes.append((key, new))
+            preview.append((key, caption, new))
+            removed += n
+    return changes, preview, removed, empty

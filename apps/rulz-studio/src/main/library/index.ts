@@ -2,8 +2,9 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings, TestRun, VideoInfo } from '@shared/types'
+import type { LibraryItem, LibraryPage, LibraryQuery, PromptPattern, StudioSettings, TestRun, VideoInfo } from '@shared/types'
 import { VIDEO_FPS } from '@shared/video'
+import { WORKFLOW_RECIPE_ID } from '@shared/workflows'
 import type { Library, NewResult } from '../contracts'
 import { LibraryIndex } from './db'
 import {
@@ -64,10 +65,17 @@ export class IndexWriteError extends Error {
 }
 
 /** Reads one settings file; the picture path is re-derived from where the file is, so a moved library still works. */
-function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
+function readSidecar(file: string): { item: LibraryItem } | { reason: string; unreadable?: true } {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (e) {
+    // the file is there but cannot be read right now (locked by a scanner, no access): not the same as damaged
+    return { reason: `Could not be read: ${msg(e)}`, unreadable: true }
+  }
   let raw: unknown
   try {
-    raw = JSON.parse(readFileSync(file, 'utf8'))
+    raw = JSON.parse(text)
   } catch (e) {
     return { reason: `Not readable JSON: ${msg(e)}` }
   }
@@ -82,7 +90,7 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
     it.settings !== null &&
     typeof it.settings.recipeId === 'string' &&
     typeof it.settings.values === 'object'
-  if (!ok) return { reason: 'Not a RulZ Studio settings file' }
+  if (!ok) return { reason: 'Not a RulZ Render settings file' }
   // ids name thumbnail files, so only the form the scheduler makes is accepted
   if (!isItemId(it.id, it.jobId)) return { reason: `Not a valid picture id: ${String(it.id).slice(0, 80)}` }
   const item = it as LibraryItem
@@ -98,7 +106,10 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
   item.family = item.family ?? ''
   item.batchId = item.batchId ?? ''
   item.kind = item.kind === 'grid' ? 'grid' : item.kind === 'video' ? 'video' : 'image'
-  if (item.kind === 'video') {
+  if (item.kind === 'video' && item.settings.recipeId === WORKFLOW_RECIPE_ID) {
+    // nothing is made up for a workflow's video: without its facts it has none
+    if (!completeVideo(item.video)) delete item.video
+  } else if (item.kind === 'video') {
     const v = (item as { video?: Partial<VideoInfo> }).video
     item.video = {
       fps: typeof v?.fps === 'number' && v.fps > 0 ? v.fps : VIDEO_FPS,
@@ -109,7 +120,41 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
   if (typeof item.testId !== 'string' || !item.testId) delete item.testId
   // M3: the gallery picture an edit started from; settings files from before M3 have none
   if (typeof item.sourceItemId !== 'string' || !item.sourceItemId) delete item.sourceItemId
+  // Wildcards: the prompt text a picture's prompt was picked from. A bad one is dropped; the picture stays.
+  if (item.promptPattern !== undefined) {
+    const p = validPattern(item.promptPattern)
+    if (p) item.promptPattern = p
+    else delete item.promptPattern
+  }
   return { item }
+}
+
+/** A prompt pattern as it was written to a settings file, or undefined when it is not one. */
+function validPattern(v: unknown): PromptPattern | undefined {
+  const p = v as Partial<PromptPattern> | null
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return undefined
+  const modeOk = p.mode === 'random' || p.mode === 'every'
+  const seedModeOk = p.seedMode === 'random' || p.seedMode === 'fixed' || p.seedMode === 'increment'
+  const ok =
+    typeof p.text === 'string' &&
+    p.text.length <= 20_000 &&
+    modeOk &&
+    seedModeOk &&
+    typeof p.seed === 'number' &&
+    Number.isSafeInteger(p.seed) &&
+    p.seed >= 0 &&
+    typeof p.count === 'number' &&
+    Number.isInteger(p.count) &&
+    p.count >= 1 &&
+    p.count <= 64
+  return ok ? { text: p.text!, mode: p.mode!, seed: p.seed!, seedMode: p.seedMode!, count: p.count! } : undefined
+}
+
+const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+
+/** A video's facts when all of them are known. */
+function completeVideo(v: Partial<VideoInfo> | undefined): v is VideoInfo {
+  return !!v && positive(v.fps) && positive(v.frames) && positive(v.durationS)
 }
 
 const posInt = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : undefined)
@@ -123,8 +168,21 @@ function videoSize(r: NewResult): { width: number; height: number } {
   }
 }
 
+/** fps, frames and length of a workflow's video: only what the server or the file says. With two of the three the third
+ *  is worked out; with less there are none. */
+function workflowVideo(r: NewResult): VideoInfo | undefined {
+  let { fps, frames, durationS } = r.video ?? {}
+  if (positive(frames) && positive(fps) && !positive(durationS)) durationS = frames / fps
+  else if (positive(frames) && positive(durationS) && !positive(fps)) fps = frames / durationS
+  else if (positive(fps) && positive(durationS) && !positive(frames)) frames = Math.max(1, fps * durationS)
+  const v = { fps, frames, durationS }
+  if (!completeVideo(v)) return undefined
+  return { fps: Math.round(v.fps * 1000) / 1000, frames: Math.round(v.frames), durationS: Math.round(v.durationS * 1000) / 1000 }
+}
+
 /** fps, frames and length of a video result: the server's metadata first, then the job's length setting at 24 fps. */
-function videoInfo(r: NewResult): VideoInfo {
+function videoInfo(r: NewResult): VideoInfo | undefined {
+  if (r.job.settings.recipeId === WORKFLOW_RECIPE_ID) return workflowVideo(r)
   const fps = r.video?.fps !== undefined && r.video.fps > 0 ? r.video.fps : VIDEO_FPS
   const frames = posInt(r.video?.frames) ?? posInt(r.job.settings.values.length) ?? 0
   const durationS = r.video?.durationS !== undefined && r.video.durationS > 0 ? r.video.durationS : frames / fps
@@ -155,10 +213,21 @@ export function createLibrary(opts: LibraryOptions): Library {
     const items: LibraryItem[] = []
     const skipped: Skipped[] = []
     const ids = new Set<string>()
+    let indexed: Map<string, LibraryItem> | undefined
     for (const f of files) {
       const r = readSidecar(f)
-      if ('reason' in r) skipped.push({ file: f, reason: r.reason })
-      else if (ids.has(r.item.id)) skipped.push({ file: f, reason: `Duplicate id ${r.item.id}` })
+      if ('reason' in r) {
+        skipped.push({ file: f, reason: r.reason })
+        if (r.unreadable) {
+          // a locked file must not make its picture vanish: the item the index already has stays
+          indexed ??= new Map(index.query({ limit: index.count() }).items.map((it) => [it.sidecar, it]))
+          const kept = indexed.get(f)
+          if (kept && !ids.has(kept.id)) {
+            ids.add(kept.id)
+            items.push(kept)
+          }
+        }
+      } else if (ids.has(r.item.id)) skipped.push({ file: f, reason: `Duplicate id ${r.item.id}` })
       else {
         ids.add(r.item.id)
         items.push(r.item)
@@ -186,7 +255,7 @@ export function createLibrary(opts: LibraryOptions): Library {
       try {
         names = await readdir(thumbsDir)
       } catch (e) {
-        if ((e as { code?: string }).code !== 'ENOENT') console.warn(`RulZ Studio: could not list the thumbnails: ${msg(e)}`)
+        if ((e as { code?: string }).code !== 'ENOENT') console.warn(`RulZ Render: could not list the thumbnails: ${msg(e)}`)
         return
       }
       for (const name of names) {
@@ -199,7 +268,7 @@ export function createLibrary(opts: LibraryOptions): Library {
           // checked again here: a thumbnail made meanwhile for an item added since the listing is kept
           if (!index.get(m[1])) await rm(file, { force: true })
         } catch (e) {
-          console.warn(`RulZ Studio: could not remove the thumbnail ${name}: ${msg(e)}`)
+          console.warn(`RulZ Render: could not remove the thumbnail ${name}: ${msg(e)}`)
         }
       }
     })()
@@ -217,12 +286,12 @@ export function createLibrary(opts: LibraryOptions): Library {
           index.replaceAll(found)
           index.markScanned()
           pruneThumbs()
-        } else console.warn(`RulZ Studio: the library folder ${libDir()} went away during the scan; the index will be rebuilt at the next start`)
+        } else console.warn(`RulZ Render: the library folder ${libDir()} went away during the scan; the index will be rebuilt at the next start`)
       } else if (existsSync(libDir())) {
-        console.warn(`RulZ Studio: the library folder ${libDir()} cannot be read; the index will be rebuilt at the next start`)
+        console.warn(`RulZ Render: the library folder ${libDir()} cannot be read; the index will be rebuilt at the next start`)
       }
     } catch (e) {
-      console.warn(`RulZ Studio: library scan failed: ${msg(e)}`)
+      console.warn(`RulZ Render: library scan failed: ${msg(e)}`)
     }
   }
   /** Set by close(): add() refuses from then on, before writing anything. */
@@ -372,6 +441,7 @@ export function createLibrary(opts: LibraryOptions): Library {
       }
       if (r.job.testId) item.testId = r.job.testId
       if (r.job.sourceItemId) item.sourceItemId = r.job.sourceItemId
+      if (r.job.promptPattern) item.promptPattern = structuredClone(r.job.promptPattern)
       if (!(await createExclusive(file, r.bytes))) continue
       let sideOk: boolean
       try {
@@ -519,7 +589,7 @@ export function createLibrary(opts: LibraryOptions): Library {
     },
     has: (jobId: string, outputIndex?: number) =>
       outputIndex === undefined ? index.hasJob(jobId) : index.get(`${jobId}-${outputIndex}`) !== null,
-    query: (q: LibraryQuery): LibraryPage => index.query(q),
+    query: (q: LibraryQuery, o): LibraryPage => index.query(q, o),
     get: (id) => index.get(id),
     setRating(id, rating) {
       if (!Number.isInteger(rating) || rating < 0 || rating > 5) {

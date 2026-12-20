@@ -491,6 +491,9 @@ describe('measure store', () => {
   const keysReady = (): QuantKeysStatus => ({
     encryptionAvailable: true,
     set: { VAST_API_KEY: true, HF_TOKEN: true, CIVITAI_TOKEN: false },
+    from: { VAST_API_KEY: 'app', HF_TOKEN: 'app', CIVITAI_TOKEN: null },
+    envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+    appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
     sshKey: { exists: true, publicKey: 'ssh-ed25519 AAAA test', fingerprint: 'SHA256:test' }
   })
   const offer = (): QuantVastOffer => ({ offerId: '99', gpuName: 'RTX 5090', dph: 0.4, estimateHours: 1.5, estimateUsd: 0.6, capUsd: 3 })
@@ -749,6 +752,9 @@ describe('keys store', () => {
     const status = (set: boolean): QuantKeysStatus => ({
       encryptionAvailable: true,
       set: { VAST_API_KEY: set, HF_TOKEN: false, CIVITAI_TOKEN: false },
+      from: { VAST_API_KEY: set ? 'app' : null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+      envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+      appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
       sshKey: { exists: false, publicKey: null, fingerprint: null }
     })
     invoke.mockImplementation(async (ch: string, name?: string, value?: string) => {
@@ -773,6 +779,29 @@ describe('keys store', () => {
     await useKeys.getState().createSshKey()
     expect(useKeys.getState().status?.sshKey.fingerprint).toBe('SHA256:test')
     expect(useKeys.getState().status?.sshKey.publicKey).toBe('ssh-ed25519 AAAA test')
+  })
+
+  it('applies only the newest status answer, even when an older request answers last', async () => {
+    const { useKeys } = await freshStore()
+    const status = (set: boolean): QuantKeysStatus => ({
+      encryptionAvailable: true,
+      set: { VAST_API_KEY: set, HF_TOKEN: false, CIVITAI_TOKEN: false },
+      from: { VAST_API_KEY: set ? 'app' : null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+      envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+      appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+      sshKey: { exists: false, publicKey: null, fingerprint: null }
+    })
+    const answers: Array<(s: QuantKeysStatus) => void> = []
+    invoke.mockImplementation(() => new Promise<QuantKeysStatus>((resolve) => answers.push(resolve)))
+    const older = useKeys.getState().load()
+    const newer = useKeys.getState().load()
+    answers[1](status(true)) // the newer request answers first
+    await newer
+    expect(useKeys.getState().status?.set.VAST_API_KEY).toBe(true)
+    answers[0](status(false)) // the older one answers last and is ignored
+    await older
+    expect(useKeys.getState().status?.set.VAST_API_KEY).toBe(true)
+    expect(useKeys.getState().loading).toBe(false)
   })
 })
 

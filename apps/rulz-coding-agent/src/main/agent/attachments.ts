@@ -1,38 +1,56 @@
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { basename, join, win32 } from 'node:path'
-import { MAX_PDF_ATTACH_BYTES, type PdfAttachment } from '@shared/pdf'
+import { MAX_IMAGE_INPUT_BYTES, MAX_PDF_ATTACH_BYTES, type PdfAttachment } from '@shared/pdf'
 import { projectKey } from '../project/store'
+import { processImage, sniffImage, type EncodedImage, type ImageDecoder } from './imageProcess'
 import type { PdfReader } from '../pdf/reader'
 import { localFile, pdfInfo } from '../pdf/tool'
 
 const CHUNK = 524288
+/** A stored picture is never bigger than this (a PNG is kept only up to 4 MB, see imageProcess). */
+const MAX_IMAGE_STORED_BYTES = 8 * 1024 * 1024
 const ID = /^[0-9a-f]{16}$/
 const TIMEOUT = 120000
 type Timer = ReturnType<typeof setTimeout>
 export interface AttachmentOptions {
+  /** Opens pictures (Electron's nativeImage in the app). Without it no picture can be attached. */
+  images?: ImageDecoder
   now?: () => number
   setTimeout?: (fn: () => void, ms: number) => Timer
   clearTimeout?: (timer: Timer) => void
 }
 interface Upload {
-  id: string; project: string; name: string; size: number; owner: unknown
+  id: string; project: string; name: string; rawName: string; images: boolean; size: number; owner: unknown
   received: number; index: number; temp: string; timer?: Timer; touched: number; busy: boolean
 }
 
-function safeName(input: string): string {
+/** A file name that is called like a picture (what the owner picked; the picture itself is checked by its first bytes). */
+const IMAGE_NAME = /\.(png|jpe?g|jfif|webp)$/i
+
+/** A file name safe to store: no folders, no characters Windows refuses, with the extension of what is stored (pdf, png or jpg). */
+function safeName(input: string, ext: 'pdf' | 'png' | 'jpg' = 'pdf'): string {
   let name = basename(win32.basename(String(input))).replace(/[\x00-\x1f\x7f<>:"/\\|?*]/g, '_').trim().replace(/[. ]+$/, '')
-  name = name.replace(/\.pdf$/i, '').slice(0, 116).replace(/[. ]+$/, '')
+  name = name.replace(ext === 'pdf' ? /\.pdf$/i : /\.(png|jpe?g|jfif|webp)$/i, '').slice(0, 116).replace(/[. ]+$/, '')
   if (!name || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(name)) name = 'attachment'
-  return `${name}.pdf`
+  return `${name}.${ext}`
 }
 
 export class AttachmentStore {
   private uploads = new Map<string, Upload>()
+  /**
+   * Finished uploads of connected phones that no message has taken yet, by id. A phone forgets its unsent PDFs when the open
+   * project changes, so dropProject removes these. In memory only: anything missing here is left to the sweep.
+   */
+  private unsent = new Map<string, { owner: unknown; project: string }>()
+  /** Attachments removed, or being removed right now, by their folder: they no longer count as stored (an id is never used twice). */
+  private removed = new Set<string>()
   private now: () => number
   private schedule: (fn: () => void, ms: number) => Timer
   private unschedule: (timer: Timer) => void
+  private decoder: ImageDecoder | undefined
   constructor(private dir: string, private reader: PdfReader, options: AttachmentOptions = {}) {
+    this.decoder = options.images
     this.now = options.now ?? Date.now
     this.schedule = options.setTimeout ?? setTimeout
     this.unschedule = options.clearTimeout ?? clearTimeout
@@ -56,14 +74,22 @@ export class AttachmentStore {
     if (u.busy) throw new Error('Upload is busy.')
     return u
   }
-  async begin(projectPath: string, name: string, bytes: number, owner: unknown): Promise<{ uploadId: string; chunkBytes: number }> {
+  /**
+   * `images`: pictures may be attached by this caller (the computer's window; the phone cannot attach pictures). A file called like a
+   * picture is held to the picture limit up front; whether it really is one is decided by its first bytes when it has arrived.
+   */
+  async begin(projectPath: string, name: string, bytes: number, owner: unknown, images = false): Promise<{ uploadId: string; chunkBytes: number }> {
+    const picture = IMAGE_NAME.test(String(name))
+    if (picture && !images) throw new Error('Only PDFs can be attached here.')
+    if (picture && !this.decoder) throw new Error('Pictures can not be attached here.')
+    if (picture && Number.isSafeInteger(bytes) && bytes > MAX_IMAGE_INPUT_BYTES) throw new Error('A picture can be at most 10 MB.')
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_PDF_ATTACH_BYTES) throw new Error('PDF must be between 1 byte and 50 MB.')
     // A new upload takes the place of the same owner's earlier one (cancelled on the phone, which just stops sending).
-    await this.cancelOwner(owner)
+    await this.discardOf(owner)
     if (this.uploads.size >= 2) throw new Error('Too many uploads are in progress.')
     const id = randomBytes(8).toString('hex')
     const folder = this.folder(projectPath)
-    const u: Upload = { id, project: projectKey(projectPath), name: safeName(name), size: bytes, owner, received: 0, index: 0, temp: join(folder, `.${id}.part`), touched: this.now(), busy: true }
+    const u: Upload = { id, project: projectKey(projectPath), name: safeName(name), rawName: String(name), images, size: bytes, owner, received: 0, index: 0, temp: join(folder, `.${id}.part`), touched: this.now(), busy: true }
     this.uploads.set(id, u)
     try {
       await fs.mkdir(folder, { recursive: true })
@@ -93,29 +119,52 @@ export class AttachmentStore {
     try {
       if (u.received !== u.size) throw new Error('Upload is incomplete.')
       const data = await fs.readFile(u.temp)
-      const info = await pdfInfo(data, this.reader)
+      // A picture is told by its first bytes, never by its name. It is scaled down and written anew (PNG or JPEG).
+      const format = sniffImage(data)
+      let item: PdfAttachment
+      let picture: EncodedImage | null = null
+      if (format) {
+        if (!u.images) throw new Error('Only PDFs can be attached here.')
+        if (!this.decoder) throw new Error('Pictures can not be attached here.')
+        picture = await processImage(data, this.decoder)
+        item = { id: u.id, name: safeName(u.rawName, picture.ext), pages: 0, bytes: picture.bytes.length, kind: 'image', width: picture.width, height: picture.height, mime: picture.mime }
+      } else {
+        if (IMAGE_NAME.test(u.rawName)) throw new Error('Only PNG, JPEG and WebP pictures can be attached. This file is not one.')
+        const info = await pdfInfo(data, this.reader)
+        item = { id: u.id, name: u.name, pages: info.pages, bytes: u.size }
+      }
       if (this.uploads.get(id) !== u) throw new Error('Upload cancelled.')
       target = join(this.folderForKey(u.project), u.id)
       await fs.mkdir(target)
-      await fs.rename(u.temp, join(target, u.name))
-      const item: PdfAttachment = { id: u.id, name: u.name, pages: info.pages, bytes: u.size }
+      if (picture) await fs.writeFile(join(target, item.name), picture.bytes, { flag: 'wx' })
+      else await fs.rename(u.temp, join(target, item.name))
+      // Only a phone's (`images` is the computer's window, whose unsent files stay with their project). Noted before
+      // attachment.json makes it usable, so taken() always comes after it.
+      if (!u.images) this.unsent.set(u.id, { owner, project: u.project })
       await fs.writeFile(join(target, 'attachment.json'), JSON.stringify(item), { flag: 'wx' })
       if (this.uploads.get(id) !== u) throw new Error('Upload cancelled.')
       await this.discard(u)
       return item
-    } catch (e) { if (target) await fs.rm(target, { recursive: true, force: true }); await this.discard(u); throw e }
+    } catch (e) { this.unsent.delete(u.id); if (target) await fs.rm(target, { recursive: true, force: true }); await this.discard(u); throw e }
   }
   private folderForKey(key: string): string { return join(this.dir, 'attachments', key) }
   async cancel(id: string, owner: unknown): Promise<void> { await this.discard(this.get(id, owner)) }
+  /** The project is being closed: stops its uploads, and removes the PDFs phones uploaded to it that were never sent. */
   async dropProject(projectPath: string): Promise<void> {
-    await Promise.all([...this.uploads.values()].filter((u) => u.project === projectKey(projectPath)).map((u) => this.discard(u)))
+    const key = projectKey(projectPath)
+    const unsent = [...this.unsent].filter(([, a]) => a.project === key).map(([id]) => id)
+    await Promise.all([
+      ...[...this.uploads.values()].filter((u) => u.project === key).map((u) => this.discard(u)),
+      ...unsent.map((id) => this.remove(projectPath, id))
+    ])
   }
   async attachPath(projectPath: string, path: string): Promise<PdfAttachment> {
     const real = await localFile(path)
     const st = await fs.stat(real)
-    if (!st.isFile() || st.size < 1 || st.size > MAX_PDF_ATTACH_BYTES) throw new Error('Choose a regular PDF file of up to 50 MB.')
+    if (!st.isFile() || st.size < 1 || st.size > MAX_PDF_ATTACH_BYTES) throw new Error('Choose a regular PDF file of up to 50 MB, or a picture of up to 10 MB.')
     const owner = Symbol('attachPath')
-    const { uploadId } = await this.begin(projectPath, path, st.size, owner)
+    // Only the computer's own window attaches by path, so pictures are allowed.
+    const { uploadId } = await this.begin(projectPath, path, st.size, owner, true)
     try {
       const data = await fs.readFile(real)
       for (let i = 0, index = 0; i < data.length; i += CHUNK, index++) await this.chunk(uploadId, index, data.subarray(i, i + CHUNK).toString('base64'), owner)
@@ -123,7 +172,7 @@ export class AttachmentStore {
     } catch (e) { const u = this.uploads.get(uploadId); if (u) await this.discard(u); throw e }
   }
   private async metadata(project: string, id: string): Promise<PdfAttachment | null> {
-    if (!ID.test(id)) return null
+    if (!ID.test(id) || this.wasRemoved(project, id)) return null
     try {
       const folder = join(this.folder(project), id)
       const stat = await fs.lstat(folder)
@@ -132,15 +181,44 @@ export class AttachmentStore {
       const ms = await fs.lstat(meta)
       if (!ms.isFile() || ms.isSymbolicLink() || ms.size > 4096) return null
       const item = JSON.parse(await fs.readFile(meta, 'utf8')) as PdfAttachment
-      if (item.id !== id || typeof item.name !== 'string' || safeName(item.name) !== item.name || !Number.isSafeInteger(item.pages) || item.pages < 1 || !Number.isSafeInteger(item.bytes) || item.bytes < 1 || item.bytes > MAX_PDF_ATTACH_BYTES) return null
+      if (item.id !== id || typeof item.name !== 'string' || !Number.isSafeInteger(item.bytes) || item.bytes < 1) return null
+      if (item.kind === undefined) {
+        if (safeName(item.name) !== item.name || !Number.isSafeInteger(item.pages) || item.pages < 1 || item.bytes > MAX_PDF_ATTACH_BYTES) return null
+      } else {
+        // A picture: stored already scaled down, as a PNG or a JPEG.
+        const ext = item.mime === 'image/png' ? 'png' : item.mime === 'image/jpeg' ? 'jpg' : null
+        if ((item.kind !== 'image' && item.kind !== 'screenshot') || !ext || safeName(item.name, ext) !== item.name || item.pages !== 0) return null
+        if (!Number.isSafeInteger(item.width) || !Number.isSafeInteger(item.height) || item.width! < 1 || item.height! < 1 || item.bytes > MAX_IMAGE_STORED_BYTES) return null
+      }
       const file = await fs.lstat(join(folder, item.name))
       if (!file.isFile() || file.isSymbolicLink() || file.size !== item.bytes) return null
       return item
     } catch { return null }
   }
+  /** An attached PDF (read_pdf's attachments); a picture is not one. */
   async resolve(projectPath: string, id: string): Promise<{ path: string; name: string; pages: number } | null> {
     const item = await this.metadata(projectPath, id)
-    return item ? { path: join(this.folder(projectPath), id, item.name), name: item.name, pages: item.pages } : null
+    return item && !item.kind ? { path: join(this.folder(projectPath), id, item.name), name: item.name, pages: item.pages } : null
+  }
+  /** A picture (attached by the owner, or a page screenshot) as the bytes to send, or null when it is gone. */
+  async readImage(projectPath: string, id: string): Promise<{ data: Buffer; mime: 'image/png' | 'image/jpeg'; name: string } | null> {
+    const item = await this.metadata(projectPath, id)
+    if (!item?.kind || !item.mime) return null
+    try {
+      return { data: await fs.readFile(join(this.folder(projectPath), id, item.name)), mime: item.mime, name: item.name }
+    } catch { return null }
+  }
+  /** Stores a page screenshot (already scaled down by the page window) the same way an attached picture is stored. */
+  async addScreenshot(projectPath: string, picture: EncodedImage, label: string): Promise<PdfAttachment> {
+    const id = randomBytes(8).toString('hex')
+    const target = join(this.folder(projectPath), id)
+    const item: PdfAttachment = { id, name: safeName(label, picture.ext), pages: 0, bytes: picture.bytes.length, kind: 'screenshot', width: picture.width, height: picture.height, mime: picture.mime }
+    try {
+      await fs.mkdir(target, { recursive: true })
+      await fs.writeFile(join(target, item.name), picture.bytes, { flag: 'wx' })
+      await fs.writeFile(join(target, 'attachment.json'), JSON.stringify(item), { flag: 'wx' })
+      return item
+    } catch (e) { await fs.rm(target, { recursive: true, force: true }); throw e }
   }
   async list(projectPath: string): Promise<PdfAttachment[]> {
     const names = await fs.readdir(this.folder(projectPath)).catch(() => [] as string[])
@@ -149,6 +227,10 @@ export class AttachmentStore {
   }
   /** Stops every upload of one owner (a phone that disconnected), removing its partial files. */
   async cancelOwner(owner: unknown): Promise<void> {
+    for (const [id, a] of this.unsent) if (a.owner === owner) this.unsent.delete(id)
+    await this.discardOf(owner)
+  }
+  private async discardOf(owner: unknown): Promise<void> {
     await Promise.all([...this.uploads.values()].filter((u) => u.owner === owner).map((u) => this.discard(u)))
   }
   /** Stops every upload (the app is closing). */
@@ -173,7 +255,7 @@ export class AttachmentStore {
         } else if (ID.test(name) && !referenced.has(name)) {
           const st = await fs.lstat(path)
           if (this.now() - st.mtimeMs >= olderThanMs) {
-            await fs.rm(path, { recursive: true, force: true })
+            await this.remove(projectPath, name)
             removed.push(name)
           }
         }
@@ -183,8 +265,24 @@ export class AttachmentStore {
     }
     return removed
   }
+  /** A message uses these attachments now: they stay when the project closes. */
+  taken(ids: Iterable<string>): void {
+    for (const id of ids) this.unsent.delete(id)
+  }
+  /** Whether this attachment was removed since the app started, or is being removed. */
+  wasRemoved(projectPath: string, id: string): boolean {
+    return this.removed.has(join(this.folder(projectPath), id))
+  }
   async remove(projectPath: string, id: string): Promise<void> {
     if (!ID.test(id)) return
-    await fs.rm(join(this.folder(projectPath), id), { recursive: true, force: true })
+    this.unsent.delete(id)
+    const folder = join(this.folder(projectPath), id)
+    this.removed.add(folder)
+    try {
+      await fs.rm(folder, { recursive: true, force: true })
+    } catch (e) {
+      this.removed.delete(folder)
+      throw e
+    }
   }
 }

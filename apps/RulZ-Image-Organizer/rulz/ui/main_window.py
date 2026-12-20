@@ -2,27 +2,36 @@
 from __future__ import annotations
 
 import os
+import sqlite3
+import threading
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow,
-                               QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
+                               QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from .. import config, search
+from .. import config, rulz_sendto, search
+from .. import places as place_data
 from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
 from ..db import Database
 from ..faces import FaceEngine
-from . import dialogs, theme
+from . import common, dialogs, theme
 from .ai_panel import AIJobDialog
-from .common import plural
+from .albums_page import AlbumsPage
+from .bgquery import BackgroundQuery
+from .common import item_count, media_count, plural
+from .duplicates_page import DuplicatesPage
 from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
+from .places_page import PlacesPage
 from .thumbs import ThumbLoader
+from .toast import Toast, past_tense
 from .viewer import ViewerPage
-from .worker import ScanController
+from .worker import FILE_JOBS, ScanController
 
 UI_DB_TIMEOUT = 5          # seconds a UI write waits for the scanner before saying the library is busy
 REFRESH_MS = 350           # refresh delay after a change
@@ -30,8 +39,13 @@ SCAN_REFRESH_MS = 10_000   # at most this often while a scan is running
 AI_REFRESH_MS = 3_000      # at most this often while AI results come in
 
 
+class _SendBridge(QObject):
+    """Carries the answer of a look at files (made on a thread of its own) back to the window's thread."""
+    checked = Signal(object)  # (photos that are there, how many are gone, how many Send to cannot take)
+
+
 class MainWindow(QMainWindow):
-    PHOTOS, PEOPLE, LIBRARY = range(3)
+    PHOTOS, PEOPLE, ALBUMS, PLACES, LIBRARY, DUPLICATES = range(6)
 
     def __init__(self):
         super().__init__()
@@ -41,6 +55,8 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_file)))
         self.setMinimumSize(980, 640)
         self.db = Database(timeout=UI_DB_TIMEOUT)
+        self.db.enable_undo()  # this connection only: the scanner's and the jobs' writes are never recorded
+        self.db.on_step_recorded = self._step_recorded
         self.scanner = ScanController(self)
         self.ai = AIController(self)  # before the pages: they listen to it
         self._remote_ok: set[str] = set()  # AI servers on other computers the user agreed to send photos to
@@ -48,8 +64,22 @@ class MainWindow(QMainWindow):
         self._engine: FaceEngine | None = None
         # Bumped whenever library data changes; pages use it to know when cached results are stale.
         self.data_version = 0
+        self.undo_seq = 0  # bumped by every undo that changed something
         self._closing = False
         self._scan_stats: dict | None = None  # library counts at the last refresh during a scan
+        self._note = ""  # how the last copy / move went, shown under the library counts for a while
+        self._send_start = None  # opens the launcher's shortcut for Send to; None is Explorer (tests give their own)
+        self._send_checking = False  # the selected files are being looked at before Send to asks the launcher
+        self._closed = False  # the window was closed: what a look at files finds is dropped
+        self._send_bridge = _SendBridge()
+        self._send_bridge.checked.connect(self._send_checked)
+        self.place_names: list[str] = []  # the places the library has photos from, for the search box's list
+        self._has_videos = False           # the library has a video (counts then say "items"), as of _videos_at
+        self._videos_at = -1
+        self._send_videos_left = 0         # videos left out of the Send to that is being looked at
+        self._place_stop = threading.Event()  # ends the background work that fills the places cache
+        self._place_query = BackgroundQuery(self, lambda: self.db.path)
+        self._place_busy = False  # the background work for places is running
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -62,8 +92,13 @@ class MainWindow(QMainWindow):
         self.pages.setObjectName("Content")
         self.photos = PhotosPage(self)
         self.people = PeoplePage(self)
+        self.albums = AlbumsPage(self)
+        self.places = PlacesPage(self)
         self.library = LibraryPage(self)
-        for p in (self.photos, self.people, self.library):
+        self.duplicates = DuplicatesPage(self)
+        # In the order of the sidebar buttons; Duplicates has none: it opens from Library.
+        self.all_pages = (self.photos, self.people, self.albums, self.places, self.library, self.duplicates)
+        for p in self.all_pages:
             self.pages.addWidget(p)
         shell_lay.addWidget(self.pages, 1)
         self.root.addWidget(shell)
@@ -76,20 +111,32 @@ class MainWindow(QMainWindow):
         self.scanner.changed.connect(self._schedule_refresh)
         self.scanner.rewritten.connect(self._files_rewritten)
         self.scanner.progress.connect(self._progress)
+        self.scanner.transferred.connect(self._transferred)
+        self.scanner.reported.connect(self._reported)
         self.scanner.started.connect(self._scan_started)
         self.scanner.finished.connect(self._scan_finished)
+        self._note_timer = QTimer(self, singleShot=True, interval=20_000)
+        self._note_timer.timeout.connect(self._clear_note)
         self._ai_timer = QTimer(self, singleShot=True, interval=AI_REFRESH_MS)
         self._ai_timer.timeout.connect(self._ai_refresh)
         self.ai.started.connect(self._ai_started)
         self.ai.progress.connect(self._ai_progress)
         self.ai.saved.connect(self._ai_saved)
         self.ai.finished.connect(self._ai_finished)
+        self.toast = Toast(self)
+        self._toast_step: int | None = None  # the step the toast's Undo button undoes
+        self.toast.undo_clicked.connect(self._toast_undo)
 
         QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.navigate(self.PHOTOS))
         QShortcut(QKeySequence("Ctrl+2"), self, lambda: self.navigate(self.PEOPLE))
-        QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.navigate(self.LIBRARY))
+        QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.navigate(self.ALBUMS))
+        QShortcut(QKeySequence("Ctrl+4"), self, lambda: self.navigate(self.PLACES))
+        QShortcut(QKeySequence("Ctrl+5"), self, lambda: self.navigate(self.LIBRARY))
         QShortcut(QKeySequence("F5"), self, self.scanner.scan)
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, lambda: self.set_theme(not theme.is_dark()))
+        # This window only (not a dialog that is part of an edit), and not while a text field has the focus: it
+        # keeps its own Ctrl+Z for the text.
+        QShortcut(QKeySequence.Undo, self, self._undo_key)
 
         geo = config.settings().value("geometry")
         if geo is None and not os.environ.get("RULZ_DATA_DIR"):
@@ -106,6 +153,7 @@ class MainWindow(QMainWindow):
         else:
             self.navigate(self.LIBRARY)
         self.pages.currentWidget().setFocus()  # start on the content, not on a sidebar button
+        QTimer.singleShot(0, self._warm_places)  # after the window is up: the places of the photos, ready for a search
 
     # ---- sidebar -----------------------------------------------------------
     def _build_sidebar(self) -> QWidget:
@@ -127,7 +175,8 @@ class MainWindow(QMainWindow):
 
         self.nav = QButtonGroup(self)
         self.nav_buttons = []
-        for i, (text, glyph) in enumerate((("Photos", "photos"), ("People", "people"), ("Library", "library"))):
+        for i, (text, glyph) in enumerate((("Photos", "photos"), ("People", "people"), ("Albums", "album"),
+                                       ("Places", "place"), ("Library", "library"))):
             btn = QPushButton(f"  {text}")
             btn.setObjectName("NavButton")
             btn.setFocusPolicy(Qt.TabFocus)  # a click doesn't ring it; Tab still reaches it
@@ -175,7 +224,31 @@ class MainWindow(QMainWindow):
         self.side_progress.hide()
         lay.addWidget(self.side_status)
         lay.addWidget(self.side_progress)
+        # Cancel for an export or a sidecar job (a scan has Pause on the Library page)
+        crow = QHBoxLayout()
+        crow.setContentsMargins(0, 0, 0, 0)
+        self.job_cancel_btn = self._side_button("Cancel", self._cancel_job)
+        self.job_cancel_btn.setToolTip("Stop after the photo being worked on; what is done stays")
+        self.job_cancel_btn.hide()
+        crow.addWidget(self.job_cancel_btn)
+        crow.addStretch(1)
+        lay.addLayout(crow)
         lay.addSpacing(6)
+        urow = QHBoxLayout()
+        urow.setContentsMargins(0, 0, 0, 0)
+        urow.setSpacing(2)
+        self.undo_btn = self._side_button("  Undo", lambda: self.undo())
+        theme.set_icon(self.undo_btn, "undo", "side_muted", 16)
+        self.undo_btn.setMinimumWidth(0)
+        self.undo_btn.setStyleSheet("#ThemeButton { padding-right: 2px; }")  # more room for the label
+        self.undo_menu_btn = self._side_button("", self._undo_menu)
+        theme.set_icon(self.undo_menu_btn, "chevron_down", "side_muted", 12)
+        self.undo_menu_btn.setToolTip("Undo several steps")
+        self.undo_menu_btn.setFixedWidth(34)
+        self.undo_menu_btn.setStyleSheet("#ThemeButton { padding-left: 0; padding-right: 0; }")
+        urow.addWidget(self.undo_btn, 1)
+        urow.addWidget(self.undo_menu_btn)
+        lay.addLayout(urow)
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("ThemeButton")
         self.theme_btn.setCursor(Qt.PointingHandCursor)
@@ -184,6 +257,7 @@ class MainWindow(QMainWindow):
         self.theme_btn.clicked.connect(lambda: self.set_theme(not theme.is_dark()))
         lay.addWidget(self.theme_btn)
         self._update_theme_button()
+        self._update_undo_button()
         return side
 
     @staticmethod
@@ -194,6 +268,151 @@ class MainWindow(QMainWindow):
         b.setCursor(Qt.PointingHandCursor)
         b.clicked.connect(slot)
         return b
+
+    # ---- undo ------------------------------------------------------------------
+    def toast_left(self) -> int:
+        """Where the content area starts: the toast is centered over it."""
+        return 0 if self.root.currentWidget() is self.viewer else 232
+
+    def _undo_blocked(self) -> str | None:
+        """Why Undo can't be used right now, or None."""
+        if self.db.undo_unavailable:
+            return self.db.undo_unavailable
+        t = self.scanner.thread
+        if t is not None and t.job == "regroup":
+            return "Undo is paused while faces are regrouped."
+        if t is not None and t.job == "remove":
+            return "Undo is paused while a folder is removed."
+        if t is not None and t.job == "duplicates":
+            return "Undo is paused while duplicates are removed."
+        return None
+
+    def _update_undo_button(self):
+        blocked = self._undo_blocked()
+        try:
+            steps = [] if blocked else self.db.undo_steps(1)
+        except sqlite3.Error:
+            return
+        label = steps[0][1] if steps else ""
+        self.undo_btn.setEnabled(bool(steps))
+        self.undo_menu_btn.setEnabled(bool(steps))
+        for btn in (self.undo_btn, self.undo_menu_btn):  # disabled: 45% opacity, as the design guide says
+            fx = btn.graphicsEffect()
+            if fx is None:
+                fx = QGraphicsOpacityEffect(btn)
+                btn.setGraphicsEffect(fx)
+            fx.setOpacity(1.0 if steps else 0.45)
+        width = 232 - 24 - 34 - 2 - 40  # the sidebar, its margins, the menu arrow, the icon and padding
+        text = f"Undo: {label}" if steps else "Undo"
+        # "&" would make the next letter an Alt shortcut: "Tom & Anna" must show as it is.
+        self.undo_btn.setText("  " + QFontMetrics(self.undo_btn.font()).elidedText(text, Qt.ElideRight, width)
+                              .replace("&", "&&"))
+        self.undo_btn.setToolTip(blocked or (f"Undo “{label}” (Ctrl+Z)" if steps else "Nothing to undo"))
+
+    def _undo_menu(self):
+        if self._undo_blocked():
+            return
+        try:
+            steps = self.db.undo_steps()
+        except sqlite3.Error:
+            return
+        if not steps:
+            return
+        m = QMenu(self)
+        fm = QFontMetrics(m.font())
+        for i, (step_id, label) in enumerate(steps):
+            text = fm.elidedText(label, Qt.ElideRight, 360)
+            if i:
+                text += f"   ({i + 1} steps)"
+            a = m.addAction(text.replace("&", "&&"))
+            a.setToolTip(label)
+            # The steps this entry undoes, as the menu shows them: undone only if the history is still that.
+            a.triggered.connect(lambda _=False, s=step_id, ids=[st[0] for st in steps[:i + 1]]: self.undo(s, ids))
+        m.exec(self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
+
+    def _undo_key(self):
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return  # the text field's own undo
+        self.undo()
+
+    def _step_recorded(self, step_id: int, label: str):
+        self._update_undo_button()
+        self._toast_step = step_id
+        self.toast.show_message(past_tense(label), undo=self._undo_blocked() is None)
+
+    def _toast_undo(self):
+        """The toast's Undo: only the step it named, and only while that is still the newest."""
+        if self._toast_step is not None:
+            self.undo(self._toast_step, [self._toast_step])
+
+    def undo(self, step_id: int | None = None, expected: list[int] | None = None):
+        """Undo the latest step, or ``step_id`` and every newer one (``expected``: exactly these step ids, newest
+        first, or nothing is undone)."""
+        if self.db._undo_depth:
+            self.toast.show_message("Finish the open dialog first.")  # an edit's dialog is still open
+            return
+        blocked = self._undo_blocked()
+        if blocked:
+            self._update_undo_button()
+            self.toast.show_message(blocked)
+            return
+        try:
+            if not self.db.undo_steps(1):
+                self._update_undo_button()  # cleared on the scan thread
+                self.toast.show_message("Nothing to undo.")
+                return
+        except sqlite3.Error:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # a merge of thousands of faces takes a moment
+        try:
+            results = [self.db.undo_last()] if step_id is None else self.db.undo_to(step_id, expected)
+        finally:
+            QApplication.restoreOverrideCursor()
+        done = [r for r in results if r.status == "done"]
+        loader = ThumbLoader.instance()
+        for r in done:
+            for fid in r.faces:
+                loader.invalidate(config.face_crop_file(fid))
+        if done:
+            self.undo_seq += 1  # suggestions are worked out again, even while a scan runs
+            if self.root.currentWidget() is self.viewer:
+                self.data_changed(quiet=True)
+                self.viewer.changed = True
+                self.viewer.reload_after_undo()
+            else:
+                self.data_changed()  # a person or album page that is gone goes back to its overview
+        self._update_undo_button()
+        last = results[-1] if results else None
+        # Steps undone before the one that stopped stay undone: say which.
+        if not done:
+            undone, nothing = "", "nothing was undone"
+        elif len(done) == 1:
+            undone, nothing = f"“{done[0].label}” was undone. ", "the older steps weren't undone"
+        else:
+            undone, nothing = (f"{len(done)} steps were undone, back to “{done[-1].label}”. ",
+                               "the older steps weren't undone")
+        if last is not None and last.status == "refused":
+            self.toast.hide()
+            dialogs.info(self, "Couldn't undo", f"{undone}Couldn't undo “{last.label}”: the library changed since "
+                                                f"then ({last.reason})." + (" Older steps were cleared too."
+                                                                             if last.cleared else ""))
+        elif last is not None and last.status == "busy":
+            self.toast.hide()
+            dialogs.info(self, "Library is busy", f"{undone}RulZ is saving scan results right now, so {nothing}. "
+                                                  "Please try again in a moment.")
+        elif last is not None and last.status == "empty" and not done:
+            self.toast.show_message("Nothing to undo.")
+        elif last is not None and last.status == "changed":
+            self.toast.show_message(f"{undone}History changed; {nothing}.")
+        elif done:
+            self.toast.show_message(f"Undone: {done[0].label}" if len(done) == 1 else
+                                    f"Undone: {len(done)} steps, back to “{done[-1].label}”")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.toast.isVisible():
+            self.toast.place()
 
     def _update_logo(self):
         pm = QPixmap(theme.logo_file())
@@ -222,11 +441,14 @@ class MainWindow(QMainWindow):
         self._update_theme_button()
         self._update_nav_icons()
         self.library.update_theme()
-        for p in (self.photos, self.people, self.library):
+        # The timeline's grid paints from the palette, so retheme_widgets() above already repainted it: no
+        # rebuild (50,000 photos took about a second). The other pages build colored icons and pictures.
+        for p in self.all_pages[1:]:
             p.dirty = True
         if self.root.currentWidget() is self.viewer:
+            self.photos.dirty = True
             self.viewer.retheme()
-        else:
+        elif self.pages.currentWidget() is not self.photos:
             self.pages.currentWidget().refresh()
 
     def _update_nav_icons(self):
@@ -235,23 +457,49 @@ class MainWindow(QMainWindow):
             btn.setIcon(theme.icon(btn.property("glyph"), color, 20))
 
     # ---- navigation ----------------------------------------------------------
-    def navigate(self, index: int):
+    def navigate(self, index: int, *, refresh: bool = True):
+        """Show a page. ``refresh=False`` leaves the page as it is: the caller is about to fill it itself."""
         if self.root.currentWidget() is self.viewer:
             self.viewer.close_viewer()
-        self.nav_buttons[index].setChecked(True)
+        self.nav_buttons[self.LIBRARY if index == self.DUPLICATES else index].setChecked(True)
         self._update_nav_icons()
         page = self.pages.widget(index)
-        if index == self.PEOPLE and self.pages.currentWidget() is self.people:
+        if refresh and index == self.PEOPLE and self.pages.currentWidget() is self.people:
             self.people.back()  # clicking People again returns to the overview
+        if refresh and index == self.ALBUMS and self.pages.currentWidget() is self.albums:
+            self.albums.back()
+        if refresh and index == self.PLACES and self.pages.currentWidget() is self.places:
+            self.places.back()
         self.pages.setCurrentWidget(page)
-        if page.dirty or index == self.LIBRARY:
+        if refresh and (page.dirty or index == self.LIBRARY):
             page.refresh()
 
-    def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None):
+    def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None,
+                    highlight_person: int | None = None):
+        """``highlight_person``: mark that person's face in every photo (a person's timeline)."""
         if not photo_ids:
             return
         self.root.setCurrentWidget(self.viewer)
-        self.viewer.open(photo_ids, index, highlight_face)
+        self.viewer.open(photo_ids, index, highlight_face, highlight_person)
+
+    def has_videos(self) -> bool:
+        """The library has a video. Counts that include videos then say "items"; looked at once for each version of
+        the data."""
+        if self._videos_at != self.data_version:
+            try:
+                self._has_videos = self.db.one("SELECT 1 FROM photos WHERE kind=1 LIMIT 1") is not None
+                self._videos_at = self.data_version
+            except sqlite3.Error:
+                pass  # a busy library: the answer of before stands
+        return self._has_videos
+
+    def count_of(self, n: int, photo_ids) -> str:
+        """"3 photos", or "3 items" when some of the photos are videos."""
+        try:
+            has = self.has_videos() and bool(self.db.video_ids() & set(photo_ids))
+        except sqlite3.Error:
+            has = False
+        return item_count(n, has)
 
     def _viewer_closed(self):
         self.root.setCurrentIndex(0)
@@ -260,30 +508,313 @@ class MainWindow(QMainWindow):
             page.refresh()
 
     def open_person(self, person_id: int):
-        self.navigate(self.PEOPLE)
+        self.navigate(self.PEOPLE, refresh=False)  # the overview would be rebuilt just before the person opens
         self.people.open_person(person_id)
+
+    def open_album(self, album_id: int):
+        self.navigate(self.ALBUMS, refresh=False)
+        self.albums.open_album(album_id)
+
+    def open_place(self, place: place_data.Place):
+        """Open the Places page at one place (a tile, the viewer's place line)."""
+        self.navigate(self.PLACES, refresh=False)
+        self.places.open_place(place)
+
+    def _warm_places(self):
+        """Work out where the photos were taken on a pool thread, so that a search finds the places ready, and
+        make the list of place names for the search box. Started when the window opens and after a scan."""
+        if self._closing or self._closed:
+            return
+        self._place_stop.set()  # work for an older state of the library is not needed any more
+        stop = self._place_stop = threading.Event()
+        self._place_busy = True
+        self._place_query.start(lambda db: place_data.warm(db, stop.is_set), self._places_warm,
+                                on_error=self._places_failed)
+
+    def ensure_places(self):
+        """Make sure the background work for places is running (a search waits for it)."""
+        if not self._place_busy:
+            self._warm_places()
+
+    def _places_failed(self):
+        self._place_busy = False
+        self.photos.places_failed()
+
+    def _places_warm(self, names):
+        self._place_busy = False
+        if names is None:
+            self.photos.places_ready()  # no place list (or stopped): the search says what it can
+            return
+        self.place_names = names
+        # The search that was waiting is redone first: nothing after it may keep the waiting message on screen.
+        redone = self.photos.places_ready()
+        if not redone:
+            try:
+                self.photos.update_names()
+            except sqlite3.Error:
+                pass  # a busy library: the list is made at the next refresh
+        if self.root.currentWidget() is self.viewer:
+            self.viewer.refresh_place()  # the photo open now can show its place
+
+    def show_search(self, text: str):
+        """Open the timeline on this search: one refresh, not one for the old search and one for the new."""
+        box = self.photos.search
+        box.blockSignals(True)
+        box.setText(text)
+        box.blockSignals(False)
+        self.photos._search_timer.stop()
+        self.photos.dirty = True
+        self.navigate(self.PHOTOS)  # refreshes the page (it is dirty) with the new text
 
     def search_photos(self, name: str | None):
         if not name:
             return
-        self.navigate(self.PHOTOS)
-        self.photos.search.setText(name)
+        self.show_search(name)
+
+    # ---- favourites and albums ---------------------------------------------------
+    def toggle_favorites(self, photo_ids: list[int], quiet: bool = False) -> bool:
+        """Favourite these photos, or un-favourite them when every one already is. ``quiet`` (the viewer):
+        the pages refresh when it closes. Returns True when they are favourites now."""
+        with self.db.undoable() as step:  # a step that changed nothing is not kept (and not announced)
+            on, n = self.db.toggle_favorites_counted(photo_ids)
+            what = self.count_of(n, photo_ids)
+            step.label = f"Add {what} to favourites" if on else f"Remove {what} from favourites"
+        self.data_changed(quiet=quiet)
+        return on
+
+    def add_to_album(self, photo_ids: list[int]) -> bool:
+        """Ask which album (or a new one), then add the photos. False if the user cancelled."""
+        ids = list(dict.fromkeys(photo_ids))
+        if not ids:
+            return False
+        with self.db.undoable() as step:  # a new album and the photos added to it are one step
+            album_id = dialogs.pick_album(self, self.db, len(ids))
+            if album_id is None:
+                return False
+            album = self.db.album(album_id)
+            if album is None:
+                dialogs.info(self, "Add to album", "That album was deleted, so nothing was added.")
+                self.data_changed()
+                return False
+            step.label = f"Add {self.count_of(len(ids), ids)} to “{album.name}”"
+            added = self.db.add_to_album(album_id, ids)
+            # The photos actually added (some may be in it already). None added: if the album was made just now
+            # the step is that album alone; otherwise nothing changed and there is no step.
+            step.label = (f"Add {self.count_of(added, ids)} to “{album.name}”" if added
+                          else f"Create album “{album.name}”")
+        if added == len(ids):
+            self._note = f"Added {self.count_of(added, ids)} to “{album.name}”."
+        elif added:
+            self._note = f"Added {self.count_of(added, ids)} to “{album.name}”; {len(ids) - added:,} already in it."
+        else:
+            self._note = f"{self.count_of(len(ids), ids)} already in “{album.name}”."
+        self._note_timer.start()
+        self.data_changed(quiet=self.root.currentWidget() is self.viewer)
+        if not self.scanner.running:
+            self._refresh_status()
+        return True
 
     def face_engine(self) -> FaceEngine:
         if self._engine is None:
             self._engine = FaceEngine()
         return self._engine
 
+    # ---- copy / move to a folder -------------------------------------------------
+    def copy_photos(self, photo_ids: list[int], paths: dict[int, str] | None = None) -> bool:
+        """Ask where to copy or move these photos, then start the job. False if the user cancelled.
+        ``paths`` (id -> path shown) makes the job skip an id that names another file by the time it runs."""
+        chosen = dialogs.ask_transfer(self, self.db, len(photo_ids), self.has_videos())
+        if chosen is None:
+            return False
+        dest, keep = chosen
+        self.viewer.release_video()  # a video that is still open could not be moved
+        self.scanner.transfer(photo_ids, dest, keep, paths)
+        return True
+
+    def _transferred(self, summary: str, problems: list):
+        """A copy or move ended: keep its message next to the library counts, and list what was skipped."""
+        self._note = summary
+        self._note_timer.start()
+        if self._closing:
+            return
+        if problems:
+            lines = [f"{os.path.basename(p) or p}: {why}" for p, why in problems[:10]]
+            more = len(problems) - len(lines)
+            if more > 0:
+                lines.append(f"…and {more:,} more")
+            dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
+
+    # ---- Send to (docs/send-to-contract.md): hand photos or a finished training set to the Image Preparer ---------
+    def send_to_preparer(self, paths: list[str], videos_left_out: int = 0) -> bool:
+        """Ask the launcher to open these photos in the Image Preparer: it asks first, and nothing is moved or copied.
+        Files that are gone are left out, and so are those the launcher would refuse (a network path, a name Windows
+        does not allow, a type the contract does not list); the message says how many. ``videos_left_out``: videos
+        of the selection that the caller did not pass (the Image Preparer takes pictures), said in the message.
+        False when nothing was asked."""
+        paths = list(dict.fromkeys(paths))
+        if not paths or self._send_checking:  # a second click while the files are looked at does nothing
+            return False
+        self._send_videos_left = videos_left_out
+        # The text rule and the count come first: they ask no drive anything. Only then the files are looked at, on a
+        # thread of their own (a sleeping or dead drive would hang the window), and the rest goes on in _send_checked.
+        sendable = [p for p in paths if rulz_sendto.path_problem("pictures", p) is None]
+        refused = len(paths) - len(sendable)
+        if len(sendable) > rulz_sendto.MAX_PICTURES:
+            dialogs.info(self, "Send to Image Preparer", f"Send to takes up to {rulz_sendto.MAX_PICTURES:,} photos at a "
+                                                         "time. Select fewer photos.")
+            return False
+        if not sendable:
+            return self._send_checked(([], 0, refused))
+        self._send_checking = True
+        self._say(f"Looking at {plural(len(sendable), 'photo')} before asking the launcher…")
+
+        def look():
+            here = [p for p in sendable if os.path.isfile(p)]
+            try:
+                self._send_bridge.checked.emit((here, len(sendable) - len(here), refused))
+            except RuntimeError:  # the window is gone: nobody is waiting
+                pass
+        threading.Thread(target=look, daemon=True).start()
+        return True
+
+    def _send_checked(self, result) -> bool:
+        """What the look at the files found: (photos that are there, how many are gone, how many Send to cannot take).
+        Asks the launcher with the photos that are there. False when nothing was asked."""
+        self._send_checking = False
+        videos, self._send_videos_left = self._send_videos_left, 0
+        if self._closing or self._closed:
+            return False
+        sendable, gone, refused = result
+        left = []
+        if videos:
+            left.append(f"{plural(videos, 'video')} left out because the Image Preparer takes pictures only")
+        if gone:
+            left.append(f"{plural(gone, 'photo')} left out because the file is gone")
+        if refused:
+            left.append(f"{plural(refused, 'photo')} left out because Send to cannot take that file")
+        if not sendable:
+            self._clear_note()  # "Looking at ..." is over
+            dialogs.info(self, "Send to Image Preparer", "None of these photos can be sent."
+                         + ("\n\n" + "; ".join(left) + "." if left else ""))
+            return False
+        self._clear_note()
+        told = self._send("pictures", sendable)
+        if told is None:
+            return False
+        self._say(told + (f" ({'; '.join(left)})" if left else ""))
+        return True
+
+    def send_training_set(self, folder: str) -> str | None:
+        """Ask the launcher to open a finished training set (the folder it was saved in) in the Image Preparer. Returns
+        what to tell the user, or None when it could not be asked (the reason is shown)."""
+        if not os.path.isdir(folder):
+            dialogs.info(self, "Send to Image Preparer", f"The folder {folder} is not there any more.")
+            return None
+        told = self._send("folder", [folder])
+        if told is not None:
+            self._say(told)
+        return told
+
+    def _send(self, kind: str, paths: list[str]) -> str | None:
+        try:
+            rulz_sendto.send("image-organizer", "image-preparer", kind, paths,
+                             start=self._send_start or (lambda link: common.start_explorer(link)))
+        except rulz_sendto.SendError as e:
+            dialogs.info(self, "Send to Image Preparer", str(e))
+            return None
+        return "Asked the launcher to open this in Image Preparer"
+
+    def _say(self, text: str):
+        self._note = text
+        self._note_timer.start()
+        if not self.scanner.running:
+            self._refresh_status()
+
+    # ---- exports and sidecar jobs ------------------------------------------------------------------
+    def export_training(self, person_id: int) -> bool:
+        """Ask for the folder and options, then export one picture per face of this person for LoRA training in
+        the background. False if the user cancelled."""
+        person = self.db.person(person_id)
+        if person is None:
+            dialogs.info(self, "Export training set", "That person is no longer in your library.")
+            return False
+        chosen = dialogs.ask_training_export(self, self.db, person)
+        if chosen is None:
+            return False
+        dest, opts = chosen
+        self.scanner.export_training(person_id, dest, opts)
+        return True
+
+    def export_family(self, person_id: int) -> bool:
+        """Ask for the folder, then copy this person's photos there (with portrait.jpg and photos.csv) in the
+        background. False if the user cancelled."""
+        person = self.db.person(person_id)
+        if person is None or not person.name:
+            dialogs.info(self, "Export for family tree", "Give this person a name first.")
+            return False
+        dest = dialogs.ask_family_export(self, self.db, person)
+        if dest is None:
+            return False
+        self.scanner.export_family(person_id, dest)
+        return True
+
+    def write_sidecars(self, photo_ids: list[int] | None = None, person_id: int | None = None) -> bool:
+        """Write XMP sidecars in the background: for these photos, this person's photos, or (neither) the whole
+        library. RulZ only ever replaces a sidecar it wrote itself and never deletes one (see xmp.py)."""
+        if photo_ids is not None:
+            if not photo_ids:
+                return False
+            scope = ("photos", list(photo_ids))
+        elif person_id is not None:
+            scope = ("person", person_id)
+        else:
+            scope = None
+        self.scanner.write_sidecars(scope)
+        return True
+
+    def _cancel_job(self):
+        self.scanner.cancel_job()
+        self.job_cancel_btn.setEnabled(False)
+        self.side_status.setText("Cancelling…")
+
+    def _reported(self, title: str, summary: str, problems: list, saved_in: str):
+        """A job of ``FILE_JOBS`` ended: keep its message next to the library counts, and say what it did, where
+        (``saved_in``: the job's own folder, "" when nothing was written) and what was left out."""
+        self._note = summary.split("\n")[0]
+        self._note_timer.start()
+        if self._closing:
+            return
+        lines = [f"{os.path.basename(p) or p}: {why}" if p else why for p, why in problems[:10]]
+        if len(problems) > len(lines):
+            lines.append(f"…and {len(problems) - len(lines):,} more")
+        text = summary
+        if saved_in:
+            text += f"\n\nSaved in {saved_in}"
+        if lines:
+            text += "\n\n" + "\n".join(lines)
+        if saved_in and title == FILE_JOBS["export_training"] and rulz_sendto.available():
+            # a finished training set (something was written): it can go to the Image Preparer from here
+            dialogs.info(self, title, text, send=("Send to Image Preparer", lambda: self.send_training_set(saved_in)))
+        else:
+            dialogs.info(self, title, text)
+
+    def _clear_note(self):
+        self._note = ""
+        if not self.scanner.running:
+            self._refresh_status()
+
     # ---- AI tagging and Look for -------------------------------------------------
-    def _ai_ready(self) -> ai_settings.Connection | None:
-        """The AI connection if it is set up; otherwise says what's missing and shows Library."""
-        conn = ai_settings.resolve(ai_settings.load())
+    def _ai_ready(self) -> tuple[dict, ai_settings.Connection] | None:
+        """The AI settings and the connection resolved from them if it is set up; otherwise says what's
+        missing and shows Library."""
+        s = ai_settings.load()
+        conn = ai_settings.resolve(s)
         if conn.problem:
             dialogs.info(self, "Set up AI first", conn.problem)
             self.navigate(self.LIBRARY)
             self.library.show_ai_card()
             return None
-        return conn
+        return s, conn
 
     def run_ai(self, job: Job) -> bool:
         """Start an AI job after the checks: one job at a time, set up, and OK to send photos off this PC."""
@@ -291,9 +822,10 @@ class MainWindow(QMainWindow):
             dialogs.info(self, "AI is busy", f"{self.ai.job.title()} is still running. Stop it in the sidebar, or "
                                              "wait until it's done.")
             return False
-        conn = self._ai_ready()
-        if conn is None:
+        ready = self._ai_ready()
+        if ready is None:
             return False
+        s, conn = ready
         # Asked per server, so a server address that changes (in the Training Captioner too) is asked again.
         # A connection test sends only a red square, never a photo.
         hosts = sorted({urlsplit(ep["url"]).hostname or ep["url"] for ep in conn.endpoints
@@ -305,6 +837,10 @@ class MainWindow(QMainWindow):
                                    "each time it starts.", ok_text="Send photos", danger=True):
                 return False
             self._remote_ok |= set(hosts)
+        # The job uses exactly what the check above looked at: it must not load the settings again, or a
+        # change made since (the Captioner's too) could send photos to a server the user never agreed to.
+        job.settings = s
+        job.conn = conn
         return self.ai.start(job)
 
     def ai_dialog(self, kind: str, *, current: int | None = None, selected: list[int] | None = None,
@@ -338,8 +874,7 @@ class MainWindow(QMainWindow):
             q = search.quote(job.queries[0])
             if combine_with and on_shown:
                 q = f"{combine_with}, {q}"
-            self.navigate(self.PHOTOS)
-            self.photos.search.setText(q)
+            self.show_search(q)
 
     def ai_settings_changed(self):
         self._remote_ok = set()  # another server: ask again before sending photos to it
@@ -374,7 +909,7 @@ class MainWindow(QMainWindow):
 
     def _ai_saved(self):
         self.data_version += 1
-        for p in (self.photos, self.people, self.library):
+        for p in self.all_pages:
             p.dirty = True
         if not self._ai_timer.isActive():
             self._ai_timer.start()
@@ -404,14 +939,13 @@ class MainWindow(QMainWindow):
         job = self._ai_job
         if job is None or not job.queries:
             return
-        self.navigate(self.PHOTOS)
-        self.photos.search.setText(search.quote(job.queries[0]))
+        self.show_search(search.quote(job.queries[0]))
 
     # ---- refresh -------------------------------------------------------------
     def data_changed(self, quiet: bool = False):
         """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer)."""
         self.data_version += 1
-        for p in (self.photos, self.people, self.library):
+        for p in self.all_pages:
             p.dirty = True
         if not quiet:
             self._refresh_visible()
@@ -425,6 +959,7 @@ class MainWindow(QMainWindow):
 
     def _schedule_refresh(self):
         self.data_version += 1  # the scanner changed something
+        self._update_undo_button()  # a regroup or folder removal there clears the undo history
         ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
         # The first refresh of a scan stays quick so newly found photos show up right away.
@@ -453,23 +988,32 @@ class MainWindow(QMainWindow):
         self._refresh_visible()
 
     def _refresh_visible(self):
-        for p in (self.photos, self.people, self.library):
+        for p in self.all_pages:
             p.dirty = True
         if not self.scanner.running:
-            s = self.db.stats()
-            self.side_status.setText(f"{plural(s['photos'], 'photo')} · {plural(s['people'], 'person')}")
+            self._refresh_status()
         if self.root.currentWidget() is self.viewer:
             return
         self.pages.currentWidget().refresh()
 
+    def _refresh_status(self):
+        self._update_undo_button()  # a regroup or folder removal on the scan thread clears the history
+        s = self.db.stats()
+        text = f"{media_count(s['photos'], s['videos'])} · {plural(s['people'], 'person')}"
+        self.side_status.setText(f"{self._note}\n{text}" if self._note else text)
+
     # ---- scan status -----------------------------------------------------------
     def _scan_started(self):
         self._scan_stats = None
+        self._update_undo_button()  # paused while a regroup or folder removal runs
         if self._closing:
             return  # a confirmed folder removal still runs; keep saying "Finishing…"
         self.side_progress.show()
         self.side_progress.setRange(0, 0)
-        self.side_status.setText("Scanning…")
+        file_job = self.scanner.cancelable  # an export or sidecar job: Cancel stops it
+        self.job_cancel_btn.setEnabled(True)
+        self.job_cancel_btn.setVisible(file_job)
+        self.side_status.setText("Working…" if file_job else "Scanning…")
 
     def _progress(self, done: int, total: int, msg: str):
         if self._closing:
@@ -486,12 +1030,24 @@ class MainWindow(QMainWindow):
             self.close()  # the scan has wound down: now the window can really close
             return
         self.side_progress.hide()
+        self.job_cancel_btn.hide()
         self._schedule_refresh()
+        self._warm_places()  # the scan read the positions of new photos
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and self.isMinimized():
+            self.viewer.pause_video()  # nobody is watching
 
     def closeEvent(self, e):
         self.library.flush_settings()
+        self.viewer.shutdown()  # a playing video stops and its file is let go of
         # Stop AI work and the llama-server RulZ started (its threads end with the app; nothing to wait for).
         self.ai.shutdown()
+        self.duplicates.stop_finding()  # the app waits for its pool threads when it ends
+        self._place_stop.set()
+        self._place_query.cancel()
+        self.places.stop()
         if self.scanner.running:
             # Destroying a running QThread crashes, and cutting a scan off mid-write helps no one: ask it to
             # stop and close once it has (usually within a second or two).
@@ -508,4 +1064,5 @@ class MainWindow(QMainWindow):
             return
         if not self._closing:
             config.settings().setValue("geometry", self.saveGeometry())
+        self._closed = True
         super().closeEvent(e)

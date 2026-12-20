@@ -2,7 +2,8 @@
 
 One list of vast.ai machines the user never wants offered again (**ignored**) and machines the user likes because
 they are fast for the money (**favorites**), shared by every RulZ app that searches vast.ai offers: RulZ AI Trainer,
-RulZ Music Trainer, Training Captioner, Model Merger and LLM Suite. Ignoring or starring a machine in one app applies
+RulZ Music Trainer, Training Captioner, Model Merger, LLM Suite, RulZ Studio and the launcher (its Rentals page, which only
+ignores and un-ignores). Ignoring or starring a machine in one app applies
 in all of them. The apps share no code, so each has its own small module that follows this file exactly.
 
 ## What is marked
@@ -23,7 +24,7 @@ same for the physical computer, whichever of its GPUs are offered. The host's ot
 | Elsewhere | `$XDG_CONFIG_HOME/rulz-ai-tools-suite/vast-machines.json` (default `~/.config/...`) |
 
 The environment variable `RULZ_VAST_MACHINES_FILE`, when set and not empty, overrides the path (tests use it).
-The folder is created on first write. All five apps run on Windows; Model Merger's rental code runs in WSL and gets
+The folder is created on first write. All seven apps run on Windows; Model Merger's rental code runs in WSL and gets
 the lists from the Windows side (below), never by reading the file itself.
 
 ## Format
@@ -57,7 +58,7 @@ UTF-8 JSON, no BOM, 2-space indent:
 
 - `added` (ISO 8601 UTC) is required when written. Optional: `note` (string, at most 200 characters, may be
   empty), `app` (the catalog id of the app that added it: `rulz-trainer`, `music-trainer`, `training-captioner`,
-  `model-merger`, `llm-suite`), `gpu` (e.g. `"2x RTX 4090"`), `host_id`, and for favorites `dph` (the offer's total
+  `model-merger`, `llm-suite`, `rulz-studio`, `launcher`), `gpu` (e.g. `"2x RTX 4090"`), `host_id`, and for favorites `dph` (the offer's total
   $/hour when it was starred, a number; filled in automatically from the offer or instance, not typed by the user).
 - Either top-level map may be missing: that list is empty.
 - A key is a machine id when it is only ASCII digits and its integer value is positive (`"012"` is machine 12).
@@ -85,13 +86,27 @@ UTF-8 JSON, no BOM, 2-space indent:
 1. Take the lock: create `vast-machines.json.lock` next to the file exclusively (O_CREAT|O_EXCL / `wx`) and write
    a random token into it (pid plus random hex). If writing the token fails, delete the lock and fail.
    If the lock exists, retry every 100 ms for up to 3 s. A lock file older than 30 s is stale: take it over by
-   **renaming** it to `vast-machines.json.lock.stale-<pid>-<random>` (only one app's rename can succeed), delete
-   that renamed file, then retry the exclusive create. Never delete a stale lock by its own name.
+   **renaming** it to `vast-machines.json.lock.stale-<pid>-<random>` (only one app's rename can succeed), then
+   check the renamed file, because another app may have taken the stale lock over and made its own fresh lock
+   between our look and our rename:
+   - Its mtime is still older than 30 s: it really was the stale lock. Delete the renamed file and retry the
+     exclusive create.
+   - It is fresh: we moved another app's live lock. Put it back with an exclusive hard link from the renamed name to
+     `vast-machines.json.lock` (this fails if a new lock exists already), delete the renamed name either way, wait
+     100 ms and retry. Never write on this path.
+   - The renamed file cannot be checked, or the file system has no hard links: delete the renamed file as before.
+
+   Never delete a stale lock by its own name.
    Every retry, the stale path included, waits 100 ms and counts against the 3 s limit: a lock that can neither be
    created nor taken over within 3 s fails with a clear error and changes nothing.
-   **Known limit:** plain files give no fully atomic takeover. If an app crashed holding the lock and two apps then
-   take over the same stale lock in the same instant, both may write and one change can be lost. This needs a crash
-   plus a collision within milliseconds, and the worst case is one lost mark, so it is accepted.
+   **Known limit:** plain files give no fully atomic takeover. A narrow window is left: while a live lock sits under
+   the renamed name, a third app can create a new lock, and then the put-back fails and two apps may write, so one
+   change can be lost. This needs an app that crashed holding the lock plus three apps writing within milliseconds.
+   If the lock's owner finishes during that window, its release finds no lock and the put-back leaves its lock
+   behind, which blocks writers until it is 30 s old and is taken over as stale. On a file system without hard
+   links the old behaviour stays (two apps taking over the same stale lock at once may both write). Apps that
+   follow the older version of this step stay compatible: same names, tokens and timings. The worst case is one
+   lost mark, so this is accepted.
 2. Re-read the file under the lock. **If it exists but cannot be parsed, or `version` is greater than 1, refuse to
    write** and report the error: never replace a damaged or newer list with a fresh one.
 3. Change only the one machine being changed. Adding a machine already in that list updates its `note` only if a

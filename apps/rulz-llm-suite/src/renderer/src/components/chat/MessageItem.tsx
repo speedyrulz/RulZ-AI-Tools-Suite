@@ -1,4 +1,4 @@
-import { Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
+import { BookMarked, Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, Percent, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert, Volume2, VolumeX, LoaderCircle } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { ChatMessage, GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
@@ -7,10 +7,14 @@ import { useApp } from '../../stores/app'
 import { toast } from 'sonner'
 import { chatBenchRefusal, isChatBusy, isPoolChat, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
+import { usePrompts } from '../../stores/prompts'
 import { Button, IconButton, ProgressBar, Textarea, Tooltip } from '../ui'
 import { Markdown } from './Markdown'
 import { splitThink, ThinkingBlock } from './ThinkingBlock'
+import { TokenProbsView } from './TokenProbs'
 import { ToolCallBlock } from './ToolCalls'
+import { RagSources } from '../rag/RagSources'
+import { useVoice } from '../../stores/voice'
 
 const STOP_REASONS: Record<string, string> = {
   stop: 'Finished',
@@ -18,6 +22,23 @@ const STOP_REASONS: Record<string, string> = {
   tool_calls: 'Called tools',
   stopped: 'Stopped',
   error: 'Error'
+}
+
+/** Reads a reply aloud (0.81.0), or stops it. */
+function ReadAloudButton({ id, text, disabled }: { id: string; text: string; disabled?: boolean }) {
+  const speaking = useVoice((s) => s.speakingId === id)
+  const preparing = useVoice((s) => s.speakingId === id && s.preparing)
+  return (
+    <IconButton
+      size="sm"
+      label={speaking ? 'Stop reading' : 'Read aloud'}
+      active={speaking}
+      disabled={disabled}
+      onClick={() => (speaking ? useVoice.getState().stop() : void useVoice.getState().speak(id, text))}
+    >
+      {preparing ? <LoaderCircle size={13} className="animate-spin" /> : speaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
+    </IconButton>
+  )
 }
 
 function StatsLine({ stats }: { stats: GenerationStats }) {
@@ -56,6 +77,7 @@ export const MessageItem = memo(function MessageItem({
 }) {
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [showProbs, setShowProbs] = useState(false)
   const expandThinking = useApp((s) => s.settings?.expandThinking ?? false)
   const keepThinkingOpen = useApp((s) => s.settings?.keepThinkingOpen ?? false)
   // Also while a model auto-loads for a send: a second reply would start alongside it.
@@ -64,7 +86,7 @@ export const MessageItem = memo(function MessageItem({
   const poolOwned = useChat((s) => isPoolChat(s, s.current?.id))
   // An error of a reply from an OpenRouter model (limit, key, credits) is fixed on the OpenRouter page.
   const fromCloud = useModels((s) => s.models.some((m) => m.cloud && (m.cloud.slug === message.stats?.modelName || m.id === s.activeModelId)))
-  const { regenerate, continueMessage, deleteMessage, branchFrom } = useChat.getState()
+  const { regenerate, continueMessage, deleteMessage, branchFrom, rateMessage } = useChat.getState()
   const isUser = message.role === 'user'
 
   let reasoning = message.reasoning ?? ''
@@ -85,11 +107,19 @@ export const MessageItem = memo(function MessageItem({
     setTimeout(() => setCopied(false), 1200)
   }
 
+  // Thumbs go on finished text replies; a rated one stays visible, the other actions show on hover.
+  const rateable = !isUser && !streaming && !message.toolCalls?.length && !!content.trim() && !message.error
   const actions = (
+    <div className={cn('flex items-center gap-0.5', isUser && 'justify-end')}>
     <div className={cn('flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100', isUser && 'justify-end')}>
       <IconButton size="sm" label={copied ? 'Copied' : 'Copy'} onClick={copy}>
         {copied ? <Check size={13} /> : <Copy size={13} />}
       </IconButton>
+      {isUser && content.trim() && (
+        <IconButton size="sm" label="Save as prompt" onClick={() => usePrompts.getState().openLibrary(content)}>
+          <BookMarked size={13} />
+        </IconButton>
+      )}
       <IconButton size="sm" label="Edit" onClick={() => setEditing(true)} disabled={streaming || poolOwned}>
         <Pencil size={13} />
       </IconButton>
@@ -101,12 +131,29 @@ export const MessageItem = memo(function MessageItem({
           <FastForward size={13} />
         </IconButton>
       )}
+      {!isUser && content.trim() && <ReadAloudButton id={message.id} text={content} disabled={streaming} />}
+      {!isUser && !!message.tokenProbs?.length && (
+        <IconButton size="sm" label={showProbs ? 'Hide token probabilities' : 'Token probabilities'} active={showProbs} onClick={() => setShowProbs(!showProbs)}>
+          <Percent size={13} />
+        </IconButton>
+      )}
       <IconButton size="sm" label="Branch into a new chat" onClick={() => void branchFrom(message.id)} disabled={streaming}>
         <GitBranch size={13} />
       </IconButton>
       <IconButton size="sm" label={isUser ? 'Delete with its reply' : 'Delete'} onClick={() => deleteMessage(message.id)} disabled={busy || poolOwned}>
         <Trash2 size={13} />
       </IconButton>
+    </div>
+    {rateable && (
+      <div className={cn('flex items-center gap-0.5 transition-opacity', !message.rating && 'opacity-0 group-hover:opacity-100')}>
+        <IconButton size="sm" label={message.rating === 'up' ? 'Good reply (click to clear)' : 'Good reply'} active={message.rating === 'up'} onClick={() => rateMessage(message.id, 'up')} disabled={poolOwned}>
+          <ThumbsUp size={13} />
+        </IconButton>
+        <IconButton size="sm" label={message.rating === 'down' ? 'Bad reply (click to clear)' : 'Bad reply'} active={message.rating === 'down'} onClick={() => rateMessage(message.id, 'down')} disabled={poolOwned}>
+          <ThumbsDown size={13} />
+        </IconButton>
+      </div>
+    )}
     </div>
   )
 
@@ -165,7 +212,7 @@ export const MessageItem = memo(function MessageItem({
             ))}
           </div>
         ))}
-      {content && <Markdown text={content} live={streaming} />}
+      {showProbs && !streaming && message.tokenProbs?.length ? <TokenProbsView message={message} /> : content && <Markdown text={content} live={streaming} />}
       {message.toolCalls?.map((c) => <ToolCallBlock key={c.id} call={c} />)}
       {message.interrupted && (
         <div className="mt-1 flex items-center gap-1.5 text-xs text-faint">
@@ -184,6 +231,7 @@ export const MessageItem = memo(function MessageItem({
           )}
         </div>
       )}
+      {!streaming && !!message.ragSources?.length && <RagSources sources={message.ragSources} />}
       {!streaming && message.stats && <StatsLine stats={message.stats} />}
       {!streaming && <div className="mt-1">{actions}</div>}
     </div>

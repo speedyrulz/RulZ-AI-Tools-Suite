@@ -9,17 +9,13 @@ import {
   STRENGTH_MIN,
   STRENGTH_STEP,
   choicesFor,
-  effectiveGpu,
   enabledTriggers,
   familyLabel,
   filterLoras,
   findVariant,
-  gpuOptions,
   groupAnyRecipes,
   loraNote,
-  parseSeed,
   promptTriggers,
-  serverSummary,
   slotFiles,
   snapToStep,
   visibleParams,
@@ -27,9 +23,11 @@ import {
 } from '../../lib/create'
 import { recipesForTab } from '../../lib/edit'
 import { cn, splitFile } from '../../lib/format'
+import { useCardView } from '../../stores/cards'
 import { useCatalog } from '../../stores/catalog'
 import { useEdit } from '../../stores/edit'
-import { selectOnlineIds, useServers } from '../../stores/servers'
+import { seedCommit } from '../create/SeedBatchGpu'
+import { RentalCardLine } from '../rental/CardLine'
 import { Badge, Button, Card, Chip, Field, IconButton, Input, NumberInput, Segmented, Select, Textarea } from '../ui'
 
 // The Edit page's own versions of the Create page's settings cards. The Create cards read the Create store directly, so
@@ -340,6 +338,7 @@ export function EditLoraStack() {
 function SeedField() {
   const seed = useEdit((s) => s.seed)
   const setSeed = useEdit((s) => s.setSeed)
+  const setSeedMode = useEdit((s) => s.setSeedMode)
   const rollSeed = useEdit((s) => s.rollSeed)
   const [draft, setDraft] = useState(String(seed))
   const [error, setError] = useState(false)
@@ -348,11 +347,12 @@ function SeedField() {
     setError(false)
   }, [seed])
   const commit = (): void => {
-    const n = parseSeed(draft)
-    if (n === null) setError(true)
+    const r = seedCommit(draft, seed, useEdit.getState().seedMode)
+    if (r.error) setError(true)
     else {
       setError(false)
-      setSeed(n)
+      if (r.toFixed) setSeedMode('fixed')
+      setSeed(r.seed)
     }
   }
   return (
@@ -385,11 +385,7 @@ export function EditSeedBatchGpu() {
   const setCount = useEdit((s) => s.setCount)
   const gpu = useEdit((s) => s.gpu)
   const setGpu = useEdit((s) => s.setGpu)
-  const servers = useServers((s) => s.servers)
-  const statuses = useServers((s) => s.statuses)
-  const online = selectOnlineIds({ servers, statuses })
-  const options = gpuOptions(servers, statuses)
-  const sum = serverSummary(servers, statuses)
+  const { online, options, sum, effective } = useCardView(gpu)
   return (
     <Card title="Seed, batch and card">
       <div className="space-y-4">
@@ -406,7 +402,8 @@ export function EditSeedBatchGpu() {
           <NumberInput ariaLabel="Pictures in this batch" className="w-24" value={count} min={1} max={MAX_BATCH} step={1} onCommit={setCount} />
         </Field>
         <Field label="Card" hint={online.length < sum.total ? `${sum.text}. Both quietly uses the one that is up.` : undefined}>
-          <Segmented label="Card" value={effectiveGpu(gpu, online)} options={options} onChange={setGpu} />
+          <Segmented label="Card" stack={options.length > 3} value={effective} options={options} onChange={setGpu} />
+          <RentalCardLine gpu={effective} />
         </Field>
       </div>
     </Card>

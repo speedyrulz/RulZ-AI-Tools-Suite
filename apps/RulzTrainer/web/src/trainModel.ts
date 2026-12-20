@@ -90,7 +90,12 @@ export function valueText(v: unknown): string {
   if (typeof v === 'boolean') return v ? 'on' : 'off'
   if (typeof v === 'number') return Number.isInteger(v) ? String(v) : String(Number(v.toPrecision(6)))
   if (typeof v === 'string') return v === '' ? '(empty)' : v
-  if (Array.isArray(v)) return `${v.length} item${v.length === 1 ? '' : 's'}`
+  if (Array.isArray(v)) {
+    // a short list of plain values reads as its values ("0.25, 0.5, 1"); an empty one as "none"; rows are counted
+    if (v.length === 0) return 'none'
+    if (v.length <= 4 && v.every((x) => typeof x === 'number' || typeof x === 'string')) return v.map((x) => valueText(x)).join(', ')
+    return `${v.length} item${v.length === 1 ? '' : 's'}`
+  }
   return JSON.stringify(v)
 }
 
@@ -120,7 +125,23 @@ export interface Item {
   /** The control that switches this experimental extra on (it is hidden while that is off). */
   owner?: string
   experimental: boolean
+  /** The steps-or-epochs control of an "every N" setting (EVERY_UNIT), drawn beside its box, not as a setting of its own. */
+  unit?: string
 }
+
+/**
+ * The "every N" settings and the setting that says what each counts (config.EVERY_KEYS): since 4.149.0 each has its own
+ * steps-or-epochs choice, drawn inside the interval's tile.
+ */
+export const EVERY_UNIT: Record<string, string> = {
+  save_every: 'save_every_unit',
+  save_state_every: 'save_state_every_unit',
+  sample_every: 'sample_every_unit',
+  probe_every: 'probe_every_unit',
+  training_maps_every: 'training_maps_every_unit',
+  region_sweep_every: 'region_sweep_every_unit',
+}
+const UNIT_OF_SETTING = new Map(Object.entries(EVERY_UNIT).map(([every, unit]) => [unit, every]))
 
 export interface Group {
   id: string
@@ -216,10 +237,26 @@ export function buildLayout(schema: Schema): Layout {
     if (!levelShows(s) || !s.form_keys.length) continue
     const controls = s.form_keys.filter((k) => !claimed.has(k))
     if (!controls.length) continue
+    // a steps-or-epochs choice joins its interval's tile (when that is drawn: else it is a setting of its own)
+    const interval = UNIT_OF_SETTING.get(s.key)
+    const host = interval != null && controls.length === 1 ? byControl.get(interval) : undefined
+    if (host && host.controls.length === 1 && host.controls[0] === interval && !host.unit) {
+      // (a control of the tile like any other for the counts, resets, jumps and changed lists; ItemView draws it as the toggle)
+      host.unit = controls[0]
+      host.controls.push(controls[0])
+      claimed.add(controls[0])
+      byControl.set(controls[0], host)
+      const at = sectionOf.get(interval)
+      if (at) sectionOf.set(controls[0], at)
+      continue
+    }
     controls.forEach((k) => claimed.add(k))
     const composite: Composite | undefined = s.key === 'lora_targets' ? 'targets' : controls[0] === 'datasets' ? 'datasets' : controls[0] === 'race_configs' ? 'race' : controls[0] === 'merge_loras' ? 'merge' : undefined
     const owner = ownerSetting(s, schema.settings)
-    const item: Item = { id: s.key, setting: s, controls, composite, owner: owner?.form_key ?? owner?.form_keys[0], experimental: s.level === 'experimental' }
+    // a control that several settings write is named by its namesake: the Datasets picker by `datasets` ("Datasets"), not by
+    // `dataset_dir` ("Dataset folder: the folder of pictures when only one dataset is used"), which only comes first
+    const face = settings.find((t) => t !== s && t.key === controls[0] && t.form_keys.includes(controls[0]) && t.section_order === s.section_order && t.subgroup === s.subgroup && t.level === s.level) ?? s
+    const item: Item = { id: s.key, setting: face, controls, composite, owner: owner?.form_key ?? owner?.form_keys[0], experimental: s.level === 'experimental' }
     if (inSummary) {
       summaryItems.push(item)
       for (const k of controls) byControl.set(k, item)
@@ -334,7 +371,45 @@ export function followsText(key: string, draft: Draft, layout: Layout): string |
 
 /** "Rank 32, Alpha follows rank, LoRA": up to three of the card's plain settings, the guided ones first. */
 export function groupSummary(group: Group, draft: Draft, layout: Layout, schema: Schema | null): string {
-  const items = shownItems(group, draft, layout).filter((it) => !it.experimental && !it.composite)
+  return itemsSummary(shownItems(group, draft, layout), draft, layout, schema)
+}
+
+/**
+ * A whole-number setting small enough to step through with a button: the settings list says `int`, the app's own value
+ * is a whole number from 1 to 12, and the control steps by 1 (or does not say). Steps and Rank keep their plain box,
+ * and so does a setting whose own value is 0: there 0 means "off" and what is typed is a count of steps or pictures.
+ */
+export function isStepper(setting: SchemaSetting | undefined, spec: ControlSpec | undefined): boolean {
+  if (!setting || setting.type !== 'int' || spec?.kind !== 'number') return false
+  if (spec.step != null && spec.step !== 1) return false
+  const d = setting.default
+  return typeof d === 'number' && Number.isInteger(d) && d >= 1 && d <= 12
+}
+
+/** Settings without a `min` whose text does not say it, where 0 is a value of its own (a feather of 0 is hard edges). */
+const ZERO_IS_A_VALUE = new Set(['region_feather_cells'])
+
+/**
+ * The lowest value the stepper's buttons go to: the control's `min`, else 1, unless the setting's own words give 0 a
+ * meaning ("0 = all", "0 is off"). A batch size of 0 means nothing; the box can still be typed in.
+ */
+export function stepFloor(setting: SchemaSetting | undefined, spec: ControlSpec | undefined): number {
+  if (spec?.min != null) return spec.min
+  if (setting && ZERO_IS_A_VALUE.has(setting.key)) return 0
+  return /(^|[^\d.,])0([^\d.,]|$)/.test(`${setting?.label ?? ''} ${setting?.hint ?? ''}`) ? 0 : 1
+}
+
+/** One step down or up from `value` (an empty box starts from the lowest), kept from `floor` to the control's `max`. */
+export function stepValue(value: unknown, dir: 1 | -1, spec: ControlSpec | undefined, floor: number = spec?.min ?? 0): number {
+  const min = floor
+  const max = spec?.max ?? Number.POSITIVE_INFINITY
+  const from = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : min - (dir === 1 ? 1 : 0)
+  return Math.min(max, Math.max(min, from + dir))
+}
+
+/** The same for any shown settings (a folding block's line): experimental ones count only when asked for. */
+export function itemsSummary(shown: Item[], draft: Draft, layout: Layout, schema: Schema | null, withExperimental = false): string {
+  const items = shown.filter((it) => (withExperimental || !it.experimental) && !it.composite)
   const rank = (it: Item) => (it.setting.level === 'guided' ? 0 : 1)
   const sorted = [...items].sort((a, b) => rank(a) - rank(b) || a.setting.order - b.setting.order)
   const out: string[] = []
@@ -381,7 +456,7 @@ export function changedKeys(changes: SummaryChange[] | undefined): Set<string> {
   return new Set((changes ?? []).map((c) => c.key))
 }
 
-/** Issues and changes per section for the outline. An issue with no key stays in the summary only. */
+/** Issues and changes per section for the section strip. An issue with no key stays in the summary only. */
 export function sectionCounts(draft: Draft | null, changes: SummaryChange[] | undefined, layout: Layout | null, skippedKeys: string[]): Record<string, { changed: number; issues: number }> {
   const out: Record<string, { changed: number; issues: number }> = {}
   if (!layout) return out
@@ -587,6 +662,25 @@ export function raceValueFromRows(rows: RaceRowModel[], specs: Map<string, PairS
 
 export function normPath(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/** A path as the reference list compares it: slashes, no doubled or trailing ones, no "." parts, no case. */
+function refKey(p: string): string {
+  return p.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\//, '').replace(/\/\.(?=\/|$)/g, '').replace(/(.)\/$/, '$1').toLowerCase()
+}
+
+/**
+ * The text of a reference box with `path` added on its own line (the classic page's add_ref_path): unchanged when the path is
+ * empty or a line of the text already names it; the blank lines at the end go before the new line is added.
+ */
+export function addRefPath(text: string, path: string): string {
+  const p = path.trim()
+  if (!p) return text
+  const lines = (text || '').split(/\r\n|\r|\n/)
+  if (lines.some((l) => l.trim() !== '' && refKey(l) === refKey(p))) return text
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+  lines.push(p)
+  return lines.join('\n')
 }
 
 /** Tick a dataset: a new row with the draft's own picture sizes (else 1 MP) and one repeat. */

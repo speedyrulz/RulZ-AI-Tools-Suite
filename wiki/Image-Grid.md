@@ -1,0 +1,63 @@
+# RulZ Image Grid
+
+Lays out a set of pictures in a neat grid and saves the whole grid as one picture. Good for comparing training
+samples, showing off a batch of generations, or making a contact sheet. Each picture can have its file name under
+it, and you can label the rows and columns ("Step 500", "Step 1000", "CFG 4"…).
+
+![The main window with a labelled grid](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/image-grid/screenshots/01-dark.png)
+
+## What it does
+
+- **Drag and drop:** drop pictures or whole folders onto the window. Drop them onto the grid to put them at the
+  spot marked in red.
+- **Rearrange:** drag a picture to a new place in the grid, or sort them all by file name.
+- **File names and labels:** show each picture's file name under it, and add your own row and column labels.
+- **Layout:** choose the number of columns, the spacing, the text sizes, the background (including transparent)
+  and the text color.
+- **Export:** save the grid as a PNG or JPG at any size from 1% to 200% of full resolution, with the exact size in
+  pixels shown before you save, and a preview.
+- **Dark or light:** black and red, or white and red, like the other RulZ apps.
+- **The new RulZ look, as a preview:** **Try the new UI** at the right end of the status bar switches to it, and
+  back. See [Settings and Troubleshooting](Image-Grid-Settings-and-Troubleshooting#the-new-look-preview).
+
+## Start here
+
+| If you want to… | Read |
+| --- | --- |
+| Install it and make your first grid | [Getting Started](Image-Grid-Getting-Started) |
+| Add, arrange and label pictures, and change the layout | [Building a Grid](Image-Grid-Building-a-Grid) |
+| Save the grid as an image | [Exporting](Image-Grid-Exporting) |
+| Find your settings, or fix a problem | [Settings and Troubleshooting](Image-Grid-Settings-and-Troubleshooting) |
+
+## Requirements
+
+- Windows 10 or 11. Nothing else: it uses .NET Framework 4.8, which is built into Windows 10 (version 1903 and later) and Windows 11.
+- No graphics card needed.
+
+## Links
+
+- Source code: <https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Image-Grid>
+- Full technical README: [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Image-Grid/README.md#readme)
+- Report a bug or request a feature: [Issues](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
+- License: MIT. The RulZ name and logo are excluded from it (see [LOGO-NOTICE](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Image-Grid/LOGO-NOTICE.md)).
+
+## What's new
+
+| Version | Highlights |
+| --- | --- |
+| **1.6.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
+| **1.5.0** | A preview of the new RulZ look: **Try the new UI** at the right end of the status bar switches to it at once, and **Back to the old UI** in its Settings switches back; your pictures, labels, layout and zoom stay. The new look has a side bar, a header that names the grid and the size of the saved image, a **Layout** panel with a line under each option saying what it does, number boxes with − and + buttons, Settings and Help panels, a page size from 75% to 110% (90% until you choose another) and the app's own dialogs. The old look is unchanged and still opens by default. Fix: the status bar no longer stays on "Loading images… 8 of 9" after all the pictures have loaded. |
+| **1.4.0** | Fixes from a review of the app. **Clear All** while pictures are still loading no longer lets them come back when they finish. Zooming in on very large pictures and scrolling around no longer piles up several full-size copies of the same picture in memory (one 108-megapixel picture used up to about 3.5 GB; now about 1 GB). A save can be stopped: **Cancel** turns into **Stop** while saving, and nothing is written. A folder you can't save into is reported before the picture is drawn, and the grid can't be saved over one of its own pictures. The light/dark choice is saved safely even if the app is closed mid-write. |
+| **1.3.0** | **New look and icon.** The same dark and light colours, fonts, buttons and keyboard focus outline as the launcher. The app has its own icon, a grid. |
+| **1.2.0** | Fixes from a review of the app. Pressing **Delete**, or pictures finishing loading, while you hold a picture to drag it no longer shows an error or moves the wrong picture. Dropping pictures in front of the selected one keeps that picture selected, and new pictures go in front of the one you dropped them on even if the grid changed while they loaded. Pictures zoomed past their full size no longer reload from disk again and again. The file name you type when saving decides PNG or JPG, so `grid.png` is always a real PNG (other endings such as `.bmp` are refused instead of getting PNG data). JPG's real limit is 65,500 pixels (65,501 to 65,535 failed at the end of the save). A save never overwrites or deletes another file in the folder. Pictures moved or deleted after you added them are listed before the export starts, and folders you can't open are listed instead of stopping the whole drop; big folders no longer freeze the window while they're read. Saving needs less memory because the pictures are drawn in one at a time, and rearranging a large grid is about twice as fast. File paths longer than 260 characters work, and the app follows each monitor's own scaling setting. |
+| **1.1.1** | The memory note under **Output resolution** in the Export window wraps onto a second line instead of running off the edge of its box. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | Highlights |
+| --- | --- |
+| **1.1.0** | Faster and lighter: big batches load about 4× faster with progress in the status bar, the export preview updates almost instantly, each picture takes less than half the memory, and **100%** zoom now shows the real, sharp detail. Fixes: row and column labels you leave empty no longer leave blank space in the saved image; pictures dropped onto the grid go where the red marker shows instead of at the end; folders are added in name order (`img2` before `img10`); closing the Export window while saving no longer shows a false error; a failed save no longer leaves a `.tmp` file or loses the old file; and the app no longer slowly leaks memory while you change the export size. |
+| **1.0.0** | First version in the RulZ AI Tools Suite: drag-and-drop grid, file names, row and column labels, layout options, PNG/JPG export from 1% to 200% with a live preview, and dark or light look. |
+
+</details>

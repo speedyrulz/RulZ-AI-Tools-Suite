@@ -91,7 +91,7 @@ export function OwnSampling({
             type="button"
             aria-expanded={varietyOpen}
             onClick={() => setVarietyOpen(!varietyOpen)}
-            className="flex w-full items-center gap-1 text-[11px] font-semibold tracking-wide text-faint uppercase hover:text-text"
+            className="flex w-full items-center gap-1 text-xs font-semibold text-faint hover:text-text"
           >
             <ChevronRight size={14} className={cn('transition-transform', varietyOpen && 'rotate-90')} />
             Repetition and variety

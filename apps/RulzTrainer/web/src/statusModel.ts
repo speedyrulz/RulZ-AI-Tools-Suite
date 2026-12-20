@@ -4,7 +4,7 @@ import type {
   GpuInfo, GpusData, LikenessState, ProbeRec, RaceState, RecordSeries, RunRecord, RunStatusData, StatusAnswer, StatusDiff, StatusRest
 } from './runTypes'
 import type { Machine } from './types'
-import { durationText, fourDecimals, groupInt, oneDecimal, sciText } from './format'
+import { durationText, fourDecimals, groupInt, oneDecimal, sciText, wholePercent } from './format'
 
 export type Pt = [number, number]
 
@@ -249,7 +249,7 @@ export function keyNumbers(st: RunStatusData | null, activity: { since?: number 
   return {
     step: own ? '-' : groupInt(step),
     of: own ? '' : total ? `of ${groupInt(total)}` : '',
-    pct: own ? null : total ? Math.round((100 * step) / total) : null,
+    pct: own ? null : total ? wholePercent(step / total) : null,
     loss: fourDecimals(st?.loss),
     lossSub: st?.loss != null ? `average ${fourDecimals(st.avg_loss ?? 0)}` : '',
     lr: sciText(st?.lr),
@@ -296,14 +296,30 @@ function oneDecimalGb(v: number | null): string {
   return v == null ? 'unknown' : `${Math.round(v)} GB`
 }
 
+/** The Monitor's one line for Keel's timestep stage (status timestep_stage): the noise levels' type, which stage of the
+ *  switch chain it is and since when, and what the lookahead's pulls follow; '' without one (webui.timestep_stage_text). */
+export function timestepStageText(info: RunStatusData['timestep_stage']): string {
+  if (!info || !info.sampling) return ''
+  let text = `Timesteps: ${info.sampling}`
+  if (Number(info.count ?? 1) > 1) text += ` (type ${Number(info.stage ?? 1)} of ${Number(info.count)}, since step ${Number(info.since ?? 0).toLocaleString('en-US')})`
+  if (info.source === 'held-out' || info.source === 'probes') text += ` · pulls follow the ${info.source === 'held-out' ? 'held-out photos' : 'probes'}`
+  return text
+}
+
 export function banners(i: BannerInput): Banner[] {
   const out: Banner[] = []
   const err = i.status?.error ?? i.rowError
   if (err) out.push({ id: 'error', tone: 'error', text: `Error: ${err}` })
   const resume = String(i.status?.resume_notice ?? '').trim()
   if (resume) out.push({ id: 'resume', tone: 'warn', text: resume })
+  const likeness = String(i.status?.likeness_notice ?? '').trim()
+  if (likeness) out.push({ id: 'likeness', tone: 'warn', text: likeness })
+  const merge = String(i.status?.merge_notice ?? '').trim()
+  if (merge) out.push({ id: 'merge', tone: 'warn', text: merge })
   const slow = i.status?.slowdown?.message
   if (slow) out.push({ id: 'slowdown', tone: 'warn', text: String(slow) })
+  const stage = timestepStageText(i.status?.timestep_stage)
+  if (stage) out.push({ id: 'timestep', tone: 'info', text: stage })
   if (i.live && i.machine && i.machine.level !== 'ok') out.push({ id: 'disk', tone: i.machine.level === 'critical' ? 'error' : 'warn', text: lowDiskText(i.machine) })
   if (i.live && i.bucket) {
     const gb = i.bucket.gb != null ? `${oneDecimal(i.bucket.gb)} GB` : 'some'

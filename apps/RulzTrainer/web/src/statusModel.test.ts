@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyDiff, applyStatusEvent, banners, ema, gpuLines, keyNumbers, likenessChart, likenessNow, lossSeries, probeRacer, raceNote,
-  racerRows, workingRate
+  racerRows, timestepStageText, workingRate
 } from './statusModel'
 import type { ProbeRec, RaceState, RunStatusData, StatusAnswer } from './runTypes'
 import type { Machine } from './types'
@@ -136,11 +136,19 @@ describe('banners', () => {
     expect(banners(base)).toEqual([])
   })
   it('lists the error first, then the notices the Monitor shows', () => {
-    const out = banners({ ...base, status: { error: 'boom', resume_notice: ' resumed ', slowdown: { message: 'slow' }, likeness: { stopped: true } }, notes: { near_duplicates: 'dups' }, machine: machine('warning') })
-    expect(out.map((b) => b.id)).toEqual(['error', 'resume', 'slowdown', 'disk', 'earlystop', 'dup'])
+    const out = banners({ ...base, status: { error: 'boom', resume_notice: ' resumed ', likeness_notice: ' no face scores ', merge_notice: ' half a fit ', slowdown: { message: 'slow' }, likeness: { stopped: true } }, notes: { near_duplicates: 'dups' }, machine: machine('warning') })
+    expect(out.map((b) => b.id)).toEqual(['error', 'resume', 'likeness', 'merge', 'slowdown', 'disk', 'earlystop', 'dup'])
     expect(out[0].text).toBe('Error: boom')
     expect(out[1].text).toBe('resumed')
-    expect(out[3].text).toContain('40 GB free on runs (C:/runs)')
+    expect(out[2].text).toBe('no face scores')
+    expect(out[3].text).toBe('half a fit')
+    expect(out[5].text).toContain('40 GB free on runs (C:/runs)')
+  })
+  it('says which timestep type a Keel run is in, and what its pulls follow', () => {
+    expect(banners({ ...base, status: { timestep_stage: null } })).toEqual([])
+    const two = banners({ ...base, status: { timestep_stage: { stage: 2, count: 3, sampling: 'logit_normal', since: 1200, source: 'held-out' } } })
+    expect(two).toEqual([{ id: 'timestep', tone: 'info', text: 'Timesteps: logit_normal (type 2 of 3, since step 1,200) · pulls follow the held-out photos' }])
+    expect(timestepStageText({ stage: 1, count: 1, sampling: 'style', source: 'probes' })).toBe('Timesteps: style · pulls follow the probes')
   })
   it('the disk and download notices belong to the live job only; a failed record shows its row error', () => {
     expect(banners({ ...base, live: false, machine: machine('critical'), bucket: { state: 'running', gb: 3 } })).toEqual([])

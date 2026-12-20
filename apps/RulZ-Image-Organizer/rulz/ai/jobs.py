@@ -49,6 +49,8 @@ class Job:
     photo_ids: list[int] | None = None   # None = every photo in the library
     queries: list[str] = field(default_factory=list)  # look: what to look for (normalized)
     force: bool = False                  # redo photos that already have a current result
+    settings: dict | None = None         # the settings the UI checked (and asked consent for); None = load now
+    conn: object | None = None           # the ai_settings.Connection the UI checked
 
     def title(self) -> str:
         if self.kind == "tag":
@@ -66,6 +68,13 @@ class _Item:
     fp: str
     query: str = ""
     search_id: int = 0
+
+
+ONLY_VIDEOS = "Only videos are selected. The AI looks at photos, not at videos."
+
+
+def _only_videos(db: Database, job: Job) -> bool:
+    return bool(job.photo_ids) and not db.can_send_out(job.photo_ids) and not db.video_ids().isdisjoint(job.photo_ids)
 
 
 class AIController(QObject):
@@ -147,8 +156,8 @@ class AIController(QObject):
         msg, ok = "", False
         db = None
         try:
-            s = ai_settings.load()
-            conn = ai_settings.resolve(s)
+            s = job.settings if job.settings is not None else ai_settings.load()
+            conn = job.conn if job.conn is not None else ai_settings.resolve(s)
             if conn.problem:
                 raise AIError(conn.problem)
 
@@ -223,6 +232,8 @@ class AIController(QObject):
 
     def _tag(self, db: Database, job: Job, endpoints, conn, s) -> str:
         items = [_Item(*row) for row in db.ai_todo_tags(job.photo_ids, job.force)]
+        if not items and _only_videos(db, job):
+            return ONLY_VIDEOS
         system, user = ai_settings.prompt(s, "tag_system"), ai_settings.prompt(s, "tag_user")
         max_tags = s["max_tags"]
         done, failed, first_error = self._process(
@@ -245,6 +256,8 @@ class AIController(QObject):
                 continue
             searches.append((q, sid))
             items += [_Item(*row, query=q, search_id=sid) for row in db.ai_todo_search(sid, job.photo_ids, job.force)]
+        if not items and _only_videos(db, job):
+            return ONLY_VIDEOS
         system = ai_settings.prompt(s, "look_system")
 
         def save(batch):
@@ -309,6 +322,9 @@ class AIController(QObject):
             except Exception as e:  # noqa: BLE001 - unreadable or vanished file
                 slots.put(ep)
                 return it, None, AIError(f"Couldn't read the photo: {e}")
+            if give_up():  # Stop was pressed while the photo was being prepared
+                slots.put(ep)
+                return None
             try:
                 system, user = prompts(it)
                 reply, finish = client.chat_with_retry(

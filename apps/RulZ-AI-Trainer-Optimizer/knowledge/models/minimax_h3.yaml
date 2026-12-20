@@ -3,14 +3,16 @@
 id: minimax_h3
 name: MiniMax H3 (video + audio)
 kind: video
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   H3 is CFG-distilled: plain flow-match training slowly erases the distillation (washed colour, clipped highlights,
   broken motion and audio), so keep the training adapter on, train only blocks 20-49 on stills, and save often because
   the best checkpoint comes early and then erodes. A person is best taught from 20-70 varied still photos with close-ups
   (images beat video-only for likeness); clips and voice are separate, harder jobs, and RulZ AI Trainer trains the
-  video only (the audio is silent and never in the loss). Rank 16 at 1e-4 is the best-supported start; the optimizer
-  and the training guard (adapter vs contrastive-guidance loss) are disputed.
+  video only (the audio is silent and never in the loss). If you add clips, start at 73 frames (about 3 s) and 512 px
+  beside 1024 px stills. For a face, the Ref2VA base learned far better than FL2VA from the same data in an A/B (about
+  97-99% at 50-65 epochs), so pick Ref2VA when you will render with it. Rank 16 at 1e-4 is the best-supported start;
+  the optimizer and the training guard (adapter vs contrastive-guidance loss) are disputed.
 model_preset: MiniMax-H3-FL2VA
 model_path: MiniMaxAI/MiniMax-H3
 variants:
@@ -19,16 +21,16 @@ variants:
     model_path: MiniMaxAI/MiniMax-H3
     base: {}
   - id: ref2va
-    label: Ref2VA (reference images to video and audio)
+    label: Ref2VA (reference images to video and audio; best face likeness in an A/B)
     model_path: MiniMaxAI/MiniMax-H3#ref2va
     base: {}
 facts:
   - text: "H3 is CFG-distilled (plus mild step distillation). Plain flow-match LoRA training slowly erases it: washed colour, clipped highlights, broken motion and audio, then collapse. It is the main H3 problem, reported by many from the first week."
     confidence: CONF
     sources: [bano_h3_adapters_2026_08]
-  - text: "Three guards exist: a training adapter (a frozen LoRA that is on while training and off when sampling; RulZ AI Trainer's training_adapter auto picks ostris' v3 for the FL2VA or Ref2VA base), a contrastive-guidance loss (scale about 3-3.5; not in RulZ AI Trainer yet) and base-preservation. The author of AI Toolkit advises not stacking adapter and guidance loss. Reports on which is best are dataset-dependent: v3 alone is stable but 'wooden' for some; guidance alone is livelier but overcooks after about 2,500-4,500 steps; one tester found v3 beat guidance in every test and the stack distorted audio and video."
+  - text: "Three guards exist: a training adapter (a frozen LoRA that is on while training and off when sampling; RulZ AI Trainer's training_adapter auto picks ostris' v3 for the FL2VA or Ref2VA base), a contrastive-guidance loss (scale about 3-3.5; not in RulZ AI Trainer yet) and base-preservation. The author of AI Toolkit advises not stacking adapter and guidance loss. Reports on which is best are dataset-dependent: v3 alone is stable but 'wooden' for some; guidance alone is livelier but overcooks after about 2,500-4,500 steps; one tester found v3 beat guidance in every test and the stack distorted audio and video. On the other side, a careful A/B on Ref2VA (same data, 50 images, hours of side-by-side checks) found guidance alone at 3.5 beat v3 for the face, a tattoo, prompt following and audio (guidance at 60 epochs beat v3 at 100), and guidance 3.5 beat 2.0; two users found adapter plus guidance together bad, and several heard echoey reference audio from the adapters on Ref2VA. Many no-adapter character runs worked in AI Toolkit, so musubi-tuner's note that one-frame LoRAs break up within about 50 steps without an adapter (the trainer Wizard's reason for auto) is not borne out there. Community reports, not measured in RulZ AI Trainer."
     confidence: DISP
-    sources: [bano_h3_adapters_2026_08, bano_h3_cg_2026_08, bano_h3_adapter_vs_cg_2026_10, atk_ostris_h3_2026_08]
+    sources: [bano_h3_adapters_2026_08, bano_h3_cg_2026_08, bano_h3_adapter_vs_cg_2026_10, atk_ostris_h3_2026_08, h3_cg_ab_2026_10]
   - text: "Image-only training of the video model: training all 50 blocks cut motion by about half; train blocks 20-49. RulZ AI Trainer already does that for a run with no clips and an empty lora_blocks (lora_blocks all opts out)."
     confidence: CONF
     sources: [bano_h3_blocks_2026_09, doc_trainer_3_28]
@@ -44,6 +46,15 @@ facts:
   - text: "Clips: 24 fps, frame counts of 17n+5 (RulZ AI Trainer snaps to them). 25 fps data gives fast uncanny motion; trim clips to the exact length instead of letting a tool cut them mid-word. Above 512 px video is low value; add 1024 stills for detail."
     confidence: CONF
     sources: [bano_h3_clips_2026_09, bano_h3_adapters_2026_08]
+  - text: "Clip resolution: 256 px clips beside 1024 px stills is the most common mix (two regular users; one says 512 takes about 3 times as long and adds the stills because 256 loses detail). 384 to 512 can look better: one user got much better results from 512 clips than from 256 clips alone (and good ones from 256 clips plus 1024 stills), another advises 512 at most and found 384 better than 256. 200 clips at 512 px gave one user the style but no likeness at all, and the advice there was about 5 clips at 384 px plus 15 stills at 1024 px: stills teach the face, clips the movement. Community reports, no controlled comparison, not measured in RulZ AI Trainer."
+    confidence: DISP
+    sources: [h3_clip_size_2026_12]
+  - text: "Clip length: the valid frame counts up to about 5 seconds are 22, 39, 56, 73, 90, 107 and 124 (17n+5). Users mostly train clips of about 3 to 5 seconds (73 to 124 frames at 24 fps); two used 73 frames. One user's results improved a lot after cutting the maximum from 124 to 75 frames, but the dataset, resolution and captions changed in the same step. Another calls 107 frames the practical limit at 512 px and ran out of memory at times at 124. Community reports, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [h3_clip_size_2026_12]
+  - text: "In RulZ AI Trainer each video file is one clip that starts at the file's first frame (train_video_mode fps). A file longer than train_frames loses the rest, so cut it to start at the good part; a file shorter than train_frames is stretched over them and trains as slow motion, so make every clip at least that long (73 frames = 3.04 s at 24 fps)."
+    confidence: DOC
+    sources: [doc_trainer_clips_2026_12]
   - text: "RulZ AI Trainer trains clips against a SILENT audio track (the audio rows are a cached zero-waveform latent and never in the loss). Voice and sound cannot be trained or judged here; musubi-tuner's docs advise captions that state the silence for stills."
     confidence: DOC
     sources: [doc_trainer_3_28]
@@ -56,18 +67,18 @@ facts:
   - text: "Learning rate decides where the peak is: about 1,050 steps at 1e-4 and about 5,000 at 5e-5; AdamW 3e-4 showed likeness at about 250 steps and was fried by 1,000; 2e-4 was best at about 1,000-1,200. Save every 50-250 steps and pick by samples."
     confidence: CONF
     sources: [bano_h3_lr_2026_08]
-  - text: "Sigmoid timesteps keep the distilled model from breaking down (shift weights the early, compositional steps harder); the AI Toolkit default 'shift' was considered weak for characters. The distilled guidance lives mostly at high noise (about 5% of the prediction below sigma 0.5, 47% at 0.8-0.9, 71% above 0.9). RulZ AI Trainer's own default for H3 is the 'reference' sampler (musubi-tuner's shift-12 curve), which has never been compared with sigmoid on H3 here."
+  - text: "Sigmoid timesteps keep the distilled model from breaking down (shift weights the early, compositional steps harder); the AI Toolkit default 'shift' was considered weak for characters. The distilled guidance lives mostly at high noise (about 5% of the prediction below sigma 0.5, 47% at 0.8-0.9, 71% above 0.9). RulZ AI Trainer's own default for H3 is the 'reference' sampler (musubi-tuner's shift-12 curve), which has never been compared with sigmoid on H3 here. Six or more users prefer AI Toolkit's 'sigmoid' over 'shift' for people (one restarted on sigmoid after poor likeness with shift); one regular prefers weighted or shift, mainly for motion and concept LoRAs. Nobody posted an A/B. AI Toolkit's sigmoid is a sigmoid of a normal draw, like RulZ AI Trainer's sigmoid option, and does not map onto the reference curve. Community reports, not measured here."
     confidence: DISP
-    sources: [atk_ostris_h3_2026_08, bano_h3_recipe_2026_08, doc_trainer_3_28]
+    sources: [atk_ostris_h3_2026_08, bano_h3_recipe_2026_08, doc_trainer_3_28, h3_sigmoid_2026_12]
   - text: "Loss is useless as a stop signal at batch 1 and rises by design with preservation losses. Hold out 2-3 photos and compare checkpoints at fixed seeds; validate every 300 steps and save every 150."
     confidence: CONF
     sources: [atk_ckpt_eval_2026_07, bano_h3_audio_2026_10]
   - text: "Captions: describe what changes (clothes, scenery, features that must stay mutable) and give the person a distinct trigger; use the trigger in ONE place in the caption (duplicating hurt adherence in one test). Blank captions are harmful and empty caption files crash some trainers. Unique real-looking names beat gibberish, which prints as text on signs; very short names near real names pull the base."
     confidence: REP
     sources: [bano_h3_captions_2026_08, web_fal_h3_2026_08]
-  - text: "Fl2va LoRAs work on t2v, i2v and ref2va for most users but duplicate the subject on ref2va for at least one; one user reached 99% likeness in 50 epochs training on ref2va for image-only characters vs about 250 epochs on fl2va. Train on the base you will use."
-    confidence: DISP
-    sources: [bano_h3_refvsfl_2026_09]
+  - text: "Ref2VA learns a face far better than FL2VA: in an A/B with the same images and settings (only the base changed) Ref2VA was about 97% at 50 epochs and 99% at 65, while FL2VA was best near 100 epochs, never matched it and still crept up at 250; a second user found Ref2VA picked up facial features and moles much better. Distant full-body likeness needed the 65-epoch checkpoint. The Ref2VA LoRA was judged in Ref2VA only; FL2VA LoRAs work on t2v, i2v and ref2va for most users but duplicate the subject on ref2va for at least one, and one user trained no voice at all on Ref2VA. Train on the base you will use. Community A/B, not measured in RulZ AI Trainer."
+    confidence: CONF
+    sources: [bano_h3_refvsfl_2026_09, h3_ref2va_ab_2026_09]
   - text: "Not working: no distillation guard on fl2va (ghost motion); adapter v1/v2 plus contrastive guidance degraded after about 1,750-2,500 steps; rank 64 on 20 images; 41,000 steps on 1,000 images plus 100 clips (destroyed backgrounds); 320 images at 6,000 steps (warped before 3,000, adherence lost 3,000-5,000)."
     confidence: REP
     sources: [bano_h3_adapters_2026_08, atk_h3_failures_2026_09]
@@ -83,6 +94,18 @@ facts:
   - text: "The other side of the recipe's step cap and erosion claim: one user training video action LoRAs on H3 needed 5,000 to 6,000 steps per 25 clips and 10,000 to 12,000 for a combined set, and says he has not overtrained H3 with too many steps. Those are one user's settings (AI Toolkit, automagic v3, shift timesteps) and not person runs, so the recipe's 3,500 maximum is not overturned. One user's report, not measured in RulZ AI Trainer."
     confidence: REP
     sources: [h3_steps_2026_12]
+  - text: "Photos teach the face and clips the voice: video-only runs got the voice and not the face, and adding photos fixed the face. The reverse also holds: a LoRA with about 96% voice lost it when about 30 photos were added, and another user says audio will not train with images in the set. Train the face from photos first, then a short clip stage, or use separate runs. Community reports, not measured here (RulZ AI Trainer trains no voice)."
+    confidence: CONF
+    sources: [bano_h3_images_first_2026_09, h3_voice_2026_08]
+  - text: "Captions: no class word (man, woman, person) beside the trigger; he or she is fine. A trigger-only caption locks the face fast but makes the subject rigid unless the set is small and varied. Community reports (four or more users), not measured here."
+    confidence: CONF
+    sources: [h3_captions_2026_09]
+  - text: "AI Toolkit's samples do not merge the LoRA, while ComfyUI merges it into the model; merged into a quantised model, small weights mostly vanish, so a LoRA that looks 85-100% in AI Toolkit's samples can look diluted in ComfyUI (worst at low rank). The AI Toolkit author's explanation plus several users; judge with an unquantised model in ComfyUI. Not measured in RulZ AI Trainer."
+    confidence: CONF
+    sources: [h3_comfy_merge_2026_08]
+  - text: "Full fine-tune: nobody reported a real full fine-tune of H3 (the large runs called fine-tunes were LoRAs on thousands of images at batch 4-6 for 45k-75k steps). H3 LoRAs already train at 1e-5 to 5e-5, so the trainer's 1e-5 fine-tune rate is not a tenth of a LoRA's rate here. Drift data from one LoRA run: 1e-4 peaked at about 1,050 steps and destroyed shapes by 1,400, 5e-5 peaked about 5,000, 2.5e-5 barely moved in 2,100. A base-preservation loss at 0.05 was too strong for its author; 0.02 kept the model intact but needed about twice the steps (a different mechanism from the trainer's fine-tune anchor). Community reports, not measured here."
+    confidence: REP
+    sources: [h3_ft_2026_12]
 base:
   network_type:
     value: lora
@@ -111,9 +134,16 @@ base:
     sources: [bano_h3_adapters_2026_08, bano_h3_adapter_vs_cg_2026_10, atk_ostris_h3_2026_08]
   optimizer:
     value: adamw
-    why: "Both sides: automagic v3 is the most recommended on banodoco (the copied recipe, a no-guidance setup that worked) while users of AI Toolkit report it exploding or stalling on H3 (deterioration at about 1,000 steps) and fall back to AdamW8bit. AdamW at 1e-4 is the measured choice in RulZ AI Trainer's H3-family runs; 8-bit state saves almost nothing for a rank-16 LoRA, so full AdamW is used."
+    why: "Both sides: automagic v3 is the most recommended on banodoco (the copied recipe, a no-guidance setup that worked) while users of AI Toolkit report it exploding or stalling on H3 (deterioration at about 1,000 steps) and fall back to AdamW8bit. AdamW at 1e-4 is the measured choice in RulZ AI Trainer's H3-family runs; 8-bit state saves almost nothing for a rank-16 LoRA, so full AdamW is used. A later review of AI Toolkit's channel found 8 or more users favouring automagic v3 at 1e-4 with weight decay 1e-4 for characters, one finding AdamW at a fixed rate better for likeness, and Prodigy failing."
     confidence: DISP
-    sources: [bano_h3_recipe_2026_08, atk_h3_automagic_2026_08, atk_h3_image_recipe_2026_08, meas_h3_clips_2026_11]
+    sources: [bano_h3_recipe_2026_08, atk_h3_automagic_2026_08, atk_h3_image_recipe_2026_08, meas_h3_clips_2026_11, h3_optim_2026_12]
+    race_sides:
+      - name: automagic
+        why: "The copied banodoco recipe: automagic v3 at 1e-4 (rank 16/16, sigmoid), the most recommended there."
+        sources: [bano_h3_recipe_2026_08]
+        set:
+          optimizer: {value: automagic3}
+          learning_rate: {value: 1.0e-4}
   learning_rate:
     value: 1.0e-4
     why: "The standard H3 rate (two web recipes and the copied community recipe). Peak step depends on it: about 1,050 steps at 1e-4. 2e-4 is the fal default and baked later than 3e-4; one mixed run used higher."
@@ -249,15 +279,15 @@ adjust:
     when: {videos_min: 1}
     set:
       lora_blocks: {value: all, why: "The restriction to blocks 20-49 protects motion when training on stills only; clips teach motion themselves.", confidence: GUESS, sources: [bano_h3_blocks_2026_09, doc_trainer_3_28]}
-      train_frames: {value: 39, why: "39 frames (17n+5, about 1.6 s at 24 fps) is the clip length that was run and checked in RulZ AI Trainer.", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
-      video_resolution: {value: 512, why: "Above 512 px video is low value and a clip costs many stills; add 1024 stills for detail.", confidence: REP, sources: [bano_h3_clips_2026_09, meas_h3_clips_2026_11]}
+      train_frames: {value: 73, why: "73 frames (17n+5, about 3 s at 24 fps) is the short end of the 3 to 5 second clips users train. RulZ AI Trainer itself has only run 39 frames (1.6 s) at 512 px, so 73 is untested here.", confidence: REP, sources: [h3_clip_size_2026_12, meas_h3_clips_2026_11]}
+      video_resolution: {value: 512, why: "512 is the top of what users recommend: above it video is low value and a clip costs many stills. 256 to 384 trains faster and also works when 1024 px stills carry the detail (disputed).", confidence: DISP, sources: [bano_h3_clips_2026_09, h3_clip_size_2026_12, meas_h3_clips_2026_11]}
       probe_frames: {value: 22, why: "22 frames was run for clip probes (middle frame scored).", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
-      sample_frames: {value: 39, why: "Clip samples at the training length were run.", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
-    note: "Clips are trained without audio (silent) and the face crops, region weights and probes act on the stills of a mixed set only. Keep a few stills in the set. Trim clips to exactly 24 fps and the right length."
+      sample_frames: {value: 39, why: "39-frame clip samples were run; shorter than the 73 training frames, which keeps previews affordable.", confidence: MEAS, sources: [meas_h3_clips_2026_11]}
+    note: "Clips are trained without audio (silent) and the face crops, region weights and probes act on the stills of a mixed set only. Keep stills in the set, with close-ups, at 1024 px: they teach the face. Cut clips to 24 fps, starting at the good part and at least 73 frames (3.04 s) long: a shorter one is stretched into slow motion. Out of memory: lower video_resolution to 384 before cutting train_frames to 39. Only need the face and build? Stills alone may be enough."
   - id: ref2va
     when: {variant: ref2va}
     set:
-      save_every: {op: min, value: 100, why: "One user reached 99% likeness in 50 epochs on ref2va vs about 250 on fl2va; check more often. (One source; others report duplicated subjects when an fl2va LoRA is used on ref2va.)", confidence: DISP, sources: [bano_h3_refvsfl_2026_09]}
+      save_every: {op: min, value: 100, why: "Ref2VA learns a face fast: about 97% at 50 epochs and 99% at 65 in an A/B where FL2VA needed 100 or more; check more often.", confidence: CONF, sources: [bano_h3_refvsfl_2026_09, h3_ref2va_ab_2026_09]}
     note: "Training adapter auto uses the Ref2VA file for this base. Ref2va adapters were not trained with reference audio and may garble it."
   - id: vram_24
     when: {vram_max_gb: 24}
@@ -272,8 +302,9 @@ adjust:
   - id: clips_low_vram
     when: {videos_min: 1, vram_max_gb: 24}
     set:
-      train_frames: {value: 22, why: "A 39-frame clip needed 27.6 GB on a 32 GB card even with 7 blocks kept; 22 frames (17+5) is the shortest clip that has motion.", confidence: GUESS, sources: [meas_h3_clips_2026_11]}
-      video_resolution: {value: 384, why: "A clip costs many stills; 384 px was the low-resolution video stage some users used.", confidence: REP, sources: [bano_h3_mix_2026_09]}
+      train_frames: {value: 39, why: "39 frames (1.6 s) at 384 px is a little over half the video tokens of the 39-frame, 512 px run measured on a 32 GB card (27.6 GB there). Not tested on 24 GB.", confidence: GUESS, sources: [meas_h3_clips_2026_11]}
+      video_resolution: {value: 384, why: "A clip costs many stills; 384 px was the low-resolution video stage some users used, and one found it better than 256.", confidence: REP, sources: [bano_h3_mix_2026_09, h3_clip_size_2026_12]}
+    note: "24 GB or less: 39 frames at 384 px, so clips need only 39 frames (1.6 s). Still out of memory: video_resolution 256, then train_frames 22 (0.9 s)."
 evaluate:
   strength: "1.0 (0.7-1.2). A LoRA trained with a guidance loss looks over-applied at 1.0, so try 0.7-0.85; at weight 1.0 one ref2va character leaned toward the camera."
   sampler: "ComfyUI H3 pipeline; Euler with the beta scheduler gave better skin than res_multistep (a 20-step Euler beta57 was used for a sound-trained style LoRA). Turn EasyCache off: it chops the schedule tail and looks like a failed LoRA. Render at 0.5 MP and upscale (SeedVR2) for more coherent motion and likeness, or at the 1 MP canvas."
@@ -306,10 +337,10 @@ flaws:
         why: "If the rate is below 1e-4, bring it to the standard H3 rate; the likeness peak scales with it."
         confidence: CONF
         sources: [bano_h3_lr_2026_08]
-      - action: "If the LoRA will be used on Ref2VA and nothing works on FL2VA, train on the Ref2VA base: one user got 99% likeness in 50 epochs there vs about 250."
-        why: "A single report; disputed."
-        confidence: DISP
-        sources: [bano_h3_refvsfl_2026_09]
+      - action: "If the LoRA will be used on Ref2VA, train on the Ref2VA base: in an A/B on the same data it reached about 99% at 65 epochs, which FL2VA never matched."
+        why: "A community A/B plus a second user's agreement."
+        confidence: CONF
+        sources: [bano_h3_refvsfl_2026_09, h3_ref2va_ab_2026_09]
   - symptom: slow_likeness
     causes:
       - "learning rate low, or FL2VA training that needs about 250 epochs"
@@ -513,7 +544,8 @@ flaws:
         sources: [bano_h3_cg_2026_08]
 open_questions:
   - "Adapter vs contrastive-guidance loss vs base preservation for a person, with the same data and seed: nobody has a controlled answer, and RulZ AI Trainer only has the adapter."
-  - "Sigmoid vs the trainer's reference timesteps (shift 12) on H3 in RulZ AI Trainer."
+  - "Sigmoid vs the trainer's reference timesteps (shift 12) on H3 in RulZ AI Trainer: six or more users prefer AI Toolkit's sigmoid over its shift for people, but nobody ran an A/B and AI Toolkit's shift is not the reference curve."
+  - "Whether a contrastive-guidance loss (3-3.5, adapter off) beats the v3 adapter for a person on FL2VA as it did in one Ref2VA A/B."
   - "Optimizer: automagic v3 vs AdamW on H3 characters in RulZ AI Trainer, and a proven automagic floor."
   - "Caption dropout value, and close-up / half / full-body percentages: no H3 evidence."
   - "How many clips and what image:video ratio; whether image-only training plus a short clip stage beats stills alone."
@@ -619,6 +651,20 @@ sources:
     people: null
     url: null
     note: "400-step clip run and 100-step clip probes; stills runs on the H3 family used AdamW at 1e-4; block swap, real footage and ComfyUI loading were not tested."
+  h3_clip_size_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3 and banodoco Discord #minimax_h3_training"
+    date: "2026-12"
+    people: 10
+    url: null
+    note: "Clips at 256 px with 1024 px stills (two users), 384 to 512 preferred by two others, 320 px and 73 frames for motion by one; 200 clips at 512 px without likeness; maximum length cut from 124 to 75 frames by one; 124 frames near the memory limit at 512 px for one. Reports from 2026-08 to 2026-12."
+  doc_trainer_clips_2026_12:
+    kind: official
+    where: "RulZ AI Trainer config.py and clips.py"
+    date: "2026-12"
+    people: null
+    url: null
+    note: "train_frames snaps to 17n+5 on H3; fps mode reads real time from the clip's start and spreads a video that is too short over the frame count."
   h3_steps_2026_12:
     kind: community
     where: "AI Toolkit Discord #minimax_h3"
@@ -626,3 +672,59 @@ sources:
     people: 1
     url: null
     note: "Video action LoRAs: 5,000 to 6,000 steps per 25 clips, 10,000 to 12,000 for a combined set, never overtrained; shift timesteps preferred to weighted/balanced (2026-12-01)."
+  h3_ref2va_ab_2026_09:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3"
+    date: "2026-09"
+    people: 2
+    url: null
+    note: "A/B with the same images (20, then 50) and settings (automagic v3, sigmoid, contrastive guidance 3.5, LR and weight decay 1e-4), only the base changed: Ref2VA about 97% at 50 epochs and 99% at 65, FL2VA best near 100 and still rising at 250; a second user agreed. One user trained no voice on Ref2VA with several optimizers."
+  h3_cg_ab_2026_10:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3"
+    date: "2026-10"
+    people: 5
+    url: null
+    note: "Ref2VA, 50 images at 1024, 100 epochs: guidance-only 3.5 beat the v3 adapter for face, tattoo, adherence and audio after side-by-side checks (2026-09-29 to 2026-10-10); 3.5 beat 2.0; adapter plus guidance bad for two users; adapters gave echoey reference audio; others found v3 alone fine."
+  h3_sigmoid_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3 and banodoco Discord #minimax_h3_training"
+    date: "2026-12"
+    people: 8
+    url: null
+    note: "Reports from 2026-08 to 2026-12: sigmoid preferred over shift for people by six or more users; one regular prefers weighted, and shift for motion. No A/B."
+  h3_voice_2026_08:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3"
+    date: "2026-08"
+    people: 2
+    url: null
+    note: "A LoRA with about 96% voice lost it when about 30 photos were added; another user: audio does not train with images in the set."
+  h3_captions_2026_09:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3 and banodoco Discord #minimax_h3_training"
+    date: "2026-09"
+    people: 4
+    url: null
+    note: "Trigger plus non-identity description, no class words (he or she fine); trigger-only captions lock fast but rigid."
+  h3_comfy_merge_2026_08:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3 (the AI Toolkit author among them)"
+    date: "2026-08"
+    people: 4
+    url: null
+    note: "AI Toolkit samples do not merge the LoRA; ComfyUI merges into a quantised model and erases small weights; several saw 85-100% in samples and a diluted face in ComfyUI."
+  h3_optim_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3"
+    date: "2026-12"
+    people: 9
+    url: null
+    note: "Reports from 2026-08 to 2026-12: automagic v3 at 1e-4 with weight decay 1e-4 favoured by 8 or more users; one found AdamW at a fixed 2e-4 better for likeness; Prodigy failed; automagic at 1e-3 flips within a few hundred steps."
+  h3_ft_2026_12:
+    kind: community
+    where: "banodoco Discord #minimax_h3_training and AI Toolkit Discord #minimax_h3"
+    date: "2026-12"
+    people: 4
+    url: null
+    note: "Reports from 2026-08 to 2026-11: no real H3 full fine-tune; LoRA rates of 1e-5 to 5e-5 common; one run's peak vs rate (1e-4 about 1,050 steps, 5e-5 about 5,000, 2.5e-5 barely moving in 2,100); base-preservation loss 0.05 too strong, 0.02 about twice the steps."

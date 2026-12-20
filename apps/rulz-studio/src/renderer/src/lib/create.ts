@@ -1,3 +1,4 @@
+import type { RentalView } from '@shared/rental'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -16,6 +17,7 @@ import {
   type ServerConfig,
   type ServerStatus
 } from '@shared/types'
+import { isRentalId, rentalAlive, rentalName } from './rental'
 
 // Pure logic of the Create page: kept out of the components so it can be tested without a DOM.
 
@@ -125,6 +127,20 @@ export function defaultValues(recipe: RecipeSummary, variant: RecipeVariant): Pa
     if (out.height !== undefined && variant.defaults.height === undefined) out.height = first[1]
   }
   return out
+}
+
+/** A recipe, one of its variants and values in place: the variant's models under the given ones, defaults under the given
+ *  values, and only the parameters this variant shows. */
+export function placeSetup(
+  recipe: RecipeSummary,
+  variantId: string,
+  keep?: { models?: Record<string, string>; values?: Partial<Record<ParamKey, string | number>> }
+): { recipeId: string; variantId: string; models: Record<string, string>; values: Partial<Record<ParamKey, string | number>> } {
+  const variant = findVariant(recipe, variantId)
+  const values = { ...defaultValues(recipe, variant), ...keep?.values }
+  const shown = new Set(visibleParams(recipe, variant).map((p) => p.key))
+  for (const k of Object.keys(values) as ParamKey[]) if (!shown.has(k)) delete values[k]
+  return { recipeId: recipe.id, variantId: variant.id, models: { ...variant.models, ...keep?.models }, values }
 }
 
 // ComfyUI's own names: only a fallback for recipes whose params list no choices.
@@ -310,9 +326,24 @@ export function slotFiles(files: string[], filter: string | undefined, current: 
 // ---------------------------------------------------------------------------------------------
 // Servers, GPU choice
 // ---------------------------------------------------------------------------------------------
+/** The rented card is a server in the list, but "Both" and every count of cards mean the user's own cards only. */
+export const isRentalServer = (s: Pick<ServerConfig, 'id' | 'source'>): boolean => s.source === 'rental' || isRentalId(s.id)
+
+/** The online cards of this PC and its network: a rental is never in this list. */
 export function onlineServerIds(servers: ServerConfig[], statuses: ServerStatus[]): string[] {
   const online = new Set(statuses.filter((s) => s.online).map((s) => s.id))
-  return servers.filter((s) => s.enabled && online.has(s.id)).map((s) => s.id)
+  return servers.filter((s) => s.enabled && online.has(s.id) && !isRentalServer(s)).map((s) => s.id)
+}
+
+/** The rentals in the server list, online or not (while its connection is made again, the rental stays chosen). */
+export function rentalServerIds(servers: ServerConfig[]): string[] {
+  return servers.filter((s) => s.enabled && isRentalServer(s)).map((s) => s.id)
+}
+
+/** The rentals that answer now. */
+export function onlineRentalIds(servers: ServerConfig[], statuses: ServerStatus[]): string[] {
+  const online = new Set(statuses.filter((s) => s.online).map((s) => s.id))
+  return rentalServerIds(servers).filter((id) => online.has(id))
 }
 
 export function serverLabel(server: ServerConfig, status: ServerStatus | undefined): string {
@@ -320,18 +351,72 @@ export function serverLabel(server: ServerConfig, status: ServerStatus | undefin
   return gpu && !server.name.includes(gpu) ? `${server.name} (${gpu})` : server.name
 }
 
-export function gpuOptions(servers: ServerConfig[], statuses: ServerStatus[]): { value: GpuChoice; label: string }[] {
+/**
+ * Both, the online cards of the user, then the rentals as their own entries (a rental is also offered while it is
+ * connecting again, and when no own card is online). `withRentals: false` for places that only know own cards (the
+ * default card in Settings).
+ */
+export function gpuOptions(servers: ServerConfig[], statuses: ServerStatus[], withRentals = true): { value: GpuChoice; label: string }[] {
   const online = new Set(onlineServerIds(servers, statuses))
   const byId = new Map(statuses.map((s) => [s.id, s]))
+  const rentals = withRentals ? servers.filter((s) => s.enabled && isRentalServer(s)) : []
   return [
     { value: 'both', label: 'Both' },
-    ...servers.filter((s) => online.has(s.id)).map((s) => ({ value: s.id, label: serverLabel(s, byId.get(s.id)) }))
+    ...servers.filter((s) => online.has(s.id)).map((s) => ({ value: s.id, label: serverLabel(s, byId.get(s.id)) })),
+    ...rentals.map((s) => ({ value: s.id, label: rentalOptionLabel(s, byId.get(s.id)) }))
   ]
 }
 
-/** A pinned server that is not online counts as Both. */
-export function effectiveGpu(choice: GpuChoice, onlineIds: string[]): GpuChoice {
-  return choice !== 'both' && !onlineIds.includes(choice) ? 'both' : choice
+function rentalOptionLabel(server: ServerConfig, status: ServerStatus | undefined): string {
+  const name = serverLabel(server, status)
+  return status?.online ? name : `${name} (connecting)`
+}
+
+/**
+ * A pinned own card that is not online counts as Both. A rental that is chosen never does: it stays chosen while it
+ * is only away (`rentalIds`: the rentals in the list, and the one that is still coming up), and the page that goes back
+ * to the default card, with a message, is the rental choice's own check (stores/rentalChoice.ts). Without `rentalIds` a
+ * rental id is read as one that is gone.
+ */
+export function effectiveGpu(choice: GpuChoice, onlineIds: string[], rentalIds: string[] = []): GpuChoice {
+  if (choice === 'both') return choice
+  if (isRentalId(choice)) return rentalIds.includes(choice) ? choice : 'both'
+  return onlineIds.includes(choice) ? choice : 'both'
+}
+
+/** What the card control of a page shows and what Generate may do, from the one choice. */
+export interface CardView {
+  /** The own cards that answer. */
+  online: string[]
+  /** The rentals that can be chosen: those in the list, and the one still coming up that is chosen. */
+  rentals: string[]
+  effective: GpuChoice
+  options: { value: GpuChoice; label: string }[]
+  sum: ReturnType<typeof serverSummary>
+  /** The rental is the card in effect. */
+  onRental: boolean
+  /** A server exists that could take a job now, or the chosen rental will once it is up. */
+  hasTarget: boolean
+}
+
+export function cardView(servers: ServerConfig[], statuses: ServerStatus[], choice: GpuChoice, rental: RentalView | null): CardView {
+  const online = onlineServerIds(servers, statuses)
+  // The rental's own state decides whether a rental card is still one: the server list is only read again after a
+  // change, so a stopped rental can still be in it for a moment.
+  const rentals = rentalServerIds(servers).filter((id) => rentalAlive(rental, id))
+  const byId = new Map(statuses.map((s) => [s.id, s]))
+  const options = [
+    ...gpuOptions(servers, statuses, false),
+    ...servers.filter((s) => rentals.includes(s.id)).map((s) => ({ value: s.id, label: rentalOptionLabel(s, byId.get(s.id)) }))
+  ]
+  // A rental that is chosen and on its way up (a restart of Studio, the connection made again) has no server yet.
+  if (isRentalId(choice) && !rentals.includes(choice) && rentalAlive(rental, choice)) {
+    rentals.push(choice)
+    options.push({ value: choice, label: `${rentalName(rental, choice)} (setting up)` })
+  }
+  const effective = effectiveGpu(choice, online, rentals)
+  const onRental = isRentalId(effective)
+  return { online, rentals, effective, options, sum: serverSummary(servers, statuses), onRental, hasTarget: online.length > 0 || onRental }
 }
 
 export function serverSummary(servers: ServerConfig[], statuses: ServerStatus[]): {
@@ -340,7 +425,7 @@ export function serverSummary(servers: ServerConfig[], statuses: ServerStatus[])
   text: string
   tone: 'ok' | 'warn' | 'danger'
 } {
-  const total = servers.filter((s) => s.enabled).length
+  const total = servers.filter((s) => s.enabled && !isRentalServer(s)).length
   const online = onlineServerIds(servers, statuses).length
   if (total === 0) return { online, total, text: 'No servers set up', tone: 'danger' }
   if (online === 0) return { online, total, text: `0 of ${total} servers running`, tone: 'danger' }
@@ -348,16 +433,25 @@ export function serverSummary(servers: ServerConfig[], statuses: ServerStatus[])
   return { online, total, text, tone: online === total ? 'ok' : 'warn' }
 }
 
-/** Checks of the servers a job could go to. */
+/** Checks of the servers a job could go to. "Both" is the own cards: a rental's check is left out. */
 export function relevantChecks(checks: RecipeCheck[], gpu: GpuChoice): RecipeCheck[] {
-  return gpu === 'both' ? checks : checks.filter((c) => c.serverId === gpu)
+  return gpu === 'both' ? checks.filter((c) => !isRentalId(c.serverId)) : checks.filter((c) => c.serverId === gpu)
 }
 
-/** Generate stays on until the check says no server can run the recipe. No result yet counts as yes. */
+/**
+ * Generate stays on until the check says no server can run the recipe. No result yet counts as yes. A chosen rental that
+ * has no check (it is not connected for a moment) counts as yes too: its jobs wait in the queue.
+ */
 export function canGenerate(checks: RecipeCheck[] | null, gpu: GpuChoice): boolean {
   if (checks === null) return true
   const relevant = relevantChecks(checks, gpu)
+  if (isRentalId(gpu) && relevant.length === 0) return true
   return relevant.some((c) => c.ok)
+}
+
+/** The checks a page lists lines for: a rental's only when it is the card in effect. */
+export function visibleChecks(checks: RecipeCheck[], effective: GpuChoice): RecipeCheck[] {
+  return checks.filter((c) => !isRentalId(c.serverId) || c.serverId === effective)
 }
 
 /** One line per online server that cannot run the recipe. */

@@ -263,7 +263,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
 
   return (
     <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeGuard() }}>
-      <aside className="cp-panel tl-panel ex-panel" role="dialog" aria-modal="true" aria-label="Average" ref={box}>
+      <section className="cp-panel tl-panel ex-panel" role="dialog" aria-modal="true" aria-label="Average" ref={box}>
         <div className="cp-panel__head">
           <div>
             <h2 className="cp-panel__title">Average</h2>
@@ -400,7 +400,7 @@ export function AveragePanel({ runs, onClose, onPick, onTest }: { runs: PanelRun
             </section>
           )}
         </div>
-      </aside>
+      </section>
       {dialogOpen && opts && tab === 'soup' && confirmSoup()}
       {dialogOpen && opts && tab === 'ema' && confirmEma()}
       {runMode && opts && confirmRun()}

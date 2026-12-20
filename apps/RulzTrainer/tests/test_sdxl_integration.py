@@ -87,9 +87,15 @@ def test_base_hooks_leave_the_other_families_alone():
         # Wan 2.2 A14B's two experts refuse kept blocks and compile (one block list per expert, not one model)
         assert (a.supports_kept_blocks and a.supports_compile) != a.expert_pair
         # (Anima's DiT takes 512 text rows, and trainer.py holds max_token_length to that, as SDXL's 77)
-        assert not a.reference_exact_curriculum and a.max_text_tokens == (512 if name == "anima" else None)
+        # (Ostris MGIT draws the share of hidden codes as drawn: its reference timesteps are exact; its 256 prompt tokens
+        # are held by mgit.loading.prompt_text and dataset.text_cache_path)
+        assert a.reference_exact_curriculum == (name == "ostris_mgit")
+        assert a.max_text_tokens == (512 if name == "anima" else None)
         for mode in ("none", "min_snr", "sigma_sqrt"):
             c = TrainConfig(loss_weighting=mode)
+            if name == "ostris_mgit":  # (no noise level to weight by: capabilities refuses both weightings, it is flat)
+                assert torch.equal(a.loss_weight(c, sigma), torch.ones_like(sigma))
+                continue
             assert torch.equal(a.loss_weight(c, sigma), loss_weight(c, sigma))
         meta = a.lora_metadata()
         if name == "ltx2":  # LTX-2.3 adds the loaded base file's licence text and version (its licence asks for it)

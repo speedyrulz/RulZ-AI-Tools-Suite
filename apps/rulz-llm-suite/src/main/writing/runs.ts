@@ -585,6 +585,7 @@ export class WritingRuns {
         messages: fit.messages,
         sampling,
         adapters: project.adapters,
+        resumeKey: `writing:${project.id}`,
         action: 'interview',
         prose: true,
         seed: seedsFor(sampling.seed, 1)[0],
@@ -654,6 +655,7 @@ export class WritingRuns {
           messages,
           sampling,
           adapters: project.adapters,
+          resumeKey: `writing:${project.id}`,
           action,
           seed: seeds[i],
           maxTokens: project.budget.replyTokens
@@ -695,6 +697,7 @@ export class WritingRuns {
       messages,
       sampling,
       adapters: project.adapters,
+      resumeKey: `writing:${project.id}`,
       action,
       seed: seedsFor(sampling.seed, 1)[0],
       maxTokens: Math.max(1024, project.budget.replyTokens),

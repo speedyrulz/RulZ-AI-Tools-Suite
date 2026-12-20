@@ -2,10 +2,11 @@ import { App } from '@capacitor/app'
 import { registerPlugin } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
-import { alertForJob, DEFAULT_ALERT_PREFS, statusLine, type Alert, type AlertPrefs } from '../lib/alerts'
+import { alertForJob, DEFAULT_ALERT_PREFS, projectTitleFor, statusLine, type Alert, type AlertPrefs } from '../lib/alerts'
 import { isRunning, jobLine, newlyFinished } from '../lib/jobs'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
+import { isChapterCheckJob, setChapterSummarySink } from './chapterCheck'
 import { useJobs } from './jobs'
 import { currentComputer, useLink } from './link'
 import { useProject } from './project'
@@ -63,14 +64,17 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 const anyRunning = (): boolean => Object.values(useJobs.getState().jobs).some(isRunning)
 
 export const useAlerts = create<AlertsState>((set, get) => {
-  const show = async (a: Alert): Promise<void> => {
+  /** Resolves true when the notification was posted. */
+  const show = async (a: Alert): Promise<boolean> => {
     try {
       finishedCount++
       if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body })
       else await LocalNotifications.schedule({ notifications: [{ id: a.id, title: a.title, body: a.body, isExactNotification: false }] })
       set({ last: { title: a.title, at: Date.now() } })
+      return true
     } catch (e) {
       set({ last: { title: a.title, at: Date.now(), error: message(e) } })
+      return false
     }
   }
 
@@ -146,11 +150,22 @@ export const useAlerts = create<AlertsState>((set, get) => {
         document.addEventListener('visibilitychange', () => (active = document.visibilityState === 'visible'))
       }
 
+      // The chapter check's summary: a notification only while the app is in the background; else it shows a toast.
+      setChapterSummarySink(async (c) => {
+        if (active || !get().prefs.finished) return 'foreground'
+        if (await show({ id: 100 + (finishedCount % 20), channel: 'finished', title: c.title, body: c.body })) return 'sent'
+        // The app may have come back while the notification was failing: then a toast does it.
+        return active ? 'foreground' : 'failed'
+      })
+
       useJobs.subscribe((s, prev) => {
         // While the app is open the job card shows it already; only notify when it is in the background.
         if (!active && get().prefs.finished) {
           for (const job of newlyFinished(prev.jobs, s.jobs)) {
-            const alert = alertForJob(job, useProject.getState().state?.project.title ?? 'your project', finishedCount)
+            // A chapter check sends one summary for the whole run instead (below).
+            if (isChapterCheckJob(job.id)) continue
+            const open = useProject.getState().state
+            const alert = alertForJob(job, projectTitleFor(job.folder, open ? { folder: open.folder, title: open.project.title } : undefined, useProject.getState().projects), finishedCount)
             if (alert) void show(alert)
           }
         }

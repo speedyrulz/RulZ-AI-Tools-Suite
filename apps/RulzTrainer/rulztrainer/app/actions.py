@@ -99,7 +99,7 @@ def race_pick(run: Run, hooks: Hooks, name) -> dict:
 
 def _history_root(res: Resolver) -> Path:
     if res.history_root is None:
-        raise ApiError(503, "unavailable", "There is no Previous Runs folder in this server.")
+        raise ApiError(503, "unavailable", "There is no run records folder in this server.")
     return Path(res.history_root())
 
 
@@ -108,7 +108,7 @@ def rename(run: Run, res: Resolver, label) -> dict:
     from rulztrainer import history as H
 
     if run.kind != "history" or run.record is None:
-        raise state_error("Only a run in Previous Runs can be renamed.")
+        raise state_error("Only a run with a run record can be renamed.")
     if not isinstance(label, str) or len(label) > LABEL_MAX or any(ord(c) < 32 for c in label):
         raise bad(f"label: text of at most {LABEL_MAX} characters.")
     if not H.set_label(run.record["id"], label, _history_root(res)):
@@ -116,30 +116,66 @@ def rename(run: Run, res: Resolver, label) -> dict:
     return {"ok": True, "label": label.strip()}
 
 
+REMOVE_MAX = 2000  # ids in one Remove (a long list ticked whole; the body stays far under draft.MAX_BODY)
+
+
 def remove(res: Resolver, ids) -> dict:
-    """POST /runs/remove {"ids"}: records only; the files stay."""
+    """POST /runs/remove {"ids"}: each run leaves the list; the files stay. A run with a record loses the record
+    (history.delete_runs) and the job folder that still holds it goes on the hidden list; a job folder with no record
+    (a `local:` row) goes on the hidden list (history.hide_folders): the list leaves a hidden folder out and the
+    import of old runs makes no record of it, until a new run is trained in it or Import old runs is pressed.
+
+    Answered per run: {"ok", "removed": how many left the list, "skipped": [{"id", "why"}]} (a run that is running
+    now, an id that is not in the list any more). Refused whole, before anything is changed: a body that is not a
+    list of 1 to REMOVE_MAX ids (400), a race configuration (409 `race_config`), a vast.ai or queue row (409)."""
     from rulztrainer import history as H
 
-    if not isinstance(ids, list) or not ids or len(ids) > 500 or not all(isinstance(i, str) for i in ids):
-        raise bad("ids: a list of run ids.")
-    rids = []
-    for i in ids:
+    from .runs import record_folder_unsafe
+
+    if not isinstance(ids, list) or not ids or len(ids) > REMOVE_MAX or not all(isinstance(i, str) for i in ids):
+        raise bad(f"ids: a list of 1 to {REMOVE_MAX} run ids.")
+    rids: list[str] = []
+    folders: list[Path] = []
+    plain = 0  # folder rows (no record) that go on the hidden list
+    skipped: list[dict] = []
+    for i in dict.fromkeys(ids):
         run = res.resolve(i)
         if run is None:
             if res.refuses(i):  # a race configuration: the race is removed, never one of its configurations
                 from .subruns import REFUSAL
 
                 raise ApiError(409, "race_config", f"{i}: {REFUSAL}")
-            raise ApiError(404, "run", f"No such run: {i}")
-        if run.kind != "history" or run.record is None:
-            raise state_error(f"{i}: only runs in Previous Runs can be removed from the list.")
+            skipped.append({"id": i, "why": "It is not in the list any more."})
+            continue
+        if run.kind not in ("history", "local"):
+            raise state_error("A vast.ai run is removed from its own menu (Forget, or Remove with downloaded "
+                              "files), and a waiting run from the queue.")
         if run.live():
-            raise state_error(f"{i}: this run is running now.")
-        rids.append(run.record["id"])
-    n = H.delete_runs(list(dict.fromkeys(rids)), _history_root(res))
-    if rids and n == 0 and not H._can_write(_history_root(res)):
+            skipped.append({"id": i, "why": "It is running now."})
+            continue
+        rec, folder = run.record, run.disk_folder()
+        if rec is None and folder is None:
+            skipped.append({"id": i, "why": "It is not in the list any more."})
+            continue
+        if rec is not None:
+            rids.append(rec["id"])
+            src = rec.get("source") if isinstance(rec.get("source"), dict) else {}
+            if src.get("kind") == "vast":
+                folder = None  # (its files are the Fleet's download; history.delete_runs hides the vast.ai run itself)
+            elif not record_folder_unsafe(rec):
+                made_from = H.imported_from(rec)
+                if made_from is not None:
+                    folders.append(made_from)
+        else:
+            plain += 1
+        if folder is not None:
+            folders.append(folder)
+    root = _history_root(res)
+    if (rids or folders) and not H._can_write(root):
         raise state_error("The save folder is missing or being moved: nothing was removed.")
-    return {"ok": True, "removed": n}
+    H.hide_folders(folders, root)  # first: an import that runs at this moment makes no record of them again
+    n = H.delete_runs(list(dict.fromkeys(rids)), root)
+    return {"ok": True, "removed": n + plain, "skipped": skipped}
 
 
 # ---------------------------------------------------------------- files
@@ -227,20 +263,18 @@ def clarity(run: Run, hooks: Hooks) -> dict:
     return {"ok": True, **done}
 
 
-def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
-    """Copy to ComfyUI, as the classic Files box does (rulztrainer.comfycopy). name: a file's name or a pair's stem.
-    how: None (a conflict answers 409 `exists`), "replace" or "both"."""
-    from rulztrainer import comfycopy
-
+def _comfy_row(run: Run, hooks: Hooks, name, how, what: str) -> tuple[Path, list[Path]]:
+    """The run's folder and the files of the row `name` names (a file's name or a pair's stem), for Copy to ComfyUI and
+    Send to RulZ Render, which copy the same files the same way."""
     if hooks.instance is not None and hooks.instance():
         raise state_error("There is no ComfyUI beside a vast.ai instance.")
     if not isinstance(name, str) or not name:
         raise bad("name: the file to copy.")
     if how not in (None, "replace", "both"):
         raise bad("how: replace or both.")
-    folder = _files_run(run, "Copy to ComfyUI")
-    loras = _need(hooks.job_loras, "Copy to ComfyUI")(folder)
-    rows = _need(hooks.group_job_loras, "Copy to ComfyUI")(loras)
+    folder = _files_run(run, what)
+    loras = _need(hooks.job_loras, what)(folder)
+    rows = _need(hooks.group_job_loras, what)(loras)
     row = next((r for r in rows if Path(str(r["key"])).name == name or any(Path(f).name == name for f in r["files"])),
                None)
     # a race configuration (release 4e): only a row whose every file is attributed to it (subruns.own_file), checked
@@ -249,20 +283,39 @@ def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
         row = None
     if row is None:
         raise ApiError(404, "run", "No such LoRA file in this run.")
-    files = [Path(f) for f in row["files"]]
+    return folder, [Path(f) for f in row["files"]]
+
+
+def _job_arch(folder: Path) -> str:
+    """The model family of a job folder's config.yaml ("" when it cannot be read)."""
+    try:
+        from rulztrainer.config import TrainConfig
+
+        return TrainConfig.load(folder / "config.yaml").arch_name()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
+    """Copy to ComfyUI, as the classic Files box does (rulztrainer.comfycopy). name: a file's name or a pair's stem.
+    how: None (a conflict answers 409 `exists`), "replace" or "both"."""
+    folder, files = _comfy_row(run, hooks, name, how, "Copy to ComfyUI")
+    return _copy_to_comfyui(folder, files, hooks, how)[0]
+
+
+def _copy_to_comfyui(folder: Path, files: list[Path], hooks: Hooks, how) -> tuple[dict, str]:
+    """The copy itself, for the row's `files`: (the answer of comfyui(), the ComfyUI LoRA folder this copy really used).
+    The folder is not a field of the public answer: Send to RulZ Render names the copy by it, so the name cannot come
+    from settings that were read again after the copy."""
+    from rulztrainer import comfycopy
+
     settings = comfycopy.load_settings(_need(lambda: hooks.comfy_settings_path, "ComfyUI settings")() or "")
     target_folder = settings["comfy_loras"].strip()
     if not target_folder:
         raise ApiError(409, "comfyui_folder", "Set the ComfyUI LoRA folder first (Settings > ComfyUI).")
     if not Path(target_folder).is_dir():
         raise ApiError(409, "comfyui_folder", f"Not a folder: {target_folder}. Set the ComfyUI LoRA folder again.")
-    arch = ""
-    try:
-        from rulztrainer.config import TrainConfig
-
-        arch = TrainConfig.load(folder / "config.yaml").arch_name()
-    except Exception:  # noqa: BLE001
-        arch = ""
+    arch = _job_arch(folder)
     pairs = [(src, comfycopy.target_path(target_folder, arch, src.name, settings["comfy_subfolders"]))
              for src in files]
     results: list[tuple[str, Path]] = []
@@ -305,8 +358,44 @@ def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
     except OSError as e:
         raise ApiError(500, "copy", f"Could not copy: {e}") from e
     copied = [t for r, t in results if r != "same"]
-    return {"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
-            "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}
+    return ({"ok": True, "result": "copied" if copied else "same", "targets": [str(t) for _, t in results],
+             "copied": [str(t) for t in copied], "note": comfycopy.family_note(arch)}, target_folder)
+
+
+def studio_service(hooks: Hooks):
+    """The Send to service (rulztrainer.sendto.SendTo) when this server can hand a LoRA to RulZ Render: on this PC with
+    the suite launcher set up. 409 `send_to` otherwise."""
+    svc = getattr(hooks, "sendto", None)
+    if svc is None or not svc.can_send():
+        raise ApiError(409, "send_to", "Send to needs the RulZ AI Tools Suite launcher on this PC. Open the launcher "
+                       "once, then try again.")
+    return svc
+
+
+def send_to_studio(run: Run, hooks: Hooks, name, how) -> dict:
+    """Send to RulZ Render (docs/send-to-contract.md): the same copy as Copy to ComfyUI (the same settings, the same
+    `exists` question and `how` answers), then a request that names the run's own file and the name ComfyUI lists the
+    copy by. What ComfyUI cannot load as saved, an expert pair and a file that is not on this PC are refused before
+    anything is copied. A failed send after a good copy says so: the file is in ComfyUI either way."""
+    svc = studio_service(hooks)
+    from rulztrainer.sendto import SendToError  # (only where Send to is on: never imported on a vast.ai instance)
+
+    folder, files = _comfy_row(run, hooks, name, how, "Send to RulZ Render")
+    why = svc.studio_refusal(files, _job_arch(folder))
+    if why is None and len(files) == 1:
+        why = svc.path_problem(files[0])
+    if why is not None:
+        raise ApiError(409, "refused", why)
+    # (its 409s, `exists` and `comfyui_folder`, are the UI's questions too; the files are the ones checked above)
+    copied, used_folder = _copy_to_comfyui(folder, files, hooks, how)
+    src = files[0]
+    try:
+        lora = svc.lora_name(used_folder, copied["targets"][0])
+        svc.send_lora(src, lora)
+    except SendToError as e:
+        raise ApiError(409, "send_to", f"{Path(copied['targets'][0]).name} was copied to ComfyUI, but it was not sent "
+                       f"to RulZ Render. {e.text}") from None
+    return {**copied, "sent": True, "lora": lora, "message": svc.asked_text()}
 
 
 # ---------------------------------------------------------------- the queue

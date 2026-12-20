@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import {
@@ -11,13 +14,16 @@ import {
   type QuantReport,
   type QuantReportMeta
 } from '@shared/quant'
-import { QuantService, type QuantReportsApi } from '../src/main/quant/service'
+import { KeyStore, type KeyEncryption } from '../src/main/keys'
+import { QuantService, type QuantKeysApi, type QuantReportsApi } from '../src/main/quant/service'
 import type { HttpFn } from '../src/main/quant/vast'
 import type { WslOptions, WslRunner } from '../src/main/server/wsl'
 
 // Fakes only: no WSL, no vast.ai, no network. The key values below are made up for the tests.
 const VAST_KEY = 'vastkey-0123456789abcdef'
 const HF_KEY = 'hf_tokenvalue987654321'
+// The confirm code of the default fake keys: an app-saved Hugging Face token, no Civitai token.
+const TOKENS = 'vast-tokens-sent:hf=app,civitai=none'
 const MODELS = '/home/jeff/ComfyUI/models'
 const INSTALL = '/home/jeff/.rulz-model-merger/mqo/abcdef012345'
 const RUNDIR = '/home/jeff/.rulz-model-merger/quant/q-vast-1'
@@ -65,6 +71,7 @@ const reportObj = (): QuantReport => ({
 
 interface Call {
   script: string
+  distro?: string
   opts?: WslOptions & { timeoutMs?: number }
 }
 interface Spawned extends Call {
@@ -93,6 +100,8 @@ interface Fake {
   sourceAnswers: Record<string, { status?: string; detail?: string }>
   sourceOut: { code: number; stdout: string; stderr: string } | null
   rentalOut: string
+  /** Whether a rental check prints its RULZ_RENTAL_END line (a finished check does). */
+  rentalEnd: boolean
   openOut: string
   sshOut: string
   reportText: string | null
@@ -100,6 +109,8 @@ interface Fake {
   http: Array<{ method: string; url: string; headers: Record<string, string>; body?: string }>
   httpAnswer: (method: string) => { status: number; text: string }
   history: Map<string, QuantMeasureJob>
+  /** When set, every read of the settings answers another distribution (to see which reads a step uses). */
+  distroSeq?: () => string
   clock: number
   /** What a delivered stop script prints. Empty means WSL did not take the signal. */
   stopOut: string
@@ -107,7 +118,7 @@ interface Fake {
   openFail: 'ok' | 'code' | 'throw'
 }
 
-function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fake {
+function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: QuantKeysApi } = {}): Fake {
   const f = {} as Fake
   f.runs = []
   f.spawned = []
@@ -129,6 +140,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
   f.sourceAnswers = {}
   f.sourceOut = null
   f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, cost: 0.4321 })}\n`
+  f.rentalEnd = true
   f.openOut = ''
   f.sshOut = `RULZ_SSH_PUB=${PUB}\nRULZ_SSH_FP=256 SHA256:abc rulz-model-merger (ED25519)\n`
   f.reportText = JSON.stringify(reportObj())
@@ -142,7 +154,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
   f.openFail = 'ok'
   const wsl: WslRunner = {
     run: async (_d, script, opts) => {
-      f.runs.push({ script, opts })
+      f.runs.push({ script, opts, distro: _d })
       if (script.includes('RULZ_RUNDIR')) return { code: 0, stdout: `RULZ_RUNDIR=${RUNDIR}\n`, stderr: '' }
       if (script.includes('RULZ_INSTALLED')) return { code: 0, stdout: `RULZ_INSTALL=${INSTALL}\nRULZ_INSTALLED=skip\n`, stderr: '' }
       if (script.includes('RULZ_COMFYROOT')) return { code: 0, stdout: 'RULZ_COMFYROOT=/home/jeff/ComfyUI\n', stderr: '' }
@@ -154,7 +166,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
       }
       if (script.includes('node-packs')) return f.nodePacksOut
       if (script.includes('RULZ_VCHK_')) return { code: 0, stdout: f.vchk, stderr: '' }
-      if (script.includes('RULZ_RENTAL|')) return { code: 0, stdout: f.rentalOut, stderr: '' }
+      if (script.includes('RULZ_RENTAL|')) return { code: 0, stdout: f.rentalOut + (f.rentalEnd ? `${f.rentalOut && !f.rentalOut.endsWith('\n') ? '\n' : ''}RULZ_RENTAL_END\n` : ''), stderr: '' }
       if (script.includes('RULZ_OPEN|')) {
         if (f.openFail === 'throw') throw new Error(`open failed ${VAST_KEY}`)
         if (f.openFail === 'code') return { code: 1, stdout: `RULZ_OPEN|${RUNDIR}\n`, stderr: 'wsl died' }
@@ -192,6 +204,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
       f.spawned.push({
         script,
         opts,
+        distro: _d,
         out: (t) => child.stdout.emit('data', Buffer.from(t)),
         err: (t) => child.stderr.emit('data', Buffer.from(t)),
         close: (code) => child.emit('close', code)
@@ -221,7 +234,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
   f.svc = new QuantService({
     wsl,
     machineLists: () => f.machineLists ?? { ignored: [], favorites: [], error: null },
-    settings: () => ({ ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
+    settings: () => ({ ...DEFAULT_SETTINGS.ownServer, ...(f.distroSeq ? { distro: f.distroSeq() } : {}), comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
     appVersion: '9.9.9',
     engineDir: () => 'C:\\app\\engine',
     readManifest: () => JSON.stringify(manifest),
@@ -251,13 +264,17 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
       if (f.reportText === null) throw new Error('nope')
       return f.reportText
     },
-    keys: {
+    keys: over.keys ?? {
       status: (): QuantKeysStatus => ({
         encryptionAvailable: f.encryption,
         set: { VAST_API_KEY: !!f.keys.VAST_API_KEY, HF_TOKEN: !!f.keys.HF_TOKEN, CIVITAI_TOKEN: !!f.keys.CIVITAI_TOKEN },
+        from: { VAST_API_KEY: f.keys.VAST_API_KEY ? 'app' : null, HF_TOKEN: f.keys.HF_TOKEN ? 'app' : null, CIVITAI_TOKEN: f.keys.CIVITAI_TOKEN ? 'app' : null },
+        envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+        appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
         sshKey: { exists: false, publicKey: null, fingerprint: null }
       }),
-      get: (n) => f.keys[n] ?? null
+      get: (n) => f.keys[n] ?? null,
+      read: (n) => ({ value: f.keys[n] ?? null, from: f.keys[n] ? 'app' : null, envVar: null })
     },
     http,
     historyJob: async (id) => f.history.get(id) ?? null
@@ -287,7 +304,7 @@ const vreq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => (
   // Most tests cover the tokens-sent path; the default (off) has its own test below.
   vast: { ...DEFAULT_VAST, sendTokens: true },
   confirmedCapUsd: DEFAULT_VAST.maxTotalUsd,
-  confirmed: ['vast-tokens-sent'],
+  confirmed: [TOKENS],
   ...over
 })
 const codes = (c: { issues: Array<{ level: string; code: string }> }): string[] => c.issues.map((i) => `${i.level}:${i.code}`)
@@ -314,7 +331,7 @@ describe('checkMeasure on vast.ai', () => {
   it('a good request: no device or memory checks, the token note to confirm, upload bytes, no spawn', async () => {
     const f = setup()
     const c = await f.svc.checkMeasure(vreq())
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent', 'info:upload-large'])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`, 'info:upload-large'])
     // model (3e9 from stat) + two extra files (1000 each)
     expect(c.uploadBytes).toBe(3000002000)
     expect(f.spawned).toHaveLength(0)
@@ -332,7 +349,7 @@ describe('checkMeasure on vast.ai', () => {
     const f = setup()
     f.present.delete(`${MODELS}/vae/sub/vae.safetensors`)
     const c = await f.svc.checkMeasure(vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } }))
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent'])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`])
     expect(c.uploadBytes).toBe(1000)
     // The local model file is not inspected.
     expect(f.runs.some((r) => r.script.includes('inspect'))).toBe(false)
@@ -371,8 +388,6 @@ describe('checkMeasure on vast.ai', () => {
     expect(msgs).toMatch(/spend cap/)
     expect(msgs).toMatch(/bucket/)
     expect(msgs).toMatch(/tokens must be sent/)
-    f.encryption = false
-    expect(codes(await f.svc.checkMeasure(vreq()))).toContain('block:keys-unavailable')
   })
 
   it('requires confirmation for custom node packs with counts, sizes and modified files; dry run works without ticks, start requires confirmation', async () => {
@@ -419,7 +434,7 @@ describe('checkMeasure on vast.ai', () => {
     )
     const confirm = c.issues.find((i) => i.code.startsWith('node-packs-'))!
     expect(confirm.code).toMatch(/^node-packs-[0-9a-f]{12}$/)
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent', `confirm:${confirm.code}`])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`, `confirm:${confirm.code}`])
     expect(confirm.message).toBe(
       `Send these node packs to the rented machine and install them there: ComfyUI-KJNodes (77 files, 5.0 MB), ComfyUI-RulZnodes (74 files, 4.0 KB, 2 files changed since the last commit: "nodes/a.py", "web/b.js"). Only each pack's own files are sent (git-tracked files or the pack's registry file list); files that look like keys or passwords are refused.`
     )
@@ -441,16 +456,16 @@ describe('checkMeasure on vast.ai', () => {
     ])
 
     // Real start refuses without the pack list's code in confirmed.
-    await expect(f.svc.startMeasure(vreq({ confirmed: ['vast-tokens-sent'] }))).rejects.toThrow(/Confirm first/)
+    await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first/)
     expect(f.spawned).toHaveLength(0)
 
     // A tick for an older list does not cover a changed one: the code differs.
-    await expect(f.svc.startMeasure(vreq({ confirmed: ['vast-tokens-sent', 'node-packs-000000000000'] }))).rejects.toThrow(/Confirm first/)
+    await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS, 'node-packs-000000000000'] }))).rejects.toThrow(/Confirm first/)
     expect(f.spawned).toHaveLength(0)
 
     // Real start succeeds with the list's code in confirmed and writes custom_node_packs to job.json.
     f.written.length = 0
-    const p = await startRun(f, { confirmed: ['vast-tokens-sent', confirm.code] })
+    const p = await startRun(f, { confirmed: [TOKENS, confirm.code] })
     const startJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
     expect(startJob.custom_node_packs).toEqual([
       { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
@@ -562,7 +577,7 @@ describe('checkMeasure on vast.ai', () => {
     const c = await f.svc.checkMeasure(
       vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } })
     )
-    expect(codes(c)).toEqual(['confirm:vast-tokens-sent'])
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`])
     const p = await startRun(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors' })
     const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
     expect(job).not.toHaveProperty('custom_node_packs')
@@ -610,7 +625,7 @@ describe('source check before renting', () => {
     expect(codes(off)).toEqual(['block:source-denied'])
     expect(off.issues[0].message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401). The rental gets no tokens: tick the box that sends your Hugging Face and Civitai tokens.`)
     // tokens on: no hint (cache is keyed by the token flag, so this probes again)
-    const on = await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    const on = await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
     const denied = on.issues.find((i) => i.code === 'source-denied')!
     expect(denied.message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401).`)
     // no matching token stored: no hint
@@ -656,13 +671,12 @@ describe('source check before renting', () => {
     expect(off[0].opts?.timeoutMs).toBe(45000)
     expect(off[0].script).not.toContain('--tokens')
     const g = setup()
-    await g.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    await g.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
     const on = checks(g)[0]
     expect(on.script).toContain('--tokens')
-    expect(on.opts?.env?.HF_TOKEN).toBe(HF_KEY)
-    expect(on.opts?.env).not.toHaveProperty('VAST_API_KEY')
-    expect(on.opts?.env).not.toHaveProperty('CIVITAI_TOKEN')
-    expect(on.opts?.wslenv).toEqual(['HF_TOKEN/u'])
+    // All three names go, so mqo's .env file cannot fill a gap; the vast.ai key and an unset token are empty.
+    expect(on.opts?.env).toEqual({ VAST_API_KEY: '', HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
+    expect(on.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'])
     expect(on.script).not.toContain(HF_KEY)
     expect(on.script).not.toContain(VAST_KEY)
   })
@@ -702,13 +716,13 @@ describe('source check before renting', () => {
   it('does not share the cache between tokens off and on', async () => {
     const f = setup()
     await f.svc.checkMeasure(rq())
-    await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] }))
+    await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
     expect(checks(f)).toHaveLength(2)
   })
 
   it('with tokens on, an ok answer is not reused after a stored token changes, and is reused when nothing changed', async () => {
     const f = setup()
-    const on = (): QuantMeasureRequest => rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: ['vast-tokens-sent'] })
+    const on = (): QuantMeasureRequest => rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] })
     await f.svc.checkMeasure(on())
     await f.svc.checkMeasure(on())
     expect(checks(f)).toHaveLength(1)
@@ -800,8 +814,9 @@ describe('startMeasure on vast.ai', () => {
     expect(p.script).toContain('.rulz-model-merger/ssh/id_ed25519')
     expect(p.script).toMatch(/echo "RULZ_PID=\$\$"[\s\S]*exec ssh-agent/)
     expect(p.script).not.toContain('systemd-run')
-    expect(p.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY })
-    expect(p.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u'])
+    // A token that is not set is passed as an empty string, never left out (mqo would read it from its .env file).
+    expect(p.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
+    expect(p.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'])
     // Never detached: a detached wsl.exe delivered no output on Windows (2026-12-01 harness).
     expect(p.opts && 'detached' in p.opts).toBe(false)
     expect(everything(f)).not.toContain(VAST_KEY)
@@ -855,7 +870,7 @@ describe('startMeasure on vast.ai', () => {
     expect(check.script).toContain('vast._label(')
     expect(check.script).toContain(`dir=${RUNDIR}`)
     expect(check.script).not.toContain(VAST_KEY)
-    expect(check.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY })
+    expect(check.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: '', CIVITAI_TOKEN: '' })
   })
 
   it('marks a run whose destroy is not confirmed', async () => {
@@ -1187,6 +1202,20 @@ describe('rental checks', () => {
     f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, state: 'pending', label: 'mqo-pending', listed: [8], alive: [] })}\n`
     expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(true)
   })
+  it('a rental check that printed rows but no end line is not an answer', async () => {
+    const f = setup()
+    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [] })}\n`
+    const p = await startRun(f)
+    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
+    f.rentalEnd = false
+    p.close(2)
+    await until(() => last(f).status !== 'running', 'end')
+    // The rows alone say "destroyed", but the check was cut off: the destroy is not confirmed.
+    expect(last(f).rental?.destroyed).toBe(false)
+    expect(last(f).error).toMatch(/not confirmed destroyed/i)
+    f.rentalEnd = true
+    expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(true)
+  })
   it('checkRental asks again for a finished run and updates the job', async () => {
     const f = setup()
     f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'active', label: 'mqo-measure-x-ab12cd34', listed: null, alive: null })}\n`
@@ -1315,5 +1344,337 @@ describe('the app SSH key', () => {
     expect(err.message).not.toContain('secret body')
     f.keys = {}
     await expect(f.svc.addSshKeyToVast()).rejects.toThrow(/API key/)
+  })
+})
+
+describe('keys from the environment or the files on this PC, with a real KeyStore on a temporary home', () => {
+  // Never the real profile: a temporary home and a plain object for the environment.
+  let available = true
+  const fakeEncryption = (): KeyEncryption => ({
+    isEncryptionAvailable: () => available,
+    encryptString: (s) => Buffer.from(`enc:${s.split('').reverse().join('')}`),
+    decryptString: (b) => b.toString().slice(4).split('').reverse().join('')
+  })
+  const PC_HF = 'hf_pc_file_token_0123456789'
+  const withStore = async (
+    fn: (make: (env?: Record<string, string>) => { store: KeyStore; home: string }) => Promise<void>
+  ): Promise<void> => {
+    const root = mkdtempSync(join(tmpdir(), 'rulz-svc-keys-'))
+    available = true
+    try {
+      await fn((env = {}) => {
+        const home = join(root, 'home')
+        mkdirSync(home, { recursive: true })
+        return { store: new KeyStore(join(root, 'userData'), fakeEncryption(), { home, env }), home }
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const tokenFile = (home: string, text: string): void => {
+    mkdirSync(join(home, '.cache', 'huggingface'), { recursive: true })
+    writeFileSync(join(home, '.cache', 'huggingface', 'token'), text)
+  }
+  const tokensSent = (c: { issues: Array<{ code: string; message: string }> }): { code: string; message: string } | undefined =>
+    c.issues.find((i) => i.code.startsWith('vast-tokens-sent'))
+
+  it('a Hugging Face token saved on this PC gets a confirm that names it, and the code names the source', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      tokenFile(home, `${PC_HF}\n`)
+      const f = setup({ keys: store })
+      const t = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(t.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
+      expect(t.message).toContain('the Hugging Face token is the one saved on this PC (shared with the suite launcher and other RulZ apps)')
+      expect(t.message).not.toContain(PC_HF)
+      // The confirm of an app-saved token (or none) does not cover it.
+      await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+      await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first/)
+      expect(f.spawned).toHaveLength(0)
+      const p = await startRun(f, { confirmed: [t.code] })
+      p.close(1)
+      await until(() => last(f).status !== 'running', 'end')
+    })
+  })
+
+  it('names the environment variable when the token comes from the environment', async () => {
+    await withStore(async (make) => {
+      const { store } = make({ HUGGING_FACE_HUB_TOKEN: 'hf_env_token_0123456789' })
+      store.set('VAST_API_KEY', VAST_KEY)
+      const f = setup({ keys: store })
+      const t = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(t.code).toBe('vast-tokens-sent:hf=env:HUGGING_FACE_HUB_TOKEN,civitai=none')
+      expect(t.message).toContain('the Hugging Face token comes from the environment variable HUGGING_FACE_HUB_TOKEN')
+      expect(t.message).not.toContain('hf_env_token_0123456789')
+    })
+  })
+
+  it("the app's own token adds no PC note, and a vast.ai key from this PC is no longer reported missing", async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('HF_TOKEN', HF_KEY)
+      mkdirSync(join(home, '.config', 'vastai'), { recursive: true })
+      writeFileSync(join(home, '.config', 'vastai', 'vast_api_key'), `${VAST_KEY}\n`)
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      expect(codes(c)).not.toContain('block:vast-key-missing')
+      const t = tokensSent(c)!
+      expect(t.code).toBe(TOKENS)
+      expect(t.message).not.toContain('Not stored in this app')
+    })
+  })
+
+  it('a malformed fallback token is not set, so no token is sent and no confirm is asked', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      tokenFile(home, 'two words in the file')
+      const f = setup({ keys: store })
+      expect(tokensSent(await f.svc.checkMeasure(vreq()))).toBeUndefined()
+      expect(store.get('HF_TOKEN')).toBeNull()
+    })
+  })
+
+  it('clearing the app token after confirming (the PC one takes over) needs a fresh confirm', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      store.set('HF_TOKEN', HF_KEY)
+      tokenFile(home, `${PC_HF}\n`)
+      const f = setup({ keys: store })
+      const first = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(first.code).toBe(TOKENS)
+      store.set('HF_TOKEN', '')
+      const second = tokensSent(await f.svc.checkMeasure(vreq()))!
+      expect(second.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
+      await expect(f.svc.startMeasure(vreq({ confirmed: [first.code] }))).rejects.toThrow(/Confirm first/)
+      expect(f.spawned).toHaveLength(0)
+    })
+  })
+
+  it('a token that appears after the check but before the rental is refused without its confirm', async () => {
+    const f = setup({
+      keys: {
+        // The check sees only the vast.ai key; the rental then reads a Hugging Face token as well.
+        status: () => ({
+          encryptionAvailable: true,
+          set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          from: { VAST_API_KEY: 'app', HF_TOKEN: null, CIVITAI_TOKEN: null },
+          envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+          appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          sshKey: { exists: false, publicKey: null, fingerprint: null }
+        }),
+        get: (n) => (n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? PC_HF : null),
+        read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? PC_HF : null, from: n === 'VAST_API_KEY' ? 'app' : n === 'HF_TOKEN' ? 'pc' : null, envVar: null })
+      }
+    })
+    expect(tokensSent(await f.svc.checkMeasure(vreq()))).toBeUndefined()
+    await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+    expect(f.spawned).toHaveLength(0)
+    const p = await startRun(f, { confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
+    p.close(1)
+    await until(() => last(f).status !== 'running', 'end')
+  })
+
+  it('renting works without encryption when the keys come from the environment or the PC files', async () => {
+    await withStore(async (make) => {
+      const { store, home } = make({ VAST_API_KEY: VAST_KEY })
+      tokenFile(home, `${PC_HF}\n`)
+      available = false
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      expect(codes(c).filter((x) => x.startsWith('block:'))).toEqual([])
+      expect(tokensSent(c)!.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
+      const p = await startRun(f, { confirmed: [tokensSent(c)!.code] })
+      p.close(1)
+      await until(() => last(f).status !== 'running', 'end')
+    })
+  })
+
+  it('without encryption and with no other source, the vast.ai key is missing and the text says how to give it', async () => {
+    await withStore(async (make) => {
+      const { store } = make()
+      store.set('VAST_API_KEY', VAST_KEY)
+      available = false
+      const f = setup({ keys: store })
+      const c = await f.svc.checkMeasure(vreq())
+      const block = c.issues.find((i) => i.code === 'vast-key-missing')!
+      expect(block.level).toBe('block')
+      expect(block.message).toContain('cannot be read')
+      expect(block.message).toContain('VAST_API_KEY environment variable')
+      expect(block.message).not.toContain('stored or used')
+    })
+  })
+
+  it('one key that cannot be read never stops the others from being masked or the lookup from running anonymously for it', async () => {
+    const keys = {
+      status: () => {
+        throw new Error('not used here')
+      },
+      get: (n: QuantKeyName): string | null => {
+        if (n === 'HF_TOKEN') throw new Error('cannot read')
+        return n === 'VAST_API_KEY' ? VAST_KEY : 'civitai_token_0123456789'
+      },
+      read: (n: QuantKeyName) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : null, from: null, envVar: null })
+    } as unknown as QuantKeysApi
+    const f = setup({ keys })
+    const masker = (f.svc as unknown as { storedKeysMasker(): (t: string) => string }).storedKeysMasker()
+    expect(masker(`a ${VAST_KEY} b`)).not.toContain(VAST_KEY)
+    expect(masker('x civitai_token_0123456789 y')).not.toContain('civitai_token_0123456789')
+    const secrets = (f.svc as unknown as { readSecrets(): Array<string | null> }).readSecrets()
+    expect(secrets).toEqual([VAST_KEY, null, 'civitai_token_0123456789'])
+  })
+
+  it('an unreadable Hugging Face token is not given to an authenticated source check', async () => {
+    const f = setup({
+      keys: {
+        status: (): QuantKeysStatus => ({
+          encryptionAvailable: true,
+          set: { VAST_API_KEY: true, HF_TOKEN: true, CIVITAI_TOKEN: false },
+          from: { VAST_API_KEY: 'app', HF_TOKEN: 'app', CIVITAI_TOKEN: null },
+          envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+          appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          sshKey: { exists: false, publicKey: null, fingerprint: null }
+        }),
+        get: (n) => {
+          if (n === 'HF_TOKEN') throw new Error('cannot read')
+          return n === 'VAST_API_KEY' ? VAST_KEY : null
+        },
+        read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : null, from: n === 'VAST_API_KEY' ? 'app' : null, envVar: null })
+      }
+    })
+    await f.svc.checkMeasure(
+      vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: {}, vast: { ...DEFAULT_VAST, sendTokens: true } })
+    )
+    const looked = f.runs.filter((r) => r.script.includes('check-sources'))
+    expect(looked).toHaveLength(1)
+    expect(looked[0].opts?.env?.HF_TOKEN).toBe('')
+  })
+})
+
+describe('one read of the vast.ai key for the SSH check and the rental', () => {
+  // A key store whose vast.ai key is a new value on every read: whatever is checked must be what is used.
+  function rotating(): { api: QuantKeysApi; reads: () => string[] } {
+    const seen: string[] = []
+    const next = (): string => {
+      const v = `vastkey-read-${seen.length + 1}-0123456789`
+      seen.push(v)
+      return v
+    }
+    const api: QuantKeysApi = {
+      status: (): QuantKeysStatus => ({
+        encryptionAvailable: true,
+        set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: false },
+        from: { VAST_API_KEY: 'app', HF_TOKEN: null, CIVITAI_TOKEN: null },
+        envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+        appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+        sshKey: { exists: false, publicKey: null, fingerprint: null }
+      }),
+      get: (n) => (n === 'VAST_API_KEY' ? 'vastkey-from-get-0123456789' : null),
+      read: (n) => (n === 'VAST_API_KEY' ? { value: next(), from: 'app', envVar: null } : { value: null, from: null, envVar: null })
+    }
+    return { api, reads: () => seen }
+  }
+  const bearer = (f: Fake): string[] => f.http.map((h) => h.headers.Authorization ?? '')
+
+  it('the dry run checks the SSH key with the key it then uses, from a single read', async () => {
+    const r = rotating()
+    const f = setup({ keys: r.api })
+    await f.svc.vastDryRun(vreq())
+    expect(r.reads()).toHaveLength(1)
+    expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`])
+    const dry = f.runs.find((x) => x.script.includes('--dry-run'))!
+    expect(dry.opts?.env?.VAST_API_KEY).toBe(r.reads()[0])
+  })
+
+  it('a rental runs the same SSH check with the key it rents with, from a single read', async () => {
+    const r = rotating()
+    const f = setup({ keys: r.api })
+    const p = await startRun(f, { confirmed: [] })
+    expect(r.reads()).toHaveLength(1)
+    expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`])
+    expect(p.opts?.env?.VAST_API_KEY).toBe(r.reads()[0])
+    p.close(1)
+    await until(() => last(f).status !== 'running', 'end')
+  })
+
+  it('a rental is refused, and nothing is started, when the app SSH key is not on the account of that key', async () => {
+    const r = rotating()
+    const f = setup({ keys: r.api })
+    f.httpAnswer = () => ({ status: 200, text: '{"ssh_keys": []}' })
+    await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/not on your vast.ai account/)
+    expect(f.spawned).toHaveLength(0)
+    expect(f.written.some((w) => w.path.endsWith('/job.json'))).toBe(false)
+    // and when the app SSH key does not exist at all
+    const g = setup({ keys: rotating().api })
+    g.sshOut = ''
+    await expect(g.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/make the app SSH key first/)
+    expect(g.spawned).toHaveLength(0)
+  })
+})
+
+describe('the SSH check and a key typed into a source use the same snapshot as the rental', () => {
+  it('the SSH check of the dry run and of the rental use the distribution of the settings snapshot of that run', async () => {
+    const f = setup()
+    let n = 0
+    f.distroSeq = () => `distro-${++n}`
+    await f.svc.vastDryRun(vreq())
+    const ssh = f.runs.filter((r) => r.script.includes('RULZ_SSH_PUB'))
+    const dry = f.runs.find((r) => r.script.includes('--dry-run'))!
+    expect(ssh).toHaveLength(1)
+    expect(ssh[0].distro).toBe(dry.distro)
+    const g = setup()
+    let m = 0
+    g.distroSeq = () => `distro-${++m}`
+    const p = await startRun(g)
+    const gssh = g.runs.filter((r) => r.script.includes('RULZ_SSH_PUB'))
+    expect(gssh).toHaveLength(1)
+    expect(gssh[0].distro).toBe(p.distro)
+    p.close(1)
+    await until(() => last(g).status !== 'running', 'end')
+  })
+
+  const TYPED = 'hf_typed_into_a_path_0123456789'
+  const fromSource = (): Partial<QuantMeasureRequest> => ({ source: '', remoteSource: `hf:owner/repo/${HF_KEY}/x.safetensors`, extraSources: {} })
+
+  it('blocks a source that holds one of the keys, without saying which', async () => {
+    const f = setup()
+    const c = await f.svc.checkMeasure(vreq(fromSource()))
+    const block = c.issues.find((i) => i.code === 'key-in-source')!
+    expect(block.level).toBe('block')
+    expect(block.message).toBe('A source contains one of your keys. Remove it from the path; the app uses the saved key itself.')
+    expect(JSON.stringify(c)).not.toContain(TYPED)
+    expect(block.message).not.toContain(HF_KEY)
+    await expect(f.svc.startMeasure(vreq(fromSource()))).rejects.toThrow(/contains one of your keys/)
+    expect(f.spawned).toHaveLength(0)
+    // a key in the name of an extra file is found as well, and a source without a key is not
+    const g = setup()
+    expect(codes(await g.svc.checkMeasure(vreq({ extraSources: { [`vae/${VAST_KEY}.safetensors`]: 'hf:owner/repo/v.safetensors' } })))).toContain('block:key-in-source')
+    expect(codes(await g.svc.checkMeasure(vreq()))).not.toContain('block:key-in-source')
+  })
+
+  it('is checked again with the keys read for the rental', async () => {
+    const LATE = 'late_token_0123456789abcdef'
+    const f = setup({
+      keys: {
+        // The check sees no Hugging Face token; the rental reads one, and the source holds it.
+        status: () => ({
+          encryptionAvailable: true,
+          set: { VAST_API_KEY: true, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          from: { VAST_API_KEY: 'app', HF_TOKEN: null, CIVITAI_TOKEN: null },
+          envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
+          appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
+          sshKey: { exists: false, publicKey: null, fingerprint: null }
+        }),
+        get: (n) => (n === 'VAST_API_KEY' ? VAST_KEY : null),
+        read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? LATE : null, from: n === 'VAST_API_KEY' ? 'app' : n === 'HF_TOKEN' ? 'pc' : null, envVar: null })
+      }
+    })
+    const req = vreq({ source: '', remoteSource: `hf:owner/repo/${LATE}.safetensors`, extraSources: {}, confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
+    expect(codes(await f.svc.checkMeasure(req))).not.toContain('block:key-in-source')
+    await expect(f.svc.startMeasure(req)).rejects.toThrow(/contains one of your keys/)
+    expect(f.spawned).toHaveLength(0)
+    expect(f.written.some((w) => w.path.endsWith('/job.json'))).toBe(false)
   })
 })

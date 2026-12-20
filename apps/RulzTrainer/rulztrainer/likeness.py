@@ -9,7 +9,9 @@ size, turbo LoRA) and scores it against the face / body references. The controll
   * resolution step-up             with `resolution_step_up`, train the lowest selected resolution first; after
                                    `step_up_patience` probes without a new per-stage best move to the next
                                    resolution, and after `step_up_stop_patience` such probes at the highest
-                                   one stop training (replaces `likeness_patience` in that mode)
+                                   one stop training (replaces `likeness_patience` in that mode). With
+                                   `step_up_holdout` the held-out photos' subject score (regionsweep.py) decides both
+                                   instead, and the probes only take over if those sweeps fail
   * bounded lr multiplier          hill-climb a factor on the inner optimizer's lr (works with AdamW-style
                                    optimizers through the scheduler and with Automagic 3/4 through their lr tensors)
   * face / body curriculum         when the face lags the body (or vice versa), sample close-up dataset images
@@ -271,6 +273,10 @@ class LikenessController:
         self.lr_factor = 1.0
         self.face_bias = 0.0
         self.stopped = False
+        self.hold_stops = False  # the trainer holds the early stops back (Keel's lookahead has a timestep switch to
+        #                          come): the counts go on, but they end nothing; nothing else here changes
+        self.count_after = -1  # a probe of this step or earlier (one that comes in late, from before a timestep
+        #                        switch) is recorded, but is no count toward an early stop
         self.n_probes = 0
         self.last_step: int | None = None  # the step of the latest probe (the configuration's own, in a race)
         self.last_clarity: dict | None = None  # the latest probe's clarity fields and step (clarity.py; logged only)
@@ -281,6 +287,12 @@ class LikenessController:
         self.stage = 0
         self.stage_best = None
         self.stage_since_improve = 0
+        self.pulls_step_up = False  # set by the trainer: Keel's lookahead pulls step up the resolution
+        #                             (keel_lookahead_step_up), so a stall here steps up nothing (the stop at the
+        #                             highest stage is unchanged)
+        self.sweeps_step_up = False  # set by the trainer: the held-out sweeps step up the resolution and stop the run
+        #                              at the highest (step_up_holdout), so a stall here does neither; the counts go on,
+        #                              and decide again if the sweeps fail
         # identity-loss guard: face EMA best and consecutive probes far below it
         self.face_best = None
         self.face_drop_count = 0
@@ -554,19 +566,24 @@ class LikenessController:
                 actions["save_best"] = cfg.likeness_track_best
             if self.progress is None or comb > self.progress + band:  # progress always needs the band
                 self.progress, self.since_improve = comb, 0
-            else:
+            elif step > self.count_after:
                 self.since_improve += 1
-                if not self.step_up and cfg.likeness_patience > 0 and self.since_improve >= cfg.likeness_patience:
+                if (not self.step_up and cfg.likeness_patience > 0 and self.since_improve >= cfg.likeness_patience
+                        and not self.hold_stops):
                     self.stopped = True
                     actions["stop"] = True
             if self.step_up:
                 if self.stage_best is None or comb > self.stage_best + band:
                     self.stage_best, self.stage_since_improve = comb, 0
-                else:
+                elif not self.last_stage or step > self.count_after:  # (a step-up is no early stop)
                     self.stage_since_improve += 1
-                    if not self.last_stage and self.stage_since_improve >= cfg.step_up_patience:
+                    if getattr(self, "sweeps_step_up", False):
+                        pass  # (step_up_holdout: the held-out sweeps decide both)
+                    elif (not self.last_stage and self.stage_since_improve >= cfg.step_up_patience
+                            and not getattr(self, "pulls_step_up", False)):
                         actions["step_up"] = self.stage + 1
-                    elif self.last_stage and self.stage_since_improve >= cfg.step_up_stop_patience:
+                    elif (self.last_stage and self.stage_since_improve >= cfg.step_up_stop_patience
+                          and not self.hold_stops):
                         self.stopped = True
                         actions["stop"] = True
         if arc_comb is not None:  # the lr control reads ArcFace's combined score, gold or not

@@ -15,6 +15,8 @@ settings:
 - nvfp4_matmul
 - nvfp4_backward
 - nvfp4_backward_cache
+- nvfp4_stabilizer_rank
+- nvfp4_fused_lora
 - oom_retries
 - transformer_quant
 - text_encoder_quant
@@ -70,6 +72,10 @@ These apply to `int8` and `int8_convrot` layers (see [Quantization](topic:quanti
 **nvfp4 backward** (`nvfp4_backward`, default `bf16`): `fp4` quantizes the gradient to NVFP4 with stochastic rounding (unbiased) and runs it on the FP4 tensor cores. Krea 2 on an RTX 5060 Ti: 9% faster per step, LoRA gradients at cosine 0.93 to 0.99 to the exact ones, same loss over 20 steps. The gradients are noisier: compare samples before a final run. A race can race the two.
 
 **Keep FP4 backward weights** (`nvfp4_backward_cache`, off; untested on a GPU so far): FP4 backward only. Keeps each layer's requantized weight on the GPU instead of making it again in every backward: about half a byte more per weight (about 6.8 GB for Krea 2), built before the kept-block memory is measured. Not with full fine-tune or block swap.
+
+**nvfp4 stabilizer rank** (`nvfp4_stabilizer_rank`, default 0 = off; experimental, untested on a GPU so far): FourTune (arXiv 2607.05711). Keeps each nvfp4 layer's top-r SVD part in bf16 beside the 4-bit residual, so the outliers leave the 4-bit part and the FP4 matmuls and the FP4 backward round less. 16 to 64 is typical. Only when the model is quantized to nvfp4 on load, not for an already-nvfp4 file; shown with native FP4 compute on. It adds r x (in + out) x 2 bytes per layer and one SVD per layer at load.
+
+**Fused LoRA in FP4** (`nvfp4_fused_lora`, off; experimental, untested on a GPU so far): FourTune. Runs a plain LoRA's (and the stabilizer's) projections inside the FP4 path, with a custom FP4 matmul whose output adds them before storing. The paper measured 2.27x faster steps than bf16 LoRA on an RTX 5090, 1.82x of it from the LoRA fusion; those are the paper's numbers, not measured here. Blackwell (RTX 50 / B200) only and plain LoRA only (not DoRA, LoKr or OFT); elsewhere the normal path runs. Shown with native FP4 compute on.
 
 ## Quantization of the model
 

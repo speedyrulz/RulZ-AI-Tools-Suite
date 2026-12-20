@@ -143,6 +143,12 @@ MODEL_GB["anima_29b"] = {"bf16": 4.9, "int8": 3.2, "nvfp4": 2.4}
 # estimate, not measured. nvfp4 is not available (capabilities.py; its 5.0 is a placeholder). The two text encoders
 # (CLIP-L + OpenCLIP bigG, about 1.6 GB in bf16) and the fp32 VAE (0.3 GB) are not counted in this table
 MODEL_GB["sdxl"] = {"bf16": 5.0, "int8": 3.2, "nvfp4": 5.0}
+# Ostris MGIT (preview): 36 Qwen3 blocks of width 4096, read from the file's header. The blocks' linears are 13.89 GB in
+# bf16, the code in/out layers 0.41 GB and the word table (embed_tokens, 1.24 GB) stays on the CPU, so bf16 is 14.3 GB.
+# int8 and nvfp4 quantize the blocks' linears only (about 1 and 0.55 bytes a weight with their scales): 7.4 and 4.3 GB.
+# Computed from the shapes, not measured; the decoded-picture (SigLIP 2) loss needs several GB more at 1 MP (its own
+# note, not counted here).
+MODEL_GB["ostris_mgit"] = {"bf16": 14.7, "int8": 7.7, "nvfp4": 4.7}
 # Ideogram 4: 9.29 B weights (the release's fp8 file, 9.29 GB): bf16 about 18.6 GB; Comfy-Org's int8_convrot file
 # 9.58 GB, nvfp4_mixed 5.49 GB
 MODEL_GB["ideogram4"] = {"bf16": 18.6, "int8": 9.6, "nvfp4": 5.5}
@@ -258,7 +264,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
     if fam == "sdxl":
         return "int8" if quant in ("int8", "int8_convrot") else "bf16"
     if quant == "auto":
-        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS):  # their float files are quantized for the memory
+        if model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "ostris_mgit", "wan22_5b", *WAN22_14B_FAMILIES,
+                                                *LTX_ARCHS):  # their float files are quantized for the memory
             quant = "bf16" if model_file_quant == "bf16" else "int8"
             quant = "nvfp4" if model_file_quant == "nvfp4_mixed" else quant  # Ideogram 4's 5.5 GB file
         elif vram is None:
@@ -274,6 +281,8 @@ def plan_quant_of(fam: str, model_source: str, model_file_quant: str, vram: floa
                      "zimage": "bf16" if vram >= 22 else "int8" if vram >= 10 else "nvfp4",
                      # anima/loading.py's auto: bf16 from 12 GB, int8 from 8 GB, else nvfp4 (Fizgig's peaks: 8.9 / 7.3 / 6.6 GB)
                      "anima": "bf16" if vram >= 12 else "int8" if vram >= 8 else "nvfp4",
+                     # mgit/loading.py's auto: bf16 from 22 GB, int8 from 14 GB, else nvfp4 (measured peaks: 19.2 / 12.2 / 9.2 GB)
+                     "ostris_mgit": "bf16" if vram >= 22 else "int8" if vram >= 14 else "nvfp4",
                      "wan22_5b": "bf16" if vram >= 20 else "int8" if vram >= 10 else "nvfp4",  # wan22/loading.py (estimates)
                      "wan22_14b": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",  # wan22/loading.py (estimates, per expert)
                      "wan22_14b_i2v": "bf16" if vram >= 40 else "int8" if vram >= 20 else "nvfp4",
@@ -297,7 +306,7 @@ ESTIMATED_NOTE = "; estimated (no comparable finished run of yours yet)"
 
 # Families whose `auto` quantization of a model that is quantized as it loads is known by card size (plan_quant_of)
 AUTO_QUANT_BY_CARD = ("krea2", "fibo2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b", "ideogram4",
-                      "ideogram46", "sdxl", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+                      "ideogram46", "sdxl", "zimage", "anima", "ostris_mgit", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
 # Families whose bf16 file is quantized for the card too (h3_recommendations: "a bf16 source is quantized for the GPUs")
 QUANTIZED_FROM_BF16 = H3_PLAN_FAMILIES + ("pan2",)
 
@@ -308,7 +317,8 @@ def measured_quant(fam: str, model_source: str, model_file_quant: str, vram: flo
     it must not be taken for the same model. Unknown: auto on a repo of a family with no rule by card size, and
     auto on a bf16 file of a family that quantizes it for the card."""
     if quant == "auto":
-        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "wan22_5b", *WAN22_14B_FAMILIES, *LTX_ARCHS)
+        from_file = model_source == "files" and fam not in ("flux2_klein", "flux2_klein4b", "zimage", "anima", "ostris_mgit", "wan22_5b", *WAN22_14B_FAMILIES,
+                                                *LTX_ARCHS)
         if from_file and model_file_quant == "bf16" and fam in QUANTIZED_FROM_BF16:
             return None
         if not from_file and fam not in AUTO_QUANT_BY_CARD:
@@ -416,7 +426,7 @@ def block_swap_fit(cfg: TrainConfig, vram: float, quant: str,
     and a step's memory over `vram`.
 
     Swapping n blocks frees n - INFLIGHT_BLOCKS blocks' weights on the GPU, not n: block swap streams the block that
-    runs and the next one into the GPU (blockswap.BlockSwap max_inflight), so the first two swapped free nothing at a
+    runs and the next one into the GPU (the copies blockswap.py holds), so the first two swapped free nothing at a
     step's peak (as rulztrainer.measured.fit counts them; Fizgig found its own planner making the same mistake). The
     GB returned is still what the n blocks hold in system RAM."""
     from rulztrainer.measured import INFLIGHT_BLOCKS
@@ -471,6 +481,12 @@ ZIMAGE_FINETUNE_LR = 5e-5
 # after Fizgig: MiniMax-H3-Image's fine-tune preset (families/minimax_image.py ft_learning_rate=5e-5, Adafactor): its pod
 # test (53-photo person set, 0.25 MP) found 3e-5 kept quality but barely moved the face by epoch 6. Untested here.
 H3_IMAGE_FINETUNE_LR = 5e-5
+# Ideogram 4.6's character LoRA rate (since 4.147.0): the community's best real-person runs and Ideogram's own recipe
+# (AdamW at 1e-5, rank 128); the start check does not warn about it on that model. Untested here.
+IDEO46_CHARACTER_LR = 1e-5
+# FLUX.2 Klein's full fine-tune rate (since 4.148.0): the community's Klein fine-tunes learned at 1e-6 (slowly: about
+# 25k steps for 250 pictures) and failed at 1e-5 (OneTrainer's maintainer); 2e-6 lies between. Untested here.
+KLEIN2_FINETUNE_LR = 2e-6
 # after Fizgig's Style presets: CAME at a fixed 5e-5 on these models (his test on an 8-picture papercut style set; the
 # per-family evidence is in the text below). Z-Image Base is the exception: it keeps Muon at 1.5e-4. Untested here.
 STYLE_CAME_LR = 5e-5
@@ -483,10 +499,55 @@ STYLE_CAME_EVIDENCE = {
     "minimax_h3": "on MiniMax H3 (video) CAME brought people into the style by epoch 20 where Automagic v3 left them "
                   "nearly photographic",
 }
+# Style LoRA step ranges per model, from trained-and-reported runs in the training community's Discord logs (banodoco,
+# AI Toolkit, OneTrainer; up to 2026-12-12). The wizard's usual 100 epochs is kept inside (low, high): most image
+# models picked their best style checkpoint well before 4000 steps, video models needed far more. Not measured in RulZ
+# AI Trainer. key: arch name ("zimage_base" / "zimage_turbo" for Z-Image's two variants)
+STYLE_STEPS = {
+    "krea2": (1000, 1500, "community runs on Krea 2 kept a style at 1000-1500 steps: an anime style was the keeper at "
+                          "1500 and over-cooked at 3500, a Moebius style was picked at 1050-1200, a game style worked "
+                          "at 750 and overfit by 3000 (several people, with pictures)"),
+    "moss_image": (1000, 2000, "community runs on MOSS-Image had most styles in about 1000 steps; a 650-picture style set "
+                               "was almost burnt by 1500, while a subtle photo look was still under-baked at 3000"),
+    "fibo2": (400, 800, "community runs on FIBO 2 converged at about 300-500 steps, and a 20-picture set was "
+                        "overtrained by 500 (two people)"),
+    "ideogram4": (1000, 3000, "community runs on Ideogram 4: a 10-picture style showed by 250-750 steps, a captionless "
+                              "one burnt by 1750, and a 48-picture style's best checkpoint was 3000"),
+    "zimage_turbo": (1000, 2500, "community runs on Z-Image Turbo used 1250-3000 steps for 30-60 pictures; one style "
+                                 "was good at 2250 and ruined by 2750"),
+    "zimage_base": (2000, 6000, "community runs on Z-Image Base converged slowly: one style trainer's runs (a month "
+                                "of A/B tests) needed far more steps than Turbo and picked the best of many "
+                                "checkpoints; another's style looked good by epoch 5 of 25 on 100 pictures"),
+    "ltx2": (4000, 10000, "community runs on LTX-2 / 2.3 picked a style up at 2000-5000 steps but needed 10000-20000 "
+                          "for the whole style on a 600-clip set; a 60-picture style learned nothing in 3000. Trained "
+                          "on pictures alone, more steps also means less motion"),
+    "ltx25": (4000, 10000, "LTX-2.3's community numbers (LTX-2.5 has none yet): a style picked up at 2000-5000 steps, "
+                           "the whole style took 10000-20000 on a 600-clip set; on pictures alone, more steps means "
+                           "less motion"),
+}
+# What the same logs say about object LoRAs per model: there is no trained-and-reported object recipe for any model,
+# so these are notes on the steps' reason, not other values
+OBJECT_NOTES = {
+    "krea2": "Community: objects Krea 2 already knows converged in 1000 steps or fewer; one meant for variety (many "
+             "different vases) collapsed to a single design",
+    "flux3_klein": "Community: styles and concepts train well on FLUX 3 Klein, objects (cars, products) are quite "
+                   "difficult; judge the early samples",
+    "flux2_klein": "Community: two car LoRAs on FLUX.2 Klein stayed warped or missed the paint after 5000-7000 steps; "
+                   "judge the early samples",
+    "flux2_klein4b": "Community (on the 9B): two car LoRAs on FLUX.2 Klein stayed warped or missed the paint after "
+                     "5000-7000 steps; judge the early samples",
+    "zimage": "Community: object LoRAs on Z-Image Base were poor (a car) or stalled at about 70%, and no setting is "
+              "known to fix it yet; an outfit learned only from photos of it on different people",
+    "ideogram4": "Community: a car LoRA on Ideogram 4 had 90% of its detail by 500 steps",
+    "ltx2": "Community: a product LoRA on LTX-2 needs varied photos of it, not one shoot, and fine label text is not "
+            "reproduced",
+    "ltx25": "Community (on LTX-2): a product LoRA needs varied photos of it, not one shoot, and fine label text is "
+             "not reproduced",
+}
 STYLE_CAME_FAMILIES = ("moss_image", "anima", "qwen_image21", "flux3_klein", "krea2", "zimage", "sdxl",
                        "minimax_h3_image", "minimax_h3")
-STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (what this Wizard picked "
-                     "for a style before), and CAME has not run on a real model in RulZ AI Trainer yet")
+STYLE_CAME_CAVEAT = ("; Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the pick for a style "
+                     "before), and CAME has not run on a real model in RulZ AI Trainer yet")
 
 
 def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict], data: dict | None,
@@ -522,6 +583,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                             cfg.transformer_file if cfg.model_source == "files" and cfg.transformer_file
                                             else cfg.model_path) == "turbo"
     zi_note = " (Fizgig's measurement, not RulZ's)"
+    mgit = cfg.arch_name() == "ostris_mgit"
+    mg_note = " (ai-toolkit's Ostris MGIT default: it trained a face here, but other values were not measured against it)"
     anima = cfg.arch_name() == "anima"
     an_note = " (Fizgig's Anima preset: community values, not yet measured by him or by RulZ)"
     anima_big = anima and config_blocks(cfg) > 28  # the community's 2.9B: no Turbo exists, previews render on itself
@@ -554,6 +617,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["transformer_quant"] = ("auto", "SDXL's 2.6B UNet (about 5 GB) trains in bf16 as it is; int8 or int8_convrot "
                                           "would cut it to about 3 GB if a card is short (nvfp4 is not available)")
         r["text_encoder_quant"] = ("auto", "the two CLIP text encoders are about 1.6 GB together: no need to shrink them")
+    elif mgit:
+        r["transformer_quant"] = ("auto", "Ostris MGIT (the 17 GB file is bf16; its 36 blocks are 13.9 GB of that) picks "
+                                          "for the memory it runs in: bf16 from 22 GB, int8 from 14 GB, else nvfp4. "
+                                          "Measured peaks at 1 MP, rank 16: 19.2, 12.2 and 9.2 GB. Only the blocks' "
+                                          "linears are quantized")
+        r["text_encoder_quant"] = ("auto", "the text side is the model's own word table (1.2 GB), read from the file and "
+                                           "kept on the CPU: nothing to shrink")
     elif cfg.model_source == "files":
         r["transformer_quant"] = ("auto", "keeps the format of your file (a ComfyUI int8 or nvfp4 file stays quantized)")
         r["text_encoder_quant"] = ("auto", "keeps the format of your file")
@@ -657,7 +727,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         reason = f"half of your images are under {med:.2f} MP; training above their size only upscales them"
     if qwen and target >= 0.5:
         target, reason = 0.5, ("Fizgig's sweet spot for Qwen-Image 2.1: quicker than 1 MP, and a LoRA pulls less of the "
-                               "model's sharpness toward the photos'")
+                               "model's sharpness toward the photos'"
+                               + ("; community character trainers instead credit mixed 512 + 768 + 1024 buckets "
+                                  "(three people; 2048 alone failed), which Fizgig's measurement was not compared "
+                                  "with" if character else ""))
     if zimage and target >= 1.0:
         reason += ("; Fizgig's Z-Image presets train at 0.5 MP (about 0.9 s a step at 1 MP), and 0.5 MP uses less "
                    "memory than the 1 MP the memory figures here are for")
@@ -677,12 +750,10 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                       "in RulZ AI Trainer; 0.5 MP stands in for 768 px)"
                       + (f"; sizes above your photos' {data['median_mp']:.2f} MP are left out"
                          if data and data.get("median_mp") and data["median_mp"] < 0.9 else ""))
-    if ideo46_character:  # 512-768 px buckets (0.25-0.5 MP), capped at the photos' size by the rule above
-        sizes = [mp for mp in (0.25, 0.5) if mp <= target + 1e-9] or [0.25]
-        reason = ("512 and 768 px buckets (0.25 and 0.5 MP) are a fast starting size for one person; Ideogram's "
-                  "own recipe trains larger. Not compared with larger buckets in RulZ AI Trainer yet"
-                  + (f"; sizes above your photos' {data['median_mp']:.2f} MP are left out"
-                     if data and data.get("median_mp") and data["median_mp"] < 0.9 else ""))
+    if ideo46_character and target >= 1.0:  # the generic 1 MP (a small card or small photos keep their pick)
+        reason = ("1024 px, as the best community Ideogram 4.6 characters trained (two \"dead on\" real-person runs at "
+                  "1024 only); 512 alone was called terrible, and 512+768+1024 reached 80%+ face matches. Not "
+                  "compared in RulZ AI Trainer")
     r["resolutions"] = (sizes, reason)
     r["enable_buckets"] = (True, "keeps every image's aspect ratio instead of cropping it square")
     if character:
@@ -716,16 +787,21 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         n_out = (data or {}).get("outliers") or 0
         r["look_warmup"] = (bool(n_out), f"{n_out} pictures are under the look filter's fence: they stay in the "
                                          "dataset but start at a lower loss weight" if n_out else
-                            "no outliers in the saved look scans (scan on the Dataset tab, Look consistency filter)")
+                            "no outliers in the saved look scans (the dataset's Look consistency filter)")
         subject = cfg.trigger_word or any(sp.trigger for sp in cfg.dataset_specs())
-        if subject and krea and cfg.network_type == "oft":
+        if mgit:
+            r["isolation"] = (False, "Isolation's trigger-free pass is held against the model by its noise levels, and "
+                                     "Ostris MGIT has none (it hides picture codes and guesses them), so it is refused "
+                                     "while DOP weight is above 0; off here to keep the defaults clean (set DOP weight "
+                                     "to 0 to use Isolation's pairs)")
+        elif subject and krea and cfg.network_type == "oft":
             r["isolation"] = (False, "with OFT on Krea 2 it added no likeness and went over the copy limit (one seed); "
                                      "turn it on if other people in your pictures pick up the subject's face")
         else:
             r["isolation"] = (bool(subject), "keeps the subject's face off other people (Fizgig: strangers reading as "
                                              "the subject 48 of 50 -> 0 of 50); about 1.5-2x the training time, and "
                                              "watch for memorised photos" if subject else
-                              "needs a trigger word to isolate (Start page)")
+                              "needs a trigger word to isolate")
     # training
     n = (data or {}).get("images") or 0
     if n:
@@ -748,7 +824,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                              + (f", plus about {int(items * crops)} close-up crops" if crops else "")
                              + ("; the likeness probes can stop it earlier" if character else ""))
     else:
-        r["steps"] = (2000, "a good start; check your photos (Photos page) for a number that fits it")
+        r["steps"] = (2000, "a good start; check your photos for a number that fits it")
     if klein and n:
         steps = int(min(4000, max(1000, round(per_epoch * 200, -2))))
         r["steps"] = (steps, "BFL's FLUX 3 Klein recipe: 4000 steps for 20 images, about 200 epochs; here "
@@ -766,7 +842,52 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                           "compare several checkpoints (not compared in RulZ AI Trainer)")
         else:
             r["steps"] = (4000, "community reports: about 200 steps per picture, 3000 to 8000 in all; check your photos "
-                                "(Photos page) for a number that fits. Tattoos and fine marks needed 5500-7000")
+                                "for a number that fits. Tattoos and fine marks needed 5500-7000")
+    if ideo46_character:  # at 1e-5 the community's best characters ran 5000-6500 steps without overbaking
+        if n:
+            steps = int(min(7000, max(4000, round(per_epoch * 150, -2))))
+            r["steps"] = (steps, "community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at "
+                                 f"6500; here {epochs_reason(steps, per_epoch, 150, per_step)} ({n} images), 4000 to "
+                                 "7000. The likeness probes can stop it earlier")
+        else:
+            r["steps"] = (5000, "community runs on Ideogram 4.6 at 1e-5: no overbaking at 5000 steps, \"dead on\" at "
+                                "6500")
+    if character and zimage and not zi_turbo and not cfg.finetune:
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". Z-Image Base learns a face slowly: community runs at 1e-4 "
+                                                     "needed 4000-5000 steps for 30 pictures, and a Base LoRA needs "
+                                                     "about 1.5-2x strength on Turbo (train Turbo-bound LoRAs on "
+                                                     "Turbo, with its adapter)")
+    if character and cfg.arch_name() == "minimax_h3":
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". On H3, Ref2VA learned a face far better than FL2VA from the "
+                                                     "same data (about 99% at 50 epochs); photos teach the face and "
+                                                     "video clips the voice, and many photos in a voice run lost the "
+                                                     "voice (community runs)")
+    if character and klein:
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". Community: at the same settings FLUX 3 Klein learned a "
+                                                     "person's identity less well than FLUX.2 Klein (several people), "
+                                                     "and a Base-trained LoRA transfers less well to the distilled "
+                                                     "model")
+    style_key = ("zimage_turbo" if zi_turbo else "zimage_base") if zimage else cfg.arch_name()
+    if goal == "style" and not cfg.finetune and style_key in STYLE_STEPS:
+        lo, hi, why = STYLE_STEPS[style_key]
+        if n:
+            steps = int(min(hi, max(lo, round(per_epoch * 100, -2))))
+            r["steps"] = (steps, f"{why}; here {epochs_reason(steps, per_epoch, 100, per_step)} ({n} images). Not "
+                                 "measured in RulZ AI Trainer: compare the checkpoints' samples")
+        else:
+            r["steps"] = ((lo + hi) // 2 // 100 * 100, f"{why}. Not measured in RulZ AI Trainer: compare the "
+                                                       "checkpoints' samples")
+    if goal == "object" and not cfg.finetune and cfg.arch_name() in OBJECT_NOTES:
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". " + OBJECT_NOTES[cfg.arch_name()])
+    if moss and goal in ("style", "object") and "sft" in (cfg.model_path or "").lower():
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". Train on MOSS-Image Base, not SFT: community style LoRAs "
+                                                     "trained on SFT turned to a mess by about 500 steps where the "
+                                                     "same run on Base had the style by 1500, and Base-trained LoRAs "
+                                                     "work on SFT too (several people)")
+    if cfg.arch_name() == "minimax_h3" and goal == "style":
+        r["steps"] = (r["steps"][0], r["steps"][1] + ". A style trained on pictures alone learns the look but kills "
+                                                     "the motion on H3 (two people, whatever the optimizer, rank or "
+                                                     "adapter): put some video clips of the style in")
     if cfg.finetune:
         r["learning_rate"] = (1e-5, "a full fine-tune needs about a tenth of a LoRA's rate (Fizgig's measured 1e-5)")
         r["optimizer"] = ("adafactor", "Fizgig's measured optimizer for a fine-tune: a much smaller state than AdamW")
@@ -782,6 +903,15 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                   "(its preset, with Adafactor). Not tested in RulZ AI Trainer yet")
             r["optimizer"] = ("adafactor", "Adafactor, as Fizgig's MiniMax H3 Image Fine-tune preset: a much smaller "
                                            "state than AdamW")
+        if cfg.arch_name() in ("flux2_klein", "flux2_klein4b"):
+            r["learning_rate"] = (KLEIN2_FINETUNE_LR, "community fine-tunes of FLUX.2 Klein: OneTrainer's maintainer "
+                                  "found a full fine-tune learns at 1e-6 and fails at 1e-5, and a 9B fine-tune at 1e-6 "
+                                  "needed about 25k steps for 250 pictures (200 epochs); 2e-6 lies between. Not tested "
+                                  "in RulZ AI Trainer yet; the likeness probes stop it if it overcooks")
+        if cfg.arch_name() == "minimax_h3":
+            r["learning_rate"] = (1e-5, "Fizgig's measured fine-tune rate (1e-5). On H3 this is no lower than "
+                                        "community LoRAs, which trained at 1e-5 to 5e-5: the CFG-distilled model "
+                                        "loses its distillation fast at higher rates")
     else:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory")
         if cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE:  # it sets its own rate per layer type
@@ -802,14 +932,26 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             if zimage and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's Z-Image LoRA recipe: 1e-4 to 2e-4 at rank 16 (ai-toolkit also "
                                             "uses 1e-4; OneTrainer's 3e-4 is for rank 16 with alpha 1)" + zi_note)
+                if character and not zi_turbo:
+                    r["learning_rate"] = (2e-4, "the top of Fizgig's Z-Image range (1e-4 to 2e-4 at rank 16): on Base "
+                                                "at least eight community trainers found 1e-4 never locked a face on "
+                                                "or needed 1.5-3x strength, and the fixes all trained harder (higher "
+                                                "rates, more steps). Not compared in RulZ AI Trainer")
             if klein2 and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\")" + k2_note)
-            if ideo46 and cfg.network_type == "lora":
+            if ideo46_character and cfg.network_type == "lora":
+                r["learning_rate"] = (IDEO46_CHARACTER_LR, "community runs on Ideogram 4.6: AdamW8bit at 1e-4 \"burns/distorts the "
+                                            "character very quickly\"; the best real-person LoRA trained AdamW at 1e-5, "
+                                            "rank 128, as Ideogram's own recipe (no overbaking at 5000 steps). Not "
+                                            "tested in RulZ AI Trainer yet")
+            elif ideo46 and cfg.network_type == "lora":
                 r["learning_rate"] = (1e-4, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 at 1e-4 to 2e-4: "
                                             "the low end. Ideogram's own recipe is AdamW at 1e-5 with batch 48 on 8 "
                                             "GPUs. Not tested in RulZ AI Trainer yet")
         r["network_type"] = ("oft", "14 to 15 points over a plain LoRA on two seeds of one small set, face and body; "
-                                    "loads in ComfyUI, not diffusers; not tested with the identity recipe's extras"
+                                    "loads in ComfyUI, not diffusers; not tested with the identity recipe's extras. "
+                                    "Community OFT characters on Krea 2 were trained and used on Raw: one trainer "
+                                    "found OFT breaks Krea 2 Turbo"
                              ) if character and krea else (
                              "lora", "reached likeness much sooner than LoKr in RulZ AI Trainer's tests so far, and "
                                      "loads everywhere (ComfyUI and diffusers)")
@@ -818,7 +960,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif cfg.network_type == "lora":
             rank = 32 if goal in ("style", "character") else 16
             r["lora_rank"] = (rank, "styles carry a lot of varied detail" if goal == "style" else
-                              "the wizard's default for a person: room for a face's detail" if goal == "character"
+                              "the usual pick for a person: room for a face's detail" if goal == "character"
                               else "plenty for a concept; higher ranks mostly add file size")
             if qwen:
                 rank = 16 if goal == "style" else 8
@@ -831,6 +973,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
             if klein:
                 rank = 32
                 r["lora_rank"] = (rank, "BFL's FLUX 3 Klein recipe: rank 32, alpha 32")
+            if mgit:
+                rank = 16
+                r["lora_rank"] = (rank, "ai-toolkit's template rank for Ostris MGIT is 16, alpha 16" + mg_note)
             if zimage:
                 rank = 16
                 r["lora_rank"] = (rank, "Fizgig's and OneTrainer's Z-Image rank 16 (ai-toolkit uses 32), alpha 16"
@@ -839,11 +984,35 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                 rank = 16
                 r["lora_rank"] = (rank, "Fizgig's Klein 9B full-model recipe (\"Old Reliable\"): rank 16, alpha 16"
                                   + k2_note)
-            if ideo46:
+            if ideo46_character:
+                rank = 128
+                r["lora_rank"] = (rank, "community runs on Ideogram 4.6: three trainers' characters used rank 128 (two "
+                                        "\"dead on\" at 5000-6500 steps; rank 32-64 got about 40% for another), as "
+                                        "Ideogram's own recipe trains 128-256; alpha 128. A file of about 0.8 GB. Not "
+                                        "tested in RulZ AI Trainer yet")
+            elif ideo46:
                 rank = 16
                 r["lora_rank"] = (rank, "Fizgig's tested Fast preset for Ideogram 4.6 used rank 16 (Ideogram's own "
                                         "recipe is rank 256 on 8 GPUs, batch 48); alpha 16. Not tested in RulZ AI "
                                         "Trainer yet")
+            if goal == "style" and zimage and not zi_turbo:
+                rank = 64
+                r["lora_rank"] = (rank, "community runs on Z-Image Base: a style stalled at about 70-75% of the look "
+                                        "at rank 32 and below whatever the rate or steps, and reached about 95% at "
+                                        "rank 64 (one style trainer's month of A/B tests; another saw a concept stall "
+                                        "at 70% too). Fizgig's rank 16 is a character recipe. Not measured in RulZ AI "
+                                        "Trainer")
+            elif goal == "style" and cfg.arch_name() == "ltx2":
+                rank = 64
+                r["lora_rank"] = (rank, "community runs on LTX-2.3: rank 64 greatly improved the washed-out colours of "
+                                        "rank-32 style LoRAs, and is the trainers' safe pick on 2.3")
+            elif goal == "style" and moss:
+                r["lora_rank"] = (rank, "community runs on MOSS-Image: the best-specified style LoRA was rank 32, and a "
+                                        "rank-32 LoRA beat LoKr factor 4 on style sets under about 40 pictures (LoKr "
+                                        "won above about 70)")
+            elif goal == "style" and sdxl:
+                r["lora_rank"] = (rank, "SDXL trainers use a higher rank for a style than for a person: 32 for a style "
+                                        "against 4-8 for a face (community reports)")
             r["lora_alpha"] = (float(rank), "alpha equal to rank keeps the adapter's scale at 1")
     if anima and not cfg.finetune:
         if goal != "style":  # (a style's optimizer and rate are the Style goal's CAME pick, set further down)
@@ -884,8 +1053,18 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif goal == "style":
             r["optimizer"] = ("adamw8bit", "AdamW learned a style on Ideogram 4 where Automagic 3 did not (one "
                                            "community report)")
-            r["learning_rate"] = (8e-5, "community reports: AdamW8bit 5e-5 to 8e-5; 2e-4 destroyed a model by step 1500")
-    if ideo46 and not cfg.finetune:
+            r["learning_rate"] = (5e-5, "community reports: AdamW8bit 5e-5 to 8e-5, and the trainers with the most "
+                                        "Ideogram 4 runs start a style at 5e-5 (1e-4 burnt characters, 2e-4 destroyed a "
+                                        "model by step 1500)")
+        elif goal == "object" and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE:  # (they set their own rate)
+            r["learning_rate"] = (5e-5, "community reports on Ideogram 4: 1e-4 is borderline (it burnt characters) and "
+                                        "2e-4 destroyed a model by step 1500, so an object starts at 5e-5 too; a car "
+                                        "LoRA had 90% of its detail by 500 steps")
+    if ideo46_character and (vram is None or vram >= 22):  # (a 24 GB card reports a little under 24)
+        r["optimizer"] = ("adamw", "plain AdamW (not 8-bit), as Ideogram's 4.6 recipe and the best community "
+                                   "character run trained at 1e-5 (8-bit state rounds such small steps more); it "
+                                   "takes more memory, so a card under 22 GB keeps adamw8bit. Not tested in RulZ AI Trainer yet")
+    elif ideo46 and not cfg.finetune:
         r["optimizer"] = ("adamw8bit", "AdamW with 8-bit state, as Ideogram's recipe uses AdamW and Fizgig's Fast preset "
                                        "trained Ideogram 4.6 at 1e-4 to 2e-4; not tested in RulZ AI Trainer yet")
     if moss and not cfg.finetune and cfg.optimizer not in AUTOMAGIC:  # AdamW-style decay: a fine-tune has none
@@ -895,6 +1074,12 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["timestep_sampling"] = ("reference", "logit-normal timesteps, unshifted: what diffusion-pipe, sd-scripts and "
                                                "Fizgig train Anima on (the shift of 3 is the sampler's only)")
         r["timestep_shift"] = (1.0, "leave it at 1: this setting would be applied on top of the reference draw")
+    elif mgit:
+        r["timestep_sampling"] = ("reference", "ostris' own recipe for Ostris MGIT: the share of picture codes hidden is "
+                                               "drawn evenly, and now and then (First-step chance, 10%) every code is "
+                                               "hidden, as in generation's first step" + mg_note)
+        r["timestep_shift"] = (1.0, "leave it at 1: the reference draw is the model's own (ai-toolkit trains it with "
+                                    "shift 1)")
     elif ideo46:
         r["timestep_sampling"] = ("reference", "Ideogram's official 4.6 recipe (diffusers' trainer): logit-normal, mean 1 "
                                                "shifted by the picture's size, std 1. Not compared with other "
@@ -903,7 +1088,13 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                     "this setting would be applied on top of it")
     elif goal == "style":
         r["timestep_sampling"] = ("logsnr", "spends most steps at very high noise, where an art style is learned "
-                                            "(the style-friendly sampler)")
+                                            "(the style-friendly sampler)"
+                                  + ("; on MOSS-Image a high-noise bias was the key to a style for three community "
+                                     "trainers (one style set with very uneven compositions morphed with it: try "
+                                     "logit_normal then)" if moss else
+                                     "; on FLUX.2 Klein styles learned much faster with a higher timestep shift "
+                                     "(shift 5.5 against 1 on one style; about 50 runs at shift 1 never got there, "
+                                     "shift 3 fixed it), which tilts the same way" if klein2 else ""))
     elif sdxl:
         r["timestep_sampling"] = ("reference", "the model's own uniform DDPM timesteps, as OneTrainer, ai-toolkit and "
                                                "Fizgig train SDXL (logit-normal draws noise levels it was not trained on)")
@@ -995,6 +1186,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     r["lora_ema"] = (0.98, "measured by Fizgig: 5 likeness points above no average late in a run, with half the swing "
                            "between checkpoints; longer averages (0.995) lag behind")
     r["sample_every"] = (every, "a sample set at every checkpoint shows which one to keep")
+    # these are step counts: where the user counts that interval in epochs, no suggestion is made
+    if cfg.save_every_unit == "epochs":
+        r.pop("save_every", None)
+    if cfg.sample_every_unit == "epochs":
+        r.pop("sample_every", None)
     fam = cfg.arch_name()
     if krea_turbo:
         r["sample_steps"] = (8, "Krea 2 Turbo is an 8-step distill")
@@ -1012,6 +1208,11 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_steps"] = (20, "the community finds 16-20 steps enough on Anima (the card: 30-50)")
         r["sample_cfg"] = (4.5, "about 4.5: below 2 washes out, above about 7 oversaturates (Fizgig); the card says 4-5, "
                                 "with its negative prompt")
+    elif mgit:
+        steps, guidance = ARCH_FULL_SAMPLE["ostris_mgit"]
+        r["sample_steps"] = (steps, "ai-toolkit's Ostris MGIT preview setting: 30 steps (it fills in the picture's "
+                                    "codes over the steps)")
+        r["sample_cfg"] = (guidance, "ai-toolkit's Ostris MGIT guidance 3.5 (CFG 1 would be guidance off)")
     elif zimage and zi_turbo:
         r["sample_steps"] = (8, "Z-Image Turbo is an 8-step distill (shift 3)")
         r["sample_cfg"] = (1.0, "Turbo samples without guidance")
@@ -1090,6 +1291,9 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     elif anima_big:
         r["sample_model_path"] = ("", "Anima 2.9B has no Turbo: previews render on 2.9B itself (a 28-block Turbo cannot "
                                       "carry a 40-block LoRA)")
+    if mgit:
+        r["turbo_mode"] = ("none", "Ostris MGIT has no turbo LoRA: previews and probes render on the model itself, 30 "
+                                   "steps at CFG 3.5")
     if ideo:
         r["turbo_mode"] = ("none", "community reports: Ideogram 4's turbo LoRA at CFG 1 wrecks character LoRAs, so "
                                    "previews and probes render the full 20 steps at guidance 7. The guidance pass "
@@ -1101,7 +1305,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
                                       "layer 22 in the negative branch while sampling strips that likeness (community "
                                       "report). Only acts with guidance above 1, i.e. without the turbo LoRA")
     if character:
-        r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
+        if cfg.probe_every_unit != "epochs":  # (25 is a step count)
+            r["probe_every"] = (25, "frequent quick checks give the best-checkpoint and early-stop decisions enough points")
         if turbo_lora_applies(cfg) or cfg.samples_on_distilled_model() or anima_turbo:
             r["probe_steps"] = (r["sample_steps"][0], "fast probes with the turbo model" if (cfg.samples_on_distilled_model() or anima_turbo)
                                 else "fast probes with the turbo LoRA")
@@ -1392,7 +1597,11 @@ MODEL_WIZARD_AUTO = {"moss_image": ("timestep_sampling", "timestep_shift", "weig
                      # official reference timesteps, AdamW8bit at 1e-4 (listed even though it is the wizard's basics: a
                      # goal recipe or the previous family may have put another optimizer in the form)
                      "ideogram46": ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling",
-                                    "timestep_shift")}
+                                    "timestep_shift"),
+                     # Ostris MGIT (ai-toolkit's values): rank 16 / alpha 16, AdamW8bit at 1e-4 and the
+                     # ostris timestep recipe (a draw of the share of hidden codes: "reference"), no turbo LoRA
+                     "ostris_mgit": ("lora_rank", "lora_alpha", "optimizer", "learning_rate", "timestep_sampling",
+                                     "timestep_shift")}
 MODEL_AUTO_OFF = {"timestep_sampling": "logit_normal",  # the identity recipe's, back after leaving the family
                   "timestep_shift": TrainConfig.timestep_shift, "weight_decay": TrainConfig.weight_decay,
                   "sample_skip_layer": TrainConfig.sample_skip_layer,
@@ -1571,7 +1780,7 @@ EXPERIMENTS = [
                "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
                "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
-               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Wizard's Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
      "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
@@ -1685,7 +1894,7 @@ EXPERIMENTS = [
      "control": "switch", "evidence": "untested",
      "short": "Starts small and moves to a higher resolution when likeness stalls.",
      "what": "Trains at the lowest of the run's resolutions first and moves up when the likeness score stops "
-             "improving (pick two or more resolutions under Advanced on the Photos page).",
+             "improving (pick two or more resolutions for the dataset).",
      "tested": "Not settled: one run on one small Krea 2 set stalled at 0.25 MP until step 1600, so most of it was a "
                "plain run. Nothing clearly moved after 0.5 MP began, and steps took twice as long.",
      "cost": "Needs the likeness probes; it replaces the early stop. Not in a race."},
@@ -1718,12 +1927,14 @@ EXPERIMENTS = [
      "cost": "No extra model calls, except one more forward pass a step while the background prior acts. Needs "
              "MediaPipe for the parts maps. Not in a configuration race, not with Hull's region gains."},
     {"key": "holdout_images", "group": "Likeness boosters", "title": "Held-out photos", "off": 0,
-     "control": "number", "precision": 0, "hint": "0 = none; 2 or 3 of a set of 20 or more", "evidence": "tool",
+     "control": "number", "precision": 0, "hint": "0 = none; 2 or 3 of a set of 20 or more (or set a percentage, Or hold out N% of photos, instead)",
+     "evidence": "tool", "on": lambda wz: wz.w["holdout_images"].value or wz.w["holdout_percent"].value,
+     "also_off": {"holdout_percent": 0.0},
      "short": "Keeps a few photos out of training to see what was learned of the person, not of the photos.",
      "what": "N photos, spread evenly through the set by file name, never train. Once an epoch the model is run on "
              "them at three fixed noise levels, and how much of their face, hair, skin, clothes and background error "
              "is gone is compared with the same reading on the training pictures. Learning that shows on unseen "
-             "photos is the subject; the gap is memorising. The Train tab can also keep a checkpoint at the best "
+             "photos is the subject; the gap is memorising. A run can also keep a checkpoint at the best "
              "held-out score, stop on it, and let region steering act on the gap.",
      "tested": "Measured on four Qwen-Image 2.1 fine-tune runs with 3 photos held out. The held-out reading peaked at "
                "step 944 of 2000 and then fell while the training pictures kept improving, in step with FaceNet on the "
@@ -1731,15 +1942,15 @@ EXPERIMENTS = [
                "of each other, where their probe scores differed by 10. The steering rule that acts on the gap "
                "changed nothing.",
      "cost": "The held-out photos do not train. 3 forward passes per held-out photo per sweep, plus the same per "
-             "training picture swept. Needs at least 10 photos and MediaPipe. Not in a race, not with the "
-             "resolution step-up."},
+             "training picture swept. Needs at least 10 photos and MediaPipe. Not in a race; with the "
+             "resolution step-up only when Step up on the held-out photos is on."},
     {"key": "region_class_weights", "group": "Likeness boosters", "title": "Region class weights", "off": "",
      "control": "text", "hint": "empty = off; face=3, hair=1.5, skin=1.5, clothes=0.5, background=0.3",
      "evidence": "worse",
      "when": lambda wz: not wz.w["region_weights"].value or bool((wz.w["region_class_weights"].value or "").strip()),
      "short": "One fixed loss weight each for the face, hair, skin, clothes and background. Not together with "
-              "Region-weighted loss: this extra only shows while that is off (the recipe has it on; switch it off on "
-              "the Train tab).",
+              "Region-weighted loss: this extra only shows while that is off (the recipe has it on; switch it off "
+              "first).",
      "what": "Weights the training loss by what each part of a picture shows, for the whole run: the picture is "
              "split into face, hair, skin, clothes and background, and each takes the weight given here (1 when "
              "left out, 0 to mask it out), rescaled to mean 1 per picture. The plain alternative to region steering.",
@@ -2290,11 +2501,15 @@ class Guide:
         return self.model_auto_applied.get(ex["key"], ex["off"])
 
     def experiment_on(self, ex: dict) -> bool:
+        if ex.get("on"):  # an extra with a second control that turns it on too (held-out photos: a number or a percentage)
+            return bool(ex["on"](self))
         return not _same(self.w[ex["key"]].value, self.experiment_off(ex))
 
     def experiments_off(self):
         for ex in EXPERIMENTS:
             self.put(ex["key"], self.experiment_off(ex))
+            for key, value in (ex.get("also_off") or {}).items():
+                self.put(key, value)
 
     def extras_answer(self, yes: bool, quiet: bool = False):
         self.extras_yes = yes

@@ -452,6 +452,19 @@ def test_tree_listing_leaves_out_states_remote_render_hidden_and_parts(inst):
     assert run_agent(remote, "files", "run1", "--what", "tree", "--what", "logs")[0] == 1
 
 
+def test_sample_clips_are_listed_with_the_sample_pictures(inst):
+    job = inst / "output" / "run1"
+    for rel in ("samples/step000100_0.mp4", "samples/step000100_1.png", "samples/note.txt", "probes/step000100_0.mp4",
+                "probes/step000100_0.png"):
+        f = job / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+    (job / "status.json").write_text("{}")
+    code, data, _ = run_agent(FakeRemote(inst), "files", "run1", "--what", "samples", "--what", "probes")
+    assert code == 0 and sorted(f["path"] for f in data["files"]) == [
+        "run1/probes/step000100_0.png", "run1/samples/step000100_0.mp4", "run1/samples/step000100_1.png"]
+
+
 def test_jobs_all_lists_every_job_folder_without_a_limit(inst):
     for i in range(130):
         d = inst / "output" / f"job{i:03d}"

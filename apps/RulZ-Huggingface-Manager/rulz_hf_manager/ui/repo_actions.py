@@ -9,7 +9,7 @@ from typing import Any
 from nicegui import run, ui
 
 from .. import hub
-from .common import browse_url, confirm, notify_error, notify_ok, prompt
+from .common import await_dialog, browse_url, confirm, notify_error, notify_ok, prompt
 
 
 async def _done(on_done: Callable[..., Any] | None, *args: Any) -> None:
@@ -54,6 +54,9 @@ async def create_dialog(namespaces: list[str], default_namespace: str = '', defa
             try:
                 await run.io_bound(hub.create_repo, kind.value, repo_id, private.value, sdk.value)
             except Exception as e:  # noqa: BLE001
+                if dialog.is_deleted:  # closed while creating: nothing to show the error in
+                    notify_error(e)
+                    return
                 error.text = hub.friendly_error(e)
                 btn.props(remove='loading')
                 return
@@ -64,7 +67,7 @@ async def create_dialog(namespaces: list[str], default_namespace: str = '', defa
         with ui.row().classes('w-full justify-end gap-2'):
             ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
             btn = ui.button('Create', icon='add', on_click=create)
-    await dialog
+    await await_dialog(dialog)
 
 
 async def rename_dialog(kind: str, repo_id: str, on_done: Callable[[str], None] | None = None) -> None:

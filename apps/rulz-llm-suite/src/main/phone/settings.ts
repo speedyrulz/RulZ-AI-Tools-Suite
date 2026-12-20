@@ -13,6 +13,7 @@ export function settingsForRenderer(s: AppSettings): AppSettings {
  * and makes the first code). The port is allowed; the caller restarts phone access when it changes.
  */
 export function settingsPatchFromRenderer(patch: Partial<AppSettings>): Partial<AppSettings> {
-  const { phoneToken: _token, phoneEnabled: _enabled, ...rest } = patch
+  // The llama.cpp updater's records are main's alone (src/main/engine/updater.ts).
+  const { phoneToken: _token, phoneEnabled: _enabled, engineBuilds: _builds, previousEngineDir: _previous, ...rest } = patch
   return rest
 }

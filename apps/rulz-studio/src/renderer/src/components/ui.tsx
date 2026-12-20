@@ -242,17 +242,20 @@ export function Switch({
 export function Checkbox({
   checked,
   onChange,
-  children
+  children,
+  disabled
 }: {
   checked: boolean
   onChange: (v: boolean) => void
   children: ReactNode
+  disabled?: boolean
 }) {
   return (
-    <label className="flex cursor-pointer items-center gap-2 text-[13px] select-none">
+    <label className={cn('flex items-center gap-2 text-[13px] select-none', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
         className="size-[18px] shrink-0 rounded-[4px] accent-accent"
       />
@@ -265,15 +268,18 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
-  label
+  label,
+  stack = false
 }: {
   value: T
   options: { value: T; label: string; icon?: ReactNode }[]
   onChange: (v: T) => void
   label: string
+  /** One below the other, for choices too long for a row. */
+  stack?: boolean
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex gap-1 rounded-lg border border-border bg-panel p-1">
+    <div role="radiogroup" aria-label={label} className={cn('gap-1 rounded-lg border border-border bg-panel p-1', stack ? 'flex flex-col' : 'inline-flex')}>
       {options.map((o) => (
         <button
           key={o.value}
@@ -333,6 +339,13 @@ export function Dialog({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content
+          // A click on a Send to message (a LoRA arrived while this window is open) must not close this window
+          onInteractOutside={(e) => {
+            const target = e.target
+            if (target instanceof Element && target.closest('[data-send-notice]')) e.preventDefault()
+          }}
+          // the title names the dialog; a second, hidden description that repeats it would be read out twice
+          aria-describedby={undefined}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[92vh] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none',
             size === 'xl' ? 'w-[min(1180px,calc(100vw-32px))]' : 'w-[min(520px,calc(100vw-32px))]'
@@ -344,7 +357,6 @@ export function Dialog({
               <X size={16} />
             </DialogPrimitive.Close>
           </div>
-          <DialogPrimitive.Description className="sr-only">{typeof title === 'string' ? title : 'Dialog'}</DialogPrimitive.Description>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
           {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
         </DialogPrimitive.Content>

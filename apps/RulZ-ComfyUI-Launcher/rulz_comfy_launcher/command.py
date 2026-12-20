@@ -5,11 +5,14 @@ No Qt imports here, so this module can be unit-tested on its own.
 from __future__ import annotations
 
 import hashlib
+import json
+import ntpath
 import re
 import shlex
+import subprocess
 from dataclasses import dataclass
 
-from .model import GPU_AUTO, GPU_CPU, GPU_SELECT, OptionState, Profile
+from .model import GPU_AUTO, GPU_CPU, GPU_LEAST, GPU_SELECT, GpuRef, OptionState, Profile
 from .options import MANAGED_OPTIONS, Catalog, OptionSpec, unknown_spec
 
 LOG_PREFIX = "[launcher] "
@@ -27,6 +30,9 @@ EXIT_PORT_BUSY = 93
 EXIT_NO_SMI = 94
 EXIT_NO_GPU = 95
 EXIT_NO_PYTHON = 96
+# Only in the run script of a server that keeps running when the launcher closes (detachedrun.py): its pid
+# file could not be written, so ComfyUI was not started. A plain server may still end with 97 by itself.
+EXIT_NO_PIDFILE = 97
 
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The only forms that bash expands inside an environment value: $NAME and ${NAME}.
@@ -90,16 +96,74 @@ def quote_env_value(value: str) -> str:
     return '"' + "".join(out) + '"'
 
 
-def split_words(text: str) -> list[str]:
-    """Split like a shell does. Raises ValueError on an unclosed quote."""
+def split_words(text: str, windows: bool = False) -> list[str]:
+    """Split like a shell does. Raises ValueError on an unclosed quote.
+
+    ``windows``: Windows rules instead (``split_windows``), for a configuration that runs on Windows, where
+    ``D:\\out`` must keep its backslash."""
+    if windows:
+        return split_windows(text)
     return shlex.split(text, posix=True)
 
 
-def _safe_split(text: str) -> list[str]:
+def _safe_split(text: str, windows: bool = False) -> list[str]:
     try:
-        return split_words(text)
+        return split_words(text, windows)
     except ValueError:
         return text.split()
+
+
+_WIN_SPACE = " \t\r\n"
+
+
+def split_windows(text: str, strict: bool = True) -> list[str]:
+    """Split a Windows command line the way a program's C runtime does (CommandLineToArgvW rules for the
+    arguments): spaces separate words, double quotes group, a backslash is literal unless it comes before a
+    double quote (2n backslashes and a quote: n backslashes, and the quote groups; 2n+1: n backslashes and a
+    literal quote), and "" inside quotes is a literal quote. The result is what ``subprocess.list2cmdline``
+    hands back to the child unchanged. ``strict``: an unclosed quote raises ValueError."""
+    words: list[str] = []
+    i, n = 0, len(text)
+    while True:
+        while i < n and text[i] in _WIN_SPACE:
+            i += 1
+        if i >= n:
+            return words
+        word: list[str] = []
+        quoted = False
+        while i < n:
+            ch = text[i]
+            if ch == "\\":
+                j = i
+                while j < n and text[j] == "\\":
+                    j += 1
+                count = j - i
+                if j < n and text[j] == '"':
+                    word.append("\\" * (count // 2))
+                    if count % 2:
+                        word.append('"')
+                        i = j + 1
+                    else:
+                        i = j   # the quote groups; handled next
+                else:
+                    word.append("\\" * count)
+                    i = j
+                continue
+            if ch == '"':
+                if quoted and i + 1 < n and text[i + 1] == '"':
+                    word.append('"')
+                    i += 2
+                    continue
+                quoted = not quoted
+                i += 1
+                continue
+            if ch in _WIN_SPACE and not quoted:
+                break
+            word.append(ch)
+            i += 1
+        if quoted and strict:
+            raise ValueError("unclosed quote")
+        words.append("".join(word))
 
 
 # --------------------------------------------------------------------------
@@ -112,8 +176,8 @@ def _pair(name: str, value: str) -> list[str]:
     return [name, value]
 
 
-def option_args(spec: OptionSpec, state: OptionState) -> list[str]:
-    """The command line words for one enabled option."""
+def option_args(spec: OptionSpec, state: OptionState, windows: bool = False) -> list[str]:
+    """The command line words for one enabled option. ``windows``: values are split by Windows rules."""
     name = spec.name
     value = state.value.strip()
     if spec.kind == "flag":
@@ -121,13 +185,13 @@ def option_args(spec: OptionSpec, state: OptionState) -> list[str]:
     if spec.kind == "value":
         if spec.repeat:
             words = []
-            for token in _safe_split(value):
+            for token in _safe_split(value, windows):
                 words += _pair(name, token)
             return words
         return _pair(name, value)
     if spec.kind == "optional":
         return [name] if not value else _pair(name, value)
-    return [name, *_safe_split(value)]
+    return [name, *_safe_split(value, windows)]
 
 
 def head_args(profile: Profile) -> list[str]:
@@ -141,6 +205,7 @@ def head_args(profile: Profile) -> list[str]:
 def tail_args(profile: Profile, catalog: Catalog) -> list[str]:
     """Everything after the GPU selection: --cpu, the options, then extra arguments."""
     args: list[str] = []
+    windows = profile.is_windows
     if profile.gpu_mode == GPU_CPU:
         args.append("--cpu")
     for spec in catalog.options:
@@ -148,18 +213,36 @@ def tail_args(profile: Profile, catalog: Catalog) -> list[str]:
             continue
         state = profile.options.get(spec.name)
         if state and state.enabled:
-            args += option_args(spec, state)
+            args += option_args(spec, state, windows)
     for name in sorted(profile.options):
         state = profile.options[name]
         if state.enabled and catalog.get(name) is None and name not in MANAGED_OPTIONS:
-            args += option_args(unknown_spec(name, bool(state.value.strip())), state)
-    args += _safe_split(profile.extra_args)
+            args += option_args(unknown_spec(name, bool(state.value.strip())), state, windows)
+    args += _safe_split(profile.extra_args, windows)
     return args
 
 
+def _preview_windows(profile: Profile, catalog: Catalog, lookup: dict[str, int], python: str | None) -> str:
+    """``preview_command`` for a configuration that runs on Windows: quoted for a Windows command line."""
+    words = [python or profile.python.strip() or "python.exe", "main.py", *head_args(profile)]
+    prefix = ""
+    if profile.gpu_mode == GPU_SELECT and profile.gpus:
+        ids = [str(lookup[g.uuid]) if g.uuid in lookup else "?" for g in profile.gpus]
+        words += ["--cuda-device", ",".join(ids)]
+        prefix = "set CUDA_DEVICE_ORDER=PCI_BUS_ID && "
+    elif profile.gpu_mode == GPU_LEAST:
+        words += ["--cuda-device", "(picked at start)"]
+        prefix = "set CUDA_DEVICE_ORDER=PCI_BUS_ID && "
+    words += tail_args(profile, catalog)
+    return prefix + subprocess.list2cmdline(words)
+
+
 def preview_command(profile: Profile, catalog: Catalog,
-                    gpu_index_by_uuid: dict[str, int] | None = None) -> str:
-    """A readable one-line version of what will run inside WSL."""
+                    gpu_index_by_uuid: dict[str, int] | None = None, python: str | None = None) -> str:
+    """A readable one-line version of what will run inside WSL (or on Windows, for such a configuration;
+    ``python`` is then the interpreter that was found, shown instead of the profile's field)."""
+    if profile.is_windows:
+        return _preview_windows(profile, catalog, gpu_index_by_uuid or {}, python)
     words = [profile.python.strip() or "python", "main.py", *head_args(profile)]
     prefix = ""
     if profile.gpu_mode == GPU_SELECT and profile.gpus:
@@ -167,8 +250,44 @@ def preview_command(profile: Profile, catalog: Catalog,
         ids = [str(lookup[g.uuid]) if g.uuid in lookup else "?" for g in profile.gpus]
         words += ["--cuda-device", ",".join(ids)]
         prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
+    elif profile.gpu_mode == GPU_LEAST:
+        words += ["--cuda-device", "(picked at start)"]
+        prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
     words += tail_args(profile, catalog)
     return prefix + shlex.join(words)
+
+
+def resolve_least_gpu(profile: Profile, gpus: list,
+                      taken_uuids: set[str]) -> tuple[Profile | None, str]:
+    """Turn a "least used GPU" profile into an ordinary "selected GPU" snapshot.
+
+    Other modes come back unchanged with an empty reason. ``(None, reason)``
+    means no card could be picked and the server must not start.
+    """
+    if profile.gpu_mode != GPU_LEAST:
+        return profile, ""
+    from .gpus import pick_least_used   # gpus.py needs Qt; keep this module importable without it
+    if not gpus:
+        return None, ("No GPU readings are available, so no card could be picked. "
+                      "Check that nvidia-smi works, or pick a GPU by name.")
+    card, reason = pick_least_used(gpus, [g.uuid for g in profile.gpus], taken_uuids)
+    if card is None:
+        return None, reason
+    snap = profile.snapshot()
+    snap.gpu_mode = GPU_SELECT
+    snap.gpus = [GpuRef(uuid=card.uuid, name=card.name)]
+    return snap, reason
+
+
+def taken_gpu_uuids(active_profiles: list[Profile], all_gpus: list) -> set[str]:
+    """Cards used by the running or queued servers of this launcher."""
+    taken: set[str] = set()
+    for p in active_profiles:
+        if p.gpu_mode == GPU_AUTO:
+            taken.update(g.uuid for g in all_gpus)
+        elif p.gpu_mode == GPU_SELECT:
+            taken.update(g.uuid for g in p.gpus)
+    return taken
 
 
 def _probe_host(profile: Profile) -> str:
@@ -208,7 +327,7 @@ def _is_number(text: str, kind: str) -> bool:
         return False
 
 
-def _check_option(spec: OptionSpec, state: OptionState) -> str | None:
+def _check_option(spec: OptionSpec, state: OptionState, windows: bool = False) -> str | None:
     value = state.value.strip()
     if spec.kind == "flag":
         return None
@@ -218,7 +337,7 @@ def _check_option(spec: OptionSpec, state: OptionState) -> str | None:
         tokens = [value]
     else:
         try:
-            tokens = split_words(value)
+            tokens = split_words(value, windows)
         except ValueError:
             return f"{spec.name}: the value has an unclosed quote."
         minimum = 1 if spec.kind == "value" else spec.min_values
@@ -233,8 +352,9 @@ def _check_option(spec: OptionSpec, state: OptionState) -> str | None:
     return None
 
 
-def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
-    """Problems with one profile on its own."""
+def validate(profile: Profile, catalog: Catalog, gpus: list | None = None) -> list[Issue]:
+    """Problems with one profile on its own. ``gpus`` (live readings) is only
+    used to check the allowed cards of "least used GPU"."""
     issues: list[Issue] = []
 
     def error(message):
@@ -243,11 +363,14 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
     def warning(message):
         issues.append(Issue("warning", message))
 
+    windows = profile.is_windows
     if not profile.name.strip():
         error("The configuration needs a name.")
     if not profile.comfy_dir.strip():
         error("The ComfyUI folder is empty.")
-    if not profile.python.strip():
+    elif windows and not _is_windows_full_path(profile.comfy_dir):
+        error("The ComfyUI folder must be a full Windows path, for example C:\\ComfyUI.")
+    if not profile.python.strip() and not windows:   # on Windows, empty means "find it"
         error("The Python interpreter is empty.")
     if not 1 <= profile.port <= 65535:
         error(f"Port {profile.port} is not between 1 and 65535.")
@@ -255,6 +378,16 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
         error("The listen address must not contain spaces (separate several addresses with commas).")
     if profile.gpu_mode == GPU_SELECT and not profile.gpus:
         error("'Selected GPUs' is chosen, but no GPU is ticked.")
+    if profile.gpu_mode == GPU_LEAST and profile.gpus and gpus:
+        present = {g.uuid for g in gpus}
+        if not any(g.uuid in present for g in profile.gpus):
+            warning("'Least used GPU' is limited to cards that are not present any more. "
+                    "Tick other cards, or none to allow any card.")
+    if profile.gpu_mode == GPU_SELECT and len(profile.gpus) > 1:
+        cuda = catalog.get("--cuda-device")
+        if cuda is not None and cuda.type == "int":
+            error("This ComfyUI accepts only one GPU in --cuda-device. "
+                  "Pick one card, or update ComfyUI.")
 
     # Options the launcher sets itself are never taken from the option list.
     enabled = {name for name, state in profile.options.items()
@@ -265,7 +398,7 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
             warning(f"{name} is not in the option list of this ComfyUI version. "
                     "ComfyUI will not start if it does not know the option.")
             continue
-        problem = _check_option(spec, profile.options[name])
+        problem = _check_option(spec, profile.options[name], windows)
         if problem:
             error(problem)
 
@@ -277,7 +410,7 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
             error("Only one of these can be on at a time: " + ", ".join(on) + ".")
 
     try:
-        extra = split_words(profile.extra_args)
+        extra = split_words(profile.extra_args, windows)
     except ValueError:
         extra = []
         error("The extra arguments have an unclosed quote.")
@@ -295,6 +428,13 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
         if "\n" in value or "\r" in value:
             error(f"The value of {name} must be a single line.")
     return issues
+
+
+def _is_windows_full_path(path: str) -> bool:
+    """``C:\\ComfyUI`` or ``\\\\server\\share\\ComfyUI``: a drive and a root, or a network path."""
+    path = path.strip().strip('"')
+    drive, rest = ntpath.splitdrive(path)
+    return bool(drive) and (drive.startswith("\\\\") or drive.startswith("//") or rest[:1] in ("\\", "/"))
 
 
 def _device_set(profile: Profile):
@@ -316,6 +456,8 @@ def validate_together(starting: list[Profile], running: list[Profile]) -> list[I
                 continue
             if a.port == b.port:
                 issues.append(Issue("error", f"'{a.name}' and '{b.name}' both use port {a.port}."))
+            if GPU_LEAST in (a.gpu_mode, b.gpu_mode):
+                continue   # the card is picked at start (the window resolves it first), so nothing to compare yet
             da, db = _device_set(a), _device_set(b)
             if da is None and db is None:
                 issues.append(Issue("warning", f"'{a.name}' and '{b.name}' both use every GPU "
@@ -374,6 +516,8 @@ def build_launch_script(profile: Profile, catalog: Catalog) -> str:
         add("  # --- end of commands from the configuration ---")
 
     add("  RCL_GPU_ARGS=()")
+    if profile.gpu_mode == GPU_LEAST:
+        add("  rcl_say 'No card was picked for \"Least used GPU\", so ComfyUI sees every card.'")
     if profile.gpu_mode == GPU_SELECT and profile.gpus:
         uuids = " ".join(q(g.uuid) for g in profile.gpus)
         add("  export CUDA_DEVICE_ORDER=PCI_BUS_ID")
@@ -432,9 +576,39 @@ def build_signal_script(pid: int, start_time: str, signal_name: str) -> str:
             f"kill -s {signal_name} -- -{pid} 2>/dev/null || kill -s {signal_name} {pid}\n")
 
 
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+_BOOT_ID = re.compile(r"[0-9a-fA-F-]{8,64}")
+
+
+def is_boot_id(text: str) -> bool:
+    return bool(_BOOT_ID.fullmatch(text or ""))
+
+
+def build_detached_signal_script(pid: int, start_time: str, boot_id: str, signal_name: str) -> str:
+    """``build_signal_script`` for a server that keeps running when the launcher closes: it also checks
+    that WSL has not been restarted since the server started (the boot id), because the pid and start time
+    were saved and may be read back after a WSL restart, when the same numbers can belong to another
+    program."""
+    if not is_boot_id(boot_id):
+        raise ValueError("bad signal request")
+    return (f"[ \"$(cat {BOOT_ID_FILE} 2>/dev/null)\" = \"{boot_id}\" ] || exit {EXIT_NOT_OURS}\n"
+            + build_signal_script(pid, start_time, signal_name))
+
+
 def launch_signature(profile: Profile, catalog: Catalog) -> str:
     """Changes whenever a setting that affects the running server changes."""
-    text = "\n".join([profile.distro, profile.user, build_launch_script(profile, catalog)])
+    if profile.is_windows:
+        # Only what a Windows start uses (the WSL fields and keep_running are not used). The WSL form
+        # below is left exactly as it was, so a WSL configuration's signature never changes.
+        data = ["windows", profile.comfy_dir.strip(), profile.python.strip(), profile.gpu_mode,
+                [g.uuid for g in profile.gpus], head_args(profile), tail_args(profile, catalog),
+                [[name.strip(), value] for name, value in profile.env]]
+        return hashlib.sha1(json.dumps(data, ensure_ascii=False).encode("utf-8")).hexdigest()
+    parts = [profile.distro, profile.user, build_launch_script(profile, catalog)]
+    if profile.keep_running:
+        # Only when on, so the signature of every other configuration stays what it was.
+        parts.append("keep-running")
+    text = "\n".join(parts)
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 

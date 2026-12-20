@@ -278,3 +278,42 @@ def test_ltx_silent_warning_in_start_warnings(tmp_path):
     _img(ds / "a.png", "a photo")
     assert D.LTX_SILENT_WARNING in webui.start_warnings(_ltx_cfg(ds))
     assert D.LTX_SILENT_WARNING not in webui.start_warnings(TrainConfig(dataset_dir=str(ds)))
+
+
+def test_two_adds_at_the_same_moment_both_land(tmp_path, monkeypatch):
+    """Two worker threads adding a folder each: the read-change-save of the list is one step, so neither entry is lost
+    and the two saves never share a temporary file."""
+    import threading
+
+    root = tmp_path / "datasets"
+    root.mkdir()
+    folders = []
+    for name in ("one", "two", "three"):
+        folder = tmp_path / "elsewhere" / name
+        folder.mkdir(parents=True)
+        folders.append(str(folder))
+    real = webui.registered_datasets
+
+    def slow_read(r=None):
+        paths = real(r)
+        threading.Event().wait(0.15)  # (the other thread reads the same list meanwhile, when nothing holds it back)
+        return paths
+
+    monkeypatch.setattr(webui, "registered_datasets", slow_read)
+    errors = []
+
+    def add(path):
+        try:
+            webui.register_dataset(path, root)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=add, args=(p,)) for p in folders]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    monkeypatch.setattr(webui, "registered_datasets", real)
+    assert not errors, errors
+    assert sorted(webui.registered_datasets(root)) == sorted(folders)
+    assert not list(root.glob("*.tmp"))

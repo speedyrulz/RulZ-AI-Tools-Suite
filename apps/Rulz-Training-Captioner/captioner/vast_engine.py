@@ -16,6 +16,7 @@ Any unexpected error after the create call stops the instance (or destroys it wh
 and keeps the run open.
 """
 import base64
+import copy
 import json
 import os
 import tarfile
@@ -25,7 +26,7 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
-from . import backend, vast, vast_reaper
+from . import backend, folder_settings, placeholders, vast, vast_reaper, video
 
 POLL_S = 20
 READY_TIMEOUT_S = 25 * 60
@@ -179,7 +180,12 @@ class VastEngine(QObject):
         run_id = job["run_id"]
         label = vast.new_label()
         ids = {}
-        for n, path in enumerate(job["paths"]):
+        paths, clips = video.split_clips(job["paths"])  # vast.ai captions images only
+        if clips:
+            self._say(f"vast.ai captions images only: {clips} video clip(s) left out.")
+        for n, path in enumerate(paths):
+            if self._cancelled_before_renting():  # thousands of captions on a slow drive take a while
+                return
             try:
                 h = vast.caption_fingerprint(path)
             except OSError as e:
@@ -202,17 +208,27 @@ class VastEngine(QObject):
         except ValueError as e:
             self.stop_reason = str(e)
             return
+        record_s = dict({k: s[k] for k in ("prefix", "suffix", "single_line")}, trigger=s.get("trigger", ""))
+        if s.get("folder_settings"):  # a result read after a restart must use the folder values of this run
+            record_s["folder_settings"] = copy.deepcopy(s["folder_settings"])
         run = {"run_id": run_id, "label": label, "instance_id": None, "state": "creating", "after": job["after"],
                "created": int(self.clock()), "deadline": deadline, "model": {k: model[k] for k in (
                    "key", "repo", "file", "mmproj", "size", "mmproj_size")},
                "offer": {k: offer[k] for k in ("id", "gpu", "n", "dph", "machine_id", "host_id") if k in offer}, "ids": ids, "manifest": [],
-               "settings": {k: s[k] for k in ("prefix", "suffix", "single_line")}, "started": False,
+               "settings": record_s,
+               "started": False,
                "uploaded": False}
+        if self._cancelled_before_renting():
+            return
         self.run = run
         try:
             self._save(run)  # before the create call: a crash after it still leaves the label to look up
         except OSError as e:
             self.stop_reason = f"The run could not be recorded ({e}), so nothing was rented."
+            return
+        if self._cancelled_before_renting():  # the last moment: nothing rented, so the record is closed
+            run["state"] = "closed"
+            self._save_quietly(run)
             return
         self._say(f"Renting {offer['n']}x {offer['gpu']} at ${offer['dph']:.3f}/h…")
         try:
@@ -230,6 +246,12 @@ class VastEngine(QObject):
         self._say(f"Instance {iid} rented ({label}); waiting for it to start")
         self._session(api, run, job=job, deadline=deadline, setup=setup)
 
+    def _cancelled_before_renting(self):
+        if not (self._abandon or self._action):
+            return False
+        self.stop_reason = "Caption on vast.ai was cancelled before renting, so nothing was rented."
+        return True
+
     def run_recover(self, run, key, action):
         self.run = run
         self._hashes = {v["path"]: v["hash"] for v in run.get("ids", {}).values()}
@@ -239,6 +261,10 @@ class VastEngine(QObject):
         if iid is None:  # the app went away during the create call, or its answer was unclear
             found = None
             for n in range(FIND_TRIES):
+                if self._abandon or self._action:  # the run stays unresolved, as when nothing is found
+                    self.stop_reason = (f"The look-up of instance {run['label']} was cancelled. The run stays listed "
+                                        "under Server > vast.ai runs: look again later or check the vast.ai console.")
+                    return
                 found = api.find_by_label(run["label"])
                 if found:
                     break
@@ -262,12 +288,23 @@ class VastEngine(QObject):
                 self.stop_reason = f"Destroying instance {iid} could not be confirmed. Destroy it on vast.ai now."
             return
         self._trim_local(run)
-        self._replay(run)  # captions pulled before the app closed, not yet written
+        if not self._replay(run):  # captions pulled before the app closed, not yet written
+            self.stop_reason = (f"The captions already downloaded for this run can't be read right now (see the "
+                                f"log), so instance {iid} was left as it is. The run stays listed under Server > "
+                                "vast.ai runs: try again in a moment.")
+            return
         if not run.get("started"):  # the app went away before the runner could start: nothing to download
             self._say(f"Instance {iid} never got the images; destroying it")
             return self._end(api, run, "destroy")
         info = api.instance(iid)
         if info is None:
+            # close only once the window has written every replayed caption: a closed run is never replayed again
+            if not self._wait_acks():
+                why = ("could not be written" if self._unwritten else "were not all written yet")
+                self.stop_reason = (f"Instance {iid} no longer exists on vast.ai (nothing is billing), but captions "
+                                    f"downloaded before {why} (see the log). The run stays listed under Server > "
+                                    "vast.ai runs so they are offered again; Destroy there closes it.")
+                return
             run["state"] = "closed"
             self._save(run)
             self.stop_reason = (f"Instance {iid} no longer exists on vast.ai, so captions that were not downloaded "
@@ -386,7 +423,11 @@ class VastEngine(QObject):
             vast_reaper.write(self._marker, text)
 
     def _touch(self, remote):
-        remote.ssh(f"mkdir -p {vast.REMOTE}&&touch {vast.REMOTE}/hb", 60)
+        remote.ssh(f"mkdir -p {vast.REMOTE}&&touch {vast.REMOTE}/hb", 60, cancel=self._cancel_asked)
+
+    def _cancel_asked(self):
+        """For ssh/scp: a running command is killed when the user ends the run or the app closes."""
+        return bool(self._abandon or self._action)
 
     def _wait_ready(self, api, iid, known_hosts, deadline):
         end = self.clock() + READY_TIMEOUT_S  # (the hour cap is the instance's to enforce; this is the start)
@@ -420,7 +461,8 @@ class VastEngine(QObject):
                 last = ""
                 for _ in range(SSH_TRIES):
                     self._check_stop()
-                    rc, _, err = remote.ssh("true", timeout=40)
+                    rc, _, err = remote.ssh("true", timeout=40, cancel=self._cancel_asked)
+                    self._check_stop()
                     if rc == 0:
                         self._say("Connected over ssh")
                         return remote
@@ -429,6 +471,8 @@ class VastEngine(QObject):
                     if msg != last:  # say each new ssh error once, so a wrong key or address shows in the log
                         self.log.emit(f"vast.ai: ssh {host}:{port} not ready yet: {msg}")
                         last = msg
+                    if self.clock() > end:  # the start deadline holds for the ssh tries too
+                        break
                     self.sleep(10)
                 raise RuntimeError(f"ssh to the instance never worked ({last}). Is your ssh key on your vast.ai "
                                    "account?")
@@ -444,7 +488,8 @@ class VastEngine(QObject):
         end = self.clock() + ARM_TIMEOUT_S
         while True:
             self._check_stop()
-            rc, out, _ = remote.ssh(vast.poll_command(), 60)
+            rc, out, _ = remote.ssh(vast.poll_command(), 60, cancel=self._cancel_asked)
+            self._check_stop()
             fields, _ = vast.parse_poll(out) if rc == 0 else (None, b"")
             if fields is not None:
                 if fields["status"] == "failed":
@@ -461,10 +506,13 @@ class VastEngine(QObject):
         path = folder / "setup.sh"
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write(setup)
-        if remote.put(path, f"{vast.REMOTE}/setup.sh", 300)[0] != 0:
+        rc = remote.put(path, f"{vast.REMOTE}/setup.sh", 300, cancel=self._cancel_asked)[0]
+        self._check_stop()  # a cancelled copy is the user's choice, not an error
+        if rc != 0:
             raise RuntimeError("copying setup.sh to the instance failed")
         rc, _, err = remote.ssh(f"cd {vast.REMOTE}&&touch hb&&(setsid nohup bash setup.sh>setup.out 2>&1 "
-                                "</dev/null &)", 60)
+                                "</dev/null &)", 60, cancel=self._cancel_asked)
+        self._check_stop()
         if rc != 0:
             raise RuntimeError("starting setup on the instance failed: " + err.decode("utf-8", "replace")[-200:])
         self._say("Setup started on the instance (llama.cpp and the model download)")
@@ -501,6 +549,14 @@ class VastEngine(QObject):
             manifest = {"ids": manifest_ids, "system": job["system"], "user": job["user"], "slots": int(job["slots"]),
                         "settings": {k: s[k] for k in ("temperature", "max_tokens", "disable_thinking",
                                                        "thinking_budget")}}
+            table, seen = s.get("folder_settings"), {}
+            if (placeholders.has_placeholder(job["system"]) or placeholders.has_placeholder(job["user"])
+                    or any(folder_settings.for_image(run["ids"][i]["path"], table, seen) for i in manifest_ids)):
+                # each image's own text, by id (the folder's prompts and trigger word included, exactly as
+                # the local engine builds them): the runner falls back to the global system and user
+                manifest["prompts"] = {i: list(backend.fill_for_image(run["ids"][i]["path"], job["system"],
+                                                                      job["user"], s)[:2])
+                                       for i in manifest_ids}
             with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as f:
                 json.dump(manifest, f)
             with open(os.path.join(tmp, "runner.py"), "w", encoding="utf-8", newline="\n") as f:
@@ -517,8 +573,10 @@ class VastEngine(QObject):
             for _ in range(3):
                 self._check_stop()
                 self._say(f"Uploading {len(manifest_ids)} images ({size_mb:,.0f} MB)…")
-                if remote.ssh(f"mkdir -p {vast.REMOTE}")[0] == 0 and \
-                        remote.put(tar, f"{vast.REMOTE}/upload.tar")[0] == 0:
+                ok = remote.ssh(f"mkdir -p {vast.REMOTE}", cancel=self._cancel_asked)[0] == 0 and \
+                    remote.put(tar, f"{vast.REMOTE}/upload.tar", cancel=self._cancel_asked)[0] == 0
+                self._check_stop()  # Stop / Cancel / app close end a running scp at once
+                if ok:
                     break
             else:
                 raise RuntimeError("uploading the images failed three times")
@@ -526,8 +584,10 @@ class VastEngine(QObject):
         # the boundary: from here the runner may caption, so the run must never be destroyed unchecked
         run["started"] = True
         self._save(run)
-        rc, _, err = remote.ssh(f"cd {vast.REMOTE}&&tar -xf upload.tar&&rm -f upload.tar&&touch hb ready", 300)
+        rc, _, err = remote.ssh(f"cd {vast.REMOTE}&&tar -xf upload.tar&&rm -f upload.tar&&touch hb ready", 300,
+                                cancel=self._cancel_asked)
         if rc != 0:
+            self._check_stop()  # cancelled: the user's choice, not an error (a finished unpack is still saved)
             raise RuntimeError("unpacking the images on the instance failed: "
                                + err.decode("utf-8", "replace")[-200:])
         run["uploaded"] = True
@@ -545,6 +605,18 @@ class VastEngine(QObject):
                 return f.read()
         except OSError:
             return b""
+
+    def _read_local(self, run):
+        """The journal's bytes; b"" when there is none yet; None when it can't be read now (a virus scanner or a
+        backup tool holds it). Where "empty" would mean "start again from byte 0" or "nothing was captioned"."""
+        try:
+            with open(self._results_path(run), "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return b""
+        except OSError as e:
+            self.log.emit(f"vast.ai: the downloaded captions (results.jsonl) can't be read right now ({e})")
+            return None
 
     def _trim_local(self, run):
         """Cut a half-written last line (a crash while appending), so the next pull starts at a line."""
@@ -565,7 +637,12 @@ class VastEngine(QObject):
             self._acked |= done
 
     def _replay(self, run):
-        self._emit_lines(run, vast.complete_lines(self._local(run)))
+        """Hand on the journalled lines not yet written. False when the journal can't be read now."""
+        data = self._read_local(run)
+        if data is None:
+            return False
+        self._emit_lines(run, vast.complete_lines(data))
+        return True
 
     def _append(self, run, data):
         """Keep the pulled lines on this PC (fsynced) before anything is done with them."""
@@ -594,12 +671,16 @@ class VastEngine(QObject):
                 if entry["path"] in self._dropped:
                     self._acked.add(ident)  # off the list: nothing to write, nothing to wait for
                     continue
-            kind, text, cut = self.result(rec, s)
+            kind, text, cut = self.result(rec, s, entry["path"])
             self._emit(run["run_id"], ident, entry["path"], kind, text, cut)
 
     @staticmethod
-    def result(rec, s):
-        """(kind, text, cut): one result line read as the local engine reads a reply."""
+    def result(rec, s, path=None):
+        """(kind, text, cut): one result line read as the local engine reads a reply. With the image's `path`,
+        the placeholders in the run's prefix and suffix are filled for that image (a record from before the
+        Trigger word setting has no "trigger": that is empty)."""
+        if path is not None:
+            s = backend.fill_for_image(path, "", "", s, folder_prompts=False)[2]
         err = rec.get("error")
         if err:
             return "failed", backend.OUT_OF_TOKENS if err == "OUT_OF_TOKENS" else str(err), False
@@ -614,7 +695,9 @@ class VastEngine(QObject):
         good, bad = set(), set()
         for rec in vast.records(self._local(run)):
             ident = str(rec["id"])
-            (good if self.result(rec, s)[0] == "caption" else bad).add(ident)
+            entry = run["ids"].get(ident)
+            path = entry["path"] if entry else None
+            (good if self.result(rec, s, path)[0] == "caption" else bad).add(ident)
         return good, bad - good
 
     def count_ok(self, run):
@@ -637,8 +720,11 @@ class VastEngine(QObject):
     def _pull(self, remote, run):
         """One poll: heartbeat, status and new result lines. Returns the status fields, None (no contact), or
         "cancel" when the user ended the run or the app is closing meanwhile (nothing is handed on then)."""
-        offset = len(self._local(run))
-        rc, out, _ = remote.ssh(vast.poll_command(offset), timeout=180)
+        local = self._read_local(run)
+        if local is None:  # not "nothing yet": offset 0 would fetch and append the whole file again
+            return None
+        offset = len(local)
+        rc, out, _ = remote.ssh(vast.poll_command(offset), timeout=180, cancel=self._cancel_asked)
         if self._abandon or self._action:
             return "cancel"
         fields, chunk = vast.parse_poll(out) if rc == 0 else (None, b"")
@@ -707,7 +793,7 @@ class VastEngine(QObject):
                 note = "" if fields["status"] == "done" else f"The run on vast.ai failed: {fields['message']}"
                 # a run that failed before any result (no kill switch, a failed download, the model did not fit)
                 # has nothing on its disk worth keeping
-                empty = fields["status"] == "failed" and fields["size"] == 0 and not self._local(run)
+                empty = fields["status"] == "failed" and fields["size"] == 0 and self._read_local(run) == b""
                 return self._end(api, run, run["after"], reason=note, empty=empty)
             if not fields["more"]:
                 self.sleep(POLL_S)

@@ -1,0 +1,79 @@
+# RulZ Image Crawler
+
+Tell it what pictures you want, in plain words ("women with red hair", "sunsets over the sea", "vintage cars"), and
+point it at a **website** or a **folder on your PC**. It looks at every picture with an AI vision model that runs on
+your own graphics card and keeps only the ones that match. Nothing is uploaded anywhere.
+
+![Matches found in a folder of demo pictures](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/rulz-image-crawler/screenshots/01-matches.png)
+
+## What it does
+
+- **Websites:** opens the pages like a normal browser (scrolling so lazy pictures load), follows links on the same
+  site up to the limits you set, and downloads the matching pictures, **full size** where it can find the original.
+- **Folders:** checks the pictures in a folder (and its subfolders, if you like) and **copies** the matches into a
+  new folder. Your own folder is never changed.
+- **A checklist you can read:** your description is turned into a short checklist (what must be in the picture,
+  what to reject). You can edit it before starting.
+- **Confidence for every match**, a slider to hide the less certain ones, and **Download shown as zip**.
+- **Past searches** are kept, so you can reopen any earlier run.
+- **Uses every NVIDIA card** that has room for the model, so two cards check pictures about twice as fast.
+
+## Start here
+
+| If you want to… | Read |
+| --- | --- |
+| Install it | [Installation](Image-Crawler-Installation) |
+| Run your first search | [Quick Start](Image-Crawler-Quick-Start) |
+| Understand the checklist, confidence and every setting | [Searches and Settings](Image-Crawler-Searches-and-Settings) |
+| Find, filter and download what it saved | [Results and Past Searches](Image-Crawler-Results-and-Past-Searches) |
+| Fix a problem | [Troubleshooting](Image-Crawler-Troubleshooting) |
+
+## Requirements
+
+- Windows 10 or 11
+- An **NVIDIA graphics card with at least about 12 GB of memory** (the model uses about 11.5 GB)
+- About **11 GB of free disk space** (the model alone is 9.7 GB)
+- Python 3.11 or newer: the launcher installs it for you if it's missing
+
+## Links
+
+- Source code: <https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/rulz-image-crawler>
+- Full technical README: [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-image-crawler/README.md#readme)
+- Report a bug or request a feature: [Issues](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
+- License: MIT. The RulZ name and logo are excluded from it (see [LOGO-NOTICE](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-image-crawler/LOGO-NOTICE.md)).
+
+## What's new
+
+| Version | What changed |
+| --- | --- |
+| 1.16.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to Image Preparer says so, and the Preparer adds the pictures without coming in front of your work. |
+| 1.16.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
+| 1.15.1 | **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself. |
+| 1.15.0 | **Send to Image Preparer** on a finished search opens its kept pictures in RulZ Image Preparer. Needs launcher 1.44.0 or newer, which asks first; nothing is moved or copied. At most 20,000 pictures at once. See [Send to](Settings-and-Launcher-Updates#send-to) |
+| 1.14.1 | With **Respect robots.txt** on, a picture address that redirects is checked at every step, so a redirect can't lead to a picture the site's robots.txt rules out; addresses written in unusual ways (such as `/open/../private/`) are checked as the address they really lead to |
+| 1.14.0 | The launcher (1.39.0 or newer) can stop this app: **Stop** on its page in the launcher asks the tray icon to quit. If a job is running, or the app does not say whether one is, the tray asks first on its own Yes/No box (**No** keeps it running). **Quit** on the tray icon now also asks when it cannot tell whether a job is running. |
+| 1.13.0 | **Export as training dataset** and **sites that need a sign-in.** A finished search can be exported as a training folder: each picture with a `.txt` caption written by the crawler's own model, an optional trigger word, size filter, resize and a square crop around the subject ([how](Image-Crawler-Results-and-Past-Searches#export-as-training-dataset)). **Sign-ins** lets you sign in to a site once in a real browser window and use that sign-in for later searches of the site, with a guard that keeps the crawl away from log out, delete and similar addresses ([how](Image-Crawler-Searches-and-Settings#sites-that-need-a-sign-in)) |
+| 1.12.0 | **Review and teach**, **new images only** and a **search queue.** Pictures the model turned down but was unsure about are kept as near-misses; the new **Review** tab lets you mark matches and near-misses **Right** or **Wrong**, have the model **Suggest a tighter checklist** from your marks, **Re-check this run** with it, and **Export labels** ([how](Image-Crawler-Results-and-Past-Searches#review-and-teach)). Past searches get **Run again, new images only**, which skips pictures an earlier run already saw ([how](Image-Crawler-Results-and-Past-Searches#run-again-new-images-only)). **Add to queue** lines up several searches to run one after another ([how](Image-Crawler-Results-and-Past-Searches#search-queue)) |
+| 1.11.1 | **Quit stops the app properly.** Tray **Quit** now asks the app to shut down on its own first and waits for it (up to 30 seconds) before it falls back to ending it by force, so the app can close its connections and clean up. A search that is still streaming results is closed within 5 seconds. Then it ends anything the app started that is still running. |
+| 1.11.0 | **Several descriptions per search** and a **near-duplicate filter.** Click **Add another description** to look for up to 8 things in one search, each with its own checklist and confidence, and choose whether a picture is kept when **any** or **all** of them match ([how](Image-Crawler-Searches-and-Settings#several-descriptions)). Results get one chip per description, and the zip puts each description's pictures in its own folder. **Near-duplicates** (Off / Strict / Loose, Strict by default) skips resized or re-saved copies of a picture already checked, and keeps the largest copy ([how](Image-Crawler-Searches-and-Settings#near-duplicates)) |
+| 1.10.0 | **Saved checklists** and **link patterns.** Save a description and its checklist under a name and use it again later without generating it, or rename or delete it ([how](Image-Crawler-Searches-and-Settings#saved-checklists)). Website searches get two new boxes, **Only follow links containing** and **Never follow links containing**, to keep a crawl to the pages you want ([how](Image-Crawler-Searches-and-Settings#link-patterns)); progress shows how many links were filtered out |
+| 1.9.0 | **Tray icon instead of a console window.** The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar. Right-click the icon for **Open in browser**, **Open log** and **Quit**; Quit asks first while a search or folder scan is still going, then stops the app and the model servers it started (a model server that was already running before you launched is left running). Starting it a second time opens the browser instead of a second copy. Output goes to a log file in the app's `logs` folder. The launcher's **Show console window** switch (or `--console`) brings the console back. An install made before this version keeps the console until its next update. |
+| 1.8.0 | **Respect robots.txt** now covers pictures too: a picture the site's robots.txt rules out isn't downloaded (a ruled-out full-size original falls back to the page's own copy), shown as *pictures skipped (robots.txt)*, and **Problems** names each such site once |
+| 1.7.0 | Security updates: the Update button now installs newer, fixed versions of Pillow (picture reading), Starlette and h11 (the app's web server parts); SVG drawings (logos, icons) are skipped instead of showing as download errors; a site's robots.txt rules are matched the way the robots.txt standard says (the most specific rule wins), and a huge or hostile robots.txt can no longer slow the search down; palette and black-and-white pictures are judged in colour as they look (such pictures are checked once more after updating); the model download checks each file against the checksum Hugging Face gives for it; a damaged answer store is set aside and started fresh instead of stopping the app; a stuck browser tab no longer holds up a search; Resume pressed twice no longer shows a false "model server down" error; the checklist box is locked while **Generate** writes it |
+| 1.6.1 | Starting the same search twice (say, after reloading the page while it starts) is refused instead of running it twice; pictures waiting for the model are kept to 512 MB of memory in total; the saved model answers are kept to about 250 MB, oldest removed first; the separate detection service (`image-detection`) only answers programs on this PC, like the app itself |
+| 1.6.0 | Folder scans read several pictures ahead, so scanning a folder again is faster; a picture whose file name ends in half an emoji no longer leaves a search stuck at "Running"; with two graphics cards running different models, each answer is remembered for the model that gave it; Cancel and closing the app no longer hang on a stuck browser; one damaged past search no longer empties **Past searches**; the page says when it loses the connection to the app |
+| 1.5.0 | New look: the same dark and light colours, fonts, buttons and keyboard focus outline as the launcher. The app has its own icon, a globe with a magnifier. |
+| 1.4.0 | Links that redirect to another site (or out of **Stay in this folder**) are skipped instead of crawled; a robots.txt with an accented comment no longer stops the search; reloading the page brings a running search back with its controls; **Problems** show as they happen; zip downloads start at once (the zip is made while it downloads); a full disk pauses the search instead of ending it; 16-bit grey pictures are no longer judged as almost white; a graphics card that stops answering is skipped and its picture tried on another; the start window copes with odd `nvidia-smi` output and refuses a port taken by another program |
+| 1.3.0 | Keeps AVIF pictures, which were thrown away before; one huge picture no longer stops the whole search; matches appear one at a time as they're checked; past searches with many matches open quickly; zip downloads no longer clash or leave copies on disk; waits when a site says "too many requests"; Pause pressed while starting now works; only pages from this PC can use the app |
+| 1.2.0 | New **Stay in this folder** option keeps a website search inside the folder you started in and below |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | What changed |
+| --- | --- |
+| 1.1.1 | **Respect robots.txt** starts off; tick it to follow a site's robots.txt |
+| 1.1.0 | Uses about 1.8 GB less graphics memory per card (cards with 12 GB now qualify); pictures are shrunk while they load and ones already checked aren't decoded again; pages load faster |
+| 1.0.0 | First release in the RulZ AI Tools Suite: the launcher installs, updates and starts it |
+
+</details>

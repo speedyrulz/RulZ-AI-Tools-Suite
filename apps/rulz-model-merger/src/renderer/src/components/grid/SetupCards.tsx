@@ -1,29 +1,35 @@
 import { AlertTriangle, FileJson, Loader2, Plus, Shuffle, Trash2 } from 'lucide-react'
 import { useEffect } from 'react'
-import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, GRID_MIN_VALUES, GRID_PROMPT_MAX, type GridRowKind } from '@shared/grid'
+import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_PROMPT_MAX, type GridRowKind } from '@shared/grid'
 import {
-  AXIS_RANGE,
+  NO_AXIS_KEY,
   axisPickerOptions,
-  cellCount,
-  cellCountText,
+  axisPickerOptionsY,
+  estimateSweep,
+  estimateText,
   parseValues,
+  promptsDescription,
   recipeLines,
   recipeReadiness,
   resolveAxisOption,
+  resolveAxisOptionY,
   rowCountOf,
+  rowsFieldLabel,
   seedsError,
+  sweepSummaryText,
   templateFit,
-  valuesError,
   validSeed
 } from '../../lib/grid'
 import { useApp } from '../../stores/app'
+import { useExtract } from '../../stores/extract'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
+import { AxisValuesEditor } from './AxisEditor'
 import { ModelFilesEditor } from './ModelFilesEditor'
-import { Badge, Button, Card, Field, IconButton, Input, NumberInput, Segmented } from '../ui'
+import { Badge, Button, Card, Field, IconButton, NumberInput, Segmented } from '../ui'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 export function TemplateCard() {
   const template = useGrid((s) => s.template)
@@ -101,7 +107,13 @@ export function MergeCard() {
       title="Merge"
       description="The merge set up on the Merge page. Nothing is saved as a model."
       actions={
-        <Button size="sm" onClick={() => setPage('merge')}>
+        <Button
+          size="sm"
+          onClick={() => {
+            useExtract.getState().setMode('merge')
+            setPage('merge')
+          }}
+        >
           Edit on Merge page
         </Button>
       }
@@ -133,13 +145,7 @@ export function MergeCard() {
 export function ValuesCard() {
   const recipe = useMerge((s) => s.recipe)
   const axisKey = useGrid((s) => s.axisKey)
-  const from = useGrid((s) => s.from)
-  const to = useGrid((s) => s.to)
-  const steps = useGrid((s) => s.steps)
-  const valuesText = useGrid((s) => s.valuesText)
   const setAxisKey = useGrid((s) => s.setAxisKey)
-  const setRange = useGrid((s) => s.setRange)
-  const setValuesText = useGrid((s) => s.setValuesText)
 
   const options = axisPickerOptions(recipe)
   const opt = resolveAxisOption(recipe, axisKey)
@@ -151,8 +157,6 @@ export function ValuesCard() {
   useEffect(() => {
     if (optKey && optKey !== axisKey) setAxisKey(optKey)
   }, [optKey, axisKey, setAxisKey])
-  const err = opt ? valuesError(opt.axis.kind, valuesText) : null // null for Model file
-  const range = opt ? AXIS_RANGE[opt.axis.kind] : { min: -10, max: 10 }
 
   return (
     <Card title="Values" description="Each value is one column. Pick the setting to vary and the values to try.">
@@ -163,7 +167,7 @@ export function ValuesCard() {
             Compare model files
           </Button>
         </div>
-      ) : modelFile ? (
+      ) : (
         <div className="space-y-4">
           <Field label="Setting to vary">
             <select aria-label="Setting to vary" className={SELECT_CLASS} value={opt.key} onChange={(e) => setAxisKey(e.target.value)}>
@@ -174,63 +178,66 @@ export function ValuesCard() {
               ))}
             </select>
           </Field>
-          {modelFit && (
-            <p className="flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] text-danger-text">
-              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-              {modelFit}
-            </p>
-          )}
-          <ModelFilesEditor />
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <Field label="Setting to vary">
-            <select
-              aria-label="Setting to vary"
-              className={SELECT_CLASS}
-              value={opt.key}
-              onChange={(e) => setAxisKey(e.target.value)}
-            >
-              {options.map((o) => (
-                <option key={o.key} value={o.key}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <div className="grid grid-cols-3 gap-3">
-            <Field label="From">
-              <NumberInput value={from} min={range.min} max={range.max} step={0.05} onCommit={(v) => setRange({ from: v })} />
-            </Field>
-            <Field label="To">
-              <NumberInput value={to} min={range.min} max={range.max} step={0.05} onCommit={(v) => setRange({ to: v })} />
-            </Field>
-            <Field label="Steps">
-              <NumberInput value={steps} min={GRID_MIN_VALUES} max={GRID_MAX_VALUES} step={1} onCommit={(v) => setRange({ steps: v })} />
-            </Field>
-          </div>
-          <Field
-            label="Values"
-            hint={`${GRID_MIN_VALUES} to ${GRID_MAX_VALUES} values, separated by commas, from ${range.min} to ${range.max}. Edit the list to use your own.`}
-          >
-            <Input
-              aria-label="Values"
-              className="tabular-nums"
-              value={valuesText}
-              aria-invalid={err !== null}
-              onChange={(e) => setValuesText(e.target.value)}
-            />
-          </Field>
-          {err ? (
-            <p className="flex items-start gap-1.5 text-[13px] text-danger-text">
-              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-              {err}
-            </p>
+          {modelFile ? (
+            <>
+              {modelFit && (
+                <p className="flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg px-3 py-2 text-[13px] text-danger-text">
+                  <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                  {modelFit}
+                </p>
+              )}
+              <ModelFilesEditor />
+            </>
           ) : (
-            <p className="text-xs text-faint tabular-nums">{parseValues(valuesText).values.length} columns</p>
+            <AxisValuesEditor side="x" kind={opt.axis.kind} />
           )}
         </div>
       )}
+    </Card>
+  )
+}
+
+/** The second setting: its values go down the page. Off (None) unless the user picks one; off for a Model file sweep. */
+export function SecondSettingCard() {
+  const recipe = useMerge((s) => s.recipe)
+  const axisKey = useGrid((s) => s.axisKey)
+  const axisYKey = useGrid((s) => s.axisYKey)
+  const setAxisKeyY = useGrid((s) => s.setAxisKeyY)
+  const opt = resolveAxisOption(recipe, axisKey)
+  const modelFile = opt?.axis.kind === 'modelFile'
+  const optY = resolveAxisOptionY(recipe, axisYKey, opt?.key ?? axisKey)
+  // A second setting this merge no longer has goes back to None. It is never swapped for another one.
+  const wantedKey = optY?.key ?? NO_AXIS_KEY
+  useEffect(() => {
+    if (axisYKey !== wantedKey && !modelFile) setAxisKeyY(wantedKey)
+  }, [axisYKey, wantedKey, modelFile, setAxisKeyY])
+
+  if (!opt) return null
+  if (modelFile) {
+    return (
+      <Card title="Second setting (down)" description="Off for a Model file sweep.">
+        <p className="text-[13px] text-muted">A Model file sweep compares files, so it cannot vary a second setting. Choose another setting above to use this.</p>
+      </Card>
+    )
+  }
+  return (
+    <Card
+      title="Second setting (down)"
+      description="Optional. Its values go down the page, the first setting goes across, and each prompt or seed is its own page."
+    >
+      <div className="space-y-4">
+        <Field label="Second setting (down)">
+          <select aria-label="Second setting (down)" className={SELECT_CLASS} value={optY?.key ?? NO_AXIS_KEY} onChange={(e) => setAxisKeyY(e.target.value)}>
+            <option value={NO_AXIS_KEY}>None</option>
+            {axisPickerOptionsY(recipe).map((o) => (
+              <option key={o.key} value={o.key} disabled={o.key === opt.key && o.key !== 'blockRatio'}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {optY && <AxisValuesEditor side="y" kind={optY.axis.kind} />}
+      </div>
     </Card>
   )
 }
@@ -241,7 +248,7 @@ const ROW_OPTIONS: Array<{ value: GridRowKind; label: string }> = [
 ]
 
 const PROMPT_AREA =
-  'min-h-20 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none'
+  'min-h-20 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent'
 
 export function PromptsCard() {
   const rowKind = useGrid((s) => s.rowKind)
@@ -249,6 +256,11 @@ export function PromptsCard() {
   const seed = useGrid((s) => s.seed)
   const seeds = useGrid((s) => s.seeds)
   const valuesText = useGrid((s) => s.valuesText)
+  const valuesTextY = useGrid((s) => s.valuesTextY)
+  const axisKey = useGrid((s) => s.axisKey)
+  const axisYKey = useGrid((s) => s.axisYKey)
+  const grids = useGrid((s) => s.grids)
+  const recipe = useMerge((s) => s.recipe)
   const setRowKind = useGrid((s) => s.setRowKind)
   const setPrompt = useGrid((s) => s.setPrompt)
   const addPrompt = useGrid((s) => s.addPrompt)
@@ -263,20 +275,22 @@ export function PromptsCard() {
   const columns = parseValues(valuesText).values.length
   const rows = rowCountOf(rowKind, prompts, seeds)
   const seedsErr = rowKind === 'seeds' ? seedsError(seeds) : null
+  // The second setting counts only when it is really on (not for a Model file sweep).
+  const optX = resolveAxisOption(recipe, axisKey)
+  const optY = resolveAxisOptionY(recipe, axisYKey, optX?.key ?? axisKey)
+  const down = optY ? parseValues(valuesTextY).values.length : null
+  const cells = columns * (down ?? 1) * rows
+  const estimate = estimateSweep(grids, cells)
   const summary = (
     <p className="text-xs text-faint tabular-nums">
-      {cellCountText(cellCount(columns, rows))} ({columns} columns x {rows} row{rows === 1 ? '' : 's'}). Each image renders like one image of your
+      {sweepSummaryText(columns, down, rows, rowKind)}.{estimate ? ` ${estimateText(estimate)}.` : ''} Each image renders like one image of your
       workflow, on the GPU or CPU of the ComfyUI server.
     </p>
   )
   return (
     <Card
       title="Prompts"
-      description={
-        rowKind === 'seeds'
-          ? 'One prompt, one row per seed. The columns differ only by the value, so the rows show how much the seed matters.'
-          : 'Each prompt is one row. Every image uses the same seed, so the columns differ only by the value.'
-      }
+      description={promptsDescription(rowKind, optY !== null)}
       actions={
         rowKind === 'seeds' ? (
           <Button size="sm" disabled={seeds.length >= GRID_MAX_SEEDS} onClick={addSeedRow}>
@@ -292,8 +306,8 @@ export function PromptsCard() {
       }
     >
       <div className="space-y-3">
-        <Field label="Rows">
-          <Segmented label="Rows" value={rowKind} options={ROW_OPTIONS} onChange={setRowKind} />
+        <Field label={rowsFieldLabel(optY !== null)}>
+          <Segmented label={rowsFieldLabel(optY !== null)} value={rowKind} options={ROW_OPTIONS} onChange={setRowKind} />
         </Field>
         {rowKind === 'seeds' ? (
           <>

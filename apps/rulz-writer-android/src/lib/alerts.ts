@@ -24,6 +24,18 @@ export interface Alert {
 
 const clip = (s: string, n = 160): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
+/** The title of the project a job belongs to: the open project, else the project list, else the folder's name. */
+export function projectTitleFor(
+  folder: string,
+  open: { folder: string; title: string } | undefined,
+  list: readonly { folder: string; title: string }[]
+): string {
+  if (open && open.folder === folder) return open.title
+  const listed = list.find((p) => p.folder === folder)
+  if (listed) return listed.title
+  return folder.split(/[\\/]/).filter(Boolean).pop() ?? 'your project'
+}
+
 /** The notification for a finished job; null for one that was stopped on purpose. */
 export function alertForJob(job: WritingJob, project: string, count: number): Alert | null {
   if (job.status === 'stopped') return null

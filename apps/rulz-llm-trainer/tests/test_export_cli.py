@@ -87,7 +87,7 @@ def test_cli_runs_as_a_module(tiny_model_dir, tmp_path):
                        cwd=str(APP), capture_output=True, text=True, encoding="utf-8", errors="replace",
                        env={**__import__("os").environ, "CUDA_VISIBLE_DEVICES": "-1"})
     assert p.returncode == 0, p.stderr[-2000:]
-    assert list((job / "export").glob("*.gguf"))
+    assert list((job / "exports").glob("adapter-*/*.gguf")) and not (job / "export").exists()
 
 
 def test_cli_with_check_writes_logits_check_json(tmp_path_factory):

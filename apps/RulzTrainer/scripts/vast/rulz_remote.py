@@ -64,15 +64,17 @@ REMOTE_DIR = "/workspace/RulzTrainer"
 PYTHON = '"$(test -x /venv/main/bin/python && echo /venv/main/bin/python || echo python3)"'
 AGENT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "start", "stop", "queue", "snapshot",
                   "record", "update", "webui", "test-status", "test-stop", "file-state", "file-done", "file-fetch",
-                  "fetch-state", "watchdog", "dataset-unzip", "unzip-state", "unzip-stop"}  # rulz_agent.py's
+                  "fetch-state", "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack",
+                  "cache-pack-state", "cache-place", "cache-state"}  # rulz_agent.py's
 CONFIG_SLOT = b'SENT_CONFIG = ""'  # the line of rulz_agent.py that takes a local config
 SSH_FAILED = 255  # ssh's own exit status: it could not connect, or the connection dropped
 TIMED_OUT = 124  # the exit status Remote.run reports for a call that got no answer in its timeout (as timeout(1))
 SHORT_CALL_TIMEOUT = 120  # seconds for a snapshot, status or stop: ssh alive but hung must not wait for ever
 SHORT_COMMANDS = {"status", "jobs", "job", "log", "probes", "config", "stop", "queue", "snapshot", "record", "webui",
                   "files", "poll", "test-status", "test-stop", "file-state", "file-fetch", "fetch-state",
-                  "watchdog", "dataset-unzip", "unzip-state", "unzip-stop"}  # agent commands that only read or touch a file
-# (file-done hashes: no limit; dataset-unzip only starts its detached child; unzip-stop waits 20 s at most)
+                  "watchdog", "dataset-unzip", "unzip-state", "unzip-stop", "cache-pack", "cache-pack-state",
+                  "cache-state"}  # agent commands that only read or touch a file
+# (file-done and cache-place hash: no limit; dataset-unzip only starts its detached child; unzip-stop waits 20 s at most)
 SYNC_PATHS = ("rulztrainer", "webui.py", "scripts", "requirements.txt")  # what a run needs of the code
 VASTAI_TIMEOUT = 120  # seconds for one vastai CLI call: a hung API request must not hold up every look after it
 UPLOAD_MARK = ".rulz_upload"  # in a dataset sent by rulz_fleet.py: dataset_digest() of what was sent
@@ -478,28 +480,136 @@ def only_listed(allowed):
     return check
 
 
-def extract(stream, dest: Path, *, progress=None, allowed=None) -> None:
+PARTIAL_PREFIX = ".rulz_partial-"  # extract's staging folder inside dest: .rulz_partial-<pid>-<random>
+PARTIAL_NAME = re.compile(r"\.rulz_partial-(\d+)-[0-9a-f]{8}")  # only folders extract itself names are cleaned up
+PARTIAL_STALE = 24 * 3600  # a staging folder of a live pid older than this is a leftover too
+PROMOTE_TRIES = 20  # os.replace tries (50 ms apart) while the target file is open (Windows PermissionError)
+
+
+class PromoteFailed(OSError):
+    """A finished download could not be put in place; the staged copy is kept and named."""
+
+
+def _pid_alive(pid) -> bool:
+    if str(APP) not in sys.path:
+        sys.path.insert(0, str(APP))
+    from rulztrainer import storage
+
+    return storage.pid_alive(pid)
+
+
+def clean_stale_partials(dest: Path) -> None:
+    """Remove the staging folders a crashed earlier pull left in dest: those whose pid is not alive, or older than a
+    day. A live pull's folder (fresh, live pid) stays, and so does any folder not named exactly as extract names
+    its own (.rulz_partial-<pid>-<8 hex>)."""
+    try:
+        found = [(p, PARTIAL_NAME.fullmatch(p.name)) for p in dest.iterdir()]
+        found = [(p, int(m.group(1))) for p, m in found if m and p.is_dir() and not p.is_symlink()]
+    except OSError:
+        return
+    for path, pid in found:
+        try:
+            old = time.time() - path.stat().st_mtime > PARTIAL_STALE
+        except OSError:
+            continue
+        if old or not _pid_alive(pid):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def promote(staged: Path, target: Path) -> None:
+    """Put a completely written file in its place (os.replace: the old file is never half-written). Retried briefly
+    while the target is open; if that (or anything else) fails, the staged file stays where it is and the error
+    names it."""
+    for attempt in range(PROMOTE_TRIES):
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged, target)
+            return
+        except PermissionError as e:
+            if attempt == PROMOTE_TRIES - 1:
+                raise PromoteFailed(f"could not replace {target} (is it open in another program?): the downloaded "
+                                    f"copy is kept at {staged}") from e
+            time.sleep(0.05)
+        except OSError as e:
+            raise PromoteFailed(f"could not put {target} in place ({e}): the downloaded copy is kept at {staged}") from e
+
+
+def lands_inside(real_dest: str, real_target: str) -> bool:
+    """Whether a resolved path is inside the resolved destination; another drive (a junction from C: to D:, where
+    commonpath raises ValueError) is outside."""
+    try:
+        return os.path.commonpath([real_dest, real_target]) == real_dest
+    except ValueError:
+        return False
+
+
+def extract(stream, dest: Path, *, progress=None, allowed=None) -> list[str]:
     """Unpack a tar stream from the instance. safe_member refuses names Windows would not treat as plain files and
-    paths that would land outside dest; with `allowed` (the listed files), anything else is refused too."""
+    paths that would land outside dest; with `allowed` (the listed files), anything else is refused too.
+    Each file is written into a dot-named staging folder inside dest and moved over its place (os.replace) once it
+    is completely written, so a stream cut in the middle of a file (a dropped ssh) never truncates a good local file,
+    and a broken pull keeps what finished. A hard link (to a listed file this stream already wrote) is made as a
+    copy of that file. Returns the names written."""
     dest.mkdir(parents=True, exist_ok=True)
+    clean_stale_partials(dest)
+
     class CountingReader:
         def read(self, size):
             data = stream.read(size)
             progress(len(data), 0)
             return data
 
-    with tarfile.open(fileobj=CountingReader() if progress else stream, mode="r|") as tar:
-        def members():
+    check = safe_member if allowed is None else only_listed(allowed)  # once: only_listed remembers what was written
+    real_dest = os.path.realpath(dest)
+    written: list[str] = []
+    stage = dest / f"{PARTIAL_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    stage.mkdir()
+    keep = False
+    try:
+        with tarfile.open(fileobj=CountingReader() if progress else stream, mode="r|") as tar:
             for member in tar:
-                yield member
-                if member.isfile():
+                if member.islnk():
+                    member = check(member, str(stage))  # raises for anything it may not be
+                else:
+                    tar.extract(member, stage, filter=check)  # the check (and the data filter) runs first
+                raw = member.name.rstrip("/")  # the path as tar wrote it (a backslash is a separator only on Windows)
+                name = PureWindowsPath(raw).as_posix()  # as the listing names it
+                if os.sep != "\\" and "\\" in raw + (member.linkname if member.islnk() or member.issym() else ""):
+                    # elsewhere a backslash is part of a name: the file would not be the listed one
+                    raise UnsafeMember(f"the instance sent a name with a backslash: {raw[:120]!r}")
+                # the filter checked the path against the staging folder; check the real place too, so a folder link
+                # inside dest cannot carry the file outside it
+                if not lands_inside(real_dest, os.path.realpath(dest / raw)):
+                    raise UnsafeMember(f"{name[:120]!r} would land outside {dest} through a link")
+                if member.issym() and not lands_inside(
+                        real_dest, os.path.realpath(os.path.join(dest, os.path.dirname(raw), member.linkname))):
+                    raise UnsafeMember(f"{name[:120]!r} is a link that would lead outside {dest}")
+                if member.isdir():
+                    (dest / raw).mkdir(parents=True, exist_ok=True)
+                    continue
+                if member.islnk():
+                    source = dest / member.linkname
+                    if not lands_inside(real_dest, os.path.realpath(source)) or not source.is_file():
+                        raise UnsafeMember(f"the instance sent a link to a file that is not here: {name[:120]!r}")
+                    (stage / raw).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, stage / raw)  # the same file: its time too, so pull_plan sees it as here
+                try:
+                    promote(stage / raw, dest / raw)
+                except PromoteFailed:
+                    keep = True  # the staged copy is the only complete one
+                    raise
+                written.append(name)
+                if progress and (member.isfile() or member.islnk()):
                     progress(0, 1)
+    finally:
+        if not keep:
+            shutil.rmtree(stage, ignore_errors=True)
+    return written
 
-        tar.extractall(dest, members=members() if progress else None,
-                       filter=safe_member if allowed is None else only_listed(allowed))
 
-
-def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=None) -> None:
+def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=None) -> list[str]:
+    """Copy the files here (extract: only those listed). Returns the asked-for names that did not arrive (a file
+    gone on the instance since the listing): the caller does not count them as fetched."""
     proc = subprocess.Popen(remote.command(f"tar -cf - -C {shlex.quote(base)} -T -", in_folder=False),
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
@@ -509,7 +619,7 @@ def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=N
 
     threading.Thread(target=feed, daemon=True).start()
     try:
-        extract(proc.stdout, dest, progress=progress, allowed=files)  # only what was listed (and checked)
+        written = extract(proc.stdout, dest, progress=progress, allowed=files)  # only what was listed (and checked)
     finally:  # also when the stream broke (a dropped ssh): no process or pipe is left behind
         try:
             proc.stdout.close()
@@ -523,6 +633,10 @@ def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=N
                 proc.wait()
     if proc.returncode > 1:  # 1: a file changed while it was read, which a log of a running job does
         raise SystemExit(f"tar on the instance ended with {proc.returncode}: the copy may be incomplete")
+    if written is None:  # an extract that does not say what it wrote (a test's fake): nothing known to be missing
+        return []
+    got = set(written)
+    return [f for f in files if PureWindowsPath(f).as_posix() not in got]  # asked for but not in the tar
 
 
 def fleet_move_in_progress() -> dict | None:
@@ -568,14 +682,7 @@ def cmd_pull(args) -> int:
         for entry in listing["files"]:
             if not (dest / entry["path"]).resolve().is_relative_to(dest):  # a link inside dest that leads out
                 raise SystemExit("Unsafe test file path")
-        todo = pull_plan(listing["files"], dest)
-        if todo:
-            fetch(args.remote, listing["base"], [f["path"] for f in todo], dest)
-        print(json.dumps({"folder": str(dest), "fetched": len(todo),
-                          "mb": round(sum(f["size"] for f in todo) / 1e6, 1),
-                          "already_here": len(listing["files"]) - len(todo),
-                          "files": [f["path"] for f in todo][:args.show]}, indent=1))
-        return 0
+        return pull_and_report(args, listing, dest)
     extra = [a for what in args.what or [] for a in ("--what", what)]
     if args.step is not None:
         extra += ["--step", str(args.step)]
@@ -583,13 +690,19 @@ def cmd_pull(args) -> int:
     problem = listing_problem(listing.get("files"), under=args.name or None)  # before pull_plan looks at any file here
     if problem:
         raise SystemExit(f"Nothing was downloaded: {problem}.")
+    return pull_and_report(args, listing, dest)
+
+
+def pull_and_report(args, listing: dict, dest: Path) -> int:
+    """Fetch what is not here yet and print what came; a listed file that never arrived (gone on the instance since
+    the listing) is named under not_on_instance, not counted as fetched."""
     todo = pull_plan(listing["files"], dest)
-    size = sum(f["size"] for f in todo)
-    if todo:
-        fetch(args.remote, listing["base"], [f["path"] for f in todo], dest)
-    print(json.dumps({"folder": str(dest), "fetched": len(todo), "mb": round(size / 1e6, 1),
+    missing = set(fetch(args.remote, listing["base"], [f["path"] for f in todo], dest) or []) if todo else set()
+    got = [f for f in todo if f["path"] not in missing]
+    print(json.dumps({"folder": str(dest), "fetched": len(got), "mb": round(sum(f["size"] for f in got) / 1e6, 1),
                       "already_here": len(listing["files"]) - len(todo),
-                      "files": [f["path"] for f in todo][:args.show]}, indent=1))
+                      "files": [f["path"] for f in got][:args.show],
+                      **({"not_on_instance": sorted(missing)[:args.show]} if missing else {})}, indent=1))
     return 0
 
 

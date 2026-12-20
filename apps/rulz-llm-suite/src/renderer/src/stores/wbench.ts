@@ -2,6 +2,7 @@
 // the vote panel's position. The loop is lib/wbenchRunner.ts; this store gives it the models, the chat
 // stream and the saved files.
 import { create } from 'zustand'
+import type { JudgeVerdict } from '@shared/judge'
 import { toast } from 'sonner'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { LoadConfig, StreamEvent } from '@shared/types'
@@ -70,6 +71,8 @@ interface WbenchState {
   stop: (mode: WbenchStop) => void
   remove: (id: string) => Promise<void>
   vote: (pairId: string, vote: BenchVote) => void
+  /** Keeps the judge's verdict on a pair (saved shortly after, several verdicts in one write). */
+  setJudge: (runId: string, pairId: string, verdict: JudgeVerdict) => void
   savePrompts: (prompts: BenchPrompt[]) => Promise<boolean>
 }
 
@@ -80,6 +83,10 @@ export function sortEntries(entries: BenchRunEntry[]): BenchRunEntry[] {
 }
 
 export const entryId = (e: BenchRunEntry): string => (e.ok ? e.run.id : e.id)
+
+/** Judge verdicts that come close together are saved in one write. */
+const JUDGE_SAVE_MS = 400
+const judgeSaves = new Map<string, ReturnType<typeof setTimeout>>()
 
 // ---------------------------------------------------------------------------------------------
 // One reply through chat:start, with its finish reason
@@ -97,7 +104,7 @@ function ensureSubscribed(): void {
 }
 
 /** Starts one benchmark reply: prefitted messages, thinking off, the candidate's sampling with the output's seed. */
-function startBenchReply(input: BenchReplyInput): BenchReply {
+function startBenchReply(input: BenchReplyInput, runId: string): BenchReply {
   ensureSubscribed()
   const requestId = uid()
   let finish: (r: BenchReplyResult) => void = () => undefined
@@ -137,6 +144,7 @@ function startBenchReply(input: BenchReplyInput): BenchReply {
     messages: input.messages,
     sampling: { ...input.sampling, seed: input.seed, maxTokens: input.maxTokens, jsonSchema: '', thinking: 'off' },
     adapters: input.adapters,
+    resumeKey: `wbench:${runId}`,
     overflow: 'stop',
     disableThinking: true,
     prefitted: true,
@@ -280,7 +288,7 @@ export const useWbench = create<WbenchState>((set, get) => {
       patchRun: (fn) => patchRun(id, fn),
       save,
       prepare,
-      startReply: startBenchReply,
+      startReply: (input) => startBenchReply(input, id),
       onText: (key, text) => set({ live: key ? { key, text } : null })
     })
     set({ ...flags(null, false), stopping: null, live: null })
@@ -375,6 +383,19 @@ export const useWbench = create<WbenchState>((set, get) => {
       if (changed === cur) return
       const next = patchRun(id, () => changed)
       if (next) void save(next)
+    },
+
+    setJudge: (runId, pairId, verdict) => {
+      const next = patchRun(runId, (r) => (r.pairs.some((p) => p.id === pairId) ? { ...r, pairs: r.pairs.map((p) => (p.id === pairId ? { ...p, judge: verdict } : p)) } : r))
+      if (!next || judgeSaves.has(runId)) return
+      judgeSaves.set(
+        runId,
+        setTimeout(() => {
+          judgeSaves.delete(runId)
+          const cur = runOf(runId)
+          if (cur) void save(cur)
+        }, JUDGE_SAVE_MS)
+      )
     },
 
     savePrompts: async (prompts) => {

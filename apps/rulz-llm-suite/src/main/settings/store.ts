@@ -85,6 +85,19 @@ export class SettingsStore {
     return run
   }
 
+  /** Every llama.cpp build folder a model's saved settings (or a mode's) are pinned to (0.73.0). */
+  pinnedEngineDirs(): string[] {
+    const out = new Set<string>()
+    for (const cfg of Object.values(this.modelDefaults)) if (cfg.engineDir?.trim()) out.add(cfg.engineDir.trim())
+    for (const modes of this.modeMap.values()) {
+      for (const m of Object.values(modes ?? {})) {
+        const dir = (m as { load?: { engineDir?: string } | null } | undefined)?.load?.engineDir
+        if (typeof dir === 'string' && dir.trim()) out.add(dir.trim())
+      }
+    }
+    return [...out]
+  }
+
   getModelDefaults(modelId: string): { config: LoadConfig; custom: boolean } {
     const custom = Object.prototype.hasOwnProperty.call(this.modelDefaults, modelId) ? this.modelDefaults[modelId] : undefined
     return custom ? { config: custom, custom: true } : { config: this.settings.defaultLoadConfig, custom: false }

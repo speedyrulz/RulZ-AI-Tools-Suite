@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import gc
 import json
@@ -12,6 +13,7 @@ import pickle
 import random
 import re
 import sys
+import threading
 import time
 import weakref
 from dataclasses import dataclass
@@ -46,16 +48,18 @@ from .ema import LoraEMA, ema_placement
 from . import quant as Q
 from .config import AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MUON_EDGE_TARGETS, SCHEDULE_FREE, TrainConfig, alpha_lr_note, effective_optimizer, trained_optimizer, \
     alpha_lr_factor, _saved_alpha_cfg, parse_prodigyplus_args, PRODIGYPLUS_DEFAULT_ARGS, \
-    keel_band_weights, keel_consensus_mode, weight_noise_reason
+    keel_band_weights, keel_consensus_mode, weight_noise_reason, module_dropout_reason
 from . import schedulefree
-from .config import side_to_mp, training_adapter_in_finetune
-from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, dropout_text_path,
-                      ideogram4_caption_warning, items_for_side, load_batch,
+from .config import EVERY_KEYS, side_to_mp, training_adapter_in_finetune
+from . import high_noise
+from .dataset import (BucketBatcher, augment_items, cache_latents, cache_text, describe_sides, drop_other_latents,
+                      dropout_text_path, ideogram4_caption_warning, items_for_side, load_batch,
                       batch_loss_mask,
                       scan_dataset, scan_reg, text_cache_path, TEXT_BATCH)
-from .archs import detect_arch, get_arch
+from .archs import detect_arch, get_arch, refuse_without_velocity
 from .h3.model import placeholder_seed, same_placeholder_noise
 from .idloss import effective_weight as idloss_weight
+from .readings import reader_of
 from .losses import apply_loss_mask, elementwise_loss
 from . import blockaudit, elementboost, regionsweep, regionwatch
 from .race_parallel import RaceParallelMixin
@@ -63,6 +67,7 @@ from .slowwatch import SlowWatch, counts_step, message as slow_message
 from .multigpu import (Balancer, choose_counts, clone_to, compile_count, job_order, no_recompile_stance, norm_device,
                        run_queue, stance_available, step_seconds)
 log = logging.getLogger("rulztrainer")
+_MD_LOCK = threading.Lock()  # (data-parallel threads reach module_dropout's first log line together)
 DP_COMPILE_QUIET_STEPS = 3  # data parallel + compile: serial steps without a new graph before going parallel
 TEXT_TIMING_PROMPTS = 3 * TEXT_BATCH  # prompts (three batches) timed on the first copy before deciding on a second
 NEAR_DUPLICATES_SHOWN = 20  # pairs of near-identical training photos named in the log and on the Monitor
@@ -596,6 +601,20 @@ def audio_trains(cfg: TrainConfig) -> bool:
     return float(getattr(cfg, "audio_loss_weight", 1.0)) > 0.0
 
 
+def audio_only_batch(batch) -> bool:
+    """A batch of sound recordings (Item.audio_only: MiniMax H3): its video side is zeros and only the sound's loss
+    trains. The bucket key keeps them apart from every other item, so a batch is all recordings or none."""
+    return bool(batch) and all(getattr(it, "audio_only", False) for it in batch)
+
+
+def noise_audio(arch, sigma: torch.Tensor, a_lat: torch.Tensor, a_noise: torch.Tensor):
+    """(a batch's audio latents noised to its level, the audio's target) at the batch's video sigmas [B]: the audio runs
+    at arch.audio_sigma(sigma) (MiniMax H3: shift 3 beside the video's 12, the level the model's own audio time
+    embedding reads; LTX: the same sigma). The target is the noise-ward velocity, as for the video."""
+    sa = arch.audio_sigma(sigma.to(torch.float32)).view(-1, 1, 1).to(a_lat.dtype)
+    return ((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16), a_noise - a_lat
+
+
 def jobs_with_sound(per_rep, at: int = 12) -> bool:
     """Does one of a step's jobs (per model copy, its batches) carry sound (the job's entry `at`: 12 in the trainer's
     jobs, 11 in race_parallel's; left out when audio_trains is false)?"""
@@ -810,6 +829,11 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                 log.warning("keel_lookahead_lr_to: pull value %g is below the floor (Min lr %g); pulls will land "
                             "on %g (lower automagic_min_lr to allow a lower value)",
                             cfg.keel_lookahead_lr_to, floor, floor)
+            for n_sw, (_, sw_lr) in enumerate(cfg.lookahead_switches(), 1):
+                if 0 < sw_lr < floor:
+                    log.warning("keel_lookahead_switch%d_lr: pull value %g is below the floor (Min lr %g); that pull "
+                                "will land on %g (lower automagic_min_lr to allow a lower value)", n_sw, sw_lr, floor,
+                                floor)
             opt = (Keel3 if on_a3 else Keel)(params, pairs=pairs, gauge=cfg.keel_gauge, gauge_eps=cfg.keel_gauge_eps,
                        cautious=cfg.keel_cautious, bands=cfg.keel_bands,
                        band_weights=keel_band_weights(cfg.keel_band_weights, cfg.keel_bands),
@@ -1186,6 +1210,9 @@ def _race_clarity(variants) -> dict | None:
         return None
 
 
+RETRY_FIX = "stop the run and start it again: the download is tried again at the start"  # (likeness_notice)
+
+
 class Trainer(RaceParallelMixin):
     # maps_async / sweep_async: the probe process (probeworker.ProbeProcess) while it also reads this run's region sweeps and
     # training maps; the same object as probe_worker when probes use it too (class default: stand-ins built without
@@ -1215,6 +1242,16 @@ class Trainer(RaceParallelMixin):
     # empty: text-only clips as before
     reference_jobs: dict = {}
     _reference_snapshot: dict = {}
+    # Keel's lookahead on the held-out score and its timestep switches: the values of a run without them (a trainer
+    # built without __init__, as the tests do, reads these)
+    la_source = "probes"
+    la_closed = False
+    la_scored_step = None
+    la_last_switch = -1
+    la_now = 0
+    la_pulls = 0
+    ts_stage = 0
+    ts_draw_cfg = None
 
     def __init__(self, cfg: TrainConfig):
         self.cfg = cfg
@@ -1251,9 +1288,17 @@ class Trainer(RaceParallelMixin):
         self.resumed_controller = None  # the likeness controller's, from a resumed training state
         self.crash_save = None  # while training: saves the LoRA as it stands (run() calls it after an error)
         self._wn_logged: set[int] = set()  # configurations weight_noise has said its piece about
+        self._md_logged: set[int] = set()  # the same for module_dropout
         self.bad_steps = 0  # steps in a row left out for non-finite gradients (a parallel race: per configuration)
         self.skipped_steps = 0  # in the whole run
         self.vaes: dict[str, object] = {}  # VAE copies on the other GPUs (sampling / caching side jobs)
+        self._audio_seen: list[float] = []  # the sound's part of each batch's loss this step (the step's log reads it)
+        self.audio_losses: list[float] = []  # ... per step (0 where a step had no sound): the Monitor's second curve
+        self.audio_losses_on = False  # a run that trains sound (clips with sound, recordings) reports it
+        self.loss_tools: dict[str, object] = {}  # Arch.loss_tools per training device (Ostris MGIT's feature loss)
+        self._feature_seen: list[float] = []  # that loss' part of each batch this step, apart from the step's loss
+        self.feature_losses: list[float] = []  # ... per step (0 where no picture had enough known codes)
+        self._silent_rec_warned = False
         self.sample_graphs: set = set()  # (device, shape) pairs a compiled model has already traced for sampling
         self.face_scorer = None
         self.id_loss = None  # idloss.IdentityLoss when id_loss_weight > 0
@@ -1280,6 +1325,21 @@ class Trainer(RaceParallelMixin):
         self.block_audit = None  # blockaudit.BlockAudit when block_audit_every is on
         self.holdout_items: list = []  # the photos kept out of training (holdout_images)
         self.holdout_stop = False  # the held-out subject score went holdout_patience sweeps without a new best
+        self.su_queue: list = []  # step_up_holdout: held-out sweeps waiting for the loop, (the step read, the row)
+        self.su_stop = False  # ... and the stop was the step-up's (step_up_stop_patience sweeps at the highest)
+        # Keel's lookahead on the held-out score and its timestep switches (config.lookahead_*; _la_* methods)
+        self.ts_stage = 0  # 0 = cfg.timestep_sampling, 1 / 2 = after the 1st / 2nd pull's switch (cfg itself never changes)
+        self.ts_draw_cfg = None  # the config sigmas are drawn with: a copy at the stage's sampling (None: cfg)
+        self.ts_cfgs: dict[int, TrainConfig] = {}  # those copies by stage, made once
+        self.ts_starts: list[int] = [0]  # the step each stage began at
+        self.ts_whys: list[str] = [""]  # why each stage began: "" (the first), "score" (it stalled) or "limit" (its steps)
+        self.la_source = "probes"  # what the lookahead follows: "probes", "holdout" (the held-out sweeps) or "none"
+        self.la_queue: list = []  # held-out sweeps waiting for the loop: (scored step, the sweep's row, its LoRA state)
+        self.la_now = 0  # the training step the loop is at (a result scored earlier may come in later)
+        self.la_last_switch = -1  # the step of the latest timestep switch: results scored before it are not used
+        self.la_closed = False  # the training loop has ended
+        self.la_pulls = 0  # the lookahead's pulls this run (a resume keeps them): the step-up log line numbers them
+        self.resumed_la = None  # the lookahead_stage entry of a resumed training state
         self.region_watch_off = ""  # why it cannot run (no parser), when it cannot
         self.boost_per_step = 1  # batches in one optimizer step (accumulation x copies): Fizgig counts batches
         self.boost_bpe: dict = {}  # configuration -> batches in an epoch, fixed once for Element boost's schedule
@@ -1481,6 +1541,50 @@ class Trainer(RaceParallelMixin):
             frac = None
         self.status.update(stage=text, stage_frac=frac)
 
+    def _likeness_notice(self, text: str, first: bool = False) -> None:
+        """Add a sentence to the Monitor's likeness notice (status likeness_notice): which scoring is off in this run,
+        why and what to do. Keeps what is there, never the same sentence twice; no status, nothing to show. first: before
+        what is there (the Monitor shows one line until it is clicked, so the worst news leads)."""
+        status = getattr(self, "status", None)
+        if status is None:
+            return
+        data = getattr(status, "data", None)
+        mine = self.__dict__.get("_likeness_notes", [])  # what a status without data (a test's) cannot give back
+        old = str(data.get("likeness_notice") or "") if isinstance(data, dict) else " ".join(mine)
+        if text in old:
+            return
+        self._likeness_notes = [text, *mine] if first else [*mine, text]
+        status.update(likeness_notice=" ".join(filter(None, [text, old] if first else [old, text])))
+
+    @staticmethod
+    def _notice_why(err) -> tuple[str, bool]:
+        """(a short plain reason, whether a download is the cause) for a scorer that did not load. A download that
+        failed says so in its own error (rulztrainer.downloads), or is a network error of the libraries' own."""
+        import http.client
+        import urllib.error
+
+        text = " ".join(str(err).split()) or type(err).__name__
+        text = text if len(text) <= 200 else text[:197] + "..."
+        chain = [err, getattr(err, "__cause__", None), getattr(err, "__context__", None)]
+        net = any(isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+                  or type(e).__module__.split(".")[0] in ("httpx", "requests")  # what huggingface_hub raises
+                  or type(e).__name__ == "LocalEntryNotFoundError" for e in chain if e is not None)
+        return text, net or "could not be downloaded" in str(err)
+
+    def _scoring_off(self, what: str, why: str, download: bool = False, libs: bool = False) -> None:
+        """The likeness notice for scoring that could not start (`what`: "face" or "body"); training goes on."""
+        fix = ("install them and start the run again" if libs else
+               RETRY_FIX if download else
+               "fix this and start the run again")
+        self._likeness_notice(f"No {what} scores in this run: {why}. Training goes on. To get likeness scores, {fix}.")
+
+    def _detector_off(self, why: str, fix: str) -> None:
+        """The likeness notice for a face detector that did not load. Faces found in earlier runs (faces.json) still
+        count, and what does not need a face goes on (region sweeps, say), so nothing is called off here."""
+        self._likeness_notice(f"The face detector could not be loaded when the run needed it ({why}). Training goes "
+                              f"on, but in photos it had not looked at in an earlier run the faces stay unknown to "
+                              f"region weights, face crops, the curriculum and identity alignment. To fix that, {fix}.")
+
     def _ensure_face_detector(self):
         """A buffalo_l FaceScorer used as a detector (no references needed); the likeness scorer too, unless face_model
         picks another pack."""
@@ -1491,12 +1595,16 @@ class Trainer(RaceParallelMixin):
         ok, msg = facesim.available()
         if not ok:
             log.warning("%s; face-based features (regions/crops/curriculum) disabled", msg)
+            self._detector_off(self._notice_why(msg)[0], "install the face libraries and start the run again")
             return None
         try:
             self.face_detector = facesim.FaceScorer(self.cfg.face_provider, self.cfg.face_det_size,
                                                     progress=self._stage_progress)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise the face detector (%s); face-based features disabled", e)
+            why, download = self._notice_why(e)
+            self._detector_off(why, RETRY_FIX if download else "fix this and start the run again")
+            self._detector_download_failed = download
         return self.face_detector
 
     def _buffalo_detector(self):
@@ -1657,11 +1765,16 @@ class Trainer(RaceParallelMixin):
         if cfg.selftrain:
             prompts += list(cfg.selftrain_prompts) + [self.negative_prompt()]
         prompts += self._trigger_off_prompts(cfg, items)
-        from .dataset import conditions_missing
+        from .dataset import audio_missing, conditions_missing, features_missing, small_missing
 
+        stamp = getattr(self.arch, "latent_fingerprint", None)  # (a stand-in arch has none)
+        stamp = stamp(cfg, self.model_dir) if stamp is not None else None
+        if stamp is not None:  # latents another encoder made go first, so the check below finds them missing
+            drop_other_latents(items, self.arch.latent_tag, stamp)
         need_latents = cfg.recache or any(
             not it.latent_path.exists() or (it.ref_latent_path and not it.ref_latent_path.exists())
-            or (it.latent_flip_path and not it.latent_flip_path.exists())
+            or (it.latent_flip_path and not it.latent_flip_path.exists()) or small_missing(it)
+            or audio_missing(it) or features_missing(it, cfg, self.arch)
             or conditions_missing(it, cfg, self.arch) for it in items)  # (I2V: a T2V cache of the same latents)
         need_text = cfg.recache or not dropout_text_path(cfg).exists() or any(
             not it.text_path.exists() or (it.dop_text_path is not None and not it.dop_text_path.exists())
@@ -1859,16 +1972,20 @@ class Trainer(RaceParallelMixin):
             log.info("Resumed run: training blocks %s, the resumed LoRA's own (%s; set lora_blocks to all to train "
                      "every block)", blocks, source)
 
-    def _h3_still_blocks(self, cfg: TrainConfig, clips: list) -> None:
-        """A MiniMax H3 run with no clips and no lora_blocks trains blocks 20-49 (lora_blocks "all" keeps every
+    def _h3_still_blocks(self, cfg: TrainConfig, clips: list, recordings: int = 0) -> None:
+        """A MiniMax H3 run with no video clips and no lora_blocks trains blocks 20-49 (lora_blocks "all" keeps every
         block). Not on a resume, which keeps the blocks of the LoRA it continues (_resume_layout), or a race, whose
-        LoRA layout is already set, nor with still_lora_targets / blocks (the stills' layers are already chosen)."""
-        if (self.arch.name != "minimax_h3" or clips or (cfg.lora_blocks or "").strip() or cfg.resume_from
+        LoRA layout is already set, nor with still_lora_targets / blocks (the stills' layers are already chosen).
+        `clips`: the video clips alone: sound recordings (`recordings` of them) have no motion to protect, so pictures
+        with recordings, or recordings alone, keep blocks 20-49; only real video trains every block."""
+        if (self.arch.name != "minimax_h3" or [c for c in clips if not getattr(c, "audio_only", False)]
+                or (cfg.lora_blocks or "").strip() or cfg.resume_from
                 or cfg.resume_state or cfg.race or self.race_rows or cfg.still_masking()):
             return
         cfg.lora_blocks = self.H3_STILL_BLOCKS
-        log.info("MiniMax H3 on stills only: training blocks %s to keep the video model's motion (set lora_blocks "
-                 "to all to train every block)", self.H3_STILL_BLOCKS)
+        log.info("MiniMax H3 on %s only: training blocks %s to keep the video model's motion (set lora_blocks "
+                 "to all to train every block)", "pictures and sound recordings" if recordings else "stills",
+                 self.H3_STILL_BLOCKS)
 
     def _still_layout(self, cfg: TrainConfig, clips: list) -> None:
         """still_lora_targets / still_lora_blocks before the LoRA is made. Without clips every batch is stills, so
@@ -1926,8 +2043,11 @@ class Trainer(RaceParallelMixin):
         if not trained:
             raise ValueError("still_lora_targets / still_lora_blocks leave a batch of stills nothing to train: none of "
                              "the LoRA's modules is in their groups and blocks")
-        log.info("Mixed dataset (%d clips): batches of stills train %d of the LoRA's %d modules (%s, blocks %s); the "
-                 "other %d learn from the clips alone. Clips train all of them", len(clips), trained, len(injected),
+        n_rec = sum(1 for c in clips if getattr(c, "audio_only", False))
+        what = f"{len(clips) - n_rec} clips" + (f" and {n_rec} sound recordings" if n_rec else "") \
+            if len(clips) > n_rec else f"{n_rec} sound recordings"
+        log.info("Mixed dataset (%s): batches of stills train %d of the LoRA's %d modules (%s, blocks %s); the "
+                 "other %d learn from the clips alone. Clips train all of them", what, trained, len(injected),
                  ", ".join(targets), spec or "all", len(self.still_gradless_names))
 
     def _still_mask(self, rinj: dict, batch, sound: bool | None = None):
@@ -1951,6 +2071,14 @@ class Trainer(RaceParallelMixin):
             return contextlib.nullcontext()
         return lora_mod.gradless([rinj[nm] for nm in dict.fromkeys(names) if nm in rinj])
 
+    def _warn_silent_recordings(self) -> None:
+        """A batch of sound recordings met a configuration whose audio loss is 0 (a race row at weight 0: the dataset is
+        prepared once for every row): it counts as a zero contribution, once said."""
+        if not self._silent_rec_warned:
+            self._silent_rec_warned = True
+            log.warning("Sound recordings train only the sound, and audio_loss_weight is 0 for this configuration: their "
+                        "batches add nothing to its step (no forward, no backward)")
+
     def _audio_gradless(self, injected: dict) -> None:
         """audio_gradless_names: the LoRA modules of a family that trains sound (Arch.audio_module: its audio stream
         and the cross attention between the streams) that only a batch with sound trains."""
@@ -1972,6 +2100,18 @@ class Trainer(RaceParallelMixin):
         finally:
             self._close_probe_worker()
             self._close_remote()
+            if getattr(self, "block_swap", None) is not None:
+                try:  # prefetched weight copies still copying in are waited for before they can go (blockswap.py)
+                    self.block_swap.reset()
+                except Exception:  # noqa: BLE001 (after a CUDA error: the run's own error is the one to report)
+                    log.warning("Block swap: waiting for the prefetched copies at the end of the run failed",
+                                exc_info=True)
+            if getattr(self, "ema", None) is not None:  # its background thread (ema_on_cpu) ends with the run
+                try:
+                    if not self.ema.close():
+                        log.warning("Weight average: its background thread did not end within 30 s")
+                except Exception:  # noqa: BLE001
+                    log.warning("Weight average: ending its background thread failed", exc_info=True)
 
     def _forward(self, model, noisy, t, embeds, mask, refs, *, edit_batch=True, audio=None, keep=None):
         """The model on a batch. audio: a batch with sound's noised audio latents (a family that trains sound): the
@@ -2038,6 +2178,8 @@ class Trainer(RaceParallelMixin):
         self.status.update(stage="resolving model")
         Q.set_int8_defaults(cfg.int8_matmul, cfg.int8_backward)  # every QuantLinear built from here on
         Q.set_nvfp4_default(cfg.nvfp4_matmul, cfg.nvfp4_backward)
+        # nvfp4 layers quantized on load keep their top-r part in bf16; only with nvfp4_matmul, as the UI shows it
+        Q.set_nvfp4_stabilizer(cfg.nvfp4_stabilizer_rank if cfg.nvfp4_matmul else 0)
         self.model_dir = self.arch.resolve_for_config(cfg)
         self.arch = detect_arch(cfg, self.model_dir)
         cfg.model_arch = self.arch.name
@@ -2046,6 +2188,13 @@ class Trainer(RaceParallelMixin):
         if self.arch.name == "sdxl":  # found by its folder or file only now: validate() may have guessed another family
             cfg.validate_sdxl()
             self.ts_strata = make_strata(cfg)  # (validate_sdxl may move timestep_sampling to reference)
+        if not self.arch.velocity_target:  # Ostris MGIT, the same way: what it cannot train is refused, race rows too
+            for _, row_cfg, _ in race_mod.variant_configs(cfg) if cfg.race else [("", cfg, {})]:
+                for msg in capabilities.violations(self.arch.name, row_cfg).values():
+                    raise ValueError(msg)
+            self.ts_strata = make_strata(cfg)  # (its reference draw takes timestep_buckets, the guessed family's may not)
+        if cfg.sample_model_path and not cfg.finetune:  # (a fine-tune renders itself)
+            self.arch.check_sample_model(cfg, cfg.sample_model_path)
         # background_kept again, for the family found: validate() guesses MOSS-Image for a folder that names no family,
         # and MOSS-Image takes it, so a model without token_keep would fail at its first step (nothing runs with all)
         cfg.validate_background_kept()
@@ -2070,6 +2219,7 @@ class Trainer(RaceParallelMixin):
         if cfg.race:  # the dataset is prepared for whatever any configuration of the race needs
             self.race_base = cfg
             cfg = self.cfg = self._race_prep_config(cfg)
+        self._h3_sound_resume(cfg)  # (MiniMax H3: a state saved before sound training resumes without sound)
         items = scan_dataset(cfg)
         id4_note = ideogram4_caption_warning(items, cfg)
         if id4_note:
@@ -2083,14 +2233,19 @@ class Trainer(RaceParallelMixin):
                      "likeness references)", len({it.image for it in self.reg_items}), cfg.reg_dir, cfg.reg_weight)
         # video clips (train_frames above 1) skip what reads pictures: face analysis, crops, region maps, the
         # held-out photos, the look filter; their batches train on the plain loss (load_batch gives them no regions)
-        clips = [it for it in items if it.frames > 1]
+        # (a sound recording is a clip here too: neither is a picture, and both train the whole LoRA)
+        all_clips = [it for it in items if it.frames > 1]
         items = [it for it in items if it.frames <= 1]
+        clips = [it for it in all_clips if not it.audio_only]  # the video clips alone
+        recordings = [it for it in all_clips if it.audio_only]
         self._resume_layout(cfg)
-        self._still_layout(cfg, clips)
-        self._h3_still_blocks(cfg, clips)
-        log.info("Dataset: %d images%s in %s", len({it.image for it in items}),
+        self._still_layout(cfg, all_clips)
+        self._h3_still_blocks(cfg, clips, len(recordings))
+        log.info("Dataset: %d images%s%s in %s", len({it.image for it in items}),
                  f" and {len(clips)} video clips of {clips[0].frames} frames" if clips else "",
+                 f" and {len(recordings)} sound recordings" if recordings else "",
                  ", ".join(spec.path for spec in cfg.dataset_specs()))
+        self._sound_start_notes(cfg, all_clips)
         items = self.analyze_dataset(items)
         items = self._split_holdout(cfg, items)
         self.look_outliers = self._look_outlier_images(cfg, items)
@@ -2100,12 +2255,21 @@ class Trainer(RaceParallelMixin):
             self._plan_people(cfg, raw_checks)
         else:
             self._plan_people(cfg, [])  # (a resumed per-person state refuses a run without isolation)
-        items = items + clips
+        items = items + all_clips
         self.edit_pairs = edit_sample_pairs(items) if cfg.has_edit_data() else []
         if self.edit_pairs:
             log.info("Edit samples: %d pair(s) rendered at every sample point beside the sample prompts (%s)",
                      len(self.edit_pairs), ", ".join(Path(str(it.image)).name for it in self.edit_pairs))
         # (the held-out photos need latents and texts for their sweeps)
+        if high_noise.enabled(cfg):  # smaller latents on high-noise steps: the pictures that get a small twin
+            why = high_noise.refusal(cfg, self.arch, items + self.reg_items)
+            if why:
+                raise ValueError(why)
+            n_small = high_noise.attach(items + self.reg_items, cfg, self.arch)
+            log.info(high_noise.announce(cfg, n_small))
+            if cfg.race_parallel:
+                log.warning("high_noise_downscale: parallel race lanes train at full size (the setting acts in the "
+                            "single-lane training loop)")
         self.prepare_cache(items + self.reg_items + self.holdout_items)
 
         self.status.update(stage="loading transformer", step=0, total=cfg.steps)
@@ -2142,7 +2306,7 @@ class Trainer(RaceParallelMixin):
             self.ft = FineTuner(model, names, self.devices[0], log)
             backprop = None  # a window spans every block: the backward runs through all of them
         else:
-            still_keep = self._still_keep(model, cfg, clips)
+            still_keep = self._still_keep(model, cfg, all_clips)
             injected = lora_mod.inject_lora(model, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                             include_text_embedder=cfg.train_text_embedder, dropout=cfg.lora_dropout,
                                             blocks=blocks, names=self._lora_names(model, blocks),
@@ -2153,7 +2317,7 @@ class Trainer(RaceParallelMixin):
             # backward always runs through all of them; an expert pair has no one chain of blocks (each expert is one)
             backprop = (lora_mod.backprop_blocks(model, injected, blocks)
                         if self.arch.linear_blocks and self.pair is None else None)
-            self._still_gradless(injected, still_keep, cfg, clips)
+            self._still_gradless(injected, still_keep, cfg, all_clips)
             self._audio_gradless(injected)
             if self.pair is not None:
                 self.pair.home_adapters()  # the idle expert's wrappers were made on the CPU: every adapter on the GPU
@@ -2232,6 +2396,13 @@ class Trainer(RaceParallelMixin):
         n_fused = lora_mod.configure_fused_lora(model, cfg.fused_lora)
         for m, _, _ in self.replicas[1:]:
             lora_mod.configure_fused_lora(m, cfg.fused_lora)
+        n_fused4 = lora_mod.configure_nvfp4_fused_lora(model, cfg.nvfp4_fused_lora)
+        for m, _, _ in self.replicas[1:]:
+            lora_mod.configure_nvfp4_fused_lora(m, cfg.nvfp4_fused_lora)
+        if cfg.nvfp4_fused_lora:
+            log.info("nvfp4_fused_lora: %d plain-LoRA nvfp4 layers can run their LoRA%s inside the FP4 path (GPUs with "
+                     "FP4 tensor cores only; elsewhere unfused)", n_fused4,
+                     " and stabilizer" if cfg.nvfp4_stabilizer_rank else "")
         if cfg.fused_lora:
             if n_fused:
                 log.info("fused_lora: the LoRA of %d int8 W8A8 layers runs inside their kernels (forward: rescale "
@@ -2378,6 +2549,10 @@ class Trainer(RaceParallelMixin):
         if do_compile and any(c.wants_parts() for c in
                               ([r[1] for r in self.race_rows] if self.race_rows is not None else [cfg])):
             do_compile, why = False, "Hull's region gains run a custom backward in the LoRA layers (hull_regions)"
+        if do_compile and any(c.module_dropout > 0 and not module_dropout_reason(c) for c in
+                              ([r[1] for r in self.race_rows] if self.race_rows is not None else [cfg])):
+            do_compile, why = False, ("module dropout sets a different strength on each LoRA layer every batch, which a "
+                                      "compiled block guards on and would recompile each step (module_dropout)")
         if do_compile and cfg.block_audit_every > 0:
             do_compile, why = False, ("the block audit switches LoRA layers off by their multiplier, which a compiled "
                                       "block guards on (block_audit_every)")
@@ -2410,10 +2585,24 @@ class Trainer(RaceParallelMixin):
             self.controller.enter_stage(self.res_stage)
             if self.person_likeness is not None:
                 self.person_likeness.enter_stage(self.res_stage)
-            log.info("Resolution step-up: %s; next resolution after %d probe(s) without improvement, stop after %d "
-                     "at the highest", describe_sides(cfg), cfg.step_up_patience, cfg.step_up_stop_patience)
+            if cfg.step_up_by_holdout():
+                log.info("Resolution step-up: %s; next resolution after %d held-out sweep(s) without a better subject "
+                         "score, stop after %d at the highest (step_up_holdout: the sweeps read at %g MP for the "
+                         "whole run, whatever the stage)", describe_sides(cfg), cfg.step_up_patience,
+                         cfg.step_up_stop_patience, side_to_mp(self.sides[-1]))
+            elif cfg.lookahead_steps_up():
+                log.info("Resolution step-up: %s; next resolution at each Keel lookahead pull "
+                         "(keel_lookahead_step_up), stop after %d probe(s) without improvement at the highest",
+                         describe_sides(cfg), cfg.step_up_stop_patience)
+            else:
+                log.info("Resolution step-up: %s; next resolution after %d probe(s) without improvement, stop after "
+                         "%d at the highest", describe_sides(cfg), cfg.step_up_patience, cfg.step_up_stop_patience)
         elif len(self.sides) > 1:
             log.info("Training at %s mixed in every epoch", describe_sides(cfg))
+        if cfg.keel_lookahead_step_up and not cfg.lookahead_steps_up():
+            log.info("keel_lookahead_step_up is ignored: it needs %s", " and ".join(
+                [n for n, on in (("a Keel optimizer with keel_lookahead on", cfg.lookahead_acts()),
+                                 ("resolution_step_up", cfg.resolution_step_up)) if not on]))
         losses: list[float] = []
         grad_norms: list[float | None] = []  # each step's gradient norm before clipping, beside losses
         id_losses: list[list] = []  # [step, mean id loss] for steps that had eligible samples
@@ -2462,6 +2651,8 @@ class Trainer(RaceParallelMixin):
         self._setup_remote_render()
         self._setup_maps(cfg, step)
         self._setup_sweep(cfg, step)
+        self._su_setup(step)
+        self._la_setup(cfg, optimizer, step)
         self._setup_probe_worker()  # (after the maps and the sweep: maps_async / sweep_async send it their pictures)
         if self.maps is not None and self.maps.due(step):  # the baseline (or a resumed run's starting point)
             self._side_job(f"Training maps at step {step}", lambda: self._capture_maps(model, injected, step))
@@ -2483,11 +2674,14 @@ class Trainer(RaceParallelMixin):
         model.train()
         if self.dp is not None:
             self.dp.train(True)
+        self._setup_loss_tools(cfg)  # (before the memory is measured: they stay on the GPU for the run)
         self._setup_checkpointing(items, backprop)
         if self.ft is not None:
             self._ft_mark_peak(optimizer)
-        self.status.update(stage="training", step=step)
         start = time.time()
+        # train_started: when this launch began its training steps (after the setup and the step-0 probe). The Monitor
+        # counts the elapsed time from it; `elapsed` below is only written at a step, so it stands still in a probe.
+        self.status.update(stage="training", step=step, train_started=start)
         start_step = step
         self.run_start_step = step  # what pruning counts as the run this one carries on (0: a fresh run)
         compute_done = 0  # optimizer steps of every configuration (a race trains several)
@@ -2498,29 +2692,35 @@ class Trainer(RaceParallelMixin):
         # background_kept (the families in capabilities.BACKGROUND_KEPT): None = all
         thin_frac = thinning.share(getattr(cfg, "background_kept", "all"))
         self.thin_stats = thinning.Stats(cfg.background_kept) if thin_frac is not None else None
+        self.hn_stats = high_noise.Stats()  # batches trained on small latents (high_noise_downscale) and full size
         self._clock_begin(step, start_step)
         profile_at = profiling.requested_step()
         snapshot_at = profiling.requested_step("RULZ_MEMORY_SNAPSHOT_STEP")
         peak_ram = profiling.PeakRam().start()
 
-        def work(job):
-            """Forward + backward for one model copy on its device (a mixed run's batch of stills inside _still_mask).
-            Returns (loss value, per-image multipliers, (identity loss value, samples, seconds) or None)."""
-            with self._still_mask(job[0][1], job[1], sound=len(job) > 12):
+        def work(job, k=0):
+            """Forward + backward for one model copy on its device (a mixed run's batch of stills inside _still_mask,
+            module dropout's draw around the forward and the backward both: k is the batch's place among its copy's
+            batches of the step). Returns (loss value, per-image multipliers, (identity loss value, samples, seconds)
+            or None)."""
+            with self._still_mask(job[0][1], job[1], sound=len(job) > 12), self._module_drop(cfg, job, k):
                 return work_batch(job)
 
         def work_batch(job):
             (rmodel, rinj, rdev), batch, latents, embeds, mask, sigma, noise, regions, cur_step, n_total, dop, refs = job[:12]
             sound = job[12] if len(job) > 12 else None  # (audio latents [B, t, 128], their noise) or None
+            audio_only = audio_only_batch(batch)  # sound recordings: the video side is zeros, never in the loss
+            if audio_only and sound is None:  # no sound to train (audio_loss_weight 0, a race row at 0): a zero
+                self._warn_silent_recordings()  # contribution, never a forward or a backward on the video
+                return (0.0, [1.0] * len(batch), None)
             observe = getattr(optimizer, "observe", None)
             if observe is not None:  # Keel: this micro-batch's noise level (the CPU tensor: no sync); a replica's
                 observe(sigma, hook=rmodel is model)  # gradient reaches take_replica, not the hook
             latents = latents.to(rdev, torch.float32)
             embeds, mask, sigma, noise = embeds.to(rdev), mask.to(rdev), sigma.to(rdev), noise.to(rdev)
-            s = sigma.view(-1, *([1] * (latents.ndim - 1)))  # [B, C, h, w], or a clip's [B, C, T, h, w]
-            noisy = (1 - s) * latents + s * noise
-            target = noise - latents
-            noisy_in = noisy.to(torch.bfloat16)
+            # what the model is given and the target, by family (Arch.corrupt): the noised latents and the velocity;
+            # Ostris MGIT: the codes with a share of them hidden, and no target (its loss_map reads the codes)
+            noisy_in, target = self.arch.corrupt(latents, noise, sigma)
             refs = refs.to(rdev, noisy_in.dtype) if refs is not None else None
             taps = getattr(rmodel, "_rz_taps", None)
             use_attn = bool(cfg.attn_localize and taps is not None and regions is not None)
@@ -2544,11 +2744,9 @@ class Trainer(RaceParallelMixin):
             if use_hull:
                 lora_mod.arm_hull(rinj, hull_arm)
             audio_in = audio_target = None
-            if sound is not None:  # a batch with sound: its audio noised to the batch's sigmas, its own noise
+            if sound is not None:  # a batch with sound: its audio noised at the audio's own level, its own noise
                 a_lat, a_noise = sound[0].to(rdev, torch.float32), sound[1].to(rdev, torch.float32)
-                sa = sigma.view(-1, 1, 1)
-                audio_in = ((1 - sa) * a_lat + sa * a_noise).to(torch.bfloat16)
-                audio_target = a_noise - a_lat
+                audio_in, audio_target = noise_audio(self.arch, sigma, a_lat, a_noise)
             audio_seed = placeholder_seed(rmodel)  # MiniMax H3: this forward's silent audio rows, for the LoRA-off pass
             # background_kept (thinning.py): the image tokens this step runs, drawn with the batch in the main loop
             keep = getattr(regions, "keep", None) if regions is not None else None
@@ -2559,18 +2757,26 @@ class Trainer(RaceParallelMixin):
             pred_audio = None
             if isinstance(out, tuple):
                 out, pred_audio = out
-            pred = out.float()
+            if audio_only and pred_audio is None:
+                raise RuntimeError("a batch of sound recordings got no audio prediction: the model has no audio stream")
+            pred = None if audio_only else out.float()  # (a recording's video prediction is never read)
             del out
-            aux = None
+            aux = feature_per = None
             if use_attn or use_align:
                 taps.stop()  # later forwards (the prior pass, the backward's recompute) record nothing
                 aux = self._alignment_losses(cfg, taps, batch, regions, use_attn, use_align)
             elif use_face or use_hull:
                 taps.stop()
-            if keep is not None:  # the loss over the kept cells only ([B, C, 1, K], like the prediction)
+            if audio_only:  # no video loss: the zeros latent is no picture to learn
+                sq = None
+            elif keep is not None:  # the loss over the kept cells only ([B, C, 1, K], like the prediction)
                 sq = elementwise_loss(cfg.loss_type, pred, thinning.take(target, keep), thinning.take(latents, keep),
                                       thinning.take(noise, keep), sigma)
-            else:
+            elif target is None:  # a family with a loss of its own (Ostris MGIT: the cross-entropy on the hidden codes,
+                # and each picture's feature loss, which joins after the region weights and the loss watch)
+                sq, feature_per = self.arch.loss_map(cfg, rmodel, pred, None, noisy_in, latents, noise, sigma,
+                                                     refs=refs, tools=self.loss_tools.get(norm_device(rdev)))
+            else:  # (Arch.loss_map's default, called here by its own name)
                 sq = elementwise_loss(cfg.loss_type, pred, target, latents, noise, sigma)
             region_obs = class_w = None
             watch = self.region_watch
@@ -2596,11 +2802,15 @@ class Trainer(RaceParallelMixin):
             pair_masks = batch_loss_mask(batch)  # LoRA Isolation: a stranger's background stays out of the loss (the
             if pair_masks is not None:  # subject's half trains whole), with or without region_weights; the DOP pass
                 sq = apply_loss_mask(sq, pair_masks)  # below is the plain preservation loss and is not masked
+                if feature_per is not None:  # (Ostris MGIT's feature loss sees the whole side-by-side picture, so a
+                    whole = pair_masks.flatten(1).amin(1) >= 1.0  # picture with a masked part takes no part in it)
+                    feature_per = feature_per * whole.to(feature_per.device)
             if cfg.element_boost and not self.region_watch_off:  # Element boost (refused with the weightings above):
                 at = regions.batch_index if regions is not None and regions.batch_index >= 0 \
                     else (cur_step - 1) * self.boost_per_step  # (this batch's own place in the run's batches)
-                sq = elementboost.apply(sq, batch, regions, cfg, at, self.boost_bpe.get(id(cfg), 1))
-            per = sq.mean(dim=tuple(range(1, sq.ndim)))
+                if sq is not None:  # (a batch of sound recordings has no picture loss to weight)
+                    sq = elementboost.apply(sq, batch, regions, cfg, at, self.boost_bpe.get(id(cfg), 1))
+            per = None if audio_only else sq.mean(dim=tuple(range(1, sq.ndim)))
             base_pred = None
 
             def lora_off_pred():  # (on the audio rows the prediction above saw)
@@ -2627,11 +2837,17 @@ class Trainer(RaceParallelMixin):
                     base_pred = lora_off_pred() if base_pred is None else base_pred
                     prior = ((pred - base_pred).pow(2) * bg).sum(dim=(1, 2, 3)) / (bg.sum(dim=(1, 2, 3)) * pred.shape[1]).clamp(min=1)
                     per = per + watch.prior_weight * prior
+            audio_per = None
+            watched = per  # what the loss watch compares between pictures: the video's loss, without the sound's
             if pred_audio is not None:  # the sound's loss (Lightricks: mean over its sequence and channels per item),
-                # added to the video's before the per-item weights, which then apply to both
+                # added to the video's before the per-item weights, which then apply to both; a recording has the
+                # sound's alone
                 audio_per = (pred_audio.float() - audio_target).pow(2).mean(dim=(1, 2))
-                per = per + float(cfg.audio_loss_weight) * audio_per
+                per = float(cfg.audio_loss_weight) * audio_per if per is None else (
+                    per + float(cfg.audio_loss_weight) * audio_per)
                 del pred_audio
+            if feature_per is not None:  # (Ostris MGIT: weighted with mgit_feature_weight already)
+                per = per + feature_per
             weights = self.arch.loss_weight(cfg, sigma)
             look = self._look_factors(batch, cur_step, cfg, self.batcher,
                                       cfg.batch_size * cfg.gradient_accumulation * len(self.replicas))
@@ -2639,9 +2855,11 @@ class Trainer(RaceParallelMixin):
                 weights = weights * torch.tensor(look, device=weights.device, dtype=weights.dtype)
             mults: list[float] = []
             if self.loss_watch is not None:
-                per_cpu, sig_cpu = per.detach().cpu().tolist(), sigma.detach().cpu().tolist()
+                per_cpu, sig_cpu = (per if watched is None else watched).detach().cpu().tolist(), sigma.detach().cpu().tolist()
                 for it, lv, sv in zip(batch, per_cpu, sig_cpu):
-                    if it.reg:  # a regularisation picture: never recorded, judged, throttled or excluded
+                    # a regularisation picture, or a sound recording (its loss is the sound's, on another scale than
+                    # the pictures'): never recorded, judged, throttled or excluded
+                    if it.reg or getattr(it, "audio_only", False):
                         mults.append(1.0)
                         continue
                     self.loss_watch.observe(cur_step, it.key, float(lv), float(sv))
@@ -2663,12 +2881,19 @@ class Trainer(RaceParallelMixin):
                                                  dtype=weights.dtype)
             loss = (per * weights).mean() / n_total  # the step's update is the mean over all of its batches
             report = loss.detach()  # the diffusion loss alone for the log and the chart
+            if audio_per is not None:  # the sound's part of it, for the log beside the whole (it is in `report`)
+                self._audio_seen.append(float(((float(cfg.audio_loss_weight) * audio_per.detach()) * weights.detach())
+                                              .mean() / n_total))
+            if feature_per is not None:  # the log's loss is the cross-entropy alone; the feature loss stands beside it
+                report = (watched.detach() * weights.detach()).mean() / n_total
+                self._feature_seen.append(float((feature_per.detach() * weights.detach()).mean() / n_total))
             if aux is not None:
                 loss = loss + aux.to(loss.device) / n_total
             result = None
             if self.id_loss is not None and regions is not None and rmodel is model:  # primary replica only
                 t_id = time.time()
-                id_val, n_id = self.id_loss(noisy, pred, sigma, regions.meta, self.id_ref)
+                id_val, n_id = self.id_loss(self.arch.noised(latents, noise, sigma), pred, sigma, regions.meta,
+                                            self.id_ref)
                 if id_val is not None:
                     (loss + id_w * id_val / n_total).backward()
                     if str(rdev).startswith("cuda"):
@@ -2684,7 +2909,7 @@ class Trainer(RaceParallelMixin):
             if face_sink is not None:
                 lora_mod.disarm_face_tap(rinj)  # the trigger-free pass and the next batch report nothing stale
             if dop is not None:  # LoRA Isolation: the trigger-free pass, after this batch's backward freed its graph
-                del pred, sq, per, noisy, noisy_in
+                del pred, sq, per, noisy_in
                 if observe is not None:
                     observe(dop[3], hook=rmodel is model)
                 self._dop_pass(rmodel, rinj, rdev, latents, len(batch), dop, n_total, cfg)
@@ -2693,9 +2918,9 @@ class Trainer(RaceParallelMixin):
         def work_list(entry):
             """One model copy's batches of a step, one after another: [(work result, seconds, image tokens)]."""
             out = []
-            for job in entry[1]:
+            for k, job in enumerate(entry[1]):
                 t0 = time.perf_counter()
-                res = work(job)  # its .item() waits for the GPU, so this is the batch's own time
+                res = work(job, k)  # its .item() waits for the GPU, so this is the batch's own time
                 keep = getattr(job[7], "keep", None) if job[7] is not None else None
                 # latent cells (all frames); background_kept: the cells that ran
                 out.append((res, time.perf_counter() - t0, job[2][0, 0].numel() if keep is None else keep.numel()))
@@ -2773,6 +2998,8 @@ class Trainer(RaceParallelMixin):
             if self.id_align_opt is not None:
                 self.id_align_opt.zero_grad(set_to_none=True)
             accum_loss = 0.0
+            self._audio_seen.clear()
+            self._feature_seen.clear()
             step_images = 0
             step_lr_mult = 1.0
             step_id: list[tuple] = []
@@ -2795,7 +3022,7 @@ class Trainer(RaceParallelMixin):
                 for bk, r in enumerate(job_order(counts)):  # every batch and its noise drawn in the main thread (shared RNG), in
                     batch = next(self.batch_iter)  # lockstep order: copy 0, copy 1, copy 0, ...
                     step_images += len(batch)
-                    loaded = load_batch(batch, cfg, rng)
+                    loaded = load_batch(batch, cfg, rng, **({"small": True} if high_noise.past_start(cfg, step, cfg.steps) else {}))
                     latents, embeds, mask, regions = loaded
                     if cfg.element_boost and regions is not None:  # Fizgig counts batches: each has its own place
                         regions.batch_index = step * self.boost_per_step + bk
@@ -2803,15 +3030,38 @@ class Trainer(RaceParallelMixin):
                     if getattr(loaded, "condition", None) is not None:
                         # an image-to-video family (Wan 2.2 I2V-A14B; no edit data): the first-frame condition rides
                         # where an edit batch's reference latents go, and _forward hands it to the model as condition=
+                        # (Ostris MGIT's picture features ride there too, for its loss alone)
                         refs = loaded.condition
                     tok = latents.shape[-2] * latents.shape[-1]  # one frame's cells (the shifts are per picture)
                     shift = self.ts_logit_shift + self._clean_offset(
                         cfg, step, tok, self.batcher, cfg.batch_size * cfg.gradient_accumulation * n_dev)
-                    sigma, step_sigma = draw_sigmas(cfg, latents.shape[0], gen, shift, sigma_tokens(self.arch, latents),
-                                                    self.arch, step_sigma, self.ts_strata,
+                    sigma, step_sigma = draw_sigmas(self.ts_draw_cfg or cfg, latents.shape[0], gen, shift,
+                                                    sigma_tokens(self.arch, latents), self.arch, step_sigma,
+                                                    self.ts_strata,
                                                     expert=(self.pair.active, self.pair.boundary)
                                                     if self.pair is not None else None)
-                    noise = torch.randn(latents.shape, generator=gen)
+                    small = False
+                    if high_noise.enabled(cfg):
+                        # smaller latents on high-noise steps: the sigmas above were drawn with the native latent's
+                        # token count; a batch whose sigmas are all above the gate (late enough in the run, no feature
+                        # that reads the native grid) now trains on the small latents of the same pictures, and its
+                        # noise is drawn at their shape. That draws fewer values from `gen` than a full-size batch
+                        # would, so the noise of the later batches differs from a run without the setting (and from
+                        # one with another factor); for a given seed, config and step it is the same every time,
+                        # which a resume and an out-of-memory retry (the job keeps its latents and noise) rely on
+                        why = high_noise.native_reason(
+                            cfg, regions, id_loss_on=self.id_loss is not None,
+                            region_watch_on=self.region_watch is not None and not self.region_watch_off,
+                            face_gain_on=getattr(optimizer, "face_energy", None) is not None,
+                            thinning_on=thin_frac is not None, audio=getattr(loaded, "audio", None) is not None,
+                            refs=refs is not None)
+                        small = high_noise.trains_small(cfg, step, cfg.steps, sigma, loaded.small_latents, why)
+                        if small:
+                            latents = loaded.small_latents
+                            if regions is not None:  # region weights alone: the maps on the small grid
+                                regions = high_noise.resize_regions(regions, tuple(latents.shape[-2:]))
+                        self.hn_stats.add(small)
+                    noise = self.arch.draw_noise(latents, gen)
                     if thin_frac is not None and regions is not None:  # background_kept: its own generator, so
                         self._draw_keep(regions, self.arch.thin_text_len(embeds, mask), thin_frac, step + 1, bk)
                         # (`gen` is untouched)
@@ -2819,7 +3069,8 @@ class Trainer(RaceParallelMixin):
                     sound = (audio, torch.randn(audio.shape, generator=gen)) if audio is not None else None
                     if not audio_trains(cfg):  # audio_loss_weight 0: trained as a silent batch (the noise is still
                         sound = None  # drawn, so the video noise of later batches stays the same at any weight)
-                    dop = self._dop_job(cfg, batch, latents, step + 1, gen, shift, tok, step_sigma)  # LoRA Isolation
+                    dop = self._dop_job(self.ts_draw_cfg or cfg, batch, latents, step + 1, gen, shift, tok,
+                                        step_sigma)  # LoRA Isolation
                     job = (self.replicas[r], batch, latents, embeds, mask, sigma, noise, regions, step + 1, n_total,
                            dop, refs)
                     per_rep[r].append(job if sound is None else job + (sound,))
@@ -2966,6 +3217,7 @@ class Trainer(RaceParallelMixin):
             if self.dp is not None:
                 self.dp.sync_weights()
             step += 1
+            self.la_now = step
             phase = None
             compute_done += 1
             if self.act_offload and compute_done in (1, 3):  # step 1 may include the checkpoint calibration
@@ -2980,7 +3232,9 @@ class Trainer(RaceParallelMixin):
                 snap.stop()
             step_times.append(time.perf_counter() - t_step)
             self._clock_tick(step, step_times[-1], time.time() - start)  # (the clock never alters step_times)
-            self._slow_check(step, step_times[-1], step_elements, counts_step(compute_done, compiled_now))
+            # (Ostris MGIT: a step whose feature loss no picture took part in is about 40% shorter, not the run's speed)
+            fair = not self._feature_seen or any(v > 0 for v in self._feature_seen)
+            self._slow_check(step, step_times[-1], step_elements, fair and counts_step(compute_done, compiled_now))
             if self.balancer is not None:
                 if compute_done > 2 and not compiled_now:  # warm-up and compiling steps are not the GPUs' speed
                     self.balancer.observe(timed)
@@ -2989,6 +3243,14 @@ class Trainer(RaceParallelMixin):
                 compiling.report("after 5 steps")
                 self._save_compile_cache()
             losses.append(accum_loss)
+            step_audio = sum(self._audio_seen) if self._audio_seen else None  # (the sound's part of accum_loss)
+            self.audio_losses.append(0.0 if step_audio is None else step_audio)
+            if len(self.audio_losses) > 4000:
+                del self.audio_losses[:-2000]
+            step_feature = sum(self._feature_seen) if self._feature_seen else None  # (not part of accum_loss)
+            self.feature_losses.append(0.0 if step_feature is None else step_feature)
+            if len(self.feature_losses) > 4000:
+                del self.feature_losses[:-2000]
             grad_norms.append(grad_norm)
             avg = sum(losses[-50:]) / len(losses[-50:])
             elapsed = time.time() - start
@@ -3057,6 +3319,12 @@ class Trainer(RaceParallelMixin):
                     id_s += (f" | weight norm {wn_stats['weight_norm']:.4g}, noise norm {wn_stats['noise_norm']:.3g}")
                 if self._lr_resets_total > 0:
                     id_s += f" | lr resets {self._lr_resets_total}"
+                if step_audio is not None:  # the sound's part of the loss (clips with sound, recordings)
+                    id_s += f" | audio {step_audio:.4f}"
+                if step_feature is not None:  # Ostris MGIT's decoded-picture loss, beside the cross-entropy
+                    id_s += f" | feature {step_feature:.4f}"
+                if high_noise.enabled(cfg):
+                    id_s += f" | {self.hn_stats.text()}"
                 log.info("%sstep %d/%d loss %.4f avg %.4f lr %s grad %s %.1fs/it (last %d steps %.2fs each)%s", who,
                          step, cfg.steps, accum_loss, avg, lr_s, format_grad_norm(grad_norm, cfg.clip_norm),
                          elapsed / done_steps, len(last), sum(last) / len(last), id_s)
@@ -3077,7 +3345,11 @@ class Trainer(RaceParallelMixin):
             self.status.update(step=compute_done if self.race is not None else step,
                                total=self.race.estimate["total"] if self.race is not None else cfg.steps,
                                loss=accum_loss, avg_loss=avg, elapsed=elapsed, eta=eta, lr=lr_now,
-                               losses=losses[-2000:], step_times=[round(t, 3) for t in step_times[-2000:]],
+                               losses=losses[-2000:],
+                               **({"audio_loss": step_audio, "audio_losses": self.audio_losses[-2000:]}
+                                  if self.audio_losses_on else {}),
+                               **({"feature_loss": step_feature, "feature_losses": self.feature_losses[-2000:]}
+                                  if self.loss_tools else {}), step_times=[round(t, 3) for t in step_times[-2000:]],
                                grad_norm=grad_norm, grad_norms=round_norms(grad_norms[-2000:]),
                                grad_clip=cfg.clip_norm, peak_mem=peak, peak_ram=peak_ram.peak_gb(),
                                **self._second_gpu_status(), **self._clock_status(), **id_extra)
@@ -3111,6 +3383,8 @@ class Trainer(RaceParallelMixin):
             if self.sweep is not None and self.sweep.due(step, last=step >= cfg.steps):
                 self._side_job(f"Region sweep at step {step}", lambda: self._run_sweep(model, injected, step))
                 model.train()
+            self._la_tick(step, optimizer)  # (Keel's lookahead on the held-out score: the sweeps that are in)
+            self._su_tick(step)  # (step_up_holdout: the same sweeps step the resolution up, or stop at the highest)
             racing = self._race_running()
             final_too = self.race is not None and self.race.schedule.keeps_all  # scored at the end like the others
             last = step >= cfg.steps and not racing  # the final LoRA's own score, whatever probe_every
@@ -3152,6 +3426,7 @@ class Trainer(RaceParallelMixin):
                          cfg.step_up_stop_patience if cfg.resolution_step_up else cfg.likeness_patience,
                          " at the highest resolution" if cfg.resolution_step_up else "", step)
                 break
+            self._la_limit_tick(step, optimizer, stopping=stop or self.stop_file.exists())  # (a type's maximum steps)
             if step in rounds:  # in a race, the configuration training now: its own setting and its own steps
                 self._side_job(f"The self-training round at step {step}",
                                lambda: self._self_train_round(model, step, rounds.index(step) + 1))
@@ -3166,12 +3441,18 @@ class Trainer(RaceParallelMixin):
                 self.save_state(step, injected, optimizer, scheduler, gen, rng)  # (a race keeps no states)
             if self.holdout_stop and step < cfg.steps:
                 best = self.sweep.best if self.sweep is not None and self.sweep.best else (0.0, 0)
-                log.info("Held-out pictures: no better subject score for %d sweeps (best %.1f%% at step %d), stopping "
-                         "at step %d", cfg.holdout_patience, 100 * best[0], best[1], step)
+                if getattr(self, "su_stop", False):
+                    log.info("Held-out pictures: no better subject score for %d sweep(s) at the highest resolution "
+                             "(best %.1f%% at step %d), stopping at step %d", cfg.step_up_stop_patience,
+                             100 * best[0], best[1], step)
+                else:
+                    log.info("Held-out pictures: no better subject score for %d sweeps (best %.1f%% at step %d), "
+                             "stopping at step %d", cfg.holdout_patience, 100 * best[0], best[1], step)
                 break
             if self.stop_file.exists():
                 log.info("Stop requested at step %d", step)
                 break
+        self.la_closed = True  # (the loop is over: a result still out is recorded, but no switch is made)
         if self.probe_worker is not None:  # a probe still rendering when training stopped: its score still counts
             probe_safely(lambda: self._probe_async_take(step, optimizer, scheduler, wait=True))
         if self.sample_worker is not None:  # a sample round still out: its pictures are in before the final samples
@@ -3191,6 +3472,7 @@ class Trainer(RaceParallelMixin):
                         "and their _dropped files)", self.race.active.name)
         if self.ft is not None:
             self.ft.deactivate()  # the last window's update into the deltas before the final extraction
+        self._la_finish_note()
         path = self.save(injected, step, final=True)
         self.crash_save = None
         if self.skipped_steps:
@@ -3511,6 +3793,21 @@ class Trainer(RaceParallelMixin):
         tag = self._file_tag()  # a race's training configuration while the race runs
         name = f"{cfg.job_name}{tag}.safetensors" if final else f"{cfg.job_name}{tag}_{step:06d}.safetensors"
         path = self.job_dir / name
+        meta = self._save_meta(step)
+        with self._averaged():
+            files = self._save_adapter(injected, path, meta, cfg.lora_save_dtype)
+        for file in files:  # (an expert pair: one file per trained expert, one checkpoint)
+            log.info("Saved %s (%s)", file, cfg.lora_save_dtype)
+            self.status.data["saved"].append(str(file))
+        if not final:
+            self._prune_saved(f"{cfg.job_name}{tag}", step)
+        self.status.write()
+        return files[0]
+
+    def _save_meta(self, step) -> dict:
+        """The metadata of a step checkpoint, the final save and the files saved at a timestep switch: the base model,
+        the adapter's size, the step, the architecture, the training keys and the run's public settings."""
+        cfg = self.cfg
         meta = {"ss_base_model": base_model_name(cfg),
                 "ss_network_dim": str({"lokr": cfg.lokr_factor, "oft": cfg.oft_block_size,
                                       "boft": cfg.oft_block_size}.get(lora_mod.meta_kind(cfg.network_type), cfg.lora_rank)),
@@ -3529,15 +3826,7 @@ class Trainer(RaceParallelMixin):
         if self.race is not None:
             v = self.race.active
             meta["rulztrainer_race"] = f"{v.name}: {race_mod.format_overrides(public_overrides(v.overrides))}"
-        with self._averaged():
-            files = self._save_adapter(injected, path, meta, cfg.lora_save_dtype)
-        for file in files:  # (an expert pair: one file per trained expert, one checkpoint)
-            log.info("Saved %s (%s)", file, cfg.lora_save_dtype)
-            self.status.data["saved"].append(str(file))
-        if not final:
-            self._prune_saved(f"{cfg.job_name}{tag}", step)
-        self.status.write()
-        return files[0]
+        return meta
 
     def save_state(self, step, injected, optimizer, scheduler, gen, rng) -> Path | None:
         """Write the training state of `step` (None when an earlier run's state folder of that step stays locked)."""
@@ -3559,7 +3848,8 @@ class Trainer(RaceParallelMixin):
                     time.sleep(0.05 * (attempt + 1))
             shutil.rmtree(state_dir, ignore_errors=True)
         state_dir.mkdir(exist_ok=True)
-        lora_mod.save_lora(injected, state_dir / "lora.safetensors", dtype=torch.float32, fmt=self.arch.lora_format)
+        lora_mod.save_lora(self.arch.lora_file_view(injected), state_dir / "lora.safetensors", dtype=torch.float32,
+                           fmt=self.arch.lora_format)
         # a converted kind's own tensors, since its LoRA file cannot resume it (each writes nothing for other kinds;
         # before train_state.pt)
         delora_mod.save_native(injected, state_dir / delora_mod.NATIVE_FILE)
@@ -3594,6 +3884,9 @@ class Trainer(RaceParallelMixin):
                 "controller": controller.resume_state() if controller is not None else None,
                 # per-person likeness: "controller" is the aggregate's, the people's are here (a resumed run keeps
                 # the mode it was saved with; states without the key are single-check runs)
+                # MiniMax H3: the audio_loss_weight this run trained with; a state without the key was saved before
+                # sound training existed and resumes without sound (_h3_sound_resume)
+                "sound_training": float(getattr(self.cfg, "audio_loss_weight", 0.0) or 0.0),
                 "likeness_mode": ("per_person" if getattr(self, "person_likeness", None) is not None
                                   else "single" if controller is not None else "none"),
                 "people_likeness": (self.person_likeness.resume_state()
@@ -3602,6 +3895,7 @@ class Trainer(RaceParallelMixin):
                 "id_loss": id_loss_state,
                 "clock": self.clock.to_dict() if getattr(self, "clock", None) is not None else None,
                 "experts": self._experts_state(step),
+                "lookahead_stage": self._la_state(optimizer),  # Keel's timestep stage, source and progress mark
             }, tmp)
         log.info("Saved training state %s", state_dir)
         self.status.data["states"].append(str(state_dir))
@@ -3621,6 +3915,41 @@ class Trainer(RaceParallelMixin):
                     self.status.data["states"].remove(str(old))
         self.status.write()
         return state_dir
+
+    @contextlib.contextmanager
+    def _module_drop(self, cfg, job, k: int = 0, copy: int | None = None, silent: bool = False):
+        """module_dropout around one batch's forward and backward of the configuration `cfg` (lora.module_dropped): the
+        job's own model copy's LoRA modules, drawn from (the configuration's seed, the step, the copy, k). Nothing
+        at module_dropout 0. The first batch of each configuration says in the log what is on (or why nothing is: a
+        fine-tune) and how many modules it skipped. silent: a batch without sound outside _still_mask (a parallel race):
+        the audio layers do not run, so none of them can be the module that always stays on."""
+        p = float(getattr(cfg, "module_dropout", 0.0) or 0.0)
+        if p <= 0:
+            yield None
+            return
+        with _MD_LOCK:
+            first = id(cfg) not in self._md_logged
+            self._md_logged.add(id(cfg))
+        why = module_dropout_reason(cfg)
+        if why or self.ft is not None:
+            if first:
+                log.warning("module_dropout %g does nothing here: %s", p, why or "a fine-tune has no LoRA modules")
+            yield None
+            return
+        rmodel, rinj, rdev = job[0]
+        if copy is None:
+            copy = next((i for i, r in enumerate(self.replicas) if r is job[0]), 0)
+        if getattr(self, "pair", None) is not None:  # Wan 2.2 A14B: the idle expert's modules are not in this step
+            idle = set(self._idle_names())
+            rinj = {n: m for n, m in rinj.items() if n not in idle}
+        unused = (getattr(self, "audio_gradless_names", None) or ()) if silent else ()
+        with lora_mod.module_dropped(rinj, p, cfg.seed, int(job[8]), copy, k, unused) as drawn:
+            if first and drawn is not None:
+                log.info("Module dropout on: rate %g over %d LoRA modules, each skipped as a whole per batch; the "
+                         "kept ones' output is multiplied by %.4g. The first batch skipped %d of %d. Drop-LoRA-Path "
+                         "(Khanna, 2026); one draw per batch; not yet measured in RulZ AI Trainer",
+                         p, drawn[1], 1.0 / (1.0 - p), drawn[0], drawn[1])
+            yield drawn
 
     def _apply_weight_noise(self, cfg, injected, step: int, want_stats: bool, skip=()) -> dict | None:
         """weight_noise after one optimizer step of the configuration `cfg` (never called for a skipped bad step):
@@ -3805,17 +4134,26 @@ class Trainer(RaceParallelMixin):
         merged = lora_merge.describe(lora_merge.identity(cfg))
         log.info("Merged into the %s as it loads (before any quantization; in while training, sampling and probing, "
                  "never part of the saved LoRA, whose metadata names them): %s", self.arch.label, merged)
-        self.status.update(merged_loras=merged, **({"merge_notice": " ".join(notes)} if notes else {}))
+        self.status.update(merged_loras=merged)
+        self._merge_notice(notes)
+
+    def _merge_notice(self, notes: list[str]) -> None:
+        """Show the merge's warnings on the Monitor (status merge_notice), one sentence each and none twice. What comes
+        later goes first: those are the layers a file did not fit as a model loaded, worse than what its header alone
+        told, and the Monitor shows one line until it is clicked."""
+        if not notes:
+            return
+        old = str(self.status.data.get("merge_notice") or "")
+        new = [n.rstrip(".") + "." for n in notes if n.rstrip(".") not in old]
+        if new:
+            self.status.update(merge_notice=" ".join(new + [old] * bool(old)))
 
     def _merge_loaded(self, model, what: str) -> None:
         """After the training model loads: refuse one loaded without the config's merge (lora_merge.require_merged),
         and show the merge's own warnings (layers a file does not fit, text-encoder entries) in the status."""
         lora_merge.require_merged(model, self.cfg, what)
         self._merge_ident = lora_merge.stamp(model)  # what was merged, as it loaded: every save and later load uses it
-        notes = lora_merge.notes(model)
-        if notes:
-            old = self.status.data.get("merge_notice") or ""
-            self.status.update(merge_notice=" ".join([old] * bool(old) + [n for n in notes if n not in old]))
+        self._merge_notice(lora_merge.notes(model))
 
     def _merged_ident(self) -> list[dict]:
         """The training model's merge (its stamp, taken as it loaded: a merged file moved or replaced while the run
@@ -3955,6 +4293,7 @@ class Trainer(RaceParallelMixin):
             for g, base, fn in zip(optimizer.param_groups, scheduler.base_lrs, scheduler.lr_lambdas):
                 g["lr"] = base * fn(fresh_at)
         gen.set_state(st["torch_gen"])
+        self._la_resume(st.get("lookahead_stage"), optimizer)  # (a state without it: stage 0, followed the probes)
         if getattr(self, "ts_strata", None) is not None:  # (a state saved without buckets: a fresh deck)
             self.ts_strata.load_state_dict(st.get("ts_strata"))
         rng.setstate(st["py_rng"])
@@ -4200,6 +4539,7 @@ class Trainer(RaceParallelMixin):
             return
         if rows is not None and not rows:
             return
+        refuse_without_velocity(self.arch, "lora_init: eva")
         if self.pair is not None:
             raise ValueError("lora_init: eva does not work on the Wan 2.2 A14B expert pair yet: set lora_init to default")
         if rows is None and (cfg.resume_from or cfg.resume_state):
@@ -4278,6 +4618,10 @@ class Trainer(RaceParallelMixin):
                                    self.arch, None, strata)
             noise = torch.randn(latents.shape, generator=gen)
             audio = getattr(loaded, "audio", None)
+            if audio is not None and not audio_trains(cfg):  # (as in the step: no sound at weight 0)
+                audio = None
+            if audio is None and getattr(loaded, "audio_only", False):
+                return True  # a recording with no sound to train adds nothing: skipped (the video side is zeros)
             audio_noise = torch.randn(audio.shape, generator=gen) if audio is not None else None
             latents, noise = latents.to(dev, torch.float32), noise.to(dev)
             embeds, mask, sigma = embeds.to(dev), mask.to(dev), sigma.to(dev)
@@ -4286,8 +4630,7 @@ class Trainer(RaceParallelMixin):
             refs = refs.to(dev, noisy_in.dtype) if refs is not None else None
             audio_in = None
             if audio is not None and audio_trains(cfg):
-                sa = sigma.view(-1, 1, 1)
-                audio_in = ((1 - sa) * audio.to(dev, torch.float32) + sa * audio_noise.to(dev)).to(torch.bfloat16)
+                audio_in, _ = noise_audio(self.arch, sigma, audio.to(dev, torch.float32), audio_noise.to(dev))
             with torch.no_grad(), self._still_mask(self.replicas[0][1], batch, sound=audio_in is not None):
                 self._forward(model, noisy_in, sigma * 1000.0, embeds, mask, refs,
                               edit_batch=any(x.ref is not None for x in batch), audio=audio_in)
@@ -4301,7 +4644,8 @@ class Trainer(RaceParallelMixin):
         its expert and the boundary in the metadata. Returns the files written."""
         metadata = {**metadata, **self._lora_init_meta(), **self._merge_meta()}  # (merge_loras: named)
         if self.pair is None:
-            lora_mod.save_lora(injected, path, metadata=metadata, dtype=dtype, fmt=self.arch.lora_format)
+            lora_mod.save_lora(self.arch.lora_file_view(injected), path, metadata=metadata, dtype=dtype,
+                               fmt=self.arch.lora_format)
             return [Path(path)]
         import uuid
 
@@ -4342,7 +4686,8 @@ class Trainer(RaceParallelMixin):
             self.start_images = given
             how = "sample_start_images"
         else:
-            own = [it for it in items if not getattr(it, "reg", False)]
+            # (a sound recording is no start picture: it has no picture to open)
+            own = [it for it in items if not getattr(it, "reg", False) and not getattr(it, "audio_only", False)]
             pick = [it for it in own if it.frames > 1] or [it for it in own if it.frames <= 1]
             seen = []
             for it in pick:
@@ -4690,6 +5035,21 @@ class Trainer(RaceParallelMixin):
                     "without them (W^T is requantized every backward)", when)
         return True
 
+    def _setup_loss_tools(self, cfg) -> None:
+        """The frozen models a family's loss runs on every training device (Arch.loss_tools): Ostris MGIT's image
+        tokenizer and SigLIP 2, when the run (or any configuration of a race) has the feature loss on."""
+        self.loss_tools = {}
+        rows = [r[1] for r in self.race_rows] if self.race_rows is not None else [cfg]
+        want = next((c for c in rows if self.arch.wants_features(c)), None)
+        if want is None:
+            return
+        self.status.update(stage="loading the feature loss")
+        for _, _, dev in self.replicas:
+            dev = norm_device(dev)
+            if dev not in self.loss_tools:
+                self.loss_tools[dev] = self.arch.loss_tools(want, self.model_dir, dev)
+        log.info("Feature loss: the decoded pictures are compared on %s", ", ".join(self.loss_tools))
+
     def _setup_checkpointing(self, items, blocks) -> None:
         """Pick the blocks that keep their activations (see rulztrainer.checkpointing)."""
         cfg = self.cfg
@@ -4747,8 +5107,10 @@ class Trainer(RaceParallelMixin):
         loaded = load_batch([big] * cfg.batch_size, dataclasses.replace(cfg, caption_dropout=0.0), rng)
         latents, embeds, mask, _ = loaded
         refs = loaded.ref_latents
-        noise = torch.randn(latents.shape, generator=gen)
-        sigma = torch.full((latents.shape[0],), 0.5)
+        if getattr(loaded, "condition", None) is not None and self.loss_tools:
+            refs = loaded.condition  # (the features the loss reads, as in the step)
+        noise = self.arch.draw_noise(latents, gen)
+        sigma = torch.full((latents.shape[0],), self.arch.calibration_sigma(cfg))
         tokens = big.model_tokens + mask.shape[1]
         figures: dict = {}  # per GPU, for status.json (checkpoint_memory)
 
@@ -4759,11 +5121,13 @@ class Trainer(RaceParallelMixin):
             per_dev = {d: [i for i in candidates if assignment[i] == d] for d in devices}
 
             def step_once() -> None:
-                noisy = ((1 - 0.5) * latents + 0.5 * noise).to(dev, torch.bfloat16)
-                pred = self._forward(m, noisy, sigma.to(dev) * 1000.0, embeds.to(dev), mask.to(dev),
-                                     refs.to(dev, noisy.dtype) if refs is not None else None,
+                noisy, _ = self.arch.corrupt(latents, noise, sigma)
+                noisy = noisy.to(dev)
+                rrefs = refs.to(dev, noisy.dtype) if refs is not None else None
+                pred = self._forward(m, noisy, sigma.to(dev) * 1000.0, embeds.to(dev), mask.to(dev), rrefs,
                                      edit_batch=big.ref is not None).float()
-                pred.pow(2).mean().backward()
+                self.arch.calibration_loss(cfg, m, pred, noisy, latents, refs=rrefs,
+                                           tools=self.loss_tools.get(dev)).backward()
                 del pred
 
             def clear_grads() -> None:
@@ -4925,7 +5289,12 @@ class Trainer(RaceParallelMixin):
                                    body_align=any(r[1].body_align for r in rows),
                                    selftrain=any(r[1].selftrain for r in rows),
                                    id_loss_weight=max(r[1].id_loss_weight for r in rows),
-                                   likeness_curriculum=any(r[1].likeness_curriculum for r in rows))
+                                   # sound recordings are scanned when any row trains sound: a row at 0 meets their
+                                   # batches as a zero contribution (work_batch, race_parallel)
+                                   audio_loss_weight=max(float(r[1].audio_loss_weight) for r in rows),
+                                   likeness_curriculum=any(r[1].likeness_curriculum for r in rows),
+                                   # (Ostris MGIT: the picture features are cached when any row's loss reads them)
+                                   mgit_feature_weight=max(float(r[1].mgit_feature_weight) for r in rows))
         self.race_parallel = bool(cfg.race_parallel)
         if self.race_parallel:
             log.info("Race in parallel: one configuration per GPU at the same time; a lone one left over trains over "
@@ -5275,11 +5644,11 @@ class Trainer(RaceParallelMixin):
                 "ss_steps": str(v.state.get("step", 0)), **self._lora_init_meta(v.cfg), **self._merge_meta()}
         if v is self.race.active and not self.race_parallel:
             with self._averaged():
-                lora_mod.save_lora(v.state["injected"], path, metadata=meta, dtype=cfg.lora_save_dtype,
-                                   fmt=self.arch.lora_format)
+                lora_mod.save_lora(self.arch.lora_file_view(v.state["injected"]), path, metadata=meta,
+                                   dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
         else:
-            lora_mod.save_lora(v.view(use_average=True), path, metadata=meta, dtype=cfg.lora_save_dtype,
-                               fmt=self.arch.lora_format)
+            lora_mod.save_lora(self.arch.lora_file_view(v.view(use_average=True)), path, metadata=meta,
+                               dtype=cfg.lora_save_dtype, fmt=self.arch.lora_format)
         why = (" (by hand)" if v.idx in sched.manual else
                f" ({sched.patience} probes without improvement)" if v.idx in sched.stale else
                f" (its probes left their prompts' frame {sched.drift_probes} probes in a row)"
@@ -5644,6 +6013,7 @@ class Trainer(RaceParallelMixin):
             m = lora_merge.load_sample(self.arch, cfg, cfg.sample_model_path, "cpu", cfg.sample_model_quant,
                                        cfg.models_dir)
             lora_merge.require_merged(m, cfg, "the sampling model", self._merged_ident())
+            self._merge_notice(lora_merge.notes(m))
             blocks = lora_mod.parse_blocks(cfg.lora_blocks, len(m.layers))
             inj = lora_mod.inject_lora(m, cfg.lora_rank, cfg.lora_alpha, cfg.lora_targets,
                                        include_text_embedder=cfg.train_text_embedder, blocks=blocks,
@@ -5739,6 +6109,8 @@ class Trainer(RaceParallelMixin):
                     steps, guidance = len(edit["sigmas"]) - 1, 1.0
             edit = {**edit, **self._keyframe_render_kwargs(slot, job)}  # (MiniMax H3: a clip on its first frame)
             edit = {**edit, **self._reference_render_kwargs(slot, job)}  # (MiniMax H3 Ref2VA: on its pictures)
+            options = getattr(self.arch, "sample_options", None)  # (Ostris MGIT's temperatures; a stand-in has none)
+            edit = {**edit, **(options(cfg) if options is not None else {})}
             log.info("%s on %s (seed %d, %d steps, %dx%d): %s", job.label[:1].upper() + job.label[1:], slot.device,
                      job.seed, steps, job.width, job.height, (job.shown or job.prompt)[:80])
             board.set(slot.device, f"{job.label} | step 0/{steps}")
@@ -5800,6 +6172,9 @@ class Trainer(RaceParallelMixin):
             from .ltx2.audio import write_mp4
 
             wave = self.arch.decode_audio(slot.vae, sound[0])
+            fit = getattr(self.arch, "fit_audio", None)
+            if fit is not None:  # (MiniMax H3: the sound is exactly the clip's length, not the audio latents')
+                wave = fit(wave, len(frames))
             write_mp4(Path(job.out_path).with_suffix(".mp4"), frames.transpose(0, 3, 1, 2), self.arch.video_fps,
                       wave, getattr(self.arch, "audio_rate", 48000))
         except Exception as e:  # noqa: BLE001
@@ -5854,6 +6229,9 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if not (cfg.loss_watch or cfg.per_image_lr):
             return None
+        items = [it for it in items if not getattr(it, "audio_only", False)]  # (sound recordings are not judged)
+        if not items:
+            return None
         from .losswatch import LossWatch
 
         if cfg.per_image_lr and effective_optimizer(cfg)[0] in AUTOMAGIC:
@@ -5875,14 +6253,18 @@ class Trainer(RaceParallelMixin):
         once over the shared items, before each configuration's items are made from them: the same photos are held out
         of every configuration."""
         self.holdout_items = []
-        if cfg.holdout_images <= 0:
+        if not cfg.holds_out():
             return items
         if self.region_watch_off:
             log.warning("Held-out pictures are off: no parts maps (%s); every photo trains", self.region_watch_off)
             return items
-        regionsweep.check_holdout(len({str(it.image) for it in items if regionsweep.whole_photo(it)}),
-                                  cfg.holdout_images)
-        train, held = regionsweep.split_holdout(items, cfg.holdout_images)
+        photos = len({str(it.image) for it in items if regionsweep.whole_photo(it)})
+        n = cfg.holdout_count(photos)
+        regionsweep.check_holdout(
+            photos, n, "holdout_percent" if cfg.holdout_percent > 0 else "holdout_images")
+        if cfg.holdout_percent > 0:
+            log.info("Held out %g%% of %d photos = %d", cfg.holdout_percent, photos, n)
+        train, held = regionsweep.split_holdout(items, n)
         self.holdout_items = held
         names = sorted({Path(str(it.image)).name for it in held})
         log.info("Held out of training: %d photos (%s), with %d items made from them; %d items train", len(names),
@@ -5918,10 +6300,21 @@ class Trainer(RaceParallelMixin):
                     out.append(it)
             return out
 
+        pinned = Trainer._sweep_side(self, cfg)
+        if pinned is not None:  # (step_up_holdout: one resolution for the whole run, not the stage's)
+            every = list(getattr(self, "all_items", None) or []) + list(getattr(self, "reg_items", None) or [])
+            train_items = [it for it in every or train_items if it.side == pinned]
         train = [] if cfg.region_sweep_pictures < 0 else unique(train_items)
-        side = train[0].side if train else (train_items[0].side if train_items else 0)
+        side = pinned or (train[0].side if train else (train_items[0].side if train_items else 0))
         held = unique([it for it in self.holdout_items if it.side == side] or self.holdout_items)
         return train, held
+
+    def _sweep_side(self, cfg) -> int | None:
+        """The one resolution (side) the sweeps read at when the run's own changes: with step_up_holdout the highest of
+        the run's, from the first step to the last, so every reading stays against a first sweep at that size. None:
+        the batcher's pictures, as without it."""
+        sides = list(getattr(self, "sides", None) or [])
+        return int(sides[-1]) if cfg.step_up_by_holdout() and sides else None
 
     def _make_sweep(self, cfg, resume: bool = False, tag: str = "", extra: dict | None = None, label: str = "",
                     copies: int | None = None):
@@ -5932,6 +6325,7 @@ class Trainer(RaceParallelMixin):
 
         from .regions import load_region_map
 
+        reader = reader_of(getattr(self, "arch", None))  # (how this family's model is read: noise, or hidden codes)
         try:
             def probe(it, held: bool) -> dict:
                 rm = load_region_map(it.region_path) if it.region_path is not None else None
@@ -5947,18 +6341,29 @@ class Trainer(RaceParallelMixin):
 
             train, held = self._sweep_pictures(self.batcher.items, cfg)
             probes = [probe(it, False) for it in train] + [probe(it, True) for it in held]
-            every = cfg.sweep_every_epochs() * self._maps_epoch_steps(copies)[0]
+            every = cfg.region_sweep_steps(self._maps_epoch_steps(copies)[0])
             # (a race's sweeps are report only: no patience, so none of them ever asks to stop)
+            levels = regionsweep.LOOKAHEAD_SIGMAS if not tag and cfg.lookahead_holdout_on() else regionsweep.SIGMAS
+            staged = not tag and cfg.step_up_by_holdout()  # (its stop replaces holdout_patience, as the probes' does
+            #                                                  likeness_patience; never in a race, which refuses it)
             sweep = regionsweep.RegionSweep(self.job_dir, probes, every, rotate=max(0, cfg.region_sweep_pictures),
-                                            resume=resume, patience=0 if tag else cfg.holdout_patience, tag=tag,
-                                            extra=extra)
+                                            resume=resume,
+                                            patience=0 if tag or staged else cfg.holdout_patience, tag=tag,
+                                            extra=extra, sigmas=levels, reader=reader,
+                                            side=self._sweep_side(cfg) if staged else None, stages=staged)
             missing = len(probes) - len(sweep.probes)
-            log.info("Region sweep on%s: %d training pictures%s and %d held-out, every %d steps%s at %d fixed noise "
-                     "levels%s%s", f" for {label}" if label else "", len([p for p in sweep.probes if not p["held"]]),
+            log.info("Region sweep on%s: %d training pictures%s and %d held-out, every %d steps%s at %d fixed %ss%s%s",
+                     f" for {label}" if label else "", len([p for p in sweep.probes if not p["held"]]),
                      f" ({cfg.region_sweep_pictures} in turn per sweep)" if cfg.region_sweep_pictures > 0 else "",
                      len([p for p in sweep.probes if p["held"]]), every, " of its own" if label else "",
-                     len(regionsweep.SIGMAS), f"; {missing} without a parts map left out" if missing else "",
+                     len(sweep.sigmas), reader.level_noun,
+                     f"; {missing} without a parts map left out" if missing else "",
                      "; no saved state for this resume, so it counts from here" if sweep.late else "")
+            if staged:
+                log.info("Region sweep: every picture is read at %g MP, the highest resolution, at every stage "
+                         "(step_up_holdout)%s", side_to_mp(sweep.side),
+                         "; holdout_patience is replaced by step_up_stop_patience at the highest resolution"
+                         if cfg.holdout_patience > 0 else "")
             return sweep if sweep.probes else None
         except Exception as e:  # noqa: BLE001
             log.warning("Region sweeps%s could not start; training goes on without them (%s: %s)",
@@ -6101,13 +6506,12 @@ class Trainer(RaceParallelMixin):
             return
         train, held = self._sweep_pictures(items, cfg)
         n = len(self.race.variants)
-        every = cfg.sweep_every_epochs()
         log.info("Region sweeps in the race: %d configurations, each with its own sweep of %d training pictures%s and "
-                 "%d held-out, every %d epoch%s of its own steps (%d forward passes per sweep of each), measured "
+                 "%d held-out, every %s of its own steps (%d forward passes per sweep of each), measured "
                  "against its own first sweep. Report only: they never stop or steer the race, and the winner's "
                  "goes on in its own region_sweep.race<i> files after the others leave", n, len(train),
                  f" ({cfg.region_sweep_pictures} in turn per sweep)" if cfg.region_sweep_pictures > 0 else "",
-                 len(held), every, "" if every == 1 else "s",
+                 len(held), cfg.region_sweep_text(),
                  ((min(len(train), cfg.region_sweep_pictures) if cfg.region_sweep_pictures > 0 else len(train))
                   + len(held)) * len(regionsweep.SIGMAS))
         if cfg.holdout_patience > 0 or cfg.holdout_track_best:
@@ -6231,6 +6635,10 @@ class Trainer(RaceParallelMixin):
                     lora_mod.mirror_lora(lora_mod.lora_snapshots(live), injected)
         if row["stop"]:
             self.holdout_stop = True
+        if row.get("stage_counts"):  # step_up_holdout follows this: the loop acts on it (_su_tick)
+            self.su_queue.append((step, row))
+        if getattr(self, "la_source", "probes") == "holdout":  # Keel's lookahead follows this: the loop acts on it
+            self.la_queue.append((step, row, state))  # (with the live weights in place, not here)
 
     def _save_holdout_best(self, injected, step: int, score: float, averaged: bool = True) -> None:
         """Write the held-out best LoRA: the weight average of `injected`, or with averaged=False its weights as they
@@ -6305,6 +6713,7 @@ class Trainer(RaceParallelMixin):
                      ", ".join(f"{r} x{w:g}" for r, w in fixed.items()))
         if not cfg.wants_region_watch():
             return None
+        refuse_without_velocity(getattr(self, "arch", None), "region_watch")
         if self.race_rows is not None:
             log.info("Region watch%s is off for a race (its configurations take turns on one model)",
                      " and region steering" if cfg.region_steer else "")
@@ -6410,6 +6819,26 @@ class Trainer(RaceParallelMixin):
         except Exception as e:  # noqa: BLE001
             log.debug("slowdown watch skipped: %s", e)
 
+    def _every_to_steps(self, cfg) -> None:
+        """Each of save_every, save_state_every, sample_every and probe_every whose own unit is epochs becomes steps,
+        once, from the first batcher this run builds (a later one, a resolution step-up's, keeps them). The values are
+        changed on the live config only (the unit then reads steps, so nothing converts twice): config.yaml was written
+        before and keeps the user's epochs, so a resume or restart converts again from the same numbers."""
+        if all(getattr(cfg, unit) != "epochs" for unit in EVERY_KEYS.values()):
+            return
+        spe = self._maps_epoch_steps()[0]
+        notes = []
+        for key, label in (("save_every", "Saves"), ("save_state_every", "Training states"),
+                           ("sample_every", "Samples"), ("probe_every", "Likeness probes")):
+            n = int(getattr(cfg, key) or 0)
+            if getattr(cfg, EVERY_KEYS[key]) == "epochs" and n > 0:
+                setattr(cfg, key, cfg.every_in_steps(key, spe))
+                notes.append(f"{label.lower()} every {n} epoch{'s' if n != 1 else ''} = {getattr(cfg, key)} steps")
+            setattr(cfg, EVERY_KEYS[key], "steps")
+        if notes:
+            log.info("%s (%d steps per epoch)", "; ".join(notes).capitalize(), spe)
+        self.status.update(steps_per_epoch=spe)
+
     def _enter_stage(self, stage: int, step: int, initial: bool = False, carry_reg: bool = True) -> None:
         """Build the batcher for a resolution stage (all resolutions at once unless resolution_step_up). carry_reg:
         the regularisation pictures go on with the pass the queue before this one was in (a rebuild of the same
@@ -6444,6 +6873,7 @@ class Trainer(RaceParallelMixin):
             self.status.update(reg_images=len({it.image for it in reg}), reg_per_epoch=n_reg)
         self.batch_iter = iter(self.batcher)
         self._refresh_batcher_weights()
+        Trainer._every_to_steps(self, cfg)  # (as a function: tests call _enter_stage on a stand-in)
         if self.balancer is not None and not initial:  # a new resolution changes the GPUs' speeds: measure again
             self.balancer.reset()
             self.status.update(dp_counts=self.balancer.counts)
@@ -6562,6 +6992,38 @@ class Trainer(RaceParallelMixin):
                  n_pairs, cfg.isolation_pair_weight, n_dop, cfg.dop_every, cfg.dop_weight)
         return items
 
+    def _h3_sound_resume(self, cfg) -> None:
+        """MiniMax H3 resume: a training state saved before 4.121.0 knows no sound ("sound_training" is missing), so
+        its run stays silent as it was (audio_loss_weight 0, before the dataset is scanned: recordings are left out and
+        clips train on the silence placeholder). A state whose marker is 0 (that run's later saves) stays silent too; one above 0 trains sound. resume_from (a LoRA only)
+        trains sound normally. LTX and the other families are untouched."""
+        if self.arch.name != "minimax_h3" or not getattr(cfg, "resume_state", ""):
+            return
+        cached = getattr(self, "_resume_state_cache", None)
+        if isinstance(cached, tuple) and len(cached) == 2 and isinstance(cached[1], dict):
+            st = cached[1]
+        else:
+            st = load_train_state(cfg.resume_state)
+            self._resume_state_cache = (state_cache_key(cfg.resume_state), st)
+        if float(st.get("sound_training") or 0.0) > 0:
+            return
+        if float(cfg.audio_loss_weight) > 0:  # (a state at 0 stays silent too: a run resumed twice must not start it)
+            log.info("Resuming a MiniMax H3 training state of a run without sound: it keeps training without "
+                     "sound (audio_loss_weight set to 0; sound recordings are left out). To train sound, start a new run "
+                     "or set resume_from to the LoRA instead of resume_state")
+            cfg.audio_loss_weight = 0.0
+
+    def _sound_start_notes(self, cfg, clips: list) -> None:
+        """Start-time notes on training sound: samples of one frame carry none (suggest 56 or more)."""
+        if not getattr(self.arch, "trains_audio", False) or not audio_trains(cfg):
+            return
+        if not any(it.has_audio for it in clips):
+            return
+        self.audio_losses_on = True
+        if int(getattr(cfg, "sample_frames", 1) or 1) <= 1 and cfg.sample_prompts:
+            log.warning("Sound is trained, but sample_frames is 1: the samples are single pictures and carry no sound. "
+                        "Set sample_frames to 56 or more (2.3 s) to hear the voice")
+
     def _resumed_likeness_mode(self, cfg) -> str | None:
         """The likeness mode the resumed training state was saved with ("per_person" / "single"; a state from before
         per-person checks with a controller: "single"), None for a fresh run and for a state saved without a likeness
@@ -6627,6 +7089,7 @@ class Trainer(RaceParallelMixin):
         sel = [i for i, it in enumerate(batch) if it.dop_text_path is not None]
         if not sel:
             return None
+        refuse_without_velocity(getattr(self, "arch", None), "dop_weight (LoRA Isolation's trigger-free pass)")
         from safetensors.torch import load_file
         emb, mask = self.arch.pad_embeds([load_file(str(batch[i].dop_text_path))["embeds"] for i in sel])
         sigma = (step_sigma.expand(len(sel)).clone() if step_sigma is not None
@@ -6756,7 +7219,7 @@ class Trainer(RaceParallelMixin):
         if (self.cfg.crop_augment or "none") != "none" and self.cfg.crop_augment_weight != 1.0:
             weights = weights or {}
             for it in self.batcher.items:
-                if it.category not in ("image", "selftrain"):  # the crops (self-training has its own loss weight)
+                if it.category not in ("image", "selftrain", "audio"):  # the crops (self-training has its own loss weight)
                     weights[it.key] = weights.get(it.key, 1.0) * self.cfg.crop_augment_weight
         if self.loss_watch is not None:
             mask = self.loss_watch.sampling_mask()
@@ -6803,7 +7266,7 @@ class Trainer(RaceParallelMixin):
                     progress=lambda i, n: self.status.update(step=i, total=n), recache=cfg.recache)
                 nf, nb = classify_counts(self.item_face_frac)
                 log.info("Curriculum: %d face-heavy and %d body/other images in the dataset", nf, nb)
-        every = (f"probe every {cfg.probe_every} steps" if cfg.probe_every > 0
+        every = (f"probe every {cfg.every_text('probe_every')}" if cfg.probe_every > 0
                  else "no probes during the steps but the last") \
             + (f", every {cfg.reward_probe_every} reward steps" if self._reward_probes() else "")
         log.info("Likeness controller on: %s (%s), best=%s patience=%d lr_control=%s curriculum=%s",
@@ -6879,6 +7342,8 @@ class Trainer(RaceParallelMixin):
 
         rows = [r[1] for r in self.race_rows] if self.race_rows is not None else [cfg]
         attn, align = any(c.attn_localize for c in rows), any(c.id_align or c.body_align for c in rows)
+        if attn or align:
+            refuse_without_velocity(getattr(self, "arch", None), "attn_localize, id_align or body_align")
         if not (attn or align):
             if self.race_rows is None and getattr(self, "resumed_alignment", None) is not None:
                 log.info("Alignment is off; saved projectors start fresh")
@@ -7107,8 +7572,11 @@ class Trainer(RaceParallelMixin):
             if not probes:
                 log.warning("Training maps: no whole photos to map in this dataset")
                 return
-            every = cfg.training_maps_every or self._maps_epoch_steps()[0]
-            self.maps = trainmaps.TrainingMaps(self.job_dir, probes, every)
+            every = cfg.training_maps_steps(self._maps_epoch_steps()[0])
+            if cfg.training_maps_every_unit == "epochs" and cfg.training_maps_every > 0:
+                log.info("Training maps every %d epoch%s = %d steps", cfg.training_maps_every,
+                         "" if cfg.training_maps_every == 1 else "s", every)
+            self.maps = trainmaps.TrainingMaps(self.job_dir, probes, every, reader=reader_of(self.arch))
             self.maps.start(step, resume=bool(cfg.resume_state) and step > 0, pictures=pictures,
                             words=self._trigger_words([cfg]))
             if self.ft is not None:
@@ -7217,6 +7685,7 @@ class Trainer(RaceParallelMixin):
         from . import reward as RW
         from .likeness import probe_body_size
 
+        refuse_without_velocity(getattr(self, "arch", None), "reward_steps")
         cfg = self.cfg
         if self.face_scorer is None and self.body_scorer is None:
             log.warning("Reward stage skipped: no face or body scorer (references and the scoring packages)")
@@ -7653,6 +8122,10 @@ class Trainer(RaceParallelMixin):
                                 loss_scale=cfg.selftrain_weight))
         if new:
             try:
+                stamp = getattr(self.arch, "latent_fingerprint", None)
+                stamp = stamp(cfg, getattr(self, "model_dir", None)) if stamp is not None else None
+                if stamp is not None:  # (a job run again with another checkpoint: prepare_cache's check)
+                    drop_other_latents(new, tag, stamp)
                 cache_latents(new, cfg, self._home_vae())
             finally:
                 self._park_vae()
@@ -8194,22 +8667,514 @@ class Trainer(RaceParallelMixin):
         """Keel's probe-gated lookahead (keel_lookahead): the controller's smoothed decision score and its noise band
         to the optimizer, which anchors the weights that scored or pulls the weights back toward the anchor. The
         weights that scored are the average's shadow (`ema`, the trainer's own when None) or the raw weights, or
-        `scored`: a lora_state of them (an async probe's, sent to the probe GPU up to probe_every steps earlier)."""
+        `scored`: a lora_state of them (an async probe's, sent to the probe GPU up to probe_every steps earlier; the
+        step it scored at is la_scored_step, set by _probe_act). With keel_lookahead_holdout the held-out sweeps decide
+        instead (_la_tick) and the probes do nothing here."""
         on_probe = getattr(optimizer, "on_probe", None)
-        if on_probe is None or self.controller is None:
+        if on_probe is None or self.controller is None or getattr(self, "la_source", "probes") != "probes":
             return
         if getattr(self, "person_likeness", None) is not None and getattr(self, "likeness_stale", False):
             log.info("Keel lookahead: no decision at this probe (a person has no usable likeness score), so the "
                      "weights are neither anchored nor pulled back")
+            return
+        Trainer._la_decide(self, optimizer, self.controller.combined_ema, self.cfg.likeness_noise_band, 0.0, ema,
+                           sync_replicas, scored, getattr(self, "la_scored_step", None), "probe")
+
+    # ------------------------------------------------------------ Keel's lookahead: held-out score, timestep switches
+    def _la_switches(self) -> list[tuple[str, float]]:
+        """The timestep switches at the lookahead's pulls, [(sampling, pull lr)] (config.lookahead_switches); none in
+        a race (which refuses them)."""
+        cfg = getattr(self, "cfg", None)
+        return [] if cfg is None or getattr(self, "race", None) is not None else cfg.lookahead_switches()
+
+    def _la_alive(self) -> bool:
+        """Whether what the lookahead follows can still speak: the held-out sweeps (a sweep that has not failed, with
+        held-out pictures) or the probes' controller."""
+        if self.la_source == "holdout":
+            return self.sweep is not None and not self.sweep.failed and any(p["held"] for p in self.sweep.probes)
+        return self.la_source == "probes" and self._la_probes()
+
+    def _la_probes(self) -> bool:
+        """Likeness probes run during the steps (a reward stage's own probes come after them, with probe_every 0)."""
+        return self.controller is not None and self.cfg.probe_every > 0
+
+    def _la_pending(self) -> bool:
+        """A timestep switch is still to come."""
+        return len(self._la_switches()) > self.ts_stage
+
+    def _la_hold_refresh(self) -> None:
+        """The early stops (likeness_patience, step_up_stop_patience, holdout_patience) cannot end the run while a
+        switch is pending and the source is alive, or the type now running has a maximum number of steps (which
+        switches without a source): they wait for the last timestep type."""
+        hold = self._la_pending() and (self._la_alive() or self._la_limit_of(self.ts_stage)[1] > 0)
+        after = self.la_last_switch if self._la_switches() else -1  # a late result from before it is no count
+        if self.controller is not None:
+            self.controller.hold_stops, self.controller.count_after = hold, after
+        if self.sweep is not None:
+            self.sweep.hold_stop, self.sweep.count_after = hold, after
+
+    def _la_limits(self) -> list[tuple[int, int]]:
+        """The step limits of the timestep types that have a switch to come, [(min, max)] (config.lookahead_limits);
+        none in a race (which refuses the switches)."""
+        cfg = getattr(self, "cfg", None)
+        return [] if cfg is None or getattr(self, "race", None) is not None else cfg.lookahead_limits()
+
+    def _la_limit_of(self, stage: int) -> tuple[int, int]:
+        """(minimum, maximum) steps of the timestep type `stage` (0 = the starting type); (0, 0) for the last type,
+        which has no limits, and for a limit that is not set."""
+        limits = self._la_limits()
+        return limits[stage] if 0 <= stage < len(limits) else (0, 0)
+
+    def _la_ran(self) -> int:
+        """The steps the current timestep type has run: from the step it began (ts_starts, which a resume keeps) to
+        the step the loop is at."""
+        stage = self.ts_stage
+        return max(0, self.la_now - (self.ts_starts[stage] if stage < len(self.ts_starts) else 0))
+
+    def _ts_whys_list(self) -> list:
+        """Why each stage began (ts_whys), the trainer's own list, as long as ts_starts."""
+        whys = self.__dict__.setdefault("ts_whys", [""])
+        while len(whys) < len(self.ts_starts):
+            whys.append("")
+        return whys
+
+    def _ts_stage_cfg(self, stage: int):
+        """The config sigmas are drawn with at `stage`: cfg itself at 0, else a copy at the switch's sampling (made
+        once). cfg.timestep_sampling is never changed: cfg goes into states, LoRA metadata and reports."""
+        if stage <= 0:
+            return None
+        c = self.ts_cfgs.get(stage)
+        if c is None:
+            c = copy.copy(self.cfg)
+            c.timestep_sampling = self._la_switches()[stage - 1][0]
+            self.ts_cfgs[stage] = c
+        return c
+
+    def _ts_enter(self, stage: int) -> None:
+        """Draw at `stage` from now on: its config, and the bucket deck made for its sampling."""
+        n = len(self._la_switches())
+        self.ts_stage = max(0, min(int(stage), n))
+        self.ts_draw_cfg = self._ts_stage_cfg(self.ts_stage)
+        self.ts_strata = make_strata(self.ts_draw_cfg or self.cfg)
+
+    def _ts_name(self, stage: int | None = None) -> str:
+        stage = self.ts_stage if stage is None else stage
+        sw = self._la_switches()
+        return sw[stage - 1][0] if 0 < stage <= len(sw) else self.cfg.timestep_sampling
+
+    def _ts_status(self) -> dict | None:
+        """status.json's timestep_stage: the stage (1-based), how many there are, its sampling, the step it began at and
+        what the lookahead follows; None when neither the switches nor the held-out source are on."""
+        n = len(self._la_switches()) + 1
+        if self.race is not None or not self.cfg.lookahead_acts() or (n == 1 and not self.cfg.lookahead_holdout_on()):
+            return None
+        return {"stage": self.ts_stage + 1, "count": n, "sampling": self._ts_name(),
+                "since": self.ts_starts[self.ts_stage] if self.ts_stage < len(self.ts_starts) else 0,
+                "starts": list(self.ts_starts), "whys": list(self._ts_whys_list()),
+                "source": {"holdout": "held-out", "probes": "probes"}.get(self.la_source, "none")}
+
+    def _la_setup(self, cfg, optimizer, step: int) -> None:
+        """At the start of the loop: what the lookahead follows (the held-out sweeps when asked for and they can run,
+        else the probes), the stop holds, the status line, and the warnings for a source that is not there."""
+        self.la_queue = []
+        self.la_now = step
+        if self.race is not None or not cfg.lookahead_acts() or getattr(optimizer, "on_probe", None) is None:
+            self.la_source = "probes"
+            self._la_step_up_refresh(False)
+            return
+        asked = cfg.lookahead_holdout_on()
+        self.la_source = "holdout" if asked else "probes"
+        staged = asked or bool(cfg.lookahead_switches())
+        if asked and not self._la_alive():
+            self._la_fallback(optimizer, "no held-out sweep is running: it could not start or has no held-out "
+                                         "pictures")
+        elif self.la_source == "probes" and not self._la_probes() and staged:
+            log.warning("Keel lookahead: there are no likeness probes to follow (probe_every, probe prompts, the "
+                        "references), so pulling back is OFF in this run%s", self._la_off_note())
+            self.la_source = "none"  # (nor does the one probe at the end of the steps pull)
+        sw = self._la_switches()
+        if sw:
+            log.info("Keel lookahead timestep switches: %s", self._ts_chain())
+            if any(lo or hi for lo, hi in self._la_limits()):
+                log.info("Keel lookahead step limits per timestep type: %s", self._ts_limit_text())
+        if asked and self.la_source == "holdout":
+            log.info("Keel lookahead follows the held-out photos' subject score (a sweep's mean over %d noise levels, "
+                     "%s); scores are not comparable with runs on three levels",
+                     len(self.sweep.sigmas), ", ".join(f"{x:g}" for x in self.sweep.sigmas))
+        self._la_step_up_refresh()
+        self._la_hold_refresh()
+        status = self._ts_status()
+        if status is not None:
+            self.status.update(timestep_stage=status)
+
+    def _la_off_note(self) -> str:
+        """What the "pulling back is OFF" warnings add about the timestep switches: they are off too, except where a
+        type has a maximum number of steps (keel_lookahead_stage1_max / stage2_max): that switch still happens."""
+        if not self._la_switches():
+            return ""
+        if any(hi > 0 for _, hi in self._la_limits()):
+            return (", and a timestep switch happens only where its type has a maximum number of steps "
+                    "(keel_lookahead_stage1_max / stage2_max)")
+        return ", and so are the timestep switches"
+
+    def _ts_limit_text(self) -> str:
+        """The step limits as text: "style: min 500, max 3000 steps; logit_normal: no limits; identity: no limits"."""
+        limits = self._la_limits()
+        parts = []
+        for stage in range(len(self._la_switches()) + 1):
+            lo, hi = limits[stage] if stage < len(limits) else (0, 0)
+            bits = ([f"min {lo}"] if lo else []) + ([f"max {hi}"] if hi else [])
+            parts.append(f"{self._ts_name(stage)}: " + (", ".join(bits) + " steps" if bits else "no limits"))
+        return "; ".join(parts)
+
+    def _ts_chain(self) -> str:
+        """The noise-level chain as text: "style -> logit_normal (lr 1e-05 at the pull) -> identity"."""
+        parts = [self.cfg.timestep_sampling]
+        for name, lr in self._la_switches():
+            parts.append(f"{name}" + (f" (pull lr {lr:g})" if lr > 0 else ""))
+        return " -> ".join(parts)
+
+    def _la_fallback(self, optimizer, why: str) -> None:
+        """The held-out sweeps cannot speak (any more): the probes take over when there are some (the anchor starts
+        over, its score was another scale), else the lookahead has nothing to follow."""
+        self.la_queue = []
+        if self._la_probes():
+            log.warning("Keel lookahead: the held-out photos' score is not available (%s), so it follows the probes' "
+                        "likeness from here (the anchor starts over)", why)
+            self.la_source = "probes"
+            if hasattr(optimizer, "drop_anchor"):
+                optimizer.drop_anchor()
+        else:
+            log.warning("Keel lookahead: the held-out photos' score is not available (%s) and there are no likeness "
+                        "probes: pulling back is OFF for the rest of this run%s", why, self._la_off_note())
+            self.la_source = "none"
+        self._la_step_up_refresh()
+        self._la_hold_refresh()
+        status = self._ts_status()
+        if status is not None:
+            self.status.update(timestep_stage=status)
+
+    def _la_tick(self, step: int, optimizer) -> None:
+        """Once a step, after the sweep section: a held-out source that died hands over to the probes, and the held-out
+        sweeps that are in are acted on, with the live weights in place. Nothing at or after the last step, nor once
+        the run is stopping."""
+        if self.la_source != "holdout":
+            return
+        if not self._la_alive():
+            self._la_fallback(optimizer, "the sweeps failed")
+            return
+        queue, self.la_queue = self.la_queue, []
+        if not queue or step >= self.cfg.steps or self.holdout_stop or getattr(optimizer, "on_probe", None) is None:
+            return
+        from .regionwatch import SUBJECT
+
+        for sstep, row, state in queue:
+            if row.get("first"):  # a scale starts here (the first sweep, or one taken after a resume): the anchor was
+                optimizer.drop_anchor()  # set on another one
+                log.info("Keel lookahead: a new held-out scale starts at step %d; the anchor starts over", sstep)
+                continue
+            score = (row.get("held") or {}).get(SUBJECT)
+            if score is None:
+                continue
+            band = float(self.cfg.keel_lookahead_holdout_band)  # (percent points: a gain and a rise; 0 = any rise)
+            self._la_decide(optimizer, 100.0 * float(score), band, band, None, True, state, sstep, "held-out sweep")
+
+    def _la_decide(self, optimizer, score, band: float, rise_band: float, ema, sync_replicas: bool, scored: dict | None,
+                   step: int | None, what: str) -> None:
+        """One decision of the lookahead, from either source: skip a result scored before the last timestep switch,
+        hand the score to the optimizer (with the next switch's pull lr when one is pending), and on a pull sync the
+        copies, make the switch and step up the resolution (keel_lookahead_step_up). scored: a lora_state of the
+        weights that scored (None: the average's shadow or the raw weights); step: the step it scored at."""
+        switches = self.cfg.lookahead_switches() if getattr(self, "race", None) is None else []
+        last_switch = getattr(self, "la_last_switch", -1)
+        if switches and step is not None and step <= last_switch:
+            log.info("Keel lookahead: the %s scored at step %d is from before the timesteps changed (step %d): not "
+                     "used", what, step, last_switch)
             return
         weights = None
         if scored is not None:
             weights = {p: d["params"][part] for name, d in scored.items()
                        for part, p in self.injected[name].adapter_params().items()}
         ema = self.ema if ema is None else ema
-        if on_probe(self.controller.combined_ema, self.cfg.likeness_noise_band, ema, weights) == "pull":
+        stage = getattr(self, "ts_stage", 0)
+        pending = len(switches) > stage
+        kw = {}
+        if rise_band:
+            kw["rise_band"] = rise_band
+        if pending and switches[stage][1] > 0:
+            kw["lr_to"] = switches[stage][1]
+        lo = self._la_limit_of(stage)[0] if pending else 0
+        if lo > 0 and self._la_ran() < lo:  # the type has not run its minimum steps: no pull yet (the misses count on)
+            kw["no_pull"] = True
+        if optimizer.on_probe(score, band, ema, weights, **kw) == "pull":
+            self.la_pulls = getattr(self, "la_pulls", 0) + 1
             if sync_replicas and self.dp is not None:
                 self.dp.sync_weights()
+            switched = None
+            if pending and not getattr(self, "la_closed", False) and getattr(self, "la_now", 0) < self.cfg.steps:
+                switched = self._ts_switch(optimizer, "score")
+            Trainer._la_step_up(self, optimizer, switched)  # (as _keel_probe calls this: tests pass a stand-in)
+
+    def _la_limit_tick(self, step: int, optimizer, stopping: bool = False) -> None:
+        """Once a step, after the sweep and probe decisions (so a normal pull in this step has already switched, and
+        only one switch happens per step) and before the step's training state is saved: when the timestep type now
+        running has used its maximum steps (keel_lookahead_stage1_max / stage2_max) and its switch is still to come,
+        switch now, even while the score improves: pull the weights toward the anchor as a pull does (none yet: they
+        stay), set the rate, copy the weights to the replicas, change the timesteps (and step up the resolution, with
+        keel_lookahead_step_up). Works whatever the lookahead
+        follows, with no live source too. Nothing at the last step, once a stop is decided or the loop is over."""
+        if stopping or self.la_closed or self.holdout_stop or step >= self.cfg.steps or not self._la_pending():
+            return
+        stage = self.ts_stage
+        hi = self._la_limit_of(stage)[1]
+        if hi <= 0 or self._la_ran() < hi:
+            return
+        lr = self._la_switches()[stage][1]
+        why = f"the {self._ts_name()} timesteps ran their maximum of {hi} steps"
+        pull = getattr(optimizer, "pull_back", None)
+        if pull is not None and not getattr(optimizer, "state", True):  # no update has been made yet (every gradient so far was skipped):
+            return  # there is no rate to set, so the switch waits for the first one
+        if pull is not None:
+            pull(self.ema, lr if lr > 0 else None, why)
+            self.la_pulls = getattr(self, "la_pulls", 0) + 1
+        if self.dp is not None:
+            self.dp.sync_weights()
+        self._la_step_up(optimizer, self._ts_switch(optimizer, "limit"))
+
+    def _ts_switch(self, optimizer, why: str = "score") -> tuple[str, str]:
+        """A pull happened with a switch pending (why "score": the score stalled; "limit": the type ran its maximum
+        steps): the next timestep sampling from now on, with its bucket deck, a new stage for the optimizer's progress
+        mark, and the early stops counted from here once it is the last one. The LoRA as pulled is saved first.
+        Returns (the sampling before, the sampling now)."""
+        switches = self._la_switches()
+        frm = self._ts_name()
+        self._ts_enter(self.ts_stage + 1)
+        self.la_last_switch = self.la_now
+        del self.ts_starts[self.ts_stage:]
+        self.ts_starts.append(self.la_now)
+        whys = self._ts_whys_list()
+        del whys[self.ts_stage:]
+        whys.append(why)
+        to, lr = switches[self.ts_stage - 1]
+        if hasattr(optimizer, "start_stage"):
+            optimizer.start_stage()
+        log.info("Keel lookahead: timestep sampling %s -> %s at step %d (stage %d of %d, pull lr %s), %s", frm, to,
+                 self.la_now, self.ts_stage + 1, len(switches) + 1, f"{lr:g}" if lr > 0 else "as set",
+                 "after its step limit" if why == "limit" else "the score stalled")
+        if not self._la_pending():  # the last type: the early stops count from here
+            if self.controller is not None:
+                self.controller.since_improve = 0
+                self.controller.stage_since_improve = 0
+            if self.sweep is not None:
+                self.sweep.restart_patience()
+        self._la_hold_refresh()
+        self.status.update(timestep_stage=self._ts_status())
+        self._save_switch_lora(self.ts_stage, frm, to)
+        return frm, to
+
+    # ------------------------------------------------------------ the resolution step-up on the held-out score
+    def _su_alive(self) -> bool:
+        """step_up_holdout has sweeps to follow: asked for, not in a race, and the sweeps run and have held-out
+        pictures to read."""
+        cfg, sweep = getattr(self, "cfg", None), getattr(self, "sweep", None)
+        return bool(cfg is not None and cfg.step_up_by_holdout() and getattr(self, "race", None) is None
+                    and sweep is not None and not sweep.failed and getattr(sweep, "stages", False)
+                    and any(p["held"] for p in sweep.probes))
+
+    def _su_setup(self, step: int = 0) -> None:
+        """Who steps the resolution up and stops the run at the highest, told to the controller (sweeps_step_up): the
+        held-out sweeps with step_up_holdout, while there are some to follow; else the probes, as without it, so a
+        run whose sweeps could not start is not kept at its lowest resolution."""
+        cfg = self.cfg
+        self.su_queue, self.su_stop = [], False
+        if not cfg.step_up_by_holdout() or getattr(self, "race", None) is not None:
+            return
+        owns = self._su_alive()
+        if owns:
+            last = self.res_stage >= len(self.sides) - 1
+            if self.sweep.stage_after > step:  # a resume from before the saved sweeps' stage began: this stage's
+                self.sweep.new_stage(step, last=last)  # count starts here
+            self.sweep.last_stage = last  # (a resumed run: the stage it is in)
+        else:
+            log.warning("Resolution step-up: the held-out sweeps are not running, so the held-out score cannot step "
+                        "the resolution up (step_up_holdout): the likeness probes do, after %d probe(s) without "
+                        "improvement, and stop the run after %d at the highest", cfg.step_up_patience,
+                        cfg.step_up_stop_patience)
+        if self.controller is not None:
+            self.controller.sweeps_step_up = owns
+
+    def _su_tick(self, step: int) -> None:
+        """Once a step, after the sweep section (step_up_holdout): the held-out sweeps that are in step the resolution
+        up when their subject score has gone step_up_patience sweeps of this stage without a rise, or stop the run
+        after step_up_stop_patience such sweeps at the highest resolution. A sweep read before the stage began counts
+        nothing for it (the sweep leaves it out, and so does this). Sweeps that failed hand both decisions back to
+        the probes. Nothing at or after the last step, nor once the run is stopping."""
+        cfg = self.cfg
+        if not cfg.step_up_by_holdout() or getattr(self, "race", None) is not None:
+            return
+        ctl = getattr(self, "controller", None)
+        if not self._su_alive():
+            self.su_queue = []
+            if ctl is not None and ctl.sweeps_step_up:
+                log.warning("Resolution step-up: the held-out sweeps failed, so from here the likeness probes step "
+                            "the resolution up (after %d probe(s) without improvement) and stop the run (after %d "
+                            "at the highest)", cfg.step_up_patience, cfg.step_up_stop_patience)
+                ctl.sweeps_step_up = False
+                ctl.enter_stage(ctl.stage)  # (the next probe is this stage's baseline: no old count acts at once)
+            return
+        queue, self.su_queue = self.su_queue, []
+        if not queue or step >= cfg.steps or self.holdout_stop:
+            return
+        sweep, last = self.sweep, len(self.sides) - 1
+        for sstep, row in queue:
+            if sstep <= sweep.stage_after:  # read before this stage began (a step-up earlier in this loop)
+                continue
+            since, mark = int(row.get("stage_since") or 0), row.get("stage_mark")
+            if self.res_stage < last:
+                if since < cfg.step_up_patience:
+                    continue
+                new = self.res_stage + 1
+                log.info("Resolution step-up: the held-out subject score stalled for %d sweep(s) at stage %d (stage "
+                         "best %s)", since, self.res_stage + 1, "-" if mark is None else f"{100 * float(mark):.1f}%")
+                if ctl is not None:
+                    ctl.enter_stage(new)
+                if getattr(self, "person_likeness", None) is not None:
+                    self.person_likeness.enter_stage(new)  # every person enters the stage the run does
+                sweep.new_stage(step, last=new >= last)
+                self._enter_stage(new, step)
+            elif since >= cfg.step_up_stop_patience and not sweep.hold_stop and sstep > sweep.count_after:
+                self.holdout_stop = self.su_stop = True
+                return
+
+    # ------------------------------------------------------------ Keel's lookahead: the resolution step-up at a pull
+    def _la_steps_up(self) -> bool:
+        """Every pull steps up the resolution (keel_lookahead_step_up, config.lookahead_steps_up); never in a race
+        (which refuses resolution_step_up)."""
+        cfg = getattr(self, "cfg", None)
+        return cfg is not None and getattr(self, "race", None) is None and cfg.lookahead_steps_up()
+
+    def _la_step_up_refresh(self, acting: bool = True) -> bool:
+        """Who steps the resolution up, told to the controller (pulls_step_up): the pulls, while the lookahead has a
+        source to follow (the probes or the held-out sweeps); else the probe stall (step_up_patience), as without
+        keel_lookahead_step_up, so a run whose lookahead cannot pull is not kept at its lowest resolution. Returns
+        whether the pulls do."""
+        asked = acting and self._la_steps_up()
+        owns = asked and self.la_source in ("probes", "holdout")
+        if asked and not owns:
+            log.warning("Keel lookahead: nothing to follow, so no pull will step up the resolution "
+                        "(keel_lookahead_step_up): the resolution steps up after %d probe(s) without improvement "
+                        "instead (step_up_patience)", self.cfg.step_up_patience)
+        if getattr(self, "controller", None) is not None:  # (per-person likeness: the aggregate, the run's)
+            self.controller.pulls_step_up = owns
+        return owns
+
+    def _la_step_up(self, optimizer, switched: tuple[str, str] | None = None) -> None:
+        """After a pull (keel_lookahead_step_up): step up to the next resolution stage, if one is left, from the step
+        the loop is at, and say so in one line with the timestep switch the same pull made (`switched`: (from, to)).
+        The controllers enter the stage as a stall's step-up has them do, and the stage is in the training state the
+        same way (res_stage, the controller's stage). A step-up without a switch starts a stage for the optimizer's
+        progress mark as a switch does (start_stage: the next score at the new resolution is its mark, not a miss
+        against the anchor scored at the old one). Nothing at or after the last step, nor once the loop is over."""
+        if not Trainer._la_steps_up(self) or getattr(self, "la_closed", False):
+            return
+        now, sides = getattr(self, "la_now", 0), list(getattr(self, "sides", None) or [])
+        if now >= self.cfg.steps or not sides:
+            return
+        old = getattr(self, "res_stage", 0)
+        if old >= len(sides) - 1:
+            log.info("Lookahead pull %d: %sresolution stays at %s (the highest)", self.la_pulls,
+                     f"timestep sampling {switched[0]} -> {switched[1]}, " if switched else "",
+                     f"{side_to_mp(sides[old]):g} MP")
+            return
+        new = old + 1
+        log.info("Lookahead pull %d: %sresolution %s -> %s MP (stage %d of %d)", self.la_pulls,
+                 f"timestep sampling {switched[0]} -> {switched[1]}, " if switched else "",
+                 f"{side_to_mp(sides[old]):g}", f"{side_to_mp(sides[new]):g}", new + 1, len(sides))
+        if self.controller is not None:
+            self.controller.enter_stage(new)
+        if getattr(self, "person_likeness", None) is not None:
+            self.person_likeness.enter_stage(new)  # every person enters the stage the run does
+        if switched is None and hasattr(optimizer, "start_stage"):  # (a switch has started one already)
+            optimizer.start_stage()
+        self._enter_stage(new, now)
+
+    def _save_switch_lora(self, n: int, frm: str, to: str) -> None:
+        """The LoRA at timestep switch `n` (1 or 2), as pulled: <job>_switch<n>_<the type that finished>_<step, 6
+        digits>.safetensors in the job folder, saved as the other special files are (the weight average when there is
+        one, the save dtype) and listed as saved. The files are never pruned (ckptnames kind "switch"). A save that
+        fails is a warning: training goes on, and its weights are untouched either way."""
+        job_dir, injected = getattr(self, "job_dir", None), getattr(self, "injected", None)
+        if job_dir is None or injected is None:
+            return
+        cfg, step = self.cfg, self.la_now
+        try:
+            from . import ckptnames
+
+            path = Path(job_dir) / ckptnames.switch_name(cfg.job_name, n, frm, step)
+            meta = {**self._save_meta(step), "rulztrainer_switch": str(n), "rulztrainer_timestep_from": str(frm),
+                    "rulztrainer_timestep_to": str(to)}
+            with self._averaged():
+                files = self._save_adapter(injected, path, meta, cfg.lora_save_dtype)
+            log.info("Keel lookahead: saved the LoRA at the %s -> %s switch (%s, %s): %s", frm, to,
+                     "the weight average" if self.ema is not None else "the weights as pulled", cfg.lora_save_dtype,
+                     self._shown_files(files))
+            self._note_saved(files)
+        except Exception as e:  # noqa: BLE001  (a file that cannot be written must not end the run)
+            log.warning("Keel lookahead: the LoRA at the timestep switch could not be saved (%s: %s); training goes "
+                        "on without it", type(e).__name__, e)
+
+    def _la_finish_note(self) -> None:
+        """A run that ended before the last timestep type says in which one it finished."""
+        n = len(self._la_switches()) + 1
+        if n > 1 and self.ts_stage < n - 1:
+            log.info("Keel lookahead: finished in stage %d of %d (%s): the timestep switches did not all happen",
+                     self.ts_stage + 1, n, self._ts_name())
+
+    def _la_state(self, optimizer) -> dict | None:
+        """The lookahead's stage for a training state (None when the lookahead is not acting)."""
+        if getattr(self, "race", None) is not None or not self.cfg.lookahead_acts():
+            return None
+        out = {"stage": self.ts_stage, "starts": list(self.ts_starts), "whys": list(self._ts_whys_list()),
+               "last_switch": self.la_last_switch, "source": self.la_source, "mark": getattr(optimizer, "mark", None),
+               "mark_pending": bool(getattr(optimizer, "mark_pending", False)), "pulls": getattr(self, "la_pulls", 0)}
+        if self._la_limit_of(self.ts_stage)[0] > 0 and hasattr(optimizer, "stall"):
+            out["stall"] = optimizer.stall  # (a pull held back by the minimum steps is still due after a resume)
+        return out
+
+    def _la_resume(self, saved: dict | None, optimizer) -> None:
+        """A resumed state's stage (called in load_state, the optimizer loaded, before the bucket deck's state): the
+        stage is clamped to the configured switches and its draws and deck rebuilt; the anchor is dropped when the
+        saved scores came from another source than this run's; else the progress mark comes back."""
+        cfg = self.cfg
+        saved = saved or {}
+        want = "holdout" if cfg.lookahead_holdout_on() else "probes"
+        n = len(self._la_switches())
+        stage = min(int(saved.get("stage", 0) or 0), n)
+        if stage > 0:  # (stage 0 is what the run was made with)
+            self._ts_enter(stage)
+        self.ts_starts = [int(x) for x in (saved.get("starts") or [0])][:n + 1] or [0]
+        while len(self.ts_starts) < self.ts_stage + 1:
+            self.ts_starts.append(0)
+        self.ts_whys = [str(x) for x in (saved.get("whys") or [])][:len(self.ts_starts)]  # (an old state has none)
+        self._ts_whys_list()
+        self.la_last_switch = int(saved.get("last_switch", -1)) if n else -1
+        self.la_pulls = int(saved.get("pulls", 0) or 0)  # (a state saved before the count: from 0)
+        if getattr(optimizer, "on_probe", None) is None or not cfg.lookahead_acts():
+            return
+        if str(saved.get("source") or "probes") != want:
+            if hasattr(optimizer, "drop_anchor"):
+                optimizer.drop_anchor()
+            log.info("Keel lookahead: the saved state followed %s, this run follows %s: the anchor starts over",
+                     "the held-out photos" if saved.get("source") == "holdout" else "the probes",
+                     "the held-out photos" if want == "holdout" else "the probes")
+        else:
+            optimizer.mark = saved.get("mark")
+            optimizer.mark_pending = bool(saved.get("mark_pending", False))
+            if saved.get("stall") and self._la_limit_of(self.ts_stage)[0] > 0:
+                optimizer.stall = saved["stall"]
+        if n and self.ts_stage > 0:
+            log.info("Keel lookahead: resumed in stage %d of %d (timestep sampling %s, since step %d)",
+                     self.ts_stage + 1, n + 1, self._ts_name(), self.ts_starts[self.ts_stage])
 
     def _run_probe(self, model, step, optimizer, scheduler, injected) -> bool:
         t0 = time.time()
@@ -8574,7 +9539,11 @@ class Trainer(RaceParallelMixin):
                                 "mask": self._cpu(pr["mask"]), "trigger": dict(pr.get("trigger") or {}),
                                 "off": off(pr.get("off"))} for pr in self.maps.probes],
                     "sigmas": list(self.maps.sigmas), "seed": self.maps.seed}
-        return {"sweep": sweep, "maps": maps}
+        data = {"sweep": sweep, "maps": maps}
+        levels = tuple(getattr(self.sweep, "sigmas", None) or regionsweep.SIGMAS)
+        if sweep is not None and levels != tuple(regionsweep.SIGMAS):  # (only when they are not the usual three)
+            data["sweep_sigmas"] = list(levels)
+        return data
 
     @torch.no_grad()
     def _probe_async_start(self, step: int, injected) -> bool:
@@ -8631,7 +9600,11 @@ class Trainer(RaceParallelMixin):
                                       now=now)
         finally:
             lora_mod.mirror_lora(lora_mod.lora_snapshots(live), self.injected)
-        self._keel_probe(optimizer, scored=state)  # the lookahead anchors the weights that scored, pulls the live ones
+        self.la_scored_step = step  # (the step the lookahead's decision is about: a late probe may be from before a switch)
+        try:
+            self._keel_probe(optimizer, scored=state)  # the lookahead anchors the weights that scored, pulls the live ones
+        finally:
+            self.la_scored_step = None
         return stop
 
     def _close_probe_worker(self, redo: bool = False) -> None:
@@ -9564,6 +10537,7 @@ class Trainer(RaceParallelMixin):
         ok, msg = facesim.available()
         if not ok:
             log.warning("%s; face scoring disabled", msg)
+            self._scoring_off("face", f"the face libraries are not available ({self._notice_why(msg)[0]})", libs=True)
             return None
         try:
             if cfg.face_model == "buffalo_l":  # shared with the dataset's face analysis
@@ -9576,9 +10550,17 @@ class Trainer(RaceParallelMixin):
             scorer.set_references(cfg.face_refs)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise face scoring (%s); disabled", e)
+            why, download = self._notice_why(e)
+            if download and getattr(self, "_detector_download_failed", False):  # the same download: its notice says the rest
+                self._likeness_notice("No face scores in this run: the face model could not be downloaded.", first=True)
+            else:
+                self._scoring_off("face", f"the face model could not be loaded ({why})", download)
             return None
         if not scorer.refs:
             log.warning("No faces found in any face reference image; face scoring disabled")
+            self._likeness_notice("No face scores in this run: no face was found in the face reference pictures. "
+                                  "Training goes on. To get likeness scores, pick other reference pictures (a clear, "
+                                  "front-facing face) and start the run again.")
             return None
         self.status.update(face_ref_similarity=scorer.ref_self_similarity, face_refs=len(scorer.refs))
         self._setup_gold(scorer)
@@ -9642,6 +10624,7 @@ class Trainer(RaceParallelMixin):
         cfg = self.cfg
         if cfg.id_loss_weight <= 0:
             return None
+        refuse_without_velocity(getattr(self, "arch", None), "id_loss_weight")
         if self.face_scorer is None:
             log.warning("Identity loss needs face_refs (and insightface) for the reference identity; disabled")
             return None
@@ -9678,6 +10661,7 @@ class Trainer(RaceParallelMixin):
         ok, msg = bodysim.available()
         if not ok:
             log.warning("%s; body scoring disabled", msg)
+            self._scoring_off("body", f"the body libraries are not available ({self._notice_why(msg)[0]})", libs=True)
             return None
         try:
             if cfg.body_score == "appearance":
@@ -9716,11 +10700,16 @@ class Trainer(RaceParallelMixin):
                 scorer.set_references(cfg.body_refs)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not initialise body scoring (%s); disabled", e)
+            why, download = self._notice_why(e)
+            self._scoring_off("body", f"the body model could not be loaded ({why})", download)
             return None
         if not scorer.ready:
-            log.warning("No usable %s in any body reference image; body scoring disabled",
-                        {"appearance": "person", "anchored": "person", "smplx": "body down to the knees",
-                         "smplx_ratio": "body down to the knees"}.get(cfg.body_score, "pose"))
+            found = {"appearance": "person", "anchored": "person", "smplx": "body down to the knees",
+                     "smplx_ratio": "body down to the knees"}.get(cfg.body_score, "pose")
+            log.warning("No usable %s in any body reference image; body scoring disabled", found)
+            self._likeness_notice(f"No body scores in this run: no usable {found} was found in the body reference "
+                                  f"pictures. Training goes on. To get likeness scores, pick other reference pictures "
+                                  f"(the whole body in view) and start the run again.")
             return None
         if getattr(scorer, "needs_strangers", False) and (cfg.probe_every <= 0 or not cfg.probe_body_prompt):
             log.warning("The anchored body score takes its zero from the step-0 body probe (the base model's renders "

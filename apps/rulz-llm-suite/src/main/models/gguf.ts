@@ -14,7 +14,7 @@ const ASYNC_FIRST_READ = 8 << 20
 type Loader = (pos: number, want: number, need: number) => Buffer
 
 /** Thrown by a prefetched loader when the header runs past the bytes read so far. */
-class NeedMoreBytes extends Error {}
+export class NeedMoreBytes extends Error {}
 
 /** Sequential reader with a sliding window over the file. */
 class Reader {
@@ -271,6 +271,44 @@ export async function readGgufHeaderAsync(path: string, firstRead = ASYNC_FIRST_
 }
 
 /**
+ * Parses the header of a GGUF from its first bytes in memory (a ranged download of the start of a remote file).
+ * `fileSize` is the size of the whole file: the last tensor runs to its end. Throws NeedMoreBytes when the bytes end
+ * inside the header (read more and call again), and another error when they are not a GGUF header.
+ */
+export function parseGgufBuffer(bytes: Buffer, fileSize: number): GgufHeader {
+  const load: Loader = (pos, want, need) => {
+    if (pos + need > bytes.length) throw new NeedMoreBytes()
+    return bytes.subarray(pos, Math.min(pos + want, bytes.length))
+  }
+  return parseHeader(new Reader(load, fileSize))
+}
+
+/**
+ * The GGUF info of a model from the headers of its files: `first` is the header of the first (or only) file, `others`
+ * those of the other shards (null = a shard whose header could not be read). The same merge the model library makes
+ * for split models on disk: expert and tensor sizes are only given when every shard was read.
+ */
+export function infoFromHeaders(first: GgufHeader, others: (GgufHeader | null)[], fileName: string): GgufInfo {
+  if (!others.length) return toGgufInfo(first.kv, fileName, first.hasNextn, first.expertBytes, first.tensorSizes)
+  let hasNextn = first.hasNextn
+  const experts = [...(first.expertBytes ?? [])]
+  let sizes: TensorSizes | undefined = first.tensorSizes ? mergeTensorSizes({}, first.tensorSizes) : undefined
+  let complete = true
+  for (const h of others) {
+    if (!h) {
+      complete = false
+      continue
+    }
+    hasNextn ||= h.hasNextn
+    h.expertBytes?.forEach((b, i) => (experts[i] = (experts[i] ?? 0) + b))
+    if (sizes && h.tensorSizes) mergeTensorSizes(sizes, h.tensorSizes)
+    else sizes = undefined
+  }
+  const expertBytes = complete && experts.length ? Array.from(experts, (b) => b ?? 0) : undefined
+  return toGgufInfo(first.kv, fileName, hasNextn, expertBytes, complete ? sizes : undefined)
+}
+
+/**
  * Reads the leading keys of a GGUF from its first bytes only (a ranged download of the start of a file whose size is not
  * known here). Stops once `general.architecture` is found and `general.name` follows it or has been seen; when the
  * bytes end after the architecture is known, what was read is returned. Returns null when the bytes end before the
@@ -383,6 +421,27 @@ function loopInfo(a: (k: string) => unknown): GgufInfo['loop'] {
   return { start, end, count, varying: a('loop.varying') === true }
 }
 
+/** Architectures whose linear-attention layers llama.cpp knows without metadata: every n-th layer has full attention (src/models/*.cpp). */
+const FULL_ATTENTION_INTERVAL: Record<string, number> = { qwen3next: 4, qwen35: 4, qwen35moe: 4, qwen4exp: 4, 'minimax-01': 8 }
+/** The other architectures that use these keys (clover_moe, zonos3) always have them. */
+const HYBRID_KEYS = new Set([...Object.keys(FULL_ATTENTION_INTERVAL), 'clover_moe', 'zonos3'])
+
+/** Which layers have linear attention and so no KV cache; undefined when none has. */
+function recurrentLayers(arch: string, a: (k: string) => unknown, blockCount: number | undefined): boolean[] | undefined {
+  if (!blockCount || !HYBRID_KEYS.has(arch)) return undefined
+  const listed = a('attention.recurrent_layers')
+  let flags: boolean[]
+  if (Array.isArray(listed) && listed.length) flags = Array.from({ length: blockCount }, (_, l) => !!listed[l])
+  else {
+    const every = num(a('full_attention_interval')) ?? FULL_ATTENTION_INTERVAL[arch]
+    if (!every) return undefined
+    // The built-in MTP layers at the end have full attention.
+    const own = blockCount - (num(a('nextn_predict_layers')) ?? 0)
+    flags = Array.from({ length: blockCount }, (_, l) => l < own && (l + 1) % every !== 0)
+  }
+  return flags.some(Boolean) ? flags : undefined
+}
+
 export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNextn = false, expertBytes?: number[], sizes?: TensorSizes): GgufInfo {
   const arch = typeof kv['general.architecture'] === 'string' ? (kv['general.architecture'] as string) : 'unknown'
   const a = (k: string): unknown => kv[`${arch}.${k}`]
@@ -391,6 +450,11 @@ export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNex
   const headCount = num(a('attention.head_count'))
   const embeddingLength = num(a('embedding_length'))
   const blockCount = num(a('block_count'))
+  const recurrent = recurrentLayers(arch, a, blockCount)
+  // With the linear-attention layers known, the mean is taken over the others only.
+  const kvHeads = a('attention.head_count_kv')
+  const ownKvHeads = recurrent && Array.isArray(kvHeads) ? kvHeads.filter((_, l) => !recurrent[l]) : kvHeads
+  const indexer = arch === 'qwen4exp' && [a('attention.compress_ratios')].flat().some((r) => typeof r === 'number' && r > 0) ? num(a('attention.indexer.key_length')) : undefined
   const pattern = a('attention.sliding_window_pattern') ?? SWA_PATTERNS[arch]
   let slidingWindowFraction: number | undefined
   if (Array.isArray(pattern) && pattern.length) slidingWindowFraction = pattern.filter(Boolean).length / pattern.length
@@ -407,7 +471,7 @@ export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNex
     embeddingLength,
     headCount,
     // Per-layer arrays: hybrid models have 0 KV heads on recurrent layers, so the mean gives the right total.
-    headCountKv: num(a('attention.head_count_kv'), 'mean') ?? headCount,
+    headCountKv: num(ownKvHeads, 'mean') ?? headCount,
     keyLength: num(a('attention.key_length')) ?? (headCount && embeddingLength ? embeddingLength / headCount : undefined),
     valueLength: num(a('attention.value_length')) ?? (headCount && embeddingLength ? embeddingLength / headCount : undefined),
     expertCount: num(a('expert_count')),
@@ -417,6 +481,9 @@ export function toGgufInfo(kv: Record<string, unknown>, fileName: string, hasNex
     slidingWindow: swaWindow(arch, num(a('attention.sliding_window')), blockCount),
     slidingWindowFraction,
     slidingWindowPattern: Array.isArray(pattern) && pattern.length ? pattern.map(Boolean) : undefined,
+    recurrentLayers: recurrent,
+    // The key of every token and the pooled key side by side (llama-memory-hybrid-idx.cpp).
+    indexerCacheLength: recurrent && indexer ? indexer * 2 : undefined,
     vocabSize: num(a('vocab_size')),
     loop: loopInfo(a),
     hasChatTemplate: typeof kv['tokenizer.chat_template'] === 'string',

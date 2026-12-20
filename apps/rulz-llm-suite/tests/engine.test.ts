@@ -135,8 +135,9 @@ describe('KV cache and vision projector arguments', () => {
     expect(base.cpuOverrideBytes).toBe(0)
     const ple = estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CPU' }, free)
     expect(ple.cpuOverrideBytes).toBe(10e9)
-    expect(base.gpuBytes - ple.gpuBytes).toBeCloseTo(10e9)
-    expect(ple.totalBytes).toBe(base.totalBytes)
+    // With its 3% of overhead: a table in RAM needs no room on a GPU.
+    expect(base.gpuBytes - ple.gpuBytes).toBeCloseTo(10.3e9)
+    expect(base.totalBytes - ple.totalBytes).toBeCloseTo(0.3e9)
     // Rules to a GPU buffer, or patterns that match nothing or don't parse, move nothing.
     expect(estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CUDA0\nnope=CPU\n([=CPU' }, free).cpuOverrideBytes).toBe(0)
     // The first matching rule decides, as in llama.cpp.

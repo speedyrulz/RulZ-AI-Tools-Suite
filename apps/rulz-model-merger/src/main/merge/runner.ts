@@ -22,9 +22,10 @@ import type {
 import type { ComfyEventHandlers, HistoryEntry } from '../comfy/client'
 import { parseCapabilities } from '../comfy/parse'
 import type { WslRunner } from '../server/wsl'
+import { BusyError, TargetError } from '../queue/busy'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { buildMergeGraph, completeBlocks, validateRecipe, type BuiltGraph } from './graph'
-import { blockNodeOptions, checkMerge, describeLoraFile, describeModelFile, isTextEncoderLoraKey, normalizeKeys } from './inspect'
+import { blockNodeOptions, checkMerge, comparableKeys, describeLoraFile, describeModelFile, isTextEncoderLoraKey } from './inspect'
 import {
   freeMemoryBytes,
   listOutputCandidates,
@@ -130,6 +131,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 export class MergeRunner extends EventEmitter {
   private list: Ctx[] = []
   private starting = false
+  private closing = false
   private moving = new Set<string>()
   private infoCache = new Map<string, { at: number; data: Record<string, unknown> }>()
   /** Bumped by clearObjectInfoCache: a request that was already under way then does not refill the cache. */
@@ -156,10 +158,10 @@ export class MergeRunner extends EventEmitter {
     this.infoGen++
   }
 
-  private async objectInfo(url: string, client: MergeClient): Promise<Record<string, unknown>> {
+  private async objectInfo(url: string, client: MergeClient, fresh = false): Promise<Record<string, unknown>> {
     const ttl = this.d.objectInfoTtlMs ?? 60_000
     const hit = this.infoCache.get(url)
-    if (hit && this.now() - hit.at < ttl) return hit.data
+    if (!fresh && hit && this.now() - hit.at < ttl) return hit.data
     const gen = this.infoGen
     const data = await client.objectInfo()
     if (gen === this.infoGen) this.infoCache.set(url, { at: this.now(), data })
@@ -168,6 +170,11 @@ export class MergeRunner extends EventEmitter {
 
   private emitJob(ctx: Ctx): void {
     this.emit('job', structuredClone(ctx.job))
+  }
+
+  /** The app is closing: a merge whose checks are still running is not sent to the server any more. */
+  close(): void {
+    this.closing = true
   }
 
   /** Newest first, this session only. */
@@ -201,7 +208,7 @@ export class MergeRunner extends EventEmitter {
 
   async inspect(req: MergeInspectRequest): Promise<MergeCheck> {
     const conn = await this.d.getConnection()
-    if (!conn.url || !conn.reachable) throw new Error('No ComfyUI server is connected.')
+    if (!conn.url || !conn.reachable) throw new TargetError('No ComfyUI server is connected.')
     const client = this.d.client(conn.url)
     const objectInfo = await this.objectInfo(conn.url, client)
     const record = conn.own ? this.d.getOwnRecord() : null
@@ -231,9 +238,14 @@ export class MergeRunner extends EventEmitter {
     return checkMerge({ kind: req.kind, mode: req.mode, a: sides.a, b: sides.b, c: sides.c, objectInfo, ramFreeBytes, loras })
   }
 
+  /** A merge is starting, queued or running (also while it is being checked after ComfyUI finished). */
+  isBusy(): boolean {
+    return this.starting || this.list.some((c) => !TERMINAL.has(c.job.status))
+  }
+
   async start(requested: MergeRecipe): Promise<MergeJob> {
-    if (this.starting || this.list.some((c) => !TERMINAL.has(c.job.status))) {
-      throw new Error('A merge is already queued or running. Wait for it to finish or cancel it first.')
+    if (this.isBusy()) {
+      throw new BusyError('A merge is already queued or running. Wait for it to finish or cancel it first.')
     }
     this.starting = true
     try {
@@ -246,17 +258,35 @@ export class MergeRunner extends EventEmitter {
   private async startInner(requested: MergeRecipe): Promise<MergeJob> {
     let recipe = requested
     const conn = await this.d.getConnection()
-    if (!conn.url || !conn.reachable) throw new Error('No ComfyUI server is reachable. Start the own server or check the connection.')
+    if (!conn.url || !conn.reachable) throw new TargetError('No ComfyUI server is reachable. Start the own server or check the connection.')
     if (!conn.own && !conn.sharedQueueAccepted) {
-      throw new Error('This server was not started by the app. Accept its shared queue first (Server page) before queueing a merge.')
+      throw new TargetError('This server was not started by the app. Accept its shared queue first (Server page) before queueing a merge.')
     }
     const url = conn.url
     const client = this.d.client(url)
-    const objectInfo = await this.objectInfo(url, client)
-    const caps: ServerCapabilities = parseCapabilities(objectInfo)
-    const blockInputs =
-      recipe.mode === 'blocks' && recipe.blockNode ? (blockNodeOptions(objectInfo, null).find((o) => o.node === recipe.blockNode)?.inputs ?? null) : null
-    const problems = validateRecipe(recipe, caps, blockInputs)
+    const validate = (info: Record<string, unknown>): { caps: ServerCapabilities; blockInputs: string[] | null; problems: string[] } => {
+      const caps = parseCapabilities(info)
+      const blockInputs =
+        recipe.mode === 'blocks' && recipe.blockNode ? (blockNodeOptions(info, null).find((o) => o.node === recipe.blockNode)?.inputs ?? null) : null
+      return { caps, blockInputs, problems: validateRecipe(recipe, caps, blockInputs) }
+    }
+    // A model file named in the recipe but not in the server's lists.
+    const missingFile = (caps: ServerCapabilities): boolean => {
+      const list = recipe.kind === 'checkpoint' ? caps.checkpoints : caps.diffusionModels
+      const models = [recipe.a, recipe.mode === 'bake' ? null : recipe.b, recipe.mode === 'addDifference' ? recipe.c : null]
+      if (models.some((n) => !!n && !list.includes(n))) return true
+      return caps.loras.length > 0 && (recipe.loras ?? []).some((l) => !!l.name && !caps.loras.includes(l.name))
+    }
+    let objectInfo = await this.objectInfo(url, client)
+    let checked = validate(objectInfo)
+    // An empty LoRA list skips the LoRA check, so a first LoRA added to an empty folder would never be looked for: ask again then too.
+    const lorasUnlisted = checked.caps.loras.length === 0 && (recipe.loras ?? []).some((l) => !!l.name)
+    if ((checked.problems.length && missingFile(checked.caps)) || lorasUnlisted) {
+      // The node lists are cached for a minute: a file added to the server just now may not be in them yet. Ask again.
+      objectInfo = await this.objectInfo(url, client, true)
+      checked = validate(objectInfo)
+    }
+    const { blockInputs, problems } = checked
     if (problems.length) throw new Error(problems.join(' '))
     // ComfyUI rejects a block node with a missing FLOAT input: fill the ones the recipe left out with its ratio.
     if (recipe.mode === 'blocks' && blockInputs) recipe = completeBlocks(recipe, blockInputs)
@@ -331,6 +361,7 @@ export class MergeRunner extends EventEmitter {
     if (record && loraList.length && this.d.onServerLog) ctx.logUnsub = this.d.onServerLog((text) => this.feedLog(ctx, text))
     let queued: { promptId: string; number: number }
     try {
+      if (this.closing) throw new Error('The app is closing.')
       queued = await client.queuePrompt(graph.prompt, clientId, { extra_pnginfo: { modelmerger_recipe: recipeRecord } })
     } catch (e) {
       this.stop(ctx)
@@ -569,8 +600,8 @@ export class MergeRunner extends EventEmitter {
         message: `Saved ${tensorCount} tensors. Model A's header could not be read, so the keys were not compared with it.`
       }
     }
-    const outKeys = normalizeKeys(header).keys
-    const aKeys = normalizeKeys(ctx.aHeader).keys
+    const outKeys = comparableKeys(header)
+    const aKeys = comparableKeys(ctx.aHeader)
     // Buffers (such as rope.bands) are not saved by ComfyUI and are rebuilt on load; only weights, biases and
     // quantization data count as missing.
     const isReal = (k: string): boolean => /\.(weight|bias)$/.test(k) || k.includes('scale') || k.includes('comfy_quant')

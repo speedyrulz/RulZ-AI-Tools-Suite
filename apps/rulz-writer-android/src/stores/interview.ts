@@ -23,6 +23,34 @@ const omit = <T,>(o: Record<string, T>, key: string): Record<string, T> => {
 }
 export const chatKey = (folder: string, characterId: string): string => `${folder}\n${characterId}`
 
+/** How many chats the phone keeps; the ones used longest ago go first. */
+export const MAX_CHATS = 50
+/**
+ * Sets a chat's turns and makes it the most recently used one. Chats are kept in the order they were last
+ * used (the object's key order, which JSON keeps when saved), so the oldest beyond MAX_CHATS are dropped,
+ * except one that is still waiting for an answer.
+ */
+export function withChat(chats: Record<string, Turn[]>, key: string, turns: Turn[], waiting: Record<string, string> = {}): Record<string, Turn[]> {
+  const next = omit(chats, key)
+  next[key] = turns
+  return trimChats(next, key, waiting)
+}
+
+/** Drops the chats used longest ago beyond MAX_CHATS, never `keep` or one waiting for an answer. */
+export function trimChats(chats: Record<string, Turn[]>, keep: string, waiting: Record<string, string> = {}): Record<string, Turn[]> {
+  const keys = Object.keys(chats)
+  let extra = keys.length - MAX_CHATS
+  if (extra <= 0) return chats
+  const next = { ...chats }
+  for (const k of keys) {
+    if (extra <= 0) break
+    if (k === keep || waiting[k]) continue
+    delete next[k]
+    extra--
+  }
+  return next
+}
+
 interface InterviewStore {
   chats: Record<string, Turn[]>
   /** Chat key → id of the job that is writing its next answer. */
@@ -63,7 +91,7 @@ export const useInterview = create<InterviewStore>((set, get) => {
         const waiting = { ...s.waiting }
         if (waiting[key] === job.id) delete waiting[key]
         const turns = s.chats[key] ?? []
-        return { waiting, chats: turn ? { ...s.chats, [key]: [...turns, turn].slice(-MAX_TURNS) } : s.chats }
+        return { waiting, chats: turn ? withChat(s.chats, key, [...turns, turn].slice(-MAX_TURNS), waiting) : s.chats }
       })
       persist()
       void useJobs.getState().dismiss(job.id)
@@ -75,23 +103,32 @@ export const useInterview = create<InterviewStore>((set, get) => {
     waiting: {},
 
     init: async () => {
-      set({ chats: await loadPref<Record<string, Turn[]>>('interviews', {}) })
+      const saved = await loadPref<Record<string, Turn[]>>('interviews', {})
+      // Phones that used an earlier version may hold more chats than are kept now: keep the newest.
+      set({ chats: Object.fromEntries(Object.entries(saved).slice(-MAX_CHATS)) })
       useJobs.subscribe(adopt)
     },
 
     ask: async (folder, sceneId, characterId, question) => {
       const key = chatKey(folder, characterId)
-      const turns: Turn[] = [...(get().chats[key] ?? []).filter((t) => !t.failed), { role: 'user', text: question.trim() }]
-      // Marked before the request, so a second tap can't start a second job while the first is being sent.
-      set((s) => ({ waiting: { ...s.waiting, [key]: PENDING } }))
+      const before = get().chats[key]
+      const turns: Turn[] = [...(before ?? []).filter((t) => !t.failed), { role: 'user', text: question.trim() }]
+      // Marked before the request, so a second tap can't start a second job while the first is being sent. The
+      // question goes into the chat now too: the job may finish (and be adopted) before run() returns.
+      // Not trimmed yet: if the job doesn't start, nothing else may have been dropped for it.
+      set((s) => ({ chats: { ...omit(s.chats, key), [key]: turns.slice(-MAX_TURNS) }, waiting: { ...s.waiting, [key]: PENDING } }))
       const job = await useJobs.getState().run(
         cardRequest(folder, 'interview', null, { sceneId, interview: { characterId, turns: turns.map((t) => ({ role: t.role, text: t.text })) } })
       )
       if (!job) {
-        set((s) => ({ waiting: omit(s.waiting, key) }))
+        set((s) => ({ chats: before ? { ...s.chats, [key]: before } : omit(s.chats, key), waiting: omit(s.waiting, key) }))
         return false
       }
-      set((s) => ({ chats: { ...s.chats, [key]: turns.slice(-MAX_TURNS) }, waiting: { ...s.waiting, [key]: job.id } }))
+      // A job that was already finished was adopted (its answer is in the chat) while run() was still returning.
+      set((s) => {
+        const waiting = adopted.has(job.id) ? omit(s.waiting, key) : { ...s.waiting, [key]: job.id }
+        return { waiting, chats: s.chats[key] ? trimChats(s.chats, key, waiting) : s.chats }
+      })
       persist()
       return true
     },

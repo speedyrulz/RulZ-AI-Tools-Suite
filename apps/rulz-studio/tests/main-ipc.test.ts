@@ -72,13 +72,13 @@ describe('ipc validation: prompt helper (M5)', () => {
     }
     expect(calls.set).toHaveLength(1)
   })
-  it('queues a list of 1 to 8 prompts as one batch', () => {
+  it('queues a list of 1 to 64 prompts as one batch', () => {
     const { h, calls } = makeDeps()
     const job = { settings }
     h['queue.submitList']({ jobs: [job, job], gpu: 'both' })
     expect(calls.submitJobs).toHaveLength(1)
     for (const bad of [
-      { jobs: [], gpu: 'both' }, { jobs: Array(9).fill(job), gpu: 'both' }, { jobs: [job], gpu: 'evil' }, { jobs: [{ settings: { ...settings, models: { diffusion: '../x' } } }], gpu: 'both' }, null
+      { jobs: [], gpu: 'both' }, { jobs: Array(65).fill(job), gpu: 'both' }, { jobs: [job], gpu: 'evil' }, { jobs: [{ settings: { ...settings, models: { diffusion: '../x' } } }], gpu: 'both' }, null
     ]) expect(() => h['queue.submitList'](bad)).toThrow()
     expect(calls.submitJobs).toHaveLength(1)
   })
@@ -188,6 +188,29 @@ describe('ipc validation', () => {
     await h['handoff.openInComfy']('j-1')
     expect(calls.openInComfy[0][1]).toBe('http://127.0.0.1:1')
     await expect(h['handoff.openInComfy']('zzz')).rejects.toThrow()
+  })
+
+  it('opens ComfyUI on a rental only for a picture of that rental, and never at the address of one that is gone', async () => {
+    const { deps, calls } = makeDeps()
+    const rentalUrl = 'http://127.0.0.1:50123'
+    const status = [{ id: 'rental:rulz-studio-00000001', online: true }]
+    const configs: Record<string, { url: string }> = { 'rental:rulz-studio-00000001': { url: rentalUrl } }
+    let serverId = 'manual:http://gone:1'
+    const d = {
+      ...deps,
+      library: { ...deps.library, get: () => ({ id: 'j-1', server: { id: serverId, url: 'http://127.0.0.1:9' } }) },
+      scheduler: { ...deps.scheduler, status: () => status },
+      servers: { ...deps.servers, config: (id: string) => configs[id] }
+    }
+    const h = createHandlers(d as unknown as IpcDeps)
+    await h['handoff.openInComfy']('j-1')
+    expect(calls.openInComfy[0][1]).toBe('http://127.0.0.1:9')
+    serverId = 'rental:rulz-studio-00000001'
+    await h['handoff.openInComfy']('j-1')
+    expect(calls.openInComfy[1][1]).toBe(rentalUrl)
+    serverId = 'rental:rulz-studio-00000002'
+    await expect(h['handoff.openInComfy']('j-1')).rejects.toThrow(/rental that is gone/)
+    expect(calls.openInComfy).toHaveLength(2)
   })
 
   it('checks the input calls', async () => {

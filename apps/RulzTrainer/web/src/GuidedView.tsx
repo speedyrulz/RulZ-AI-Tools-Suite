@@ -2,13 +2,13 @@
 // its focus, recipes, the recommendations with Use and Apply recommended, the basics (the settings of level `guided`,
 // drawn with the same controls as All settings), and the experimental extras with their evidence. It edits the same
 // draft as All settings; every write is one request and one Undo.
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as I from './icons'
 import { answerNote, deleteRecipe, guideCalls, useRecipes } from './guideCalls'
 import {
   evidenceTone, gpuText, guidedSteps, iconName, isYours, nowText, offerLabel, pendingOffers, scanText, shownExtras, subItems, visibleOffers
 } from './guideModel'
-import { ControlView, ItemView } from './TrainControls'
+import { ControlConflicts, ControlView, ItemView } from './TrainControls'
 import { useTrain, valueOf } from './trainCtx'
 import { SuggestPrompts } from './RaceGrid'
 import { RunAsCard } from './TrainRunAs'
@@ -20,6 +20,8 @@ import { showNote, type Call } from './trainActions'
 import type { Draft, GuideCatalog, GuideExtra, Offer, RecipeInfo } from './trainTypes'
 import { Dialog, useModal } from './ui'
 import { fetchSetting, openSetting } from './helpStore'
+import { FocusArt, GoalArt, OfferArt, hasFocusArt, hasGoalArt } from './GuidedArt'
+import { SECTION_LOOK, type IconName, type Tint } from './trainParts'
 
 type Confirm =
   | { kind: 'goal'; id: string; title: string }
@@ -27,6 +29,23 @@ type Confirm =
   | { kind: 'recipe'; recipe: RecipeInfo }
   | { kind: 'extras-off' }
   | { kind: 'delete'; recipe: RecipeInfo }
+
+/** How many recommendations show before "Show N more": one row of cards on a desktop. */
+export const OFFERS_SHOWN = 3
+
+/** The head of a step's card: the icon tile in the step's tint, "Step N of M" and the title. */
+export function StepHead({ n, of, icon, tint, id, children }: { n: number; of: number; icon: IconName; tint: Tint; id?: string; children: ReactNode }) {
+  const Icon = I[icon]
+  return (
+    <div className="gv-card__top">
+      <span className={`rz-tint rz-tint--${tint} gv-card__i`}><Icon className="rz-icon" aria-hidden /></span>
+      <div className="gv-card__tt">
+        <span className="gv-card__step">Step <span className="gv-card__n">{n}</span> of {of}</span>
+        <h2 className="gv-card__h" id={id}>{children}</h2>
+      </div>
+    </div>
+  )
+}
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 /** Scan dataset sits in the photos step too: the classic Wizard's "Check my photos". */
@@ -76,8 +95,8 @@ function WhatSheet({ ex, onClose }: { ex: GuideExtra; onClose: () => void }) {
   )
 }
 
-/** The Guided view. `onAll` switches to All settings; `remember` keeps Guided as the last choice. */
-export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll: () => void; remember: () => void }) {
+/** The Guided view. `remember` keeps Guided as the last choice. */
+export function GuidedView({ cat, remember }: { cat: GuideCatalog; remember: () => void }) {
   const ctx = useTrain()
   const { draft, layout, schema, changed } = ctx
   const g = draft.guide!
@@ -99,6 +118,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
     )
   }
   const [recipe, setRecipe] = useState('')
+  const [moreOffers, setMoreOffers] = useState(false)
   const lock = useRef(false)
 
   // A question (confirm) belongs to the draft it was asked on: when the draft's id or rev moves on (another tab, a
@@ -221,6 +241,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
   const offerRow = (o: Offer) => {
     const yours = !o.applied && isYours(o.key, draft, changed)
     const label = labelOf(o.key)
+    const art = o.applied ? null : OfferArt({ k: o.key, now: draft.values[o.key], value: o.value })
     return (
       <li key={o.key} className="gv-offer" data-offer={o.key} data-applied={o.applied || undefined}>
         <div className="gv-offer__main">
@@ -228,8 +249,9 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
             <span className="gv-offer__label">{label}</span>
             {yours && <span className="tf-yours"><span className="tf-yours__dot" aria-hidden />yours</span>}
           </div>
+          {art && <div className="gv-offer__art">{art}</div>}
           <p className="gv-offer__vals">
-            {o.applied ? <>In use: <b>{o.text}</b></> : <>Now <b>{nowText(o, draft)}</b>, recommended <b>{o.text}</b></>}
+            {o.applied ? <>In use: <b>{o.text}</b></> : <>Now <b>{nowText(o, draft)}</b>, recommended <b className="gv-offer__new">{o.text}</b></>}
           </p>
           <p className="gv-offer__why">{o.reason}</p>
           {yours && <p className="gv-offer__yours">You set this value. Use puts the recommendation over it.</p>}
@@ -237,7 +259,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
         {o.applied ? (
           <span className="rz-badge rz-badge--ok gv-badge"><I.Check className="rz-icon" aria-hidden />In use</span>
         ) : (
-          <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" aria-label={`Use the recommendation for ${label}`} disabled={busy} onClick={() => void run(() => guideCalls.use([o.key]), `Use: ${label}`)}>
+          <button type="button" className="rz-btn rz-btn--secondary gv-offer__use" aria-label={`Use the recommendation for ${label}`} disabled={busy} onClick={() => void run(() => guideCalls.use([o.key]), `Use: ${label}`)}>
             Use
           </button>
         )}
@@ -249,35 +271,35 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
   const idRec = useId()
   const idRecipes = useId()
   const idExtras = useId()
+  const idMore = useId()
+  const shownOffers = moreOffers ? pending : pending.slice(0, OFFERS_SHOWN)
+  const total = steps.length + 2
+  const facts = (g.gpus.length > 0 || g.scan) && (
+    <ul className="gv-facts" aria-label="This PC and your photos">
+      {g.gpus.length > 0 && <li className="gv-facts__lead">Recommendations are for:</li>}
+      {g.gpus.map((gpu) => <li key={gpu.index}><I.Cpu className="rz-icon" aria-hidden />GPU {gpu.index}: {gpuText(gpu)}</li>)}
+      {g.scan && <li><I.Image className="rz-icon" aria-hidden />Photos: {scanText(g.scan)}</li>}
+    </ul>
+  )
 
   return (
     <div className="gv" data-busy={busy || undefined}>
-      <div className="gv-lede">
-        <h2 className="tp-title">Guided setup</h2>
-        <p className="gv-text">Pick what you are training and the app sets recommended values. Everything stays yours to change; a value you set is never changed unless you ask. Guided shows the basics; every other setting is in All settings.</p>
-        <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm gv-all" onClick={onAll}><I.SlidersHorizontal className="rz-icon" aria-hidden />All settings</button>
-      </div>
       {err && <p className="gv-err" role="alert"><I.Warn className="rz-icon" aria-hidden />{err}</p>}
 
-      {(g.gpus.length > 0 || g.scan) && (
-        <ul className="gv-facts" aria-label="This PC and your photos">
-          {g.gpus.map((gpu) => <li key={gpu.index}><I.Cpu className="rz-icon" aria-hidden />GPU {gpu.index}: {gpuText(gpu)}</li>)}
-          {g.scan && <li><I.Image className="rz-icon" aria-hidden />Photos: {scanText(g.scan)}</li>}
-        </ul>
-      )}
-
-      <section className="gv-card" aria-labelledby={idGoal}>
-        <h3 className="gv-card__h" id={idGoal}><span className="gv-card__n">1</span>What are you training?</h3>
+      <section className="gv-card gv-card--goal" aria-labelledby={idGoal} data-step="what" tabIndex={-1}>
+        <StepHead n={1} of={total} icon="User" tint="neutral" id={idGoal}>What are you training?</StepHead>
         <div className="gv-goals" role="radiogroup" aria-label="Goal">
           {cat.goals.map((goal) => {
             const Icon = I[iconName(goal.icon)]
             const on = g.set_up && g.goal === goal.id
             return (
               <button key={goal.id} type="button" role="radio" aria-checked={on} className="gv-goal" data-goal={goal.id} disabled={busy} onClick={() => pickGoal(goal.id)}>
-                <Icon className="rz-icon gv-goal__i" aria-hidden />
-                <span className="gv-goal__t">{goal.title}</span>
-                <span className="gv-goal__x">{goal.text}</span>
-                {on && <span className="gv-goal__on"><I.Check className="rz-icon" aria-hidden />Set up</span>}
+                <span className="gv-goal__pic" data-goal={goal.id}>{hasGoalArt(goal.id) ? <GoalArt goal={goal.id} /> : <Icon className="rz-icon gv-goal__i" aria-hidden />}</span>
+                <span className="gv-goal__body">
+                  <span className="gv-goal__t">{goal.title}</span>
+                  <span className="gv-goal__x">{goal.text}</span>
+                </span>
+                {on && <span className="gv-goal__on"><I.Check className="rz-icon" aria-hidden /><span className="rz-sr">Set up</span></span>}
               </button>
             )
           })}
@@ -291,7 +313,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
                 const on = g.focus === f.id
                 return (
                   <button key={f.id} type="button" role="radio" aria-checked={on} className="gv-opt" data-focus={f.id} disabled={busy} onClick={() => { if (!on) void run(() => guideCalls.focus(f.id), `Focus: ${f.title}`) }}>
-                    <Icon className="rz-icon" aria-hidden />{f.title}
+                    {hasFocusArt(f.id) ? <FocusArt focus={f.id} /> : <Icon className="rz-icon" aria-hidden />}{f.title}
                   </button>
                 )
               })}
@@ -303,9 +325,14 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
         )}
       </section>
 
-      <section className="gv-card" aria-labelledby={idRecipes}>
-        <h3 className="gv-card__h" id={idRecipes}>Recipes</h3>
-        <p className="gv-text">A recipe is a set of settings to start from. The built-in ones are the three goals. Save as recipe, in the Config menu, keeps your own.</p>
+      <section className="gv-card gv-card--recipes" aria-labelledby={idRecipes}>
+        <div className="gv-card__top">
+          <span className="rz-tint gv-card__i"><I.BookmarkPlus className="rz-icon" aria-hidden /></span>
+          <div className="gv-card__tt">
+            <h2 className="gv-card__h" id={idRecipes}>Recipes</h2>
+            <p className="gv-text">A recipe is a set of settings to start from. The built-in ones are the three goals. Save as recipe, in the Config menu, keeps your own.</p>
+          </div>
+        </div>
         <div className="gv-recipes">
           <select className="rz-select" aria-label="Recipe" value={recipe} onChange={(e) => setRecipe(e.target.value)}>
             <option value="">Choose a recipe</option>
@@ -333,38 +360,52 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
         {recipes.error && <p className="gv-quiet">The recipes could not be read: {recipes.error}</p>}
       </section>
 
+      {offers.length === 0 && facts}
       {offers.length > 0 && (
-        <section className="gv-card" aria-labelledby={idRec}>
+        <section className="gv-rec" aria-labelledby={idRec}>
           <div className="gv-card__top">
-            <h3 className="gv-card__h" id={idRec}><I.Lightbulb className="rz-icon" aria-hidden />Recommendations</h3>
-            <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || pending.length === 0} onClick={applyAll}>
+            <span className="rz-tint rz-tint--amber gv-card__i"><I.Lightbulb className="rz-icon" aria-hidden /></span>
+            <div className="gv-card__tt">
+              <h2 className="gv-card__h" id={idRec}>Recommendations</h2>
+              <p className="gv-text">For this model and your photos. Use takes one; Apply recommended takes every one that is not in use yet, as one step you can undo.</p>
+            </div>
+            <button type="button" className="rz-btn rz-btn--secondary gv-rec__all" disabled={busy || pending.length === 0} onClick={applyAll}>
               <I.Sparkles className="rz-icon" aria-hidden />Apply recommended{pending.length > 0 ? ` (${pending.length})` : ''}
             </button>
           </div>
-          <p className="gv-text">For this model and your photos. Use takes one; Apply recommended takes every one that is not in use yet, as one step you can undo.</p>
-          {pending.length > 0 && <ul className="gv-offers">{pending.map(offerRow)}</ul>}
+          {facts}
+          {pending.length > 0 && <ul className="gv-offers" id={idMore}>{shownOffers.map(offerRow)}</ul>}
+          {pending.length > OFFERS_SHOWN && (
+            <button type="button" className="rz-btn rz-btn--ghost gv-rec__more" aria-expanded={moreOffers} aria-controls={idMore} onClick={() => setMoreOffers(!moreOffers)}>
+              {moreOffers ? <I.ChevronUp className="rz-icon" aria-hidden /> : <I.ChevronDown className="rz-icon" aria-hidden />}
+              {moreOffers ? 'Show fewer' : `Show ${pending.length - OFFERS_SHOWN} more`}
+            </button>
+          )}
           {offers.length > pending.length && (
             <details className="gv-done">
               <summary>Already in use ({offers.length - pending.length})</summary>
-              <ul className="gv-offers">{offers.filter((o) => o.applied).map(offerRow)}</ul>
+              <ul className="gv-offers gv-offers--done">{offers.filter((o) => o.applied).map(offerRow)}</ul>
             </details>
           )}
         </section>
       )}
 
-      {steps.map((s, i) => (
-        <section key={s.id} className="gv-card" aria-label={s.name} data-step={s.id}>
-          <h3 className="gv-card__h"><span className="gv-card__n">{i + 2}</span>{s.name}</h3>
-          <div className="tf-grid">{s.items.map((it) => <ItemView key={it.id} item={it} />)}</div>
-          {s.id === 'dataset' && SCAN && <HelperButton def={SCAN} />}
-          {s.items.some((it) => it.id === 'sample_prompts') && (
-            <SuggestPrompts goal={g.goal} focus={g.focus} trigger={valueOf(ctx, 'trigger_word')} current={valueOf(ctx, 'sample_prompts')} disabled={busy} onWrite={(t) => draftStore.set('sample_prompts', t, false)} />
-          )}
-        </section>
-      ))}
+      {steps.map((s, i) => {
+        const look = SECTION_LOOK[s.id]
+        return (
+          <section key={s.id} className="gv-card" aria-label={s.name} data-step={s.id} tabIndex={-1}>
+            <StepHead n={i + 2} of={total} icon={look.icon} tint={look.tint}>{s.name}</StepHead>
+            <div className="tf-grid">{s.items.map((it) => <ItemView key={it.id} item={it} />)}</div>
+            {s.id === 'dataset' && SCAN && <HelperButton def={SCAN} />}
+            {s.items.some((it) => it.id === 'sample_prompts') && (
+              <SuggestPrompts goal={g.goal} focus={g.focus} trigger={valueOf(ctx, 'trigger_word')} current={valueOf(ctx, 'sample_prompts')} disabled={busy} onWrite={(t) => draftStore.set('sample_prompts', t, false)} />
+            )}
+          </section>
+        )
+      })}
 
-      <section className="gv-card" aria-labelledby={idExtras}>
-        <h3 className="gv-card__h" id={idExtras}><span className="gv-card__n">{steps.length + 2}</span><I.FlaskConical className="rz-icon" aria-hidden />Experimental extras</h3>
+      <section className="gv-card" aria-labelledby={idExtras} data-step="extras" tabIndex={-1}>
+        <StepHead n={total} of={total} icon="FlaskConical" tint="neutral" id={idExtras}>Experimental extras</StepHead>
         <p className="gv-text">Optional settings that are still being tested. Each says how well it has been tested, and what it costs.</p>
         {!g.extras_open ? (
           <div className="gv-yn">
@@ -383,14 +424,14 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
             {groups.length === 0 && <p className="gv-quiet">No extra applies to this model and goal.</p>}
             {groups.map((grp) => (
               <div key={grp.group} className="gv-group">
-                <h4 className="gv-group__h">{grp.group}</h4>
+                <h3 className="gv-group__h">{grp.group}</h3>
                 <ul className="gv-extras">
                   {grp.extras.map((ex) => {
                     const on = !!g.extras[ex.key]?.on
                     const subs = on ? subItems(ex, layout, draft) : []
                     const kind = ctx.schema?.controls?.[ex.key]?.kind
                     return (
-                      <li key={ex.key} className="gv-extra" data-extra={ex.key}>
+                      <li key={ex.key} className="gv-extra" data-extra={ex.key} data-on={on || undefined}>
                         <div className="gv-extra__head">
                           <span className="gv-extra__title">{ex.title}</span>
                           <Evidence ex={ex} />
@@ -400,6 +441,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
                           <ControlView k={ex.key} label={ex.title} />
                           {kind === 'switch' && <span className="gv-extra__state">{on ? 'On' : 'Off'}</span>}
                         </div>
+                        <ControlConflicts k={ex.key} />
                         <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm gv-extra__what" aria-haspopup="dialog" onClick={() => openWhat(ex)}>
                           <I.Help className="rz-icon" aria-hidden />What is this?
                         </button>

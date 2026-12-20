@@ -375,3 +375,12 @@ def test_a_long_clarity_table_runs_over_to_further_pages(tmp_path, monkeypatch):
     few = [{"step": s, "face_clarity": 40.0, "body_clarity": 30.0, "clarity_detail": detail} for s in range(0, 100, 10)]
     many = [{"step": s, "face_clarity": 40.0, "body_clarity": 30.0, "clarity_detail": detail} for s in range(0, 600, 10)]
     assert pages(many, "many") >= pages(few, "few") + 1  # 60 rows do not fit under the chart: a further page
+
+
+def test_the_maps_page_names_the_level_as_the_run_does(tmp_path):
+    job = _job(tmp_path)
+    assert R.maps_level(R.load(job)) == "middle noise level"
+    path = job / "training_maps" / "probes.json"
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**meta, "sigma_labels": {"0.5": "50% of the codes hidden"}}), encoding="utf-8")
+    assert R.maps_level(R.load(job)) == "50% of the codes hidden"

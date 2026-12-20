@@ -4,8 +4,10 @@ import type { BatchRequest, HandoffTargets, Job, LibraryItem, LoraInfo, ServerCo
 import type { Handoff, InputStore, Library, LoraCatalog, RecipeService, Scheduler, TestService } from './contracts'
 import { isVideoFile } from '@shared/video'
 import { isAllowedExternal } from './trust'
+import type { LikenessGate } from './likeness/service'
 import type { ModelService } from './models'
 import type { PromptHelper } from './promptHelper'
+import { isRentalServerId } from './rental/contract'
 import type { ServerRegistry } from './servers'
 import type { SettingsStore } from './settings'
 import {
@@ -24,6 +26,7 @@ import {
   parsePromptSet,
   parseTestSpec,
   pngBytes,
+  scoresAt,
   serverId,
   stringList,
   text
@@ -39,9 +42,14 @@ export interface IpcDeps {
   loras: LoraCatalog
   library: Library
   tests: TestService
+  /** Likeness scores of a test: the person is checked before a test is queued, and the record attached after. Optional
+   *  so older fakes may leave it out; a call that names a person then fails. */
+  likeness?: LikenessGate
   handoff: Handoff
   /** M3: the input store (edit pictures and masks). */
   inputs: InputStore & { libraryChanged?: () => void }
+  /** The library folder is another one now; the old folder is given. */
+  libraryMoved?: (from: string) => void
   settings: SettingsStore
   /** M5: the prompt helper client (LLM Suite). */
   promptHelper: PromptHelper
@@ -60,7 +68,7 @@ export interface IpcDeps {
 
 function allowedUrl(v: unknown, serverUrls: string[]): string {
   const s = text(v, 'The address', 2000)
-  if (!isAllowedExternal(s, serverUrls)) throw new Error('Only the pages of your ComfyUI servers and the RulZ GitHub pages can be opened.')
+  if (!isAllowedExternal(s, serverUrls)) throw new Error('Only the pages of your ComfyUI servers, vast.ai, Hugging Face and the RulZ GitHub pages can be opened.')
   return s
 }
 
@@ -190,15 +198,34 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'handoff.openInComfy': async (itemId) => {
       const item = needItem(id(itemId, 'The picture id'))
       const own = d.servers.config(item.server.id)
-      const fallback = d.scheduler.status().find((s) => s.online)
-      const url = own?.url ?? d.servers.config(fallback?.id ?? '')?.url ?? item.server.url
+      // a rental only for its own pictures: its page is slow, and it bills by the hour
+      const fallback = d.scheduler.status().find((s) => s.online && !isRentalServerId(s.id))
+      const url = own?.url ?? d.servers.config(fallback?.id ?? '')?.url ?? (isRentalServerId(item.server.id) ? undefined : item.server.url)
+      // the address of a rental that is gone was a port on this PC, which may be another program's by now
+      if (!url) throw new Error('This picture was made on a rental that is gone. Start one of your own ComfyUI servers to open it there.')
       await d.handoff.openInComfy(item, url)
     },
 
-    'tests.run': (spec) => d.tests.run(parseTestSpec(spec)),
+    'tests.run': (spec, scorePersonId) => {
+      const parsed = parseTestSpec(spec)
+      const personId = scorePersonId === undefined || scorePersonId === null ? undefined : id(scorePersonId, 'The person id')
+      // the person is checked before anything is queued
+      if (personId !== undefined && !d.likeness?.hasPerson(personId)) throw new Error('That person is not in the list. Add them under People first.')
+      return d.tests.run(parsed).then((status) => {
+        if (personId !== undefined) d.likeness?.attach(status.run.id, personId)
+        return status
+      })
+    },
     'tests.preview': (spec) => d.tests.preview(parseTestSpec(spec)),
     'tests.list': () => d.tests.list(),
-    'tests.saveGrid': (testId, png) => d.tests.saveGrid(id(testId, 'The test id'), pngBytes(png)),
+    'tests.saveGrid': (testId, png, scoresAtTime) => {
+      const tid = id(testId, 'The test id')
+      const at = scoresAt(scoresAtTime)
+      return d.tests.saveGrid(tid, pngBytes(png)).then((itemId) => {
+        if (at !== undefined) d.likeness?.gridSaved(tid, at)
+        return itemId
+      })
+    },
     'tests.cancel': (testId) => d.tests.cancel(id(testId, 'The test id')),
     'tests.remove': (testId) => d.tests.remove(id(testId, 'The test id')),
     'tests.checkpointGroups': (sid) => d.tests.checkpointGroups(sid === undefined ? undefined : serverId(sid)),
@@ -225,6 +252,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       d.inputs.libraryChanged?.() // starts copying the stored edit pictures to the new folder now
       try {
         await d.library.rebuild() // the index follows the folder
+        d.libraryMoved?.(before)
       } catch (e) {
         d.settings.set({ libraryDir: before })
         d.inputs.libraryChanged?.()

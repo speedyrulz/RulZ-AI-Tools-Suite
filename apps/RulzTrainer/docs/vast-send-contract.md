@@ -68,7 +68,8 @@ Every write is atomic (`storage.write_json_atomic`, or the Fleet's way) under it
      fully present here (path and size, `pull_plan` empty). Anything missing, failed or unclear -> stop instead, with
      the reason. `tree` = every file below the job folder except `state_*` folders, `remote_render/`, hidden files and
      `*.part`; the newest resume state is downloaded by the Fleet's own rule (`states_mode`), older ones are not.
-7. Backstop for a closed PC: with stop or destroy chosen, a watchdog runs on the instance (section 6). It only stops.
+7. Backstop for a closed PC: with stop or destroy chosen, a watchdog runs on the instance (section 6), and a timer in the
+   machine's own start command guards it from its start-up until that watchdog does (section 14). Both only stop.
 8. Every API key, HF token, signed URL, template environment value and Jupyter token stays out of logs, events,
    exceptions shown in the UI, state files and command lines. Templates' and instances' `env` / `extra_env` are used
    only to recognise RulZ Trainer templates and are dropped right after parsing. Errors from urllib are rewritten.
@@ -244,7 +245,8 @@ one primary button per view, status always a word plus an icon.
 ## 9. Amendments (principal engineer's review; they override the sections above)
 
 1. **Watchdog from the first contact.** It is armed at `reach` for every rental of a send whose after-run choice is
-   stop or destroy (default 60 minutes). It also fires when no run has started and nothing arrived (no growing file
+   stop or destroy (default 60 minutes). (The install has to be there for it; until then, and before any
+   contact at all, section 14's boot timer guards the machine.) It also fires when no run has started and nothing arrived (no growing file
    below `models/sent` or `datasets/.rulz_incoming`, no running `file-fetch`, no provisioning) for the same N minutes.
    The manager's looks touch `output/_watchdog/alive`; while that file is younger than 10 minutes and no run was seen
    yet, the early rule does not fire (a long upload from a working PC is fine). `setup`'s 45 min, `queue`'s 30 min
@@ -270,7 +272,9 @@ one primary button per view, status always a word plus an icon.
    `file-done` (long: sha256), `file-fetch`, `fetch-state`, `watchdog` have fitting timeouts; short ones go into
    `SHORT_COMMANDS`, all into `AGENT_COMMANDS`.
 5. **Entry id = send id.** `plan`/`enqueue` accept an `id`; the send's id is the entry's id, saved before enqueue.
-   A send matches its run only by the run record's `entry`, never by job name. A taken job name is refused in `check`.
+   A send matches its run only by the run record's `entry`, never by job name. A taken job name was refused in `check` until 4.140.0; since then the send takes the next free name there (and
+   at `create`, for a name being sent or queued), before anything is queued: see new-ui-contract.md, "4.140.0: a
+   taken job name is numbered".
 6. **Start and bids.** A boot / reach timeout after a Start or a rent sends stop. Every stop the manager or a click
    sends is followed until vast no longer reports the instance running (2 min checks, 10 min), else a loud alert.
 7. **Only the manager pushes.** The send's Fleet entry has `push=[]` and the final config, so an older looker can
@@ -458,3 +462,234 @@ single files, and not Wan 2.2 A14B (two experts). A race row cannot set it (race
 - **Fleet without Send**: the link stays in the config; the instance's trainer runs the start's pre-pass itself
   (`modellink.materialize_links` in `Trainer._run`, no tokens there): a public file works, a private one fails with a
   message saying to use Send to vast.ai.
+
+## 13. Saved dataset caches
+
+A Hugging Face zip dataset (section 11) can keep its cache (face and body analysis, region maps, latents, text
+features: everything in `<dataset>/.rulz_cache`) for later runs on other instances: "Save cache for reuse", a setting
+per source. After a vast.ai run the instance packs that cache into a zip with the dataset zip's own password, this PC
+uploads it to the same repository next to the dataset zip, and every later Send of the dataset puts it back before the
+run, so nothing is computed again. Training code is not changed: the cache's file names are hashes of each picture's
+path, size and modification time, so the pack records every picture's relative path, size, mtime_ns and sha256, and
+putting it back gives each matching picture its recorded time again (the instance folder is always
+`/workspace/RulzTrainer/datasets/<name>`; a different folder path at pack time is rewritten in faces.json /
+bodies.json).
+
+- **Source record** (`rulztrainer/hfzip.py`, `datasets/.rulz_hf_zips.json`): `"save_cache": bool` (default false) and
+  `"cache": {"path", "sha256", "size", "commit", "saved"}` (absent until a pack was uploaded). `set_save_cache(name,
+  on, root=None)` (off keeps a saved pack: it is still put back), `set_cache(name, info | None, root=None)` (checked:
+  path ending `.rulzcache.zip`, 64-hex sha256, positive size, 40-hex commit; `saved` = now unless given),
+  `cache_path_for(source)` = the zip's path with its `.zip` / `.7z` ending replaced by `.rulzcache.zip`,
+  `CACHE_REVISION = "main"` (the branch a pack is uploaded to and looked for). `list_sources` / `_view` add
+  `save_cache` and `cache` (the record, or None). `refresh_source` also HEADs the pack on `main` when there is one: a
+  404 (`hfzip.NotFound`, a ValueError) drops the record, another sha256 or size there (another PC saved a newer one)
+  replaces it, any other answer leaves it.
+- **API** (`rulztrainer/app/datasets.py`, `datasetroutes.py`): `GET /api/v1/datasets/hf` sources add `"save_cache":
+  bool` and `"cache": {"size" (bytes), "commit", "saved" (unix time or null)} | null`. `PUT
+  /api/v1/datasets/hf/{name}/save_cache` `{"on": true | false}` -> `{"name", "save_cache", "cache"}`; 400
+  `bad_request`, 404 `hf`; `remote_note` off the local viewer, as the other hf routes.
+- **Plan** (`rulz_plan.plan_send`): an hf_zip entry's `source` carries `"cache": {path, sha256, size, commit}` when a
+  pack was saved, and the entry `"save_cache": true` and `"protected"` (the zip has a password here) when the source
+  saves one; these keys are left out otherwise.
+- **Pack format** (`<zip stem>.rulzcache.zip`): AES-256 with the dataset zip's password (a plain zip when the dataset
+  has none); `rulzcache.json` ({"version": 1, "dataset", "root", "made", "pictures": {rel: [size, mtime_ns,
+  sha256]}}) and `cache/<path inside .rulz_cache>`; nothing else at the top, so the unzip's single-top-folder rule
+  never fires.
+- **Agent** (`rulz_agent.py`): `cache-pack --name <folder>` (password in the sent config only; a detached child writes
+  `output/_cachepack/<name>.rulzcache.zip` via `.part`), `cache-pack-state --name` ({"state": none | starting |
+  running | done | failed | interrupted, "done", "size", "kind" (empty | disk | pyzipper | error), "error", and when
+  done "path", "bytes", "sha256"}), `cache-place --name <folder> --pack <unpacked pack folder>` (hashes the pictures
+  in the call: no short timeout; answers {"mark", "placed", "matched", "changed", "root_same", "kept", "missing",
+  "unrestored", "pictures", "at", "listing", "note"?} and writes `.rulz_cache/rulzcache_placed.json`; removes the pack
+  folder; idempotent). A picture counts as matched only when a fresh stat after `os.utime` shows the recorded
+  `mtime_ns`; one the file system did not keep counts under `unrestored`, and `note` says so. `listing` = a digest of
+  what a pack would take from `.rulz_cache` right after placing (each file's relative path and size, sorted; the
+  placed record and `*.tmp` / `*.part` left out). `cache-state --name` ({"name", "mark", "listing" (now),
+  "placed_listing" (the record's)}).
+- **Transfers** (`scripts/vast/rulz_files.py`): `pack_on_instance(remote, name, password, *, progress, cancel, sleep,
+  poll, restarts=2)` (cache-pack, then cache-pack-state polled; an interrupted pack starts again; the done answer is
+  checked: `path` must be `output/_cachepack/<file>.rulzcache.zip`, `bytes` > 0, a 64-hex `sha256`; every good poll
+  answer gives the dropped-connection budget back; FilesError kinds `empty`, `remote`, `ssh`, `cancelled`). `pull_pack(remote, rel, dest_dir, *, size, sha256, progress, cancel)`: one
+  `cat -- <rel>` over ssh into `<file>.part` (its own ssh process, so a cancel kills a hung copy at once; more bytes
+  than `size` stop it), then size and sha256 checked and renamed (kinds `ssh`, `checksum`, `remote`, `cancelled`).
+  `upload_pack(source, local_zip, *, api=None, progress=None, name=None, check=None, sleep)`: `HfApi(token=<this PC's
+  token>).upload_file` into the source's repo_id / repo_type at `cache_path_for(source)`, revision `main`, message
+  "RulZ AI Trainer: saved cache for <name>"; then `hfzip.check_remote` at the commit made (read up to `CHECK_TRIES` = 3
+  times, `CHECK_PAUSE` = 5 s apart): the sha256 and size must be the file sent; returns {"path", "sha256", "size",
+  "commit"} (kind `hf`, scrubbed: no token, no address). `place_cache(remote, name, pack, *, timeout=1800, tries=2)`
+  (asked at most twice: it can be repeated), `cache_state(remote, name)` -> {"mark", "listing", "placed_listing"},
+  `cache_mark(remote, name)`. cache-pack, cache-pack-state and cache-state are short commands
+  (`rulz_remote.SHORT_COMMANDS`); cache-place is not.
+- **Putting it back** (`SendManager._hf_zip`, in the datasets step, right after the dataset is on the instance, also
+  when it was already there): only when the plan entry's source has `cache`. `cache-state` of the instance folder
+  equal to `hfzip:<pack sha256>`: nothing. Else (text `<name>: putting back the saved cache`) `fetch_from_repo` of the
+  pack (pinned to its commit) into `models/sent/<pack sha256[:12]>/<file>`, `unzip_on_instance` into
+  `datasets/<folder>.rulzcache` with mark `hfzip:<pack sha256>` and the DATASET's password (read at that moment),
+  then `cache-place` (its timeout = what is left of the budget, at least a minute). All of it within `RESTORE_LIMIT`
+  (20 minutes): past it the restore stops (the unpacking there is stopped too) with a warning. Any failure is a
+  warning on the send ("The saved cache of <name> could not be put back (...): the run computes it again."), never a
+  failed send; a cancel of the send goes through. `root_same: false` (the pack was made in another folder, e.g. a
+  renamed `<name>_<sha8>`) adds the warning "<name>: the saved cache was made in another folder, so only face and
+  body analysis and text features are reused." (latents and region maps are keyed by the full path).
+- **Saving it: the `cache` step** ("Save dataset caches", between `download` and `after`). A send has it only when, at
+  `create`, one of its hf_zip datasets' sources had `save_cache` on (the send keeps `caches: [{"name", "source":
+  {repo_type, repo_id, path}, "protected"}]`); every other send, and every send saved before this step existed, has the old steps
+  (`OPTIONAL_STEPS`; the views list only the steps a send has). Turning save cache on during a run does not add the
+  step to that send; turning it off is honoured (the source is read again when the step runs, and so is whether it
+  still points at the same zip).
+  - Skipped (step text says why) when the run did not reach training (not `done`, and no training step past its
+    caching stage), or when the run config or a race row sets a relative `cache_dir` (also a warning: the cache is
+    not in the dataset folder there).
+  - Per dataset, not saved (step text, no pack): the dataset sits in a renamed folder on the instance (`renames`:
+    `<name>_<sha8>`), whose cache would not match later; nothing new was computed (`cache-state`: mark =
+    `hfzip:<the source's saved pack sha256>` and `listing` = `placed_listing`, text "cache unchanged: nothing to
+    save"); a password-protected zip (`protected` at create, or `has_password` now) whose password `password_for` no
+    longer gives (also a warning: such a cache is never uploaded unencrypted). A zip without a password packs plain.
+  - Otherwise a worker (lane mark `("cache", send id)`), per dataset in turn: `pack_on_instance` with the zip's
+    password read at that moment, `pull_pack` into `<state folder>/cache_uploads/<send id>-<n>` (sha256 checked).
+    `empty` -> "nothing to save" (no warning). A dropped connection (`ssh`, or ssh/OS errors) is tried `CACHE_TRIES`
+    (2) times in all; anything else, and the last try, is a warning "The dataset cache of <name> was not saved: ..."
+    and the next dataset. Each dataset's result is kept in the send (`cache_saved`), so a restart does not do a
+    finished one again.
+  - **The upload does not keep the instance**: once every pack is here the step ends (text "<name>: uploading to
+    Hugging Face") and "after" goes on. Each upload (`upload_pack`, then `hfzip.set_cache`, then its folder deleted)
+    runs in a thread of this PC's process (`SendManager.uploader`); its end rewrites the cache step's text ("<name>:
+    saved (N MB)" / "not saved") and a failure adds the warning, also on a send that has ended. A process that exits
+    mid-upload records nothing (the next run saves again); the next holder of `send.lock` deletes the leftover folders
+    below `cache_uploads`.
+  - **Bound** (money rule 6 unchanged: nothing here rents, starts, stops or destroys): the after-run action acts only
+    on sends at `after`, and a send at `cache` counts as not over for every other send of the instance, so the stop /
+    destroy waits for this step (pack and copy only). It never waits longer than `CACHE_LIMIT` (60 minutes) from the
+    step's start, counted
+    across restarts: then the step ends with a warning and its worker stops at its next look (a hung copy is killed).
+    The instance stopping or leaving vast.ai during the step ends it (`_late_guard`: "not saved: ..."), and the
+    30-minute unreachable rule of the download step applies. The watchdog (section 6) is a backstop that may stop the
+    instance during the step when its idle minutes run out first; the step then ends unsaved.
+- **Secrets**: the password only in the sent configs of cache-pack and dataset-unzip, never in a command line, the
+  send record, an event, a warning or the pack's name; the Hugging Face token only in `HfApi` and the HEAD on this PC.
+
+## 14. The boot timer (a machine nobody reached)
+
+Decided by the owner, 2026-12-20. Until 4.152 the watchdog (section 6, amendment 1) was armed by the PC, and only once
+RulZ Trainer was installed there. A PC that went off or lost its connection between the rent and that moment left a
+machine billing with nothing to stop it. Since then every rental this app makes with after-run **stop** or **destroy**
+carries a timer in its own start command. It only ever stops its own instance (money rule 7), never destroys it. Nothing
+in section 2 is loosened.
+
+- **How long**: `rulz_boot.wait_minutes(idle_minutes)` = the send's idle minutes, never less than 30.
+- **Leave running**, and a rent from the Rent GPUs tab (no run, no after-run choice): no timer. Both dialogs say
+  `rulz_boot.LEAVE_TEXT`.
+
+### On the machine (`scripts/vast/rulz_boot.py`, `BOOT_PROGRAM`)
+
+Folder `/root/.rulz-boot` (the container's disk: it survives a stop and start). vast.ai's `onstart` is limited to 4,048
+characters, the template's own start command included, so this is not the watchdog itself (6,708 characters packed) but a
+small program that guards until the watchdog does, and again whenever the watchdog does not.
+
+The start command is: the template's shebang line when it has one, our part, then the template's own start command
+unchanged (the built-in one: `BUILTIN_ONSTART`). Our part unpacks the program and starts it detached, in a loop that
+starts it again when it crashes. It never waits, never fails the rest, prints nothing and holds nothing secret. vast.ai
+runs the start command at every start of the container, so the timer is there after every restart too.
+
+One look every 15 seconds, at files only (every state is read again at each look; nothing is remembered in the process
+that a crash could lose or a restart of the program could reset):
+
+| File | Written by | Means |
+| --- | --- | --- |
+| `boot` | the program | when this start of the container was first seen, keyed by the first process's start time and the host's boot id: the same key keeps its time, another key is a new start |
+| `contact` | the PC (shell line or agent) | touched at every look of the PC |
+| `used` | the program | touched while the machine is in use or the watchdog guards |
+| `off` | the PC | there as long as the owner wants the machine left running |
+| `state.json` | the program | `{"v", "pid", "minutes", "phase", "since", "last", "asked"}` for the PC |
+
+Phases, in this order:
+1. `off`: the file `off` is there. Nothing is stopped. `used` is touched, so that a full wait begins when it is taken
+   away.
+2. `standby`: the idle watchdog guards: its `state.json` is armed and not fired, and its process lives. `used` is touched.
+3. In use without the PC: a live python process of this start of the container named by a job file of any RulZ trainer
+   beside this install (`/workspace/*/.webui_*job.json`: a run here, or a run, race, preparation or encode of the Music
+   Trainer on a shared machine) or by an unfinished `output/_tests/*/status.json` (a LoRA test). `used` is touched.
+   Anything unreadable counts as not in use.
+4. `waiting`: less than the wait since the latest of this start, `contact` and `used`. A time in the future (a clock that
+   was set back) does not count, and a clock that jumped by more than a minute gives a full new wait.
+5. `stopping`: the wait is over. The phase is written FIRST, then `off` and `contact` are looked at once more (changed:
+   back to waiting), then the stop is asked for as the watchdog does it (`{"state": "stopped"}` with CONTAINER_API_KEY in
+   a header). Only `success: true` is accepted. Anything else, or no key or id here: asked again every 60 seconds, for ever;
+   `last` says why, never with the key or an address. Accepted but still running: asked again after 10 minutes while still
+   nobody is in contact.
+
+Trouble on the disk: a file that is missing is missing, but a `contact` or `off` that is there and cannot be looked at stops
+nothing at that look. A disk that takes no writes does not keep the timer from stopping (the process has its own copy of
+every time); the PC may then not read `stopping`.
+
+The PC writes `contact` or `off` first and reads `state.json` after. So either the timer sees the PC, or the PC sees
+`stopping`; they cannot both miss.
+
+A second copy of the program ends at once (a lock). The program reads nothing of the trainer's code.
+
+### Takeover
+
+- **Contact** is every look of the PC: the agent's `snapshot` touches `contact` (only when the folder is there) and
+  returns `boot_timer` (the state, or None). While there is no install yet (the snapshot fails), the manager sends a
+  shell line that needs none: it touches `contact`, removes `off`, and prints the state and whether the program lives. It
+  is sent at `reach`, and at every look without a snapshot, unless the machine itself said `standby` in the last 10
+  minutes. What the PC believes about the watchdog does not count, only what the machine says.
+- `watchdog arm` (it succeeded) removes `off`; `watchdog disarm` writes it.
+- **Keep running**, after-run changed to leave, and a cancel that keeps the instance write `off`: through the agent and, as
+  that needs an install, through a shell line too (it makes the folder when ssh answers before the start command ran).
+  It is kept in `sends.json` first (`timer_offs`, also for a send that has ended), because ssh can take a minute to give up
+  and the app may be closed in that minute. Then it is tried at each look until it worked or the instance left vast.ai;
+  a stop and start in between does not end it. While another live send on the machine wants it stopped or destroyed, its
+  guards stay on, and this waits until that send is over.
+- A cancel with **stop** whose stop request fails switches nothing off: the machine's own guards are then what stops it.
+- **Started again later**: the same rules from the beginning of that start. A machine rented with stop or destroy that is
+  started again therefore stops itself when this PC does not connect and nothing runs on it, for the same wait. Every look
+  of the Fleet is a contact, so this is for a PC that is off or the app that is closed: see "What it cannot do". That is
+  what the armed watchdog always did after a restart; a watchdog that had fired (section 6: spent) did not, and left a
+  machine that was started again unguarded.
+
+### On the PC
+
+- `Market.rent(..., boot_minutes=None)`: None gives exactly the body it always gave. With a number the start command goes
+  into the body: for a template its own `onstart` is read fresh from the account's template list, used for this body only,
+  never logged, saved or shown (it may hold secrets, as `env` does: rule 8). `template_hash_id` stays; `onstart` in the
+  request overrides the template's (vast.ai's rule for single values). The list could not be read: refused before the PUT,
+  nothing rented.
+- `Market.boot_timer_problem(template) -> str`: "" when the timer can be added, else one sentence why not (its start
+  command is too long, is not a shell script or was not in vast.ai's answer, the template does not use one, or it is not
+  in the account's list). Both
+  dialogs show `rulz_boot.covered_text(minutes)` or `rulz_boot.uncovered_text(problem)` before the rent. Such a template is
+  still rented. A refusal of vast.ai that repeats any of the template's start command is shown without vast.ai's reason.
+- The rental's record (and the intent, so that a lost answer keeps it) has `boot_timer: {"minutes", "state", "why"}` or
+  None: `set` (the instance vast.ai shows carries our start command), `missing` (it shows another one), `unknown` (it shows
+  none), `uncovered` (`why`: the problem). `Market.boot_timer_of(instance_id)` returns it. Anything but `set` is a warning
+  on the send at once; the first contact replaces it with what the machine says.
+- An `off` outlasts a stop and start (a host reboot must not end a Keep running), so the rental remembers what the machine
+  said last (`boot_timer.off`) and `boot_timer_of` then answers the state `off`, until a contact or an arm took it away.
+- **Start and send** of a stopped instance: its confirm says `covered_text` when its rental is `set`, else `NO_TIMER_TEXT`.
+  The start command of an instance cannot be changed without making the instance anew, so nothing is added there.
+- **It stopped itself before the watchdog took over** (vast.ai shows it stopped on request, no stop of ours, and either the
+  whole wait went by since the start or the last contact before it was first seen at rest, or it said `stopping` at the
+  last contact or in the 5 minutes before it: a machine whose stop is accepted may answer once more, as `waiting`, before
+  it goes down): the
+  send fails with that reason and what to do (start it on the Rent GPUs tab and press Retry, or destroy it), not with "did
+  not start within 25 minutes" or "interrupted". One that somebody stopped earlier stays "interrupted", however long ago.
+
+### What it cannot do
+
+- Without a working CONTAINER_API_KEY nothing on the machine can end the billing. The timer keeps asking; at contact the
+  send warns "cannot stop itself: keep this PC on", and a PC that comes back stops the machine by its own deadlines. The
+  warning stays for a reason that stays (no key or id, refused, a 4xx but 408 and 429); one that passes (the network, a
+  busy vast.ai) counts only while the timer is still trying.
+- A stopped machine still bills its disk.
+- While the app is open and the Fleet looks at a machine, the timer does not stop it: the PC is there. A machine that was
+  started by hand and has no send keeps billing then, as it always did, until it is stopped or the app is closed for the
+  whole wait.
+- Other work on the machine (a terminal, Jupyter, ComfyUI) is not seen, by the timer as little as by the watchdog. With the
+  app closed for the whole wait, the machine stops under it; with the app open it does not.
+- An image without python3, base64 or gunzip has no timer, though the record says `set`. The first contact says so; the
+  trainer could not be installed there either.
+- A contact in the very second in which vast.ai accepts the stop does not take it back. The send then says that the machine
+  stopped itself.
+- A disk that takes no writes keeps `contact` and `off` from getting through too: the timer then stops a machine on which
+  nothing runs, though the PC is there.

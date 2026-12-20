@@ -1,18 +1,25 @@
 import type { ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
 import { adapterPathUsable } from '@shared/adapters'
 import { isLocalInstance } from '@shared/cloud'
-import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
+import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
 import type { RemoteHost } from '@shared/remote'
-import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
+import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
 import type { CloudGateway } from '../cloud/contract'
+import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '../models/estimate'
+import type { FillPlan } from '../models/fillSplit'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
+import { engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
-import { describeExitCode, describeLoadLog, freePort } from './process'
+import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
 import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
+import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
+import { effortCapsOf } from '../server/requestFixes'
 
 const MAX_LOG_LINES = 3000
 const LOAD_TIMEOUT_MS = 20 * 60 * 1000
@@ -21,11 +28,39 @@ const REMOTE_LOAD_TIMEOUT_MS = 60 * 60 * 1000
 /** A health check through the tunnel can take a while; a short timeout would read a slow answer as "not up". */
 const REMOTE_HEALTH_TIMEOUT_MS = 10_000
 const RECONNECT_POLL_MS = 2000
+/** How long quitting waits for the models on this PC to save their long chats. */
+const QUIT_CLOSE_MS = 20_000
+/** And then, once the servers that took too long are killed, for what they saved to be recorded. */
+const QUIT_SETTLE_MS = 3000
+/** Giving the cache back or taking it again waits for the running batch of requests, which can be long. */
+const MOE_CACHE_CHANGE_MS = 120_000
+/** Short: the load waits for it, and a server that is up answers this at once. */
+const MOE_CACHE_READ_MS = 2000
+const MOE_CACHE_READ_TRIES = 3
+/** An unload waits this long for the server to write which experts its cache holds; it is a small file. */
+const MOE_CACHE_SAVE_MS = 5000
+/** The log line of a load with the cache: the MiB each GPU holds, in llama.cpp's device order. */
+const MOE_CACHE_SPLIT = /--moe-cache-split\s*:\s*([\d,\s.]+?)\s*\(MiB for each device\)/
 
 type UseBy = 'window' | 'api' | 'phone'
 
 interface Running {
   info: LoadedInstance
+  /**
+   * The estimate of the load without the GPU cache. `info.estimate` is derived from it (see refreshEstimate), because
+   * auto-unload reads it as what unloading the instance frees.
+   */
+  baseEstimate: MemoryEstimate | null
+  /** The load passed --moe-cache-fit, so the server's cache is read once it is up. */
+  moeCacheAsked?: boolean
+  /** The estimate for when the server ends up without a cache (llama.cpp then places the model as without the option). */
+  noCacheEstimate?: MemoryEstimate | null
+  /** The cache's MiB per GPU, kept from the load: its log line scrolls out of the kept log. */
+  cacheSplit?: number[] | null
+  /** A release or restore is under way. */
+  moeBusy?: boolean
+  /** The server was started with this --moe-cache-file: it is asked to write it before it is unloaded. */
+  moeCacheFile?: string
   /** Null only while a remote server is still being started (nothing to stop yet). */
   handle: ServerHandle | null
   host?: RemoteHost
@@ -44,8 +79,19 @@ interface Running {
   /** Unloaded (or the app quit) before its remote server was up; a handle that arrives later is stopped. */
   cancelled: boolean
   cancel: { promise: Promise<never>; reject: (err: Error) => void }
-  /** An unload of a remote instance in progress, so a second call joins it. */
+  /** An unload in progress, so a second call joins it. */
   unloading?: Promise<void>
+  /** Fast resume: set when its server keeps long prompts on disk (only then is a normal close worth its time). */
+  diskCache?: {
+    /** A request with `PROMPT_CACHE_MIN_TOKENS` or more, or of unknown size, has run: there may be something to save. */
+    long: boolean
+    /** Requests under way; their size is not known yet. */
+    open: number
+    /** It is closing normally now, which can take a minute. */
+    saving: boolean
+    /** It was asked to close normally; that is done only once. */
+    asked?: boolean
+  }
 }
 
 /** Where an instance runs, as a map key: loads, queues and "unload the previous model" are per host. */
@@ -60,7 +106,40 @@ export interface LoadOptions {
    * its other models). The model being loaded is never kept from its own reload.
    */
   keep?: readonly string[]
+  /**
+   * VRAM-aware auto-unload, for a load on this PC while "unload the previous model" is off. When the estimate says the
+   * load will not fit on its GPUs and unloading some idle models (least recently used first) would make it fit:
+   * 'ask' throws LoadNeedsUnloadError and changes nothing; 'auto' unloads them and loads; `confirmed` unloads exactly
+   * those instances after checking again that they are still idle and still enough (else LoadNeedsUnloadError with
+   * `changed`). After an unload free VRAM is read again, and the load stops with a message if it still won't fit.
+   * Absent: the load goes as it always did.
+   */
+  autoUnload?: 'ask' | 'auto' | { confirmed: readonly string[] }
+  /**
+   * Refuse, before anything is unloaded, a load that would reload the model's own running instance or (with "unload the
+   * previous model" on) unload another model of this host while something is using it, whatever the VRAM planner does.
+   * Absent: the load goes as it always did.
+   */
+  refuseReloadInUse?: boolean
+  /**
+   * Do not keep this load's prompts on disk (a benchmark's only fill the drive), and neither read nor write which experts
+   * the GPU cache holds: every benchmark run starts with an empty cache, and its prompts are not what the model is used for.
+   */
+  noDiskCache?: boolean
 }
+
+/** A load that would not fit unless idle models are unloaded first; nothing was unloaded or started. */
+export class LoadNeedsUnloadError extends Error {
+  constructor(readonly plan: LoadNeedsUnload) {
+    super(plan.message)
+    this.name = 'LoadNeedsUnloadError'
+  }
+}
+
+const GB = 1024 ** 3
+const gb = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
+/** "a", "a and b", "a, b and c". */
+const andList = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
 
 export interface InstanceManagerDeps {
   engine: EngineService
@@ -70,10 +149,22 @@ export interface InstanceManagerDeps {
   /** The load settings of a model, for a mode when given (that mode's own, else the model's defaults). */
   getDefaults: (id: string, mode?: AppMode) => LoadConfig
   unloadPreviousOnLoad: () => boolean
-  /** `kept`: models a load keeps loaded (they free no memory), see LoadOptions. */
-  estimate: (model: ModelEntry, config: LoadConfig, kept?: readonly string[]) => MemoryEstimate | null
+  /**
+   * `kept`: models a load keeps loaded (they free no memory), see LoadOptions. `moeCache`: whether the build has the
+   * automatic GPU cache, when it is known (a load knows it); without it the caller's own guess is used. `fillPlan`: the plan
+   * "Fill one GPU first" worked out for this load (null = it behaves like Auto); the estimate then rates that plan and does
+   * not work out another one. Left out in the other modes.
+   */
+  estimate: (model: ModelEntry, config: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport, fillPlan?: FillPlan | null) => MemoryEstimate | null
   /** This PC's GPUs with their free memory, for splits LLM Suite works out itself (Inkling loop models). */
   gpus?: (config: LoadConfig, kept?: readonly string[]) => { index: number; freeBytes: number }[]
+  /**
+   * "Fill one GPU first": the plan for a load, worked out from the last GPU reading with nothing added back (the caller
+   * reads the GPUs first). Called once per load. Without it a fill load passes no split, like Auto.
+   */
+  fillPlan?: (model: ModelEntry, config: LoadConfig, kept: readonly string[], moeCache: MoeCacheSupport) => FillPlan | null
+  /** The GPUs' free and total memory as the last reading shows them, nothing added back; a fill load waits for it to settle after unloads. */
+  gpuReading?: () => { index: number; freeBytes: number; totalBytes: number }[]
   /** An adapter file by id, for the adapters a load config names. */
   getAdapter?: (id: string) => AdapterEntry | undefined
   pidFile: string
@@ -98,11 +189,65 @@ export interface InstanceManagerDeps {
   reconnectPollMs?: number
   /** The OpenRouter side; without it cloud models cannot be connected. */
   cloud?: CloudGateway
+  /**
+   * Auto-unload's estimate (calibrated, as `estimate`) of loading `model` on this PC as if the `freed` instances (and
+   * those already stopping) were unloaded. Without it auto-unload never engages.
+   */
+  fitEstimate?: (model: ModelEntry, config: LoadConfig, freed: readonly string[]) => MemoryEstimate | null
+  /**
+   * Reads the GPUs' free memory again (nvidia-smi), not an older reading already under way. False when that reading
+   * failed (the snapshot then still holds the previous one): auto-unload decides nothing on it.
+   */
+  refreshHardware?: () => Promise<boolean | void>
+  /**
+   * Resolves once the GPUs were read for the first time, or that failed: from then on their numbers and engineEnv() belong
+   * together. A load on this PC waits for it before anything else. Runs no nvidia-smi when there is a reading already.
+   */
+  gpusReady?: () => Promise<void>
+  /** Instances auto-unload must leave alone although nobody holds them right now (a batch run's, an API lease). */
+  busy?: (instance: LoadedInstance) => boolean
+  /** Wait between the free-VRAM readings after an unload, in ms; for tests. */
+  vramSettleMs?: number
+  /** How long auto-unload waits for other loads on this PC to finish starting before it reads free memory, in ms. */
+  loadSettleMs?: number
+  /** Fast resume; without it no load uses llama-server's disk prompt cache and every unload is a kill. */
+  promptCache?: PromptCache
+  /** What the llama.cpp build can do (automatic GPU cache, repeated-text speed-up); without it no load passes those options. */
+  engineOptions?: EngineOptions
+  /** The folder with one small file per model that says which experts its GPU cache held; without it no load remembers them. */
+  moeCacheDir?: string
+  /** Asks a server to shut down normally; injectable for tests. */
+  sendBreak?: (proc: ChildProcess) => Promise<boolean>
+  /** Overrides the normal close limits [without progress, in total] in ms; for tests. */
+  closeWaitMs?: [number, number]
+  /** Overrides how long quitting waits for normal closes, in ms; for tests. */
+  quitCloseMs?: number
+  /** Overrides how long an unload waits for the server to write its cache's experts, in ms; for tests. */
+  moeCacheSaveMs?: number
 }
 
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
   // The adapter list is part of the config, so the same model with other adapters or strengths is a new load.
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** The GPU cache as a server reports it ({"moe_cache":{"state","configured_mib","reclaimed_mib"}}); null for no cache or an unreadable answer. */
+export function parseMoeCache(body: unknown): MoeCacheInfo | null {
+  const m = (body as { moe_cache?: { state?: unknown; configured_mib?: unknown; reclaimed_mib?: unknown } } | null)?.moe_cache
+  if (!m || (m.state !== 'active' && m.state !== 'released')) return null
+  const mib = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+  return { state: m.state, configuredMiB: mib(m.configured_mib), reclaimedMiB: mib(m.reclaimed_mib) }
+}
+
+/** The MiB per GPU the server's log gave for its cache (last such line), in device order; null when it gave none. */
+export function latestCacheSplit(log: readonly string[]): number[] | null {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const m = MOE_CACHE_SPLIT.exec(log[i])
+    if (!m) continue
+    const list = m[1].split(',').map((x) => Number(x.trim()))
+    return list.length && list.every((n) => Number.isFinite(n) && n >= 0) ? list : null
+  }
+  return null
 }
 
 /**
@@ -140,12 +285,27 @@ export class InstanceManager {
   private pending: { modelId: string; host?: RemoteHost }[] = []
   /** Set when the app is quitting; no server may be started after that. */
   private disposed = false
+  /** Set while the models are closed normally before the app quits: no server may be started any more. */
+  private closing: Promise<void> | null = null
   private reconnectTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly deps: InstanceManagerDeps) {}
 
   list(): LoadedInstance[] {
     return [...this.running.values()].map((r) => ({ ...r.info }))
+  }
+
+  /**
+   * Names of the models on this PC that are loaded, loading, queued to load or still saving their chats (the llama.cpp
+   * updater switches builds only when there are none). Rentals and OpenRouter models do not count.
+   */
+  localActivity(): string[] {
+    const names = [...this.running.values()].filter((r) => isLocalInstance(r.info) && (r.info.status !== 'stopping' || r.diskCache?.saving)).map((r) => r.info.modelName)
+    for (const p of this.pending) {
+      const model = this.deps.getModel(p.modelId)
+      if (!p.host && !model?.cloud) names.push(model?.name ?? p.modelId)
+    }
+    return [...new Set(names)]
   }
 
   getLog(instanceId: string): string[] {
@@ -347,6 +507,27 @@ export class InstanceManager {
     }
   }
 
+  /**
+   * Fast resume: called before a request that may leave its prompt in a server's cache. Its owner (see promptCache.ts) is on
+   * disk once this resolves. The returned function is called with the request's prompt plus reply tokens when it ended, or
+   * with nothing when they are unknown. Does nothing for an instance without a disk cache. Never rejects.
+   */
+  async trackPrompt(instanceId: string, owner: string): Promise<(tokens?: number) => void> {
+    const run = this.running.get(instanceId)
+    const use = run?.diskCache
+    if (!use) return () => undefined
+    // Counted before anything is awaited: an unload from here on knows about it.
+    use.open++
+    await this.deps.promptCache!.noteOwner(instanceId, owner)
+    let ended = false
+    return (tokens) => {
+      if (ended) return
+      ended = true
+      use.open--
+      if (tokens === undefined || tokens >= PROMPT_CACHE_MIN_TOKENS) use.long = true
+    }
+  }
+
   /** How many requests or chats use an instance right now (acquire without release); 0 when it is gone. */
   usersOf(instanceId: string): number {
     return this.running.get(instanceId)?.users ?? 0
@@ -360,7 +541,185 @@ export class InstanceManager {
   }
 
   private checkDisposed(): void {
-    if (this.disposed) throw new Error('The app is closing.')
+    if (this.disposed || this.closing) throw new Error('The app is closing.')
+  }
+
+  /**
+   * Whether auto-unload may offer a running instance: on this PC, ready, used by nothing (in-use counter 0, and not
+   * marked busy by the app), not kept by the caller and not the model being loaded.
+   */
+  private idleCandidate(r: Running, modelId: string, kept: readonly string[]): boolean {
+    if (r.cloud || r.host || r.exited || r.info.status !== 'ready' || r.users > 0) return false
+    if (r.info.modelId === modelId || kept.includes(r.info.modelId)) return false
+    return !this.deps.busy?.({ ...r.info })
+  }
+
+  /** What auto-unload tells about the instances it would unload. */
+  private unloadPlan(model: ModelEntry, ids: readonly string[], changed = false): LoadNeedsUnload {
+    const unload: UnloadPlanItem[] = ids.flatMap((id) => {
+      const r = this.running.get(id)
+      if (!r) return []
+      const per = r.info.estimate?.perGpu ?? []
+      return [{
+        instanceId: id,
+        modelId: r.info.modelId,
+        modelName: r.info.modelName,
+        freesBytes: per.reduce((sum, g) => sum + g.bytes, 0),
+        gpus: per.map((g) => g.index),
+        lastUsedAt: r.lastUsedAt
+      }]
+    })
+    const names = andList(unload.map((u) => `${u.modelName} (${gb(u.freesBytes)})`))
+    const message = `${model.name} does not fit in GPU memory next to the loaded models. Unloading ${names}, idle now, would make room.`
+    return { needsUnload: true, modelId: model.id, modelName: model.name, unload, ...(changed ? { changed } : {}), message }
+  }
+
+  /**
+   * Whether VRAM-aware auto-unload applies to a load at all; decided without reading anything, so a load it does not
+   * apply to keeps its old path exactly (no await between `refuse` and the first unload). It applies only when asked for,
+   * on this PC, with "unload the previous model" off; not to a load that puts no layers on the GPU (its estimate still
+   * carries a per-GPU overhead, so it would ask for room it does not need); and not to a reload whose old instance has no
+   * known memory (what the reload gives back can't be told, so the app would offer needless unloads).
+   */
+  private autoUnloadApplies(model: ModelEntry, cfg: LoadConfig, host: RemoteHost | undefined, existing: Running | undefined, mode: LoadOptions['autoUnload']): boolean {
+    if (!mode || host || model.remote || model.cloud || !this.deps.fitEstimate || this.deps.unloadPreviousOnLoad()) return false
+    if (cfg.gpuLayers === 0) return false
+    if (existing && !existing.info.estimate?.perGpu?.length) return false
+    return true
+  }
+
+  /**
+   * Waits until no other load on this PC is still starting (`except`: the instance this load replaces), up to
+   * `loadSettleMs`. A starting load has only part of its memory in nvidia-smi's reading, and no reading says which part,
+   * so auto-unload reads only once they have settled. False when one is still starting after the wait.
+   */
+  private async otherLoadsSettled(except: string | undefined): Promise<boolean> {
+    const limit = this.deps.loadSettleMs ?? 180_000
+    const deadline = Date.now() + limit
+    const starting = (): boolean =>
+      [...this.running.values()].some((r) => !r.cloud && !r.host && r.info.status === 'loading' && r.info.instanceId !== except)
+    while (starting()) {
+      if (Date.now() >= deadline) return false
+      await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, limit))))
+      this.checkDisposed()
+    }
+    return true
+  }
+
+  /**
+   * The planning half of VRAM-aware auto-unload, in the load's turn of this PC's queue; it unloads nothing. After other
+   * loads here have settled and free memory was read again, it estimates the load (the instance of the same model it
+   * replaces counts as gone) and, when it does not fit on its GPUs, picks the least recently used idle models whose
+   * unloading makes it fit. Null: load as always (it fits, it can't be told, or no set of idle models is enough). 'ask'
+   * throws LoadNeedsUnloadError; 'auto' returns the set; a confirmed set is returned when it is still idle and still
+   * enough, asked about again (LoadNeedsUnloadError with `changed`) when another set would do, and refused with a
+   * sentence otherwise.
+   */
+  private async planRoom(
+    model: ModelEntry,
+    cfg: LoadConfig,
+    existing: Running | undefined,
+    kept: readonly string[],
+    mode: NonNullable<LoadOptions['autoUnload']>
+  ): Promise<Running[] | null> {
+    const fitEstimate = this.deps.fitEstimate!
+    if (!(await this.otherLoadsSettled(existing?.info.instanceId))) return null
+    // A fresh reading: the decision must not rest on one taken minutes ago while the window was in the background. When
+    // nvidia-smi fails the snapshot still holds the old reading, so nothing is decided on it.
+    const fresh = await (this.deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false)
+    this.checkDisposed()
+    if (fresh === false) return null
+    const base = existing ? [existing.info.instanceId] : []
+    const estimateWithout = (ids: readonly string[]): MemoryEstimate | null => fitEstimate(model, cfg, [...base, ...ids])
+    const fitsWithout = (ids: readonly string[]): boolean => fitsPerGpu(estimateWithout(ids)) === true
+    const now = estimateWithout([])
+    // Fits, or cannot be told (no estimate, no GPUs): the load goes as it always did.
+    if (fitsPerGpu(now) !== false) return null
+    // A load pinned to some GPUs is helped only by models on those GPUs; an automatic split uses every GPU.
+    const needed = cfg.splitMode === 'auto' || cfg.splitMode === 'fill' ? null : new Set(now!.perGpu.filter((g) => g.share > 0).map((g) => g.index))
+    const candidates = [...this.running.values()]
+      .filter((r) => this.idleCandidate(r, model.id, kept) && (r.info.estimate?.perGpu ?? []).some((g) => g.bytes > 0 && (!needed || needed.has(g.index))))
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt || a.info.startedAt - b.info.startedAt)
+    const picked = pickUnloadSet(
+      candidates.map((r) => r.info.instanceId),
+      fitsWithout
+    )
+    if (typeof mode === 'object') {
+      const ids = [...new Set(mode.confirmed)]
+      const confirmed = ids.map((id) => this.running.get(id))
+      const valid = ids.length > 0 && confirmed.every((r) => !!r && this.idleCandidate(r, model.id, kept))
+      if (valid && fitsWithout(ids)) return confirmed as Running[]
+      if (picked) throw new LoadNeedsUnloadError(this.unloadPlan(model, picked, true))
+      const gone = confirmed.findIndex((r) => !r || r.info.status !== 'ready')
+      const busy = confirmed.find((r) => !!r && !this.idleCandidate(r, model.id, kept))
+      const why =
+        gone >= 0
+          ? `${confirmed[gone]?.info.modelName ?? 'a model you chose'} is no longer loaded`
+          : busy
+            ? `${busy.info.modelName} is in use now`
+            : 'unloading the models you chose would no longer be enough'
+      throw new Error(`Could not make room for ${model.name}: ${why}. Nothing was unloaded.`)
+    }
+    // No set of idle models makes it fit: the load goes as it always did (the estimate's warning stays).
+    if (!picked) return null
+    if (mode === 'ask') throw new LoadNeedsUnloadError(this.unloadPlan(model, picked))
+    return picked.map((id) => this.running.get(id)!)
+  }
+
+  /**
+   * Checked in the same synchronous step as the stops: every instance to unload is still this one, loaded and idle.
+   * Throws a sentence (nothing unloaded) when one is not.
+   */
+  private recheckRoom(model: ModelEntry, runs: Running[], kept: readonly string[]): void {
+    const changed = runs.find((r) => this.running.get(r.info.instanceId) !== r || !this.idleCandidate(r, model.id, kept))
+    if (!changed) return
+    const what = this.running.get(changed.info.instanceId) === changed && changed.info.status === 'ready' ? 'is in use now' : 'is no longer loaded'
+    throw new Error(`Could not make room for ${model.name}: ${changed.info.modelName} ${what}. Nothing was unloaded.`)
+  }
+
+  /**
+   * Unloads the instances auto-unload chose. Every stop starts at once, in the caller's synchronous step (each is marked
+   * stopping before the first await), so nothing can start using them. When one cannot be stopped, the sentence says
+   * which were unloaded all the same and that the new model was not loaded.
+   */
+  private async unloadForRoom(model: ModelEntry, runs: Running[]): Promise<string[]> {
+    const ids = new Set(runs.map((r) => r.info.instanceId))
+    try {
+      await this.unloadWhere((r) => ids.has(r.info.instanceId))
+    } catch (err) {
+      const gone = runs.filter((r) => !this.running.has(r.info.instanceId)).map((r) => r.info.modelName)
+      const left = runs.filter((r) => this.running.has(r.info.instanceId)).map((r) => r.info.modelName)
+      const done = gone.length ? ` ${andList(gone)} ${gone.length > 1 ? 'were' : 'was'} unloaded;` : ''
+      throw new Error(`Could not unload ${andList(left) || 'a model'} to make room for ${model.name}: ${(err as Error).message}.${done} ${model.name} was not loaded.`)
+    }
+    this.checkDisposed()
+    return runs.map((r) => r.info.modelName)
+  }
+
+  /**
+   * After auto-unload: free VRAM is read again (nvidia-smi) and the load stops with a message if it still won't fit. A
+   * driver can take a moment to hand the memory back, so it reads up to three times. A failed reading repeats the old one
+   * (from before the unload), so it is not judged; when no reading succeeded the load goes on, as it would have without
+   * auto-unload.
+   */
+  private async checkRoomAfterUnload(model: ModelEntry, cfg: LoadConfig, unloaded: string[]): Promise<void> {
+    const fitEstimate = this.deps.fitEstimate!
+    let est: MemoryEstimate | null = null
+    let judged = false
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, this.deps.vramSettleMs ?? 500))
+      const fresh = await (this.deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false)
+      this.checkDisposed()
+      if (fresh === false) continue
+      judged = true
+      est = fitEstimate(model, cfg, [])
+      if (fitsPerGpu(est) !== false) return
+    }
+    if (!judged) return
+    const over = est!.perGpu.filter((g) => g.bytes > g.freeBytes * 0.95).map((g) => `GPU ${g.index}: needs ${gb(g.bytes)}, ${gb(g.freeBytes)} free`)
+    // A fill load can be short of memory without any GPU being over: it then puts layers on the CPU instead.
+    const detail = over.length ? over.join('; ') : `${est!.fill?.cpuLayers ?? 'some'} layers would run on the CPU`
+    throw new Error(`Unloaded ${andList(unloaded)}, but ${model.name} still does not fit in GPU memory (${detail}). It was not loaded.`)
   }
 
   /**
@@ -387,42 +746,129 @@ export class InstanceManager {
     // Refused before anything is unloaded: a request that cannot be placed must not cost a running model.
     if (found.remote && !host) throw new Error(`Load ${found.name} on a rental first (vast.ai page).`)
     if (!found.remote && host) throw new Error(`${found.name} runs on this PC, not on a rental.`)
+    // Before anything uses a GPU number (the estimates, the plans and engineEnv() below).
+    if (!found.remote && this.deps.gpusReady) {
+      await this.deps.gpusReady().catch(() => undefined)
+      this.checkDisposed()
+    }
     const cfg = config ?? this.deps.getDefaults(modelId, mode)
     const model = { ...found, draft: this.deps.draftFor(found, cfg) }
     const key = hostKey(host)
 
     const existing = [...this.running.values()].find((r) => r.info.modelId === modelId && runKey(r) === key && r.info.status !== 'stopping')
     if (existing && (reuseAny || sameConfig(existing.info.config, cfg))) return { ready: existing.ready, started: false }
-    // Asked in the same step as the first unload, so nothing can start using a model in between; what has to go then goes
-    // at once, not one after another.
-    const why = refuse?.()
-    if (why) throw new Error(why)
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
+    // "Fill one GPU first" plans from a reading taken after the unloads: what is on the GPUs now, and which models hold it.
+    const leaving = cfg.splitMode === 'fill' && !found.remote ? [...this.running.values()].filter((r) => !r.cloud && !r.host) : []
+    const before = leaving.length ? (this.deps.gpuReading?.() ?? []) : []
     const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)
-    if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
+    // VRAM-aware auto-unload: planned here, in this host's load turn, before anything is unloaded. A load it does not apply
+    // to awaits nothing here, so its `refuse` and first unload stay one synchronous step as before.
+    const autoUnload = opts?.autoUnload
+    let room: Running[] | null = null
+    const planned = this.autoUnloadApplies(model, cfg, host, existing, autoUnload)
+    if (planned) {
+      // Asked before planning too, so a load that would be refused anyway never asks about unloading.
+      const early = refuse?.()
+      if (early) throw new Error(early)
+      // The estimate below must be the one of what will really be launched, so the build is asked about the cache first.
+      await this.askEngineOptions(cfg, model)
+      this.checkDisposed()
+      room = await this.planRoom(model, cfg, existing, kept, autoUnload!)
+    }
+    // Asked in the same step as the first unload, so nothing can start using a model in between; what has to go then goes
+    // at once, not one after another. From here to the first stop nothing is awaited.
+    const why = refuse?.()
+    if (why) throw new Error(why)
+    // A reload that planned: the old instance may have started serving a chat or a request while the question was open,
+    // or while free memory was read (even when no question was needed). The window passes no `refuse`, so it is asked here.
+    if (planned && existing && existing.users > 0) {
+      throw new Error(`${model.name} is in use now, so it was not reloaded. Nothing was unloaded.`)
+    }
+    if (room) this.recheckRoom(model, room, kept)
+    // refuseReloadInUse: the in-use check of the model's own instance and of every instance "unload the previous model" will
+    // evict, and the start of all their stops, are ONE synchronous step (nothing awaited between), so a request cannot
+    // acquire one of them after the check: what is checked is what is marked stopping.
+    let guarded: Promise<void> | null = null
+    if (opts?.refuseReloadInUse) {
+      // The setting is read once: this one value decides both the victims checked here and what is evicted.
+      const unloadPrevious = this.deps.unloadPreviousOnLoad()
+      const victims = [...this.running.values()].filter((r) => r.info.status !== 'stopping' && (r === existing || (unloadPrevious && goes(r))))
+      const busy = victims.find((r) => r.users > 0)
+      if (busy) {
+        throw new Error(busy === existing ? `${model.name} is in use now, so it was not reloaded. Nothing was unloaded.` : `${busy.info.modelName} is in use now, so ${model.name} was not loaded. Nothing was unloaded.`)
+      }
+      guarded = this.unloadWhere((r) => victims.includes(r))
+      // Awaited below; a failure must not count as unhandled meanwhile.
+      guarded.catch(() => undefined)
+    }
+    const making = room ? this.unloadForRoom(model, room) : null
+    // Awaited below; a failure must not count as unhandled while the old instance is being unloaded.
+    making?.catch(() => undefined)
+    // A guarded load (refuseReloadInUse) has already started every stop it checked; nothing else is evicted after the await.
+    if (guarded) await guarded
+    else if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     // Quitting during any of these waits must not leave a llama-server running after the app is gone.
-    else if (existing) await this.unload(existing.info.instanceId)
+    // (Only while auto-unload planned can it have been ejected meanwhile; then it is not stopped twice.)
+    else if (existing && existing.info.status !== 'stopping') await this.unload(existing.info.instanceId)
+    const madeRoom = making ? await making : null
     this.checkDisposed()
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
-    if (this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
+    if (!guarded && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
+    this.checkDisposed()
+    // A model that is saving its long chats holds its memory until it is gone, which can take a minute.
+    const saving = found.remote ? [] : [...this.running.values()].filter((r) => r.diskCache?.saving && r.unloading)
+    if (saving.length) await Promise.allSettled(saving.map((r) => r.unloading))
+    this.checkDisposed()
+    if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()
     if (found.remote) return this.startRemote(model, cfg, host!)
-    const exe = await this.deps.engine.resolveExe()
-    this.checkDisposed()
-    const port = await freePort()
+    const exe = await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe())
     this.checkDisposed()
     const instanceId = randomUUID()
     const { loaded: adapters, notes: adapterNotes } = resolveAdapters(cfg.adapters ?? [], this.deps.getAdapter ?? (() => undefined))
-    const args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept) })
-    const handle = startLocalServer({
-      exe,
-      args,
-      port,
-      spawnServer: this.deps.spawnServer,
-      killProcess: this.deps.killProcess,
-      unloadWaitMs: this.deps.unloadWaitMs
-    })
+    // What the build can do, asked before the prompt cache run is begun: nothing here may throw after that.
+    const engineOptions = await this.resolveEngineOptions(cfg, model, exe)
+    this.checkDisposed()
+    const expertFile = engineOptions.moeCacheFile && !opts?.noDiskCache ? await this.expertFile(model) : null
+    this.checkDisposed()
+    const cache = opts?.noDiskCache ? undefined : this.deps.promptCache
+    const cacheDisk = cache ? await cache.begin(instanceId, { exe, extraArgs: cfg.extraArgs, env: engineEnv() }) : null
+    let port: number
+    let args: string[]
+    let handle: ServerHandle
+    let fillPlan: FillPlan | null | undefined
+    const fillNotes: string[] = []
+    try {
+      this.checkDisposed()
+      port = await freePort()
+      this.checkDisposed()
+      // Worked out once, here, and handed to the arguments and to the stored estimate alike.
+      if (cfg.splitMode === 'fill') {
+        const gone = leaving.filter((r) => !this.running.has(r.info.instanceId))
+        const made = await this.planFillLaunch(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', gone, before)
+        fillPlan = made.plan
+        if (made.note) fillNotes.push(made.note)
+        // Same form as the other left-out options: the benchmark skips a combination that asked for the cache and did not get it.
+        if (engineOptions.moeCache && fillPlan?.cacheUnneeded) fillNotes.push('[option skipped] Automatic GPU cache: the whole model fits on the GPUs without it')
+      }
+      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions, fillPlan, moeCacheFile: expertFile })
+      handle = startLocalServer({
+        exe,
+        args,
+        port,
+        spawnServer: this.deps.spawnServer,
+        killProcess: this.deps.killProcess,
+        unloadWaitMs: this.deps.unloadWaitMs,
+        sendBreak: this.deps.sendBreak,
+        closeWaitMs: this.deps.closeWaitMs
+      })
+    } catch (err) {
+      // No server, so no exit that would end the record.
+      if (cacheDisk) void cache!.end(instanceId)
+      throw err
+    }
 
     const info: LoadedInstance = {
       instanceId,
@@ -438,9 +884,18 @@ export class InstanceManager {
       contextLength: null,
       hasVision: false,
       adapters,
-      estimate: this.deps.estimate(model, cfg, kept)
+      // For what is really launched: a cache that was left out is not in it.
+      estimate: this.deps.estimate(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', fillPlan)
     }
-    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...adapterNotes])
+    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...fillNotes, ...adapterNotes, ...engineOptions.notes])
+    if (engineOptions.moeCache && !fillPlan?.cacheUnneeded) {
+      run.moeCacheAsked = true
+      if (expertFile) run.moeCacheFile = expertFile
+      // Worked out now: once the model is loaded, the free memory it is based on is gone.
+      // The same layers per GPU, with the experts on the GPU, for a server that ends up without the cache.
+      if (info.estimate?.moeCache) run.noCacheEstimate = this.deps.estimate(model, { ...cfg, moeCache: false, cpuMoe: 'off' }, kept, 'no', fillPlan ? { ...fillPlan, cacheOn: false } : fillPlan)
+    }
+    if (cacheDisk) run.diskCache = { long: false, open: 0, saving: false }
     this.running.set(instanceId, run)
     this.attachHandle(run, handle)
     run.ready = this.waitReady(run)
@@ -449,6 +904,191 @@ export class InstanceManager {
     void this.savePids()
     this.emit()
     return { ready: run.ready, started: true }
+  }
+
+  /**
+   * The plan of a "Fill one GPU first" load, from a fresh reading of the GPUs. nvidia-smi can show memory late, so when this
+   * load unloaded models (`gone`) the reading is repeated (a short wait between, `vramSettleMs`, about 3 s at most) until each
+   * GPU shows roughly what they held (80%), or it has come back in part and two readings are the same (what they held is an
+   * estimate); two old readings that show nothing back yet do not count. Another load still starting is waited for first: its
+   * memory shows only in part. No reading at all: the plan is null and the load goes ahead as Auto, with a log line.
+   */
+  private async planFillLaunch(
+    model: ModelEntry,
+    cfg: LoadConfig,
+    kept: readonly string[],
+    moeCache: MoeCacheSupport,
+    gone: Running[],
+    before: { index: number; freeBytes: number; totalBytes: number }[]
+  ): Promise<{ plan: FillPlan | null; note?: string }> {
+    const deps = this.deps
+    if (!deps.fillPlan) return { plan: null }
+    const held = new Map<number, number>()
+    for (const r of gone) for (const g of r.info.estimate?.perGpu ?? []) held.set(g.index, (held.get(g.index) ?? 0) + g.bytes)
+    await this.otherLoadsSettled(undefined)
+    const wait = deps.vramSettleMs ?? 500
+    const deadline = Date.now() + 3000
+    let judged = false
+    let last: number[] | null = null
+    for (let reads = 1; ; reads++) {
+      const fresh = await (deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false)
+      this.checkDisposed()
+      if (fresh !== false) {
+        judged = true
+        if (!held.size) break
+        const now = deps.gpuReading?.() ?? []
+        const free = now.map((g) => g.freeBytes)
+        const back = [...held].every(([index, bytes]) => {
+          const was = before.find((g) => g.index === index)
+          const is = now.find((g) => g.index === index)
+          return !was || !is || is.freeBytes >= Math.min(is.totalBytes, was.freeBytes + bytes * 0.8)
+        })
+        const steady = last !== null && last.length === free.length && last.every((v, i) => v === free[i])
+        const begun = [...held.keys()].every((index) => (now.find((g) => g.index === index)?.freeBytes ?? 0) > (before.find((g) => g.index === index)?.freeBytes ?? -1))
+        if (back || (steady && begun)) break
+        last = free
+      }
+      if (reads >= 7 || Date.now() + wait > deadline) break
+      await new Promise((r) => setTimeout(r, wait))
+    }
+    if (!judged) return { plan: null, note: '[fill] Free GPU memory could not be read, so the model is loaded with the automatic split.' }
+    return { plan: deps.fillPlan(model, cfg, kept, moeCache) }
+  }
+
+  /**
+   * Asks the build about the options the load config wants (only then). Never rejects; the answer is also remembered, so
+   * the memory estimate can use it.
+   */
+  private async askEngineOptions(cfg: LoadConfig, model: ModelEntry, exe?: string): Promise<EngineOptionsPlan | null> {
+    const eo = this.deps.engineOptions
+    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix)) return null
+    try {
+      const path = exe ?? (await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe()))
+      return engineOptionsFor(cfg, model, await eo.support(path), engineEnv())
+    } catch {
+      return null
+    }
+  }
+
+  /** What a load on this PC gets of the engine options, with a log line for each wanted one that is left out. Never rejects. */
+  private async resolveEngineOptions(cfg: LoadConfig, model: ModelEntry, exe: string): Promise<EngineOptionsPlan> {
+    return (await this.askEngineOptions(cfg, model, exe)) ?? NO_ENGINE_OPTIONS
+  }
+
+  /**
+   * The file that says which experts a model's GPU cache held, one per model file whatever the load settings: llama-server
+   * checks itself that a file is of the model it loads. Null (and the load goes on without it) when the folder cannot be made.
+   */
+  private async expertFile(model: ModelEntry): Promise<string | null> {
+    const dir = this.deps.moeCacheDir
+    if (!dir) return null
+    try {
+      await fs.mkdir(dir, { recursive: true })
+      return join(dir, `${createHash('sha1').update(model.path).digest('hex').slice(0, 20)}.bin`)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Before a model with a remembered GPU cache is unloaded: asks its server to write which experts the cache holds, because
+   * the unload is a kill and a killed server writes nothing. Never rejects; an unload does not wait long for it.
+   */
+  private async saveMoeCache(run: Running): Promise<void> {
+    let said: string
+    try {
+      const res = await fetch(`${this.baseUrl(run.info)}/moe-cache`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save' }),
+        signal: AbortSignal.timeout(this.deps.moeCacheSaveMs ?? MOE_CACHE_SAVE_MS)
+      })
+      const body = res.ok ? ((await res.json().catch(() => null)) as { ok?: unknown } | null) : null
+      if (!res.ok) said = `not kept for the next load (HTTP ${res.status})`
+      else said = body?.ok === true ? 'kept for the next load' : 'not kept for the next load: it holds no experts yet'
+    } catch (err) {
+      said = `not kept for the next load: ${(err as Error).message}`
+    }
+    run.log.push(`[GPU cache] ${said}`)
+  }
+
+  /** The estimate of an instance with its GPU cache: in it while the cache is active, out of it once it is given back. */
+  private refreshEstimate(run: Running): void {
+    const base = run.baseEstimate
+    const cache = run.info.moeCache
+    if (!base || !cache) {
+      run.info.estimate = base
+      return
+    }
+    const { moeCache: _flag, ...plain } = base
+    run.info.estimate = cache.state === 'active' ? addMoeCache(plain, cache.configuredMiB * 1024 ** 2, run.cacheSplit ?? null) : plain
+  }
+
+  /**
+   * Reads the server's GPU cache once it is up (informational: a server without the route, or an answer that cannot be
+   * read, leaves the instance without a cache and the load goes on). Tried a few times: without the answer auto-unload does
+   * not know of the cache's memory and the window has no Free VRAM button.
+   */
+  private async readMoeCache(run: Running, base: string): Promise<void> {
+    if (!run.moeCacheAsked) return
+    for (let left = MOE_CACHE_READ_TRIES; left > 0 && !run.exited && !run.unloading; left--) {
+      try {
+        const res = await fetch(`${base}/moe-cache`, { signal: AbortSignal.timeout(MOE_CACHE_READ_MS) })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const body = (await res.json()) as { moe_cache?: { state?: unknown } } | null
+        const info = parseMoeCache(body)
+        if (info) {
+          run.info.moeCache = info
+        } else if (body?.moe_cache?.state !== 'disabled') throw new Error('the answer cannot be read')
+        else if (run.noCacheEstimate) run.baseEstimate = run.noCacheEstimate
+        this.refreshEstimate(run)
+        return
+      } catch (err) {
+        if (left === 1) run.log.push(`[GPU cache not read] ${(err as Error).message}`)
+        else await new Promise((r) => setTimeout(r, 300))
+      }
+    }
+  }
+
+  /**
+   * Gives a loaded model's GPU cache back to the GPU ('release') or takes it again ('restore'). Local, ready instances with
+   * a cache only; one change at a time. It is no use of the model (nothing is acquired), so it neither blocks an unload nor
+   * counts as activity. A refused restore (the VRAM is taken) answers ok false and leaves the server working without it.
+   */
+  async setMoeCache(instanceId: string, action: 'release' | 'restore'): Promise<MoeCacheResult> {
+    const run = this.running.get(instanceId)
+    if (!run || run.cloud || run.host || run.info.status !== 'ready' || !run.info.moeCache) throw new Error('This model has no GPU cache to change.')
+    if (run.moeBusy) throw new Error(`The GPU cache of ${run.info.modelName} is being changed already.`)
+    run.moeBusy = true
+    const name = run.info.modelName
+    try {
+      let res: Response
+      try {
+        res = await fetch(`${this.baseUrl(run.info)}/moe-cache`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+          signal: AbortSignal.timeout(MOE_CACHE_CHANGE_MS)
+        })
+      } catch (err) {
+        if (run.exited || this.running.get(instanceId) !== run) throw new Error(`${name} was unloaded meanwhile.`)
+        throw new Error(`${name} did not answer in time: ${(err as Error).message}`)
+      }
+      if (run.exited || this.running.get(instanceId) !== run) throw new Error(`${name} was unloaded meanwhile.`)
+      if (!res.ok) throw new Error(`The server of ${name} refused the change (HTTP ${res.status}).`)
+      const body = (await res.json().catch(() => null)) as { ok?: unknown; moe_cache?: unknown } | null
+      if (run.exited || this.running.get(instanceId) !== run) throw new Error(`${name} was unloaded meanwhile.`)
+      const info = parseMoeCache(body)
+      if (!info) throw new Error(`The server of ${name} gave an answer that cannot be read.`)
+      const ok = body?.ok === true
+      run.info.moeCache = info
+      this.refreshEstimate(run)
+      run.log.push(`[GPU cache] ${action}: ${ok ? 'done' : 'not done'} (${info.state})`)
+      this.emit()
+      return { ok, moeCache: info, ...(ok ? {} : { error: action === 'restore' ? 'The VRAM is still in use by another program.' : `The server of ${name} could not give the cache back.` }) }
+    } finally {
+      run.moeBusy = false
+    }
   }
 
   /**
@@ -495,6 +1135,7 @@ export class InstanceManager {
     promise.catch(() => undefined)
     return {
       info,
+      baseEstimate: info.estimate,
       handle,
       host,
       log,
@@ -585,6 +1226,8 @@ export class InstanceManager {
       let p = { progress: run.info.progress, stage: run.info.stage }
       for (const line of lines) {
         run.log.push(line)
+        // Read as it arrives: a long log drops its first lines.
+        if (run.moeCacheAsked && line.includes('--moe-cache-split')) run.cacheSplit = latestCacheSplit([line]) ?? run.cacheSplit
         if (run.info.status === 'loading') p = nextProgress(p, line)
       }
       if (run.log.length > MAX_LOG_LINES) run.log.splice(0, run.log.length - MAX_LOG_LINES)
@@ -606,13 +1249,14 @@ export class InstanceManager {
     handle.onExit((exit) => {
       run.log.push(...splitter.flush())
       if (exit.reason) run.log.push(`[${exit.reason}]`)
-      this.onExit(run, exit.code, exit.reason)
+      this.onExit(run, exit.code, exit.reason, exit.assumed)
     })
   }
 
-  private onExit(run: Running, code: number | null, reason?: string): void {
+  private onExit(run: Running, code: number | null, reason?: string, assumed?: boolean): void {
     if (run.exited) return
     run.exited = true
+    if (run.diskCache) void this.deps.promptCache!.end(run.info.instanceId, assumed)
     run.exitCode = code
     run.exitReason = reason
     const wasReady = run.info.status === 'ready'
@@ -659,10 +1303,13 @@ export class InstanceManager {
       }
       run.info.contextLength = props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null
       run.info.hasVision = !!props.modalities?.vision
+      const effort = effortCapsOf(props)
+      if (effort) run.info.effort = effort
     } catch {
       // props are informational only
     }
     await this.applyAdapterScales(run, base)
+    await this.readMoeCache(run, base)
     // An unload (or a crash) while /props was being read: report that, not a ready model, or the
     // exit that follows would look like an unexpected stop.
     this.checkStillLoading(run)
@@ -705,7 +1352,9 @@ export class InstanceManager {
       describeExitCode(run.exitCode) ??
       describeLoadLog(run.log) ??
       (errLines.length ? errLines.join('\n') : run.log.slice(-6).join('\n'))
-    return `llama-server exited while loading ${run.info.modelName} (code ${run.exitCode}).\n${detail}`
+    const full = run.info.config.splitMode === 'fill' && run.log.some((l) => /out of memory|failed to allocate|cudamalloc|cuda error/i.test(l))
+    const hint = full ? `\nIt ran out of GPU memory. Set a lower limit for GPU ${run.info.config.mainGpu} ("Most VRAM to use" under the GPU setting) and load again.` : ''
+    return `llama-server exited while loading ${run.info.modelName} (code ${run.exitCode}).\n${detail}${hint}`
   }
 
   /**
@@ -723,11 +1372,91 @@ export class InstanceManager {
       return
     }
     if (run.host) return this.unloadRemote(run)
-    run.info.status = 'stopping'
-    run.info.stage = 'Unloading'
-    this.emit()
-    await run.handle!.stop()
-    if (!run.exited) this.onExit(run, null)
+    return this.unloadLocal(run)
+  }
+
+  /** Whether an instance is asked to shut down normally, so that it saves its long chats, instead of being killed. */
+  private closesNormally(run: Running): boolean {
+    const use = run.diskCache
+    const cache = this.deps.promptCache
+    if (!use || use.asked || !cache || run.info.status !== 'ready') return false
+    return (use.long || use.open > 0) && cache.enabled() && cache.keeps(run.info.instanceId)
+  }
+
+  private unloadLocal(run: Running): Promise<void> {
+    if (run.unloading) return run.unloading
+    const before = { status: run.info.status, stage: run.info.stage }
+    const normal = this.closesNormally(run)
+    if (normal) run.diskCache!.saving = run.diskCache!.asked = true
+    const p = (async () => {
+      run.info.status = 'stopping'
+      run.info.stage = normal ? SAVING_CHATS_STAGE : 'Unloading'
+      this.emit()
+      const id = run.info.instanceId
+      if (run.moeCacheFile && run.info.moeCache && before.status === 'ready' && !run.exited) await this.saveMoeCache(run)
+      try {
+        await run.handle!.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
+      } catch (err) {
+        if (!run.exited) {
+          // It may still run: listed as before, so that it can be unloaded again (then by a kill).
+          run.unloading = undefined
+          if (run.diskCache) run.diskCache.saving = false
+          run.info.status = before.status
+          run.info.stage = before.stage
+          run.log.push(`[could not stop it: ${(err as Error).message}]`)
+          this.emit()
+          throw err
+        }
+      }
+      if (!run.exited) this.onExit(run, null)
+    })()
+    // Every caller gets the same promise; nobody may be waiting for it when the app quits.
+    p.catch(() => undefined)
+    run.unloading = p
+    return p
+  }
+
+  /**
+   * The step before the app quits: the models on this PC that have long chats to save are closed normally, all at once, and
+   * unloads already under way are waited for, for 20 s in total. No load starts from here on. killAllSync ends what is left.
+   *
+   * Every model with a disk cache ends here, one with nothing to save by a kill: saved files are recorded when a model ends,
+   * and a model still on record at the next start counts as cut off by a crash, which would take the files another model
+   * saved in the same folder since.
+   */
+  closeForQuit(): Promise<void> {
+    if (this.closing) return this.closing
+    let begin!: () => void
+    const started = new Promise<void>((r) => (begin = r))
+    // Set before anything is stopped, so nothing can be started in between.
+    this.closing = started.then(() => undefined)
+    // A model with a remembered GPU cache is unloaded here too: its server writes the cache's experts first.
+    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache || (r.moeCacheFile && r.info.moeCache)))
+    if (this.deps.promptCache || runs.length) {
+      // Also without a model: one that was just unloaded may still have its files recorded.
+      const done = Promise.allSettled(runs.map((r) => this.unloadLocal(r)))
+        .then(() => this.deps.promptCache?.idle())
+        .then(() => true, () => true)
+      const within = (ms: number): Promise<boolean> => {
+        let timer: ReturnType<typeof setTimeout>
+        const limit = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), ms)))
+        return Promise.race([done, limit]).finally(() => clearTimeout(timer))
+      }
+      const all = async (): Promise<void> => {
+        if (await within(this.deps.quitCloseMs ?? QUIT_CLOSE_MS)) return
+        for (const run of runs) {
+          if (run.exited) continue
+          try {
+            run.handle?.detachSync()
+          } catch {
+            // the others must still be handled
+          }
+        }
+        await within(QUIT_SETTLE_MS)
+      }
+      void all().finally(begin)
+    } else begin()
+    return this.closing
   }
 
   private unloadRemote(run: Running): Promise<void> {

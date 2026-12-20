@@ -1,37 +1,41 @@
 import { toast } from 'sonner'
-import { recipeForValue, type GridCellRef, type GridJob } from '@shared/grid'
+import { recipeForCell, type GridCellRef, type GridJob } from '@shared/grid'
 import { errText, invoke } from '../../lib/api'
-import { cellListText, doneCellsMissing, gridImageName, imageKey } from '../../lib/grid'
+import { cellListText, clampPage, doneCellsMissing, gridImageName, imageKey, pageCells } from '../../lib/grid'
 import { cellImageName } from '../../lib/results'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { composeGridPng } from '../grid/compose'
 
-/** Sends the merge of a cell's column to the Merge page (keeps the output name there). Nothing is merged yet. */
+/**
+ * Sends the merge of a cell to the Merge page (keeps the output name there). Nothing is merged yet. The merge has the
+ * value of the cell's column and, with a second setting, the value of its row: both are sent, never only the first.
+ */
 export function saveMix(job: GridJob, cell: GridCellRef): void {
-  const value = job.request.axis.values[cell.col]
-  if (value === undefined) return
+  if (job.request.axis.values[cell.col] === undefined) return
   const current = useMerge.getState().recipe
-  const next = { ...recipeForValue(job.request.recipe, job.request.axis, value), outputName: current.outputName }
+  const next = { ...recipeForCell(job.request, cell), outputName: current.outputName }
   useMerge.getState().replaceRecipe(next)
   toast.success('Mix sent to the Merge page. Nothing is saved until you merge there.')
   useApp.getState().setPage('merge')
 }
 
-/** Composes the whole grid as one labelled PNG and saves it through a save dialog. */
-export async function saveGridImage(job: GridJob): Promise<void> {
+/** Composes the grid (the page shown, with a second setting) as one labelled PNG and saves it through a save dialog. */
+export async function saveGridImage(job: GridJob, page = 0): Promise<void> {
   try {
-    // Images load in the background; fetch any finished cell that is not cached before drawing.
-    const missing = doneCellsMissing(job, useGrid.getState().images)
+    const shown = clampPage(job.request, page)
+    // Images load in the background; fetch any finished cell of this page that is not cached before drawing. The other
+    // pages are not fetched.
+    const missing = doneCellsMissing(job, useGrid.getState().images, pageCells(job.request, shown))
     const results = await Promise.all(missing.map((m) => useGrid.getState().fetchImageNow(job.id, m.file)))
     const failed = missing.filter((_, i) => !results[i])
     if (failed.length > 0) {
-      toast.error(`Not saved. These images could not be loaded: ${cellListText(failed)}. Try again.`)
+      toast.error(`Not saved. These images could not be loaded: ${cellListText(failed, job.request)}. Try again.`)
       return
     }
-    const dataUrl = await composeGridPng(job, useGrid.getState().images)
-    const path = await invoke('grid:saveImage', dataUrl, gridImageName(job))
+    const dataUrl = await composeGridPng(job, useGrid.getState().images, shown)
+    const path = await invoke('grid:saveImage', dataUrl, gridImageName(job, shown))
     if (path) toast.success('Grid image saved')
   } catch (e) {
     toast.error(errText(e))

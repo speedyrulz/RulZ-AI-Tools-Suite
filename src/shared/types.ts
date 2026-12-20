@@ -12,8 +12,12 @@ export interface SetupStep {
 export type InstallSpec =
   /** A portable zip attached to the latest GitHub release. */
   | { kind: 'zip'; asset: string }
-  /** An NSIS setup .exe attached to the latest GitHub release, run silently. */
-  | { kind: 'installer'; asset: string; uninstallName: string; shortcutName: string }
+  /**
+   * An NSIS setup .exe attached to the latest GitHub release, run silently. `formerNames` are the names its setup used
+   * before a rename (for the installed-apps entry and the shortcuts): an older install, or an older version picked in
+   * "Other versions", still carries them.
+   */
+  | { kind: 'installer'; asset: string; uninstallName: string; shortcutName: string; formerNames?: string[] }
   /** The repository itself (git clone, or the source archive without git), then the setup steps. */
   | { kind: 'source'; setup: SetupStep[] }
 
@@ -67,6 +71,9 @@ export interface WorksWith {
   needed?: boolean
 }
 
+/** What "Send to" hands from one app to another (docs/send-to-contract.md). */
+export type SendKind = 'folder' | 'pictures' | 'lora'
+
 export interface CatalogApp {
   id: string
   name: string
@@ -98,6 +105,28 @@ export interface CatalogApp {
   highlights: string[]
   /** Extra words the search finds the app by (short names, other words for what it does), in lower case. Not shown anywhere. */
   keywords?: string[]
+  /**
+   * A browser app: it runs a small web server on this PC and opens its page in the browser. `port` is the default;
+   * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`). `trayName` is the
+   * --name its start file gives rulz_tray.py: the tray's mutex and quit event are named after it (see running.ts).
+   */
+  webui?: { port: number; settingsDir?: string; trayName: string }
+  /** Loads models on this PC's graphics card: the GPU panel lists it while it runs, and its page warns when the card is busy. */
+  gpuHeavy?: boolean
+  /** Its own setup installs PyTorch into the Python environment: Check all apps warns when none is found. */
+  needsTorch?: boolean
+  /** Works for a long time on one job (training, a render, a transfer): a forced stop can lose the current step. */
+  longJob?: boolean
+  /**
+   * Other apps can send something to this one. `file` (relative to the install folder) is there in the versions that can
+   * receive, and lists the kinds that version takes; `kinds` is what the suite sends it.
+   */
+  receives?: { file: string; kinds: SendKind[] }
+  /**
+   * The app can do steps of a workflow without its window (docs/job-contract.md): `python` (relative to the install
+   * folder) runs `-m <module>`. `file` is there in the versions that can, and lists the kinds that version takes.
+   */
+  jobs?: { file: string; module: string; python: string; kinds: string[] }
 }
 
 // ---------- Runtime state ----------
@@ -121,6 +150,11 @@ export interface InstalledInfo {
   components: string[]
   /** The files are in place but a setup step failed or was cancelled; Repair runs the steps again. */
   needsSetup: boolean
+  /**
+   * The user holds the app at this version: updates are not offered for it (the Updates list, the tray count, Update
+   * all). Absent when not held, and in records saved by older launchers. Cleared when the app is uninstalled.
+   */
+  held?: boolean
   /**
    * While needsSetup: the shortcuts and optional parts the install was started with, which come after the setup.
    * Repair adds them once the setup has run.
@@ -160,7 +194,7 @@ export type JobPhase =
 
 export interface JobState {
   appId: string
-  action: 'install' | 'update' | 'uninstall' | 'repair'
+  action: 'install' | 'update' | 'uninstall' | 'repair' | 'install-version'
   phase: JobPhase
   label: string
   /** 0..1, or null when the step has no measurable progress. */
@@ -185,13 +219,44 @@ export interface AppView {
   missing: boolean
   latest: LatestInfo | null
   latestError: string | null
+  /** A newer version than the installed one is offered. Never true while the app is held (see `held`). */
   updateAvailable: boolean
+  /** Installed by the launcher and held at its version (InstalledInfo.held). Absent reads as false. */
+  held?: boolean
+  /** The latest version is newer than the installed one, held or not: the page shows "<latest> available" for a held app. */
+  newerAvailable?: boolean
+  /** Started by the launcher, or running from the install folder whoever started it (see AppManager.pollRunning). */
   running: boolean
+  /** A browser app that is running and answers on its port: the page to open (always on 127.0.0.1). Absent reads as null. */
+  browserUrl?: string | null
   job: JobState | null
   /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
   isNew: boolean
   /** When the launcher last started the app (Date.now() of a start that got as far as running); null when never. */
   lastUsed: number | null
+}
+
+/** One row of an app's "Other versions" list: a release the user may install. */
+export interface VersionOffer {
+  /** The release tag ("rulz-trainer-v4.110.0"), which Install this version sends back. */
+  tag: string
+  /** "v4.110.0" */
+  version: string
+  date: string | null
+  /** The first line of the release's notes, plain text; '' when it has none. */
+  line: string
+  /** This is the version that is installed now. */
+  installed: boolean
+  /** The newest release of the app. */
+  newest: boolean
+  /** Compared with the installed version. 'unknown' when the installed version isn't one of the releases. */
+  direction: 'older' | 'newer' | 'same' | 'unknown'
+}
+
+/** The "Other versions" list: the rows, and whether older releases may exist that could not be looked up. */
+export interface VersionList {
+  rows: VersionOffer[]
+  truncated: boolean
 }
 
 export interface RequirementStatus {
@@ -214,6 +279,78 @@ export interface InstallOptions {
   launchAfter: boolean
   /** Install missing required prerequisites (Python, FFmpeg…) with winget first. */
   installPrerequisites: boolean
+}
+
+/** What the Stop question needs to know before it is asked. */
+export interface StopInfo {
+  /** A browser app's tray is asked to quit; a window app is asked to close. */
+  kind: 'browser' | 'window'
+  /**
+   * Window apps: the programs the stop works on (their names); empty: nothing to stop. Browser apps: the programs
+   * running from its folder, only shown.
+   */
+  programs: string[]
+  /** Window apps: other programs of the app that a stop leaves alone (named when they still run). */
+  others: string[]
+  /** A browser app that says work is going on ("Training"); null when it is idle or does not say. */
+  busy: string | null
+  /** The status of a browser app could not be read: it may be busy without saying so. */
+  statusUnknown: boolean
+  /** Window apps: a program of the stop has a window to ask to close. */
+  canClose: boolean
+  /** Window apps: a Force stop is possible (a launcher-installed app that is its own .exe). */
+  canForce: boolean
+  /** Browser apps: its tray can be asked to quit (`ready`), is too old for that (`old`), or was not found (`none`). */
+  tray?: 'ready' | 'old' | 'none'
+  /**
+   * The id of this question, to pass back with the Stop it leads to (null: there is nothing to stop from here). A Stop
+   * goes ahead only on this question's own record: another question asked meanwhile does not change it.
+   */
+  confirmId: string | null
+}
+
+/**
+ * How a Stop ended. `remaining` names the programs of the stop still running. `unknown`: the check afterwards could not
+ * be made, so it is not known whether they closed (the app stays shown as running).
+ */
+export interface StopResult {
+  stopped: boolean
+  remaining: string[]
+  /** Window apps: a forced stop may help (the clean close did not end it in time). */
+  canForce: boolean
+  /** Programs of the app that a stop does not end and that are still running (not part of the stop). */
+  leftRunning: string[]
+  /** Browser apps: the tray has no quit event (an older version of the app, or it couldn't set it up). */
+  oldTray?: boolean
+  /**
+   * Browser apps: the tray was asked to quit and its mutex is still there after the wait: it is still stopping, or
+   * waiting for an answer on its own question. Not a failure: Check again.
+   */
+  stillStopping?: boolean
+  /** The check afterwards could not be made: whether the programs closed is not known. Check again. */
+  unknown?: boolean
+  /** The app started again while it was stopped: it runs, and the new programs need a fresh question. */
+  restarted?: boolean
+  /** Programs that were left alone because their identity could not be checked (or they were another program by then). */
+  skipped?: string[]
+  /** The stop did not go ahead: the question has to be asked again, with these facts. */
+  needsConfirm?: StopInfo
+}
+
+/** One graphics card, from nvidia-smi. A number is null where nvidia-smi says [N/A]. */
+export interface GpuInfo {
+  index: number
+  name: string
+  usedMb: number | null
+  totalMb: number | null
+  /** Load in percent. */
+  load: number | null
+}
+
+/** The GPU panel's data: the cards, or why there are none. */
+export interface GpuStatus {
+  gpus: GpuInfo[]
+  error: string | null
 }
 
 export interface ShortcutOptions {
@@ -245,7 +382,7 @@ export interface SelfUpdate {
   assetName?: string
 }
 
-export type PhoneAppId = 'coding-agent-android' | 'writer-android'
+export type PhoneAppId = 'coding-agent-android' | 'writer-android' | 'studio-android' | 'comfyui-android-remote'
 
 /** The newest Android companion app release with an APK, for the launcher's download QR code. */
 export interface PhoneApp {
@@ -301,6 +438,12 @@ export interface Settings {
   trayMode?: boolean
   /** Starts the launcher in the tray at sign-in (a login item). Only while trayMode is on. */
   startWithWindows?: boolean
+  /** A Windows notification when a vast.ai instance looks idle (only while trayMode is on); undefined = on. */
+  warnIdleRentals?: boolean
+  /** A Windows notification and a news item when a long job ends in an app; undefined = on. */
+  jobNotifications?: boolean
+  /** Ids of the apps (shared/jobNews JOB_APPS) whose jobs are not announced. Absent: none is muted. */
+  jobNotificationsOff?: string[]
   /** The global shortcut that opens the quick-launch box (an Electron accelerator, see accelerator.ts), or null. */
   quickLaunchKey?: string | null
 }

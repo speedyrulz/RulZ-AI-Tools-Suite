@@ -20,7 +20,9 @@
   },
   "tag": {
     "pattern": "{id}-v{version}",
-    "create": "push"
+    "create": "ci",
+    "ciWorkflow": "auto-tag.yml",
+    "ciNotes": "auto-tag.yml tags the merge commit when a component's version files change on main (then starts its release with gh workflow run on the tag: apps.yml, or release.yml for the launcher). Check the tag exists after the merge; push by hand only if that run failed. To tag a bump merged before the workflow existed, run it by hand with before=<merge>^1 and after=<merge>."
   },
   "release": {
     "mode": "ci-on-tag",
@@ -33,11 +35,12 @@
     "when": "every-ship",
     "url": "https://github.com/speedyrulz/RulZ-AI-Tools-Suite.wiki.git",
     "branch": "master",
-    "clone": "scratchpad",
+    "source": "wiki/",
+    "sync": "wiki-sync.yml copies every file a push to main changes in wiki/ to the wiki; edit pages in wiki/ in the pull request, never on github.com or in a wiki clone",
     "public": true,
     "review": ["Home.md", "_Sidebar.md"],
-    "order": "after-release",
-    "rules": "Each app's home page (<Prefix>.md) has a 'Recent versions' or 'What's new' list: add the new version there. The launcher's release-history table is in Settings-and-Launcher-Updates.md (Home.md links to it). Pages are CRLF: keep CRLF (the scratchpad clone uses core.autocrlf=false). Stage edited pages by name, never git add -A / commit -a (on 2026-11-13 that swept line-ending-only rewrites of six other apps' pages into a commit); git diff --cached --stat must list only your pages. Fetch and rebase before pushing: parallel sessions push wiki commits too. New pages must be linked from _Sidebar.md. Public wiki: no personal details, local paths, dataset specifics or secrets."
+    "order": "with-pr",
+    "rules": "Each app's home page (<Prefix>.md) has a 'Recent versions' or 'What's new' list: add the new version there. The launcher's release-history table is in Settings-and-Launcher-Updates.md (Home.md links to it). Pages have mixed line endings (most CRLF, some LF): keep each page's own (wiki/** is -text in .gitattributes). Stage edited pages by name, never git add -A / commit -a (on 2026-11-13 that swept line-ending-only rewrites of six other apps' pages into a commit); git diff --cached --stat must list only your pages. New pages must be linked from _Sidebar.md. Public wiki: no personal details, local paths, dataset specifics or secrets."
   },
   "pulls": {
     "mainCheckout": true
@@ -235,6 +238,22 @@
       "wiki": { "pages": ["Writer-Android-App.md", "LLM-Suite.md"] }
     },
     {
+      "id": "studio-android",
+      "name": "RulZ Render for Android",
+      "paths": ["apps/rulz-studio-android/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/rulz-studio-android/package.json", "json": "version" },
+          { "path": "apps/rulz-studio-android/package-lock.json", "json": "version" },
+          { "path": "apps/rulz-studio-android/package-lock.json", "json": ["packages", "", "version"] },
+          { "path": "apps/rulz-studio-android/android/app/build.gradle", "regex": "versionName\\s+\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": ["RulZ-Render-*.apk", "SHA256SUMS"] },
+      "wiki": { "pages": ["Render-Android-App.md", "RulZ-Render.md"] }
+    },
+    {
       "id": "clip-extractor",
       "name": "RulZ Simple Video Clip Extractor",
       "paths": ["apps/rulz-simple-video-clip-extractor/**"],
@@ -361,7 +380,7 @@
     },
     {
       "id": "rulz-studio",
-      "name": "RulZ Studio",
+      "name": "RulZ Render",
       "paths": ["apps/rulz-studio/**"],
       "version": {
         "source": "files",
@@ -371,9 +390,49 @@
           { "path": "apps/rulz-studio/package-lock.json", "json": ["packages", "", "version"] }
         ]
       },
-      "release": { "expectAssets": ["RulZ-Studio-Setup-*.exe", "RulZ-Studio-Setup-*.exe.blockmap", "SHA256SUMS"] },
-      "wiki": { "pages": ["RulZ-Studio*.md"] },
+      "release": { "expectAssets": ["RulZ-Render-Setup-*.exe", "RulZ-Render-Setup-*.exe.blockmap", "SHA256SUMS"] },
+      "wiki": { "pages": ["RulZ-Render*.md"] },
       "notes": "In the launcher catalog since M5 (catalog.ts entry, catalog/rulz-studio, README row): re-run tools/sync_catalog.py rulz-studio after a README change, which makes it a launcher change too. Tags rulz-studio-v<version> release it through apps.yml."
+    },
+    {
+      "id": "workflow-to-bucket",
+      "name": "RulZ Workflow to Bucket Helper",
+      "paths": ["apps/RulZ-Workflow-to-Bucket-Helper/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/RulZ-Workflow-to-Bucket-Helper/wf2bucket/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["Workflow-to-Bucket*.md"] }
+    },
+    {
+      "id": "quantization-optimizer",
+      "name": "RulZ Model Quantization Optimizer",
+      "paths": ["apps/RulZ-Model-Quantization-Optimizer/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/RulZ-Model-Quantization-Optimizer/mqo/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["Model-Quantization-Optimizer*.md"] }
+    },
+    {
+      "id": "comfyui-android-remote",
+      "name": "RulZ ComfyUI Android Remote",
+      "paths": ["apps/rulz-comfyui-android-remote/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/rulz-comfyui-android-remote/app/build.gradle.kts", "regex": "versionName\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": ["RulZ-ComfyUI-Remote-*.apk", "SHA256SUMS"] },
+      "wiki": { "pages": ["ComfyUI-Android-Remote*.md"] },
+      "notes": "Native Kotlin/Gradle app (kind gradle-android in apps.yml): also raise versionCode in app/build.gradle.kts by 1. Its QR code is on RulZ ComfyUI Launcher's page and the launcher home page."
     }
   ],
   "notes": "Ship finished, tested work straight through without a 'ship it?' question; when CI is pending, wait in the background (gh pr checks <n> --watch) and merge yourself: main has no required checks, so never use auto-merge. Still stop if CI fails or the work is unverified, and say in the closing message what was never tried with a real model or app. The main checkout often holds other sessions' uncommitted work: never commit it; work in a worktree off origin/main. Run the changed app's own tests before shipping (CI runs them too: apps.yml per app, ci.yml for the launcher); worktree tests can use ../../../node_modules. Launcher tag: release.yml does not compare the tag with package.json, so all three version fields must agree before pushing v<version>; moving a pushed tag needs the user's OK. App releases are never marked Latest (that badge is the launcher's). If an app README changes, re-run tools/sync_catalog.py so catalog/*/README.md keeps up (that makes it a launcher change too). Android: also raise versionCode in apps/rulz-coding-agent-android/android/app/build.gradle by 1 (not a version field); tag builds need the ANDROID_DEBUG_KEYSTORE repo secret, still unset at 0.6.0, so check gh secret list first: without it the Apps run fails at the key check and the APK is built locally and uploaded with gh release create --latest=false (recipe in memory android-app-in-suite)."

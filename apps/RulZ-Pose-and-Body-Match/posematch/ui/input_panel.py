@@ -18,6 +18,7 @@ from posematch.imageio import SUPPORTED_EXTENSIONS, load_image
 from posematch.library.store import is_supported
 
 from . import inputs, theme
+from .handover import handover_dir
 from .widgets import Button, DropZone, Label, SectionHeader
 
 # Which joints a line joins (drawing only; the joint names come from the shared contract).
@@ -37,6 +38,16 @@ def to_qimage(rgb: np.ndarray) -> QImage:
     h, w = rgb.shape[:2]
     data = np.ascontiguousarray(rgb[:, :, :3], dtype=np.uint8)
     return QImage(data.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+
+
+def _same_file(a: str, b: str) -> bool:
+    """Do two paths name the same file (another letter case, ``..`` or a link included)?"""
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def decode_preview(path: str) -> tuple[QImage, int, int]:
@@ -254,6 +265,8 @@ class InputPanel(QFrame):
         self.setObjectName("card")
         self._data_dir = Path(data_dir)
         self.file_dialog: QFileDialog | None = None
+        self._input_path: str | None = None  # the input chosen last (a pasted one is deleted when replaced)
+        self._stale_pasted: list[str] = []  # replaced pasted files that could not be deleted yet (still being read)
         self._decode_tokens = itertools.count(1)
         self._decode_token = 0  # the preview that may still be shown
         self._jobs = _PreviewJobs(self._decoded.emit)  # one decode thread, latest only
@@ -289,6 +302,12 @@ class InputPanel(QFrame):
         self._paste_shortcut = QShortcut(QKeySequence.StandardKey.Paste, self)
         self._paste_shortcut.activated.connect(self.paste)
 
+    def apply_look(self, new: bool) -> None:
+        """The card's padding and the drop zone's height in the old or the new look."""
+        pad = 20 if new else 14  # space-5 in the new look, space-3.5 in the old
+        theme.set_margins(self.layout(), pad, pad, pad, pad, 16 if new else 12)
+        self.drop_zone.setMinimumHeight(theme.pick(230, 220))
+
     # -- choosing ---------------------------------------------------------------------------
     def browse(self) -> None:
         """Open a file picker (a dialog instance with open(), never a nested event loop)."""
@@ -299,7 +318,14 @@ class InputPanel(QFrame):
         dialog.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dialog.fileSelected.connect(self.use_path)
         self.file_dialog = dialog
+        dialog.finished.connect(lambda _result, d=dialog: self._file_dialog_finished(d))
         dialog.open()
+
+    def _file_dialog_finished(self, dialog: QFileDialog) -> None:
+        """Free the picker (a hidden dialog with a parent would live as long as the panel)."""
+        if self.file_dialog is dialog:
+            self.file_dialog = None
+        dialog.deleteLater()
 
     def paste(self) -> None:
         """An image on the clipboard is saved as PNG under <data dir>/inputs/; a local image
@@ -348,11 +374,34 @@ class InputPanel(QFrame):
         if not os.path.isfile(path) or not is_supported(path):
             self.set_status("That file is not a supported image.", "error")
             return
+        if self._in_handover_folder(path):
+            # A flipped copy the app made for dragging out: it is evicted and deleted later, so
+            # the input is a copy of it that is saved like a pasted image.
+            try:
+                path = str(inputs.save_pasted_image(to_qimage(load_image(path)), self._data_dir))
+            except Exception as exc:  # noqa: BLE001 - an unreadable file or a full disk
+                self.set_status(f"That image could not be used: {exc}", "error")
+                return
+        previous, self._input_path = self._input_path, path
         token = next(self._decode_tokens)
         self._decode_token = token
         self.image_view.setImage(None)  # nothing of the previous input stays beside the new one
         self._jobs.submit(token, path)
         self.input_chosen.emit(path)
+        if previous is not None and not _same_file(previous, path):
+            self._stale_pasted.append(previous)
+        # The old pasted images are not needed. One that is still being read for its preview cannot
+        # be deleted on Windows: it is tried again at the next input (and at close). The current
+        # input is compared as a file, not as a string: another spelling of its path is still it.
+        self._stale_pasted = [
+            f for f in self._stale_pasted
+            if not _same_file(f, path) and os.path.exists(f) and not inputs.delete_own_pasted(f, self._data_dir)
+            and inputs.is_own_pasted(f, self._data_dir)
+        ]
+
+    def _in_handover_folder(self, path: str) -> bool:
+        folder = os.path.normcase(os.path.abspath(handover_dir(self._data_dir)))
+        return os.path.normcase(os.path.abspath(os.path.dirname(path))) == folder
 
     def _on_decoded(self, token: int, image, width: int, height: int) -> None:
         if token != self._decode_token:

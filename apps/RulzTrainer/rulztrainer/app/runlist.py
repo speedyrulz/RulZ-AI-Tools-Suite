@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -19,6 +20,7 @@ from .state import Hooks
 
 HOLD_SECONDS = 5.0  # which folders hold which records: looked at again after this long
 STATE_SECONDS = 30.0  # a vast.ai run's downloaded training state (Continue): checked again after this long at most
+VAST_ID = "vast-"  # (history.VAST_PREFIX: a downloaded vast.ai run's record id)
 FLEET_ROWS_MAX = 500  # Fleet runs listed at most (the newest)
 STOP_GRACE_NOTE = "minutes after the last run ends with nothing left in the queue, the instance stops itself"
 
@@ -465,9 +467,14 @@ class RunLister:
         except Exception:  # noqa: BLE001  (a broken Fleet file: the list without its rows)
             return [], set()
         rows, replaced = [], set()
+        removed = self.hidden_vast()
         for rec in ov["records"][:FLEET_ROWS_MAX]:
             key = str(rec.get("key") or "")
             held = index.by_vast_key.get(key)
+            # a run the user removed from the list (its downloaded record went with Remove): its Fleet record does not
+            # bring it back (since 4.149.0), unless it runs again
+            if held is None and rec.get("state") != "running" and VAST_ID + re.sub(r"[^A-Za-z0-9._-]+", "_", key) in removed:
+                continue
             if held is not None and fleet_settled(rec, held):
                 continue
             try:
@@ -504,15 +511,23 @@ class RunLister:
         rows += fleet_rows
         seen = {r["id"] for r in rows}
         folders: dict[str, Path] = dict(res.scan())
-        if live_folder is not None:
-            folders.setdefault(res.plain_local_id(live_folder).partition(":")[2], Path(live_folder))
-        for folder in folders.values():
+        live_token = res.plain_local_id(live_folder).partition(":")[2] if live_folder is not None else None
+        if live_token is not None:
+            folders.setdefault(live_token, Path(live_folder))
+        hidden = self.hidden_folders()
+        for token, folder in folders.items():
             try:
                 rec = res.holder(folder)
             except Exception:  # noqa: BLE001
                 rec = None
             if rec is not None:
                 continue  # it is the record's row
+            mark = hidden.get(token)
+            if mark is not None and not (alive and token == live_token):
+                from rulztrainer import history as H
+
+                if mark == H.folder_mark(folder, jobs.read_status(folder)):
+                    continue  # removed from the list by the user (actions.remove); a new run in it shows again
             row = self.local_row(folder, live_folder, alive)
             if row is not None and row["id"] not in seen:
                 rows.append(row)
@@ -521,6 +536,24 @@ class RunLister:
         queue = self.queue_view(local)
         history = self.history_info()
         return {"rev": self.rev(rows, queue, history), "runs": rows, "queue": queue, "history": history}
+
+    def hidden_vast(self) -> set[str]:
+        """history.hidden_vast of this server's records folder: the ids of the vast.ai runs removed from the list."""
+        from rulztrainer import history as H
+
+        try:
+            return H.hidden_vast(Path(self.res.history_root())) if self.res.history_root else set()
+        except OSError:
+            return set()
+
+    def hidden_folders(self) -> dict[str, str]:
+        """history.hidden_folders of this server's records folder: {`local:` token: the mark it was hidden with}."""
+        from rulztrainer import history as H
+
+        try:
+            return H.hidden_folders(Path(self.res.history_root())) if self.res.history_root else {}
+        except OSError:
+            return {}
 
     @staticmethod
     def rev(rows, queue, history) -> str:

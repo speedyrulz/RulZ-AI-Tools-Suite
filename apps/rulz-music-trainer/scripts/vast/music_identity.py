@@ -33,6 +33,12 @@ PORTAL_NAME = "RulzMusic"
 SERVICE = "rulzmusic"  # supervisor program of the WebUI on an instance
 WATCH_SERVICE = "rulzmusic-watch"  # supervisor program of the watchdog
 
+# The boot timer of a rental's start command (rulz_boot.py). RulZ AI Trainer has its own on the instances it rents; both
+# apps can be on one instance, so folder and mark differ and neither is part of the other.
+BOOT_FOLDER = "/root/.rulz-music-boot"  # on the container's disk: it survives a stop and start
+BOOT_MARK = ".rulz-music-boot"  # in our start command, and in the command line of the running program
+RT_BOOT_FOLDER = "/root/.rulz-boot"  # RulZ AI Trainer's: only its `contact` file is ever touched, nothing else
+
 ENV_PREFIX = "RULZMUSIC_"  # template env names: RULZMUSIC_REPO, RULZMUSIC_BRANCH, RULZMUSIC_SUBDIR
 PROVISION_SCRIPT = "provision_music.sh"
 PROVISION_URL = ("https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/"

@@ -1,6 +1,7 @@
 // The chart options of the run page, from the series (chartsModel) and the theme's colours. Colours are the guide's
-// tokens (read at run time); red (--accent) is never a data line. Several lines in one chart: --text, --warn, --ok,
-// --muted with dash patterns, until the guide has chart colours (phase 4).
+// tokens (read at run time); red (--accent) is never a data line. A run's own lines: --text for the main one, --chart-1
+// and --chart-2 for the two beside it (face and body, the smoothed loss), --muted and --faint for the rest; a race's
+// configurations keep --text, --warn, --ok and --muted with dash patterns. Text is the caption token's size.
 import type { EChartsCoreOption } from 'echarts/core'
 import type { ChartColors } from './chartColors'
 import type { Dash, Spec, Tone } from './chartsModel'
@@ -10,7 +11,7 @@ import { timeText, XMode } from './xaxis'
 const axisBase = (c: ChartColors) => ({
   axisLine: { lineStyle: { color: c.borderStrong } },
   axisTick: { show: false },
-  axisLabel: { color: c.faint, fontSize: 11, fontFamily: c.font },
+  axisLabel: { color: c.muted, fontSize: c.textSize, fontFamily: c.font },
   splitLine: { lineStyle: { color: c.border } }
 })
 
@@ -28,7 +29,7 @@ const rangeOf = (specs: Spec[]): number => {
   return v.length ? Math.max(...v) - Math.min(...v) : 0
 }
 
-const toneColor = (c: ChartColors, t: Tone): string => ({ text: c.text, muted: c.muted, faint: c.faint, warn: c.warn, ok: c.ok })[t]
+const toneColor = (c: ChartColors, t: Tone): string => ({ text: c.text, muted: c.muted, faint: c.faint, warn: c.warn, ok: c.ok, c1: c.chart[0] || c.muted, c2: c.chart[1] || c.muted })[t]
 
 /** ECharts' lineStyle.type for a Dash: its own words, or the dash lengths (in pixels) of Compare's patterns. */
 export function dashType(d: Dash | undefined): 'solid' | 'dashed' | 'dotted' | number[] {
@@ -75,12 +76,12 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
       itemStyle: { color }
     }
     const softRings = s.soft?.length
-      ? { symbol: 'circle', symbolSize: 12, silent: true, itemStyle: { color: c.panel, borderColor: c.warn, borderWidth: 2.5 }, label: { show: false }, data: s.soft.map((p) => ({ coord: [p[0], p[1]] })) }
+      ? { symbol: 'circle', symbolSize: 15, silent: true, itemStyle: { color: c.panel, borderColor: c.warn, borderWidth: 3 }, label: { show: false }, data: s.soft.map((p) => ({ coord: [p[0], p[1]] })) }
       : undefined
     const markPoint = softRings ?? (s.ring
-      ? { symbol: 'circle', symbolSize: 11, silent: true, itemStyle: { color: c.panel, borderColor: c.ok, borderWidth: 2.5 }, label: { show: false }, data: [{ coord: [s.ring[0], s.ring[1]] }] }
+      ? { symbol: 'circle', symbolSize: 14, silent: true, itemStyle: { color: c.panel, borderColor: c.ok, borderWidth: 3 }, label: { show: false }, data: [{ coord: [s.ring[0], s.ring[1]] }] }
       : s.pin
-        ? { symbol: 'pin', symbolSize: 34, silent: true, itemStyle: { color: c.warn }, label: { formatter: 'best', color: c.panel, fontSize: 9 }, data: [{ coord: [s.pin[0], s.pin[1]] }] }
+        ? { symbol: 'pin', symbolSize: 44, silent: true, itemStyle: { color: c.warn }, label: { formatter: 'best', color: c.panel, fontSize: c.textSize - 3 }, data: [{ coord: [s.pin[0], s.pin[1]] }] }
         : undefined)
     return markPoint ? { ...line, markPoint } : line
   })
@@ -96,7 +97,7 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
     confine: true,
     backgroundColor: c.panel2,
     borderColor: c.borderStrong,
-    textStyle: { color: c.text, fontSize: 12, fontFamily: c.font },
+    textStyle: { color: c.text, fontSize: c.textSize, fontFamily: c.font },
     axisPointer: { lineStyle: { color: c.faint, type: 'dashed' as const } },
     ...(time
       ? {
@@ -122,6 +123,8 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
     {
       type: 'value' as const,
       ...(fixed ? { min: o.y?.min, max: o.y?.max } : { scale: true }),
+      // a fixed range is cut in four (0, 25, 50, 75, 100), not at ECharts' "nice" 30s with a short last step
+      ...(o.y?.min != null && o.y?.max != null && o.y.max > o.y.min ? { interval: (o.y.max - o.y.min) / 4 } : {}),
       splitNumber: 4,
       ...axisBase(c),
       axisLabel: { ...axisBase(c).axisLabel, formatter: (v: number) => `${v.toFixed(dec1)}${o.y?.suffix ?? ''}` }
@@ -130,8 +133,8 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
   ]
   return {
     animation: false,
-    grid: { left: second ? 46 : 46, right: second ? 46 : 12, top: 22, bottom: 24 },
-    legend: { show: names.length > 1, data: names, top: 0, right: 4, itemWidth: 16, itemHeight: 2, textStyle: { color: c.muted, fontSize: 11, fontFamily: c.font }, inactiveColor: c.faint },
+    grid: { left: 8, right: second ? 8 : 16, top: names.length > 1 ? 34 : 12, bottom: 4, containLabel: true },
+    legend: { show: names.length > 1, data: names, top: 0, right: 4, itemWidth: 22, itemHeight: 3, itemGap: 14, textStyle: { color: c.muted, fontSize: c.textSize, fontFamily: c.font }, inactiveColor: c.faint },
     tooltip,
     xAxis: axisX,
     yAxis,

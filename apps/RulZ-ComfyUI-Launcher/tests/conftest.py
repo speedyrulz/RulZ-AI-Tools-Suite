@@ -62,3 +62,21 @@ def bash():
 def catalog():
     from rulz_comfy_launcher.options import builtin_catalog
     return builtin_catalog()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_port_probe_or_gpu_reading(monkeypatch):
+    """The unattended checks look at a local port and may run nvidia-smi. No test may do either for real
+    (a live ComfyUI can answer on 127.0.0.1:8188): defaults here, which a test's own fakes replace."""
+    try:
+        from rulz_comfy_launcher.ui import main_window
+    except Exception:   # noqa: BLE001 - tests that do not need Qt still run
+        return
+    monkeypatch.setattr(main_window, "probe_port", lambda port, timeout=0.3: False)
+    monkeypatch.setattr(main_window, "read_gpus_once", lambda timeout_seconds=5.0: None)
+
+
+@pytest.fixture(autouse=True)
+def _not_background(monkeypatch):
+    """Claude's shell sets RULZ_BACKGROUND=1; the app's window tests expect the normal show/raise."""
+    monkeypatch.delenv("RULZ_BACKGROUND", raising=False)

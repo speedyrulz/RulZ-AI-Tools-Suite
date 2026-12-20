@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 
 from rulz_optimizer import bridge
+from rulz_optimizer._proc import RunResult
 
 
 def make_trainer(tmp_path: Path, venv: bool = True) -> Path:
@@ -40,14 +41,34 @@ def test_no_venv_falls_back_to_this_python(tmp_path):
     assert inst and inst.python == Path(sys.executable)
 
 
+def test_missing_package_without_venv_is_said_plainly(tmp_path, monkeypatch):
+    inst = bridge.install_from(make_trainer(tmp_path, venv=False))
+    assert inst and inst.has_venv is False
+    raw = "Traceback ...\nModuleNotFoundError: No module named 'torch'"
+    monkeypatch.setattr(bridge, "_run", lambda *a, **k: (1, raw))
+    ok, text = bridge.validate(inst, tmp_path / "c.yaml")
+    assert not ok and "no venv folder" in text and "(torch)" in text and "Traceback" not in text
+    monkeypatch.setattr(bridge, "_run", lambda *a, **k: (0, '{"ok": false, "message": "ModuleNotFoundError: No module named \'numpy\'"}'))
+    msg = bridge.dataset_check_report(inst, tmp_path)["message"]
+    assert "no venv folder" in msg and "(numpy)" in msg
+
+
+def test_missing_package_with_venv_is_left_as_it_is(tmp_path):
+    inst = bridge.install_from(make_trainer(tmp_path))
+    assert inst and inst.has_venv
+    assert bridge.explain_missing(inst, "No module named 'x'") == "No module named 'x'"
+
+
 class Recorder:
     def __init__(self, returncode=0, stdout="", stderr="", raises=None):
         self.calls = []
-        self.result = subprocess.CompletedProcess([], returncode, stdout, stderr)
+        self.result = RunResult(returncode, stdout, stderr, False)
         self.raises = raises
 
     def __call__(self, args, **kw):
         self.calls.append((args, kw))
+        if isinstance(self.raises, subprocess.TimeoutExpired):
+            return RunResult(None, "", "", True)
         if self.raises:
             raise self.raises
         return self.result
@@ -56,7 +77,7 @@ class Recorder:
 def test_validate_runs_helper_with_list_args_and_timeout(tmp_path, monkeypatch):
     inst = bridge.install_from(make_trainer(tmp_path))
     rec = Recorder(0, "Valid: x on krea2\n")
-    monkeypatch.setattr(bridge.subprocess, "run", rec)
+    monkeypatch.setattr(bridge._proc, "run_capture", rec)
     ok, msg = bridge.validate(inst, tmp_path / "c.yaml")
     assert ok and "Valid" in msg
     args, kw = rec.calls[0]
@@ -67,18 +88,18 @@ def test_validate_runs_helper_with_list_args_and_timeout(tmp_path, monkeypatch):
 
 def test_validate_failure_message(tmp_path, monkeypatch):
     inst = bridge.install_from(make_trainer(tmp_path))
-    monkeypatch.setattr(bridge.subprocess, "run", Recorder(1, "ValueError: learning_rate must be > 0"))
+    monkeypatch.setattr(bridge._proc, "run_capture", Recorder(1, "ValueError: learning_rate must be > 0"))
     ok, msg = bridge.validate(inst, tmp_path / "c.yaml")
     assert not ok and "learning_rate" in msg
 
 
 def test_timeout_and_start_failure(tmp_path, monkeypatch):
     inst = bridge.install_from(make_trainer(tmp_path))
-    monkeypatch.setattr(bridge.subprocess, "run",
+    monkeypatch.setattr(bridge._proc, "run_capture",
                         Recorder(raises=subprocess.TimeoutExpired(cmd="x", timeout=1)))
     ok, msg = bridge.validate(inst, tmp_path / "c.yaml")
     assert not ok and "Timed out" in msg
-    monkeypatch.setattr(bridge.subprocess, "run", Recorder(raises=FileNotFoundError("nope")))
+    monkeypatch.setattr(bridge._proc, "run_capture", Recorder(raises=FileNotFoundError("nope")))
     ok, msg = bridge.queue_local(inst, tmp_path / "c.yaml", "lbl")
     assert not ok and "Could not start" in msg
 
@@ -86,7 +107,7 @@ def test_timeout_and_start_failure(tmp_path, monkeypatch):
 def test_queue_local_mentions_webui(tmp_path, monkeypatch):
     inst = bridge.install_from(make_trainer(tmp_path))
     rec = Recorder(0, "Queued job (id abc) in q")
-    monkeypatch.setattr(bridge.subprocess, "run", rec)
+    monkeypatch.setattr(bridge._proc, "run_capture", rec)
     ok, msg = bridge.queue_local(inst, tmp_path / "c.yaml", "my label")
     assert ok and "WebUI" in msg
     assert rec.calls[0][0][-2:] == [str(tmp_path / "c.yaml"), "my label"]
@@ -100,12 +121,12 @@ def test_queue_vast_command_and_exit_codes(tmp_path, monkeypatch):
     assert cmd.count("--push") == 2 and cmd[cmd.index("--job") + 1] == "job1"
 
     out = json.dumps({"queued": [{"id": "1", "job": "job1"}]})
-    monkeypatch.setattr(bridge.subprocess, "run", Recorder(0, out))
+    monkeypatch.setattr(bridge._proc, "run_capture", Recorder(0, out))
     ok, msg = bridge.queue_vast(inst, tmp_path / "c.yaml", "job1", ds)
     assert ok and "job1" in msg and "Fleet" in msg
 
     for code, word in ((1, "refused"), (2, "timed out"), (3, "unreachable")):
-        monkeypatch.setattr(bridge.subprocess, "run", Recorder(code, "", "[x] reason"))
+        monkeypatch.setattr(bridge._proc, "run_capture", Recorder(code, "", "[x] reason"))
         ok, msg = bridge.queue_vast(inst, tmp_path / "c.yaml", "job1", ds)
         assert not ok and word in msg and "reason" in msg
 

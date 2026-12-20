@@ -1,15 +1,19 @@
 import { Fragment, useMemo, useState } from 'react'
 import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
-import { Dialog } from './ui'
+import { Dialog, ScrollBox } from './ui'
+import { FoldCard, foldSlug } from './FoldCard'
 import { toast } from './toast'
 import { groupInt, whenText } from './format'
-import type { ComfyCopyAnswer } from './runTypes'
+import type { ComfyCopyAnswer, SendStudioAnswer } from './runTypes'
 import { useRunRoute } from './useRuns'
 import { ComfyFolderDialog } from './ComfyFolder'
 import { RemoteDownload } from './RemoteFile'
 import { remoteNotes } from './remoteModel'
 import type { SavedAnswer, SavedFile, StatusAnswer, TrimPlan } from './runTypes'
+
+/** The words of a pair's Send to RulZ Render button (the same meaning as the server's refusal, rulztrainer/sendto.py PAIR). */
+export const STUDIO_PAIR_REASON = 'This is one of an expert pair, and RulZ Render needs both files. Send to RulZ Render cannot send a pair in this version: use Copy to ComfyUI for both.'
 
 export const NO_FILES_REASON = 'The job folder now holds a later run; only the kept copies are here.'
 
@@ -37,31 +41,37 @@ export function copyToast(r: ComfyCopyAnswer | null, name: string): { main: stri
 
 export interface FileBlock {
   title: string
-  groups: { title: string; files: SavedFile[] }[]
+  /** `pair`: the server's own group holds several files (an expert pair), not a group the page made by merging singles. */
+  groups: { title: string; files: SavedFile[]; pair: boolean }[]
 }
 
 /** One "LoRA files" block for every single-file group; a group of several files (an expert pair) is its own block. */
 export function lorablocks(groups: { title: string; files: SavedFile[] }[]): FileBlock[] {
   const out: FileBlock[] = []
   const singles = groups.filter((g) => g.files.length === 1)
-  const flat: FileBlock = { title: 'LoRA files', groups: [{ title: 'LoRA files', files: singles.flatMap((g) => g.files) }] }
+  const flat: FileBlock = { title: 'LoRA files', groups: [{ title: 'LoRA files', files: singles.flatMap((g) => g.files), pair: false }] }
   let placed = false
   for (const g of groups) {
     if (g.files.length === 1) {
       if (!placed) { out.push(flat); placed = true }
-    } else if (g.files.length > 1) out.push({ title: g.title, groups: [g] })
+    } else if (g.files.length > 1) out.push({ title: g.title, groups: [{ ...g, pair: true }] })
   }
   return out
 }
 
+/** The badge of a best file: which best it is (the four files score different things). */
+export function bestWord(kind: string): string {
+  return kind === 'best_face' ? 'Best face' : kind === 'best_body' ? 'Best body' : kind === 'holdout_best' ? 'Best held-out' : 'Best'
+}
+
 const errText = (e: unknown): string => (e instanceof ApiError ? e.message : 'The request failed')
 
-function FileRow({ f, comfyui, busy, remote, onCopy, onFolder }: { f: SavedFile; comfyui: boolean; busy: boolean; remote: boolean; onCopy: (f: SavedFile) => void; onFolder: () => void }) {
+function FileRow({ f, comfyui, studio, pair, busy, remote, onCopy, onStudio, onFolder }: { f: SavedFile; comfyui: boolean; studio: boolean; pair: boolean; busy: boolean; remote: boolean; onCopy: (f: SavedFile) => void; onStudio: (f: SavedFile) => void; onFolder: () => void }) {
   return (
     <tr>
-      <td className="cv-left"><b>{f.name}</b>{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />Best</span>}</td>
+      <td className="cv-left"><b>{f.name}</b>{f.best && <span className="rz-badge rz-badge--sm rz-badge--ok fv-best"><I.Trophy className="rz-icon" aria-hidden />{bestWord(f.kind)}</span>}</td>
       <td className="rz-tnum">{f.step != null ? groupInt(f.step) : '-'}</td>
-      <td className="rz-tnum">{f.likeness != null ? `${f.likeness.toFixed(1)}%` : '-'}</td>
+      <td className="rz-tnum">{f.likeness != null ? <>{`${f.likeness.toFixed(1)}%`}{f.likeness_of && <small className="fv-of"> {f.likeness_of}</small>}</> : '-'}</td>
       <td className="rz-tnum">{sizeText(f.size)}</td>
       <td className="rz-tnum">{whenText(f.modified) || '-'}</td>
       <td className="fv-act">
@@ -69,6 +79,9 @@ function FileRow({ f, comfyui, busy, remote, onCopy, onFolder }: { f: SavedFile;
           ? <RemoteDownload url={f.url} name={f.name} />
           : <a className="rz-btn rz-btn--secondary rz-btn--sm" href={f.url} download><I.Download className="rz-icon" aria-hidden />Download</a>}
         {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" disabled={busy} onClick={() => onCopy(f)}><I.Copy className="rz-icon" aria-hidden />Copy to ComfyUI</button>}
+        {comfyui && studio && (pair
+          ? <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled title={STUDIO_PAIR_REASON}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>
+          : <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy} title="Copy it into ComfyUI as Copy to ComfyUI does, then ask the launcher to open it in RulZ Render" onClick={() => onStudio(f)}><I.Send className="rz-icon" aria-hidden />Send to RulZ Render</button>)}
         {comfyui && <button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" aria-label="ComfyUI LoRA folder settings" title="ComfyUI LoRA folder settings" onClick={onFolder}><I.Settings className="rz-icon" aria-hidden /></button>}
       </td>
     </tr>
@@ -81,8 +94,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
   const [keep, setKeep] = useState(3)
   const [plan, setPlan] = useState<TrimPlan | null>(null)
   const [busy, setBusy] = useState(false)
-  const [conflict, setConflict] = useState<{ name: string; text: string } | null>(null)
-  const [folderDlg, setFolderDlg] = useState<{ retry?: { name: string; how?: 'replace' | 'both' } } | null>(null)
+  const [conflict, setConflict] = useState<{ name: string; text: string; studio?: boolean } | null>(null)
+  const [folderDlg, setFolderDlg] = useState<{ retry?: { name: string; how?: 'replace' | 'both'; studio?: boolean } } | null>(null)
   const hasLikeness = !!(answer.status?.probes?.length || answer.record?.probes?.combined?.length)
   const d = saved.data
   const blocks = useMemo(() => lorablocks(d?.groups ?? []), [d])
@@ -122,6 +135,28 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
       if (e instanceof ApiError && e.code === 'comfyui_folder') setFolderDlg({ retry: { name, how } })
       else if (e instanceof ApiError && e.code === 'exists') setConflict({ name, text: e.message })
       else toast(errText(e), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  // Send to RulZ Render: the same copy (the same folder, replace question and notes), then a request to the launcher
+  const sendStudio = async (name: string, how?: 'replace' | 'both') => {
+    setBusy(true)
+    try {
+      const r = await sendJson<SendStudioAnswer | null>('POST', runPath(id, '/send-to-studio'), how ? { name, how } : { name })
+      const t = copyToast(r, name)
+      toast(t.main)
+      if (t.note) toast(t.note, 'info')
+      toast(r?.message ?? 'Asked the launcher to open this in RulZ Render')
+      setConflict(null)
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'comfyui_folder') setFolderDlg({ retry: { name, how, studio: true } })
+      else if (e instanceof ApiError && e.code === 'exists') setConflict({ name, text: e.message, studio: true })
+      else if (e instanceof ApiError && e.code === 'send_to') {
+        // the copy is in ComfyUI and only the request to the launcher failed (or there is no launcher): another click would only copy again
+        setConflict(null)
+        toast(errText(e), 'error')
+      } else toast(errText(e), 'error')
     } finally {
       setBusy(false)
     }
@@ -169,28 +204,26 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
         <>
           <p className="cv-sum rz-tnum">{loras ? `${loras} LoRA ${loras === 1 ? 'file' : 'files'}, ${sizeText(total)}${folder ? ` in ${folder}` : ''}` : 'No LoRA saved yet.'}</p>
           {blocks.map((b) => (
-            <section key={b.title} className="rp-card cv-sec" aria-label={b.title}>
-              <div className="rp-card__h"><h2>{b.title}</h2></div>
-              <div className="cv-tablewrap">
+            <FoldCard key={b.title} fold={`files:${foldSlug(b.title)}`} title={b.title} className="cv-sec">
+              <ScrollBox className="cv-tablewrap" label={`${b.title}, table`}>
                 <table className="cv-table" aria-label={b.title}>
-                  <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th /></tr></thead>
+                  <thead><tr><th className="cv-left">File</th><th>Step</th><th>Likeness</th><th>Size</th><th>Saved</th><th><span className="rz-sr">Actions</span></th></tr></thead>
                   <tbody>
                     {b.groups.map((g) => (
                       <Fragment key={g.title}>
                         {g.title !== b.title ? <tr className="fv-grouprow"><th className="cv-left" colSpan={6} scope="colgroup">{g.title}</th></tr> : null}
-                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} busy={busy} remote={remote} onCopy={(x) => copy(x.name)} onFolder={() => setFolderDlg({})} />)}
+                        {g.files.map((f) => <FileRow key={f.name} f={f} comfyui={d.comfyui} studio={!!d.send_studio && !remote} pair={g.pair} busy={busy} remote={remote} onCopy={(x) => copy(x.name)} onStudio={(x) => sendStudio(x.name)} onFolder={() => setFolderDlg({})} />)}
                       </Fragment>
                     ))}
                   </tbody>
                 </table>
-              </div>
-            </section>
+              </ScrollBox>
+            </FoldCard>
           ))}
           {d.states.length > 0 && <p className="cv-sum"><b>Training states:</b> {d.states.map((s) => `${s.name} (${sizeText(s.size)})`).join(', ')}</p>}
         </>
       )}
-      {!remote && <section className="rp-card cv-sec" aria-label="Downloads and tools">
-        <div className="rp-card__h"><h2>Downloads and tools</h2></div>
+      {!remote && <FoldCard fold="files:downloads-and-tools" title="Downloads and tools" className="cv-sec">
         <div className="fv-btns">
           {zips.map(([k, label]) => {
             const url = d?.zips[k] ?? null
@@ -201,9 +234,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
           {hasLikeness && <a className="rz-btn rz-btn--secondary rz-btn--sm" href={runPath(id, '/likeness.xlsx')}><I.FileSpreadsheet className="rz-icon" aria-hidden />Likeness spreadsheet (.xlsx)</a>}
           <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={busy || isLive} title={isLive ? 'The report is made when the run is not running' : 'Make the run report in the run folder'} onClick={report}><I.FileText className="rz-icon" aria-hidden />Make report</button>
         </div>
-      </section>}
-      {!remote && <section className="rp-card cv-sec" aria-label="Keep newest">
-        <div className="rp-card__h"><h2>Keep newest</h2></div>
+      </FoldCard>}
+      {!remote && <FoldCard fold="files:keep-newest" title="Keep newest" className="cv-sec">
         <p className="cv-hint">Move the older checkpoint files of this run into a side folder, keeping the newest ones (and the best). You see the plan first; nothing moves until you apply it.</p>
         <div className="fv-btns">
           <label className="mv-f"><span className="rz-faint">Keep the newest</span>
@@ -219,18 +251,18 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
             <button type="button" className="rz-btn rz-btn--danger" disabled={busy || !!plan.refused || !plan.count} onClick={applyPlan}>Move these files</button>
           </div>
         )}
-      </section>}
+      </FoldCard>}
       {remote && <p className="cv-hint">These files are on the instance. Download fetches one into this PC first; Download now on the run page copies the best or all of them into the Fleet's downloads folder.</p>}
-      {folderDlg && <ComfyFolderDialog onClose={() => setFolderDlg(null)} onSaved={() => { const r = folderDlg.retry; if (r) copy(r.name, r.how) }} />}
+      {folderDlg && <ComfyFolderDialog onClose={() => setFolderDlg(null)} onSaved={() => { const r = folderDlg.retry; if (r) (r.studio ? sendStudio : copy)(r.name, r.how) }} />}
       {conflict && (
         <Dialog
           title="A different file is already there"
-          desc={`${conflict.text} Replace it, keep both (the new copy gets a number), or cancel.`}
+          desc={`${conflict.text} Replace it, keep both (the new copy gets a number), or cancel.${conflict.studio ? ' The copy is sent to RulZ Render under the name it gets.' : ''}`}
           onClose={() => setConflict(null)}
           foot={<>
             <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setConflict(null)}>Cancel</button>
-            <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => copy(conflict.name, 'both')}>Keep both</button>
-            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => copy(conflict.name, 'replace')}>Replace</button>
+            <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => (conflict.studio ? sendStudio : copy)(conflict.name, 'both')}>Keep both</button>
+            <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => (conflict.studio ? sendStudio : copy)(conflict.name, 'replace')}>Replace</button>
           </>}
         />
       )}

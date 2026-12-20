@@ -5,6 +5,7 @@ import { getJson } from './api'
 import { CheckBox } from './ui'
 import { useRunRoute } from './useRuns'
 import type { ConfigAnswer } from './runTypes'
+import { FoldCard, foldSlug } from './FoldCard'
 
 interface SchemaSetting {
   key: string
@@ -46,6 +47,11 @@ export interface SettingRow {
   changed: boolean
 }
 
+/** The Train page's layout group "Summary panel" (job name, output folder) is called this in a run's settings. */
+export function runSectionTitle(section: string): string {
+  return section === 'Summary panel' ? 'Job and output folder' : section
+}
+
 /** The run's settings as rows: the labels and order from the schema, the ones that differ from the defaults marked. */
 export function settingRows(cfg: ConfigAnswer, schema: Schema | null): SettingRow[] {
   const bySchema = new Map((schema?.settings ?? []).map((s) => [s.key, s]))
@@ -54,7 +60,7 @@ export function settingRows(cfg: ConfigAnswer, schema: Schema | null): SettingRo
     const s = bySchema.get(key)
     return {
       row: {
-        key, label: s?.label || key, section: s?.section ?? 'Other', value: valueText(cfg.config[key]), def: s ? valueText(s.default) : '', changed: changed.has(key)
+        key, label: s?.label || key, section: runSectionTitle(s?.section ?? 'Other'), value: valueText(cfg.config[key]), def: s ? valueText(s.default) : '', changed: changed.has(key)
       },
       order: [s?.section_order ?? 99, s?.order ?? 1000 + i]
     }
@@ -89,8 +95,7 @@ export function RunSettingsView({ id, state }: { id: string; state: string }) {
       {cfg.data.missing.length > 0 && <p className="cv-hint"><I.Info className="rz-icon" aria-hidden /> The record did not keep {cfg.data.missing.length} {cfg.data.missing.length === 1 ? 'setting' : 'settings'}; they are not listed.</p>}
       {!shown.length && <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>Every setting of this run is the default.</span></div>}
       {sections.map((sec) => (
-        <section key={sec} className="rp-card cv-sec" aria-label={sec}>
-          <div className="rp-card__h"><h2>{sec}</h2></div>
+        <FoldCard key={sec} fold={`settings:${foldSlug(sec)}`} title={sec} className="cv-sec">
           <dl className="rs-list">
             {shown.filter((r) => r.section === sec).map((r) => (
               <div key={r.key} className={`rs-row${r.changed ? ' rs-row--changed' : ''}`}>
@@ -99,7 +104,7 @@ export function RunSettingsView({ id, state }: { id: string; state: string }) {
               </div>
             ))}
           </dl>
-        </section>
+        </FoldCard>
       ))}
     </div>
   )

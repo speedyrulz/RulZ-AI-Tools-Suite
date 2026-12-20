@@ -14,6 +14,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["RULZ_VAST_HOME"] = tempfile.mkdtemp(prefix="rulz_vast_tests_")
 
 
+# job notes (rulz_events.py): none is written into the real %APPDATA%\RulZ AI Tools Suite\events; a test of notes sets
+# RULZ_EVENTS_DIR to a folder of its own
+os.environ["RULZ_EVENTS_DIR"] = ""
+# Send to (docs/send-to-contract.md): none looks at the real %APPDATA%\RulZ AI Tools Suite\send folder. Set and blank
+# means no folder; a test of Send to points RULZ_SEND_DIR at a folder of its own. Set here, as the conftest is read, so
+# that no module imported later can look at the real one.
+os.environ["RULZ_SEND_DIR"] = ""
+
+
+class StartedExplorer(BaseException):  # not an Exception: send() would turn that into "could not open"
+    pass
+
+
+def _refuse_explorer(link):
+    raise StartedExplorer(f"a test tried to start explorer.exe with {link}")
+
+
+# No test can start explorer.exe, the launcher or an app: the Explorer starter of the Send to module is replaced by one
+# that stops the test, for the whole run (a test that sends gives send() a `start` of its own). The module is
+# standard-library only, so importing it here costs nothing.
+from rulztrainer import rulz_sendto as _rulz_sendto  # noqa: E402
+
+_rulz_sendto._start_explorer = _refuse_explorer
+
+
+@pytest.fixture(autouse=True)
+def _no_job_notes(monkeypatch):
+    monkeypatch.setenv("RULZ_EVENTS_DIR", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_send_folder(monkeypatch):
+    monkeypatch.setenv("RULZ_SEND_DIR", "")
+
+
 @pytest.fixture(autouse=True)
 def _fresh_sweep_state(monkeypatch):
     """The region sweep keeps a batch size cut by a GPU memory error and a picture cache for the whole process: each

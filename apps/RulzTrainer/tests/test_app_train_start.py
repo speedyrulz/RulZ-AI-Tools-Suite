@@ -136,9 +136,45 @@ def test_a_running_job_stops_start_not_the_queue(machine):
     webui.JOB.job_dir = st["tmp"] / "output" / "busy"
     found = webui.blocking(cfg_of(st))
     assert found["start"] == ["A training job is already running."] and found["queue"] == []
+    # the running job's name: Add to queue numbers the run (it refused it until 4.140.0), and the summary says so
     found = webui.blocking(cfg_of(st, name="busy"))
+    assert found["queue"] == [] and found["start"] == ["A training job is already running."]
+    assert found["warnings"] == [
+        "This run will be named 'busy_001': 'busy' is already running or queued, and a new run never writes into an "
+        "earlier run's folder. Give it another job name if you want one of your own."]
+
+
+def test_a_job_name_with_an_earlier_runs_files_blocks_nothing(machine):
+    """4.140.0: Start and Add to queue give the run the next free name; the summary says which, as a warning."""
+    st = machine
+    job = st["tmp"] / "output" / "run"
+    job.mkdir(parents=True)
+    (job / "run_000250.safetensors").write_bytes(b"x")
+    found = webui.blocking(cfg_of(st))
+    assert found["start"] == [] and found["queue"] == []
+    assert found["warnings"] == [
+        "This run will be named 'run_001': 'run' already has an earlier run's files, and a new run never writes into "
+        "an earlier run's folder. Give it another job name if you want one of your own."]
+    cfg = cfg_of(st)
+    webui.blocking(cfg)
+    assert cfg.job_name == "run"  # (the summary only looks: the settings keep their name)
+
+
+def test_carrying_on_beside_itself_is_still_refused_by_the_queue(machine):
+    """A run that carries an earlier run on from that run's own state IS that run: it keeps its name, so it cannot
+    wait in the queue while that name runs."""
+    st = machine
+    job = st["tmp"] / "output" / "busy"
+    state = job / "busy_state_000250"
+    state.mkdir(parents=True)
+    for name in ("train_state.pt", "lora.safetensors"):
+        (state / name).write_bytes(b"x")
+    webui.JOB.proc = FakeProc()
+    webui.JOB.job_dir = job
+    found = webui.blocking(cfg_of(st, name="busy", resume_state=str(state)))
     assert found["queue"] == ["Job name 'busy' is already running or queued; give this run another job name so it "
-                              "doesn't overwrite that one's folder ('busy_2' is free)."]
+                              "doesn't overwrite that one's folder ('busy_001' is free)."]
+    assert not any("will be named" in t for t in found["warnings"])
 
 
 def test_a_race_row_that_changes_a_shared_setting_blocks_both(machine):
@@ -235,7 +271,7 @@ def test_the_link_families_come_from_the_code():
     assert len(fams) == len(set(fams))
     assert set(fams) == {"moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein",
                          "flux2_klein4b", "ideogram4", "ideogram46", "minimax_h3", "p_h3_image", "minimax_h3_image",
-                         "pan2", "sdxl", "zimage", "anima", "wan22_5b", "ltx2", "ltx25"}
+                         "pan2", "sdxl", "zimage", "anima", "ostris_mgit", "wan22_5b", "ltx2", "ltx25"}
 
 
 def test_a_link_problem_blocks_start_and_the_queue(machine):
@@ -332,10 +368,15 @@ def test_queue_answers_the_entry(train, machine):
     entry = webui.QUEUE.snapshot()["waiting"][0]
     assert r.json() == {"queued": True, "entry": f"queue:{entry['id']}", "notices": [],
                         "message": "Queued 'run': nothing is running, so it starts in a moment."}
+    # the same settings again: queued under the next free name (refused until 4.140.0), and the draft keeps its name
     r = train.post("/draft/queue")
-    assert r.status_code == 409 and r.json()["message"] == (
-        "Job name 'run' is already running or queued; give this run another job name so it doesn't overwrite that "
-        "one's folder ('run_2' is free).")
+    assert r.status_code == 200, r.text
+    second = webui.QUEUE.snapshot()["waiting"][1]
+    assert r.json() == {"queued": True, "entry": f"queue:{second['id']}", "notices": [], "message": (
+        "Queued 'run_001': nothing is running, so it starts in a moment. It is named 'run_001' because 'run' is "
+        "already running or queued.")}
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run", "run_001"]
+    assert second["config"]["job_name"] == "run_001" and train.ui.draft().config().job_name == "run"
 
 
 def test_an_emptied_box_is_named(train):
@@ -730,28 +771,33 @@ def test_two_starts_at_once_one_starts(train, machine):
     assert len(machine["started"]) == 1
 
 
-def test_two_queues_at_once_one_entry(train, machine):
+def test_two_queues_at_once_never_share_a_name(train, machine):
+    """Both are queued since 4.140.0 (the later one was refused until then): the later one under the next free
+    name, which the add works out under the locks."""
     a, b = two_queues(train, machine)
-    assert sorted([a.status_code, b.status_code]) == [200, 409]
-    refused = a if a.status_code == 409 else b
-    assert refused.json()["message"].startswith("Job name 'run' is already running or queued;")
-    assert len(webui.QUEUE.snapshot()["waiting"]) == 1
+    assert (a.status_code, b.status_code) == (200, 200), (a.text, b.text)
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run", "run_001"]
+    assert sum("It is named 'run_001' because 'run' is already running or queued." in r.json()["message"]
+               for r in (a, b)) == 1
 
 
 def test_a_start_and_a_queue_at_once_start_first(train, machine):
     a, b = start_then_queue(train, machine)
-    assert (a.status_code, b.status_code) == (200, 409), (a.text, b.text)
-    assert b.json()["message"].startswith("Job name 'run' is already running or queued;")
-    assert webui.QUEUE.snapshot()["waiting"] == [] and len(machine["started"]) == 1
+    # (the queued one was refused until 4.140.0; it waits under the next free name now, never in the started folder)
+    assert (a.status_code, b.status_code) == (200, 200), (a.text, b.text)
+    assert b.json()["message"].endswith("It is named 'run_001' because 'run' is already running or queued.")
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run_001"] and len(machine["started"]) == 1
 
 
 def test_a_queue_then_a_start_both_go(train, machine):
     """The other order, as the classic page has it (test_start_queue_checks: a name waiting in the queue does not stop
-    a Start): the run is queued, then started. Pinned as it is; whether Start should refuse it is the owner's call."""
+    a Start): the run is queued, then started. Since 4.140.0 the started one takes the next free name (it started
+    into the waiting run's folder until then, and that run was refused at its turn)."""
     assert train.post("/draft/queue").status_code == 200
     r = train.post("/draft/start")
     assert r.status_code == 200, r.text
-    assert len(webui.QUEUE.snapshot()["waiting"]) == 1 and len(machine["started"]) == 1
+    assert r.json()["message"].endswith("It is named 'run_001' because 'run' is already running or queued.")
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run"] and len(machine["started"]) == 1
 
 
 # ---------------------------------------------------------------- a draft holding rows the run start refuses
@@ -811,7 +857,8 @@ def test_without_the_lock_two_starts_both_start(train, machine, monkeypatch):
 def test_without_the_lock_two_queues_both_add(train, machine, monkeypatch):
     unlocked(monkeypatch)
     a, b = two_queues(train, machine)
-    assert (a.status_code, b.status_code) == (200, 200) and len(webui.QUEUE.snapshot()["waiting"]) == 2
+    assert (a.status_code, b.status_code) == (200, 200)
+    assert [e["job"] for e in webui.QUEUE.snapshot()["waiting"]] == ["run", "run"]  # (one name twice: what the lock is for)
 
 
 def test_without_the_lock_a_start_and_a_queue_both_go(train, machine, monkeypatch):

@@ -147,10 +147,16 @@ def _peaks_av(path: Path, bins: int) -> tuple[np.ndarray, np.ndarray, float]:
 
 def compute_peaks(path: str | Path, bins: int = PEAK_BINS) -> dict:
     """`{"peaks": [[min, max], ...], "duration": seconds}` with up to `bins` pairs (fewer for a very short file),
-    scaled so the loudest sample is 1.0. Memoised by path, size and mtime. Raises ValueError for an unreadable file.
+    scaled so the loudest sample is 1.0. Memoised by path, size and mtime. Raises ValueError for a missing or
+    unreadable file ("File missing: ..." or "Could not read ...").
     Slow for a long file: call it from a worker thread (nicegui `run.io_bound`)."""
     path = Path(path)
-    key = _stamp(path) + (bins,)
+    try:
+        key = _stamp(path) + (bins,)
+    except FileNotFoundError as e:
+        raise ValueError(f"File missing: {path.name}") from e
+    except OSError as e:
+        raise ValueError(f"Could not read {path.name}: {e.strerror or type(e).__name__}") from e
     hit = _peaks.get(key)
     if hit is not None:
         return hit

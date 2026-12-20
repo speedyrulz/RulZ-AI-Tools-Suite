@@ -89,7 +89,7 @@ function BibleList() {
   return (
     <div className="border-t border-border">
       <div className="flex items-center gap-2 px-3 pt-3 pb-1">
-        <h2 className="flex-1 text-[11px] font-semibold tracking-wide text-faint uppercase">Story bible</h2>
+        <h2 className="flex-1 text-xs font-semibold text-faint">Story bible</h2>
         <Select className="h-7 w-28 text-xs" aria-label="Filter by kind" value={kind} onChange={(e) => setKind(e.target.value as BibleKind | 'all')}>
           <option value="all">All kinds</option>
           {(Object.keys(KIND_LABELS) as BibleKind[]).map((k) => (
@@ -229,7 +229,7 @@ export function Welcome() {
           </div>
         )}
         <section>
-          <h2 className="mb-2 text-[11px] font-semibold tracking-wide text-faint uppercase">Your projects</h2>
+          <h2 className="mb-2 text-xs font-semibold text-faint">Your projects</h2>
           {projects.length === 0 ? (
             <p className="text-[13px] text-faint">{root ? `No projects in ${root} yet.` : 'No projects yet.'}</p>
           ) : (

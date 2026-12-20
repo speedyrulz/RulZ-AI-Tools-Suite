@@ -1,0 +1,123 @@
+"""Screenshots of RulZ Workflow to Bucket Helper for catalog/workflow-to-bucket/screenshots/.
+
+Runs on Linux (or inside WSL) with the app's requirements and Python Playwright installed:
+
+    python -B tools/screenshots/capture_workflow_to_bucket.py [--root /tmp/rulz-shots] [--out DIR]
+
+Demo content only: a fake ComfyUI folder under --root with sparse model files (they take no disk space) and a
+stand-in core node list, a made-up workflow, and a made-up Hugging Face login ("demo-user"). The model candidates
+are real public Hub search results (read-only lookups, no token). Nothing is written to Hugging Face: the harness
+stops at the dry-run plan.
+"""
+import argparse
+import json
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+APP = ROOT / "apps" / "RulZ-Workflow-to-Bucket-Helper"
+DEFAULT_OUT = ROOT / "catalog" / "workflow-to-bucket" / "screenshots"
+PORT = 7891
+
+MODELS = [  # folder, file, size in bytes (sparse)
+    ("diffusion_models", "flux1-schnell.safetensors", 23_782_506_688),
+    ("text_encoders", "clip_l.safetensors", 246_144_152),
+    ("text_encoders", "t5xxl_fp8_e4m3fn.safetensors", 4_893_934_904),
+    ("vae", "ae.safetensors", 335_304_388),
+    ("upscale_models", "4x-UltraSharp.pth", 66_961_958),
+]
+CORE = ["UNETLoader", "DualCLIPLoader", "VAELoader", "CLIPTextEncode", "KSampler", "EmptyLatentImage", "VAEDecode",
+        "SaveImage", "UpscaleModelLoader", "ImageUpscaleWithModel"]
+
+
+def make_comfy(root: Path) -> Path:
+    comfy = root / "ComfyUI"
+    shutil.rmtree(comfy, ignore_errors=True)
+    (comfy / "comfy_extras").mkdir(parents=True)
+    (comfy / "nodes.py").write_text("NODE_CLASS_MAPPINGS = {" + ", ".join(f'"{n}": 1' for n in CORE) + "}\n")
+    for folder, name, size in MODELS:
+        p = comfy / "models" / folder / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "wb") as f:
+            f.truncate(size)
+    return comfy
+
+
+def workflow() -> dict:
+    def node(i, t, w, props=None):
+        return {"id": i, "type": t, "widgets_values": w, "properties": props or {"cnr_id": "comfy-core"}}
+    return {"nodes": [
+        node(1, "UNETLoader", ["flux1-schnell.safetensors", "default"]),
+        node(2, "DualCLIPLoader", ["clip_l.safetensors", "t5xxl_fp8_e4m3fn.safetensors", "flux", "default"]),
+        node(3, "VAELoader", ["ae.safetensors"]),
+        node(4, "CLIPTextEncode", ["a lighthouse on a cliff at dawn, film photo"]),
+        node(5, "EmptyLatentImage", [1024, 1024, 1]),
+        node(6, "KSampler", [42, "fixed", 4, 1.0, "euler", "simple", 1.0]),
+        node(7, "VAEDecode", []),
+        node(8, "UpscaleModelLoader", ["4x-UltraSharp.pth"]),
+        node(9, "ImageUpscaleWithModel", []),
+        node(10, "Image Comparer (rgthree)", [], {"cnr_id": "rgthree-comfy", "ver": "1.0.0", "aux_id": "rgthree/rgthree-comfy"}),
+        node(11, "SaveImage", ["flux-schnell"]),
+    ], "links": [], "version": 0.4}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default="/tmp/rulz-shots")
+    ap.add_argument("--out", default=str(DEFAULT_OUT))
+    a = ap.parse_args()
+    root = Path(a.root)
+    comfy = make_comfy(root)
+    wf = root / "flux-schnell-upscale.json"
+    wf.write_text(json.dumps(workflow(), indent=1))
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    sys.path.insert(0, str(APP))
+    import os
+    os.environ["COMFYUI_DIR"] = str(comfy)
+    os.environ["WF2BUCKET_CACHE"] = str(root / "cache")
+    import uvicorn
+    from wf2bucket import app as appmod, bucket
+    bucket.whoami = lambda token: {"name": "demo-user", "type": "user"}
+    bucket.bucket_exists = lambda api, bid: False
+
+    server = uvicorn.Server(uvicorn.Config(appmod.app, host="127.0.0.1", port=PORT, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.1)
+
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 800}, device_scale_factor=1)
+        page.goto(f"http://127.0.0.1:{PORT}/")
+        page.click("#btnWho")
+        page.wait_for_function("document.getElementById('who').textContent.includes('demo-user')")
+        page.set_input_files("#file", str(wf))
+        page.fill("#bucket", "flux-schnell-pod")
+        page.click("#btnAnalyze")
+        page.wait_for_selector("#result:not(.hidden)", timeout=180_000)
+        page.wait_for_timeout(500)
+        page.screenshot(path=str(out / "01-models.png"))
+        page.locator("#packs").scroll_into_view_if_needed()
+        page.evaluate("window.scrollTo(0, document.getElementById('models').getBoundingClientRect().top + scrollY - 20)")
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(out / "02-models-and-packs.png"))
+        page.click("#btnPlan")
+        page.wait_for_function("!document.getElementById('btnBuild').disabled || document.getElementById('planStatus').className.includes('err')",
+                               timeout=60_000)
+        page.evaluate("window.scrollTo(0, document.getElementById('btnPlan').getBoundingClientRect().top + scrollY - 60)")
+        page.wait_for_timeout(300)
+        page.screenshot(path=str(out / "03-plan.png"))
+        browser.close()
+    server.should_exit = True
+    print("wrote", ", ".join(sorted(p.name for p in out.glob("0*.png"))), "to", out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

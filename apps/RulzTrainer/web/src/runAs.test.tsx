@@ -146,6 +146,8 @@ async function mount(s: Server, where: 'experiment' | 'guided'): Promise<void> {
 }
 
 beforeEach(() => {
+  // a desktop window: beside the rail the Train page keeps its ticket column from 1240 px up (happy-dom starts at 1024)
+  ;(window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1280, height: 800 })
   forgetFetched()
   forgetRecipes()
   dismissNote()
@@ -377,7 +379,10 @@ describe('the estimate lines', () => {
       expect.stringMatching(/^time:warn:Time.*About 2 h/),
       expect.stringMatching(/^disk:unknown:Disk.*No finished run/)
     ])
-    expect(document.querySelector('.sp-est__basis')!.textContent).toBe('Your run elena_v3 on cuda:0')
+    // (since 4.145.0 the basis is folded under the line: its words are unchanged, one click away)
+    expect(document.querySelector('.sp-est__basis p')!.textContent).toBe('Your run elena_v3 on cuda:0')
+    expect(document.querySelector('.sp-est__basis summary')!.textContent).toBe('How this is worked out')
+    expect(document.querySelector<HTMLDetailsElement>('.sp-est__basis')!.open).toBe(false)
     expect(document.querySelector('[aria-label="Estimates"] .sp-est__rough')!.textContent).toContain('Rough')
     expect(document.querySelector('.sp-est__l--warn')).not.toBeNull()
     expect(document.querySelector('.sp-est__l--ok')).not.toBeNull()

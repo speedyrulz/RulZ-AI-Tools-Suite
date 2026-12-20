@@ -12,6 +12,7 @@ import { ComfyFolderForm, loadComfyFolder } from './ComfyFolder'
 import { KeysSection } from './KeysSection'
 import type { ComfyFolderState } from './ComfyFolder'
 import type { AfterInfo, HistoryInfo, QueueInfo } from './runTypes'
+import { applyZoom, cleanZoom, readZoom, writeZoom, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from './zoom'
 
 interface SettingsData {
   local: boolean
@@ -172,6 +173,45 @@ export function forgetSettingsKeep(): void {
   comfyKeep.clear()
 }
 
+/**
+ * The page size of the new UI in this browser (zoom.ts): 75 to 110 percent, 90 until one is chosen. The number follows the slider at once; the
+ * page itself is redrawn when the slider is let go (or a moment after the last key), so the slider does not move away
+ * from under the pointer while it is dragged.
+ */
+export function DisplayCard() {
+  const [shown, setShown] = useState(() => readZoom())
+  const [applied, setApplied] = useState(shown)
+  const commit = useCallback((p: number) => {
+    const v = cleanZoom(p)
+    setShown(v)
+    setApplied(v)
+    applyZoom(v)
+    writeZoom(v)
+  }, [])
+  useEffect(() => {
+    if (shown === applied) return
+    const t = setTimeout(() => commit(shown), 600)
+    return () => clearTimeout(t)
+  }, [shown, applied, commit])
+  return (
+    <Card title="Display" icon="Pc" note={`How large the whole page is drawn, in this browser only. Smaller shows more at once, which suits a large monitor; it works like the browser's own zoom. It is ${ZOOM_DEFAULT}% until you choose another size.`}>
+      <label className="st-zoom">
+        <span>Page size</span>
+        <input type="range" min={ZOOM_MIN} max={ZOOM_MAX} step={ZOOM_STEP} value={shown} aria-label="Page size" aria-valuetext={`${shown} percent`}
+          onChange={(e) => setShown(cleanZoom(e.target.value))}
+          onPointerUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
+          onKeyUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
+          onBlur={(e) => commit(Number(e.target.value))} />
+        <b className="rz-tnum st-zoom__v">{shown}%</b>
+      </label>
+      <div className="st-zoom__acts">
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={applied === ZOOM_DEFAULT && shown === ZOOM_DEFAULT} onClick={() => commit(ZOOM_DEFAULT)}>Back to {ZOOM_DEFAULT}%</button>
+        {shown !== applied && <span className="rz-faint cv-hint" role="status">Let go to apply {shown}%.</span>}
+      </div>
+    </Card>
+  )
+}
+
 export function SettingsPage() {
   const [data, setData] = useState<SettingsData | null>(() => settingsKeep.get('s') ?? null)
   const [error, setError] = useState('')
@@ -249,7 +289,7 @@ export function SettingsPage() {
   })
   const applyPlan = (mode: 'move' | 'fresh') => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/history', { folder, mode })
-    toast(mode === 'move' ? 'The Previous Runs records are moved.' : 'The Previous Runs folder is changed; the old records stay where they were.')
+    toast(mode === 'move' ? 'The run records are moved.' : 'The run records folder is changed; the old records stay where they were.')
     setPlan(null)
     setFolder('')
     load()
@@ -277,9 +317,10 @@ export function SettingsPage() {
   return (
     <div className="rz-page st">
       <h1 className="rz-h1">Settings</h1>
-      <p className="rz-lede">Notifications, what happens when the queue ends, and where the Previous Runs are kept.</p>
+      <p className="rz-lede">The page size, notifications, what happens when the queue ends, and where the run records are kept.</p>
       {error && <p className="st-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
       <div className="st-grid">
+        <DisplayCard />
         <Card title="Notifications" icon="Bell" off={!local} note="Get a message on your phone or in a chat when a run finishes, fails or the queue empties.">
           <p className="cv-sum">{data.notify.configured ? `${data.notify.channels} ${data.notify.channels === 1 ? 'channel is' : 'channels are'} set up.` : 'No channel is set up yet.'}</p>
           <button type="button" className="rz-btn rz-btn--secondary" disabled={!local} onClick={() => setNotify(true)}><I.Pencil className="rz-icon" aria-hidden />Edit notifications</button>
@@ -323,7 +364,7 @@ export function SettingsPage() {
         )}
         <ModelsCard />
         <KeysSection />
-        <Card title="Previous Runs folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
+        <Card title="Run records folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
           <p className="cv-sum st-path">{data.history.folder}{data.history.missing ? ' (not found)' : ''}</p>
           {data.history.moving && (
             <div className="st-count" role="status">

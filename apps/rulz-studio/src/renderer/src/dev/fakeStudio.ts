@@ -1,4 +1,24 @@
 import type { StudioApi } from '@shared/ipc'
+import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
+import type { LikenessRecord, Person, ScorerState } from '@shared/likeness'
+import type { RentalState } from '@shared/rental'
+import { createFakeRental, type FakeRentalControls, type RentalScenario } from './fakeRental'
+import type { Look } from '@shared/looks'
+import type { SendArrival } from '@shared/sendTo'
+import { cleanLines, wildcardLinesProblem, wildcardNameProblem, type WildcardList } from '@shared/wildcards'
+import {
+  EMPTY_WORKFLOW_LAYOUT,
+  WORKFLOW_COUNT_MAX,
+  WORKFLOW_FAMILY,
+  WORKFLOW_RECIPE_ID,
+  type WorkflowField,
+  type WorkflowForm,
+  type WorkflowLayout,
+  type WorkflowListEntry,
+  type WorkflowOpenResult,
+  type WorkflowRunRequest,
+  type WorkflowValue
+} from '@shared/workflows'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -15,6 +35,7 @@ import {
   type PromptHelperRequest,
   type PromptHelperResult,
   type PromptHelperStatus,
+  type PromptPattern,
   type PromptSet,
   type RecipeCheck,
   type RecipeParam,
@@ -504,7 +525,10 @@ export interface FakeState {
   /** What the next inputs.pickFile() returns (null = the dialog was cancelled). */
   nextPick: InputInfo | null
   /** M5: batches sent by queue.submitList. */
-  submittedLists: { jobs: { settings: JobSettings }[]; gpu: string }[]
+  submittedLists: { jobs: { settings: JobSettings; promptPattern?: PromptPattern }[]; gpu: string }[]
+  /** Saved looks and wildcard lists (the window's own calls; the order of ids follows the saves). */
+  looks: Look[]
+  wildcardLists: WildcardList[]
   /** M5: the prompt helper. `answer` makes the prompts of a request (or throws a sentence); `hold` keeps requests
    *  waiting until released (to see the spinner and Cancel); `requests` lists what was asked. */
   helper: {
@@ -515,21 +539,63 @@ export interface FakeState {
     requests: PromptHelperRequest[]
     waiting: { req: PromptHelperRequest; release: () => void; cancel: () => void }[]
   }
+  /** Phone access: on/off, port, the connected phones (made up), and the pairing code. */
+  phone: PhoneStatus
+  phoneToken: string
+  /** "Send to": what the main process holds for the window (sendTo.pending), what the window finished (sendTo.done), the
+   *  servers its fresh LoRA reads asked (undefined: no server given), and the LoRAs only a fresh read lists (a file that
+   *  was copied to the server since the cached list was made). */
+  sendTo: { pending: SendArrival[]; done: string[]; freshReads: (string | undefined)[]; appearing: LoraInfo[] }
+  /** Likeness scores: what the scorer says, the people, the records by test, what the next pick returns, and the
+   *  calls made (score, cancel, redrawGrid, downloadModels). */
+  workflows: FakeWorkflowsState
+  likeness: {
+    scorer: ScorerState
+    people: Person[]
+    records: LikenessRecord[]
+    nextPick: string[]
+    /** Test ids whose record get() throws for (a failing call). */
+    failGet: boolean
+    savedScoresAt: Record<string, number | undefined>
+    scoredWith: { testId: string; personId: string }[]
+    runWith: (string | undefined)[]
+  }
+}
+
+/** The Workflows page's side of the fake: the saved workflows of the (shared) servers, and what the page did. */
+export interface FakeWorkflowsState {
+  entries: FakeWorkflowEntry[]
+  /** Paths whose form was updated ("Update the form"). */
+  updated: Record<string, true>
+  layouts: Record<string, WorkflowLayout>
+  /** What each workflow was last run with, by path. */
+  last: Record<string, { values: Record<string, WorkflowValue>; seedModes: Record<string, 'random' | 'fixed' | 'increment'>; count: number }>
+  runs: WorkflowRunRequest[]
+  /** A sentence: the next saveLayout call throws it. */
+  failSave: string | null
+  /** A sentence: list() throws it. */
+  failList: string | null
 }
 
 export interface FakeControls {
   state: FakeState
+  /** The rental: its state, what the page sent, and a switch for its phase (also reflected in the server list). */
+  rental: FakeRentalControls
   setOnline(serverId: string, online: boolean): void
   setMissing(serverId: string, files: { folder: string; file: string }[]): void
   emitJobs(): void
   emitPreview(frame: PreviewFrame): void
   emitServers(): void
+  /** The main process says that something may be waiting in sendTo.pending. */
+  emitSendTo(): void
   emitLibraryAdded(items: LibraryItem[]): void
   /** Moves the first running job to done (adding a picture), or starts the next queued one. Returns the new item. */
   advance(): LibraryItem | null
   /** Moves the first unfinished test cell on (queued -> running -> done, adding its picture). Returns true when something moved. */
   advanceTests(): boolean
   emitTests(): void
+  /** The likeness records changed (sent before the tests event in the real app). */
+  emitLikeness(): void
   /** Calls advance() every ms until the returned stop function runs. */
   startAuto(ms: number): () => void
 }
@@ -647,8 +713,148 @@ function refreshNeedsGrid(t: TestStatus): void {
   t.needsGrid = !t.run.gridItemId && t.cells.length > 0 && t.cells.every(isFinishedCell) && t.cells.some((c) => c.state === 'done')
 }
 
+// ---------------------------------------------------------------------------------------------
+// Workflows as forms (the Workflows page): three made-up workflows
+// ---------------------------------------------------------------------------------------------
+const wfHex = (text: string): string => fakeRef(text).slice('input:'.length)
+
+function wfField(node: string, name: string, f: Pick<WorkflowField, 'label' | 'group' | 'kind' | 'role'> & Partial<WorkflowField>): WorkflowField {
+  return { id: `|${node}|${name}|WIDGET`, value: null, targets: [{ node, input: name }], ...f }
+}
+
+const SAMPLERS = ['euler', 'euler_ancestral', 'heun', 'dpm_2', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_3m_sde', 'ddim', 'uni_pc', 'lcm']
+const SCHEDULERS = ['normal', 'karras', 'exponential', 'simple', 'beta']
+/** The "input folder" of the fake servers: enough names to need the searchable box. */
+const FAKE_INPUT_FILES = ['example_portrait.png', ...Array.from({ length: 160 }, (_, i) => `scan_${String(i + 1).padStart(4, '0')}.png`)]
+
+function harbourForm(version: 1 | 2): WorkflowForm {
+  const fields: WorkflowField[] = [
+    wfField('6', 'text', { label: 'text', group: 'Positive prompt', kind: 'multiline', role: 'prompt', value: 'a harbour at dusk, boats moored along the quay, soft light' }),
+    wfField('7', 'text', { label: 'text', group: 'Negative prompt', kind: 'multiline', role: 'negative', value: 'blurry, low quality, watermark' }),
+    wfField('4', 'ckpt_name', { label: 'ckpt_name', group: 'Load Checkpoint', kind: 'choice', role: 'model', value: 'sdxl/example_base_1.0.safetensors' }),
+    wfField('11', 'lora_name', { label: 'lora_name', group: 'Load LoRA', kind: 'choice', role: 'lora', value: 'sdxl/example_harbour.safetensors' }),
+    wfField('11', 'strength_model', { label: 'strength_model', group: 'Load LoRA', kind: 'float', role: 'loraStrength', value: 0.8, min: -2, max: 2, step: 0.05 }),
+    wfField('5', 'width', { label: 'width', group: 'Empty Latent Image', kind: 'int', role: 'size', value: 1024, min: 64, max: 8192, step: 8 }),
+    wfField('5', 'height', { label: 'height', group: 'Empty Latent Image', kind: 'int', role: 'size', value: 1024, min: 64, max: 8192, step: 8 }),
+    wfField('3', 'seed', { label: 'seed', group: 'KSampler', kind: 'int', role: 'seed', value: 156680208700286, seedMode: 'random', min: 0, max: Number.MAX_SAFE_INTEGER }),
+    wfField('3', 'steps', { label: 'steps', group: 'KSampler', kind: 'int', role: 'other', value: 24, min: 1, max: 100, step: 1 }),
+    wfField('3', 'cfg', { label: 'cfg', group: 'KSampler', kind: 'float', role: 'other', value: 7, min: 0, max: 30, step: 0.1 }),
+    wfField('3', 'sampler_name', { label: 'sampler_name', group: 'KSampler', kind: 'choice', role: 'other', value: 'dpmpp_2m' }),
+    wfField('3', 'scheduler', { label: 'scheduler', group: 'KSampler', kind: 'choice', role: 'other', value: 'karras' }),
+    wfField('3', 'denoise', { label: 'denoise', group: 'KSampler', kind: 'float', role: 'other', value: 1, min: 0, max: 1, step: 0.01 }),
+    wfField('5', 'batch_size', { label: 'batch_size', group: 'Empty Latent Image', kind: 'int', role: 'other', value: 1, min: 1, max: 16, step: 1 })
+  ]
+  if (version === 1) {
+    fields.splice(5, 0, wfField('11', 'strength_clip', { label: 'strength_clip', group: 'Load LoRA', kind: 'float', role: 'loraStrength', value: 0.8, min: -2, max: 2, step: 0.05 }))
+  } else {
+    fields.push(wfField('14', 'scale_by', { label: 'scale_by', group: 'Upscale Image By', kind: 'float', role: 'other', value: 1.5, min: 0.25, max: 4, step: 0.05 }))
+  }
+  return {
+    id: wfHex(`harbour-v${version}`),
+    name: 'Harbour at dusk',
+    path: 'Harbour at dusk.json',
+    fields,
+    choices: {
+      '|4|ckpt_name|WIDGET': ['sdxl/example_base_1.0.safetensors', 'sdxl/example_refined_1.0.safetensors', 'sd15/example_v1-5.safetensors'],
+      '|11|lora_name|WIDGET': ['sdxl/example_harbour.safetensors', 'sdxl/example_film_grain.safetensors', 'sdxl/example_long_exposure.safetensors'],
+      '|3|sampler_name|WIDGET': SAMPLERS,
+      '|3|scheduler|WIDGET': SCHEDULERS
+    },
+    outputs: [{ kind: 'image', title: 'Save Image' }],
+    notes: ['One Preview Image node is not filed: only Save Image results come back to the Gallery.'],
+    servers: [
+      { id: SERVERS[0].id, ok: true, missingNodes: [] },
+      { id: SERVERS[1].id, ok: true, missingNodes: [] }
+    ]
+  }
+}
+
+function portraitForm(): WorkflowForm {
+  return {
+    id: wfHex('portrait-v1'),
+    name: 'Portrait from a picture',
+    path: 'portraits/Portrait from a picture.json',
+    fields: [
+      wfField('10', 'image', { label: 'image', group: 'Load Image', kind: 'image', role: 'picture', value: 'example_portrait.png' }),
+      wfField('6', 'text', { label: 'text', group: 'Positive prompt', kind: 'multiline', role: 'prompt', value: 'a portrait, soft window light, film grain' }),
+      wfField('4', 'unet_name', { label: 'unet_name', group: 'Load Diffusion Model', kind: 'choice', role: 'model', value: 'qwen/example_edit.safetensors' }),
+      wfField('3', 'seed', { label: 'seed', group: 'KSampler', kind: 'int', role: 'seed', value: 42, seedMode: 'fixed', min: 0, max: Number.MAX_SAFE_INTEGER }),
+      wfField('3', 'denoise', { label: 'denoise', group: 'KSampler', kind: 'float', role: 'other', value: 0.55, min: 0, max: 1, step: 0.01 }),
+      wfField('3', 'steps', { label: 'steps', group: 'KSampler', kind: 'int', role: 'other', value: 20, min: 1, max: 100, step: 1 }),
+      wfField('12', 'frames', { label: 'frames', group: 'Make Clip', kind: 'int', role: 'other', value: 49, min: 9, max: 121, step: 4 }),
+      wfField('13', 'mode', { label: 'mode', group: 'Switch', kind: 'readonly', role: 'other', value: 'portrait then clip' })
+    ],
+    choices: {
+      '|10|image|WIDGET': FAKE_INPUT_FILES,
+      '|4|unet_name|WIDGET': ['qwen/example_edit.safetensors', 'qwen/example_edit_fp8.safetensors']
+    },
+    outputs: [
+      { kind: 'image', title: 'Save Image' },
+      { kind: 'video', title: 'Save Video' }
+    ],
+    notes: [],
+    servers: [
+      { id: SERVERS[0].id, ok: true, missingNodes: [] },
+      { id: SERVERS[1].id, ok: false, missingNodes: ['RulZExampleClipMaker'] }
+    ]
+  }
+}
+
+interface FakeWorkflowEntry {
+  entry: WorkflowListEntry
+  /** The workflow as it was when the form was first made, and after "Update the form". */
+  forms: { v1: WorkflowForm; v2?: WorkflowForm }
+  /** Set: the open call refuses it with these problems. */
+  refused?: Extract<WorkflowOpenResult, { ok: false }>
+  /** ComfyUI has a newer version than the stored form. */
+  newer?: boolean
+}
+
+export function makeFakeWorkflows(): FakeWorkflowEntry[] {
+  return [
+    { entry: { path: 'Harbour at dusk.json', name: 'Harbour at dusk', modified: NOW - 2 * 3600_000 }, forms: { v1: harbourForm(1), v2: harbourForm(2) }, newer: true },
+    { entry: { path: 'portraits/Portrait from a picture.json', name: 'Portrait from a picture', modified: NOW - 30 * 3600_000 }, forms: { v1: portraitForm() } },
+    {
+      entry: { path: 'Describe with OpenRouter.json', name: 'Describe with OpenRouter', modified: NOW - 90 * 3600_000 },
+      forms: { v1: { ...portraitForm(), id: wfHex('openrouter-v1'), name: 'Describe with OpenRouter', path: 'Describe with OpenRouter.json' } },
+      refused: {
+        ok: false,
+        reason: 'key',
+        problems: [
+          'The node "OpenRouter Vision" has a key typed into its api_key field. RulZ Render never sends or stores a key. Take it out in ComfyUI, save the workflow again and press Refresh.'
+        ]
+      }
+    }
+  ]
+}
+
+/** A finished picture of the Harbour workflow, for the Gallery (the pictures a run makes look the same). */
+export function makeWorkflowItem(i = 9, form: WorkflowForm = harbourForm(1)): LibraryItem {
+  const values: Record<string, string | number | boolean> = {}
+  for (const f of form.fields) if (f.value !== null) values[f.id] = f.value
+  const prompt = String(values['|6|text|WIDGET'] ?? '')
+  values['|3|steps|WIDGET'] = 30
+  values['|3|seed|WIDGET'] = 4242 + i
+  const base = makeItem(i, FAKE_RECIPES[0], SERVERS[0], prompt)
+  return {
+    ...base,
+    family: WORKFLOW_FAMILY,
+    recipeLabel: form.name,
+    sentPrompt: '',
+    settings: {
+      recipeId: WORKFLOW_RECIPE_ID,
+      recipeVersion: 1,
+      variantId: WORKFLOW_RECIPE_ID,
+      values: { prompt, seed: 4242 + i },
+      models: { m1: 'sdxl/example_base_1.0.safetensors' },
+      loras: [{ file: 'sdxl/example_harbour.safetensors', strength: 0.8, triggers: [] }],
+      workflow: { snapshot: form.id, name: form.name, values }
+    }
+  }
+}
+
 /** `withVideo` adds the two video LoRA files and one finished clip (the tests of the other pages leave it off). */
-export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio {
+export function createFakeStudio(opts: { withVideo?: boolean; rental?: RentalScenario } = {}): FakeStudio {
   const state: FakeState = {
     servers: structuredClone(SERVERS),
     statuses: [
@@ -679,6 +885,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     inputs: {},
     nextPick: null,
     submittedLists: [],
+    looks: [],
+    wildcardLists: [],
     helper: {
       status: {
         state: 'running',
@@ -697,6 +905,20 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       hold: false,
       requests: [],
       waiting: []
+    },
+    phone: { enabled: false, state: 'off', port: PHONE_DEFAULT_PORT, addresses: ['100.64.0.10'], clients: [] },
+    phoneToken: 'example-pairing-code-not-real',
+    sendTo: { pending: [], done: [], freshReads: [], appearing: [] },
+    workflows: { entries: makeFakeWorkflows(), updated: {}, layouts: {}, last: {}, runs: [], failSave: null, failList: null },
+    likeness: {
+      scorer: { state: 'ready', trainerVersion: '4.117.0', secondFace: true, missingMB: 0 },
+      people: [],
+      records: [],
+      nextPick: [],
+      failGet: false,
+      savedScoresAt: {},
+      scoredWith: [],
+      runWith: []
     }
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
@@ -706,11 +928,32 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     state.items.unshift(makeVideoItem())
   }
 
+  let built = false
+  const rentalFake = createFakeRental(
+    {
+      syncServer(server, online) {
+        // the rental's server comes and goes with the rental, with its status; the servers event follows
+        state.servers = state.servers.filter((s) => s.source !== 'rental')
+        state.statuses = state.statuses.filter((s) => !s.id.startsWith('rental:'))
+        if (server) {
+          state.servers.push(structuredClone(server))
+          state.statuses.push(statusFor(server.id, 'RTX 5070 Ti', 16303, 15100, { online, ramTotalGiB: 129.7, ramFreeGiB: 100 }))
+        }
+        emitServersLater()
+      }
+    },
+    opts.rental ?? 'none'
+  )
+  const rentalCbs = new Set<Listener<RentalState>>()
+  rentalFake.subscribe((s) => rentalCbs.forEach((cb) => cb(s)))
   const jobsCbs = new Set<Listener<Job[]>>()
   const previewCbs = new Set<Listener<PreviewFrame>>()
   const serverCbs = new Set<Listener<ServerStatus[]>>()
   const addedCbs = new Set<Listener<LibraryItem[]>>()
   const testsCbs = new Set<Listener<TestStatus[]>>()
+  const phoneCbs = new Set<Listener<PhoneStatus>>()
+  const sendToCbs = new Set<() => void>()
+  const likenessCbs = new Set<Listener<LikenessRecord[]>>()
   const gridUrls = new Map<string, string>()
   let counter = 100
 
@@ -719,8 +962,23 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
   }
   const emitJobs = (): void => jobsCbs.forEach((cb) => cb(structuredClone(state.jobs)))
   const emitServers = (): void => serverCbs.forEach((cb) => cb(structuredClone(state.statuses)))
+  function emitServersLater(): void {
+    // the first sync runs while the fake is being built, before emitServers exists
+    if (built) emitServers()
+    else queueMicrotask(() => emitServers())
+  }
   const emitAdded = (items: LibraryItem[]): void => addedCbs.forEach((cb) => cb(structuredClone(items)))
   const emitTests = (): void => testsCbs.forEach((cb) => cb(structuredClone(state.tests)))
+  const emitLikeness = (): void => likenessCbs.forEach((cb) => cb(structuredClone(state.likeness.records)))
+  const emitPhone = (): void => phoneCbs.forEach((cb) => cb(structuredClone(state.phone)))
+  const fakePairing = (): PhonePairing => {
+    const host = state.phone.addresses[0] ?? ''
+    const params = new URLSearchParams({ host, port: String(state.phone.port), token: state.phoneToken, name: 'example-pc' })
+    const url = `${PHONE_LINK_SCHEME}://pair?${params}`
+    const qrSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#fff"/><path d="M1 1h2v2H1zM5 1h2v2H5zM1 5h2v2H1zM4 4h1v1H4zM6 5h1v2H6z" fill="#000"/></svg>'
+    return { url, qrSvg, host, port: state.phone.port, token: state.phoneToken, name: 'example-pc' }
+  }
   const itemOrThrow = (id: string): LibraryItem => {
     const item = state.items.find((i) => i.id === id)
     if (!item) throw new Error(`No picture ${id}`)
@@ -742,6 +1000,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         settings: structuredClone(running.settings),
         sentPrompt: running.sentPrompt,
         createdAt: Date.now(),
+        ...(running.settings.workflow ? { family: WORKFLOW_FAMILY, recipeLabel: running.settings.workflow.name } : {}),
+        ...(running.promptPattern ? { promptPattern: structuredClone(running.promptPattern) } : {}),
         ...(recipe.task === 'text-to-video' || recipe.task === 'reference-to-video'
           ? { kind: 'video' as const, video: { fps: 24, frames: Number(running.settings.values.length ?? 124), durationS: Number(running.settings.values.length ?? 124) / 24 } }
           : {})
@@ -831,6 +1091,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         call(`servers.openPage:${id}`)
       }
     },
+    rental: rentalFake.api,
     recipes: {
       async list() {
         return structuredClone(state.recipes)
@@ -889,6 +1150,98 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         return svgDataUrl(ref.slice(6, 18))
       }
     },
+    workflows: {
+      async list(serverId) {
+        call(`workflows.list:${serverId}`)
+        if (state.workflows.failList) throw new Error(state.workflows.failList)
+        return state.workflows.entries.map((e) => structuredClone(e.entry))
+      },
+      async open(serverId, path, update) {
+        call(`workflows.open:${serverId}:${path}${update ? ':update' : ''}`)
+        const e = state.workflows.entries.find((x) => x.entry.path === path)
+        if (!e) throw new Error('That workflow is not on this server any more. Press Refresh on the list.')
+        if (e.refused) return structuredClone(e.refused)
+        if (update && e.forms.v2) state.workflows.updated[path] = true
+        const form = state.workflows.updated[path] && e.forms.v2 ? e.forms.v2 : e.forms.v1
+        const last = state.workflows.last[path]
+        const exists = new Set(form.fields.map((f) => f.id))
+        return {
+          ok: true,
+          form: structuredClone(form),
+          layout: structuredClone(state.workflows.layouts[path] ?? EMPTY_WORKFLOW_LAYOUT),
+          ...(last ? { last: { ...structuredClone(last), values: Object.fromEntries(Object.entries(last.values).filter(([id]) => exists.has(id))) } } : {}),
+          changed: !!e.forms.v2 && !state.workflows.updated[path] && e.newer === true
+        }
+      },
+      async openSnapshot(snapshot, serverId) {
+        call(`workflows.openSnapshot:${snapshot.slice(0, 8)}:${serverId ?? ''}`)
+        for (const e of state.workflows.entries) {
+          const form = [e.forms.v1, e.forms.v2].find((f) => f?.id === snapshot)
+          if (form) return { ok: true as const, form: structuredClone(form), layout: structuredClone(state.workflows.layouts[e.entry.path] ?? EMPTY_WORKFLOW_LAYOUT), changed: false }
+        }
+        throw new Error('The workflow this picture was made with is not stored on this PC any more.')
+      },
+      async saveLayout(snapshot, layout) {
+        call(`workflows.saveLayout:${snapshot.slice(0, 8)}`)
+        if (state.workflows.failSave) throw new Error(state.workflows.failSave)
+        const e = state.workflows.entries.find((x) => [x.forms.v1, x.forms.v2].some((f) => f?.id === snapshot))
+        if (!e) throw new Error('That form is not stored any more. Open the workflow again.')
+        state.workflows.layouts[e.entry.path] = structuredClone(layout)
+        return structuredClone(layout)
+      },
+      async run(req) {
+        call('workflows.run')
+        state.workflows.runs.push(structuredClone(req))
+        const e = state.workflows.entries.find((x) => [x.forms.v1, x.forms.v2].some((f) => f?.id === req.snapshot))
+        const form = e && [e.forms.v1, e.forms.v2].find((f) => f?.id === req.snapshot)
+        if (!e || !form) throw new Error('That form is not stored any more. Open the workflow again.')
+        if (!Number.isInteger(req.count) || req.count < 1 || req.count > WORKFLOW_COUNT_MAX) throw new Error(`Runs: 1 to ${WORKFLOW_COUNT_MAX}.`)
+        state.workflows.last[e.entry.path] = { values: structuredClone(req.values), seedModes: structuredClone(req.seedModes), count: req.count }
+        counter++
+        const batchId = `batch-${counter}`
+        const jobIds: string[] = []
+        for (let i = 0; i < req.count; i++) {
+          const values: Record<string, WorkflowValue> = {}
+          for (const f of form.fields) {
+            if (f.value !== null) values[f.id] = f.value
+            const sent = req.values[f.id]
+            if (sent !== undefined) values[f.id] = sent
+            if (f.seedMode !== undefined) {
+              const mode = req.seedModes[f.id] ?? f.seedMode
+              const first = Number(req.values[f.id] ?? f.value ?? 0)
+              values[f.id] = mode === 'increment' ? first + i : mode === 'random' ? (first + i * 7919) % MAX_SEED : first
+            }
+          }
+          const id = `20261210-130000-${String(counter)}${i}`
+          jobIds.push(id)
+          const seedField = form.fields.find((f) => f.role === 'seed')
+          state.jobs.push({
+            id,
+            batchId,
+            index: i,
+            settings: {
+              recipeId: WORKFLOW_RECIPE_ID,
+              recipeVersion: 1,
+              variantId: WORKFLOW_RECIPE_ID,
+              values: {
+                prompt: String(values[form.fields.find((f) => f.role === 'prompt')?.id ?? ''] ?? ''),
+                ...(seedField ? { seed: Number(values[seedField.id]) } : {})
+              },
+              models: {},
+              loras: [],
+              workflow: { snapshot: form.id, name: form.name, values }
+            },
+            sentPrompt: '',
+            state: 'queued',
+            pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
+            createdAt: Date.now() + i,
+            resultIds: []
+          })
+        }
+        emitJobs()
+        return { batchId, jobIds }
+      }
+    },
     promptHelper: {
       async status() {
         return structuredClone(state.helper.status)
@@ -930,7 +1283,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
             state: 'queued',
             pinnedServerId: req.gpu === 'both' ? undefined : req.gpu,
             createdAt: Date.now() + i,
-            resultIds: []
+            resultIds: [],
+            ...(j.promptPattern ? { promptPattern: structuredClone(j.promptPattern) } : {})
           })
         })
         emitJobs()
@@ -1061,7 +1415,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       }
     },
     tests: {
-      async run(spec) {
+      async run(spec, scorePersonId) {
+        state.likeness.runWith.push(scorePersonId)
         const p = previewSpec(spec, state.recipes)
         if (p.cells > TEST_MAX_CELLS) throw new Error(`That would make ${p.cells} pictures. The most is ${TEST_MAX_CELLS}.`)
         counter++
@@ -1081,7 +1436,8 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       async list() {
         return structuredClone(state.tests)
       },
-      async saveGrid(testId, png) {
+      async saveGrid(testId, png, scoresAt) {
+        state.likeness.savedScoresAt[testId] = scoresAt
         const t = state.tests.find((x) => x.run.id === testId)
         if (!t) throw new Error(`No test ${testId}`)
         if (t.run.gridItemId) throw new Error('This test already has a grid picture')
@@ -1153,6 +1509,53 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         return structuredClone(state.promptSets)
       }
     },
+    looks: {
+      async list() {
+        return structuredClone(state.looks)
+      },
+      async save(look) {
+        call('looks.save')
+        const name = look.name.trim()
+        if (!name) throw new Error('Give the look a name.')
+        const at = look.id ? state.looks.findIndex((l) => l.id === look.id) : -1
+        if (state.looks.some((l, i) => i !== at && l.name.toLowerCase() === name.toLowerCase())) {
+          throw new Error(`There is already a look named "${name}". Choose another name.`)
+        }
+        const now = Date.now()
+        if (at >= 0) state.looks[at] = { ...structuredClone(look), id: state.looks[at].id, name, createdAt: state.looks[at].createdAt, updatedAt: now }
+        else state.looks.push({ ...structuredClone(look), id: `look-${++counter}`, name, createdAt: now, updatedAt: now })
+        return structuredClone(state.looks)
+      },
+      async remove(id) {
+        call('looks.remove')
+        state.looks = state.looks.filter((l) => l.id !== id)
+        return structuredClone(state.looks)
+      }
+    },
+    wildcards: {
+      async list() {
+        return structuredClone(state.wildcardLists)
+      },
+      async save(list) {
+        call('wildcards.save')
+        const name = list.name.trim()
+        const problem = wildcardNameProblem(name) ?? wildcardLinesProblem(list.lines)
+        if (problem) throw new Error(problem)
+        const at = list.id ? state.wildcardLists.findIndex((l) => l.id === list.id) : -1
+        if (state.wildcardLists.some((l, i) => i !== at && l.name.toLowerCase() === name.toLowerCase())) {
+          throw new Error(`There is already a wildcard list named "${name}". Choose another name.`)
+        }
+        const entry = { id: at >= 0 ? state.wildcardLists[at].id : `wc-${++counter}`, name, lines: cleanLines(list.lines) }
+        if (at >= 0) state.wildcardLists[at] = entry
+        else state.wildcardLists.push(entry)
+        return structuredClone(state.wildcardLists)
+      },
+      async remove(id) {
+        call('wildcards.remove')
+        state.wildcardLists = state.wildcardLists.filter((l) => l.id !== id)
+        return structuredClone(state.wildcardLists)
+      }
+    },
     settings: {
       async get() {
         return structuredClone(state.settings)
@@ -1175,7 +1578,125 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         call(`app.openExternal:${url}`)
       }
     },
+    phone: {
+      async status() {
+        return structuredClone(state.phone)
+      },
+      async setEnabled(enabled) {
+        call(`phone.setEnabled:${enabled}`)
+        state.phone = enabled
+          ? {
+              ...state.phone,
+              enabled: true,
+              state: 'on',
+              dnsName: 'example-pc.tail0000.ts.net',
+              clients: [{ id: '00000000-0000-4000-8000-000000000001', device: 'Pixel 9', address: '100.64.0.20', connectedAt: Date.now() - 60_000 }]
+            }
+          : { ...state.phone, enabled: false, state: 'off', clients: [] }
+        emitPhone()
+        return structuredClone(state.phone)
+      },
+      async pairing() {
+        if (state.phone.state !== 'on') throw new Error('Phone access is off.')
+        return fakePairing()
+      },
+      async newCode() {
+        call('phone.newCode')
+        state.phoneToken = `example-pairing-code-${++counter}`
+        state.phone = { ...state.phone, clients: [] }
+        emitPhone()
+        return fakePairing()
+      },
+      async disconnect(clientId) {
+        call(`phone.disconnect:${clientId}`)
+        state.phone = { ...state.phone, clients: state.phone.clients.filter((c) => c.id !== clientId) }
+        emitPhone()
+      },
+      async setPort(port) {
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('The port must be a whole number from 1024 to 65535.')
+        state.phone = { ...state.phone, port }
+        emitPhone()
+        return structuredClone(state.phone)
+      }
+    },
+    sendTo: {
+      async pending() {
+        call('sendTo.pending')
+        return structuredClone(state.sendTo.pending)
+      },
+      async done(id) {
+        call(`sendTo.done:${id}`)
+        state.sendTo.done.push(id)
+        state.sendTo.pending = state.sendTo.pending.filter((a) => a.id !== id)
+      },
+      // Like the main process: nothing while no server is online, an error for a server that is not.
+      async loras(serverId) {
+        call('sendTo.loras')
+        state.sendTo.freshReads.push(serverId)
+        const online = onlineIds()
+        if (serverId && !online.includes(serverId)) throw new Error('That server is not online.')
+        if (online.length === 0) return []
+        return structuredClone([...state.loras, ...state.sendTo.appearing])
+      }
+    },
+    likeness: {
+      async state() {
+        call('likeness.state')
+        return structuredClone(state.likeness.scorer)
+      },
+      async downloadModels() {
+        call('likeness.downloadModels')
+        state.likeness.scorer = { state: 'ready', trainerVersion: '4.117.0', secondFace: true, missingMB: 0 }
+        return structuredClone(state.likeness.scorer)
+      },
+      people: {
+        async list() {
+          return structuredClone(state.likeness.people)
+        },
+        async save(p) {
+          call('likeness.people.save')
+          if (p.id) state.likeness.people = state.likeness.people.map((x) => (x.id === p.id ? { ...structuredClone(p), id: p.id } : x))
+          else state.likeness.people.push({ ...structuredClone(p), id: `person-${++counter}` })
+          return structuredClone(state.likeness.people)
+        },
+        async remove(id) {
+          call('likeness.people.remove')
+          state.likeness.people = state.likeness.people.filter((x) => x.id !== id)
+          return structuredClone(state.likeness.people)
+        },
+        async pick(kind) {
+          call(`likeness.people.pick:${kind}`)
+          return [...state.likeness.nextPick]
+        }
+      },
+      async list() {
+        return structuredClone(state.likeness.records)
+      },
+      async get(testId) {
+        call(`likeness.get:${testId}`)
+        if (state.likeness.failGet) throw new Error('The scores could not be read')
+        return structuredClone(state.likeness.records.find((r) => r.testId === testId) ?? null)
+      },
+      async score(testId, personId) {
+        call(`likeness.score:${testId}`)
+        state.likeness.scoredWith.push({ testId, personId })
+      },
+      async cancel(testId) {
+        call(`likeness.cancel:${testId}`)
+      },
+      async redrawGrid(testId) {
+        call(`likeness.redrawGrid:${testId}`)
+      }
+    },
     on: {
+      likeness(cb) {
+        likenessCbs.add(cb)
+        return () => likenessCbs.delete(cb)
+      },
+      sendTo(cb) {
+        sendToCbs.add(cb)
+        return () => sendToCbs.delete(cb)
+      },
       jobs(cb) {
         jobsCbs.add(cb)
         return () => jobsCbs.delete(cb)
@@ -1195,12 +1716,21 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       tests(cb) {
         testsCbs.add(cb)
         return () => testsCbs.delete(cb)
+      },
+      phoneStatus(cb) {
+        phoneCbs.add(cb)
+        return () => phoneCbs.delete(cb)
+      },
+      rental(cb) {
+        rentalCbs.add(cb)
+        return () => rentalCbs.delete(cb)
       }
     }
   }
 
   const fake: FakeControls = {
     state,
+    rental: rentalFake.controls,
     setOnline(serverId, online) {
       const s = state.statuses.find((x) => x.id === serverId)
       if (s) s.online = online
@@ -1214,10 +1744,12 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       previewCbs.forEach((cb) => cb(frame))
     },
     emitServers,
+    emitSendTo: () => sendToCbs.forEach((cb) => cb()),
     emitLibraryAdded: emitAdded,
     advance,
     advanceTests,
     emitTests,
+    emitLikeness,
     startAuto(ms) {
       const t = setInterval(() => {
         advanceTests()
@@ -1234,5 +1766,6 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
     }
   }
 
+  built = true
   return Object.assign(api, { fake }) as FakeStudio
 }

@@ -397,6 +397,15 @@ describe('what the server added', () => {
     expect(text()).toContain('1 caption changed by another program during the change and was left alone: b.txt')
   })
 
+  it('counts sound recordings beside the video clips, and does not call a folder of recordings empty', async () => {
+    const s = new Server()
+    s.datasets = [item({ images: 0, captions: 0, videos: 1, recordings: 3 })]
+    s.handlers.unshift((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/pictures' ? { status: 200, body: { ...PICS, total: 0, pictures: [], recordings: 3, videos: 1 } } : undefined))
+    await mount(s, createElement(DatasetPage, { id: 'd1' }), () => text().includes('No pictures, 3'))
+    expect(text()).toContain('0 pictures, 0 captioned, 1 video, 3 recordings')
+    expect(text()).toContain('No pictures, 3 recordings (a voice trains from these).')
+  })
+
   it('shows the note of a row on the Datasets place', async () => {
     const s = new Server()
     s.datasets = [item({ id: 'd3', name: 'netset', path: '//srv/share/netset', source: 'draft', owned: false, deletable: false, network: true, exists: false, images: null, captions: null, videos: null, thumbs: [], note: 'Network folder: add it to use it.' })]
@@ -612,10 +621,22 @@ describe('review fixes: the action row, dialogs and panel', () => {
   it('14: the folder box has a real label, and the side panel is a dialog that closes on Escape', async () => {
     const s = new Server()
     await mount(s, createElement(DatasetSidePanel, { path: 'D:/data/elena', onClose: () => { closed++ } }), () => document.querySelector('textarea') != null)
-    const panel = document.querySelector('aside.ds-sheet')!
+    const panel = document.querySelector('section.ds-sheet')!
     expect(panel.getAttribute('role')).toBe('dialog')
     await act(async () => { panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(closed).toBe(1)
+  })
+
+  it('15b: Save cache for reuse shows the saved cache and sends the switch', async () => {
+    const s = new Server()
+    s.datasets = [item({ source: 'hf', hf: { name: 'zip1', has_password: true, downloaded: true, link: 'https://huggingface.co/x/a.zip', save_cache: false, cache: { size: 3 * 1024 ** 3, commit: 'abc', saved: 1797465600 } } })]
+    s.handlers.push((m, p) => (m === 'PUT' && p.endsWith('/save_cache') ? { status: 200, body: { name: 'zip1', save_cache: true, cache: null } } : undefined))
+    await page(s)
+    expect(document.querySelector('[data-testid="saved-cache"]')?.textContent).toBe('Saved cache: 3.00 GB, 2026-12-17')
+    const box = document.querySelector<HTMLButtonElement>('button[aria-label="Save cache for reuse"]')
+    expect(box?.getAttribute('aria-checked')).toBe('false')
+    await click(box)
+    expect(s.to('PUT', /\/datasets\/hf\/zip1\/save_cache$/)[0].body).toEqual({ on: true })
   })
 
   it('15: an empty password says the password is removed; Forget says what stays and what goes', async () => {
@@ -817,6 +838,22 @@ describe('review fixes: the server fields of the second round', () => {
     await type(box('a.png'), 'x')
     await advance(700)
     expect(s.to('PUT', /caption\/a\.png/)).toHaveLength(0)
+  })
+
+  it('a control folder that is not set as the control folder is a warning on the dataset', async () => {
+    const hint = 'This dataset has a `control` folder. Until it is set, its 4 pictures train as ordinary pictures.'
+    const s = new Server()
+    s.handlers.push((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/pictures' ? { status: 200, body: { ...PICS, control_hint: hint } } : undefined))
+    await page(s)
+    const note = document.querySelector('[data-testid="control-hint"]')
+    expect(note?.textContent).toBe(hint)
+    expect(note?.className).toContain('ds-note--warn')
+  })
+
+  it('no warning when the server sends none', async () => {
+    const s = new Server()
+    await page(s)
+    expect(document.querySelector('[data-testid="control-hint"]')).toBeNull()
   })
 
   it('a save refused as unreadable shows the server words in the error line', async () => {

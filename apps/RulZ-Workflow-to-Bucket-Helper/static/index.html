@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RulZ Workflow to Bucket Helper</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<style>
+:root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --text:#e6e8ee; --dim:#9aa3b2; --acc:#6aa3ff; --ok:#4cc38a; --warn:#e5b04a; --err:#ef6b6b; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,Segoe UI,sans-serif; }
+main { max-width:1200px; margin:0 auto; padding:20px 16px 80px; }
+h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:15px; margin:0 0 10px; }
+.sub { color:var(--dim); margin-bottom:16px; }
+section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:14px; }
+.row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin:6px 0; }
+label { color:var(--dim); }
+input[type=text], input[type=password], select { background:#0f1115; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 8px; min-width:0; }
+input[type=text].w { width:320px; }
+button { background:var(--acc); color:#0b1020; border:0; border-radius:6px; padding:7px 14px; font-weight:600; cursor:pointer; }
+button.sec { background:#262b36; color:var(--text); border:1px solid var(--line); }
+button:disabled { opacity:.5; cursor:default; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:6px 8px; border-top:1px solid var(--line); vertical-align:top; }
+th { color:var(--dim); font-weight:600; border-top:0; }
+.dim { color:var(--dim); } .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
+.mono { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; word-break:break-all; }
+.pill { display:inline-block; padding:0 6px; border-radius:10px; border:1px solid var(--line); font-size:12px; margin-right:4px; }
+pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; max-height:320px; }
+.hidden { display:none; }
+.bar { height:6px; background:#0f1115; border-radius:3px; overflow:hidden; } .bar > i { display:block; height:100%; background:var(--acc); }
+</style>
+</head>
+<body>
+<main>
+  <h1>RulZ Workflow to Bucket Helper</h1>
+  <div class="sub">Turns a ComfyUI workflow into a public Hugging Face Storage Bucket you can download into <span class="mono">/workspace</span> on a GPU pod.</div>
+
+  <section>
+    <h2>1. Hugging Face account and ComfyUI</h2>
+    <div class="row">
+      <label>HF token (optional)</label>
+      <input type="password" id="token" class="w" placeholder="empty = use the token from hf auth login" autocomplete="off">
+      <label><input type="checkbox" id="remember"> remember token (stored in this browser's local storage, unencrypted)</label>
+      <button class="sec" id="btnWho">Check login</button>
+      <span id="who" class="dim"></span>
+    </div>
+    <div class="row">
+      <label>ComfyUI folder</label>
+      <input type="text" id="comfy" class="w" style="width:460px" spellcheck="false">
+      <button class="sec" id="btnFind" title="Looks in C:\ai\ComfyUI, your home folder and the ComfyUI folders of the RulZ ComfyUI Launcher, which are inside WSL (this can start WSL)">Find</button>
+      <select id="comfyFound" class="hidden"></select>
+      <span id="comfyMsg" class="dim">models and custom nodes are read from here (read only)</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Workflow and bucket</h2>
+    <div class="row">
+      <input type="file" id="file" accept=".json,application/json">
+      <label>Bucket name</label>
+      <input type="text" id="bucket" placeholder="my-workflow-bucket">
+      <label><input type="checkbox" id="pin" checked> pin custom node versions</label>
+      <button id="btnAnalyze">Analyze workflow</button>
+      <span id="status" class="dim"></span>
+    </div>
+  </section>
+
+  <div id="result" class="hidden">
+    <section>
+      <h2>3. Models</h2>
+      <div class="dim" style="margin-bottom:8px">Auto-selected only when the filename matches exactly and the size equals your local file (or the workflow embeds the URL). Check every row.</div>
+      <table id="models"><thead><tr><th>Model</th><th>Folder</th><th>Source</th><th></th></tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h2>4. Custom node packs</h2>
+      <table id="packs"><thead><tr><th>Use</th><th>Pack</th><th>Repository</th><th>Commit</th><th>Nodes</th></tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h2>5. Plan and build</h2>
+      <div class="row">
+        <button class="sec" id="btnPlan">Show plan (dry run)</button>
+        <button id="btnBuild" disabled>Build bucket</button>
+        <span id="planStatus" class="dim"></span>
+      </div>
+      <div id="plan"></div>
+    </section>
+    <section id="jobBox" class="hidden">
+      <h2>Build progress</h2>
+      <div id="jobSummary"></div>
+      <table id="jobItems"><thead><tr><th>Destination</th><th>Size</th><th>Status</th></tr></thead><tbody></tbody></table>
+      <pre id="jobLog"></pre>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const state = { aid: null, an: null, sel: null, text: null, filename: null, plan: null };
+
+// Build is only possible from a freshly generated plan: any change clears the plan.
+function invalidatePlan() {
+  state.plan = null; $('btnBuild').disabled = true; $('plan').innerHTML = '';
+  $('planStatus').className = 'dim'; $('planStatus').textContent = '';
+}
+function resetAll() {
+  invalidatePlan(); state.aid = state.an = state.sel = null;
+  $('result').classList.add('hidden'); $('models').tBodies[0].innerHTML = ''; $('packs').tBodies[0].innerHTML = '';
+  $('jobBox').classList.add('hidden'); $('status').textContent = '';
+}
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v; else if (k.startsWith('on')) e[k] = v; else e[k] = v;
+  }
+  for (const k of kids) if (k != null) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+function fmt(n) {
+  if (n == null) return '';
+  const u = ['B','KB','MB','GB','TB']; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+}
+function headers() {
+  const h = { 'Content-Type': 'application/json' };
+  const t = $('token').value.trim();
+  if (t) h['X-HF-Token'] = t;
+  return h;
+}
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? { headers: headers() } : { method: 'POST', headers: headers(), body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail || j)); e.status = r.status; throw e; }
+  return j;
+}
+
+// token persistence (localStorage only, only if "remember" is ticked)
+try {
+  const t = localStorage.getItem('wf2bucket_token');
+  if (t) { $('token').value = t; $('remember').checked = true; }
+} catch (e) {}
+function saveToken() {
+  try {
+    if ($('remember').checked && $('token').value.trim()) localStorage.setItem('wf2bucket_token', $('token').value.trim());
+    else localStorage.removeItem('wf2bucket_token');
+  } catch (e) {}
+}
+$('token').onchange = $('remember').onchange = saveToken;
+
+async function who() {
+  $('who').className = 'dim'; $('who').textContent = 'checking...';
+  try {
+    const w = await api('/api/whoami');
+    $('who').className = 'ok'; $('who').textContent = 'logged in as ' + w.name;
+    return w;
+  } catch (e) { $('who').className = 'err'; $('who').textContent = e.message; }
+}
+$('btnWho').onclick = who;
+api('/api/config').then(c => { $('comfy').value = c.comfy_dir; }).catch(() => {});
+who();
+
+$('btnFind').onclick = async () => {
+  const sel = $('comfyFound');
+  $('btnFind').disabled = true; $('comfyMsg').className = 'dim'; $('comfyMsg').textContent = 'looking (WSL can take a few seconds to start)...';
+  try {
+    const r = await api('/api/comfy-folders', {});
+    sel.innerHTML = ''; sel.classList.toggle('hidden', !r.folders.length);
+    for (const f of r.folders) sel.append(el('option', { value: f.path, textContent: `${f.path}  (${f.source})` }));
+    const cur = $('comfy').value.trim().toLowerCase();
+    const match = r.folders.find(f => f.path.toLowerCase() === cur);
+    if (match) sel.value = match.path;
+    else if (r.folders.length) { $('comfy').value = r.folders[0].path; resetAll(); }
+    $('comfyMsg').className = r.folders.length ? 'dim' : 'warn';
+    $('comfyMsg').textContent = r.folders.length ? `found ${r.folders.length}; pick one in the list or type a folder` : 'no ComfyUI folder found; type its folder';
+  } catch (e) { $('comfyMsg').className = 'err'; $('comfyMsg').textContent = e.message; }
+  $('btnFind').disabled = false;
+};
+$('comfyFound').onchange = () => { $('comfy').value = $('comfyFound').value; resetAll(); };
+$('comfy').onchange = resetAll;
+
+$('file').onchange = async () => {
+  resetAll();
+  const f = $('file').files[0]; if (!f) return;
+  state.filename = f.name;
+  try { state.text = await f.text(); JSON.parse(state.text); } catch (e) { state.text = null; $('status').className = 'err'; $('status').textContent = 'not valid JSON'; return; }
+  if (!$('bucket').value) $('bucket').value = f.name.replace(/\.json$/i, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+};
+
+$('btnAnalyze').onclick = async () => {
+  if (!state.text) { $('status').className = 'err'; $('status').textContent = 'choose a workflow file first'; return; }
+  resetAll(); $('btnAnalyze').disabled = true; $('status').className = 'dim'; $('status').textContent = 'analyzing (searching Hugging Face, can take a minute)...';
+  try {
+    const r = await api('/api/analyze', { workflow_text: state.text, filename: state.filename, comfy_dir: $('comfy').value.trim() || null });
+    state.aid = r.analysis_id; state.an = r.analysis; state.sel = r.selection;
+    $('status').textContent = `${r.analysis.models.length} models, ${r.analysis.packs.length} custom node packs`;
+    render(); $('result').classList.remove('hidden');
+  } catch (e) { $('status').className = 'err'; $('status').textContent = e.message; }
+  $('btnAnalyze').disabled = false;
+};
+
+function candLabel(c) {
+  return `${c.repo} / ${c.path}  (${fmt(c.size)}${c.exact ? '' : ', different name'}${c.size_match ? ', size matches' : ''}, ${c.downloads || 0} downloads${c.gated ? ', GATED' : (c.gated === null ? ', gated status unknown' : '')}, ${c.source})`;
+}
+
+function render() {
+  const tb = $('models').tBodies[0]; tb.innerHTML = '';
+  for (const m of state.an.models) {
+    const s = state.sel.models[m.id];
+    const folder = el('select', { onchange: () => { s.folder = folder.value; } });
+    const folders = state.an.folders.slice();
+    if (m.folder && !folders.includes(m.folder)) folders.push(m.folder);
+    folder.append(el('option', { value: '', textContent: '(choose)' }));
+    for (const f of folders) folder.append(el('option', { value: f, textContent: f, selected: f === (s.folder || m.folder) }));
+    const choice = el('select', { style: 'max-width:520px' });
+    m.candidates.forEach((c, i) => choice.append(el('option', { value: 'hf:' + i, textContent: 'HF: ' + candLabel(c) })));
+    if (m.local_path) choice.append(el('option', { value: 'local', textContent: `Upload from local (${fmt(m.local_size)})` }));
+    choice.append(el('option', { value: 'skip', textContent: 'Skip (not in bucket)' }));
+    choice.value = s.kind === 'hf' ? 'hf:' + s.candidate : s.kind;
+    const ackKey = c => `${c.repo}:${c.path}@${c.revision || ''}`;
+    const ack = el('input', { type: 'checkbox', checked: false, onchange: () => { s.ack = ack.checked ? ackKey(m.candidates[s.candidate]) : null; } });
+    const ackBox = el('label', { class: 'warn' }, ack, ' gated (or gated status unknown): I checked the licence for THIS source, allow copy into a public bucket');
+    const verify = el('button', { class: 'sec', textContent: 'Verify SHA256' });
+    const vres = el('span', { class: 'dim' });
+    verify.onclick = async () => {
+      vres.className = 'dim'; vres.textContent = 'hashing local file...'; verify.disabled = true;
+      try {
+        const v = await api('/api/verify', { analysis_id: state.aid, model_id: m.id, candidate: +choice.value.split(':')[1] });
+        vres.className = v.match ? 'ok' : (v.match === false ? 'err' : 'warn');
+        vres.textContent = v.match ? 'identical' : (v.match === false ? 'DIFFERENT' : 'repo file has no sha256');
+      } catch (e) { vres.className = 'err'; vres.textContent = e.message; }
+      verify.disabled = false;
+    };
+    const sync = () => {
+      const v = choice.value;
+      if (v.startsWith('hf:')) { s.kind = 'hf'; s.candidate = +v.slice(3); } else s.kind = v;
+      const c = s.kind === 'hf' ? m.candidates[s.candidate] : null;
+      s.ack = null; ack.checked = false;   // a tick only ever applies to the candidate it was given for
+      ackBox.classList.toggle('hidden', !(c && c.gated !== false));
+      verify.classList.toggle('hidden', !(c && m.local_path));
+      vres.textContent = '';
+    };
+    choice.onchange = sync;
+    const tr = el('tr', {},
+      el('td', { class: 'mono' }, m.name, el('div', { class: 'dim' }, 'used by ' + m.nodes.join(', '),
+        m.url ? ' | url in workflow' : '', m.local_path ? ` | local ${fmt(m.local_size)}` : ' | not found locally')),
+      el('td', {}, folder, el('div', { class: 'dim' }, m.folder_source)),
+      el('td', {}, choice, m.error ? el('div', { class: 'err' }, m.error) : null, el('div', {}, ackBox)),
+      el('td', {}, verify, ' ', vres));
+    tb.append(tr); sync();
+  }
+  const pb = $('packs').tBodies[0]; pb.innerHTML = '';
+  for (const p of state.an.packs) {
+    const s = state.sel.packs[p.id];
+    const cb = el('input', { type: 'checkbox', checked: s.include, onchange: () => { s.include = cb.checked; } });
+    let repo;
+    if (p.repo) repo = el('span', { class: 'mono' }, p.repo, el('div', { class: 'dim' }, 'resolved by ' + p.resolved_by));
+    else if (p.local_only) repo = el('span', { class: 'warn' }, 'no git remote: local folder will be uploaded to the bucket');
+    else repo = el('span', { class: 'err' }, 'not found: ' + p.warnings.join(' '));
+    pb.append(el('tr', {}, el('td', {}, cb), el('td', {}, p.name), el('td', {}, repo),
+      el('td', { class: 'mono' }, p.commit ? p.commit.slice(0, 10) + ' (' + p.commit_source + ')' : 'none'),
+      el('td', { class: 'dim' }, p.nodes.join(', '))));
+  }
+  for (const w of state.an.warnings || []) pb.append(el('tr', {}, el('td', { colSpan: 5, class: 'warn' }, w)));
+}
+
+function body(extra = {}) {
+  return { analysis_id: state.aid, bucket_name: $('bucket').value.trim(), selection: state.sel, pin: $('pin').checked, ...extra };
+}
+
+$('btnPlan').onclick = async () => {
+  $('planStatus').className = 'dim'; $('planStatus').textContent = 'planning...';
+  try {
+    const p = await api('/api/plan', body());
+    state.plan = p; $('btnBuild').disabled = !!p.errors.length;
+    $('planStatus').textContent = '';
+    const box = $('plan'); box.innerHTML = '';
+    box.append(el('div', {}, 'Bucket ', el('span', { class: 'mono' }, p.bucket_uri), ' (public). Total ', fmt(p.total_bytes),
+      ': server-side copy ', fmt(p.server_copy_bytes), ', re-upload via this PC ', fmt(p.reupload_bytes), ', local upload ', fmt(p.local_upload_bytes) + (p.skipped_pack_files ? `; ${p.skipped_pack_files} pack files skipped (secrets, .git*, outside symlinks)` : '')));
+    for (const e of p.errors) box.append(el('div', { class: 'err' }, 'Problem: ' + e));
+    for (const w of p.warnings) box.append(el('div', { class: 'warn' }, w));
+    const t = el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Destination in bucket'), el('th', {}, 'How'), el('th', {}, 'Source'), el('th', {}, 'Size'))));
+    const names = { hf_copy: 'HF server-side copy', hf_copy_reupload: 'HF copy via download + re-upload', local_upload: 'upload from local', local_pack: 'upload local folder (' , workflow: 'workflow', generated: 'generated' };
+    const tb = el('tbody');
+    for (const i of p.items) tb.append(el('tr', {}, el('td', { class: 'mono' }, i.dest), el('td', {}, i.kind === 'local_pack' ? `upload local folder (${i.files} files)` : names[i.kind]),
+      el('td', { class: 'mono dim' }, i.real_source && i.real_source !== i.source ? i.source + '  ->  ' + i.real_source : i.source), el('td', {}, fmt(i.size))));
+    t.append(tb); box.append(t);
+    box.append(el('details', {}, el('summary', {}, 'install_custom_nodes.sh'), el('pre', {}, p.script)));
+    box.append(el('details', {}, el('summary', {}, 'README.md'), el('pre', {}, p.readme)));
+  } catch (e) { $('planStatus').className = 'err'; $('planStatus').textContent = e.message; }
+};
+
+$('btnBuild').onclick = async () => {
+  if (!state.plan || state.plan.errors.length) return;
+  const planId = state.plan.plan_id, bname = state.plan.bucket_id.split('/')[1];
+  $('planStatus').className = 'dim'; $('planStatus').textContent = 'checking bucket...';
+  try {
+    const st = await api('/api/bucket-status?name=' + encodeURIComponent(bname));
+    let add = false;
+    if (st.exists) {
+      if (!confirm(`Bucket ${st.bucket_id} already exists. Add to it? (nothing in it is deleted; files with the same size are skipped)`)) { $('planStatus').textContent = ''; return; }
+      add = true;
+    } else if (!confirm(`Create PUBLIC bucket ${st.bucket_id} and write the files shown in the plan?`)) { $('planStatus').textContent = ''; return; }
+    const r = await api('/api/build', { plan_id: planId, add_to_existing: add });
+    $('planStatus').textContent = 'started'; pollJob(r.job_id);
+  } catch (e) { $('planStatus').className = 'err'; $('planStatus').textContent = e.message; }
+};
+
+async function pollJob(id) {
+  $('jobBox').classList.remove('hidden');
+  const j = await api('/api/job/' + id);
+  const tb = $('jobItems').tBodies[0]; tb.innerHTML = '';
+  for (const i of j.items) {
+    const cls = { done: 'ok', skipped: 'dim', error: 'err', running: 'warn' }[i.status] || 'dim';
+    tb.append(el('tr', {}, el('td', { class: 'mono' }, i.dest), el('td', {}, fmt(i.size)), el('td', { class: cls }, i.status + (i.message ? ': ' + i.message : ''))));
+  }
+  $('jobLog').textContent = j.log.join('\n');
+  const s = $('jobSummary'); s.innerHTML = '';
+  if (j.error) s.append(el('div', { class: 'err' }, j.error));
+  if (j.state === 'running') { setTimeout(() => pollJob(id), 1500); return; }
+  if (j.summary) {
+    s.append(el('div', { class: j.summary.errors ? 'warn' : 'ok' }, `Finished: ${j.summary.done} written, ${j.summary.skipped} skipped, ${j.summary.errors} errors. `,
+      el('a', { href: j.summary.bucket_url, target: '_blank', style: 'color:var(--acc)', textContent: j.summary.bucket_url })));
+  }
+}
+document.querySelector('main').addEventListener('input', e => { if (e.target.id !== 'file') invalidatePlan(); });
+document.querySelector('main').addEventListener('change', e => { if (e.target.id !== 'file') invalidatePlan(); });
+</script>
+</body>
+</html>

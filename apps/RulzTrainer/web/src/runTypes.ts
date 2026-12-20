@@ -252,7 +252,10 @@ export interface RunStatusData {
   error?: string | null
   done?: boolean
   resume_notice?: string | null
+  likeness_notice?: string | null
+  merge_notice?: string | null
   slowdown?: { message?: string; level?: string } | null
+  timestep_stage?: { stage?: number; count?: number; sampling?: string; since?: number; starts?: number[]; source?: string } | null
   losses?: (number | null)[]
   id_losses?: [number, number][]
   grad_norms?: (number | null)[]
@@ -401,6 +404,8 @@ export interface SavedFile {
   step: number | null
   kind: string
   likeness: number | null
+  /** What a best file's score is of when it is not the combined likeness: "face", "body", "held-out". */
+  likeness_of?: string | null
   best: boolean
   cached?: boolean
 }
@@ -410,6 +415,8 @@ export interface SavedAnswer {
   states: { name: string; size: number }[]
   zips: { loras: string | null; logs: string | null; probes: string | null; samples: string | null }
   comfyui: boolean
+  /** Send to RulZ Render is offered: this page is on this PC, and the launcher is set up (docs/send-to-contract.md). */
+  send_studio?: boolean
   /** The files are on a vast.ai instance (a fleet run). */
   remote?: boolean
 }
@@ -437,4 +444,12 @@ export interface ComfyCopyAnswer {
   targets?: string[]
   copied?: string[]
   note?: string
+}
+
+/** POST /runs/{id}/send-to-studio: the copy's answer, plus what was asked of the launcher. */
+export interface SendStudioAnswer extends ComfyCopyAnswer {
+  sent?: boolean
+  /** The name ComfyUI lists the copy by (below its loras folder). */
+  lora?: string
+  message?: string
 }

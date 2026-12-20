@@ -98,6 +98,14 @@ export interface ComfyClient {
   objectInfo(): Promise<Record<string, unknown>> // cached per instance; refresh() clears
   refresh(): void
   listModels(folder: string): Promise<string[]> // GET /models/<folder>
+  /** GET /models: the names of the server's model folders. Optional so simple fakes may leave it out; without it the
+   *  size of a workflow's models is not known. */
+  modelFolders?(): Promise<string[]>
+  /** The workflows saved on the server (GET /api/userdata): paths in its workflows folder. Optional like modelFolders. */
+  listWorkflows?(): Promise<{ path: string; modified?: number }[]>
+  /** One saved workflow (GET /api/userdata/<file>), parsed; null when it is not there. Its text may hold keys: no error
+   *  quotes it. Throws on a path that leaves the workflows folder. */
+  readWorkflow?(path: string): Promise<unknown>
   /** GET /view_metadata/loras?filename=... -> __metadata__ or null on 404. */
   viewMetadata(folder: string, file: string): Promise<Record<string, string> | null>
   /** POST /prompt with extra_data.preview_method and, when given, Studio's own prompt_id (a canonical lowercase
@@ -113,6 +121,9 @@ export interface ComfyClient {
   deletePending(promptIds: string[]): Promise<void>
   /** Interrupts the running prompt only if it is the given one (checked against /queue first). */
   interruptIfRunning(promptId: string): Promise<boolean>
+  /** POST /free: the server lets go of the models it keeps, once nothing runs. Only ever sent to a rental, which runs
+   *  nothing but Studio's jobs. Optional like modelFolders. */
+  freeMemory?(): Promise<void>
   /** GET /view; resolves null on 404. */
   fetchFile(file: { filename: string; subfolder: string; type: string }): Promise<Uint8Array | null>
   /** POST /upload/image (and /upload/mask with original_ref). Not used in M1 pages but part of the client. */
@@ -181,7 +192,9 @@ export interface Library {
   addGrid(r: { run: TestRun; png: Uint8Array; width: number; height: number; server: LibraryItem['server'] }): Promise<LibraryItem>
   /** Any output of the job filed, or (with outputIndex) that one output. */
   has(jobId: string, outputIndex?: number): boolean
-  query(q: LibraryQuery): LibraryPage
+  /** `hideWorkflowText`: a text search passes over pictures made with a workflow. Their prompts stay on this computer, so
+   *  a search from the phone must not tell them by matching. Kept out of LibraryQuery, which comes from outside. */
+  query(q: LibraryQuery, opts?: { hideWorkflowText?: boolean }): LibraryPage
   get(id: string): LibraryItem | null
   setRating(id: string, rating: number): Promise<LibraryItem>
   setTags(id: string, tags: string[]): Promise<LibraryItem>
@@ -322,6 +335,8 @@ export interface TestServiceDeps {
   /** The LoRA list of a server (online, or the first online one). */
   loras: (serverId?: string) => Promise<LoraInfo[]>
   onTests: (tests: TestStatus[]) => void
+  /** True while the test's pictures wait for likeness scores: needsGrid stays false so the grid is drawn with them. */
+  holdGrid?: (testId: string) => boolean
   now?: () => number
   random?: () => number
 }

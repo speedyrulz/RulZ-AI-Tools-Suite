@@ -166,15 +166,18 @@ class PipedExportJob(QObject):
     _ended_q = Signal(bool, str)
 
     def __init__(self, info: VideoInfo, start: float, end: float, out_path: str, s: ExportSettings,
-                 parent=None):
+                 parent=None, start_number: int | None = None):
+        """start_number: write every frame as a numbered PNG instead of a clip (out_path is then
+        export.frames_pattern); the frames are RGB, decoded on the CPU, at the source's own rate."""
         super().__init__(parent)
         rx: RepairExport = s.repair
         self.repair = rx
         # 4:2:0 planes straight through when the corrections allow it and the encoder's crop is
         # on whole chroma samples (its crop filter would round an odd offset on yuv420p)
-        self.yuv = rx.yuv_ok() and not (s.crop and any(v % 2 for v in s.crop))
+        self.yuv = (start_number is None and rx.yuv_ok()
+                    and not (s.crop and any(v % 2 for v in s.crop)))
         self.attempts = build_piped_commands(info, start, end, out_path, s, rx.base_rotation, rx.base_flip,
-                                             rx.in_size, rx.out_size, self.yuv)
+                                             rx.in_size, rx.out_size, self.yuv, start_number)
         self.cmd = self.attempts[0]
         self.cwd = command_cwd(s)
         try:

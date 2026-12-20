@@ -12,7 +12,9 @@ so each scene can be marked or listed with one key. A
 silence around the playhead while you place In and Out. The
 [Distortion repair](#distortion-repair) window brings the lens, perspective and
 horizon corrections of RulZ Image Distortion Repair to every clip and frame you
-export.
+export. Recordings joined into one .ts, .m2ts, .mpg or .vob file (their clock
+jumps at the join) are found when the video opens, and the app offers a fixed
+copy (stream copy into MKV, next to the original) with one continuous clock.
 
 | Dark | Light |
 | --- | --- |
@@ -77,6 +79,7 @@ python -m venv .venv
 | Mark In             |        | I             |
 | Mark Out            |        | O             |
 | Export              |        | Ctrl+E        |
+| Every frame of the selection as PNG | Frames as PNG | Ctrl+P |
 | Preferences         |        | Ctrl+,        |
 | Quick export        |        | Ctrl+Shift+E  |
 | Add selection to the clip list | | A        |
@@ -133,6 +136,43 @@ Non-square-pixel video (HDV 1440×1080, DVD) is shown, cropped and saved in
 its stored pixels, so it looks horizontally squeezed; re-encoded exports keep
 the source's pixel aspect flag, except distortion-repair exports, which come
 out with square pixels (squeezed the same way).
+
+## Saving every frame of a clip
+
+Select a clip (In/Out marks, a lone mark, or the fixed-length box) and press
+**Ctrl+P** (or the "Frames as PNG" button, or File → "Save every frame as
+PNG…") to write every frame of it as a PNG. In the clip list, right-click clips
+and choose "Export frames as PNG" to do the same for each of them.
+
+- **What is written**: one PNG per source frame from In (included) to Out (not
+  included), nothing dropped and nothing repeated. There is no frame-rate
+  change, so Quick export's 24 fps default does not apply here; variable-rate
+  video gives each frame it really has, in order.
+- **Where**: a new folder in the output folder per clip, named
+  `<video name>_<In timecode>_f<In frame>_frames` (with `_repair` and `_crop`
+  added when those are on; an existing folder gets `_1`, `_2`, ... instead of
+  being reused). The files in it are `<video name>_f000030.png`, numbered by
+  each frame's place in the video, so a clip from frame 30 starts at `f000030`.
+  In variable-frame-rate video the files are numbered one after another from
+  that first number, so later names can differ from the S key's (which counts
+  by time), and the frame count asked about is an estimate. The colours are the ones the S key's PNG has.
+- **Picture settings**: the same as a clip export: rotation, flip, crop,
+  "Scale to" size, colour match and distortion repair. From the button or
+  Ctrl+P they are the ones set now; from the clip list, each clip's own.
+- **Before it starts** the app asks, showing the number of frames, a rough
+  disk size (PNG files of long clips or 4K video can take many gigabytes, and a
+  warning appears when the drive does not have the room) and the folder name.
+  Cancel there and nothing happens.
+- **While it runs**, the status bar shows a progress bar and **Cancel**, as for
+  Quick export; one export runs at a time, so Quick export and Export list wait
+  (and the other way round). Cancelling, a failure, or closing the app removes
+  the PNG files that clip had written (only those, and the folder if it is then
+  empty); folders of clips that were already finished are kept. When several
+  clips run and one fails, the rest still run and a message at the end shows
+  the first failure.
+- **Speed**: the video is decoded on the CPU, not the graphics card. A clip
+  with distortion repair is slower, because every frame goes through the
+  repair in Python before it is written.
 
 ## Rotation and flip
 
@@ -382,6 +422,11 @@ each export before marking the next.
   it; exported files are never deleted. Right-click a clip for "Export again",
   which puts a saved or failed clip back in line. Adding a selection that is
   already listed does not list it twice (a saved one is queued again).
+- Right-click one or more clips and choose **Export frames as PNG** to write
+  every frame of each as PNG files (see "Saving every frame of a clip"), one
+  after another, each with its own stored rotation, flip, crop, scale, colour
+  match and repair. This does not change the clips' status: that is about the
+  clip file, and nothing is exported to it.
 - The list belongs to the video and is saved as you go: open the video again,
   also after restarting the app, and its clips are back with their status.
   Lists are kept per user in `%LOCALAPPDATA%\SimpleCut\clip-lists` (beside the
@@ -513,9 +558,16 @@ path; that file is used instead.
 - If In and Out are both keyframes (or the start/end of the file), the export
   dialog offers **Lossless**: all streams are stream-copied with no
   re-encoding, into the same container type as the source. Cuts land exactly
-  on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV and AVI. HEVC encoded with
-  open GOPs (x265's default) can lose the last few frames before Out, because
-  the frames just before a keyframe there depend on that keyframe.
+  on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV and AVI, with one
+  exception. In video with open GOPs (HEVC from x265 by default, MPEG-2, some
+  H.264) the last few frames before a keyframe can't be shown without that
+  keyframe, so when Out is on such a keyframe it has to stay in the file. In
+  MP4 and MOV (also M4V and 3GP) it is hidden, and the clip plays exactly from
+  In to Out. The other types can't hide a frame, so the clip ends with one
+  extra frame, the one at Out; the export dialog and the "Saved" message say
+  so. (An AVI doesn't store when each frame is shown, so for H.264 and HEVC in
+  an AVI the app works that out from the video with ffmpeg. An ffmpeg too old
+  for that, which for HEVC can be a version 6, still loses those frames.)
   When the output can't hold one of the source's tracks (ASS subtitles saved
   as .mp4, an iPhone metadata track), the cut is retried with only the video
   and audio, and the "Saved" message says so.
@@ -527,7 +579,9 @@ path; that file is used instead.
   (lower = better; default 18, 18–24 is typical).
 - The export dialog suggests a file name that is not taken yet, asks before
   replacing an existing file, and refuses to write over the source video
-  (also when the path differs only in letter case).
+  (also when the path differs only in letter case). The clip is written as
+  `<name>.partial<ext>` first and only replaces the existing file once it is
+  complete, so Cancel or a failed export leaves the old file as it was.
 - The NVENC options also include a **Frame rate** box, which defaults to
   **24**. "Same as source" keeps the original timing; picking or typing a rate
   (24, 30, 60, 24000/1001, 48, ...) resamples the clip by duplicating or
@@ -568,6 +622,8 @@ clips exported before this fix, this repairs one without touching the video:
 - `simplecut/timeline.py` — timeline widget (marks, fixed-length box)
 - `simplecut/cropview.py` — video preview with interactive crop box
 - `simplecut/export.py` — ffmpeg command builder + async job
+- `simplecut/joins.py` — joined recordings: finding the parts of a file and the
+  copy with one continuous clock
 - `simplecut/scenes.py` — scene-cut detection: the scan, picking cuts, storage
 - `simplecut/waveform.py` — the sound waveform: reading the envelope, its
   storage and the strip under the timeline

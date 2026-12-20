@@ -3,14 +3,20 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
+                           QShortcut)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+                               QWidget)
 
 from .. import config
 from ..db import Photo
+from ..imaging import local_datetime
+from ..video import clock
 from . import theme
 from .tilegrid import Section, Tile
 
@@ -27,6 +33,14 @@ def button(text: str = "", icon: str | None = None, *, primary=False, flat=False
     if tooltip:
         b.setToolTip(tooltip)
     return b
+
+
+def menu_action(menu, icon_name: str, text: str, slot=None, token: str = "text", size: int = 20):
+    """A menu entry whose icon follows the theme: a plain theme.icon() keeps its colour after a Dark/Light switch."""
+    a = menu.addAction(theme.icon(icon_name, theme.C[token], size), text, slot) if slot is not None \
+        else menu.addAction(theme.icon(icon_name, theme.C[token], size), text)
+    a.setProperty("_rulzThemeIcon", f"{icon_name}|{token}|{size}")  # theme.retheme_widgets() reads this
+    return a
 
 
 def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
@@ -54,6 +68,10 @@ class SelectionBar(QFrame):
         self.close_btn.setToolTip("Clear selection (Esc)")
         self.close_btn.setCursor(Qt.PointingHandCursor)
         self.close_btn.clicked.connect(self.cleared.emit)
+        # Esc works wherever the focus is while the bar is shown (after a click on one of its buttons the
+        # focus is on that button, not the grid). A shortcut of a hidden widget never fires.
+        self._esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self._esc.activated.connect(self.cleared.emit)
         self.text = QLabel()
         lay.addWidget(self.close_btn)
         lay.addWidget(self.text)
@@ -85,21 +103,23 @@ class Segmented(QFrame):
         self.group = QButtonGroup(self)
         self.buttons: list[QPushButton] = []
         for i, text in enumerate(labels):
-            b = QPushButton(text)
+            b = QPushButton()
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
-            # The checked segment is bold: size for that, or a longer label is clipped when picked.
-            bold = b.font()
-            bold.setWeight(QFont.DemiBold)
-            b.setMinimumWidth(QFontMetrics(bold).horizontalAdvance(text) + 40)
             self.group.addButton(b, i)
             lay.addWidget(b)
             self.buttons.append(b)
+            self.set_text(i, text)
         self.buttons[0].setChecked(True)
         self.group.idClicked.connect(self.changed.emit)
 
     def set_text(self, i: int, text: str) -> None:
-        self.buttons[i].setText(text)
+        b = self.buttons[i]
+        b.setText(text)
+        # The checked segment is bold: size for that, or a longer label is clipped when picked.
+        bold = b.font()
+        bold.setWeight(QFont.DemiBold)
+        b.setMinimumWidth(QFontMetrics(bold).horizontalAdvance(text) + 40)
 
     def current(self) -> int:
         return self.group.checkedId()
@@ -139,30 +159,47 @@ def face_image(face_id: int | None) -> str:
 
 
 def photo_tile(ph: Photo) -> Tile:
-    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph)
+    if ph.is_video:  # no fallback to the file: it is not a picture. The scan makes the thumbnail.
+        return Tile(key=ph.id, image=config.thumb_file(ph.id), data=ph, fav=ph.favorite, video=True,
+                    length=clock(ph.duration_ms) or None)
+    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
 
 
-def month_sections(photos: list[Photo]) -> list[Section]:
+def month_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
+    """Photos (newest first) grouped by the month they were taken: "June 2019"."""
+    return _dated_sections(photos, make_tile, "%B %Y", lambda dt: (dt.year, dt.month))
+
+
+def year_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
+    """Photos (newest first) grouped by the year they were taken: "2019"."""
+    return _dated_sections(photos, make_tile, "%Y", lambda dt: dt.year)
+
+
+def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Section]:
     sections: list[Section] = []
+    videos: list[int] = []  # how many of each section's
     current = None
-    labels: dict[tuple[int, int], str] = {}  # strftime is slow; format each month once
+    labels: dict = {}  # strftime is slow; format each group once
     for ph in photos:
         try:
-            dt = datetime.fromtimestamp(ph.taken_at) if ph.taken_at else None
+            dt = local_datetime(ph.taken_at) if ph.taken_at else None
         except (OSError, OverflowError, ValueError):
             dt = None
         if dt is None:
             key = "Unknown date"
         else:
-            key = labels.get((dt.year, dt.month))
+            g = group(dt)
+            key = labels.get(g)
             if key is None:
-                key = labels[(dt.year, dt.month)] = dt.strftime("%B %Y")
+                key = labels[g] = dt.strftime(fmt)
         if key != current:
             sections.append(Section(key))
+            videos.append(0)
             current = key
-        sections[-1].tiles.append(photo_tile(ph))
-    for s in sections:
-        s.subtitle = f"{len(s.tiles):,} photo{'s' if len(s.tiles) != 1 else ''}"
+        sections[-1].tiles.append(make_tile(ph))
+        videos[-1] += ph.is_video
+    for s, n in zip(sections, videos):
+        s.subtitle = media_count(len(s.tiles), n)
     return sections
 
 
@@ -172,6 +209,24 @@ def plural(n: int, word: str) -> str:
     return f"{n:,} {'people' if word == 'person' else word + 's'}"
 
 
+def media_count(n: int, videos: int = 0) -> str:
+    """"1,204 photos"; with videos among the ``n`` items: "1,166 photos and 38 videos"."""
+    if not videos:
+        return plural(n, "photo")
+    return plural(videos, "video") if videos >= n else f"{plural(n - videos, 'photo')} and {plural(videos, 'video')}"
+
+
+def item_count(n: int, has_videos: bool) -> str:
+    """"12 photos", or "12 items" in a library that has videos (a count there includes them)."""
+    return plural(n, "item" if has_videos else "photo")
+
+
+def ctx_items(ctx, n: int) -> str:
+    """``item_count`` for a page that has the main window (or a stand-in without the question) as ``ctx``."""
+    asks = getattr(ctx, "has_videos", None)
+    return item_count(n, bool(asks()) if asks else False)
+
+
 def show_in_explorer(path: str) -> None:
     if os.path.exists(path):
         subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
@@ -179,11 +234,83 @@ def show_in_explorer(path: str) -> None:
         os.startfile(os.path.dirname(path))
 
 
+def launcher_env(environ=None, frozen: bool | None = None, bundle: str | None = None) -> dict:
+    """The environment a program that this app starts for Send to gets. In the packaged app (PyInstaller) the process
+    environment carries the bundle's own variables (`_MEIPASS2`, `_PYI_*`) and its folders on PATH; none of that is
+    handed on, so the program that opens the launcher never looks for DLLs or Python files in this app's bundle. A
+    source run hands on its environment as it is."""
+    env = dict(os.environ if environ is None else environ)
+    if getattr(sys, "frozen", False) if frozen is None else frozen:
+        for key in [k for k in env if k.upper() == "_MEIPASS2" or k.upper().startswith("_PYI_")]:
+            del env[key]
+        ours = {os.path.normcase(os.path.abspath(x)) for x in (
+            bundle if bundle is not None else getattr(sys, "_MEIPASS", None), os.path.dirname(sys.executable)) if x}
+        for key in [k for k in env if k.upper() == "PATH"]:
+            keep = [d for d in env[key].split(os.pathsep)
+                    if d and not any(os.path.normcase(os.path.abspath(d)) == o
+                                     or os.path.normcase(os.path.abspath(d)).startswith(o + os.sep) for o in ours)]
+            env[key] = os.pathsep.join(keep)
+    return env
+
+
+def _set_dll_directory(path) -> None:
+    """Win32 SetDllDirectoryW (None resets it). Does nothing off Windows."""
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.SetDllDirectoryW(path)
+
+
+def run_explorer(link, popen=None, set_dll_directory=None) -> None:
+    """Open the launcher's shortcut through Explorer, never the launcher itself (a launcher started by this app would be
+    its child, and quitting the app could end the launcher and everything the launcher started). Explorer gets the
+    cleaned environment and the Windows folder as its working folder, not this app's bundle. In the packaged app
+    PyInstaller's bootloader has set the process's DLL search folder to the bundle, and programs it starts inherit
+    that; it is reset for the moment of the start and put back at once (PyInstaller's own advice for subprocesses)."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
+    explorer = Path(root) / "explorer.exe"
+    if sys.platform != "win32" or not root or not explorer.is_file():
+        raise OSError("explorer.exe not found")
+    flags = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW
+    bundle = getattr(sys, "_MEIPASS", None) if getattr(sys, "frozen", False) else None
+    dll = set_dll_directory or _set_dll_directory
+    if bundle:
+        dll(None)
+    try:
+        (popen or subprocess.Popen)([str(explorer), str(link)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags,
+                                    env=launcher_env(), cwd=root)
+    finally:
+        if bundle:
+            dll(bundle)
+
+
+def start_explorer(link) -> None:
+    """What Send to uses to open the launcher's shortcut (the tests replace this, and the window can be given its own)."""
+    run_explorer(link)
+
+
 def open_default(path: str) -> None:
     try:
         os.startfile(path)
     except OSError:
         pass
+
+
+def h_scroll(content: QWidget, height: int) -> QScrollArea:
+    """A strip that scrolls sideways (the theme hides horizontal scroll bars; this one keeps a thin one)."""
+    area = QScrollArea()
+    area.setWidget(content)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setFixedHeight(height)
+    area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    theme.set_style(area, "QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget "
+                          "{ background: transparent; } QScrollBar:horizontal { height: 8px; margin: 0 2px; } "
+                          "QScrollBar::handle:horizontal { background: %(border_strong)s; border-radius: 4px; "
+                          "min-width: 40px; } QScrollBar::handle:horizontal:hover { background: %(muted)s; }")
+    return area
 
 
 def hline() -> QFrame:

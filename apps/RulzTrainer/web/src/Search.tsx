@@ -56,7 +56,7 @@ export function useSearchKey(): void {
   }, [])
 }
 
-/** The top bar's search box: a field that opens the search (desktop), and a button for a phone. */
+/** The rail's search box: a field that opens the search (desktop), and a button for a phone's top bar. */
 export function SearchLauncher() {
   return (
     <>
@@ -184,7 +184,7 @@ function Palette() {
             className="sr__input"
             data-autofocus
             role="combobox"
-            aria-expanded="true"
+            aria-expanded={flat.length > 0}
             aria-controls={`${uid}-list`}
             aria-activedescendant={active ? optId(active) : undefined}
             aria-label="Search settings, runs, pages and help"
@@ -197,7 +197,7 @@ function Palette() {
           />
           <button type="button" className="rz-iconbtn" aria-label="Close search" onClick={closeSearch}><I.X className="rz-icon" aria-hidden /></button>
         </div>
-        <div className="sr__list" id={`${uid}-list`} role="listbox" aria-label="Results" ref={list}>
+        <div className="sr__list" id={`${uid}-list`} role="listbox" aria-label="Results" ref={list} hidden={flat.length === 0}>
           {groups.map((g) => (
             <div key={g.group} role="group" aria-label={g.group} className="sr__group">
               <div className="sr__gh" aria-hidden>{g.group}</div>
@@ -221,8 +221,8 @@ function Palette() {
               })}
             </div>
           ))}
-          {flat.length === 0 && <p className="sr__none" role="status">{q.trim() ? 'Nothing matches that.' : 'Type to search.'}</p>}
         </div>
+        {flat.length === 0 && <p className="sr__none" role="status">{q.trim() ? 'Nothing matches that.' : 'Type to search.'}</p>}
         <p className="sr__foot rz-faint">Search only takes you there: it never starts or changes anything.</p>
       </div>
     </div>

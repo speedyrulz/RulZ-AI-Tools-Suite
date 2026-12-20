@@ -79,7 +79,7 @@ describe('every page renders with the fake API', () => {
   })
   it('Settings', () => {
     const out = html(SettingsPage)
-    for (const text of ['Studio never starts or stops a server', 'Library folder', 'Rebuild index', 'Memory safety', 'RAM margin', 'Dark', 'Light', 'RulZ Studio 0.1.0']) {
+    for (const text of ['RulZ Render never starts or stops a server', 'Library folder', 'Rebuild index', 'Memory safety', 'RAM margin', 'Dark', 'Light', 'RulZ Render 0.1.0']) {
       expect(out).toContain(text)
     }
   })

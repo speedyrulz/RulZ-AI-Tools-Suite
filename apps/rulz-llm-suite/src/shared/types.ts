@@ -1,6 +1,11 @@
 // Types shared by the main process, the preload bridge and the renderer.
 import type { CloudModelTag } from './cloud'
+import type { EngineBuildRecord } from './engineUpdate'
 import type { RemoteHost } from './remote'
+import type { WebToolSettings } from './web'
+import type { PythonToolSettings } from './python'
+import type { RagSettings, RagSource } from './rag'
+import type { VoiceSettings } from './voice'
 
 export type Theme = 'dark' | 'light' | 'system'
 
@@ -19,13 +24,26 @@ export interface LoadConfig {
    * weights stay on the GPU. 'all' = --cpu-moe, a number N = --n-cpu-moe N (experts of the first N layers).
    */
   cpuMoe: 'off' | 'all' | number
+  /**
+   * Automatic GPU cache for the experts (--moe-cache-fit): the experts stay in RAM and the free VRAM holds the ones used
+   * most. While it is on, cpuMoe is not used for the launch. Only llama.cpp builds of the fork have it.
+   */
+  moeCache: boolean
+  /**
+   * With the automatic GPU cache: start it with the experts it held when the model was last unloaded (--moe-cache-file),
+   * so the first replies do not have to fill it again. Only newer builds of the fork have it (0.88.0).
+   */
+  moeCacheKeep: boolean
   /** Custom tensor placement rules (--override-tensor), one "pattern=buffer" per line, e.g. "exps=CPU". */
   overrideTensors: string
-  splitMode: 'auto' | 'single' | 'custom'
-  /** GPU index used when splitMode is 'single'. */
+  /** 'fill' = put as many layers as fit on GPU `mainGpu` (up to fillLimitGb), then the rest on the other GPUs, then in RAM. */
+  splitMode: 'auto' | 'single' | 'custom' | 'fill'
+  /** GPU index used when splitMode is 'single', and the one filled first when it is 'fill'. */
   mainGpu: number
   /** Proportions per GPU when splitMode is 'custom', e.g. "3,1". */
   tensorSplit: string
+  /** Most VRAM, in GB (1024^3 bytes), the model may use on GPU `mainGpu` when splitMode is 'fill'; null = as much as is safely free. */
+  fillLimitGb: number | null
   flashAttention: 'auto' | 'on' | 'off'
   cacheTypeK: KvCacheType
   cacheTypeV: KvCacheType
@@ -52,10 +70,14 @@ export interface LoadConfig {
   draftSampling: 'auto' | 'greedy' | 'probabilistic'
   /** Where the draft head runs (--spec-draft-ngl): 'gpu' = all layers, 'cpu' = none. */
   draftGpu: 'auto' | 'gpu' | 'cpu'
+  /** Copy longer passages that already appeared in the chat (--spec-type ngram-suffix), also without a draft. Only builds of the fork have it. */
+  ngramSuffix: boolean
   draftCacheTypeK: KvCacheType
   draftCacheTypeV: KvCacheType
   seed: number | null
   chatTemplateFile: string
+  /** The llama.cpp build to load with: the folder of its llama-server (0.73.0). '' = the app's engine (Settings). Never used on a rental. */
+  engineDir: string
   /** The model's thinking default (--reasoning on/off); 'auto' = the template's own. Requests that set it themselves win. */
   thinking: 'auto' | 'on' | 'off'
   /** Server-wide reasoning effort (--reasoning-effort); 'default' = none. Not sent while thinking is 'off'. */
@@ -169,6 +191,16 @@ export interface AppSettings {
   /** False until the user picks a look in the first-run "Choose your look" dialog (or changes the theme). */
   themeChosen: boolean
   unloadPreviousOnLoad: boolean
+  /** Compare the models with their Hugging Face repositories once a day (0.71.0). Off by default: it tells the Hub which repositories you have. */
+  checkModelUpdates: boolean
+  /** The built-in web_search and fetch_url tools (0.77.0). Off by default: they send text to the internet. */
+  web: WebToolSettings
+  /** The built-in run_python tool (0.78.0): Python in a sandbox. Off by default. */
+  python: PythonToolSettings
+  /** Document folders (0.80.0): the embedding model and how many chunks a message gets. */
+  rag: RagSettings
+  /** Voice in and out (0.81.0). */
+  voice: VoiceSettings
   defaultLoadConfig: LoadConfig
   defaultSampling: SamplingParams
   defaultSystemPrompt: string
@@ -208,11 +240,33 @@ export interface AppSettings {
   toolBudgetTokens: number
   /** Send older tool results shortened to their beginning and end. */
   compactToolResults: boolean
-  /** How many of the most recent tool results are always sent in full. */
+  /** At least this many of the most recent tool results are sent in full (older ones are shortened in batches). */
   keepFullToolResults: number
   apiServer: ApiServerSettings
+  /** Fast resume: llama-server keeps the processed long prompts of models on this PC on disk between loads. */
+  promptCache: PromptCacheSettings
   /** Reverse engineering mode. */
   re: ReSettings
+  /** Builds the llama.cpp updater made (src/main/engine/updater.ts); main only, never set by the window. */
+  engineBuilds: EngineBuildRecord[]
+  /** The llama-server folder Switch back returns to ('' = none); main only. */
+  previousEngineDir: string
+}
+
+export interface PromptCacheSettings {
+  enabled: boolean
+  /** Size limit of the saved files; the least recently used go first. */
+  maxGB: number
+}
+
+/** Fast resume, for the Settings page. */
+export interface PromptCacheStatus {
+  /** Where the files are. */
+  folder: string
+  bytes: number
+  files: number
+  /** Whether the llama.cpp build in use has a disk prompt cache; 'unknown' when there is none or it did not answer. */
+  engine: 'yes' | 'no' | 'unknown'
 }
 
 // ---------- Reverse engineering mode ----------
@@ -451,6 +505,15 @@ export interface ApiServerSettings {
    * "claude-sonnet-…"), answer with the loaded model or the default model instead of a 404.
    */
   unknownModelFallback: boolean
+  /**
+   * When a request's model would not fit in GPU memory and unloading idle models would make it fit, unload them and
+   * load (true); otherwise the request is refused with 409 model_wont_fit. Absent = off.
+   */
+  autoUnloadIdle?: boolean
+  /**
+   * Limit a reply's thinking so that part of its token limit is left for the answer (requestFixes.ts). Absent = on.
+   */
+  answerRoom?: boolean
 }
 
 export interface ApiServerStatus {
@@ -479,6 +542,8 @@ export interface ApiRequestLog {
   completionTokens?: number
   tokensPerSecond?: number
   error?: string
+  /** What the server changed in the request before the model got it, in plain words (documents read, for one). */
+  notes?: string[]
   /** 'loading' while the server waits for a model to load. */
   phase?: 'loading' | 'running' | 'done'
 }
@@ -501,6 +566,10 @@ export interface ToolRequest {
   practice?: boolean
   /** RE sessions with skills on: offer the rulz__load_skill tool. */
   skills?: boolean
+  /** Dynamic mode: the tool budget in tokens. Models run by llama-server keep tools loaded later out of the list at the start, and this limits what is put back there when a step is trimmed. */
+  budget?: number
+  /** Set by the chat service for models run by llama-server: tools loaded later are described in the load result, and the note says so. */
+  describing?: boolean
 }
 
 /** Where the built-in write_file and read_file tools may work (clone sessions only). */
@@ -602,6 +671,13 @@ export interface GgufInfo {
   slidingWindowFraction?: number
   /** Per-layer sliding-window flags (true = sliding window) when the GGUF lists them; the loop layout needs them per layer. */
   slidingWindowPattern?: boolean[]
+  /**
+   * Hybrid models (Qwen4, Qwen3.5, Qwen3-Next, ...): true for a layer with linear attention, which keeps a small fixed state
+   * instead of a KV cache that grows with the context. `headCountKv` is then the one of the other layers. Unset when every layer has a KV cache.
+   */
+  recurrentLayers?: boolean[]
+  /** Qwen4: elements per token the sparse-attention index caches for every layer with a KV cache, on top of it. */
+  indexerCacheLength?: number
   /** Output vocabulary size (<arch>.vocab_size); sizes the logits scratch buffer of Inkling models. */
   vocabSize?: number
   /** inkling2_loop: layers [start, end) are run `count` times; llama.cpp keeps a KV cache slot for every pass. */
@@ -685,10 +761,14 @@ export interface ModelEntry {
   files: string[]
   sizeBytes: number
   mmproj?: SidecarFile
+  /** A per-layer embedding (PLE) file in the same folder that the model needs to load (llama-server --ple). */
+  ple?: SidecarFile
   /** The draft used by default: built-in MTP layers, or else the separate draft file. */
   draft?: SidecarFile
   /** A separate draft file in the same folder, even when built-in layers are preferred. */
   draftSidecar?: SidecarFile
+  /** Every separate draft file in the models folder, also in folders without a model; the same list on each model. */
+  libraryDrafts?: SidecarFile[]
   info: GgufInfo | null
   error?: string
   modifiedAt: number
@@ -724,6 +804,33 @@ export interface MemoryEstimate {
   scratch?: ScratchEstimate
   /** Inkling loop models: the --tensor-split LLM Suite passes so the weights land as the settings say. */
   loopSplit?: LoopSplitInfo
+  /** The automatic GPU cache is part of this load: the rest of the free VRAM becomes the cache (the numbers are for the base placement). */
+  moeCache?: boolean
+  /** "Fill one GPU first": where the layers went (absent in the other modes, and when the load behaves like Auto). */
+  fill?: FillEstimate
+}
+
+/** What "Fill one GPU first" worked out for this load, for the form and the estimate view. */
+export interface FillEstimate {
+  /** The GPU filled first (its index). */
+  mainGpu: number
+  /** Layers on each GPU in device order (an Inkling loop model counts its physical layers). */
+  gpus: { index: number; name: string; layers: number }[]
+  /** Layers that run on the CPU, out of `layers`. */
+  cpuLayers: number
+  /** Layers of the model, the output layer included. */
+  layers: number
+  contextLength: number | null
+  /** The context was picked by the fill (the setting was left empty). */
+  autoContext: boolean
+  /** The most the model may use on the filled GPU: the cap, or 95% of what is free. */
+  limitBytes: number
+  /** The cap that was set, in GB; null = automatic. */
+  limitGb: number | null
+  /** Why layers are on the CPU: 'memory' = the GPUs are too full, 'cap' = only the limit on the filled GPU, 'none' = none are. */
+  spill: 'none' | 'cap' | 'memory'
+  /** The automatic GPU cache is on, but the whole model fits without it, so it loads without. */
+  cacheUnneeded?: boolean
 }
 
 export interface ScratchEstimate {
@@ -772,6 +879,17 @@ export interface EngineInfo {
   searched: string[]
 }
 
+/** A llama.cpp build a model can be pinned to (0.73.0). */
+export interface EngineBuildChoice {
+  /** The folder to store in LoadConfig.engineDir ('' = the app's engine). */
+  dir: string
+  /** 'app' = the engine set in Settings; 'updater' = a build the llama.cpp updater made; 'previous' = the build used before the last switch. */
+  source: 'app' | 'updater' | 'previous'
+  ok: boolean
+  version?: string
+  error?: string
+}
+
 export type InstanceStatus = 'loading' | 'ready' | 'stopping'
 
 export interface LoadedInstance {
@@ -789,6 +907,11 @@ export interface LoadedInstance {
   /** Actual context size reported by the server once ready. */
   contextLength: number | null
   hasVision: boolean
+  /**
+   * What the model's chat template does with effort levels, as llama-server reports it: the levels it has and the ones
+   * it refuses. Absent when the build does not say or the template has no levels.
+   */
+  effort?: { levels: string[]; rejected: string[] }
   estimate: MemoryEstimate | null
   /** Adapters this instance loaded, in llama-server id order (index = id). Empty when none. */
   adapters: InstanceAdapter[]
@@ -798,6 +921,30 @@ export interface LoadedInstance {
   reconnecting?: boolean
   /** A connected OpenRouter model: no process, no port (0), no GPU; requests go through InstanceManager.fetch. */
   cloud?: { provider: 'openrouter'; free: boolean }
+  /** The automatic GPU cache of this server; absent when the load has none. */
+  moeCache?: MoeCacheInfo
+}
+
+/** What a server says about its MoE GPU cache (GET /moe-cache). 'released' = its VRAM was given back. */
+export interface MoeCacheInfo {
+  state: 'active' | 'released'
+  configuredMiB: number
+  reclaimedMiB: number
+}
+
+/** The answer of instances:moeCache. */
+export interface MoeCacheResult {
+  ok: boolean
+  moeCache: MoeCacheInfo
+  /** Why it did not work, in a sentence. */
+  error?: string
+}
+
+/** Whether the llama.cpp build in use has an option, for the load form. 'unknown' = it could not be asked. */
+export interface EngineOptionSupport {
+  moeCache: 'yes' | 'no' | 'unknown'
+  moeCacheFile: 'yes' | 'no' | 'unknown'
+  ngramSuffix: 'yes' | 'no' | 'unknown'
 }
 
 export interface InstanceErrorEvent {
@@ -805,6 +952,46 @@ export interface InstanceErrorEvent {
   error: string
   logTail: string[]
 }
+
+/** One idle model a load on this PC would unload to make room (VRAM-aware auto-unload). */
+export interface UnloadPlanItem {
+  instanceId: string
+  modelId: string
+  modelName: string
+  /** Estimated GPU memory it gives back (its own estimate, summed over its GPUs). */
+  freesBytes: number
+  /** The GPUs it runs on. */
+  gpus: number[]
+  /** When it was last used (ready or released by a request). */
+  lastUsedAt: number
+}
+
+/**
+ * The answer to a load from the window that would not fit in GPU memory while unloading some idle models would make it
+ * fit: nothing was unloaded or loaded; the window asks and loads again with the chosen LoadUnloadChoice.
+ */
+export interface LoadNeedsUnload {
+  needsUnload: true
+  modelId: string
+  modelName: string
+  unload: UnloadPlanItem[]
+  /** Asked again: the models confirmed before were no longer idle, loaded or enough. */
+  changed?: boolean
+  /** The question in one sentence (the API server's refusal says the same). */
+  message: string
+}
+
+/**
+ * How a load from the window treats a model that would not fit: 'ask' answers LoadNeedsUnload instead of loading,
+ * 'unload' unloads exactly these idle instances first (checked again in the load's turn), 'anyway' loads as before.
+ */
+/** Extra checks a window load asks main for (instances:load / instances:ensure). */
+export interface LoadGuard {
+  /** Refuse, with nothing unloaded, a load that would replace an instance something is using. */
+  refuseReloadInUse?: boolean
+}
+
+export type LoadUnloadChoice = { mode: 'ask' } | { mode: 'unload'; instanceIds: string[] } | { mode: 'anyway' }
 
 export interface GpuStat {
   index: number
@@ -863,7 +1050,104 @@ export interface ChatMessage {
   toolCalls?: ToolCall[]
   /** The user stopped this reply to add a note (Send now); the next user message carries its thinking. */
   interrupted?: boolean
+  /** The user's verdict on this assistant reply (thumbs up or down). Absent = unrated, which is what chats saved before ratings read as. */
+  rating?: 'up' | 'down'
+  /** The model's own text of this assistant reply, kept when the user first edited it (`content` is then the edited text). */
+  originalContent?: string
+  /** Replies to the same prompt that the user regenerated away before this one (oldest first, at most REPLACED_REPLIES_MAX). */
+  replacedReplies?: ReplacedReply[]
+  /** How likely each token of the reply's answer was, when the chat asked for token probabilities (Conversation.tokenProbs). */
+  tokenProbs?: TokenProb[]
+  /** The document chunks added to the message this reply answers (0.80.0), best first. */
+  ragSources?: RagSource[]
   createdAt: number
+}
+
+/** One other token the model could have picked, and its probability (0 to 1). */
+export interface TokenAlt {
+  t: string
+  p: number
+}
+
+/** One token of a reply: its text, its probability (0 to 1) and the likeliest other picks (most likely first). */
+export interface TokenProb {
+  t: string
+  p: number
+  alts?: TokenAlt[]
+}
+
+/** The most tokens one reply keeps probabilities for; a longer reply keeps the first ones. */
+export const TOKEN_PROBS_MAX = 8000
+/** How many other picks a token keeps. */
+export const TOKEN_ALTS = 5
+
+/** A reply the user regenerated away: what chat export needs to use it as the rejected side of a pair. */
+export interface ReplacedReply {
+  id: string
+  content: string
+  reasoning?: string
+  rating?: 'up' | 'down'
+  /** The reply ended on an error, was stopped, or hit the token limit, so it never counts as a rejected answer. */
+  incomplete?: boolean
+  createdAt: number
+}
+
+/** The most replaced replies one reply keeps. */
+export const REPLACED_REPLIES_MAX = 8
+
+/** What a regenerate keeps of the reply it removes (and of the ones that reply had already replaced); [] when it is not a plain text reply. */
+export function replacedRepliesOf(removed: ChatMessage | undefined): ReplacedReply[] {
+  if (!removed || removed.role !== 'assistant') return []
+  // A tool-call turn or an empty reply has no entry of its own, but what it had replaced is carried on.
+  if (removed.toolCalls?.length || (!removed.content.trim() && !removed.reasoning?.trim())) return (removed.replacedReplies ?? []).slice(-REPLACED_REPLIES_MAX)
+  const incomplete = !!removed.error || !!removed.interrupted || removed.stats?.stopReason === 'stopped' || removed.stats?.stopReason === 'length'
+  const mine: ReplacedReply = {
+    id: removed.id,
+    content: removed.content,
+    ...(removed.reasoning ? { reasoning: removed.reasoning } : {}),
+    ...(removed.rating ? { rating: removed.rating } : {}),
+    ...(incomplete ? { incomplete: true } : {}),
+    createdAt: removed.createdAt
+  }
+  return [...(removed.replacedReplies ?? []), mine].slice(-REPLACED_REPLIES_MAX)
+}
+
+/** The message after the user edited its text: an assistant reply keeps the model's own text the first time it changes. */
+export function editedReply(m: ChatMessage, content: string): ChatMessage {
+  const keep = m.role === 'assistant' && !m.toolCalls?.length && m.originalContent === undefined && m.content !== content
+  // The token probabilities were of the model's text; they no longer match an edited one.
+  const { tokenProbs: _probs, ...rest } = m
+  return { ...(m.content !== content ? rest : m), content, ...(keep ? { originalContent: m.content } : {}) }
+}
+
+/** Where a chat export reads its chats from. */
+export type ChatExportScope = { type: 'chat'; id: string } | { type: 'folder'; folder: string } | { type: 'all' }
+
+export interface ChatDocsExportRequest {
+  scope: ChatExportScope
+  format: 'markdown' | 'json'
+}
+
+export interface ChatDocsExportResult {
+  /** The folder the files went into. */
+  outDir: string
+  files: string[]
+  /** Chats that could not be read (id and why), left out. */
+  skipped: { id: string; reason: string }[]
+}
+
+export interface ChatTrainingExportRequest {
+  scope: ChatExportScope
+}
+
+export interface ChatTrainingExportResult {
+  outDir: string
+  /** Chats that could not be read, left out (also listed in manifest.json as `unreadable`). */
+  skipped: { id: string; reason: string }[]
+  train: number
+  pairs: number
+  chats: number
+  dropped: Record<string, number>
 }
 
 export interface Conversation {
@@ -880,6 +1164,10 @@ export interface Conversation {
   messages: ChatMessage[]
   /** Set once the user has answered (or acted on) the "context nearly full" handoff prompt. */
   handoffPrompted?: boolean
+  /** Keep each reply token's probability and its likeliest other picks (the chat's Token probabilities switch). */
+  tokenProbs?: boolean
+  /** Document folders attached to this chat (0.80.0), by id: each message gets their most relevant chunks. */
+  ragFolders?: string[]
   /** Tools the model has loaded in on-demand mode, least recently used first. */
   activeTools?: string[]
   /** Reverse-engineering session details; absent for ordinary chats. */
@@ -891,6 +1179,11 @@ export interface Conversation {
   adapters?: LoadAdapter[] | null
   /** Goes up with every save by the practice pool; a window copy with an older number is stale and is not saved. */
   poolRev?: number
+  /**
+   * Replies a regenerate removed, waiting for the new reply to the message `afterId` (saved with the chat, so a failed load or a
+   * restart keeps them). The new reply takes them as its `replacedReplies`; a later send makes them stale.
+   */
+  pendingReplaced?: { afterId: string; replies: ReplacedReply[] }
 }
 
 export interface ConversationSummary {
@@ -960,16 +1253,28 @@ export interface ChatRequest {
   /** The caller already fitted the messages to the context (Writing mode): do not trim; fail if too large. */
   prefitted?: boolean
   /**
+   * Fast resume: what this request's text belongs to ('chat:<conversation id>', 'writing:<project id>', 'compare:<id>',
+   * 'adventure:<id>', 'wbench:<run id>'), so that deleting it also deletes the saved files that may hold the text.
+   */
+  resumeKey?: string
+  /**
    * The window's model-gate token (gate:take). A window request to a model on this PC or a rental is refused without the
    * current holder's token. Main strips it before the request runs.
    */
   gateToken?: string
+  /**
+   * Ask for each answer token's probability and this many likeliest picks (1 to 20). Only a llama-server sends them
+   * (not OpenRouter), and never with tools, which llama-server does not stream probabilities for.
+   */
+  tokenProbs?: number
+  /** Document folders (0.80.0): add the chunks of these folders nearest to the last user message. */
+  rag?: { folderIds: string[] }
 }
 
 export type StreamEvent =
   | { type: 'progress'; requestId: string; processed: number; total: number }
   | { type: 'delta'; requestId: string; content?: string; reasoning?: string }
-  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[] }
+  | { type: 'done'; requestId: string; stats: GenerationStats; reasoningMs?: number; toolCalls?: WireToolCall[]; tokenProbs?: TokenProb[]; ragSources?: RagSource[] }
   /** `transport`: the server could not be reached or the connection broke; says nothing about the model. */
   /** `fatal`: the same request would fail again (spending limit, key, credits), so a batch run stops. */
   | { type: 'error'; requestId: string; error: string; stats?: GenerationStats; transport?: boolean; fatal?: boolean }

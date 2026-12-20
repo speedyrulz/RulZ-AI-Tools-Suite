@@ -121,8 +121,13 @@ export interface LoadSettings {
   cacheTypeV: KvCacheType
   parallel: number
   /** GPU split; missing from RulZ LLM Suite before 0.3.7. */
-  splitMode?: 'auto' | 'single' | 'custom'
+  /** 'fill' (RulZ LLM Suite 0.83.0) = as many layers as fit on GPU `mainGpu` (up to fillLimitGb), then the other GPUs, then system RAM. */
+  splitMode?: 'auto' | 'single' | 'custom' | 'fill'
+  /** The GPU used when splitMode is 'single', and the one filled first when it is 'fill'. */
   mainGpu?: number
+  /** Most VRAM in GB (0.5 to 1024) on GPU `mainGpu` when splitMode is 'fill'; null = automatic.
+   *  Missing from RulZ LLM Suite before 0.83.0, which doesn't know 'fill'. */
+  fillLimitGb?: number | null
   /** Proportions per GPU when splitMode is 'custom', e.g. "60,40". */
   tensorSplit?: string
   useDraft: boolean
@@ -164,6 +169,24 @@ export interface LoadEstimate {
   totalBytes: number
   verdict: 'fits' | 'partial' | 'tight' | 'unknown'
   perGpu: { index: number; name: string; share: number; bytes: number; freeBytes: number; totalBytes: number }[]
+  /** Where the layers go when splitMode is 'fill'; missing when the load behaves like the automatic split. */
+  fill?: FillEstimate
+  /** The automatic GPU cache for experts is part of this load (RulZ LLM Suite's own setting). */
+  moeCache?: boolean
+}
+
+/** What "Fill GPU n first" came to, as RulZ LLM Suite 0.83.0 reports it. */
+export interface FillEstimate {
+  gpus: { index: number; layers: number }[]
+  /** Layers that run from system RAM. */
+  cpuLayers: number
+  contextLength: number | null
+  /** The context was picked to fit (the setting was left empty). */
+  autoContext: boolean
+  /** Why layers are in system RAM: the GPUs are full, or only the limit on the filled GPU. */
+  spill: 'none' | 'cap' | 'memory'
+  /** The automatic GPU cache is on, but the whole model fits without it. */
+  cacheUnneeded?: boolean
 }
 
 export interface ModelLoadInfo {
@@ -229,6 +252,11 @@ export interface ProjectInfo {
   path: string
   name: string
   lastOpened: number
+  /**
+   * Opened or created on this computer at least once (not only from the phone). Only such projects can be
+   * browsed from the phone. Missing on entries written before this existed: they count as opened here.
+   */
+  openedHere?: boolean
 }
 
 export type StepStatus = 'running' | 'done' | 'error' | 'waiting' | 'refused' | 'skipped'
@@ -276,6 +304,13 @@ export type TimelineItem =
       taskId?: string
       /** A file to show with a "Show in folder" button (e.g. the packaged app). */
       reveal?: string
+      /**
+       * Set on the notice of a "Check my app" task that found problems, and on the results notice of saved checks that found
+       * broken ones: it gets a "Fix these" button (channel `run:fixCheck`, with `taskId`).
+       */
+      fixCheck?: boolean
+      /** Set on a saved-checks results notice with broken checks: it gets a "This changed on purpose" button (channel `checks:changedOnPurpose`, with `taskId`). */
+      changedOnPurpose?: boolean
     }
 
 /** How much of the model's context the conversation uses (the "Memory" meter). */
@@ -322,7 +357,7 @@ export interface TaskRecord {
   snapshot?: { kind: 'git'; commit: string } | { kind: 'copy'; dir: string }
   undone?: boolean
   /** What the model was asked when it differs from the shown request (a button's task), for running it again. */
-  request?: { text: string; howToRun?: boolean; share?: boolean; attachments?: string[] }
+  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[] }
   /** Set for a reverse-engineering task (from the RE panel). */
   re?: ReTaskInfo
   steps: Step[]
@@ -370,6 +405,8 @@ export interface ApprovalRequest {
   risk?: string
   /** The exact command or file under "Show details". */
   detail: string
+  /** Asked every time, so "Allow for this task" would not apply and is not offered. */
+  once?: boolean
 }
 
 export interface QuestionRequest {
@@ -384,6 +421,19 @@ export interface StuckRequest {
   kind: 'stuck'
   message: string
   reason: 'repeating' | 'errors' | 'limit'
+  /**
+   * Other models that may carry on this task ("Get help from another model", sent since 0.29.0). Missing or empty: no such
+   * choice (the step limit, practice, batch and "Check my app" tasks, or an older computer).
+   */
+  others?: StuckHelperModel[]
+}
+
+/** A model offered to carry on a stuck task. `where`: on this computer, on a rented one, or at OpenRouter (costs money). */
+export interface StuckHelperModel {
+  id: string
+  label: string
+  where: 'local' | 'rental' | 'cloud'
+  vision?: boolean
 }
 
 export type PendingPrompt = ApprovalRequest | QuestionRequest | StuckRequest
@@ -392,6 +442,8 @@ export type PromptAnswer =
   | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'deny' }
   | { kind: 'question'; text: string }
   | { kind: 'stuck'; decision: 'continue' | 'change' | 'stop'; text?: string }
+  /** Carry on this task with another of `others` (the settings model stays as it is). A rental's or OpenRouter model needs `offMachineOk: true`. */
+  | { kind: 'stuck'; decision: 'helper'; model: string; offMachineOk?: boolean }
 
 // ---------- Events from the agent ----------
 
@@ -413,7 +465,16 @@ export type AgentEvent =
   | { type: 'files'; projectPath: string; taskId: string; files: ChangedFile[] }
   | { type: 'prompt'; projectPath: string; prompt: PendingPrompt | null }
   /** `runCommand`: how to run the app after the task (sent since 0.19.0; older versions leave it out). */
-  | { type: 'task-end'; projectPath: string; task: TaskRecord; runCommand?: string | null }
+  | {
+      type: 'task-end'
+      projectPath: string
+      task: TaskRecord
+      runCommand?: string | null
+      /** The model's replies kept getting cut off, so the task ended early (sent since 0.29.0). */
+      cutOff?: true
+      /** What the saved checks run at the end of the task found, when they ran (sent since 0.29.0). */
+      checks?: { works: number; broken: number; couldNotRun: number }
+    }
   | { type: 'tasks'; projectPath: string; tasks: TaskRecord[] }
   | { type: 'context'; projectPath: string; context: ContextUsage }
   | { type: 'draft'; projectPath: string; taskId: string; draft: DraftStats }
@@ -443,6 +504,23 @@ export interface ToolServersInfo {
   configured: string[]
   /** Servers started so far (they start the first time the agent needs a tool). */
   servers: ToolServerStatus[]
+}
+
+// ---------- Saved checks ("Keep what works working") ----------
+
+/** How a saved check went: its steps ran and everything it expects was there, something failed, or it could not be run at all. */
+export type CheckResultKind = 'works' | 'broken' | 'could-not-run'
+
+/** A saved check as the Checks dialog lists it (this computer only; the phone gets only the results notices). */
+export interface SavedCheckInfo {
+  id: string
+  name: string
+  /** The page as stored: a path on the app's server ("/", "/cart?x=1") or an HTML file in the project. */
+  page: string
+  pageKind: 'file' | 'server'
+  steps: number
+  createdAt: number
+  last?: { at: number; result: CheckResultKind; detail: string }
 }
 
 // ---------- Run my app ----------
@@ -484,14 +562,23 @@ export interface WireToolCall {
   function: { name: string; arguments: string }
 }
 
+/**
+ * A piece of a message that has pictures. A picture is only a marker here (the id of a file in the attachment store, never
+ * the bytes); the app turns it into the server's image format when it sends the request.
+ */
+export type ContentPart = { type: 'text'; text: string } | { type: 'image'; attachment: string; /** The file name, for the text that stands in for the picture when it is not sent. */ name?: string }
+
 export interface WireMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string
+  /** Text, or (user messages only) text and picture markers. */
+  content: string | ContentPart[]
   tool_calls?: WireToolCall[]
   tool_call_id?: string
   /** Kept here only, never sent: the task this message opens, and the timeline reply it holds. */
   task?: string
   item?: string
+  /** Kept here only, never sent: set on a message the app made up to carry a page screenshot. It is no request of the owner's. */
+  synthetic?: 'screenshot'
 }
 
 /** Omit that works on each member of a union separately. */
@@ -530,6 +617,31 @@ export interface RemotePairing {
 }
 
 /** One folder's subfolders, for choosing a folder from the phone. */
+/** One entry of a project folder, for the phone's Files tab. */
+export interface ProjectFileEntry {
+  name: string
+  kind: 'file' | 'folder'
+  /** Bytes, for files (not following links). */
+  size?: number
+  /** A sensitive name (keys, secrets, .env, .git, ...): shown but never opened from the phone. */
+  blocked?: true
+  /** An installed or generated folder (node_modules, .git, ...): shown but not opened. */
+  skipped?: true
+}
+
+export interface ProjectFileListing {
+  /** Relative to the project, with forward slashes ("" = the project folder). */
+  dir: string
+  entries: ProjectFileEntry[]
+  /** More entries than the list holds were left out. */
+  truncated?: true
+}
+
+export type ProjectFileContent =
+  | { path: string; size: number; kind: 'text'; text: string }
+  /** binary: not text; tooLarge: over the size limit; blocked: a sensitive file. */
+  | { path: string; size: number; kind: 'binary' | 'tooLarge' | 'blocked' }
+
 export interface FolderListing {
   /** Empty for the list of drives. */
   path: string
@@ -703,4 +815,220 @@ export interface BatchState {
   activeId: string | null
   /** A stop was asked for: 'after' finishes the task in progress first, 'now' stops it too. */
   stopping: 'after' | 'now' | null
+}
+
+// ---------- The task queue (requests that run one after another while the owner is away) ----------
+
+/**
+ * 'paused-here': the queue paused before this request started (the model check failed); it runs when the queue is
+ * started again. 'stopped': its task was stopped. 'failed': its task failed, was cut off, or broke saved checks.
+ */
+export type QueueItemStatus = 'waiting' | 'running' | 'done' | 'stopped' | 'failed' | 'paused-here'
+
+export interface QueueItem {
+  id: string
+  /** The request, as typed (at most 4,000 characters). */
+  text: string
+  status: QueueItemStatus
+  /** The task this request started, once it started. */
+  taskId?: string
+  /** Why it was stopped, failed or paused here. */
+  note?: string
+}
+
+/** 'running' also between two requests; 'paused' after a problem or the owner's Pause/Stop. */
+export type QueueRunState = 'idle' | 'running' | 'paused'
+
+export interface QueueState {
+  projectPath: string
+  items: QueueItem[]
+  state: QueueRunState
+  /** Why the queue paused, in plain words. */
+  pausedWhy?: string
+  /** Pause was pressed: the queue pauses once the running task ends. */
+  pausing?: boolean
+}
+
+// ---------- Save to GitHub (this computer only, never the phone) ----------
+
+/** The private repository a project is saved to: one the app created, under the owner's GitHub login. */
+export interface GithubRepoInfo {
+  owner: string
+  name: string
+  /** GitHub's id for the repository: a rename or a transfer keeps it, a new repository with the same name doesn't. */
+  id: number
+  /** `owner/name` exactly as GitHub said when the app created it. */
+  fullName: string
+  url: string
+  lastSavedAt?: number
+  lastCommit?: string
+}
+
+export interface GithubStatus {
+  repo: GithubRepoInfo | null
+  /** Files and folders the owner chose to leave out (paths relative to the project, forward slashes). */
+  leftOut: string[]
+}
+
+/** Something that stops a save: a secret, a file that is always left out, a file too big or outside the project. */
+export interface GithubProblem {
+  /** The file (relative path), or '' for the commit message. */
+  file: string
+  line?: number
+  /** What is wrong, in plain words ("OpenAI API key", "over 50 MB"…). */
+  what: string
+  /** For a secret: its first 4 characters, then "…". */
+  masked?: string
+}
+
+export type GithubPlan =
+  /** The first save: the owner picks the repository's name (`why` says why the last one can't be used). */
+  | { status: 'name'; login: string; proposed: string; why?: string }
+  /** Nothing is sent: `why` in plain words, and each problem (the owner can leave a file out). */
+  | { status: 'blocked'; why: string; problems: GithubProblem[] }
+  /** Nothing changed since the last save. */
+  | { status: 'nothing'; repo: GithubRepoInfo }
+  | {
+      status: 'ready'
+      /** Pass it to github:save: the save sends exactly what was checked. */
+      planId: string
+      repo: { fullName: string; isNew: boolean; url?: string }
+      files: number
+      bytes: number
+      /** Files read through for passwords and keys (every file that is sent). */
+      checked: number
+      leftOut: {
+        /** Matched the app's fixed list (.env, keys, node_modules…). */
+        fixed: string[]
+        /** Left out by the owner. */
+        owner: string[]
+        /** Folders that are git projects of their own. */
+        nested: string[]
+        /** Sent binary files of a known kind (pictures, fonts, archives…): only the text inside them was checked. */
+        binaries: string[]
+      }
+      message: string
+      /** Task titles left out of the message because they look like they hold a key. */
+      omittedTitles: number
+    }
+
+export interface GithubSaved {
+  url: string
+  fullName: string
+  commit: string
+  /** Something that went wrong but didn't stop the save (turning Actions off). */
+  warning?: string
+}
+
+// ---------- Coding practice (built-in kit of small web-page tasks, graded by the app; computer only to start) ----------
+
+export type CodingFamily = 'build' | 'fix'
+
+/** One step-and-expect check of a kit task, shaped like a saved check on a file page (see main/agent/savedChecks.ts). */
+export interface CodingKitCheck {
+  name: string
+  page: { kind: 'file'; path: string }
+  actions: { do: string; target?: string; text?: string; seconds?: number }[]
+  expectText: string[]
+  expectAbsent: string[]
+}
+
+export interface CodingKitTask {
+  id: string
+  family: CodingFamily
+  tier: 1 | 2 | 3
+  title: string
+  /** What the model is told: it names the file and every id, label and text the checks use. */
+  prompt: string
+  /** The starter folder (fix tasks), or null for an empty folder. */
+  starter: string | null
+  checks: CodingKitCheck[]
+}
+
+/** The built-in kit (resources/coding-kit/kit.json): the version never mixes in one score. */
+export interface CodingKit {
+  v: 1
+  version: string
+  tasks: CodingKitTask[]
+}
+
+/** Which tasks a run tries: every task, one family, or one task. */
+export type CodingSelection = { kind: 'all' } | { kind: 'family'; family: CodingFamily } | { kind: 'task'; taskId: string }
+
+/**
+ * 'works': every check passed. 'broken': a check failed (counted against the model). 'could-not-run': a check could
+ * not be done (the check window failed): not counted. 'error': the task could not run (the server, the connection, a
+ * rental or OpenRouter refusing): not counted. 'stopped': the owner stopped it: not counted.
+ */
+export type CodingItemStatus = 'pending' | 'running' | 'works' | 'broken' | 'could-not-run' | 'error' | 'stopped'
+
+export interface CodingItem {
+  taskId: string
+  family: CodingFamily
+  tier: number
+  /** 1 for the first try of this task in the run. */
+  attempt: number
+  status: CodingItemStatus
+  /** The practice folder (under the app's data folder); set once the item started. */
+  folder?: string
+  /** The folder was deleted by the 30-day clean-up. */
+  folderGone?: boolean
+  /** The app's key for the folder's project data (project file, Undo snapshots): deleted with the folder. */
+  projectKey?: string
+  /** The model the task really used (checked against the run's model when the task resolved it). */
+  model?: string
+  /** The project task it ran as. */
+  taskRecordId?: string
+  startedAt?: number
+  /** The model's time (the task), not the grading's. */
+  ms?: number
+  toolRounds?: number
+  /** The task was stopped at the time limit (then graded as it was). */
+  timedOut?: boolean
+  /** Per check: its name, result and what went wrong. */
+  checks?: { name: string; result: CheckResultKind; detail: string }[]
+  error?: string
+}
+
+/** What the run measured: the model and the settings it ran with. Runs with the same model, fingerprint and kit version are scored together. */
+export interface CodingIdentity {
+  model: string
+  /** A short hash of the effective coding settings (sampling incl. API override, the mode's prompt, context size, skills off). */
+  fingerprint: string
+  /** The same in words ("temperature 0.7 · top_p 0.8 · 64K context"). */
+  settings: string
+  /** The context size the model was loaded with, when known. */
+  contextSize: number | null
+  kitVersion: string
+  appVersion: string
+  rental?: boolean
+  cloud?: boolean
+}
+
+export interface CodingRun {
+  id: string
+  createdAt: number
+  finishedAt?: number
+  /** 'running' in a saved run that is not running means the app closed during it. */
+  status: 'running' | 'done' | 'stopped'
+  selection: CodingSelection
+  attempts: number
+  /** Minutes each task may take. */
+  minutesPerTask: number
+  identity: CodingIdentity
+  items: CodingItem[]
+  /** Started with the owner's yes to use a model on a rented computer or at OpenRouter. */
+  offMachineOk?: boolean
+  /** Why the run stopped by itself (the model or its settings changed, the model was refused…). */
+  stopNote?: string
+}
+
+export interface CodingState {
+  runs: CodingRun[]
+  activeId: string | null
+  stopping: 'after' | 'now' | null
+  /** The kit version on this computer (the scoreboard never mixes versions). */
+  kitVersion: string | null
+  /** Something the owner should know about the saved runs (a file of another version, left as it is). */
+  notice?: string
 }

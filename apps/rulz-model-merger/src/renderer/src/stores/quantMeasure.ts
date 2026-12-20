@@ -78,7 +78,8 @@ interface MeasureStore {
   checkPrice: () => Promise<void>
   /** Ticks or clears the spend cap shown now. */
   setCapTick: (on: boolean) => void
-  cancel: (id: string) => Promise<void>
+  /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
+  cancel: (id: string) => Promise<boolean>
   deleteCaptures: (id: string) => Promise<void>
   /** Asks vast.ai whether this job's machine is gone, and stores the answer on the job. */
   checkRental: (id: string) => Promise<void>
@@ -355,6 +356,7 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
   cancel: async (id) => {
     const job = await call('quant:cancelMeasure', id)
     if (job) set({ jobs: upsertMeasureJob(get().jobs, job) })
+    return !!job
   },
 
   deleteCaptures: async (id) => {

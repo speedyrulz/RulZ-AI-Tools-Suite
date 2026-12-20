@@ -2,6 +2,7 @@ import { copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promis
 import { join } from 'node:path'
 import { cleanAccelerator } from '@shared/accelerator'
 import { cleanOrder } from '@shared/arrange'
+import { cleanOffList } from '@shared/jobNews'
 import { CATALOG } from '@shared/catalog'
 import { cleanSeenApps, withSeen } from '@shared/seen'
 import type { InstalledInfo, Settings } from '@shared/types'
@@ -265,14 +266,20 @@ export class Store {
    * seenApps must be a usable list of ids (see cleanSeenApps); anything else is replaced by every app in the catalog.
    * trayMode and startWithWindows, when present, must be booleans (anything else is off); startWithWindows is off
    * whenever trayMode is not on. quickLaunchKey, when present, must be a usable key combination (anything else is
-   * none: null). Absent ones stay absent.
+   * none: null). Absent ones stay absent. warnIdleRentals and jobNotifications must be booleans; anything else leaves
+   * them unset (on). jobNotificationsOff keeps only the ids of apps that write job notes, each once; nothing left leaves it unset.
    * Returns true when seenApps was seeded.
    */
   private cleanSettings(): boolean {
     const s = this.settings
     if ('trayMode' in s && typeof s.trayMode !== 'boolean') s.trayMode = false
     if ('startWithWindows' in s && (typeof s.startWithWindows !== 'boolean' || s.trayMode !== true)) s.startWithWindows = false
+    if ('warnIdleRentals' in s && typeof s.warnIdleRentals !== 'boolean') delete s.warnIdleRentals
     if ('quickLaunchKey' in s) s.quickLaunchKey = cleanAccelerator(s.quickLaunchKey)
+    if ('jobNotifications' in s && typeof s.jobNotifications !== 'boolean') delete s.jobNotifications
+    const off = cleanOffList(s.jobNotificationsOff)
+    if (off) s.jobNotificationsOff = off
+    else delete s.jobNotificationsOff
     const order = cleanOrder(this.settings.installedOrder)
     if (order) this.settings.installedOrder = order
     else delete this.settings.installedOrder

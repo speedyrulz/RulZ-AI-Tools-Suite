@@ -159,11 +159,18 @@ class OptionsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._catalog: Catalog | None = None
+        self._built_catalog: Catalog | None = None   # the catalog the rows on screen were built from
         self._options: dict[str, OptionState] | None = None
-        self._rows: dict[str, OptionRow] = {}
+        self._rows: dict[str, OptionRow] = {}              # only the rows built so far
         self._row_order: list[str] = []
         self._sections: dict[str, CollapsibleSection] = {}
-        self._section_rows: dict[str, list[OptionRow]] = {}
+        self._section_rows: dict[str, list[OptionRow]] = {}   # built rows of each section
+        # Rows are built when their section is first opened (by the user, because an option in it
+        # is on, or because the search shows it); until then the specs stand in for them.
+        self._section_specs: dict[str, list[OptionSpec]] = {}
+        self._built_sections: set[str] = set()
+        self._spec_category: dict[str, str] = {}
+        self._search_text: dict[str, str] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -214,16 +221,20 @@ class OptionsPanel(QWidget):
         self._catalog = catalog
         self._build()
 
-    def set_options(self, options: dict[str, OptionState] | None):
-        """Show a profile's options. The dictionary is edited in place."""
+    def set_options(self, options: dict[str, OptionState] | None, catalog: Catalog | None = None):
+        """Show a profile's options. The dictionary is edited in place. A catalog given here
+        replaces the current one without building first: the rows are built once, for both."""
         self._options = options
-        if self._rows and [s.name for s in self._specs()] == list(self._row_order):
+        if catalog is not None:
+            self._catalog = catalog
+        if self._section_specs and self._catalog is self._built_catalog \
+                and [s.name for s in self._specs()] == list(self._row_order):
             # Same set of rows as before: only the ticks and values change.
             for name, row in self._rows.items():
                 row.set_state(options.get(name) if options else None)
                 row.setEnabled(options is not None)
             for category, section in self._sections.items():
-                section.set_expanded(any(r.is_on() for r in self._section_rows[category]))
+                section.set_expanded(self._count_on(category) > 0)
             self._update_badges()
             self._apply_filter()
             return
@@ -254,7 +265,12 @@ class OptionsPanel(QWidget):
         self._rows.clear()
         self._sections.clear()
         self._section_rows.clear()
+        self._section_specs.clear()
+        self._built_sections.clear()
+        self._spec_category.clear()
+        self._search_text.clear()
         catalog = self._catalog
+        self._built_catalog = catalog
         if catalog is None:
             return
         self.source_label.setText(f"Option list: {catalog.label()}")
@@ -264,28 +280,60 @@ class OptionsPanel(QWidget):
         self._row_order = [spec.name for spec in specs]
         for spec in specs:
             by_category.setdefault(spec.category, []).append(spec)
+            self._spec_category[spec.name] = spec.category
+            self._search_text[spec.name] = (spec.name + " " + spec.help).lower()
         order = [UNKNOWN_CATEGORY] + CATEGORY_ORDER
         for category in sorted(by_category, key=lambda c: order.index(c) if c in order else len(order)):
             section = CollapsibleSection(category)
-            rows = []
-            for spec in by_category[category]:
-                row = OptionRow(spec)
-                row.set_exclusive_hint(catalog.exclusive_with(spec.name))
-                row.set_state(self._options.get(spec.name) if self._options else None)
-                row.setEnabled(self._options is not None)
-                row.changed.connect(self._on_row_changed)
-                section.content_layout.addWidget(row)
-                self._rows[spec.name] = row
-                rows.append(row)
             self._sections[category] = section
-            self._section_rows[category] = rows
+            self._section_rows[category] = []
+            self._section_specs[category] = by_category[category]
+            # Opening a section, whoever does it, builds its rows.
+            section.button.toggled.connect(lambda checked, c=category: checked and self._ensure_built(c))
             self._host_layout.addWidget(section)
 
         for category, section in self._sections.items():
-            has_enabled = any(r.is_on() for r in self._section_rows[category])
+            has_enabled = self._count_on(category) > 0
             section.set_expanded(has_enabled or (category in expanded and not first_build))
         self._update_badges()
         self._apply_filter()
+
+    def _ensure_built(self, category: str):
+        """Make the rows of one section, once. They take their state from the profile's options."""
+        section = self._sections.get(category)
+        catalog = self._built_catalog
+        if section is None or catalog is None or category in self._built_sections:
+            return
+        self._built_sections.add(category)
+        needle, only_enabled = self._filter_state()
+        rows = self._section_rows[category]
+        for spec in self._section_specs[category]:
+            row = OptionRow(spec)
+            row.set_exclusive_hint(catalog.exclusive_with(spec.name))
+            row.set_state(self._options.get(spec.name) if self._options else None)
+            row.setEnabled(self._options is not None)
+            row.changed.connect(self._on_row_changed)
+            section.content_layout.addWidget(row)
+            if not self._shown(spec.name, needle, only_enabled):
+                row.setVisible(False)
+            self._rows[spec.name] = row
+            rows.append(row)
+
+    def _is_on(self, name: str) -> bool:
+        row = self._rows.get(name)
+        if row is not None:
+            return row.is_on()
+        state = self._options.get(name) if self._options else None
+        return bool(state and state.enabled)
+
+    def _count_on(self, category: str) -> int:
+        return sum(1 for spec in self._section_specs[category] if self._is_on(spec.name))
+
+    def _filter_state(self) -> tuple[str, bool]:
+        return self.search.text().strip().lower(), self.only_enabled.isChecked()
+
+    def _shown(self, name: str, needle: str, only_enabled: bool) -> bool:
+        return (not needle or needle in self._search_text[name]) and (not only_enabled or self._is_on(name))
 
     # -- edits --------------------------------------------------------------
     def _on_row_changed(self, name: str):
@@ -296,6 +344,8 @@ class OptionsPanel(QWidget):
         if state.enabled:
             # Options in one mutually exclusive group behave like radio buttons.
             for other in self._catalog.exclusive_with(name):
+                if other in self._spec_category:
+                    self._ensure_built(self._spec_category[other])
                 other_row = self._rows.get(other)
                 if other_row is not None and other_row.is_on():
                     other_row.set_checked_silently(False)
@@ -316,21 +366,20 @@ class OptionsPanel(QWidget):
 
     def _update_badges(self):
         for category, section in self._sections.items():
-            count = sum(1 for r in self._section_rows[category] if r.is_on())
+            count = self._count_on(category)
             section.set_badge(f"{count} on" if count else "")
 
     def _apply_filter(self, *_):
-        needle = self.search.text().strip().lower()
-        only_enabled = self.only_enabled.isChecked()
+        needle, only_enabled = self._filter_state()
         any_visible = False
         for category, section in self._sections.items():
-            visible_rows = 0
-            for row in self._section_rows[category]:
-                show = row.matches(needle) and (row.is_on() or not only_enabled)
-                row.setVisible(show)
-                visible_rows += show
-            section.setVisible(visible_rows > 0)
+            # Decided from the specs, so a section that is not built yet can still match.
+            visible_rows = sum(self._shown(spec.name, needle, only_enabled)
+                               for spec in self._section_specs[category])
             if visible_rows and (needle or only_enabled):
-                section.set_expanded(True)
+                section.set_expanded(True)   # builds the rows
+            for row in self._section_rows[category]:
+                row.setVisible(self._shown(row.spec.name, needle, only_enabled))
+            section.setVisible(visible_rows > 0)
             any_visible = any_visible or visible_rows > 0
         self.empty_label.setVisible(not any_visible and bool(self._sections))

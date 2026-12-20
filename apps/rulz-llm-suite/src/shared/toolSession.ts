@@ -2,11 +2,17 @@
 // functions over the connected servers and a few settings, so the chat store (window) and the
 // practice sessions (main process) behave the same.
 import { CLONE_FILE_TOOLS, PRACTICE_HIDDEN_TOOLS, SKILL_TOOL } from './re'
-import { META_LOAD, META_SEARCH, resolveTool, searchTools, toolTokens } from './tools'
+import { WEB_TOOLS } from './web'
+import { RUN_PYTHON_TOOL } from './python'
+import { describedToolsText, META_LOAD, META_SEARCH, resolveTool, searchTools, toolDefinition, toolTokens } from './tools'
 import type { FileToolScope, McpServerStatus, McpToolInfo, ToolCall, ToolMode, ToolRequest, ToolResult } from './types'
 
 /** The settings the tool choice reads. */
 export interface ToolSettings {
+  /** The web tools' switch (absent = off). */
+  web?: { enabled: boolean }
+  /** The Python tool's switch (absent = off). */
+  python?: { enabled: boolean }
   toolsEnabled: boolean
   toolMode: ToolMode
   toolBudgetTokens: number
@@ -26,8 +32,12 @@ export interface ToolOptions {
 }
 
 /** Connected, switched-on tools. The write/read file tools are included only for clone sessions, read_pdf never in practice sessions, load_skill only when skills are on. */
-export function availableToolsOf(servers: McpServerStatus[], settings: Pick<ToolSettings, 'disabledTools'> | null | undefined, opts: { clone?: boolean; practice?: boolean; skills?: boolean } = {}): McpToolInfo[] {
+export function availableToolsOf(servers: McpServerStatus[], settings: (Pick<ToolSettings, 'disabledTools'> & { web?: { enabled: boolean }; python?: { enabled: boolean } }) | null | undefined, opts: { clone?: boolean; practice?: boolean; skills?: boolean } = {}): McpToolInfo[] {
   const disabled = new Set(settings?.disabledTools ?? [])
+  // The web tools exist only once switched on in Settings.
+  if (!settings?.web?.enabled) for (const n of WEB_TOOLS) disabled.add(n)
+  // So does the Python tool.
+  if (!settings?.python?.enabled) disabled.add(RUN_PYTHON_TOOL)
   if (!opts.clone) for (const n of CLONE_FILE_TOOLS) disabled.add(n)
   if (opts.practice) for (const n of PRACTICE_HIDDEN_TOOLS) disabled.add(n)
   if (!opts.skills) disabled.add(SKILL_TOOL)
@@ -63,6 +73,30 @@ export function effectiveToolModeOf(servers: McpServerStatus[], settings: ToolSe
   return tools.reduce((sum, t) => sum + toolTokens(t), 0) > toolBudgetOf(s, opts) ? 'dynamic' : 'all'
 }
 
+/**
+ * Tokens of the model's context left for the chat itself, after the tool descriptions and the reply: what decides when old
+ * tool results are shortened. With on-demand loading the whole budget counts, whatever is loaded, so the size stays the
+ * same through a turn. Undefined when the context is not known.
+ */
+export function chatRoomOf(
+  servers: McpServerStatus[],
+  settings: ToolSettings | null | undefined,
+  contextLength: number | null | undefined,
+  maxTokens: number | null | undefined,
+  opts: ToolOptions = {}
+): number | undefined {
+  if (!contextLength) return undefined
+  const mode = effectiveToolModeOf(servers, settings, opts)
+  const tools = !mode
+    ? 0
+    : mode === 'dynamic'
+      ? toolBudgetOf(settings, opts)
+      : availableToolsOf(servers, settings, { clone: !!opts.files, practice: opts.practice, skills: opts.skills }).reduce((sum, t) => sum + toolTokens(t), 0)
+  // The chat service keeps the same room for the reply.
+  const reply = Math.min(maxTokens ?? Math.min(2048, contextLength / 4), contextLength / 3)
+  return Math.floor(Math.max(contextLength - tools - reply, contextLength / 5))
+}
+
 /** The tool selection to send with a chat request. */
 export function toolRequestOf(
   servers: McpServerStatus[],
@@ -76,6 +110,7 @@ export function toolRequestOf(
   return {
     mode,
     active: mode === 'dynamic' ? (activeTools ?? []).filter((n) => available.has(n)) : [],
+    ...(mode === 'dynamic' ? { budget: toolBudgetOf(settings, opts) } : {}),
     ...(opts.files ? { files: opts.files } : {}),
     ...(opts.practice ? { practice: true } : {}),
     ...(opts.skills ? { skills: true } : {})
@@ -93,6 +128,22 @@ export function loadToolNames(active: string[], names: string[], budget: number,
   return { active: next, evicted }
 }
 
+/**
+ * A tool the model called, marked as used (last in the list). With `described` (models run by llama-server) a tool that is
+ * already loaded, or described in the chat, only moves to the end: calling it never unloads a listed one. A tool that was
+ * never loaded joins the list at the start, and the least recently used listed tools go while the list is over `budget`.
+ * Without it (OpenRouter) this is loadToolNames.
+ */
+export function useToolName(active: string[], name: string, described: ReadonlySet<string> | null, budget: number, tokensOf: (names: string[]) => number): string[] {
+  if (!described) return loadToolNames(active, [name], budget, tokensOf).active
+  const next = [...active.filter((n) => n !== name), name]
+  if (active.includes(name) || described.has(name)) return next
+  // Only the tools in the list at the start count against the budget.
+  const listed = (): string[] => next.filter((n) => !described.has(n))
+  while (listed().length > 1 && tokensOf(listed()) > budget) next.splice(next.findIndex((n) => !described.has(n)), 1)
+  return next
+}
+
 /** Tool names from a list, or from text such as "a, b" or "['a', 'b']" that some models send. */
 export function toolNameList(value: unknown): string[] {
   const raw = Array.isArray(value) ? value.map(String) : typeof value === 'string' ? value.split(/[\s,;]+/) : []
@@ -102,13 +153,19 @@ export function toolNameList(value: unknown): string[] {
 /**
  * Runs one of the built-in loader tools (search, load, unload). They change the loaded-tools list only, so they
  * need no approval. Returns the result and the loaded-tools list as it is afterwards.
+ *
+ * With `describe` (every model that is not an OpenRouter one), a load puts the definitions of the tools that are new to
+ * the chat into its result, so the list at the start of the prompt does not change and llama-server keeps its cache.
+ * `described` are the tools already described in the chat. Loading then never unloads anything: the tool budget covers
+ * only the tools in the list at the start.
  */
 export function runLoaderTool(
   call: Pick<ToolCall, 'name' | 'arguments'>,
   tools: McpToolInfo[],
   active: string[],
   budget: number,
-  tokensOf: (names: string[]) => number
+  tokensOf: (names: string[]) => number,
+  describe?: { described: ReadonlySet<string> }
 ): { result: ToolResult; active: string[] } {
   let args: { query?: string; limit?: number; names?: unknown } = {}
   try {
@@ -153,7 +210,23 @@ export function runLoaderTool(
   const lines: string[] = []
   let next = active
   if (call.name === META_LOAD) {
-    if (found.length) {
+    if (found.length && describe) {
+      next = [...active.filter((n) => !found.includes(n)), ...found]
+      const already = found.filter((n) => loaded.has(n) || describe.described.has(n))
+      const fresh = found.filter((n) => !already.includes(n))
+      if (!fresh.length) {
+        const many = found.length > 1
+        lines.push(`${found.join(', ')} ${many ? 'are' : 'is'} already loaded. Call ${many ? 'them' : 'it'} directly by name.`)
+      } else {
+        const defs = fresh.flatMap((n) => {
+          const t = resolveTool(tools, n)
+          return t ? [toolDefinition(t)] : []
+        })
+        lines.push(`Loaded: ${fresh.join(', ')}. Call them directly by name from now on, like the tools listed at the start; do not load them again.`)
+        lines.push(describedToolsText(defs))
+        if (already.length) lines.push(`Already loaded: ${already.join(', ')}.`)
+      }
+    } else if (found.length) {
       const r = loadToolNames(active, found, budget, tokensOf)
       next = r.active
       lines.push(`Loaded: ${found.join(', ')}. You can call them in your next step.`)

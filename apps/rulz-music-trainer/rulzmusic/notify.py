@@ -59,6 +59,7 @@ DISCORD_LIMIT = 1900  # Discord refuses a message over 2000 characters
 WEBHOOK_FIELDS = ("kind", "source", "run", "job", "instance", "step", "metric", "op", "value", "actual", "action",
                   "seconds", "state", "scope", "time")
 URL_NOTE = "The URL must start with http:// or https://."  # MT
+URL_PORT_NOTE = "The URL's port is not a valid number."  # MT
 
 
 # ---- secrets
@@ -72,8 +73,12 @@ def mask(url: str) -> str:
     if not parts.scheme or not parts.netloc:
         return "…" if url else ""
     host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
+    try:
+        port = parts.port
+    except ValueError:  # MT: https://example.com:bad/token: no port shown, the path still hidden
+        port = None
+    if port:
+        host += f":{port}"
     rest = parts.path.strip("/") or parts.query
     return f"{parts.scheme}://{host}" + ("/…" if rest else "")
 
@@ -96,6 +101,10 @@ def url_problem(url: str) -> str:
         return URL_NOTE
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
         return URL_NOTE
+    try:
+        parts.port
+    except ValueError:  # MT: a port that is not a number in 0..65535
+        return URL_PORT_NOTE
     return ""
 
 
@@ -501,13 +510,14 @@ def default_fleet_home() -> Path:  # MT: the music app's own state home, never R
 class FleetEventReader:
     """New lines of <fleet_home>/events.jsonl behind a cursor kept in <fleet_home>/notify_cursor.json, read and moved
     under notify.lock, so two processes never send the same event. With no cursor yet it starts at the last event:
-    history is not replayed. MT: fleet_home defaults to <state home>/fleet."""
+    history is not replayed. MT: fleet_home defaults to <state home>/fleet. A second reader with its own cursor_name
+    and lock_name (the job notes' one, jobnotes.py) keeps its own place and never moves this one's."""
 
-    def __init__(self, fleet_home=None):
+    def __init__(self, fleet_home=None, cursor_name: str = "notify_cursor.json", lock_name: str = "notify.lock"):
         self.home = Path(fleet_home) if fleet_home is not None else default_fleet_home()
         self.events_file = self.home / "events.jsonl"
-        self.cursor_file = self.home / "notify_cursor.json"
-        self.lock = _FileLock(self.home / "notify.lock")
+        self.cursor_file = self.home / cursor_name
+        self.lock = _FileLock(self.home / lock_name)
         self._seen_stat = None
 
     def _events(self) -> list[dict]:

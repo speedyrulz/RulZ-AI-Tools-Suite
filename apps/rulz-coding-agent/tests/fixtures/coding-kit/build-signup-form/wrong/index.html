@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<input id="name"> <input id="email"> <input id="age">
+<button id="submit">Sign up</button>
+<div id="msg"></div>
+<script>
+document.getElementById('submit').onclick = () => {
+  const name = document.getElementById('name').value.trim()
+  const email = document.getElementById('email').value.trim()
+  const age = Number(document.getElementById('age').value)
+  const p = []
+  if (!name) p.push('Name is required')
+  if (!email) p.push('Email is not valid')
+  if (!(age >= 13 && age <= 120)) p.push('Age must be between 13 and 120')
+  document.getElementById('msg').innerText = p.length ? p.join('\n') : 'Thanks, ' + name + '!'
+}
+</script>
+</body>
+</html>

@@ -2,7 +2,12 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import { DEFAULT_RECIPE, type LoraEntry, type MergeCheck, type MergeJob, type MergeRecipe } from '@shared/merge'
 import { call, errText, invoke } from '../lib/api'
+import { mergeMovedIn } from '../lib/capabilities'
+import { carryRowKeys } from '../lib/rowKeys'
 import { loraNames, suggestOutputName, upsertJob } from '../lib/merge'
+import { refreshModelLists, useApp } from './app'
+import { useQueue } from './queue'
+import { useExtract } from './extract'
 
 interface MergeStore {
   recipe: MergeRecipe
@@ -14,6 +19,8 @@ interface MergeStore {
   starting: boolean
   /** True once the user typed an output name; until then the name follows A and the LoRAs. */
   nameTouched: boolean
+  /** Raised by every edit of the form (setRecipe, replaceRecipe, setBlock, resetBlocks), never by the check's own update of the node. */
+  revision: number
   /** Changes the recipe; a change to kind, mode, A, B or C re-runs the check after a short pause. */
   setRecipe: (patch: Partial<MergeRecipe>) => void
   /** Sets a whole recipe from outside (a value picked on the Sweep or Results page, or a History entry reopened); the output name stays as it is in that recipe. */
@@ -24,7 +31,10 @@ interface MergeStore {
   resetBlocks: () => void
   runCheck: () => void
   start: () => Promise<void>
-  cancel: (id: string) => Promise<void>
+  /** Puts the form's job in the queue (the same recipe the start button sends). Resolves true when it was added. */
+  addToQueue: () => Promise<boolean>
+  /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
+  cancel: (id: string) => Promise<boolean>
   moveToModels: (id: string) => Promise<void>
   init: () => () => void
 }
@@ -42,6 +52,7 @@ export const useMerge = create<MergeStore>((set, get) => ({
   jobs: [],
   starting: false,
   nameTouched: false,
+  revision: 0,
 
   setRecipe: (patch) => {
     const before = get().recipe
@@ -64,7 +75,7 @@ export const useMerge = create<MergeStore>((set, get) => ({
     let touched = get().nameTouched
     if (patch.outputName !== undefined) touched = patch.outputName.trim() !== ''
     else if (!touched && (before.a !== next.a || !sameLoras(before, next) || patch.kind)) next = { ...next, outputName: suggestOutputName(next) }
-    set({ recipe: next, nameTouched: touched })
+    set({ recipe: next, nameTouched: touched, revision: get().revision + 1 })
     if (CHECK_KEYS.some((k) => before[k] !== next[k]) || !sameLoras(before, next)) {
       // A new question makes the shown answer stale.
       set({ check: null, checkError: null })
@@ -73,22 +84,28 @@ export const useMerge = create<MergeStore>((set, get) => ({
   },
 
   replaceRecipe: (recipe) => {
-    set({ recipe, nameTouched: true, check: null, checkError: null })
+    // The Merge page may still show its Extract half.
+    useExtract.getState().setMode('merge')
+    set({ recipe, nameTouched: true, check: null, checkError: null, revision: get().revision + 1 })
     get().runCheck()
   },
 
   patchLoras: (fn) => {
-    const loras = fn(get().recipe.loras)
-    if (loras !== get().recipe.loras) get().setRecipe({ loras })
+    const before = get().recipe.loras
+    const loras = fn(before)
+    if (loras !== before) {
+      carryRowKeys(before, loras)
+      get().setRecipe({ loras })
+    }
   },
 
   setBlock: (inputs, value) => {
     const blocks = { ...get().recipe.blocks }
     for (const i of inputs) blocks[i] = value
-    set({ recipe: { ...get().recipe, blocks } })
+    set({ recipe: { ...get().recipe, blocks }, revision: get().revision + 1 })
   },
 
-  resetBlocks: () => set({ recipe: { ...get().recipe, blocks: {} } }),
+  resetBlocks: () => set({ recipe: { ...get().recipe, blocks: {} }, revision: get().revision + 1 }),
 
   runCheck: () => {
     window.clearTimeout(checkTimer)
@@ -143,18 +160,29 @@ export const useMerge = create<MergeStore>((set, get) => ({
     }
   },
 
+  addToQueue: () => useQueue.getState().add({ kind: 'merge', recipe: get().recipe }),
+
   cancel: async (id) => {
     const job = await call('merge:cancel', id)
     if (job) set({ jobs: upsertJob(get().jobs, job) })
+    return !!job
   },
 
   moveToModels: async (id) => {
     const job = await call('merge:moveToModels', id)
-    if (job) set({ jobs: upsertJob(get().jobs, job) })
+    if (!job) return
+    const prev = get().jobs.find((j) => j.id === job.id)
+    set({ jobs: upsertJob(get().jobs, job) })
+    if (mergeMovedIn(prev, job)) refreshModelLists()
   },
 
   init: () => {
-    const off = window.rulz.on('merge:job', (job) => set({ jobs: upsertJob(get().jobs, job) }))
+    const off = window.rulz.on('merge:job', (job) => {
+      const prev = get().jobs.find((j) => j.id === job.id)
+      set({ jobs: upsertJob(get().jobs, job) })
+      // The moved file is a new model in the pickers.
+      if (mergeMovedIn(prev, job)) refreshModelLists()
+    })
     void (async () => {
       const jobs = await call('merge:jobs')
       if (!jobs) return
@@ -163,6 +191,28 @@ export const useMerge = create<MergeStore>((set, get) => ({
       for (const j of jobs) next = upsertJob(next, j)
       set({ jobs: next })
     })()
-    return off
+    // The file check answers for the server it was made on. When the connection becomes reachable or moves to another
+    // address, that answer is stale (the block nodes are the server's): drop it and check again. While disconnected it is
+    // dropped too, so no block list is offered from it. Other status events change nothing.
+    let seen = useApp.getState().status
+    const offApp = useApp.subscribe((st) => {
+      const was = seen
+      const now = st.status
+      if (now === was) return
+      seen = now
+      const reachable = !!now?.reachable
+      if (reachable && (!was?.reachable || was.url !== now?.url)) {
+        set({ check: null, checkError: null })
+        get().runCheck()
+      } else if (!reachable && was?.reachable) {
+        checkSeq++
+        window.clearTimeout(checkTimer)
+        set({ check: null, checking: false, checkError: null })
+      }
+    })
+    return () => {
+      off()
+      offApp()
+    }
   }
 }))

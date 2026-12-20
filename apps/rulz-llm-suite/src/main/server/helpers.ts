@@ -254,8 +254,12 @@ const remoteLoadPatchSchema = z
     cacheTypeV: z.enum(KV_CACHE_TYPES as [string, ...string[]]),
     parallel: z.number().int().min(1).max(64),
     cpuMoe: z.union([z.literal('off'), z.literal('all'), z.number().int().min(1).max(1000)]),
-    splitMode: z.enum(['auto', 'single', 'custom']),
+    moeCache: z.boolean(),
+    moeCacheKeep: z.boolean(),
+    splitMode: z.enum(['auto', 'single', 'custom', 'fill']),
     mainGpu: z.number().int().min(0).max(15),
+    // "Fill one GPU first": most VRAM (GB of 1024^3 bytes) on the main GPU; null = automatic.
+    fillLimitGb: z.number().min(0.5).max(1024).nullable(),
     // Proportions per GPU, e.g. "3,1" — numbers only, so nothing else reaches the command line. The
     // length check runs first and stops there; the pattern has no overlapping repeats, so even a
     // long near-miss is rejected in linear time.
@@ -273,6 +277,7 @@ const remoteLoadPatchSchema = z
     draftPMin: z.number().min(0).max(1).nullable(),
     draftSampling: z.enum(['auto', 'greedy', 'probabilistic']),
     draftGpu: z.enum(['auto', 'gpu', 'cpu']),
+    ngramSuffix: z.boolean(),
     draftCacheTypeK: z.enum(KV_CACHE_TYPES as [string, ...string[]]),
     draftCacheTypeV: z.enum(KV_CACHE_TYPES as [string, ...string[]]),
     // null, 'builtin' or the id of one of draft_choices; checked against the library before it is used.
@@ -311,8 +316,11 @@ const REMOTE_LOAD_KEYS = [
   'cacheTypeV',
   'parallel',
   'cpuMoe',
+  'moeCache',
+  'moeCacheKeep',
   'splitMode',
   'mainGpu',
+  'fillLimitGb',
   'tensorSplit',
   'useDraft',
   'thinking',
@@ -324,6 +332,7 @@ const REMOTE_LOAD_KEYS = [
   'draftPMin',
   'draftSampling',
   'draftGpu',
+  'ngramSuffix',
   'draftCacheTypeK',
   'draftCacheTypeV',
   'draftFile',
@@ -411,7 +420,9 @@ export type RemoteLoadPatch = Partial<Omit<RemoteLoadView, 'sampling'>> & { samp
 
 /** A load config with a client's change applied; sampling is merged value by value. */
 export function applyRemoteLoadPatch(config: LoadConfig, patch: RemoteLoadPatch): LoadConfig {
-  return { ...config, ...patch, sampling: { ...config.sampling, ...patch.sampling } }
+  // A client that knows only cpuMoe means that setting: the automatic cache would hide it.
+  const moeCache = patch.cpuMoe !== undefined && patch.moeCache === undefined ? { moeCache: false } : {}
+  return { ...config, ...patch, ...moeCache, sampling: { ...config.sampling, ...patch.sampling } }
 }
 
 /** Checks a load-settings change sent to the API; unlike saved settings, bad values are refused, not replaced. */

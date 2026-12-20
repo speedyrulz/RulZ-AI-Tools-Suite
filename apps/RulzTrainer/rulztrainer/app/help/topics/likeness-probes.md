@@ -35,7 +35,8 @@ A likeness probe renders a few pictures every so often during training and score
 
 - **Face reference images or folders** (`face_refs`) and/or **Body reference images or folders** (`body_refs`), one path per line. A face probe needs face references and a body probe needs body references; a body-only probe needs no face references.
 - A face probe prompt and a body probe prompt: [Probe prompt presets](topic:probe-prompt-presets). Empty means no probe of that kind.
-- **Probe every N steps** (`probe_every`, default 0 = off). It also probes once at the last step, so the final LoRA has its own score.
+- **Probe every N** (`probe_every`, default 0 = off), in steps or epochs: the choice beside it (`probe_every_unit`). It also probes once at the last step, so the final LoRA has its own score.
+- The scoring models, downloaded the first time they are needed. If one cannot be loaded, training goes on without those scores and the Monitor shows a warning at the top. To get the scores, stop the run and start it again: it tries the download again.
 
 ## The score
 

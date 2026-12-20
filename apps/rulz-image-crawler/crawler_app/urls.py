@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
@@ -70,6 +71,244 @@ def site_key(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+# ---- 1.13.0: sign-ins (see signin.py) ------------------------------------------------------------------------
+
+# Public suffixes of more than one label that a cookie must never be shared across. There is no public-suffix
+# library here, so this short list holds the common ones only; one-label suffixes (.com, .uk, .io) are refused by
+# the two-label rule in cookie_domain_ok. A parent domain in this list is never kept, so a session saved for
+# shop.example.co.uk never carries a cookie set for .co.uk.
+MULTI_LABEL_PUBLIC_SUFFIXES = frozenset({
+    # country second levels
+    "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
+    "co.nz", "org.nz", "net.nz", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "co.kr", "or.kr",
+    "com.br", "net.br", "org.br", "com.cn", "net.cn", "org.cn", "com.hk", "com.tw", "com.sg", "com.my",
+    "co.in", "net.in", "org.in", "co.za", "org.za", "com.mx", "com.ar", "com.tr", "com.ua", "co.il", "com.pl",
+    "co.id", "co.th", "com.vn", "com.ph",
+    # hosting platforms whose subdomains belong to different people
+    "github.io", "gitlab.io", "blogspot.com", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev",
+    "workers.dev", "appspot.com", "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net",
+    "s3.amazonaws.com", "neocities.org", "glitch.me", "fly.dev", "onrender.com",
+})
+
+
+def _ascii_host(host: str) -> str:
+    """Lower case, no trailing dot, an international name as punycode. ValueError when it cannot be encoded."""
+    host = host.strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("no host name")
+    if host.isascii():
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError as e:
+        raise ValueError(f"cannot read the host name {host!r}") from e
+
+
+def _is_ip(host: str) -> bool:
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def signin_host(url: str) -> str:
+    """The host name of an http(s) address as cookies see it: lower case, punycode, no port, no trailing dot.
+    ValueError for anything else."""
+    try:
+        p = urlsplit((url or "").strip())
+        host = p.hostname
+    except ValueError as e:
+        raise ValueError("not a website address") from e
+    if p.scheme.lower() not in ("http", "https") or not host:
+        raise ValueError("give an http or https website address")
+    return _ascii_host(host)
+
+
+def signin_key(url: str) -> str:
+    """What a saved sign-in belongs to: the address's host (signin_host) without a leading "www.". ValueError
+    for an address that is not an http(s) website, and for one whose key would be a public suffix (www.github.io:
+    a sign-in there would take in every github.io site)."""
+    host = signin_host(url)
+    key = host[4:] if host.startswith("www.") and len(host) > 4 else host
+    if _suffix_key(host, key):
+        raise ValueError(f"{key} is shared by many different sites; sign in at the site's own address (name.{key})")
+    return key
+
+
+def _suffix_key(host: str, key: str) -> bool:
+    """A sign-in key that is a public suffix: one in MULTI_LABEL_PUBLIC_SUFFIXES, or a one-label key reached by
+    dropping "www." (www.com gives "com"). A one-label host typed as it is (localhost, a PC on the network) is fine."""
+    return key in MULTI_LABEL_PUBLIC_SUFFIXES or ("." not in key and key != host)
+
+
+def cookie_domain_ok(domain: str, host: str) -> bool:
+    """Whether a cookie set for `domain` belongs to the sign-in made at `host` (signin_host): its domain is the
+    host itself, a subdomain of the host's sign-in key (www. dropped), or a parent domain the host lies under that
+    is not a public suffix (two labels at least, not in MULTI_LABEL_PUBLIC_SUFFIXES). So `.example.com` is kept
+    for members.example.com, a sign-in provider's (accounts.google.com) is not. An IP address or a one-label host
+    (localhost) only keeps its own cookies."""
+    try:
+        d = _ascii_host((domain or "").lstrip("."))
+        host = _ascii_host(host)
+    except ValueError:
+        return False
+    key = host[4:] if host.startswith("www.") and len(host) > 4 else host
+    # No accept path below skips this: a public suffix is never a cookie domain or a sign-in key (see signin_key).
+    if d in MULTI_LABEL_PUBLIC_SUFFIXES or _suffix_key(host, key):
+        return False
+    if d == host:
+        return True
+    if _is_ip(host) or _is_ip(d) or "." not in host:
+        return False
+    if d == key or d.endswith("." + key):
+        return True
+    return host.endswith("." + d) and d.count(".") >= 1 and d not in MULTI_LABEL_PUBLIC_SUFFIXES
+
+
+def origin_ok(origin: str, host: str) -> bool:
+    """cookie_domain_ok for a localStorage origin ("https://example.com:8443"): http(s) only."""
+    try:
+        return cookie_domain_ok(signin_host(origin), host)
+    except ValueError:
+        return False
+
+
+# Links a signed-in crawl never follows: they could sign the user out or change the account. Whole words or path
+# segments only ("delete_account", "/logout.php" and "?action=remove" count, "removed" and "deleted-scenes" do not),
+# case-insensitive, in the path or the query.
+_RISKY_LINK = re.compile(
+    r"(?<![a-z0-9])(?:log[-_]?out|sign[-_]?out|log[-_]?off|delete|remove|unsubscribe|deactivate)(?![a-z0-9])"
+)
+
+
+_URL_TABS = str.maketrans("", "", "\t\r\n")
+
+
+def whatwg_clean(url: str) -> str:
+    """An address as a browser reads it (the WHATWG URL rules Chromium and Playwright follow): tabs and line breaks
+    anywhere are dropped, leading and trailing spaces and control characters too, and a backslash before the query or
+    fragment counts as a slash. So `https://site\\logout` is https://site/logout, not a host named "site\\logout",
+    while `?sig=a\\b` keeps its backslash."""
+    url = (url or "").translate(_URL_TABS).strip("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f"
+                                              "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d"
+                                              "\x1e\x1f ")
+    cut = min((i for i in (url.find("?"), url.find("#")) if i >= 0), default=len(url))
+    return url[:cut].replace("\\", "/") + url[cut:]
+
+
+_DOT = re.compile(r"(?:\.|%2e)", re.IGNORECASE)
+
+
+def remove_dot_segments(path: str) -> str:
+    """A path as a browser asks for it: `.` and `..` segments (also written %2e) are worked out, empty ones (`//`) are
+    kept. So `/open/../private/a.jpg` is /private/a.jpg, whatever address it was written as."""
+    out: list[str] = []
+    segments = path.split("/")[1:] if path.startswith("/") else path.split("/")
+    for i, seg in enumerate(segments):
+        dots = _DOT.sub(".", seg)
+        if dots == "..":
+            if out:
+                out.pop()
+        elif dots != ".":
+            out.append(seg)
+            continue
+        if i == len(segments) - 1:
+            out.append("")  # `/a/..` and `/a/.` are folders
+    return "/" + "/".join(out)
+
+
+_HTTP = re.compile(r"(https?):", re.IGNORECASE)
+
+
+def browser_url(url: str, base_scheme: str = "") -> str:
+    """whatwg_clean, plus the slashes of an http(s) address as a browser reads them: however many come before the
+    host (none, `http:/host`, `///host`), they count as two. `http:path` with `base_scheme` http is a relative path."""
+    url = whatwg_clean(url)
+    if m := _HTTP.match(url):
+        rest = url[m.end():]
+        if m.group(1).lower() == base_scheme and not rest.startswith("//"):
+            return rest
+        return f"{m.group(1).lower()}://{rest.lstrip('/')}"
+    return "//" + url.lstrip("/") if url.startswith("//") else url
+
+
+def resolve_url(base: str, ref: str) -> str:
+    """`ref` (a redirect's Location) against `base`, as a browser does it. urljoin drops the empty segments of a
+    relative path (`img//a.jpg`) and leaves `..` in an absolute one. ValueError when it cannot be read."""
+    base = browser_url(base)
+    b = urlsplit(base)
+    ref = browser_url(ref, b.scheme)
+    p, r = urlsplit(urljoin(base, ref)), urlsplit(ref)
+    if p.scheme not in ("http", "https"):
+        return p.geturl()
+    if r.netloc or r.path.startswith("/"):
+        path = r.path
+    elif r.path:
+        path = b.path.rpartition("/")[0] + "/" + r.path
+    else:
+        path = b.path
+    return urlunsplit((p.scheme, p.netloc, remove_dot_segments(path), p.query, p.fragment))
+
+
+def url_origin(url: str) -> str:
+    """scheme://host[:port] with the host in lower case and no default port: one site, one robots.txt."""
+    p = urlsplit(browser_url(url))
+    scheme = p.scheme.lower()
+    user, at, host = p.netloc.rpartition("@")
+    netloc = user + at + host.lower()
+    default = {"http": ":80", "https": ":443"}.get(scheme)
+    if default and netloc.endswith(default):
+        netloc = netloc[: -len(default)]
+    return f"{scheme}://{netloc}"
+
+
+# A file of these kinds is a page's script, style, font, picture or video, not an action: its name may say "logout"
+# (logout-modal.chunk.js, remove-bg.png) and blocking it can break the page. Only its query can make it risky.
+_STATIC_FILE = re.compile(r"\.(?:js|mjs|css|map|woff2?|ttf|otf|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm)$")
+
+
+def risky_link(url: str) -> bool:
+    """A link a signed-in crawl must not open (sign out, delete, remove, unsubscribe, deactivate). Read as a browser
+    reads it (whatwg_clean); an address that cannot be read counts as risky. A static file (_STATIC_FILE: its last path
+    segment's ending) whose name is more than a risky word is not risky by that name; its folders and query still
+    count (`/account/delete/5.jpg`, `/a.js?action=logout`, `/logout.js` stay risky)."""
+    try:
+        p = urlsplit(whatwg_clean(url))
+    except ValueError:
+        return True
+    path = unquote(p.path).lower()
+    folders, _, last = path.rpartition("/")
+    # A name with path parameters (`/logout;x=1.js`) is read differently by servers: it gets no exception.
+    if ";" not in last and _STATIC_FILE.search(last):
+        # A static file is let through by its name only when the name is more than a risky word with an ending
+        # (`logout-modal.chunk.js`, not `logout.js` or `sign_out.json.js`): its folders and query are still checked.
+        stem = last.split(".", 1)[0]
+        if not _RISKY_LINK.fullmatch(stem):
+            last = ""
+    return bool(_RISKY_LINK.search(folders + "/" + last + "?" + unquote(p.query).lower()))
+
+
+_LOGIN_SEGMENTS = frozenset({"login", "log-in", "log_in", "signin", "sign-in", "sign_in", "auth"})
+
+
+def looks_like_login(url: str) -> bool:
+    """An address whose path has a sign-in page as a whole segment: /login, /users/sign_in, /auth/, /login.php,
+    /session/new. Not /authors/ or /blog/login-tips."""
+    try:
+        path = unquote(urlsplit(url).path).lower()
+    except ValueError:
+        return False
+    segs = [s for s in path.split("/") if s]
+    stems = [s.split(".", 1)[0] for s in segs]
+    if any(s in _LOGIN_SEGMENTS for s in stems):
+        return True
+    return any(a == "session" and b == "new" for a, b in zip(stems, stems[1:]))
+
+
 def page_key(url: str) -> str:
     """What makes two page URLs the same page for the crawl: the site (www or not), port, path and
     query, but not http vs https. A link to `http://www.example.com/a` is the page already read at
@@ -98,6 +337,32 @@ def in_path_scope(url: str, scope: str) -> bool:
 
 def looks_like_page(url: str) -> bool:
     return PurePosixPath(urlsplit(url).path.lower()).suffix not in NON_PAGE_EXTS
+
+
+def _pattern_matches(text: str, pattern: str) -> bool:
+    """`pattern` ("*" = any run of characters) found anywhere in `text`: its pieces between the stars
+    must appear in order. Plain string search on purpose (no regular expressions, no fnmatch)."""
+    pos = 0
+    for part in pattern.split("*"):
+        if part:
+            at = text.find(part, pos)
+            if at < 0:
+                return False
+            pos = at + len(part)
+    return True
+
+
+def link_allowed(url: str, include: Iterable[str] = (), exclude: Iterable[str] = ()) -> bool:
+    """Whether a crawl may follow the link `url`. Case-insensitive, against the whole address. A pattern
+    without "*" matches if it appears anywhere in the address; "*" matches any run of characters. With
+    include patterns the link must match at least one; a link matching any exclude pattern is dropped,
+    which wins over include. Empty patterns are ignored; no patterns at all allow every link."""
+    text = url.lower()
+    inc = [p.lower() for p in include if p]
+    exc = [p.lower() for p in exclude if p]
+    if any(_pattern_matches(text, p) for p in exc):
+        return False
+    return not inc or any(_pattern_matches(text, p) for p in inc)
 
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".heic", ".tif", ".tiff"}
@@ -190,11 +455,24 @@ def parse_srcset(srcset: str) -> list[tuple[str, float]]:
     return out
 
 
+def _is_svg(url: str) -> bool:
+    """A data:image/svg URL or a path ending .svg/.svgz. A malformed address (e.g. "http://[bad/x") is not."""
+    if url[:15].lower() == "data:image/svg+":
+        return True
+    try:
+        return urlsplit(url).path.lower().endswith((".svg", ".svgz"))
+    except ValueError:
+        return False
+
+
 def best_from_srcsets(srcsets: list[str]) -> str | None:
-    """The largest candidate across several srcset strings (an <img> plus its <picture> sources)."""
+    """The largest candidate across several srcset strings (an <img> plus its <picture> sources). SVG
+    entries are passed over: they are never fetched, and a raster entry of the same picture may follow."""
     best: tuple[str, float] | None = None
     for s in srcsets:
         for url, score in parse_srcset(s):
+            if _is_svg(url):
+                continue
             if best is None or score > best[1]:
                 best = (url, score)
     return best[0] if best else None

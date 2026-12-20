@@ -1,0 +1,216 @@
+/* The run page (board B3): the header, the views as pills, the progress line, the Overview's band with its key numbers,
+   the newest pictures, the charts, and the picture viewer. Sizes, colours and type come from the guide's tokens only: no
+   raw colour and no raw font size in this file (tests check both). Phone layout is below 700 px.
+   .rp-card, .rp-empty, .rp-small, .rp-seg and .rp-note are also used by Compare, Datasets and the run's other views. */
+
+.rp { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.rp-missing { padding: var(--space-6); gap: var(--space-4); align-items: flex-start; }
+
+/* ---------- header ---------- */
+.rp-head { flex: none; padding: var(--space-4) var(--space-6) 0; border-bottom: 1px solid var(--border); }
+.rp-titlerow { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; min-width: 0; }
+.rp-titlebox { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.rp-back { flex: none; border: 1px solid var(--border); background: var(--panel); color: var(--text); text-decoration: none; }
+.rp-title { margin: 0; font: var(--text-page-title); color: var(--text); overflow-wrap: anywhere; min-width: 0; }
+.rp-place { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted); font: var(--text-ui); }
+.rp-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.rp-cloudnote { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted); font: var(--text-ui); }
+.rp-cloudnote a { color: var(--text); }
+.rp-activity { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); min-width: 0; color: var(--muted); font: var(--text-caption); font-variant-numeric: tabular-nums; }
+.rp-activity--stale { color: var(--warn-text); }
+.rp-activity__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-activity .rz-icon { flex: none; width: var(--icon-sm); height: var(--icon-sm); }
+
+/* the views, as pills: the current one is filled */
+.rp-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 var(--space-3); }
+.rp-tab { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--control-md); padding: 0 var(--space-4); border-radius: var(--radius-full); border: 1px solid var(--border); background: var(--panel); color: var(--body); text-decoration: none; font: var(--text-button); white-space: nowrap; }
+.rp-tab:hover { color: var(--text); background: var(--hover); }
+.rp-tab:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
+.rp-tab[aria-current="page"] { border-color: var(--text); background: var(--text); color: var(--bg); }
+.rp-tab .rz-icon { flex: none; }
+
+/* the progress line of the views that do not show the band */
+.rp-line { display: flex; align-items: center; gap: var(--space-2) var(--space-4); flex-wrap: wrap; min-width: 0; padding-bottom: var(--space-3); color: var(--muted); font: var(--text-ui); }
+.rp-line b { color: var(--text); font-weight: 600; }
+.rp-line .rz-progress { width: min(34%, 420px); flex: none; }
+.rp-line .rp-meta { color: var(--faint); }
+.rp-note { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted); font: var(--text-ui); }
+
+.rp-body { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-8); }
+.rp-small { font: var(--text-caption); }
+.rp-empty { display: flex; align-items: center; justify-content: center; gap: var(--space-2); flex: 1 1 auto; min-height: 96px; padding: var(--space-4); text-align: center; color: var(--muted); font: var(--text-ui); border: 1px dashed var(--border-strong); border-radius: var(--radius-xl); }
+.rp-empty .rz-icon { flex: none; }
+.rp-empty--page { min-height: 200px; }
+.rp-seg { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* ---------- cards ---------- */
+.rp-card { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); padding: var(--space-4) var(--space-5) var(--space-5); }
+.rp-card__h { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); flex: none; }
+.rp-card__h h2 { margin: 0; font: var(--text-card-title); color: var(--text); }
+/* a card folded away (FoldCard.tsx): the head alone. The body's box does not exist for the layout, so a card's own
+   column (a chart that fills it, a list) is laid out as before the fold button was there. */
+.rp-fold { flex: none; margin-left: calc(-1 * var(--space-2)); color: var(--muted); }
+.rp-fold__body { display: contents; }
+.rp-card[data-folded] { padding-bottom: var(--space-4); }
+/* (side by side on the Overview: a folded chart card does not stretch to its neighbour's height) */
+.rp-charts > .rp-card[data-folded] { align-self: start; }
+.rp-card[data-folded] > .rp-card__h { margin-bottom: 0; }
+.rp-chart { position: relative; flex: 1 1 0; min-height: 100px; overflow: hidden; }
+
+/* ---------- Overview: one column that scrolls; from 1856 px the newest pictures stand beside it ---------- */
+.rp-ov { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+
+/* the band: what the run is doing now, then its key numbers */
+.rp-band { display: grid; grid-template-columns: minmax(0, 9fr) minmax(0, 11fr); align-items: center; gap: var(--space-5) var(--space-6); padding: var(--space-5) var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--panel); min-width: 0; }
+.rp-band__now { display: flex; align-items: center; gap: var(--space-5); min-width: 0; }
+.rp-band .rz-ring { display: grid; width: 136px; height: 136px; }
+.rp-band .rz-ring__pct { font: var(--text-comfortable-page-title); letter-spacing: 0; }
+.rp-band[data-state="finished"] .rz-ring__fill { stroke: var(--ok); }
+.rp-band__wait { width: 96px; height: 96px; }
+.rp-band__wait .rz-icon { width: 40px; height: 40px; }
+.rp-band__text { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.rp-band__text p { margin: 0; overflow-wrap: anywhere; }
+.rp-band__h { font: var(--text-comfortable-section-title); color: var(--text); }
+.rp-band__l { display: flex; align-items: center; gap: var(--space-2); font: var(--text-comfortable-label); font-weight: 400; color: var(--body); }
+.rp-band__l .rz-icon { flex: none; color: var(--muted); }
+.rp-band__meta { font: var(--text-ui); color: var(--muted); }
+
+/* key numbers: a tinted icon and the name on one line, the number under them, then one or two plain lines */
+.rp-nums { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: 0; min-width: 0; }
+.rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rp-nums:has(.rp-num--clarity) .rp-num--like { grid-column: span 2; }
+.rp-num { min-width: 0; padding: var(--space-3) var(--space-3\.5); border-radius: var(--radius-xl); background: var(--panel-2); }
+.rp-num dt { display: flex; align-items: center; gap: var(--space-2\.5); margin: 0 0 var(--space-1\.5); font: var(--text-caption); color: var(--muted); }
+.rp-num dt .rz-tint { width: var(--control-sm); height: var(--control-sm); border-radius: var(--radius-md); }
+.rp-num dt .rz-tint .rz-icon { width: var(--icon-md); height: var(--icon-md); }
+.rp-num dd { margin: 0; font: var(--text-comfortable-number); color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rp-num dd small { font: var(--text-caption); color: var(--muted); }
+.rp-pair { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-4); }
+.rp-pair > span { white-space: nowrap; }
+.rp-plain, .rp-num dd.rp-plain { margin: 2px 0 0; font: var(--text-caption); font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+.rp-plain b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.rp-plain--ok, .rp-num dd.rp-plain--ok, .rp-plain--ok b { color: var(--ok-text); }
+
+/* notices */
+.rp-banners { display: flex; flex-direction: column; gap: var(--space-2); flex: none; }
+.rp-bwrap { position: relative; height: 40px; }
+.rp-bwrap--tall { height: 60px; }
+.rp-banner { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; height: 100%; padding: 9px var(--space-3); text-align: left; cursor: pointer; border-radius: var(--radius-lg); border: 1px solid var(--border-strong); background: var(--panel-2); color: var(--muted); font: var(--text-caption); overflow: hidden; }
+.rp-banner .rz-icon { flex: none; margin-top: 2px; }
+.rp-banner__t { min-width: 0; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; }
+.rp-bwrap--tall .rp-banner__t { -webkit-line-clamp: 2; }
+.rp-banner--error { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger-text); }
+.rp-banner--warn { border-color: var(--warn); background: var(--banner-bg); color: var(--banner-text); }
+.rp-banner[data-open] { position: absolute; top: 0; left: 0; right: 0; height: auto; z-index: 20; box-shadow: var(--shadow-menu); }
+.rp-banner[data-open] .rp-banner__t { display: block; }
+
+/* a race's configurations, and the run's own GPU note */
+.rp-race { display: flex; gap: var(--space-4); align-items: flex-start; flex: none; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--panel); min-width: 0; }
+.rp-race__notebox { flex: 0 1 280px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+.rp-race__note { margin: 0; min-width: 0; font: var(--text-caption); color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.rp-race__note--all { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.rp-race__rows { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: 1 1 auto; align-self: stretch; min-width: 0; }
+.rp-racer { flex: 1 1 220px; min-width: 0; max-width: 340px; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); }
+.rp-racer--live { border-color: var(--border-strong); }
+.rp-racer--win { border-color: var(--ok); }
+/* a dropped one is quieter by its colours and a dashed edge, not by opacity (its small text fell under 4.5:1) */
+.rp-racer--out { border-style: dashed; }
+.rp-racer--out .rp-racer__name, .rp-racer--out .rp-racer__score { color: var(--muted); }
+.rp-racer__top { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); font: var(--text-ui); }
+.rp-racer__name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rp-racer__score { color: var(--text); font-weight: 600; }
+.rp-racer__state { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font: var(--text-caption); color: var(--muted); margin-top: 2px; }
+.rp-racer__state .rz-icon { flex: none; width: var(--icon-sm); height: var(--icon-sm); }
+.rp-gpus { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); flex: none; font: var(--text-caption); }
+.rp-gpu { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); min-height: 32px; border: 1px solid var(--border); border-radius: var(--radius-full); background: var(--panel); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* the little memory bar of a GPU chip (GpuBar; the phone's bar hides it) */
+.rp-mini { display: inline-block; width: 40px; height: 4px; border-radius: var(--radius-full); background: var(--track); overflow: hidden; }
+.rp-mini > i { display: block; height: 100%; background: var(--text); }
+
+/* newest pictures: the samples large, the probes with their score */
+.rp-newest { min-height: 0; }
+.rp-both { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-5); align-items: start; min-height: 0; }
+.rp-both > .rp-grp:only-child { grid-column: 1 / -1; }
+.rp-grp { min-width: 0; }
+.rp-grplabel { margin: 0 0 var(--space-2); font: var(--text-ui); color: var(--muted); }
+.rp-pics { display: grid; gap: var(--space-2\.5); }
+.rp-samples { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.rp-probes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rp-both > .rp-grp:only-child .rp-pics { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.rp-pic { position: relative; display: block; width: 100%; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--media-bg); overflow: hidden; cursor: pointer; aspect-ratio: 1 / 1; }
+/* the whole picture, never a crop: a picture that is not square gets bars of the tile's own colour */
+.rp-pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.rp-pic:hover { border-color: var(--border-strong); }
+.rp-pic:focus-visible { outline: var(--rz-ring, 2px) solid var(--accent); outline-offset: 2px; }
+.rp-pic__cap, .rp-pic__score { position: absolute; bottom: var(--space-2); padding: 2px var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font: var(--text-caption); font-weight: 700; font-variant-numeric: tabular-nums; }
+.rp-pic__cap { left: var(--space-2); }
+.rp-pic__score { right: var(--space-2); }
+
+/* the two charts, side by side */
+.rp-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); min-width: 0; }
+.rp-charts .rp-chart { flex: none; height: 300px; }
+.rp-charts .rp-empty { min-height: 300px; }
+
+/* ---------- viewer ---------- */
+.rp-view { position: fixed; inset: 0; z-index: 85; display: flex; flex-direction: column; background: var(--scrim); backdrop-filter: blur(2px); }
+.rp-view__bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-5); background: var(--panel); border-bottom: 1px solid var(--border); font: var(--text-ui); }
+.rp-view__cap { overflow-wrap: anywhere; }
+.rp-view__stage { position: relative; flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; padding: var(--space-4) 64px; }
+.rp-view__stage img, .rp-view__stage video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: var(--radius-lg); background: var(--media-bg); }
+.rp-view__nav { position: absolute; top: 50%; transform: translateY(-50%); background: var(--panel); border: 1px solid var(--border-strong); }
+.rp-view__nav--l { left: var(--space-3); }
+.rp-view__nav--r { right: var(--space-3); }
+.rp-view__novideo { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); color: var(--muted); }
+
+/* ---------- a page of 1600 px and more (a window from 1856 px): the newest pictures stand beside the rest ---------- */
+@media (min-width: 1856px) {
+  .rp-ov { display: grid; grid-template-columns: minmax(0, 1fr) clamp(440px, 30%, 760px); grid-template-rows: repeat(6, auto) minmax(0, 1fr); gap: 0 var(--space-4); align-items: start; }
+  .rp-ov > * { grid-column: 1; margin-bottom: var(--space-4); }
+  .rp-ov > .rp-newest { grid-column: 2; grid-row: 1 / -1; margin-bottom: 0; }
+  .rp-both { grid-template-columns: minmax(0, 1fr); }
+}
+/* a page narrower than 1200 px (a window below 1456 px): the band's two halves stack, and the numbers take as many
+   columns as fit, so that a number is never broken in two */
+@media (max-width: 1455.98px) {
+  .rp-band { grid-template-columns: minmax(0, 1fr); }
+  .rp-nums, .rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .rp-nums:has(.rp-num--clarity) .rp-num--like { grid-column: auto; }
+}
+@media (max-width: 899.98px) {
+  .rp-charts { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 699.98px) {
+  /* a phone has no room for a header that stays: the whole page scrolls, the header with it */
+  .rp { display: block; overflow-y: auto; }
+  .rp-body { overflow: visible; }
+  .rp-head { padding: var(--space-3) var(--space-3) 0; }
+  .rp-titlebox { flex: 1 1 100%; }
+  .rp-actions { flex: 1 1 100%; }
+  .rp-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-top: var(--space-3); }
+  .rp-tabs::-webkit-scrollbar { display: none; }
+  .rp-line .rz-progress { width: 100%; flex: 1 1 100%; order: 3; }
+  .rp-line .rp-meta { display: none; }
+  .rp-body { padding: var(--space-3) var(--space-3) var(--space-6); }
+  .rp-ov { gap: var(--space-3); }
+  .rp-card { padding: var(--space-3) var(--space-3) var(--space-4); }
+  .rp-band { padding: var(--space-4) var(--space-3); gap: var(--space-4); }
+  .rp-band__now { gap: var(--space-4); }
+  .rp-band .rz-ring { width: 96px; height: 96px; }
+  .rp-band .rz-ring__pct { font: var(--text-comfortable-card-title); font-weight: 700; }
+  .rp-band__wait { width: var(--control-lg); height: var(--control-lg); }
+  .rp-band__wait .rz-icon { width: var(--icon-lg); height: var(--icon-lg); }
+  .rp-band__h { font: var(--text-comfortable-card-title); font-weight: 700; }
+  .rp-nums, .rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+  .rp-num { padding: var(--space-2\.5); }
+  .rp-num dd { font: var(--text-comfortable-card-title); font-weight: 700; }
+  .rp-race { flex-direction: column; align-items: stretch; }
+  .rp-race__notebox { flex: none; }
+  .rp-both { display: block; }
+  .rp-both > .rp-grp + .rp-grp { margin-top: var(--space-3); }
+  .rp-samples, .rp-probes, .rp-both > .rp-grp:only-child .rp-pics { display: flex; overflow-x: auto; gap: var(--space-2); padding-bottom: 2px; }
+  .rp-pic { flex: 0 0 132px; width: 132px; }
+  .rp-charts .rp-chart, .rp-charts .rp-empty { height: 240px; min-height: 240px; }
+  .rp-view__stage { padding: var(--space-3) var(--space-2); }
+  .rp-view__nav--l { left: var(--space-1); }
+  .rp-view__nav--r { right: var(--space-1); }
+}

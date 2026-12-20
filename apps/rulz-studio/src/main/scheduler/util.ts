@@ -53,10 +53,12 @@ export function sniffExt(bytes: Uint8Array, filename: string): 'png' | 'jpg' | '
 /** The RAM pool of every WSL server: all distros run in the one WSL VM. */
 export const WSL_POOL = 'wsl'
 
-/** Which machine's RAM a server draws from. Every server with a WSL distro is in the one WSL VM; a loopback address
+/** Which machine's RAM a server draws from. A rental says itself which computer it stands on: its address is a tunnel
+ *  on 127.0.0.1, so it is never judged by that. Every server with a WSL distro is in the one WSL VM; a loopback address
  *  (localhost, 127.x, ::1) may be WSL's forwarded localhost, so it counts as WSL too (the safe side). Any other host
  *  is its own machine. */
-export function hostKey(url: string, wslDistro?: string): string {
+export function hostKey(url: string, wslDistro?: string, machineId?: string): string {
+  if (machineId) return `machine:${machineId}`
   if (wslDistro) return WSL_POOL
   try {
     const h = new URL(url).hostname.toLowerCase()
@@ -68,8 +70,50 @@ export function hostKey(url: string, wslDistro?: string): string {
 }
 
 /** Whether two servers share RAM. */
-export function sameMachine(a: { url: string; wslDistro?: string }, b: { url: string; wslDistro?: string }): boolean {
-  return hostKey(a.url, a.wslDistro) === hostKey(b.url, b.wslDistro)
+export function sameMachine(
+  a: { url: string; wslDistro?: string; machineId?: string },
+  b: { url: string; wslDistro?: string; machineId?: string }
+): boolean {
+  return hostKey(a.url, a.wslDistro, a.machineId) === hostKey(b.url, b.wslDistro, b.machineId)
+}
+
+/** Whether an MP4's top-level boxes fill the file exactly and its index (moov) is there. */
+function wholeMp4(b: Uint8Array): boolean {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength)
+  let moov = false
+  let at = 0
+  while (at < b.length) {
+    if (at + 8 > b.length) return false
+    let size = dv.getUint32(at)
+    const type = String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7])
+    if (size === 1) {
+      if (at + 16 > b.length) return false
+      size = Number(dv.getBigUint64(at + 8))
+    } else if (size === 0) size = b.length - at // the last box: it goes to the end of the file
+    if (size < 8) return false
+    if (type === 'moov') moov = true
+    at += size
+  }
+  return moov && at === b.length
+}
+
+/**
+ * Whether a downloaded picture or clip is all there, as far as its own format tells. The client already refuses a
+ * download shorter than its Content-Length; this also catches a cut one that came without a length. A format that does
+ * not say where it ends counts as whole, unless it is empty.
+ */
+export function wholeFile(b: Uint8Array): boolean {
+  const n = b.length
+  if (n === 0) return false
+  const ext = sniffExt(b, '')
+  if (b[0] === 0x89 && b[1] === 0x50) {
+    // ends with an IEND chunk: length 0, its name, 4 bytes of checksum
+    return n >= 20 && [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44].every((x, i) => b[n - 12 + i] === x)
+  }
+  if (ext === 'mp4') return wholeMp4(b)
+  if (ext === 'jpg') return n > 4 && b[n - 2] === 0xff && b[n - 1] === 0xd9
+  if (ext === 'webp') return n >= 12 && new DataView(b.buffer, b.byteOffset, n).getUint32(4, true) + 8 <= n
+  return true
 }
 
 /** A wait that does not keep the process alive. */

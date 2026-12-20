@@ -9,6 +9,7 @@ import { PreflightPanel } from '../components/server/PreflightPanel'
 import { UrlCard } from '../components/server/UrlCard'
 import { Button, Card, PageTitle, Segmented, StatusChip, type StatusTone } from '../components/ui'
 import { call, errText, invoke } from '../lib/api'
+import { keepTicks } from '../lib/preflight'
 import { useApp } from '../stores/app'
 
 const FRESH_MS = 30_000
@@ -82,16 +83,21 @@ export function ServerPage() {
     setConfirmed(new Set())
   }, [checkKey])
 
-  const runPreflight = useCallback(async (): Promise<PreflightReport | undefined> => {
+  /** Checks again. `keep` are ticks to carry over: those whose warning is still in the new report stay ticked. */
+  const runPreflight = useCallback(async (keep?: ReadonlySet<string>): Promise<PreflightReport | undefined> => {
     const startedWith = keyRef.current
     setChecking(true)
     const r = await call('server:preflight')
     setChecking(false)
+    if (!r) return undefined
     // The settings changed while it ran: its answer is about the old ones.
-    if (!r || startedWith !== keyRef.current) return undefined
+    if (startedWith !== keyRef.current) {
+      toast.info('The settings changed; check again.')
+      return undefined
+    }
     setReport(r)
     setReportAt(Date.now())
-    setConfirmed(new Set())
+    setConfirmed(keep ? keepTicks(keep, r.issues) : new Set())
     return r
   }, [])
 
@@ -113,11 +119,11 @@ export function ServerPage() {
     setBusy(true)
     try {
       let r = report
-      // A new report starts with nothing ticked.
       let ticks: ReadonlySet<string> = confirmed
       if (!r || Date.now() - reportAt > FRESH_MS) {
-        r = (await runPreflight()) ?? null
-        ticks = new Set()
+        // The ticks of a warning that is still there carry over to the new report.
+        r = (await runPreflight(confirmed)) ?? null
+        ticks = r ? keepTicks(confirmed, r.issues) : new Set()
       }
       if (!r) return
       if (r.issues.some((i) => i.level === 'block')) return

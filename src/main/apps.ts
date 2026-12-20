@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -6,7 +7,9 @@ import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
 import { requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
-import { cleanMore, cleanNotes, cleanNotesFor, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
+import { receivesKind } from '@shared/sendTo'
+import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
+import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppView,
@@ -14,11 +17,17 @@ import type {
   ExtraComponent,
   InstalledInfo,
   InstallOptions,
+  InstallSpec,
   JobState,
   LatestInfo,
   ReadmeDoc,
   RequirementId,
-  ShortcutOptions
+  SendKind,
+  ShortcutOptions,
+  StopInfo,
+  StopResult,
+  VersionList,
+  VersionOffer
 } from '@shared/types'
 import {
   exists,
@@ -26,14 +35,18 @@ import {
   findFile,
   flattenSingleFolder,
   installFolder,
+  listFiles,
   overlay,
+  removeListedFiles,
   renameRetrying,
   stagingDir,
   swapInto
 } from './archive'
 import { CatalogCache } from './catalogCache'
 import { download, publishedSha256 } from './download'
+import { gitRollback, gitUpdate, type GitTools } from './gitVersions'
 import {
+  appReleases,
   branchSha,
   commitsSince,
   compareVersions,
@@ -45,13 +58,69 @@ import {
   isNewer,
   latestRelease,
   loadEtags,
+  matchingTags,
   recentReleases,
   releaseVersion,
   sourceArchiveUrl,
   type EtagEntry,
   type Release
 } from './github'
-import { capture, launchDetached, powershell, programsRunningFrom, psString, runCommand } from './process'
+import {
+  assignProcesses,
+  browserUrl,
+  busyFromStatus,
+  checkConfirm,
+  CLOSE_WAIT_MS,
+  CONFIRM_TTL_MS,
+  excludeSelf,
+  foldersAround,
+  insideDir,
+  leftAlone,
+  newcomers,
+  portFromSettings,
+  programNames,
+  remainingOf,
+  RUNNING_EVERY_MS,
+  sameFile,
+  sameProcess,
+  statusPageAnswers,
+  stopKind,
+  targetDirs,
+  targetUsable,
+  TRAY_POLL_MS,
+  TRAY_WAIT_MS,
+  trayNames,
+  trayPortCandidates,
+  trayPresent,
+  windowPlan,
+  windowStopClass,
+  type ActItem,
+  type ActMode,
+  type ActOutcome,
+  type ConfirmRecord,
+  type Install,
+  type ProcInfo,
+  type RunTarget,
+  type StatusAnswer,
+  type TrayNames,
+  type TraySignal,
+  type TrayState,
+  type WindowPlan
+} from '@shared/running'
+import {
+  actOnProcesses,
+  capture,
+  launchDetached,
+  listProcessesIn,
+  powershell,
+  probeTrays,
+  programsRunningFrom,
+  psString,
+  realPathOf,
+  runCommand,
+  signalTray,
+  statusPage
+} from './process'
 import { ensureRequirements, requirementLabel } from './requirements'
 import { createShortcut, foreignShortcutPaths, removeShortcut, shortcutPaths } from './shortcuts'
 import type { Store } from './store'
@@ -82,6 +151,38 @@ const CANCEL_WAIT_MS = 15_000
  * the app's window has come up, would open it twice. Later starts go through (some apps bring their window forward).
  */
 export const LAUNCH_REPEAT_MS = 3000
+/**
+ * A starter that ends with code 0 within this time of its start has handed the app over (tray apps do). Long, because
+ * a first run may install dependencies in the console before it hands over. An ordinary app that simply exits 0 late
+ * costs one look at the programs running from its folder, which finds none and clears the badge at once.
+ */
+export const HANDOFF_WITHIN_MS = 15 * 60_000
+/** How often an app that was handed over is looked for, until nothing runs from its folder. */
+export const FOLLOW_EVERY_MS = 5000
+
+/** How long the releases behind "Other versions" are kept; opening the list again within this shows the same rows. */
+const VERSIONS_TTL_MS = 5 * 60_000
+
+/** What "Other versions" needs from GitHub for one app. */
+interface VersionData {
+  /** The tags were only looked at up to a budget: older releases may exist that are not in `releases`. */
+  truncated: boolean
+  releases: Release[]
+  /** Source apps: tag name -> commit of each source tag; null for the other apps. */
+  sourceTags: Map<string, string> | null
+}
+
+/** The release the user chose to install in place of the latest one (see installVersion). */
+interface PickedVersion {
+  release: Release
+  /** "v4.110.0" */
+  version: string
+  /** Source apps: the tag on the app's branch that holds this release's files, and the commit it names. */
+  srcTag: string | null
+  srcSha: string | null
+  /** The install is held afterwards. */
+  hold: boolean
+}
 
 /** The last GitHub answers per app, with when each was fetched. Older launchers wrote `at` + bare entries. */
 interface LatestCache {
@@ -159,6 +260,73 @@ export function readLatestCache(cache: LatestCache | null): Map<string, LatestEn
   return out
 }
 
+/**
+ * What the running-apps feature needs from the PC (looking at programs, closing them, asking a tray and a port). Tests
+ * give it fakes; the launcher uses the real ones from process.ts.
+ */
+export interface ProcessTools {
+  /** The programs running from inside any of the folders; null when they can't be listed. With `detail` also which of them show a window. */
+  list(dirs: string[], detail?: boolean): Promise<ProcInfo[] | null>
+  /**
+   * Ends programs or asks them to close, one round: each only if the process with that id still has the program file
+   * and start time it was listed with, and on that same process object (never a bare taskkill by id). Null when the
+   * round could not be made at all.
+   */
+  act(items: ActItem[]): Promise<ActOutcome[] | null>
+  /** The real path of a file or folder (links followed); null when it can't be resolved. */
+  realpath(path: string): string | null
+  /** Looks for trays by their named mutex and quit event, in one run; null when it could not be told. */
+  trays(names: TrayNames[]): Promise<TrayState[] | null>
+  /** Sets one quit event of a tray whose mutex opens. */
+  signal(mutex: string, event: string): Promise<TraySignal>
+  /** What GET /_rulz/status answers on this PC's port; null when nothing answers. */
+  status(port: number): Promise<StatusAnswer | null>
+  /** The text of settings.json in a folder under %APPDATA% (null when it isn't there). */
+  readSettings(dirName: string): Promise<string | null>
+  sleep(ms: number): Promise<void>
+}
+
+const realTools: ProcessTools = {
+  list: listProcessesIn,
+  act: actOnProcesses,
+  realpath: realPathOf,
+  trays: probeTrays,
+  signal: signalTray,
+  status: statusPage,
+  readSettings: async (dirName) => {
+    const base = process.env.APPDATA
+    if (!base || /[\\/]/.test(dirName)) return null
+    return readFile(join(base, dirName, 'settings.json'), 'utf8').catch(() => null)
+  },
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** What the last look at the PC found of one app. */
+interface FoundApp {
+  /** The page of a browser app whose tray's mutex opened and whose status page answered (always 127.0.0.1); null otherwise. */
+  browserUrl: string | null
+  /** The port its tray was found on (browser apps). */
+  port: number | null
+  /** The install folder it was found for: an app installed anew somewhere else is another install. */
+  dir: string
+}
+
+/** A window app's stop whose outcome is still to be told: what it worked on, so Check again can look for exactly that. */
+interface WindowPending {
+  kind: 'window'
+  targets: ProcInfo[]
+  /** Targets whose real file lies outside the app's real folder: never acted on. */
+  refused: ProcInfo[]
+  /** A clean close was tried (a Force stop may follow). */
+  tried: boolean
+  skipped: string[]
+  /** The Stop question it went ahead on (kept up to date for a Force stop that follows); null for a Check again without one. */
+  confirmId: string | null
+}
+
+/** A stop whose outcome was not known: a browser app's tray (by its port), or a window app's programs. */
+type PendingStop = { kind: 'browser'; port: number } | WindowPending
+
 export interface AppManagerOptions {
   store: Store
   catalogDir: string
@@ -174,6 +342,10 @@ export interface AppManagerOptions {
   emitLog: (lines: LogLine[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
   usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
+  /** Why a running workflow keeps this app from being changed, or null (flow.ts). Left out, nothing does. */
+  workflowBlocks?: (appId: string) => Promise<string | null>
+  /** How programs are looked at, closed and asked (tests only). */
+  procs?: ProcessTools
 }
 
 function expandEnv(path: string): string {
@@ -242,9 +414,14 @@ function errorText(e: unknown): string {
  * The first usable entry in findUninstallEntry's output: one JSON object per line, with the install location (l),
  * uninstall command (u) and version (v). Pure, for tests.
  */
-export function parseUninstallEntries(out: string | null): { location: string; version: string | null } | null {
+export function parseUninstallEntries(
+  out: string | null,
+  /** Display names in order of preference: an entry under an earlier name wins. Without it, the first usable entry does. */
+  names?: string[]
+): { location: string; version: string | null } | null {
+  const found: { name: string; location: string; version: string | null }[] = []
   for (const line of out?.split(/\r?\n/) ?? []) {
-    let e: { l?: unknown; u?: unknown; v?: unknown }
+    let e: { n?: unknown; l?: unknown; u?: unknown; v?: unknown }
     try {
       e = JSON.parse(line) as typeof e
     } catch {
@@ -254,30 +431,102 @@ export function parseUninstallEntries(out: string | null): { location: string; v
     // electron-builder leaves InstallLocation empty here; the uninstaller sits in the install folder.
     const uninstaller = /^"?([^"]+\.exe)/i.exec(text(e.u))?.[1]
     const location = text(e.l) || (uninstaller ? dirname(uninstaller) : null)
-    if (location) return { location, version: text(e.v) || null }
+    if (!location) continue
+    if (!names) return { location, version: text(e.v) || null }
+    found.push({ name: text(e.n).toLowerCase(), location, version: text(e.v) || null })
+  }
+  for (const name of names ?? []) {
+    const hit = found.find((f) => f.name === name.toLowerCase())
+    if (hit) return { location: hit.location, version: hit.version }
   }
   return null
 }
 
+/** The names an installer app can be listed under in Windows' installed apps: the current one first, then the former ones. */
+export function uninstallListNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.uninstallName, ...(spec.formerNames ?? [])]
+}
+
+/** The names the app's setup makes shortcuts under: the current one, and the former ones an older setup uses. */
+export function setupShortcutNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.shortcutName, ...(spec.formerNames ?? [])]
+}
+
+/**
+ * The file name of the app's uninstaller. electron-builder names it after the program file, which is the catalog's
+ * uninstallName for every app except one that was renamed (formerNames): there the program file kept its old name.
+ */
+export function uninstallerFileName(app: CatalogApp): string {
+  const spec = app.install
+  if (spec.kind !== 'installer') throw new Error(`${app.id} isn't installed by a setup program.`)
+  const program = spec.formerNames?.length ? basename(app.launch.target.replace(/\\/g, '/'), '.exe') : spec.uninstallName
+  return `Uninstall ${program}.exe`
+}
+
 /** Finds an app installed by its own setup program in the Windows "Installed apps" list. */
-async function findUninstallEntry(displayName: string): Promise<{ location: string; version: string | null } | null> {
+async function findUninstallEntry(displayNames: string[]): Promise<{ location: string; version: string | null } | null> {
   // One PowerShell call reads both lists, the per-user one first (it wins when both have the app). Its output is
   // UTF-8: reg.exe's would garble an install path under C:\Users\José.
   const out = await powershell(
     "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', " +
       "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | " +
-      `Where-Object { $_.DisplayName -eq ${psString(displayName)} } | ` +
-      'ForEach-Object { ConvertTo-Json -Compress @{ l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
+      `Where-Object { @(${displayNames.map(psString).join(', ')}) -contains $_.DisplayName } | ` +
+      'ForEach-Object { ConvertTo-Json -Compress @{ n = [string]$_.DisplayName; l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
   )
-  return parseUninstallEntries(out)
+  return parseUninstallEntries(out, displayNames)
 }
 
 /** Installs, updates, launches and removes the apps in the catalog. */
+const LOCKED_MESSAGES = {
+  cleanup: 'The launcher is moving leftover folders to the Recycle Bin: try again in a moment.',
+  settings: 'The launcher is restoring settings: try again in a moment.'
+}
+
 export class AppManager {
   private latest = new Map<string, LatestEntry>()
   private jobs = new Map<string, { state: JobState; abort: AbortController; done: Promise<void> }>()
   private logs = new Map<string, string[]>()
   private running = new Map<string, ChildProcess>()
+  /**
+   * Apps whose starter ended with code 0 soon after the start (a hand-off to a tray program) and that still run from
+   * their folder. Counted as running like `running`, but there is no ChildProcess to give.
+   */
+  private followed = new Set<string>()
+  /**
+   * Apps found running from their folder by the last look (pollRunning), however they were started. Kept current every
+   * RUNNING_EVERY_MS while the launcher's window is showing (setWatching).
+   */
+  private found = new Map<string, FoundApp>()
+  private watching = false
+  private pollTimer: ReturnType<typeof setTimeout> | null = null
+  /** The look in progress: calls made meanwhile share it, so two never run at once. */
+  private pollRun: Promise<void> | null = null
+  /** When the latest successful look began (`performance.now()`): an answer older than a hand-off proves nothing about it. */
+  private pollStartedAt = -1
+  /** Counts the ends of the stops of each app: a look that began before the latest end saw the app as it was. */
+  private stopGen = new Map<string, number>()
+  /** The latest stop of each app: another Stop of the same app waits for it. */
+  private stopRuns = new Map<string, Promise<unknown>>()
+  /**
+   * What each Stop question showed (the programs or the tray's port, when), per app and by the question's id: a Stop goes
+   * ahead only on the recent record of its own question.
+   */
+  private confirms = new Map<string, Map<string, ConfirmRecord>>()
+  /** Stops whose outcome was not known: the programs they were about, to check again. */
+  private pending = new Map<string, PendingStop>()
+  /** The window has told the manager whether it shows (setWatching was called): hidden then means no timers. */
+  private watchSet = false
+  /** Followed apps whose look-up waits for the window to show again, and the ones whose look is running now. */
+  private followPaused = new Set<string>()
+  private followBusy = new Set<string>()
+  private followLooks = new Map<string, () => void>()
+  /** When each followed app was last handed over. */
+  private handoffAt = new Map<string, number>()
+  private readonly tools: ProcessTools
+  /** The 5 s look-up of each followed app: its pending timer, or null while a look is in progress. One per app. */
+  private followLoops = new Map<string, ReturnType<typeof setTimeout> | null>()
+  /** Counts the hand-offs of each followed app: a look whose answer predates the latest one proves nothing about it. */
+  private followGen = new Map<string, number>()
   /** When each app was last started (`performance.now()`), to drop a repeat right after it. */
   private startedAt = new Map<string, number>()
   /** The screenshots shipped with the launcher, by app. */
@@ -299,6 +548,7 @@ export class AppManager {
   private installDirs = new Map<string, string>()
 
   constructor(private readonly o: AppManagerOptions) {
+    this.tools = o.procs ?? realTools
     this.catalog =
       o.catalogCacheDir && o.launcherVersion
         ? new CatalogCache({
@@ -361,6 +611,10 @@ export class AppManager {
   private view(app: CatalogApp): AppView {
     const installed = this.o.store.getInstalled(app.id)
     const latest = this.latest.get(app.id)
+    // The check itself still runs for a held app, so its page can say what is available; the lists only count updates
+    // that are offered, so `updateAvailable` stays false while the app is held.
+    const held = !!installed?.managed && installed.held === true
+    const newer = this.updateAvailable(app, installed, latest?.info ?? null)
     return {
       app,
       icon: this.iconUrl(app.id),
@@ -371,11 +625,86 @@ export class AppManager {
       // Notes picked for another installed version (it changed since the last check) are left out until the next check.
       latest: latest?.info ? notesForInstalled(latest.info, installed?.version ?? null) : null,
       latestError: latest?.error ?? null,
-      updateAvailable: this.updateAvailable(app, installed, latest?.info ?? null),
-      running: this.running.has(app.id),
+      updateAvailable: newer && !held,
+      held,
+      newerAvailable: newer,
+      running: this.isRunning(app.id) || this.foundNow(app.id) !== null,
+      browserUrl: this.foundNow(app.id)?.browserUrl ?? null,
       job: this.jobs.get(app.id)?.state ?? null,
       isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
       lastUsed: this.o.usage?.lastUsed(app.id) ?? null
+    }
+  }
+
+  /** Started by the launcher and not closed, or handed over to a program that still runs from the app's folder. */
+  private isRunning(id: string): boolean {
+    return this.running.has(id) || this.followed.has(id)
+  }
+
+  /**
+   * Keeps an app counted as running after its starter handed over and exited. Looks at the programs running from its
+   * folder every FOLLOW_EVERY_MS (one look at a time, started when the last one ends), until none runs, the app is
+   * uninstalled or the launcher quits.
+   */
+  private follow(appId: string, dir: string): void {
+    this.followed.add(appId)
+    this.followGen.set(appId, (this.followGen.get(appId) ?? 0) + 1)
+    this.handoffAt.set(appId, performance.now())
+    // A second start while followed adds nothing but the new generation: the loop of the first one goes on.
+    if (this.followLoops.has(appId) || this.closing) return
+    this.followLoops.set(appId, null)
+    const look = async (): Promise<void> => {
+      let running = false
+      const gen = this.followGen.get(appId)
+      this.followBusy.add(appId)
+      try {
+        if (this.watching) {
+          // The look for all apps keeps `found` current; only one that began before this hand-off is not enough.
+          if (this.pollStartedAt < (this.handoffAt.get(appId) ?? 0)) await this.pollFresh()
+          running = this.foundNow(appId) !== null
+        } else {
+          running = (await programsRunningFrom(this.o.store.getInstalled(appId)?.dir ?? dir)).length > 0
+        }
+      } catch {
+        // A list that can't be read counts as nothing running, as programsRunningFrom itself does.
+      } finally {
+        this.followBusy.delete(appId)
+      }
+      // Stopped meanwhile (uninstalled, quitting): nothing more to do, and nothing to send.
+      if (!this.followLoops.has(appId)) return
+      // An empty list from a look that began before the latest hand-off says nothing about the new copy: look again.
+      const stale = !running && gen !== this.followGen.get(appId)
+      if ((!running && !stale) || this.closing || !this.o.store.getInstalled(appId)) {
+        this.stopFollowing(appId)
+        this.changed()
+        return
+      }
+      // The window is hidden: no timer runs; the look resumes when it shows again (setWatching).
+      if (this.suspended()) {
+        this.followPaused.add(appId)
+        this.followLoops.set(appId, null)
+        return
+      }
+      const timer = setTimeout(() => void look(), FOLLOW_EVERY_MS)
+      timer.unref?.()
+      this.followLoops.set(appId, timer)
+    }
+    this.followLooks.set(appId, () => void look())
+    void look()
+  }
+
+  /** Stops following one app, or all of them. Nothing is sent: the caller does that when the views change. */
+  private stopFollowing(appId?: string): void {
+    for (const id of appId ? [appId] : [...this.followLoops.keys()]) {
+      const timer = this.followLoops.get(id)
+      if (timer) clearTimeout(timer)
+      this.followLoops.delete(id)
+      this.followGen.delete(id)
+      this.handoffAt.delete(id)
+      this.followed.delete(id)
+      this.followPaused.delete(id)
+      this.followBusy.delete(id)
+      this.followLooks.delete(id)
     }
   }
 
@@ -478,7 +807,7 @@ export class AppManager {
           }
         }
         if (!launchPath && registry && app.install.kind === 'installer') {
-          const entry = await findUninstallEntry(app.install.uninstallName)
+          const entry = await findUninstallEntry(uninstallListNames(app.install))
           const exe = entry && join(entry.location, app.launch.target)
           if (exe && existsSync(exe)) {
             launchPath = exe
@@ -707,6 +1036,7 @@ export class AppManager {
 
   private startJob(appId: string, action: JobState['action'], work: (ctx: JobContext) => Promise<void>): void {
     if (this.closing) throw new Error('The launcher is closing.')
+    if (this.locked) throw new Error(LOCKED_MESSAGES[this.locked])
     if (this.jobs.has(appId)) throw new Error('This app is already being installed or updated.')
     const abort = new AbortController()
     let finished!: () => void
@@ -769,6 +1099,7 @@ export class AppManager {
    */
   private reserve(appId: string): () => void {
     if (this.closing) throw new Error('The launcher is closing.')
+    if (this.locked) throw new Error(LOCKED_MESSAGES[this.locked])
     if (this.jobs.has(appId) || this.preparing.has(appId)) throw new Error('This app is already being installed or updated.')
     this.preparing.add(appId)
     return () => this.preparing.delete(appId)
@@ -827,6 +1158,8 @@ export class AppManager {
   async cancelAll(): Promise<void> {
     // The window stays usable while this waits; an install started now would be cut off by the quit.
     this.closing = true
+    this.stopFollowing()
+    this.setWatching(false)
     const running = [...this.jobs.values()]
     for (const job of running) job.abort.abort()
     await Promise.race([
@@ -883,9 +1216,13 @@ export class AppManager {
       this.latest.set(app.id, entry)
     }
     if (!entry.release) throw new Error(entry.error ?? 'No release found.')
-    const asset = findAsset(entry.release, pattern)
-    if (!asset) throw new Error(`The ${entry.release.name} release has no Windows download.`)
-    return { release: entry.release, asset }
+    return this.assetOf(entry.release, pattern)
+  }
+
+  private assetOf(release: Release, pattern: string): { release: Release; asset: Release['assets'][number] } {
+    const asset = findAsset(release, pattern)
+    if (!asset) throw new Error(`The ${release.name} release has no Windows download.`)
+    return { release, asset }
   }
 
   // ---------- Install / update ----------
@@ -943,6 +1280,11 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't update it.`)
+      // Also stops Reinstall (a release app's repair is an update) from quietly undoing a chosen older version.
+      if (info.held) {
+        throw new Error(`${app.name} is held at ${info.versionLabel ?? info.version ?? 'its version'}. Release the hold first to update or reinstall it.`)
+      }
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'update')
       this.unchanged(app, info)
       // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
@@ -954,11 +1296,11 @@ export class AppManager {
     }
   }
 
-  private startUpdate(app: CatalogApp, info: InstalledInfo): void {
-    const appId = app.id
+  /** What an update (or an install of another version) puts back: the shortcuts and optional parts the install has. */
+  private updateOptions(info: InstalledInfo): InstallOptions {
     // An install whose setup never finished still owes the shortcuts and optional parts it was started with.
     const p = info.pending
-    const opts: InstallOptions = {
+    return {
       dir: info.dir,
       desktopShortcut: p?.desktop ?? !!info.shortcuts.desktop,
       startMenuShortcut: p?.startMenu ?? !!info.shortcuts.startMenu,
@@ -966,8 +1308,125 @@ export class AppManager {
       launchAfter: false,
       installPrerequisites: true
     }
+  }
+
+  private startUpdate(app: CatalogApp, info: InstalledInfo): void {
+    const appId = app.id
+    const opts = this.updateOptions(info)
     this.forgetRelease(appId)
     this.startJob(appId, 'update', (ctx) => this.runInstall(ctx, app, opts, info))
+  }
+
+  // ---------- Other versions, Hold ----------
+
+  /** The releases and source tags behind an app's "Other versions" list, kept for a few minutes. */
+  private versionLists = new Map<string, { at: number; data: Promise<VersionData> }>()
+
+  private versionData(app: CatalogApp): Promise<VersionData> {
+    const hit = this.versionLists.get(app.id)
+    if (hit && Date.now() - hit.at < VERSIONS_TTL_MS) return hit.data
+    const data = this.fetchVersionData(app)
+    this.versionLists.set(app.id, { at: Date.now(), data })
+    // A failure is not kept: opening the list again asks again.
+    data.catch(() => {
+      if (this.versionLists.get(app.id)?.data === data) this.versionLists.delete(app.id)
+    })
+    return data
+  }
+
+  private async fetchVersionData(app: CatalogApp): Promise<VersionData> {
+    if (!app.repo) throw new Error("This app isn't published on GitHub yet.")
+    const spec = app.install
+    // A release whose files are still uploading (or failed to) isn't offered, as for the latest version.
+    const accept = spec.kind === 'source' ? () => true : (r: Release): boolean => !!findAsset(r, spec.asset)
+    // One request for all of them: the source tags of every release of the app.
+    const sourceTags = spec.kind === 'source' ? await matchingTags(app.repo, sourceTagPrefix(app.tagPrefix) ?? 'none') : null
+    // A source release without a source tag can't be installed, so it doesn't count towards the ten the tag lookup is after.
+    const usable = (r: Release): boolean => !sourceTags || sourceTags.has(sourceTagFor(app.tagPrefix, r.tag) ?? '')
+    const { releases, truncated } = await appReleases(app.repo, app.tagPrefix, accept, 40, usable)
+    return { releases, sourceTags, truncated }
+  }
+
+  private offers(app: CatalogApp, info: InstalledInfo, data: VersionData, limit?: number): VersionOffer[] {
+    return chooseVersions({
+      releases: data.releases.map((r) => ({ tag: r.tag, date: r.date, notes: r.notes })),
+      prefix: app.tagPrefix,
+      installed: installedRelease(app.install.kind === 'source', info),
+      sourceTags: data.sourceTags,
+      compare: compareVersions,
+      line: firstNoteLine,
+      limit
+    })
+  }
+
+  /** The "Other versions" list: up to 10 releases, newest first, fetched when the user opens it. */
+  async versions(appId: string): Promise<VersionList> {
+    const app = this.app(appId)
+    const info = this.o.store.getInstalled(appId)
+    if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't change its version.`)
+    try {
+      const data = await this.versionData(app)
+      const rows = this.offers(app, info, data)
+      // Short of ten rows with older releases not looked up: say so, instead of looking complete.
+      return { rows, truncated: data.truncated && rows.length < VERSIONS_LISTED }
+    } catch (e) {
+      throw new Error(errorText(e))
+    }
+  }
+
+  /**
+   * Installs one release of the app, older or newer than the installed one, through the same job as an update. Any
+   * release but the newest turns Hold on, so the next check doesn't offer to undo the choice.
+   */
+  async installVersion(appId: string, tag: string): Promise<void> {
+    const app = this.app(appId)
+    const release = this.reserve(appId)
+    try {
+      const info = this.o.store.getInstalled(appId)
+      if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't change its version.`)
+      const data = await this.versionData(app)
+      const offer = this.offers(app, info, data, Number.MAX_SAFE_INTEGER).find((o) => o.tag === tag)
+      const rel = data.releases.find((r) => r.tag === tag)
+      if (!offer || !rel) throw new Error('That version is not in the list any more. Open Other versions again.')
+      if (offer.installed) throw new Error(`${app.name} ${offer.version} is already installed.`)
+      const srcTag = sourceTagFor(app.tagPrefix, tag)
+      const picked: PickedVersion = {
+        release: rel,
+        version: offer.version,
+        srcTag: app.install.kind === 'source' ? srcTag : null,
+        srcSha: srcTag ? (data.sourceTags?.get(srcTag) ?? null) : null,
+        hold: heldAfterInstall(info.held, offer.newest)
+      }
+      if (app.install.kind === 'source' && (!picked.srcTag || !picked.srcSha)) {
+        throw new Error(`${offer.version} can't be installed: it has no source tag.`)
+      }
+      await this.assertNoWorkflow(appId)
+      await this.assertNotRunning(app, info, 'install another version')
+      this.unchanged(app, info)
+      if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and')
+      const opts = this.updateOptions(info)
+      this.startJob(appId, 'install-version', (ctx) => this.runInstall(ctx, app, opts, info, picked))
+    } finally {
+      release()
+    }
+  }
+
+  /** Holds the app at its version, or releases the hold. Not while a job runs: it would write the record back as it was. */
+  async setHold(appId: string, held: boolean): Promise<void> {
+    const app = this.app(appId)
+    const info = this.o.store.getInstalled(appId)
+    if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't hold it.`)
+    if (this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
+    const release = this.reserve(appId)
+    try {
+      const now = this.o.store.getInstalled(appId)
+      if (!now?.managed || (now.held === true) === held) return
+      const { held: _was, ...rest } = now
+      await this.o.store.setInstalled(appId, held ? { ...rest, held: true } : rest)
+    } finally {
+      release()
+    }
+    this.changed()
   }
 
   /** The next install or update looks up the newest release again (the version shown stays until then). */
@@ -984,6 +1443,7 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher.`)
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'repair')
       this.unchanged(app, info)
       this.startJob(appId, 'repair', async (ctx) => {
@@ -1001,7 +1461,7 @@ export class AppManager {
           launchAfter: false,
           installPrerequisites: false
         }
-        await this.finishInstall(ctx, app, opts, info, launchPath, info.version, info.method)
+        await this.finishInstall(ctx, app, opts, info, launchPath, info.version, info.method, { versionLabel: info.versionLabel })
       })
     } finally {
       release()
@@ -1013,12 +1473,21 @@ export class AppManager {
    * them when it closes on launch). Setup would fail half-way: `python -m venv` can't replace a running python.exe.
    */
   private async assertNotRunning(app: CatalogApp, info: InstalledInfo, then: string): Promise<void> {
-    if (this.running.has(app.id)) throw new Error(`Close ${app.name} first, then ${then}.`)
+    if (this.isRunning(app.id)) throw new Error(`Close ${app.name} first, then ${then}.`)
     if (!existsSync(info.dir)) return
     const programs = await programsRunningFrom(info.dir)
     if (programs.length) {
       throw new Error(`${app.name} is still running (${programs.join(', ')} from its folder). Close it first, then ${then}.`)
     }
+  }
+
+  /**
+   * Refuses to change an app that a running workflow uses. Asked after reserve(): a workflow that starts meanwhile looks
+   * at isBusy, so the two can't both go ahead.
+   */
+  private async assertNoWorkflow(appId: string): Promise<void> {
+    const reason = await this.o.workflowBlocks?.(appId)
+    if (reason) throw new Error(reason)
   }
 
   /** Installs missing prerequisites with winget; stops the job if any are still missing. */
@@ -1039,7 +1508,14 @@ export class AppManager {
     }
   }
 
-  private async runInstall(ctx: JobContext, app: CatalogApp, opts: InstallOptions, prev: InstalledInfo | null): Promise<void> {
+  /** `picked`: install that release (Other versions) instead of the latest one. */
+  private async runInstall(
+    ctx: JobContext,
+    app: CatalogApp,
+    opts: InstallOptions,
+    prev: InstalledInfo | null,
+    picked: PickedVersion | null = null
+  ): Promise<void> {
     const dir = opts.dir
     if (opts.installPrerequisites) await this.ensurePrerequisites(ctx, app)
     const spec = app.install
@@ -1048,8 +1524,8 @@ export class AppManager {
     let launchPath: string
 
     if (spec.kind === 'zip') {
-      ctx.set({ phase: 'resolving', label: 'Finding the latest release…' })
-      const { release, asset } = await this.requireRelease(app, spec.asset)
+      ctx.set({ phase: 'resolving', label: picked ? `Installing ${picked.version}…` : 'Finding the latest release…' })
+      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : await this.requireRelease(app, spec.asset)
       version = releaseVersion(release.tag, app.tagPrefix)
       const sha256 = await this.releaseSha256(ctx, release, asset)
       const zip = await this.fetchFile(ctx, asset.url, asset.name, asset.size, `Downloading ${version}`, sha256)
@@ -1068,24 +1544,26 @@ export class AppManager {
       launchPath = join(dir, rel)
       method = 'zip'
     } else if (spec.kind === 'installer') {
-      ctx.set({ phase: 'resolving', label: 'Finding the latest release…' })
-      const { release, asset } = await this.requireRelease(app, spec.asset)
+      ctx.set({ phase: 'resolving', label: picked ? `Installing ${picked.version}…` : 'Finding the latest release…' })
+      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : await this.requireRelease(app, spec.asset)
       version = releaseVersion(release.tag, app.tagPrefix)
       const sha256 = await this.releaseSha256(ctx, release, asset)
       const setup = await this.fetchFile(ctx, asset.url, asset.name, asset.size, `Downloading ${version}`, sha256)
       ctx.set({ phase: 'installing', label: 'Running the setup program…', progress: null })
       ctx.log(`> ${basename(setup)} /S /currentuser /D="${dir}"`)
+      // The same setup run as for an update. Running an older release's setup over a newer install (a rollback) has not
+      // been tried: electron-builder's NSIS setup may or may not accept a downgrade, and the exit code says if not.
       const code = await runSetupProgram([setup, '/S', '/currentuser', `/D="${dir}"`], ctx)
       if (code !== 0) throw new Error(`The setup program exited with code ${code}.`)
       launchPath = join(dir, app.launch.target)
       await waitUntil(() => existsSync(launchPath), 30_000, ctx.signal)
       if (!existsSync(launchPath)) throw new Error(`Setup finished, but ${launchPath} wasn't created.`)
       // The setup program makes its own shortcuts; the launcher's options decide which ones exist.
-      for (const lnk of foreignShortcutPaths(spec.shortcutName)) await removeShortcut(lnk)
+      for (const name of setupShortcutNames(spec)) for (const lnk of foreignShortcutPaths(name)) await removeShortcut(lnk)
       await rm(setup, { force: true })
       method = 'installer'
     } else {
-      const fetched = await this.fetchSource(ctx, app, dir, prev)
+      const fetched = picked ? await this.fetchSourceVersion(ctx, app, dir, prev, picked) : await this.fetchSource(ctx, app, dir, prev)
       version = fetched.version
       method = fetched.method
       // Saved before setup, so a failed setup can be repaired instead of leaving an unknown folder behind.
@@ -1101,13 +1579,15 @@ export class AppManager {
         components: prev?.components ?? [],
         needsSetup: true,
         // What the rest of this install would add, for Repair to finish if the setup stops here.
-        pending: { desktop: opts.desktopShortcut, startMenu: opts.startMenuShortcut, components: opts.components }
+        pending: { desktop: opts.desktopShortcut, startMenu: opts.startMenuShortcut, components: opts.components },
+        ...(picked ? { versionLabel: picked.version } : {}),
+        ...((picked ? picked.hold : prev?.held) ? { held: true } : {})
       }
       await this.o.store.setInstalled(app.id, partial)
       await this.runSetupSteps(ctx, app, partial)
       launchPath = await this.resolveLaunch(app, dir)
     }
-    await this.finishInstall(ctx, app, opts, prev, launchPath, version, method)
+    await this.finishInstall(ctx, app, opts, prev, launchPath, version, method, picked ? { versionLabel: picked.version, hold: picked.hold } : undefined)
   }
 
   /** What follows once the files are in place: optional parts, shortcuts, the install record, then launching it. */
@@ -1118,7 +1598,9 @@ export class AppManager {
     prev: InstalledInfo | null,
     launchPath: string,
     version: string | null,
-    method: InstalledInfo['method']
+    method: InstalledInfo['method'],
+    /** `versionLabel`: how to show a commit's version (a rollback is "v4.110.0"). `hold`: the install is held; unset keeps what `prev` had. */
+    extra?: { versionLabel?: string; hold?: boolean }
   ): Promise<void> {
     const dir = opts.dir
     const components = [...(prev?.components ?? [])]
@@ -1138,7 +1620,9 @@ export class AppManager {
       installedAt: prev?.installedAt ?? new Date().toISOString(),
       shortcuts: prev?.shortcuts ?? { desktop: null, startMenu: null },
       components,
-      needsSetup: false
+      needsSetup: false,
+      ...(extra?.versionLabel ? { versionLabel: extra.versionLabel } : {}),
+      ...((extra?.hold ?? prev?.held) ? { held: true } : {})
     }
     ctx.set({ phase: 'shortcuts', label: 'Creating shortcuts…', progress: null })
     // A shortcut that can't be made isn't worth undoing the install for.
@@ -1177,20 +1661,7 @@ export class AppManager {
       const url = `https://github.com/${app.repo}.git`
       if (prev) {
         ctx.set({ phase: 'downloading', label: 'Pulling the latest changes…', progress: null })
-        // Also moves clones of the app's old repository over: its branch here continues that history commit for
-        // commit, so they fast-forward. Afterwards a plain `git pull` in the folder works too.
-        const steps = [
-          ['git', 'remote', 'set-url', 'origin', url],
-          ['git', 'remote', 'set-branches', 'origin', app.branch],
-          ['git', 'fetch', '--progress', 'origin'],
-          ['git', 'merge', '--ff-only', `origin/${app.branch}`],
-          ['git', 'branch', `--set-upstream-to=origin/${app.branch}`]
-        ]
-        for (const step of steps) {
-          ctx.log(`> ${step.join(' ')}`)
-          const code = await runCommand(step, { cwd: dir, signal: ctx.signal, onLine: ctx.log })
-          if (code !== 0) throw new Error(`${step.slice(0, 2).join(' ')} failed (local changes in the folder?). See the log for details.`)
-        }
+        await gitUpdate(this.gitTools(ctx, dir), dir, url, app.branch, sourceTagPrefix(app.tagPrefix) ?? `${app.id}-src-v`)
       } else {
         ctx.set({ phase: 'downloading', label: 'Cloning the repository…', progress: null })
         await mkdir(dir, { recursive: true })
@@ -1215,6 +1686,12 @@ export class AppManager {
       null,
       `Downloading ${app.branch} @ ${commit.sha.slice(0, 7)}`
     )
+    await this.unpackSource(ctx, dir, zip, prev)
+    return { version: commit.sha, method: 'archive' }
+  }
+
+  /** Puts a downloaded source archive in the install folder: over the old files for an update, as the folder for a new install. */
+  private async unpackSource(ctx: JobContext, dir: string, zip: string, prev: InstalledInfo | null, installedZip?: string): Promise<void> {
     const staged = stagingDir(dir)
     await rm(staged, { recursive: true, force: true })
     ctx.set({ phase: 'extracting', label: 'Extracting…', progress: 0 })
@@ -1222,18 +1699,93 @@ export class AppManager {
     await flattenSingleFolder(staged)
     // As for a zip: a Cancel during extraction stops before the installed files are touched.
     await dropStagedIfCancelled(ctx.signal, staged)
-    ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
-    if (prev) {
-      // Keep what the app made in its folder (venv, models, outputs); replace the source files.
-      await overlay(staged, dir)
-      await rm(staged, { recursive: true, force: true })
-    } else {
-      await mkdir(dirname(dir), { recursive: true })
-      await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
-      await renameRetrying(staged, dir)
+    // A rollback: the files the installed version has and the chosen one lacks (added since) are found before anything is
+    // changed. The installed archive stays unpacked until they are removed: a file is deleted only if it still equals its copy there.
+    const old = `${staged}-installed`
+    let stale: string[] = []
+    try {
+      if (installedZip) {
+        await rm(old, { recursive: true, force: true })
+        try {
+          await extractZip(installedZip, old)
+          await flattenSingleFolder(old)
+          stale = filesOnlyInInstalled(await listFiles(old), await listFiles(staged))
+        } catch (e) {
+          await rm(staged, { recursive: true, force: true }).catch(() => undefined)
+          throw e
+        }
+        await dropStagedIfCancelled(ctx.signal, staged)
+      }
+      ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
+      if (prev) {
+        // Keep what the app made in its folder (venv, models, outputs); replace the source files. Local edits to the app's
+        // own files are overwritten, as in any update.
+        await overlay(staged, dir)
+        await rm(staged, { recursive: true, force: true })
+        if (stale.length) {
+          ctx.log(`Removing the files that the installed version added (${stale.length} listed); any that changed since or sit behind a link are kept.`)
+          await removeListedFiles(dir, stale, { reference: old, log: ctx.log })
+        }
+      } else {
+        await mkdir(dirname(dir), { recursive: true })
+        await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
+        await renameRetrying(staged, dir)
+      }
+    } finally {
+      await rm(old, { recursive: true, force: true }).catch(() => undefined)
     }
     await rm(zip, { force: true })
-    return { version: commit.sha, method: 'archive' }
+  }
+
+  /** The commands of a git install, run in its folder with their output in the job's log. */
+  private gitTools(ctx: JobContext, dir: string): GitTools {
+    return {
+      run: (step) => {
+        ctx.log(`> ${step.join(' ')}`)
+        return runCommand(step, { cwd: dir, signal: ctx.signal, onLine: ctx.log })
+      },
+      capture: (args) => capture('git', ['-C', dir, ...args], 30_000),
+      log: ctx.log
+    }
+  }
+
+  /**
+   * Puts an installed source app at one release (Other versions). That release's files are on the app's branch under its
+   * source tag (sourceTagFor), not under the release tag: with git the folder moves to the tag, without it the tag's
+   * archive goes over the files as an update's does. Setup runs again afterwards (runInstall), so the venv follows.
+   */
+  private async fetchSourceVersion(
+    ctx: JobContext,
+    app: CatalogApp,
+    dir: string,
+    prev: InstalledInfo | null,
+    picked: PickedVersion
+  ): Promise<{ version: string; method: 'git' | 'archive' }> {
+    if (!app.repo || !picked.srcTag || !picked.srcSha || !prev) throw new Error(`${picked.version} can't be installed: it has no source tag.`)
+    if ((await capture('git', ['--version'])) && existsSync(join(dir, '.git'))) {
+      ctx.set({ phase: 'downloading', label: `Installing ${picked.version}…`, progress: null })
+      await gitRollback(this.gitTools(ctx, dir), dir, `https://github.com/${app.repo}.git`, picked.srcTag, app.branch)
+      const sha = await capture('git', ['-C', dir, 'rev-parse', 'HEAD'])
+      return { version: sha ?? picked.srcSha, method: 'git' }
+    }
+    // Without git the folder holds the installed commit's files. Files added after the chosen release would stay behind,
+    // so the installed commit's archive is fetched too, to know which files to remove. Both are downloaded before
+    // anything is changed; without the installed commit the job stops here.
+    const installedSha = /^[0-9a-f]{40}$/i.test(prev.version ?? '') ? prev.version! : null
+    if (!installedSha) {
+      throw new Error(`The installed ${app.name} has no commit recorded, so the launcher can't tell which files to remove. Install git, or use Repair or Update first.`)
+    }
+    let installedZip: string
+    try {
+      installedZip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, installedSha), `${app.id}-${installedSha.slice(0, 7)}.zip`, null, 'Downloading the installed version')
+    } catch (e) {
+      if (ctx.signal.aborted) throw e
+      throw new Error(`Couldn't download the installed version (${errorText(e)}), so nothing was changed.`)
+    }
+    const zip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, picked.srcTag), `${app.id}-${picked.srcTag}.zip`, null, `Downloading ${picked.version}`)
+    await this.unpackSource(ctx, dir, zip, prev, installedZip)
+    await rm(installedZip, { force: true })
+    return { version: picked.srcSha, method: 'archive' }
   }
 
   private async runSetupSteps(ctx: JobContext, app: CatalogApp, info: InstalledInfo): Promise<void> {
@@ -1346,14 +1898,16 @@ export class AppManager {
 
   /**
    * Starts the app. `fromJob` is an install starting the app it has just finished. A start within LAUNCH_REPEAT_MS
-   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click.
+   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click. `background`: a
+   * Send to from an app a coding agent is testing, so the app gets RULZ_BACKGROUND and opens minimized, without focus.
    */
-  async launch(appId: string, fromJob = false): Promise<void> {
+  async launch(appId: string, fromJob = false, background = false): Promise<void> {
     const app = this.app(appId)
     const info = this.o.store.getInstalled(appId)
     if (!info) throw new Error(`${app.name} isn't installed.`)
     // Its files may be half replaced or on their way to the Recycle Bin, and a running copy would stop the job.
     if (!fromJob && this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
+    if (this.held.has(appId)) throw new Error(`The launcher is restoring ${app.name}'s settings: start it again in a moment.`)
     if (info.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Use Repair to run it again.`)
     if (!existsSync(info.launchPath)) throw new Error(`${info.launchPath} is missing. Reinstall ${app.name}.`)
     // A clock that never goes back: a corrected system time must not hold an app back.
@@ -1364,7 +1918,9 @@ export class AppManager {
       info.launchPath,
       info.launchArgs,
       info.dir,
-      launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
+      background
+        ? { ...launchEnv(app, this.o.store.getSettings().launchOptions?.[appId]), RULZ_BACKGROUND: '1' }
+        : launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
     )
     // From the check above to here nothing waits, so two starts sent together can't both get through.
     this.startedAt.set(appId, now)
@@ -1373,7 +1929,11 @@ export class AppManager {
     const forget = (): void => {
       if (this.running.get(appId) === child) this.running.delete(appId)
     }
-    child.once('exit', () => {
+    child.once('exit', (code) => {
+      // A starter that hands the app over (a tray program) ends with 0 within moments: the app counts as running
+      // until nothing runs from its folder. Marked before the old entry goes, so the badge doesn't flicker.
+      const handedOver = code === 0 && performance.now() - now < HANDOFF_WITHIN_MS && !this.closing
+      if (handedOver) this.follow(appId, info.dir)
       forget()
       this.changed()
     })
@@ -1402,6 +1962,73 @@ export class AppManager {
     )
   }
 
+  // ---------- Send to (see sendTo.ts) ----------
+
+  /** Why the app cannot be sent something of this kind now (a sentence for its page), or null when it can. */
+  async receiveProblem(appId: string, kind: SendKind): Promise<string | null> {
+    const app = this.app(appId)
+    const info = this.o.store.getInstalled(appId)
+    if (!info) return `${app.name} isn't installed. Install it, then send again.`
+    if (this.busy(appId)) return `Wait for ${app.name} to finish installing, updating or uninstalling, then send again.`
+    if (info.needsSetup) return `${app.name}'s setup didn't finish. Use Repair to run it again.`
+    // Not existsSync: a drive that does not answer would stop the whole launcher, and the caller has a time limit.
+    const there = await stat(info.launchPath).then(
+      () => true,
+      (e) => !['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')
+    )
+    if (!there) return `${info.launchPath} is missing. Reinstall ${app.name}.`
+    // Only a version that can receive has this file (a source install's version is a commit, which does not tell).
+    let data: unknown = null
+    if (app.receives) {
+      try {
+        data = JSON.parse(await readFile(join(info.dir, app.receives.file), 'utf8'))
+      } catch {
+        // Not there (an older version) or not readable.
+      }
+    }
+    return receivesKind(data, kind) ? null : `Update ${app.name} first, then send again.`
+  }
+
+  /**
+   * The launcher's own last start of the app: how long ago it was (ms), whether what it started still runs, and how long
+   * another start would still be dropped as a repeat (see launch). All null, false and 0 without one.
+   */
+  ownStart(appId: string): { ago: number | null; alive: boolean; repeatLeft: number } {
+    const last = this.startedAt.get(appId)
+    const ago = last === undefined ? null : performance.now() - last
+    return { ago, alive: this.isRunning(appId), repeatLeft: ago === null ? 0 : Math.max(0, LAUNCH_REPEAT_MS - ago) }
+  }
+
+  /**
+   * Whether the app runs now, whoever started it: one look of its own at its folder (`found` is only kept while the
+   * window shows). Null when that can't be told: the programs can't be listed, or the app was located by its .bat file,
+   * whose programs are not known to be the app's.
+   */
+  async runsNow(appId: string): Promise<boolean | null> {
+    return (await this.runsNowAll([appId])).get(appId) ?? null
+  }
+
+  /** The same for several apps with one look at the PC's programs, which takes a second or more. */
+  async runsNowAll(appIds: readonly string[]): Promise<Map<string, boolean | null>> {
+    const out = new Map<string, boolean | null>()
+    const targets: RunTarget[] = []
+    for (const id of appIds) {
+      const target = this.running.has(id) ? null : this.targetOf(id)
+      if (!target) out.set(id, this.running.has(id))
+      else if (!targetUsable(target) || (!target.managed && !target.exe)) out.set(id, null)
+      else targets.push(target)
+    }
+    if (!targets.length) return out
+    const procs = await this.tools.list(targets.flatMap(targetDirs))
+    const owned = procs && this.ownPrograms(procs, targets)
+    for (const t of targets) {
+      // Apps in one folder own no program by rule, so "owns none" says nothing there once something runs in it.
+      const unclear = !procs || (foldersAround(t, this.installs()).shared && procs.some((p) => targetDirs(t).some((d) => insideDir(p.path, d))))
+      out.set(t.id, unclear ? null : (owned!.get(t.id)?.length ?? 0) > 0)
+    }
+    return out
+  }
+
   /** Forgets when each app was last started and sends the views again, also when the file could not be written. */
   async clearUsage(): Promise<void> {
     try {
@@ -1410,6 +2037,31 @@ export class AppManager {
       // Memory is empty by now whatever happened to the file.
       this.changed()
     }
+  }
+
+  /** While Maintenance's Clean up moves folders or a settings restore writes files, every install, update, repair and removal is refused. */
+  private locked: keyof typeof LOCKED_MESSAGES | null = null
+
+  /** Takes the lock for one kind of work, or gives it back (never another's: whoever asks looks at busyFor first). */
+  setLock(kind: keyof typeof LOCKED_MESSAGES, on: boolean): void {
+    if (!this.locked || this.locked === kind) this.locked = on ? kind : null
+  }
+
+  /** Jobs run, or the other kind of work holds the lock. Its own lock doesn't count: the work asks again while it holds it. */
+  busyFor(kind: keyof typeof LOCKED_MESSAGES): boolean {
+    return this.hasActiveJobs() || (this.locked !== null && this.locked !== kind)
+  }
+
+  /** Apps whose settings are being restored: a start meanwhile would read half of them and write its own over the rest. */
+  private held: ReadonlySet<string> = new Set()
+
+  holdLaunch(appIds: readonly string[] | null): void {
+    this.held = new Set(appIds ?? [])
+  }
+
+  /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */
+  isBusy(appId: string): boolean {
+    return this.busy(appId)
   }
 
   /** True while any app is being installed, updated or removed, or about to be. */
@@ -1423,6 +2075,7 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info) throw new Error(`${app.name} isn't installed.`)
+      await this.assertNoWorkflow(appId)
       if (info.managed) await this.assertNotRunning(app, info, 'uninstall it')
       this.unchanged(app, info)
       // Checked last, after the waiting: an app may have been located inside the folder meanwhile.
@@ -1439,7 +2092,7 @@ export class AppManager {
       ctx.set({ phase: 'removing', label: 'Removing…' })
       if (info.managed) {
         if (app.install.kind === 'installer') {
-          const uninstaller = join(info.dir, `Uninstall ${app.install.uninstallName}.exe`)
+          const uninstaller = join(info.dir, uninstallerFileName(app))
           if (existsSync(uninstaller)) {
             ctx.set({ label: 'Running the uninstaller…' })
             ctx.log(`> ${basename(uninstaller)} /S /currentuser`)
@@ -1471,6 +2124,7 @@ export class AppManager {
       await removeShortcut(info.shortcuts.desktop)
       await removeShortcut(info.shortcuts.startMenu)
       await this.o.store.setInstalled(appId, null)
+      this.stopFollowing(appId)
       // Removing a found install only forgets it; don't find it again on the next refresh.
       if (!info.managed) await this.o.store.setDetectHidden(appId, true)
     })
@@ -1489,6 +2143,678 @@ export class AppManager {
       await this.o.store.setInstalled(appId, this.externalInfo(app, file, null))
     } finally {
       release()
+    }
+    this.changed()
+  }
+
+  // ---------- Running apps, Open in browser and Stop ----------
+
+  /**
+   * Every installed app's folder, in every spelling (as recorded, and its real path behind a link or junction), whether
+   * or not the app can be recognised by its programs: what runs under a folder nested inside another app's belongs to
+   * the nested one, and two apps in one folder cannot be told apart.
+   */
+  private installs(): Install[] {
+    const list: Install[] = []
+    for (const app of CATALOG) {
+      const dir = this.o.store.getInstalled(app.id)?.dir
+      if (!dir) continue
+      const real = this.tools.realpath(dir)
+      list.push({ id: app.id, dirs: real && real.toLowerCase() !== dir.toLowerCase() ? [dir, real] : [dir] })
+    }
+    return list
+  }
+
+  /**
+   * The installed apps that can be looked for among the running programs. A launcher-installed app is found by its
+   * folder, which must lie at least two levels below a drive; an install made outside the launcher only by its own
+   * program file (an .exe) and what that started inside its folder.
+   */
+  private runTargets(): RunTarget[] {
+    const list: RunTarget[] = []
+    for (const app of CATALOG) {
+      const t = this.targetOf(app.id)
+      if (t && targetUsable(t)) list.push(t)
+    }
+    return list
+  }
+
+  private targetOf(id: string): RunTarget | null {
+    const info = this.o.store.getInstalled(id)
+    if (!info?.dir) return null
+    const exe = /\.exe$/i.test(info.launchPath) ? info.launchPath : null
+    const real = this.tools.realpath(info.dir)
+    const realExe = exe ? this.tools.realpath(exe) : null
+    return {
+      id,
+      dir: info.dir,
+      managed: info.managed,
+      exe,
+      aliases: real && real.toLowerCase() !== info.dir.toLowerCase() ? [real] : [],
+      exeAliases: exe && realExe && realExe.toLowerCase() !== exe.toLowerCase() ? [realExe] : [],
+      canonical: real
+    }
+  }
+
+  /** The launcher's window is showing (true) or hidden, minimized or closed (false): the looks run only while it shows. */
+  setWatching(on: boolean): void {
+    this.watchSet = true
+    const changed = on !== this.watching
+    this.watching = on
+    if (!on) {
+      if (this.pollTimer) clearTimeout(this.pollTimer)
+      this.pollTimer = null
+      // The look-ups of apps that were handed over wait too, until the window shows again.
+      for (const [id, timer] of this.followLoops) {
+        if (!timer) continue
+        clearTimeout(timer)
+        this.followLoops.set(id, null)
+        this.followPaused.add(id)
+      }
+      return
+    }
+    if (!changed || this.closing) return
+    void this.watchTick()
+    for (const id of [...this.followPaused]) {
+      this.followPaused.delete(id)
+      if (!this.followBusy.has(id)) this.followLooks.get(id)?.()
+    }
+  }
+
+  /** The window is hidden: no timer of the launcher looks at the PC. (Before the window has said anything, nothing is held back.) */
+  private suspended(): boolean {
+    return this.watchSet && !this.watching
+  }
+
+  private async watchTick(): Promise<void> {
+    if (this.pollTimer) clearTimeout(this.pollTimer)
+    this.pollTimer = null
+    await this.pollRunning().catch(() => undefined)
+    // The window may have been hidden and shown again during the look: one timer at most.
+    if (this.watching && !this.closing && !this.pollTimer) {
+      this.pollTimer = setTimeout(() => void this.watchTick(), RUNNING_EVERY_MS)
+      this.pollTimer.unref?.()
+    }
+  }
+
+  /**
+   * Looks at what runs from the apps' folders now, once for all apps. Calls made during a look share it. A look that a
+   * Stop overtook (the stop of an app ended while it ran) is made once more in the same turn.
+   */
+  pollRunning(): Promise<void> {
+    if (this.pollRun) return this.pollRun
+    const run: Promise<void> = (async () => {
+      if (await this.lookForRunning()) await this.lookForRunning()
+    })().finally(() => {
+      if (this.pollRun === run) this.pollRun = null
+    })
+    this.pollRun = run
+    return run
+  }
+
+  /** A look that begins after this call: the one in progress (which may predate what the caller knows) is waited for first. */
+  private async pollFresh(): Promise<void> {
+    if (this.pollRun) await this.pollRun.catch(() => undefined)
+    await this.pollRunning()
+  }
+
+  /** A listing without the launcher's own programs (itself and what it started, except the apps it launched on purpose). */
+  private withoutSelf(procs: ProcInfo[]): ProcInfo[] {
+    const keep = [...this.running.values()].map((c) => c.pid).filter((pid): pid is number => typeof pid === 'number')
+    return excludeSelf(procs, { pid: process.pid, exe: process.execPath, keep })
+  }
+
+  /** The apps' own programs from a listing (see assignProcesses). */
+  private ownPrograms(procs: ProcInfo[], targets: RunTarget[]): Map<string, ProcInfo[]> {
+    return assignProcesses(this.withoutSelf(procs), targets, this.installs())
+  }
+
+  /**
+   * The ports a browser app's tray may hold its mutex on: every --port of a rulz_tray.py command line among its
+   * programs, its saved port setting, the default. Only a mutex that opens makes one of them the app's.
+   */
+  private async trayPorts(app: CatalogApp, procs: ProcInfo[], extra: number[] = []): Promise<number[]> {
+    const web = app.webui!
+    const saved = web.settingsDir ? portFromSettings(await this.tools.readSettings(web.settingsDir)) : null
+    const ports = trayPortCandidates(
+      procs.map((p) => p.cmd),
+      saved,
+      web.port
+    )
+    for (const p of extra) if (!ports.includes(p)) ports.push(p)
+    return ports
+  }
+
+  /**
+   * The tray of a browser app, looked for on its candidate ports in one run: the first port whose mutex opens, and
+   * whether its quit event is there (`ready`) or not (`old`). `none`: no candidate's mutex opens. `error`: it could
+   * not be told (and none was found). `extra`: ports looked at as well (see knownTrayPorts).
+   */
+  private async findTray(app: CatalogApp, procs: ProcInfo[], extra: number[] = []): Promise<{ port: number; state: 'ready' | 'old' } | 'none' | 'error'> {
+    const ports = await this.trayPorts(app, procs, extra)
+    const states = await this.tools.trays(ports.map((p) => trayNames(app.webui!.trayName, p)))
+    if (!states) return 'error'
+    const i = states.findIndex(trayPresent)
+    if (i >= 0) return { port: ports[i], state: states[i] as 'ready' | 'old' }
+    return states.includes('error') ? 'error' : 'none'
+  }
+
+  /** What the last look found of an app, as long as it is for the install that is there now. */
+  private foundNow(id: string): FoundApp | null {
+    const f = this.found.get(id)
+    return f && f.dir === this.o.store.getInstalled(id)?.dir ? f : null
+  }
+
+  /**
+   * One look at what runs from the apps' folders. A running browser app also has its tray looked for (one PowerShell run
+   * for all of them) and, where the tray's mutex opens, its status page asked (GET /_rulz/status, never /): that page
+   * answering 200 with a JSON object makes Open in browser show. Resolves true when a Stop ended meanwhile: what the
+   * look saw of that app is dropped, and the caller looks again.
+   */
+  private async lookForRunning(): Promise<boolean> {
+    const startedAt = performance.now()
+    const gens = new Map(this.stopGen)
+    const targets = this.runTargets()
+    const next = new Map<string, FoundApp>()
+    if (targets.length) {
+      const procs = await this.tools.list(targets.flatMap(targetDirs))
+      if (!procs) {
+        // A list that can't be read says nothing about what runs (what was known stays), but its page addresses are
+        // not to be trusted any more.
+        let cleared = false
+        for (const [id, f] of this.found) {
+          if (!f.browserUrl) continue
+          this.found.set(id, { ...f, browserUrl: null })
+          cleared = true
+        }
+        if (cleared) this.changed()
+        return false
+      }
+      const owned = this.ownPrograms(procs, targets)
+      const asks: { id: string; port: number; names: TrayNames }[] = []
+      for (const [id, list] of owned) {
+        next.set(id, { browserUrl: null, port: null, dir: this.o.store.getInstalled(id)?.dir ?? '' })
+        const app = findApp(id)
+        if (!app?.webui) continue
+        for (const port of await this.trayPorts(app, list)) asks.push({ id, port, names: trayNames(app.webui.trayName, port) })
+      }
+      const states = asks.length ? await this.tools.trays(asks.map((a) => a.names)) : []
+      await Promise.all(
+        [...next].map(async ([id, found]) => {
+          const i = asks.findIndex((a, k) => a.id === id && trayPresent(states?.[k]))
+          if (i < 0) return
+          const port = asks[i].port
+          found.port = port
+          if (statusPageAnswers(await this.tools.status(port))) found.browserUrl = browserUrl(port)
+        })
+      )
+    }
+    this.pollStartedAt = startedAt
+    // An app stopped since this look began: the look saw it as it was.
+    let overtaken = false
+    for (const [id, gen] of this.stopGen) {
+      if (gen === (gens.get(id) ?? 0)) continue
+      overtaken = true
+      next.delete(id)
+    }
+    const same =
+      next.size === this.found.size &&
+      [...next].every(([id, f]) => this.found.get(id)?.browserUrl === f.browserUrl && this.found.get(id)?.dir === f.dir)
+    this.found = next
+    if (!same) this.changed()
+    return overtaken
+  }
+
+  /**
+   * The page of a running browser app, in the user's browser. Shown when its tray's mutex opened and its status page
+   * answered at the last look; both are checked again now, and only http://127.0.0.1:<port>/ is opened.
+   */
+  async openInBrowser(appId: string): Promise<void> {
+    const app = this.app(appId)
+    const f = this.foundNow(appId)
+    if (!app.webui || !f?.browserUrl || f.port === null) throw new Error(`${app.name}'s page isn't answering.`)
+    const port = f.port
+    const [state] = (await this.tools.trays([trayNames(app.webui.trayName, port)])) ?? ['error' as const]
+    if (!trayPresent(state) || !statusPageAnswers(await this.tools.status(port))) {
+      throw new Error(`${app.name}'s page isn't answering any more.`)
+    }
+    await shell.openExternal(browserUrl(port))
+  }
+
+  /** The installed window app as a Stop sees it, or the plain reason it can't be stopped from here. */
+  private stopTarget(app: CatalogApp): RunTarget {
+    const t = this.targetOf(app.id)
+    if (!t) throw new Error(`${app.name} isn't installed.`)
+    if (!targetUsable(t)) {
+      throw new Error(`${app.name}'s folder is a whole drive or sits directly on one, so its programs can't be told from the rest. Close it yourself.`)
+    }
+    if (!t.managed && !t.exe) {
+      throw new Error(`${app.name} was added by hand and starts from a batch file, so its programs can't be told from the rest. Close it yourself.`)
+    }
+    if (!t.canonical) throw new Error(`Can't tell where ${app.name}'s folder really is, so its programs can't be told from the rest. Close it yourself.`)
+    if (foldersAround(t, this.installs()).shared) {
+      throw new Error(`${app.name} shares its folder with another app (shared folder), so their programs can't be told apart. Close it yourself.`)
+    }
+    return t
+  }
+
+  /**
+   * How a window app's programs are picked, and whether a Force stop is possible. An app that is its own .exe (by the
+   * catalog's launch target) is exactly the processes of its install's launch program file, compared by real path; any
+   * other app (a .bat, pythonw.exe) only by owning a window in its folder, which allows a polite close and nothing more.
+   * An install made by hand never gets a Force stop.
+   */
+  private windowMode(app: CatalogApp): { match: ((p: ProcInfo) => boolean) | null; force: boolean } {
+    const info = this.o.store.getInstalled(app.id)
+    const cls = windowStopClass(app, !!info?.managed)
+    const launch = info?.launchPath ?? ''
+    if (!cls.exe || !/\.exe$/i.test(launch)) return { match: null, force: false }
+    const realExe = this.tools.realpath(launch)
+    const match = (p: ProcInfo): boolean => {
+      const rp = this.tools.realpath(p.path)
+      return !!realExe && !!rp && sameFile(rp, realExe)
+    }
+    return { match, force: cls.force }
+  }
+
+  /**
+   * The programs of the app, looked at now (with their windows): `own` as the Running dot counts them, and `raw`,
+   * everything the listing found in the apps' folders (a program is "still running" when its exact identity is in it,
+   * whoever it belongs to now). Throws when the programs can't be listed.
+   */
+  private async programsOf(app: CatalogApp, target: RunTarget): Promise<{ own: ProcInfo[]; raw: ProcInfo[] }> {
+    const targets = this.runTargets()
+    if (!targets.some((t) => t.id === app.id)) targets.push(target)
+    const procs = await this.tools.list(targets.flatMap(targetDirs), true)
+    if (!procs) throw new Error("Couldn't read which programs are running. Try again in a moment.")
+    const own = assignProcesses(this.withoutSelf(procs), targets, this.installs()).get(app.id) ?? []
+    return { own, raw: procs }
+  }
+
+  /** A browser app's programs, only to show them and to read its tray's --port: null when they can't be listed. */
+  private async browserPrograms(app: CatalogApp): Promise<ProcInfo[] | null> {
+    const t = this.targetOf(app.id)
+    if (!t || !targetUsable(t)) return []
+    const targets = this.runTargets()
+    if (!targets.some((x) => x.id === app.id)) targets.push(t)
+    const procs = await this.tools.list(targets.flatMap(targetDirs)).catch(() => null)
+    return procs ? (this.ownPrograms(procs, targets).get(app.id) ?? []) : null
+  }
+
+  /**
+   * The ports a browser app's tray is known to be on: those of its open Stop questions, of a stop still being checked,
+   * and of the last look. They are always looked at too, so a listing that fails can't hide the tray.
+   */
+  private knownTrayPorts(appId: string): number[] {
+    const ports: number[] = []
+    for (const r of this.confirms.get(appId)?.values() ?? []) if (r.kind === 'browser' && r.port !== null) ports.push(r.port)
+    const p = this.pending.get(appId)
+    if (p?.kind === 'browser') ports.push(p.port)
+    const f = this.foundNow(appId)
+    if (f?.port != null) ports.push(f.port)
+    return ports
+  }
+
+  /**
+   * The Stop question of a browser app: its tray (`state`) and the port it was found on. Whether a job runs is only
+   * information: the tray asks the user itself before it ends one. Throws when it can't be told whether the tray runs.
+   */
+  private async describeBrowser(app: CatalogApp): Promise<{ info: StopInfo; port: number | null }> {
+    const own = await this.browserPrograms(app)
+    const tray = await this.findTray(app, own ?? [], this.knownTrayPorts(app.id))
+    // Without a listing the tray's --port is not known: "not found" could be a tray on another port.
+    if (tray === 'error' || (tray === 'none' && own === null)) {
+      throw new Error(`Couldn't check whether ${app.name} runs under its tray icon. Try again in a moment.`)
+    }
+    const base: StopInfo = {
+      kind: 'browser',
+      programs: programNames(own ?? []),
+      others: [],
+      busy: null,
+      statusUnknown: false,
+      canClose: false,
+      canForce: false,
+      confirmId: null
+    }
+    if (tray === 'none') return { info: { ...base, tray: 'none' }, port: null }
+    if (tray.state === 'old') return { info: { ...base, tray: 'old' }, port: tray.port }
+    const said = busyFromStatus(await this.tools.status(tray.port))
+    return { info: { ...base, tray: 'ready', busy: said.busy, statusUnknown: said.unknown }, port: tray.port }
+  }
+
+  /** The question of a browser app as it is asked: a tray that can be asked to quit gets a record of its own. */
+  private askBrowser(appId: string, d: { info: StopInfo; port: number | null }): StopInfo {
+    if (d.info.tray !== 'ready' || d.port === null) return d.info
+    return { ...d.info, confirmId: this.remember(appId, { kind: 'browser', ids: [], port: d.port, closeTried: false }) }
+  }
+
+  /** The Stop question of a window app, with its plan. */
+  private async describeWindow(app: CatalogApp): Promise<{ info: StopInfo; plan: WindowPlan; target: RunTarget; own: ProcInfo[] }> {
+    const target = this.stopTarget(app)
+    const mode = this.windowMode(app)
+    const { own } = await this.programsOf(app, target)
+    const plan = windowPlan(own, mode.match)
+    const info: StopInfo = {
+      kind: 'window',
+      programs: programNames(plan.targets),
+      others: programNames(plan.others),
+      busy: null,
+      statusUnknown: false,
+      canClose: plan.canClose,
+      canForce: mode.force,
+      confirmId: null
+    }
+    return { info, plan, target, own }
+  }
+
+  /** The question of a window app as it is asked: with programs to stop, it gets a record of its own. */
+  private askWindow(appId: string, d: { info: StopInfo; plan: WindowPlan }): StopInfo {
+    if (!d.plan.targets.length) return d.info
+    return { ...d.info, confirmId: this.remember(appId, { kind: 'window', ids: d.plan.targets, port: null, closeTried: false }) }
+  }
+
+  /** Keeps the record of a question just asked (the app's expired ones are dropped) and returns its id. */
+  private remember(appId: string, rec: Omit<ConfirmRecord, 'id' | 'at'>): string {
+    const now = performance.now()
+    const list = this.confirms.get(appId) ?? new Map<string, ConfirmRecord>()
+    for (const [id, r] of list) if (now - r.at > CONFIRM_TTL_MS || now < r.at) list.delete(id)
+    const id = randomUUID()
+    list.set(id, { ...rec, id, at: now })
+    this.confirms.set(appId, list)
+    return id
+  }
+
+  private recordOf(appId: string, id: string | null): ConfirmRecord | undefined {
+    return id ? this.confirms.get(appId)?.get(id) : undefined
+  }
+
+  private forget(appId: string, id: string | null): void {
+    if (!id) return
+    const list = this.confirms.get(appId)
+    list?.delete(id)
+    if (list && !list.size) this.confirms.delete(appId)
+  }
+
+  /** What the Stop question needs: what runs, and for a browser app its tray and whether a job runs. */
+  async stopInfo(appId: string): Promise<StopInfo> {
+    const app = this.app(appId)
+    if (stopKind(app) === 'browser') return this.askBrowser(appId, await this.describeBrowser(app))
+    return this.askWindow(appId, await this.describeWindow(app))
+  }
+
+  /**
+   * Stops the app, only on the strength of the Stop question `confirmId` (see StopInfo), answered in the last two minutes
+   * (see checkConfirm); otherwise the result carries `needsConfirm` with the facts, and a new id, to ask again. One stop
+   * of an app at a time.
+   *
+   * A browser app's own tray is asked to quit through its one quit event (it checks whether a job runs and asks the user
+   * itself), then waited for up to TRAY_WAIT_MS: it has stopped when its mutex no longer opens. The launcher ends nothing
+   * of a browser app.
+   *
+   * A window app is asked to close, as its close button does, through its targets (see windowMode) and waited for up to
+   * CLOSE_WAIT_MS in all. `force` (only for a launcher-installed app that is its own .exe, after a clean close was tried)
+   * ends the processes of exactly that program file. Every program is acted on by identity (id, program file and start
+   * time, checked on the process itself), and only if its real file lies inside the app's real folder. The app's other
+   * programs are never acted on; those still running are named.
+   */
+  async stop(appId: string, force = false, confirmId: string | null = null): Promise<StopResult> {
+    const app = this.app(appId)
+    if (stopKind(app) === 'window') this.stopTarget(app)
+    const earlier = this.stopRuns.get(appId)
+    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(() => this.stopNow(app, force, confirmId))
+    const tail = run.catch(() => undefined).finally(() => {
+      if (this.stopRuns.get(appId) === tail) this.stopRuns.delete(appId)
+    })
+    this.stopRuns.set(appId, tail)
+    return run
+  }
+
+  private stopNow(app: CatalogApp, force: boolean, confirmId: string | null): Promise<StopResult> {
+    return stopKind(app) === 'browser' ? this.stopBrowser(app, confirmId) : this.stopWindow(app, force, confirmId)
+  }
+
+  private async stopBrowser(app: CatalogApp, confirmId: string | null): Promise<StopResult> {
+    const none: StopResult = { stopped: true, remaining: [], canForce: false, leftRunning: [] }
+    const rec = this.recordOf(app.id, confirmId)
+    const ok =
+      !!rec &&
+      rec.kind === 'browser' &&
+      rec.port !== null &&
+      checkConfirm(rec, performance.now(), { kind: 'browser', targets: [], port: rec.port, force: false, canClose: false }) === 'ok'
+    if (!rec || !ok || rec.port === null) {
+      this.forget(app.id, rec?.id ?? null)
+      const d = await this.describeBrowser(app)
+      if (d.info.tray === 'old') return { ...none, stopped: false, oldTray: true }
+      return { ...none, stopped: false, needsConfirm: this.askBrowser(app.id, d) }
+    }
+    // The tray the question was about, on its port, looked at directly (not through a listing).
+    const port = rec.port
+    const names = trayNames(app.webui!.trayName, port)
+    const [state] = (await this.tools.trays([names])) ?? ['error' as const]
+    // Nothing was asked of it yet: the question stays good for another try.
+    if (state === 'error') throw new Error(`Couldn't check whether ${app.name} runs under its tray icon. Try again in a moment.`)
+    this.forget(app.id, rec.id)
+    if (state === 'old') return { ...none, stopped: false, oldTray: true }
+    if (state === 'gone') {
+      // The tray asked about has ended since the question. One on another port now is another tray: a new question.
+      const d = await this.describeBrowser(app).catch(() => null)
+      // A failed look can't tell whether a tray runs on another port now: never report stopped from it.
+      if (!d) throw new Error(`Couldn't check whether ${app.name} still runs. Try again in a moment.`)
+      if (d.info.tray !== 'none') return { ...none, stopped: false, needsConfirm: this.askBrowser(app.id, d) }
+      this.afterStop(app.id, 0)
+      return none
+    }
+    const sent = await this.tools.signal(names.mutex, names.quitAsk)
+    if (sent === 'old') return { ...none, stopped: false, oldTray: true }
+    if (sent === 'gone') {
+      this.afterStop(app.id, 0)
+      return none
+    }
+    if (sent === 'error') return this.trayUnknown(app.id, port)
+    return this.trayOutcome(app, port, await this.waitForTray(names))
+  }
+
+  /** Looks at the tray's mutex every TRAY_POLL_MS until it no longer opens or TRAY_WAIT_MS have passed; the last state seen. */
+  private async waitForTray(names: TrayNames): Promise<TrayState> {
+    const deadline = performance.now() + TRAY_WAIT_MS
+    let state: TrayState = 'error'
+    for (;;) {
+      await this.tools.sleep(Math.max(0, Math.min(TRAY_POLL_MS, deadline - performance.now())))
+      state = (await this.tools.trays([names]))?.[0] ?? 'error'
+      if (state === 'gone' || performance.now() >= deadline) return state
+    }
+  }
+
+  /**
+   * The result from what a successful look at the tray's mutex on `port` says now: gone (stopped), there (still
+   * stopping, or waiting for an answer on its own question: Check again) or not known (Check again).
+   */
+  private trayOutcome(app: CatalogApp, port: number, state: TrayState): StopResult {
+    if (state === 'gone') {
+      this.pending.delete(app.id)
+      this.afterStop(app.id, 0)
+      return { stopped: true, remaining: [], canForce: false, leftRunning: [] }
+    }
+    if (state === 'error') return this.trayUnknown(app.id, port)
+    this.pending.set(app.id, { kind: 'browser', port })
+    this.afterStop(app.id, null)
+    return { stopped: false, remaining: [], canForce: false, leftRunning: [], stillStopping: true }
+  }
+
+  private trayUnknown(appId: string, port: number): StopResult {
+    this.pending.set(appId, { kind: 'browser', port })
+    this.afterStop(appId, null)
+    return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true }
+  }
+
+  private async stopWindow(app: CatalogApp, force: boolean, confirmId: string | null): Promise<StopResult> {
+    const none: StopResult = { stopped: true, remaining: [], canForce: false, leftRunning: [] }
+    const mode = this.windowMode(app)
+    if (force && !mode.force) throw new Error(`${app.name} can't be forced to stop from here. Close it yourself.`)
+    const d = await this.describeWindow(app)
+    const { plan, target } = d
+    const rec = this.recordOf(app.id, confirmId)
+    if (!plan.targets.length) {
+      this.forget(app.id, rec?.id ?? null)
+      if (!d.own.length) {
+        this.afterStop(app.id, 0)
+        return none
+      }
+      // Programs of the app run, but none can be asked: nothing is done.
+      return { ...none, stopped: false, leftRunning: programNames(plan.others) }
+    }
+    const verdict = checkConfirm(rec, performance.now(), { kind: 'window', targets: plan.targets, port: null, force, canClose: plan.canClose })
+    if (verdict !== 'ok' || !rec) {
+      this.forget(app.id, rec?.id ?? null)
+      return { ...none, stopped: false, needsConfirm: this.askWindow(app.id, d) }
+    }
+    // No window to ask: there is no clean close; Force stop is the way where it is possible.
+    if (!force && !plan.canClose) return { ...none, stopped: false, remaining: programNames(plan.targets), canForce: mode.force }
+
+    // Only programs whose real file lies inside the app's real folder are acted on; the others are left alone and named.
+    const real = target.canonical!
+    const inRoot = (p: ProcInfo): boolean => {
+      const rp = this.tools.realpath(p.path)
+      return !!rp && insideDir(rp, real)
+    }
+    const refused = plan.targets.filter((p) => !inRoot(p))
+    const items = (list: ProcInfo[], how: ActMode): ActItem[] =>
+      list.filter(inRoot).map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode: how }))
+    const skipped = new Set<string>(programNames(refused))
+    const acted = async (list: ProcInfo[], how: ActMode): Promise<void> => {
+      const sent = items(list, how)
+      const outcomes = (await this.tools.act(sent)) ?? sent.map((i) => ({ pid: i.pid, status: 'error' as const }))
+      for (const o of outcomes) {
+        const p = list.find((x) => x.pid === o.pid)
+        if (p && leftAlone(o.status) && !(how === 'close' && o.status === 'nowindow')) skipped.add(programNames([p])[0])
+      }
+    }
+    const look = async (): Promise<{ own: ProcInfo[]; raw: ProcInfo[] } | null> => this.programsOf(app, target).catch(() => null)
+    const owners = plan.targets.filter((p) => p.window)
+    let last: { own: ProcInfo[]; raw: ProcInfo[] } | null = null
+    if (!force) {
+      // Nothing to ask (every window owner resolves outside the folder).
+      if (!items(owners, 'close').length) {
+        return { ...none, stopped: false, remaining: programNames(plan.targets), canForce: mode.force, skipped: [...skipped] }
+      }
+      // One deadline for the whole clean close: the request, the waiting and the listings.
+      const deadline = performance.now() + CLOSE_WAIT_MS
+      rec.closeTried = true
+      await acted(owners, 'close')
+      for (;;) {
+        const wait = Math.min(1000, deadline - performance.now())
+        if (wait > 0) await this.tools.sleep(wait)
+        last = await look()
+        if (!last || !remainingOf(plan.targets, last.raw).some(inRoot) || performance.now() >= deadline) break
+      }
+    } else {
+      await acted(plan.targets, 'kill')
+      // Programs take a moment to go: looked at up to three times.
+      for (let n = 0; n < 3; n++) {
+        await this.tools.sleep(n === 0 ? 300 : 1000)
+        last = await look()
+        if (!last || !remainingOf(plan.targets, last.raw).some(inRoot)) break
+      }
+    }
+    const pending: WindowPending = {
+      kind: 'window',
+      targets: plan.targets,
+      refused,
+      tried: rec.closeTried,
+      skipped: [...skipped],
+      confirmId: rec.id
+    }
+    if (!last) {
+      // Not known whether they closed: the app stays shown as running, and the planned programs are kept to check again.
+      this.pending.set(app.id, pending)
+      this.afterStop(app.id, null)
+      return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true, ...(skipped.size ? { skipped: [...skipped] } : {}) }
+    }
+    return this.windowOutcome(app, pending, last)
+  }
+
+  /**
+   * The result of a window app's stop from a listing made after it: the same for the stop itself and for Check again.
+   * Something the app now runs that the plan did not hold, of the kind the stop works on, means it started again. The
+   * stop's own question record is kept up to date (for a Force stop that follows), or dropped when it is over.
+   */
+  private windowOutcome(app: CatalogApp, p: WindowPending, last: { own: ProcInfo[]; raw: ProcInfo[] }): StopResult {
+    const mode = this.windowMode(app)
+    this.pending.delete(app.id)
+    this.afterStop(app.id, last.own.length)
+    const now = windowPlan(last.own, mode.match)
+    const fresh = newcomers(now.targets, p.targets)
+    const left = remainingOf(p.targets, last.raw)
+    const freshIds = new Set(fresh.map((x) => x.pid))
+    const leftRunning = programNames(now.others.filter((x) => !freshIds.has(x.pid)))
+    const skipped = p.skipped.length ? { skipped: p.skipped } : {}
+    if (fresh.length) {
+      this.forget(app.id, p.confirmId)
+      return { stopped: false, remaining: programNames(fresh), canForce: false, leftRunning, restarted: true, ...skipped }
+    }
+    const stopped = left.length === 0
+    if (stopped) this.forget(app.id, p.confirmId)
+    else if (p.confirmId) {
+      const list = this.confirms.get(app.id) ?? new Map<string, ConfirmRecord>()
+      list.set(p.confirmId, { id: p.confirmId, at: performance.now(), kind: 'window', ids: left, port: null, closeTried: p.tried })
+      this.confirms.set(app.id, list)
+    }
+    return {
+      stopped,
+      remaining: programNames(left),
+      // A Force stop is of use only when a program is left that may be acted on, after a clean close was tried.
+      canForce: mode.force && p.tried && !stopped && !!p.confirmId && left.some((x) => !p.refused.some((r) => sameProcess(r, x))),
+      leftRunning,
+      ...skipped
+    }
+  }
+
+  /**
+   * Looks again after a stop whose outcome was not known, or that was still going (or, without one, at what runs now):
+   * for a browser app whether its tray's mutex still opens on the port it was asked on, for a window app whether the
+   * planned programs still run, with the same restarted check as the stop itself. Never says stopped from a look that
+   * failed.
+   */
+  async stopCheck(appId: string): Promise<StopResult> {
+    const app = this.app(appId)
+    const unknown: StopResult = { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true }
+    const pending = this.pending.get(appId)
+    if (stopKind(app) === 'browser') {
+      if (pending?.kind === 'browser') {
+        const [state] = (await this.tools.trays([trayNames(app.webui!.trayName, pending.port)])) ?? ['error' as const]
+        return this.trayOutcome(app, pending.port, state)
+      }
+      const own = await this.browserPrograms(app)
+      const tray = await this.findTray(app, own ?? [], this.knownTrayPorts(appId))
+      if (tray === 'error' || (tray === 'none' && own === null)) return unknown
+      if (tray === 'none') {
+        this.afterStop(appId, 0)
+        return { stopped: true, remaining: [], canForce: false, leftRunning: [] }
+      }
+      return this.trayOutcome(app, tray.port, tray.state)
+    }
+    const target = this.stopTarget(app)
+    let last: { own: ProcInfo[]; raw: ProcInfo[] }
+    try {
+      last = await this.programsOf(app, target)
+    } catch {
+      // Still not possible to look: still not known.
+      return unknown
+    }
+    const planned: WindowPending =
+      pending?.kind === 'window'
+        ? pending
+        : { kind: 'window', targets: windowPlan(last.own, this.windowMode(app).match).targets, refused: [], tried: false, skipped: [], confirmId: null }
+    return this.windowOutcome(app, planned, last)
+  }
+
+  /** Forgets that the app runs when nothing of it is left (`left` null: not known), and tells the window. */
+  private afterStop(appId: string, left: number | null): void {
+    // A look that began before this point saw the app as it was: it is discarded and made again.
+    this.stopGen.set(appId, (this.stopGen.get(appId) ?? 0) + 1)
+    if (left === 0) {
+      this.found.delete(appId)
+      this.stopFollowing(appId)
     }
     this.changed()
   }

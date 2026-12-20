@@ -1,20 +1,28 @@
 import { ArrowLeft, Backpack, Map, Settings, Share2, Square } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { pathTo, type AdventureNode, type AdventureSetup } from '@shared/adventure'
 import { ModeLine } from '../components/ModeLine'
 import type { PhoneModel } from '@shared/phone'
 import { EditPassageSheet } from '../components/adventure/EditPassageSheet'
 import { MapSheet, PassageMenuSheet, SettingsSheet, StateSheet } from '../components/adventure/PlaySheets'
 import { ActionBox, ChoiceList, JobStatus, PassageCard } from '../components/adventure/Reading'
+import { createSaveGuard } from '../components/adventure/editHelpers'
 import { Button, IconButton, Sheet, TopBar } from '../components/ui'
 import { link } from '../lib/remote'
 import { adventureError, running, useAdventure } from '../stores/adventure'
 import { useUi } from '../stores/ui'
 
 export function AdventurePlay() {
-  const { adventure: adv, position, jobs, otherNode, starting, move, play, retry, update, edit } = useAdventure()
+  const { adventure: adv, position, jobs, otherNode, starting, move, play, retry, update, edit } = useAdventure(useShallow((s) => ({
+    adventure: s.adventure, position: s.position, jobs: s.jobs, otherNode: s.otherNode, starting: s.starting,
+    move: s.move, play: s.play, retry: s.retry, update: s.update, edit: s.edit
+  })))
   const go = useUi((s) => s.go)
+  const settingsGuard = useRef(createSaveGuard())
+  const [savingSettings, setSavingSettings] = useState(false)
+  const path = useMemo(() => adv ? pathTo(adv, position) : [], [adv, position])
   const [action, setAction] = useState('')
   const [menu, setMenu] = useState<string | null>(null)
   const [sheet, setSheet] = useState<'state' | 'map' | 'settings' | 'edit' | 'choice' | null>(null)
@@ -31,7 +39,6 @@ export function AdventurePlay() {
     return <div className="p-4"><Button onClick={() => go('adventures')}>Back to adventures</Button></div>
   }
 
-  const path = pathTo(adv, position)
   const node = position ? adv.nodes[position] : undefined
   const active = Object.values(jobs).filter(running).sort((a, b) => b.startedAt - a.startedAt)[0]
   const busy = !!active || starting
@@ -166,11 +173,14 @@ export function AdventurePlay() {
           setup={setup}
           setSetup={setSetup}
           models={models}
+          saving={savingSettings}
           onClose={closeSheet}
           onSave={() => {
+            if (settingsGuard.current.busy) return
             const { title, genre, tone, length, choiceCount, modelId, temperature } = setup
-            void update(adv.id, { title, genre, tone, length, choiceCount, modelId, temperature })
-              .then((ok) => ok && closeSheet())
+            setSavingSettings(true)
+            void settingsGuard.current.run(() => update(adv.id, { title, genre, tone, length, choiceCount, modelId, temperature }))
+              .then((ok) => { setSavingSettings(false); if (ok) closeSheet() }, () => setSavingSettings(false))
           }}
         />
       )}

@@ -6,13 +6,15 @@ applied first, so one press cleans and crops every selected picture.
 from __future__ import annotations
 
 import json
+import math
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QRectF, QRunnable, QThread, QThreadPool, Qt, Signal
+from PySide6.QtCore import QPoint, QRectF, QRunnable, QThread, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
@@ -33,6 +35,8 @@ DIR_KEY = "autocrop/last_dir"
 DISPLAY_MAX_SIDE = 1600
 DISPLAY_KEPT = 12  # full previews kept for going back; older ones are loaded again when shown
 OVERLAY_MAX_SIDE = 512
+ICON_SIDE = 96
+ICON_TICK_SECONDS = 0.02  # most one pass of the timer spends on strip icons
 REFERENCES = {"crop": "The final crop", "mask": "The found area", "image": "The whole picture"}
 
 
@@ -150,12 +154,13 @@ class CropAll(QThread):
 
     def run(self):
         saved, empty, errors = 0, [], []
+        imageio.sweep_parts(dst for _, dst, _, _ in self.jobs)  # what a save killed mid-way left
         for i, (it, dst, cleanup, found) in enumerate(self.jobs):
             if self._cancel:
                 break
             self.progress.emit(i, it.path.name)
             try:
-                data = imageio.read(it.path)  # once, for the picture and its color profile
+                data = imageio.read(it.path)  # once, for the picture, its color profile and camera details
                 img = imageio.decode(data, it.path.name)
                 mask = found.mask if found is not None else ai_mask.find(
                     img, self.find.prompt, self.find.confidence, self.find.mask_threshold, self.find.best_only)[0]
@@ -164,13 +169,16 @@ class CropAll(QThread):
                     empty.append(it.path.name)
                     continue
                 if cleanup is not None:  # only the crop (plus a margin) when that gives the same picture
-                    out = process_crop(img, box, cleanup, self.mode, shadow=it.shadow_edit())
+                    out = process_crop(img, box, cleanup, self.mode, shadow=it.shadow_edit(),
+                                       cancel=lambda: self._cancel)
                 else:
                     x0, y0, x1, y1 = box
                     out = np.ascontiguousarray(img[y0:y1, x0:x1])
                 del img
-                imageio.save(dst, out, imageio.icc_profile(data))
+                imageio.save(dst, out, imageio.icc_profile(data), imageio.camera_exif(data))
                 saved += 1
+            except ai_jpeg.Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
+                break
             except Exception as e:  # noqa: BLE001
                 errors.append((it.path.name, str(e)))
         self.progress.emit(len(self.jobs), "")
@@ -206,8 +214,10 @@ class MaskPreview(QWidget):
             self._overlay = QPixmap.fromImage(q.copy())
         self.update()
 
-    def set_box(self, box):
+    def set_box(self, box, message: str | None = None):
         self._box = box
+        if message is not None:
+            self._message = message
         self.update()
 
     def paintEvent(self, _):
@@ -253,6 +263,15 @@ def _number(lo: float, hi: float, step: float, decimals: int, suffix: str = "") 
     return box
 
 
+def _stored_number(value, default: float) -> float:
+    """A number from the saved settings; the default when it is damaged (text, a list, nan...)."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 class AutoCropDialog(QDialog):
     def __init__(self, items: list[ImageItem], globals_: dict[str, int], mode: str, parent=None,
                  library: list[ImageItem] | None = None):
@@ -262,9 +281,7 @@ class AutoCropDialog(QDialog):
         self.items, self.globals, self.mode = items, globals_, mode
         # every picture in the list, selected or not: a crop is never written over any of them
         self.library = library if library is not None else items
-        global _open_screens
-        _open_screens += 1
-        self._open = True
+        self._open = False  # counted in _open_screens only once nothing below can fail (see the end of __init__)
         self._found: dict[int, Found | Exception] = {}  # id(item) -> result for self._found_for
         self._found_for: FindSettings | None = None
         self._pix: OrderedDict[int, QPixmap] = OrderedDict()  # id(item) -> preview, last shown last
@@ -276,6 +293,8 @@ class AutoCropDialog(QDialog):
         self._finder: FindAll | None = None
         self._cropper: CropAll | None = None
         self._starting = ""  # note shown while SAM loads for a Preview
+        self._preview_wanted = False  # Preview asked for while a search was still ending
+        self._shown: tuple | None = None  # (item, result, picture kind) of what the preview now holds
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(16, 16, 16, 16)
@@ -294,14 +313,12 @@ class AutoCropDialog(QDialog):
         self.strip.setFlow(QListView.LeftToRight)
         self.strip.setWrapping(False)
         self.strip.setMovement(QListView.Static)
-        self.strip.setIconSize(QPixmap(96, 96).size())
+        self.strip.setIconSize(QPixmap(ICON_SIDE, ICON_SIDE).size())
         self.strip.setFixedHeight(128)
         self.strip.setHorizontalScrollMode(QListView.ScrollPerPixel)
-        for it in items:
+        for it in items:  # the icons come from a timer below: thousands of them held the screen back for seconds
             li = QListWidgetItem(it.path.name)
             li.setToolTip(str(it.path))
-            if it.thumb is not None:
-                li.setIcon(QPixmap.fromImage(imageio.to_qimage(imageio.shrink(it.thumb, 96))))
             self.strip.addItem(li)
         self.strip.currentRowChanged.connect(lambda _: self._show_current())
         self.strip.setVisible(len(items) > 1)
@@ -311,6 +328,47 @@ class AutoCropDialog(QDialog):
         self._load_settings()
         self.strip.setCurrentRow(0)
         self._update_buttons()
+        self._icon_rows = list(range(len(items)))  # rows still without an icon
+        self._icon_timer = QTimer(self)
+        self._icon_timer.timeout.connect(self._make_icons)
+        self._icon_timer.start(1)
+        global _open_screens
+        _open_screens += 1
+        self._open = True
+
+    # ---- strip icons -----------------------------------------------------------
+    def _make_icons(self):
+        """Build icons for a short while, the pictures on screen first. A picture whose thumbnail isn't loaded
+        yet is tried again on a later pass (slowly, when that is all that is left)."""
+        if not self._icon_rows:
+            self._icon_timer.stop()
+            return
+        view = self.strip.viewport()
+        first = self.strip.indexAt(QPoint(2, view.height() // 2)).row()
+        last = self.strip.indexAt(QPoint(max(2, view.width() - 3), view.height() // 2)).row()
+        if first >= 0 and last < first:  # the right end is past the last picture
+            last = len(self.items) - 1
+        seen = set(range(first, last + 1)) if first >= 0 else set()
+        order = [r for r in self._icon_rows if r in seen] + [r for r in self._icon_rows if r not in seen]
+        deadline = time.perf_counter() + ICON_TICK_SECONDS
+        built, waiting = 0, []
+        for n, row in enumerate(order):
+            if n and time.perf_counter() >= deadline:  # also when nothing could be built: the rest waits
+                waiting.extend(order[n:])
+                break
+            it = self.items[row]
+            thumb = it.thumb
+            if thumb is None:
+                if it.error is None and not it.removed:  # one that couldn't be read never gets a thumbnail
+                    waiting.append(row)
+                continue
+            self.strip.item(row).setIcon(QPixmap.fromImage(imageio.to_qimage(imageio.shrink(thumb, ICON_SIDE))))
+            built += 1
+        self._icon_rows = waiting
+        if not waiting:
+            self._icon_timer.stop()
+        else:
+            self._icon_timer.setInterval(1 if built else 300)
 
     # ---- settings panel --------------------------------------------------------
     def _build_settings(self) -> QWidget:
@@ -437,15 +495,17 @@ class AutoCropDialog(QDialog):
             d = json.loads(str(config.settings().value(SETTINGS_KEY, "{}")))
         except (TypeError, ValueError):
             d = {}
-        c = CropSettings.from_dict(d.get("crop", {}))
+        if not isinstance(d, dict):  # damaged: a list, a number...
+            d = {}
+        c = CropSettings.from_dict(d["crop"] if isinstance(d.get("crop"), dict) else {})
         widgets = [self.prompt, self.matches, self.confidence, self.mask_threshold, self.padding_mode, self.padding,
                    self.reference, self.aspect, self.divisible, self.cleanup, *self.edges.values()]
         for w in widgets:
             w.blockSignals(True)
         self.prompt.setText(str(d.get("prompt", "")))
         self.matches.setCurrentIndex(1 if d.get("best_only") else 0)
-        self.confidence.setValue(float(d.get("confidence", 0.5)))
-        self.mask_threshold.setValue(float(d.get("mask_threshold", 0.5)))
+        self.confidence.setValue(_stored_number(d.get("confidence"), 0.5))
+        self.mask_threshold.setValue(_stored_number(d.get("mask_threshold"), 0.5))
         self.padding_mode.setCurrentIndex(max(0, self.padding_mode.findData(c.padding_mode)))
         self.padding.setValue(c.padding_percent)
         for e, w in self.edges.items():
@@ -515,14 +575,19 @@ class AutoCropDialog(QDialog):
         fresh = self._found_for == self.find_settings()
         result = self._found.get(id(it)) if fresh else None
         pix = self._pix.get(id(it))
-        if pix is not None:
+        full = pix is not None
+        if full:
             self._pix.move_to_end(id(it))
         else:
             if isinstance(result, Found) and id(it) not in self._loading:  # its preview was let go
                 self._loading.add(id(it))
                 self._pool.start(_DisplayLoad(it, self._emitter))
             if it.thumb is not None:
-                pix = QPixmap.fromImage(imageio.to_qimage(it.thumb))
+                # only the crop changed since last time: the preview still holds this very thumbnail
+                same = (self._shown is not None and self._shown[0] is it and self._shown[1] is result
+                        and self._shown[2] == "thumb" and isinstance(result, Found))
+                pix = self.preview._pix if same and self.preview._pix is not None else \
+                    QPixmap.fromImage(imageio.to_qimage(it.thumb))
         if isinstance(result, Exception):
             self.preview.show_picture(pix, None, None, f"Couldn't check this picture: {result}")
         elif result is None:
@@ -537,9 +602,17 @@ class AutoCropDialog(QDialog):
         else:
             x0, y0, x1, y1 = box
             n = len(result.scores)
-            self.preview.show_picture(pix, result, box,
-                                      f"{n} match{'es' * (n != 1)} · best {max(result.scores):.0%} · "
-                                      f"crop {x1 - x0} × {y1 - y0}")
+            msg = (f"{n} match{'es' * (n != 1)} · best {max(result.scores):.0%} · "
+                   f"crop {x1 - x0} × {y1 - y0}")
+            if pix is not None and pix is self.preview._pix and self._shown is not None \
+                    and self._shown[0] is it and self._shown[1] is result:
+                self.preview.set_box(box, msg)  # only the crop moved: the picture and tint are as drawn
+            else:
+                self.preview.show_picture(pix, result, box, msg)
+            self._shown = (it, result, "full" if full else "thumb")
+            self._update_info()
+            return
+        self._shown = None
         self._update_info()
 
     def _update_info(self):
@@ -562,7 +635,12 @@ class AutoCropDialog(QDialog):
     # ---- preview -------------------------------------------------------------------
     def _preview(self):
         f = self.find_settings()
-        if not f.prompt or self._finder is not None:
+        if not f.prompt:
+            return
+        if self._finder is not None:
+            # a search for the old words is still ending (it stops after its current picture): start this one
+            # when it has
+            self._preview_wanted = True
             return
         self._save_settings()
         if self._found_for != f:
@@ -617,6 +695,10 @@ class AutoCropDialog(QDialog):
         self._finder = None
         self._update_buttons()
         self._show_current()
+        if self._preview_wanted:
+            self._preview_wanted = False
+            if self._open:  # _preview does nothing when the words have been cleared meanwhile
+                self._preview()
 
     # ---- crop -----------------------------------------------------------------------
     def _crop(self):
@@ -689,6 +771,8 @@ class AutoCropDialog(QDialog):
         if self._open:
             self._open = False
             _open_screens -= 1
+        self._icon_timer.stop()
+        self._preview_wanted = False
         finder, self._finder = self._finder, None
         if finder is not None and finder.isRunning():
             # Not waited for: SAM may still be loading (up to half a minute), and the window hung meanwhile.

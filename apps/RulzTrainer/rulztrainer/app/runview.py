@@ -575,7 +575,8 @@ def _read_maps(d: Path) -> dict | None:
     return {"probes": meta.get("probes") or [], "sigmas": meta.get("sigmas") or [0.25, 0.5, 0.75],
             "words": meta.get("words") or [],
             "captures": [{"step": s, "epoch": by[s].get("epoch"), "maps": by[s].get("maps") or {},
-                          "bleed": by[s].get("bleed")} for s in sorted(by)]}
+                          "bleed": by[s].get("bleed")} for s in sorted(by)],
+            **({"sigma_labels": meta["sigma_labels"]} if meta.get("sigma_labels") else {})}
 
 
 def maps_answer(run: Run, step: int | None = None) -> dict:
@@ -618,7 +619,8 @@ def maps_answer(run: Run, step: int | None = None) -> dict:
         if step is not None:
             caps = [c for c in caps if c["step"] == step]
         return {"steps": [c["step"] for c in data["captures"]], "probes": probes, "sigmas": data["sigmas"],
-                "words": data["words"], "captures": caps, "source": "kept" if is_kept else "folder"}
+                "words": data["words"], "captures": caps, "source": "kept" if is_kept else "folder",
+                **({"sigma_labels": data["sigma_labels"]} if data.get("sigma_labels") else {})}
     return {"steps": [], "probes": [], "sigmas": [], "words": [], "captures": [], "source": "none"}
 
 
@@ -663,6 +665,41 @@ def _saved_probe_scores(raw: dict | None) -> dict[int, float]:
     return out
 
 
+# a best file has no step in its name: its own header says which step it was saved at and what it scored (the trainer
+# writes both; trainer.py "_best", "_best_face", "_best_body", "_holdout_best"). kind -> (the header's key, what turns
+# it into a 0 to 100 number, what the score is of: None is the combined likeness the step files' column shows)
+BEST_SCORE = {"best": ("likeness_best", 1.0, None), "best_face": ("likeness_best_face", 1.0, "face"),
+              "best_body": ("likeness_best_body", 1.0, "body"), "holdout_best": ("holdout_best", 100.0, "held-out")}
+_best_facts_cache: dict = {}
+
+
+def best_file_facts(path: Path, kind: str, stat=None) -> tuple[int | None, float | None]:
+    """(the step a best file was saved at, its score on the 0 to 100 scale), each None when the header does not say.
+    Read once per saved file (the answer is asked for again and again; a best file is rewritten at every new best)."""
+    from rulztrainer import ckptnames
+
+    key, scale, _of = BEST_SCORE[kind]
+    try:
+        st = stat or Path(path).stat()
+    except OSError:
+        return None, None
+    at = (str(path), st.st_mtime_ns, st.st_size)
+    if at not in _best_facts_cache:
+        meta = ckptnames.checkpoint_metadata(path) or {}
+        try:
+            step = int(meta["ss_steps"])
+        except (KeyError, TypeError, ValueError):
+            step = None
+        try:
+            score = _round(float(meta[key]) * scale)
+        except (KeyError, TypeError, ValueError):
+            score = None
+        if len(_best_facts_cache) > 400:
+            _best_facts_cache.clear()
+        _best_facts_cache[at] = (step, score)
+    return _best_facts_cache[at]
+
+
 def saved_answer(run: Run, hooks: Hooks) -> dict:
     """The Monitor's saved files: groups of LoRA files (an expert pair is one group), the training states, the ZIPs."""
     from rulztrainer import ckptnames
@@ -697,11 +734,17 @@ def saved_answer(run: Run, hooks: Hooks) -> dict:
                 st = p.stat()
             except OSError:
                 continue
-            c = ckptnames.parse(p.name)
+            c = ckptnames.parse(p.name, job=Path(folder).name)  # (a switch file is kind "switch", not a step)
             kind = c.kind if c else "other"
+            # (a switch file holds the weights after the pull: the probe of its step scored the ones before it)
+            scored = c is not None and c.step is not None and kind != "switch"
+            step, likeness = (c.step if c else None), (scores.get(c.step) if scored else None)
+            if kind in BEST_SCORE:  # (no step in the name: the file's own header has it, and its score)
+                step, likeness = best_file_facts(p, kind, st)
             files.append({"name": p.name, "url": _file_url(run, p.name), "size": st.st_size, "modified": st.st_mtime,
-                          "step": c.step if c else None, "kind": kind, "likeness": scores.get(c.step) if c and c.step
-                          is not None else None, "best": kind in ("best", "best_face", "best_body", "holdout_best")})
+                          "step": step, "kind": kind, "likeness": likeness,
+                          "likeness_of": BEST_SCORE[kind][2] if kind in BEST_SCORE and likeness is not None else None,
+                          "best": kind in BEST_SCORE})
         if files:
             title = Path(str(row.get("key"))).name if len(files) > 1 else files[0]["name"]
             groups.append({"title": title, "files": files})

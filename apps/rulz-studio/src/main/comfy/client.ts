@@ -13,12 +13,14 @@ import {
 } from '../contracts'
 import {
   describePromptError,
+  isWorkflowPath,
   normalizeServerUrl,
   parseBinaryFrame,
   parseHistoryEntry,
   parseQueue,
   parseSocketMessage,
   parseSystemStats,
+  parseWorkflowList,
   rec,
   str
 } from './parse'
@@ -213,6 +215,32 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
       return Array.isArray(data) ? data.filter((x): x is string => typeof x === 'string') : []
     },
 
+    async modelFolders(): Promise<string[]> {
+      const data = await getJson('/models')
+      return Array.isArray(data) ? data.filter((x): x is string => typeof x === 'string') : []
+    },
+
+    async listWorkflows(): Promise<{ path: string; modified?: number }[]> {
+      // 404: the server has no workflows folder yet (nothing was ever saved)
+      return parseWorkflowList(await getJson('/api/userdata?dir=workflows&recurse=true&split=false&full_info=true', undefined, []))
+    },
+
+    readWorkflow(path: string): Promise<unknown> {
+      if (!isWorkflowPath(path)) return Promise.reject(new Error('That is not a file in the workflows folder.'))
+      const url = `/api/userdata/${encodeURIComponent(`workflows/${path}`)}`
+      return call(url, {}, async (res) => {
+        // not jsonBody or httpError: both quote the answer, and a workflow can hold a key
+        const text = await res.text()
+        if (res.status === 404) return null
+        if (!res.ok) throw new ComfyHttpError(`${base} could not read that workflow (HTTP ${res.status}).`, res.status, null)
+        try {
+          return JSON.parse(text) as unknown
+        } catch {
+          throw new ComfyHttpError('That workflow file is not readable JSON.', res.status, null)
+        }
+      })
+    },
+
     async viewMetadata(folder: string, file: string): Promise<Record<string, string> | null> {
       const q = new URLSearchParams({ filename: file })
       const data = await getJson(`/view_metadata/${encodeURIComponent(folder)}?${q.toString()}`, undefined, null)
@@ -268,6 +296,10 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
     async deletePending(promptIds: string[]): Promise<void> {
       if (promptIds.length === 0) return
       await postJson('/queue', { delete: promptIds })
+    },
+
+    async freeMemory(): Promise<void> {
+      await postJson('/free', { unload_models: true, free_memory: true })
     },
 
     async interruptIfRunning(promptId: string): Promise<boolean> {

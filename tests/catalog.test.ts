@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { CATALOG, CATEGORIES, findApp, launchEnv } from '@shared/catalog'
@@ -15,11 +15,11 @@ describe('categories', () => {
   it.each([
     ['Training', ['rulz-trainer', 'music-trainer', 'llm-trainer', 'trainer-optimizer']],
     ['Datasets', ['training-captioner', 'image-preparer']],
-    ['Models', ['model-library', 'hf-manager']],
+    ['Models', ['model-library', 'hf-manager', 'quantization-optimizer']],
     ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid', 'pose-match']],
     ['Video', ['clip-extractor']],
     ['LLM', ['llm-suite', 'coding-agent']],
-    ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio']]
+    ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio', 'workflow-to-bucket']]
   ])('%s holds exactly these apps', (name, ids) => {
     expect(idsIn(name).sort()).toEqual([...ids].sort())
     expect(idsIn(name)).toHaveLength(ids.length)
@@ -43,11 +43,20 @@ describe('catalog', () => {
     expect(existsSync(join(CATALOG_DIR, id, 'screenshots'))).toBe(true)
   })
 
+  // The launcher shows catalog/<id>/README.md as the app's guide (bundled, or fetched from main), so a README change
+  // in apps/ needs `npm run sync-catalog <id>` too. Four guides had fallen behind their apps when this was added.
+  it.each(CATALOG.map((a) => [a.id, a] as const))('%s has the same README as its app', (id, app) => {
+    // Line endings aside: a Windows checkout gives some apps' READMEs LF (their own .gitattributes) and these CRLF.
+    const read = (p: string): string => readFileSync(p, 'utf8').replace(/\r\n/g, '\n')
+    const own = read(join(CATALOG_DIR, '..', app.path, 'README.md'))
+    expect(read(join(CATALOG_DIR, id, 'README.md')) === own, `run: npm run sync-catalog ${id}`).toBe(true)
+  })
+
   it.each(CATALOG.map((a) => [a.id, a] as const))('%s has valid install patterns', (_id, app) => {
     const spec = app.install
     if (spec.kind !== 'source') {
       // A file name built from the pattern ("[\\d.]+" -> "1.2.3") must match it; a lost backslash breaks this.
-      const sample = spec.asset.replace('[\\d.]+', '1.2.3').replace(/\\./g, '.').replace(/^\^|\$$/g, '')
+      const sample = spec.asset.replace('[\\d.]+', '1.2.3').replace(/\(\?:([^|)]+)[^)]*\)/g, '$1').replace(/\\./g, '.').replace(/^\^|\$$/g, '')
       expect(new RegExp(spec.asset, 'i').test(sample), sample).toBe(true)
     }
     for (const c of app.components ?? []) for (const p of c.assets) expect(() => new RegExp(p)).not.toThrow()
@@ -94,5 +103,15 @@ describe('catalog', () => {
     expect(launchEnv(trainer, 'tailscale' as unknown as string[])).toEqual({})
     // Another app's option ids do nothing.
     expect(launchEnv(findApp('image-organizer')!, ['tailscale'])).toEqual({})
+  })
+
+  it('gives the seven tray apps a console option, and both options of RulZ AI Trainer apply together', () => {
+    const ids = ['rulz-trainer', 'music-trainer', 'llm-trainer', 'trainer-optimizer', 'model-library', 'hf-manager', 'rulz-image-crawler']
+    for (const id of ids) {
+      const app = findApp(id)!
+      expect(launchEnv(app, ['console']), id).toEqual({ RULZ_CONSOLE: '1' })
+      expect(app.launch.icon, id).toBe('assets\\icon.ico')
+    }
+    expect(launchEnv(findApp('rulz-trainer')!, ['tailscale', 'console'])).toEqual({ RULZ_TAILSCALE: '1', RULZ_CONSOLE: '1' })
   })
 })

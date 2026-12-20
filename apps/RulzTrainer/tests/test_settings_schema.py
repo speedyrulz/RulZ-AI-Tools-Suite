@@ -190,6 +190,8 @@ def parse_available(note: str):
 # Notes capabilities does not back: the page shows the setting for these families only, and capabilities has no rule
 # for the key (nothing is refused or ignored at the start, the setting just means nothing elsewhere).
 PAGE_ONLY = {
+    "keel_lookahead_holdout_band": "acts only with keel_lookahead_holdout, which capabilities refuses on these families "
+                                   "(the note is that setting's); the band itself has no rule",
     "transformer_file_2": "the second expert's file: a Wan 2.2 A14B pair setting, read only by the pair loader",
     "wan_experts": "which experts to train: a Wan 2.2 A14B pair setting, read only by the pair loader",
     "expert_switch_every": "how often the pair swaps: a Wan 2.2 A14B pair setting, read only by the pair loader",
@@ -209,8 +211,8 @@ PAGE_ONLY = {
 IRREGULAR = {
     "background_kept": ("'only: krea2, ..., flux klein, H3 image' names model groups; capabilities lists the "
                         "families that cannot thin", FAMILIES - set(capabilities.BACKGROUND_KEPT)),
-    "loss_type": ("'sdxl: mse only' puts the family first", {"sdxl"}),
-    "loss_weighting": ("'sdxl: not sigma_sqrt' puts the family first", {"sdxl"}),
+    "loss_type": ("'sdxl, ostris_mgit: mse only' puts the families first", {"sdxl", "ostris_mgit"}),
+    "loss_weighting": ("'sdxl: not sigma_sqrt; ostris_mgit: none only' puts the families first", {"sdxl", "ostris_mgit"}),
     "sample_model_quant": ("'sdxl: no nvfp4' puts the family first", {"sdxl"}),
 }
 

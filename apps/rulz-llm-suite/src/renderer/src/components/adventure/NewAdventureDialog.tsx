@@ -66,13 +66,22 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
           </Button>
-          <Button variant="primary" disabled={!!problem || busy} onClick={() => void start()}>
+          <Button variant="primary" disabled={!!problem || busy} title="Start (Ctrl+Enter)" onClick={() => void start()}>
             {busy ? 'Starting…' : 'Start'}
           </Button>
         </>
       }
     >
-      <div className="space-y-4 p-5">
+      <div
+        className="space-y-4 p-5"
+        onKeyDown={(e) => {
+          // Ctrl+Enter starts from anywhere in the form, the premise box included.
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault()
+            void start()
+          }
+        }}
+      >
         <Segmented
           label="Where the story comes from"
           value={tab}
@@ -97,10 +106,10 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
         ) : (
           starters.length > 0 && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">Starter ideas</div>
+              <div className="text-xs font-semibold text-faint">Starter ideas</div>
               <div className="flex flex-wrap gap-1.5">
                 {starters.map((s) => (
-                  <Button key={s.id} size="sm" variant="secondary" onClick={() => setForm((f) => setupFromStarter(f, s))}>
+                  <Button key={s.id} size="sm" variant="secondary" title="Fills in the form; you can change anything" onClick={() => setForm((f) => setupFromStarter(f, s))}>
                     {s.title}
                   </Button>
                 ))}
@@ -149,7 +158,7 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
         <div className="grid grid-cols-[1fr_auto] items-end gap-3">
           <Field label="Model">
             <Select value={form.modelId ?? ''} onChange={(e) => patch({ modelId: e.target.value || null })}>
-              <option value="">Loaded model</option>
+              <option value="">The loaded model (not OpenRouter)</option>
               {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -158,7 +167,7 @@ export function NewAdventureDialog({ open, onOpenChange }: { open: boolean; onOp
               ))}
             </Select>
           </Field>
-          <Field label="Temperature">
+          <Field label="Temperature" hint="Optional">
             <NumberInput value={form.temperature} onChange={(temperature) => patch({ temperature })} placeholder="Default" min={0} max={2} step={0.1} className="h-8.5 w-28" />
           </Field>
         </div>

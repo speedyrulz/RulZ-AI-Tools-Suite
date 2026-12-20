@@ -4,11 +4,12 @@ from __future__ import annotations
 import os
 import re
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
+from .mp4edit import hide_last_frame, last_frame_is_hidden
 from .probe import VideoInfo
 
 NVENC_CODECS = {
@@ -151,22 +152,146 @@ def lossless_can_rotate(info: VideoInfo) -> bool:
         "avi" in info.container.split(",") and info.has_b_frames)
 
 
-def lossless_seek_nudge(info: VideoInfo) -> float:
-    """Seconds to add to a lossless input -ss (and take off -t) so ffmpeg's own early aim
-    lands on the In keyframe again. 1 ms extra keeps it from falling just short of it."""
-    if info.has_b_frames and any(f in info.container.split(",") for f in DTS_SEEKING_FORMATS):
-        return DTS_SEEK_HEURISTIC + 0.001
-    return 0.0
+def lossless_seek_nudge(info: VideoInfo, start: float | None = None) -> float:
+    """Seconds to add to a lossless input -ss so ffmpeg's own early aim lands on the In keyframe
+    (at `start`) again. 1 ms extra keeps it from falling just short of it.
+
+    FLV and AVI are searched by dts, which is earlier than the keyframe's pts: an aim at the pts
+    lands on the next keyframe when that one is only a few frames on. (Matroska's index has pts.)"""
+    container = info.container.split(",")
+    if not (info.has_b_frames and any(f in container for f in DTS_SEEKING_FORMATS)):
+        return 0.0
+    k = info.keyframe_at(start) if start is not None and "matroska" not in container else None
+    ahead = max(start - info.keyframe_dts.get(k, k), 0.0) if k is not None else 0.0
+    return DTS_SEEK_HEURISTIC + 0.001 - ahead
+
+
+def ts_seek_shift(info: VideoInfo, start: float) -> float:
+    """Seconds to take off a lossless input -ss (and add to -t) so an MPEG-TS cut doesn't start a
+    GOP late.
+
+    An MPEG-TS seek lands on the last video packet whose dts is not past the aim, and the copy then
+    waits for a keyframe. ffmpeg aims 3/23 s before -ss when the video has B-frames, which is
+    enough while the In keyframe's dts is at most that far ahead of its pts. With more reordering
+    (HEVC from x265) the aim falls behind the keyframe and the next one starts the clip. Then aim
+    1 ms past the keyframe's dts, which lands on the keyframe itself."""
+    if "mpegts" not in info.container.split(","):
+        return 0.0
+    k = info.keyframe_at(start)
+    if k is None:
+        return 0.0
+    late = start - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
+    return max(late - 0.001, 0.0)
+
+
+def out_keyframe(info: VideoInfo, end: float) -> float | None:
+    """The keyframe a lossless cut ending at `end` has to stop at: the one at Out, or at the end of
+    the video the one its edit list hides there (an exported MP4 opened again). None: no limit."""
+    return info.hidden_end if ends_with_video(info, end) else end_keyframe(info, end)
+
+
+def open_cut(info: VideoInfo, end: float) -> float | None:
+    """Where (dts) a lossless cut ending at `end` has to stop when its Out keyframe must stay in the
+    file: the frames shown just before that keyframe are stored after it and need it to decode
+    (open GOPs: HEVC from x265, some H.264, MPEG-2). None when nothing is stored like that.
+
+    AVI stores no pts. For MPEG-2 and MPEG-4 Part 2 the ones ffprobe makes up show these frames correctly,
+    for H.264 and HEVC the scan finds them in the video itself (probe.scan_keyframes)."""
+    if "avi" in info.container.split(",") and info.codec not in ("mpeg2video", "mpeg4", "h264", "hevc"):
+        return None
+    k = out_keyframe(info, end)
+    return None if k is None else info.open_cuts.get(k)
+
+
+def has_extra_frame(info: VideoInfo, end: float) -> bool:
+    """A lossless cut ending here holds one frame too many at its end, the Out keyframe.
+
+    A cut to the end of the video is possible before the keyframe scan is done. The source's own
+    edit list then tells whether it ends with a hidden frame, which the copy would show."""
+    if not info.keyframes and ends_with_video(info, end):
+        return "mov" in info.container.split(",") and last_frame_is_hidden(info.path)
+    return open_cut(info, end) is not None
+
+
+# Output types whose extra last frame is hidden with an edit list (mp4edit.py)
+HIDES_FRAME_EXTS = (".mp4", ".m4v", ".mov", ".3gp")
+
+
+def can_hide_frame(out_path: str) -> bool:
+    return os.path.splitext(out_path)[1].lower() in HIDES_FRAME_EXTS
 
 
 def seek_keyframe(info: VideoInfo, start: float) -> float:
-    """Where a re-encode seeks the input: the keyframe at or before the clip start."""
+    """Output time 0 of a re-encode: the keyframe at or before the clip start. The output -ss trims
+    from there to the start exactly."""
     k = info.keyframe_at(start)
     if k is None:
         k = info.prev_keyframe(start)
     if k is None:
         k = info.start_time
     return min(k, start)
+
+
+def keeps_own_clock(info: VideoInfo) -> bool:
+    """Whether ffmpeg has to be kept from correcting the file's clock (-copyts). In an MPEG-PS (.mpg, .vob)
+    the first sound packets after a seek get wrong times. ffmpeg takes that for a jump in the file and
+    shifts everything after it, 0.14 s for instance: the clip loses its last frames or starts early. A file
+    whose clock really jumps (joined recordings) needs the correction, so this is only for files the
+    keyframe scan found no jump in."""
+    return "mpeg" in info.container.split(",") and bool(info.keyframes) and info.steady_clock
+
+
+def reencode_input(info: VideoInfo, start: float, video: bool = True, audio: bool = False) -> list[str]:
+    """The options in front of a re-encode's `-i <source>`: the input seek, and a clock shift when
+    ffmpeg wouldn't count from the keyframe. video, audio: what the command reads from this input.
+
+    The output side (-ss start - seek_keyframe, -t) trims exactly, so aiming early is harmless, but
+    aiming late loses a whole GOP: decoding then starts at the next keyframe. Output time 0 has to
+    stay on the keyframe (the fps filter lays its frames on a grid counted from there), so
+    -itsoffset makes up for an aim that moved. Two kinds of file need an earlier one:
+    - FLV and AVI can land on the second keyframe when the clip is in the first GOP. Read those
+      clips from the start of the file, with no seek.
+    - MPEG-TS lands on the last packet whose dts is not past the aim. With a lot of reordering (HEVC
+      from x265, open-GOP H.264, at 30 fps or less) the keyframe's dts is further before its pts
+      than ffmpeg's own early aim, so the seek lands just after the keyframe. Aim a frame before
+      its dts. ffmpeg counts an MPEG-TS from -ss or from the first packet of the tracks the command
+      reads, whichever is later; sound and picture can start seconds apart (a lossless cut).
+
+    For an MPEG-PS (see keeps_own_clock) -copyts keeps the file's own clock, which -itsoffset puts at 0
+    on the keyframe. (-noaccurate_seek: the input side would trim by the unshifted clock and drop
+    everything. -stats_period: with -copyts ffmpeg reports progress counted from its first report, so
+    have that one early.)"""
+    k = info.keyframe_at(start)
+    if k is None:
+        k = seek_keyframe(info, start)
+    # (k is the value info.keyframes holds, the key of keyframe_dts: a frame's own time differs from
+    # it in the last decimals.)
+    container = info.container.split(",")
+    fmt0 = info.fmt_start_time
+    zero = max(seek_keyframe(info, start) - fmt0, 0.0)    # output time 0, on -ss's clock
+    if "flv" in container or "avi" in container:
+        first = info.keyframes[0] if info.keyframes else info.start_time
+        if k <= max(first, info.start_time) + 1e-4:
+            return ["-itsoffset", f"{-zero:.6f}"] if zero > 1e-6 else []
+    ss = counts_from = zero
+    late = k - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
+    early = max(zero - max(late + info.frame_duration, 0.0), 0.0)
+    if keeps_own_clock(info):
+        return ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-(zero + fmt0):.6f}",
+                *(["-ss", f"{early:.6f}"] if early > 0 else [])]
+    if "mpegts" in container:
+        ss = early
+        if not info.keyframes:
+            ss = 0.0      # not scanned yet: the dts isn't known, and the clip is read from the start anyway
+        starts = [info.start_time] if video else []
+        if audio:
+            starts.append(fmt0 if info.audio_start_time is None else info.audio_start_time)
+        counts_from = max(ss, min(starts) - fmt0)
+    shift = counts_from - zero
+    seek = ["-ss", f"{ss:.6f}"]
+    if "mpegts" in container and ss <= 0:
+        seek = []     # (even -ss 0 is a seek, and at a low frame rate it lands after the first keyframe)
+    return [*(["-itsoffset", f"{shift:.6f}"] if abs(shift) > 1e-6 else []), *seek]
 
 
 def build_command(info: VideoInfo, start: float, end: float,
@@ -186,15 +311,21 @@ def build_command(info: VideoInfo, start: float, end: float,
     if s.mode == "lossless":
         # ffmpeg stops stream-copying when a packet's *decode* timestamp reaches
         # the cut point; with B-frames the Out keyframe's dts is earlier than its
-        # pts, so cut at the keyframe's dts to end exactly before it.
-        k = end_keyframe(info, end)
-        if k is not None and not ends_with_video(info, end):
+        # pts, so cut at the keyframe's dts to end exactly before it. (An open GOP's
+        # keyframe stays in, for the frames that need it: see open_cut.)
+        k = out_keyframe(info, end)
+        if k is not None:
             cut = info.keyframe_dts.get(k, k)
-            if "avi" in info.container.split(","):
+            open_gop = open_cut(info, end)
+            if open_gop is not None:
+                cut = open_gop
+            elif "avi" in info.container.split(","):
                 # AVI stores no pts; ffmpeg's running dts there is a frame later than the
                 # index says, so the keyframe's own dts still lets it through. Half a frame
                 # earlier ends before it and keeps the frame before.
                 cut -= info.frame_duration / 2
+            elif "mpeg" in info.container.split(","):
+                cut -= 0.001       # (times rounded to a microsecond can let the keyframe through)
             duration = max(cut - start, 0.0)
     cmd = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1"]
     total_rot = (info.rotation + s.rotation) % 360
@@ -214,10 +345,16 @@ def build_command(info: VideoInfo, start: float, end: float,
             # grows by the same amount.
             cmd += ["-i", src, "-t", f"{duration + max(ss, 0.0):.6f}"]
         else:
-            nudge = lossless_seek_nudge(info)
+            nudge = lossless_seek_nudge(info, start) - ts_seek_shift(info, start)
+            if keeps_own_clock(info):     # (the same options as for a re-encode, see reencode_input)
+                cmd += ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-start:.6f}"]
+            elif nudge > 0:
+                # Time 0 stays at In. (Taking it off -t instead makes that negative for a very short clip.)
+                cmd += ["-itsoffset", f"{nudge:.6f}"]
+                duration += nudge
             cmd += ["-ss", f"{ss + nudge:.6f}", "-i", src, "-t", f"{duration - nudge:.6f}"]
     else:
-        # Seek the input only to the keyframe at/before the start (fast), then trim
+        # Seek the input only to the keyframe at/before the start (fast; see reencode_input), then trim
         # precisely on the output side. Trimming on the output side also drops
         # stream-copied audio packets before the start; an input-only seek would
         # keep every audio packet from the keyframe onward and hide them with an
@@ -225,7 +362,8 @@ def build_command(info: VideoInfo, start: float, end: float,
         k = seek_keyframe(info, start)
         if hwaccel:
             cmd += ["-hwaccel", "cuda"]
-        cmd += ["-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src,
+        sound = s.audio != "none" and info.has_audio
+        cmd += [*reencode_input(info, start, audio=sound), "-i", src,
                 "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}"]
 
     if s.mode == "lossless":
@@ -242,7 +380,7 @@ def build_command(info: VideoInfo, start: float, end: float,
         filters = video_filters(info, s)
         if filters:
             cmd += ["-vf", ",".join(filters)]
-        if s.audio == "none" or not info.has_audio:
+        if not sound:
             cmd += ["-an"]
         else:
             cmd += ["-map", "0:a:0?"]
@@ -305,11 +443,96 @@ def build_commands(info: VideoInfo, start: float, end: float,
             build_command(info, start, end, out_path, s)]
 
 
+# ------------------------------------------------------------- every frame as PNG
+# One PNG per source frame of a clip, with the picture settings of a clip export. No frame-rate
+# filter and -fps_mode passthrough: Quick export's 24 fps default would drop or repeat frames,
+# and variable-rate video must give every decoded frame, in order. CPU decoding only.
+def frames_start_number(info: VideoInfo, start: float) -> int:
+    """The video's own frame number of the first frame written (as the S key names its PNG)."""
+    return max(round((start - info.start_time) * info.fps), 0)
+
+
+def frames_pattern(out_dir: str, stem: str) -> str:
+    """image2 output pattern <out_dir>/<stem>_f%06d.png. A literal % in a name is doubled."""
+    def esc(t: str) -> str:
+        return t.replace("%", "%%")
+    return os.path.join(esc(os.path.abspath(out_dir)), esc(stem) + "_f%06d.png")
+
+
+def frames_file_re(stem: str) -> "re.Pattern[str]":
+    """File names a frames export writes (and nothing else)."""
+    return re.compile(re.escape(stem) + r"_f\d{6,}\.png", re.IGNORECASE)
+
+
+def frames_settings(s: ExportSettings) -> ExportSettings:
+    """The settings of a frames export: the picture options as they are, no rate change, no audio."""
+    return replace(s, mode="nvenc", fps=None, audio="none")   # (mode: command_cwd and the repair route)
+
+
+def is_rgb_source(info: VideoInfo) -> bool:
+    return info.pix_fmt.startswith(("rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "pal8"))
+
+
+def rgb_png_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
+    """Full-range RGB for the PNG, converted with the source's own matrix and range like the S key
+    and the piped export do. ffmpeg's default YUV -> RGB is always BT.601."""
+    if is_rgb_source(info):
+        return ["format=rgb24"]
+    rng = "full" if full_range(info) else "limited"
+    return [f"scale=flags=accurate_rnd+full_chroma_int:in_color_matrix={colour_matrix(info)}"
+            f":in_range={rng}:out_range=full", "format=rgb24"]
+
+
+def frames_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
+    """video_filters with the RGB conversion of rgb_png_filters. With a colour LUT the conversion
+    goes just before lut1d: the preview applies its colour tables to RGB made with the source's
+    matrix, while ffmpeg's own conversion in front of lut1d would use BT.601 for untagged HD."""
+    filters = video_filters(info, s)
+    to_rgb = rgb_png_filters(info, s)
+    lut = next((i for i, f in enumerate(filters) if f.startswith("lut1d")), None)
+    if lut is None:
+        return filters + to_rgb
+    return filters[:lut] + to_rgb + filters[lut:] + ["format=rgb24"]
+
+
+def build_frames_command(info: VideoInfo, start: float, end: float, out_dir: str, stem: str,
+                         s: ExportSettings) -> list[str]:
+    """ffmpeg command writing every frame of start..end (end exclusive) as <stem>_f<number>.png in
+    out_dir, numbered by the frame's place in the video. Seeks like the re-encode path of
+    build_command (input to the keyframe, exact trim on the output side). Paths are absolute: with
+    a colour LUT ffmpeg runs in the LUT's folder (command_cwd)."""
+    s = frames_settings(s)
+    src = os.path.abspath(info.path)
+    k = seek_keyframe(info, start)
+    duration = max(end - start, 0.0)
+    filters = frames_filters(info, s)
+    return ["ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1",
+            *reencode_input(info, start), "-i", src,
+            "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}",
+            "-map", "0:v:0", "-an", "-vf", ",".join(filters),
+            "-fps_mode", "passthrough", "-start_number", str(frames_start_number(info, start)),
+            "-c:v", "png", "-f", "image2", frames_pattern(out_dir, stem)]
+
+
+def make_frames_job(info: VideoInfo, start: float, end: float, out_dir: str, stem: str,
+                    s: ExportSettings, parent=None):
+    """The job writing one clip's frames: ffmpeg alone, or the piped job when distortion repair is on."""
+    s = frames_settings(s)
+    if s.repair is not None:
+        from .repair.export import PipedExportJob
+        return PipedExportJob(info, start, end, frames_pattern(out_dir, stem), s, parent,
+                              start_number=frames_start_number(info, start))
+    return ExportJob([build_frames_command(info, start, end, out_dir, stem, s)], end - start, parent,
+                     cwd=command_cwd(s))
+
+
 GPU_RETRY_NOTE = "(the GPU-decoding attempt failed; this log is from the retry that decodes on the CPU)"
 TRACKS_RETRY_NOTE = ("(copying every track failed; this log is from the retry that copies only the video "
                      "and audio)")
 TRACKS_DROPPED = ("Only the video and audio were copied: the output format can't hold the source's "
                   "other tracks (subtitles or data).")
+EXTRA_FRAME = ("The clip ends with one extra frame: the frames just before Out can't be shown without it, "
+               "and it could not be hidden in this file.")
 
 
 def command_cwd(s: ExportSettings) -> str | None:
@@ -412,21 +635,43 @@ def encoder_filters(s: ExportSettings, matrix: str, yuv: bool = False) -> list[s
     return filters
 
 
+def frames_encoder_filters(s: ExportSettings) -> list[str]:
+    """The piped PNG writer's chain on the corrected RGB frames: crop, colour LUT, scale."""
+    filters = []
+    if s.crop:
+        x, y, w, h = s.crop
+        filters.append(f"crop={w}:{h}:{x}:{y}")
+    if s.lut_path:
+        from .colormatch import ffmpeg_lut_filter
+        filters.append(ffmpeg_lut_filter(s.lut_path))
+    if s.out_size:
+        w, h = s.out_size
+        filters.append(f"scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int")
+    filters.append("format=rgb24")
+    return filters
+
+
 def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: str, s: ExportSettings,
                          base_rotation: int, base_flip: bool, in_size: tuple[int, int],
-                         out_size: tuple[int, int], yuv: bool = False) -> list[tuple[list[str], list[str]]]:
+                         out_size: tuple[int, int], yuv: bool = False,
+                         start_number: int | None = None) -> list[tuple[list[str], list[str]]]:
     """(decoder, encoder) command pairs to try in order: GPU decoding first, then without.
+
+    start_number: write every frame as PNG instead (frames_pattern is out_path, numbered from
+    here): no frame-rate filter, RGB frames only, CPU decoding only, no audio, one pair.
 
     base_rotation/base_flip: the orientation the repair adjustments were made in (the decoder
     applies it; Python applies the corrections and anything rotated or flipped since).
     in_size: the decoder's frame size; out_size: the corrected frames Python writes.
     yuv: frames travel as limited-range yuv420p in the source's own matrix instead of RGB,
     which spares both colour conversions and half the bytes."""
+    frames = start_number is not None
+    if frames and yuv:
+        raise ValueError("PNG frames are written from RGB")
     src = os.path.abspath(info.path)
-    out_path = os.path.abspath(out_path)
+    out_path = out_path if frames else os.path.abspath(out_path)   # (a frames pattern is made absolute already)
     duration = max(end - start, 0.0)
     k = seek_keyframe(info, start)
-    fmt0 = info.fmt_start_time
     offset = max(start - k, 0.0)
     rate = output_rate(info, s)
     matrix = colour_matrix(info)
@@ -436,7 +681,8 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
         dec_filters.append(ROTATE_FILTERS[base_rotation])
     if base_flip:
         dec_filters.append("hflip")
-    dec_filters.append(f"fps={rate}")
+    if not frames:
+        dec_filters.append(f"fps={rate}")
     # The explicit size makes the raw frames exactly what Python expects to read.
     in_range = "full" if full_range(info) else "limited"
     if yuv:
@@ -454,7 +700,7 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
         cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "error"]
         if hwaccel:
             cmd += ["-hwaccel", "cuda"]
-        cmd += ["-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}",
+        cmd += [*reencode_input(info, start), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}",
                 "-map", "0:v:0", "-vf", ",".join(dec_filters), "-fps_mode", "passthrough",
                 "-f", "rawvideo", "-pix_fmt", raw_fmt, "pipe:1"]
         return cmd
@@ -463,18 +709,26 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     ow, oh = out_size
     if (w, h) == (0, 0):
         raise ValueError("unknown frame size")
+    if frames:
+        # The corrected RGB frames, cropped / colour matched / scaled, straight to numbered PNGs.
+        enc = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-loglevel", "error",
+               "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{ow}x{oh}", "-framerate", rate,
+               "-i", "pipe:0", "-map", "0:v:0", "-an", "-vf", ",".join(frames_encoder_filters(s)),
+               "-fps_mode", "passthrough", "-start_number", str(start_number),
+               "-c:v", "png", "-f", "image2", out_path]
+        return [(decoder(False), enc)]
     audio = s.audio != "none" and info.has_audio
     enc = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", raw_fmt, "-s", f"{ow}x{oh}", "-framerate", rate]
     if audio:
-        # The source's audio is seeked to the decoder's keyframe and trimmed on the output side,
-        # like build_command does (so copied audio holds only the clip). The video already starts
+        # The source's audio counts from the same keyframe (reencode_input) and is trimmed on the
+        # output side, like build_command does (so copied audio holds only the clip). The video already starts
         # exactly at the clip start, so it is shifted to begin where that trim begins; the extra
         # half millisecond keeps its first frame from rounding to just before the trim point.
         enc += ["-itsoffset", f"{offset + 0.0005:.6f}"]
     enc += ["-i", "pipe:0"]
     if audio:
-        enc += ["-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
+        enc += [*reencode_input(info, start, video=False, audio=True), "-i", src, "-ss", f"{offset:.6f}", "-t", f"{duration:.6f}"]
     enc += ["-map", "0:v:0", "-c:v", s.codec, "-preset", s.preset,
             "-rc", "vbr", "-cq", str(s.cq), "-b:v", "0", "-pix_fmt", "yuv420p",
             "-g", str(gop_frames(info, s))]
@@ -501,9 +755,16 @@ def make_export_job(info: VideoInfo, start: float, end: float, out_path: str, s:
         from .repair.export import PipedExportJob
         return PipedExportJob(info, start, end, out_path, s, parent)
     if s.mode == "lossless":
+        extra = has_extra_frame(info, end)
         return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent,
-                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED)
+                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED,
+                         finish=(lambda: hide_extra_frame(out_path)) if extra else None)
     return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s))
+
+
+def hide_extra_frame(out_path: str) -> str:
+    """Hide a finished lossless cut's extra last frame; the warning to show when that can't be done."""
+    return "" if can_hide_frame(out_path) and hide_last_frame(out_path) else EXTRA_FRAME
 
 
 class ExportJob(QObject):
@@ -511,17 +772,21 @@ class ExportJob(QObject):
 
     `cmd` is one command or a list of them: when one fails (and wasn't cancelled) the next is
     tried; `finished` reports the last attempt. retry_note ends the log of a retry;
-    fallback_warning becomes `warning` when a retry is what succeeded (empty otherwise)."""
+    fallback_warning becomes `warning` when a retry is what succeeded (empty otherwise).
+    finish() runs once the file is complete, before `finished`; a text it returns is added to
+    `warning`."""
     progress = Signal(float)
     finished = Signal(bool, str)   # ok, stderr tail
 
     def __init__(self, cmd: list[str] | list[list[str]], duration: float, parent=None,
-                 cwd: str | None = None, retry_note: str = GPU_RETRY_NOTE, fallback_warning: str = ""):
+                 cwd: str | None = None, retry_note: str = GPU_RETRY_NOTE, fallback_warning: str = "",
+                 finish=None):
         super().__init__(parent)
         self.cmds = [cmd] if cmd and isinstance(cmd[0], str) else list(cmd)
         self.cmd = self.cmds[0]
         self.retry_note = retry_note
         self.fallback_warning = fallback_warning
+        self.finish = finish
         self.warning = ""  # something the user should know about a successful export
         self.duration = max(duration, 1e-6)
         self.proc = QProcess(self)
@@ -533,6 +798,7 @@ class ExportJob(QObject):
         self.proc.finished.connect(self._on_finished)
         self.proc.errorOccurred.connect(self._on_error)
         self._err_tail: list[str] = []
+        self._out = b""    # the start of a progress line whose end hasn't arrived
         self._attempt = 0
         self.cancelled = False
         self.done = False
@@ -545,6 +811,7 @@ class ExportJob(QObject):
     def start(self):
         self.cmd = self.cmds[self._attempt]
         self._err_tail = []
+        self._out = b""
         self.proc.start(self.cmd[0], self.cmd[1:])
 
     def cancel(self):
@@ -565,9 +832,12 @@ class ExportJob(QObject):
             self._end(False)
 
     def _on_stdout(self):
-        data = bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        lines, nl, self._out = (self._out + bytes(self.proc.readAllStandardOutput())).rpartition(b"\n")
+        data = lines.decode("utf-8", "replace")
         for m in re.finditer(r"out_time_us=(\d+)", data):
-            self.progress.emit(min(int(m.group(1)) / 1e6 / self.duration, 1.0))
+            us = int(m.group(1))
+            if us < 2 ** 62:     # (with -copyts ffmpeg writes "no time yet" as a huge number)
+                self.progress.emit(min(us / 1e6 / self.duration, 1.0))
         if "progress=end" in data:
             self.progress.emit(1.0)
 
@@ -594,6 +864,9 @@ class ExportJob(QObject):
             log.append(self.retry_note)
             if ok:
                 self.warning = self.fallback_warning
+        if ok and self.finish is not None:
+            # (also after a late Cancel: the file is complete, and Quick export keeps it)
+            self.warning = " ".join(t for t in (self.warning, self.finish()) if t)
         self.finished.emit(ok, "\n".join(log))
 
 

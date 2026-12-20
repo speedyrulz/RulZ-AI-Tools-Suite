@@ -42,7 +42,7 @@ describe('RE answers and tools', () => {
     const servers = [{ name: 'rulz', transport: 'builtin' as const, state: 'connected' as const, tools: [t('list_directory'), t('read_pdf'), t('read_file')], log: [] }]
     const settings: ToolSettings = { toolsEnabled: true, toolMode: 'all', toolBudgetTokens: 6000, disabledTools: [], re: { toolBudgetTokens: 6000 } }
     const names = (o: { clone?: boolean; practice?: boolean }) => availableToolsOf(servers, settings, o).map((x) => x.name)
-    expect(PRACTICE_HIDDEN_TOOLS).toEqual(['rulz__read_pdf', 'rulz__grep'])
+    expect(PRACTICE_HIDDEN_TOOLS).toEqual(['rulz__read_pdf', 'rulz__grep', 'rulz__web_search', 'rulz__fetch_url', 'rulz__run_python'])
     expect(names({})).toEqual(['list_directory', 'read_pdf'])
     expect(names({ clone: true })).toEqual(['list_directory', 'read_pdf', 'read_file'])
     expect(names({ practice: true })).toEqual(['list_directory'])
@@ -142,7 +142,9 @@ describe('building training samples', () => {
   })
 })
 
-describe('recording and exporting', () => {
+// Every recorded round does an fsync'd atomic write; on a loaded CI disk a test of ~10 rounds can pass the 5 s default
+// (the test then times out, afterEach deletes the folder under the pending write, and the log shows the ENOENT rename).
+describe('recording and exporting', { timeout: 30_000 }, () => {
   let dir: string
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'rulz-re-test-'))

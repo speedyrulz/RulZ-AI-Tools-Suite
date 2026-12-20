@@ -1,5 +1,5 @@
 appId: com.rulz.studio
-productName: RulZ Studio
+productName: RulZ Render
 directories:
   buildResources: build
   output: dist
@@ -12,17 +12,28 @@ extraResources:
     to: icon.ico
   - from: recipes
     to: recipes
+  # The model list and the Python versions of a vast.ai rental.
+  - from: rentals
+    to: rentals
+  # Says to the launcher that this app can receive a LoRA (Send to): it looks for <install>\resources\rulz-receive.json,
+  # next to the app.asar (extraResources are never packed into it). A version number would not tell.
+  - from: build/rulz-receive.json
+    to: rulz-receive.json
 win:
   icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64]
-  artifactName: RulZ-Studio-Setup-${version}.${ext}
+  # The program file keeps its old name on purpose: an update then replaces the old program in place, the launcher's record
+  # of it and taskbar pins stay valid, the Windows firewall permission for phone access (given per program path) is kept,
+  # and the setup still notices a running older version. The uninstaller and the setup's default folder keep the old name too.
+  executableName: RulZ Studio
+  artifactName: RulZ-Render-Setup-${version}.${ext}
 nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
-  shortcutName: RulZ Studio
-  uninstallDisplayName: RulZ Studio
+  shortcutName: RulZ Render
+  uninstallDisplayName: RulZ Render
 npmRebuild: false

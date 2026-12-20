@@ -1,50 +1,74 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, protocol, safeStorage, screen, shell } from 'electron'
+import { app, BaseWindow, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { cleanAccelerator } from '@shared/accelerator'
 import { findApp } from '@shared/catalog'
 import {
   cleanLaunchData,
+  isSendData,
   isTrayData,
   parseLaunchArg,
+  parseSendArg,
   parseTrayArg,
+  SEND_FLAG,
   trayStart,
   type LaunchData,
+  type SendData,
   type TrayData
 } from '@shared/launchRequest'
+import type { SendQuestion } from '@shared/sendTo'
+import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
+import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
+import { Flow } from './flow'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
+import { createKeyStores } from './keys'
 import { broadcast, handle } from './ipc'
 import { hasUserDataDir, JumpList, jumpListArgsPrefix, jumpListItem, jumpListMode } from './jumpList'
+import { JobNews, jobNewsFile, jobNotesFolder } from './jobNews'
 import { LaunchRequests } from './launchRequests'
+import { Maintenance } from './maintenance'
+import { SettingsBackup } from './settingsBackup'
+import { settingsPlaces } from './settingsPlaces'
 import { latestPhoneApp } from './phoneApp'
+import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
 import { HOTKEY_TAKEN, QuickKey } from './quickKey'
+import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
+import { sendFolder, SendTo } from './sendTo'
 import { Store } from './store'
-import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, systemMode } from './tray'
+import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
+import { demoRentals, VastApi, type Timers } from './vastApi'
+import { machineListPath, readMachines, setIgnored } from './vastMachines'
 import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // Started from the taskbar's jump list (--rulz-launch=<app>): start that app without a window (see launchRequests.ts).
 const launchAtStart = parseLaunchArg(process.argv)
+// Started by the shortcut the apps' Send to buttons use (--rulz-send): ask about what they sent, without a window.
+const sendAtStart: SendData | null = !launchAtStart && parseSendArg(process.argv) ? { send: true } : null
 // Started at sign-in (--rulz-tray): stay in the tray without a window, if the tray is on (decided in main()).
 const trayArg = parseTrayArg(process.argv)
 
 // A second copy hands over to the first (see 'second-instance') and does nothing else. The app to start goes as
 // additionalData: Chromium adds and reorders switches in the argv the first copy receives.
 const primary = launchAtStart
-  ? app.requestSingleInstanceLock({ launch: launchAtStart } satisfies LaunchData)
-  : trayArg
-    ? app.requestSingleInstanceLock({ tray: true } satisfies TrayData)
-    : app.requestSingleInstanceLock()
+  ? app.requestSingleInstanceLock({ launch: launchAtStart, ...backgroundLockData() } satisfies LaunchData)
+  : sendAtStart
+    ? app.requestSingleInstanceLock({ ...sendAtStart, ...backgroundLockData() })
+    : trayArg
+      ? app.requestSingleInstanceLock({ tray: true, ...backgroundLockData() } satisfies TrayData)
+      : app.requestSingleInstanceLock(backgroundLockData())
 if (!primary) app.quit()
 
 // Listening from the start: a jump list click that arrives while this copy is still starting is held until it is ready.
@@ -52,7 +76,8 @@ if (!primary) app.quit()
 const requests = new LaunchRequests()
 if (primary) {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
-    if (!isTrayData(data)) requests.request(cleanLaunchData(data))
+    if (isSendData(data)) requests.request({ send: true })
+    else if (!isTrayData(data)) requests.request(cleanLaunchData(data), sentInBackground(data))
   })
 }
 
@@ -99,12 +124,8 @@ function createWindow(theme: ThemeName, start: StartBounds): BrowserWindow {
       sandbox: true
     }
   })
-  win.once('ready-to-show', () => {
-    if (start.maximized) win.maximize()
-    win.show()
-    // The user types to search right after start.
-    win.focus()
-  })
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => showAtStart(win, { background: isBackgroundMode(), maximized: start.maximized }))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -154,6 +175,8 @@ async function main(): Promise<void> {
     tokenState
   })
   await githubToken.load()
+  // Settings' Keys section: the plain key files in the user's profile the apps read (see keys.ts).
+  const keys = createKeyStores({ home: homedir(), env: process.env })
   const catalogDir = app.isPackaged ? join(process.resourcesPath, 'catalog') : join(app.getAppPath(), 'catalog')
 
   const store = new Store(userData)
@@ -167,9 +190,18 @@ async function main(): Promise<void> {
     jumpList?.schedule()
     trayIcon?.schedule()
   }
+  // The workflow runner (docs/workflow-runner.md) is started with this program. Its window comes later.
+  const flow: Flow = new Flow({
+    userData,
+    program: process.execPath,
+    runner: join(__dirname, 'runner.js'),
+    installed: (id) => store.getInstalled(id),
+    isBusy: (id) => apps.isBusy(id)
+  })
   const apps = new AppManager({
     store,
     usage,
+    workflowBlocks: (id) => flow.blocks(id),
     catalogDir,
     // Not in a dev run (unless RULZ_CATALOG_CACHE=1): a fetched copy would hide edits made to catalog/ here.
     catalogCacheDir: app.isPackaged || process.env.RULZ_CATALOG_CACHE === '1' ? join(userData, 'catalog-cache') : undefined,
@@ -334,6 +366,165 @@ async function main(): Promise<void> {
     log
   })
 
+  // ---- Rentals: the vast.ai account's instances (see rentals.ts) ----
+  const timers: Timers = {
+    set: (fn, ms) => setTimeout(fn, ms),
+    clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+  }
+  // vast.ai, the key and the shared machine list are reached only by the installed launcher on its normal profile. Any
+  // other run never makes the real client: it shows <userData>/rentals-demo.json, or a PC without a key. Its machine
+  // list has a name of its own, because a dev run's userData can be the folder of the real list.
+  const vast =
+    sysMode === 'real'
+      ? {
+          api: new VastApi({ fetch: (url, init) => net.fetch(url, init), timers }),
+          readKey: () => keys.readVast(),
+          machines: machineListPath(process.env, app.getPath('appData'))
+        }
+      : {
+          ...demoRentals(async () => JSON.parse(await readFile(join(userData, 'rentals-demo.json'), 'utf8')) as unknown),
+          machines: join(userData, 'rentals-demo-machines.json')
+        }
+  /** Every notification is kept until it closes or is clicked: a collected one would lose its click. */
+  const liveNotes = new Set<Notification>()
+  const showNotification = (title: string, body: string, onClick: () => void): void => {
+    if (!Notification.isSupported()) return
+    const note = new Notification({ title, body })
+    const drop = (): void => void liveNotes.delete(note)
+    note.on('click', () => {
+      drop()
+      onClick()
+    })
+    note.on('close', drop)
+    note.on('failed', drop)
+    // Windows does not always say that a toast went to the action center: the oldest are let go.
+    while (liveNotes.size >= 20) liveNotes.delete(liveNotes.values().next().value as Notification)
+    liveNotes.add(note)
+    note.show()
+  }
+  const rentals = new Rentals({
+    api: vast.api,
+    readKey: vast.readKey,
+    readMachines: () => readMachines(vast.machines),
+    setIgnored: (change) => setIgnored(vast.machines, change),
+    ignoreOff: sysMode === 'off',
+    now: () => Date.now(),
+    timers,
+    emit: (state) => broadcast('rentals:changed', state),
+    notify: ({ title, body }) => showNotification(title, body, () => requests.openFromOutside()),
+    background: sysMode === 'real',
+    trayOn: trayActive,
+    warnIdle: () => store.getSettings().warnIdleRentals !== false
+  })
+
+  // ---- Job notes: the apps leave a note when a long job ends; a notification and the news list follow (jobNews.ts) ----
+  // The installed launcher on its normal profile reads the contract's folder. Any other run has a folder of its own
+  // (a dev run's userData can be the real profile), and a run that must write nothing ('off') has none.
+  // The notification's AppUserModelID is jumpMode.aumid: com.rulz.aitoolssuite, the appId in electron-builder.yml.
+  /** A notification about several jobs was clicked and the window has not shown the list yet (see jobnews:takeOpenPanel). */
+  let newsPanelWanted = false
+  const jobNews = new JobNews({
+    folder: jobNotesFolder({ mode: sysMode, env: process.env, appData: app.getPath('appData'), userData }),
+    newsFile: jobNewsFile(sysMode, userData),
+    now: () => Date.now(),
+    timers,
+    emit: (state) => broadcast('jobnews:changed', state),
+    notify: (notice) =>
+      showNotification(notice.title, notice.body, () => {
+        // One app: its page. Several: the window with the news list.
+        if (notice.appIds.length === 1) {
+          requests.showApp(notice.appIds[0])
+          return
+        }
+        newsPanelWanted = true
+        requests.openFromOutside()
+        broadcast('jobnews:openPanel', true)
+      }),
+    settings: () => store.getSettings(),
+    log
+  })
+
+  // ---- Send to: an app leaves a request and starts launcher.lnk; the launcher asks and hands over (sendTo.ts) ----
+  /**
+   * The question, in front of everything and without the launcher's window (which may be in the tray). Its owner is a
+   * window that is never shown but always on top: Windows keeps an owned dialog above its owner, so the question is on
+   * top as well. A BaseWindow has no page, and gets no broadcasts. It goes with the question.
+   */
+  let sendOwner: BaseWindow | null = null
+  const askSend = async (q: SendQuestion, signal: AbortSignal): Promise<boolean> => {
+    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+    const owner = new BaseWindow({
+      x: Math.round(area.x + area.width / 2),
+      y: Math.round(area.y + area.height / 2),
+      width: 1,
+      height: 1,
+      show: false,
+      frame: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      title: 'RulZ AI Tools Suite'
+    })
+    sendOwner = owner
+    try {
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'question',
+        title: 'RulZ AI Tools Suite',
+        message: q.message,
+        detail: q.detail,
+        buttons: q.buttons,
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+        signal
+      })
+      return response === 0 && !signal.aborted
+    } finally {
+      sendOwner = null
+      if (!owner.isDestroyed()) owner.destroy()
+    }
+  }
+  const sendDir = sendFolder({ mode: sysMode, env: process.env, appData: app.getPath('appData'), userData })
+  // The apps that a dev or test run starts look where this run leaves its files, and never reach the real launcher.
+  if (sysMode !== 'real') process.env.RULZ_SEND_DIR = sendDir ?? ''
+  const sendTo = new SendTo({
+    folder: sendDir,
+    shortcut: {
+      target: process.execPath,
+      // As the jump list's items: a dev run needs the app's folder, a run with its own profile that profile.
+      args: `${jumpListArgsPrefix({
+        appPath: app.isPackaged ? null : app.getAppPath(),
+        userDataDir: app.commandLine.getSwitchValue('user-data-dir').trim() ? userData : null
+      })}${SEND_FLAG}`,
+      read: (path) => {
+        try {
+          const l = shell.readShortcutLink(path)
+          return { target: l.target, args: l.args ?? '' }
+        } catch {
+          return null
+        }
+      },
+      write: (path, to) => {
+        // 'create' also overwrites (see shortcuts.ts).
+        if (!shell.writeShortcutLink(path, 'create', { ...to, description: 'Send to, from the apps of RulZ AI Tools Suite' })) {
+          log('The Send to shortcut was not made.')
+        }
+      }
+    },
+    now: () => Date.now(),
+    timers,
+    ask: askSend,
+    receiveProblem: (id, kind) => apps.receiveProblem(id, kind),
+    isRunning: (id) => apps.runsNow(id),
+    ownStart: (id) => apps.ownStart(id),
+    start: (id, background) => apps.launch(id, false, background),
+    log
+  })
+  // At every start, also one without a window: the apps offer Send to only when the shortcut is there.
+  void sendTo.prepare()
+
+  const mainVisible = (): boolean =>
+    !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
     // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
@@ -342,6 +533,8 @@ async function main(): Promise<void> {
       else void apps.syncCatalog(false)
     })
     ensureTray()
+    rentals.settingsChanged()
+    void jobNews.start()
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
   }
 
@@ -360,6 +553,7 @@ async function main(): Promise<void> {
       else removeTray()
     }
     if ('trayMode' in patch || 'startWithWindows' in patch) applyLoginItem()
+    if ('trayMode' in patch || 'warnIdleRentals' in patch) rentals.settingsChanged()
     return next
   }
   handle('settings:update', async (patch) => {
@@ -408,6 +602,34 @@ async function main(): Promise<void> {
   handle('github:tokenStatus', () => githubToken.status())
   handle('github:setToken', (token) => githubToken.set(token))
   handle('github:test', () => rateLimitStatus())
+  // The Hugging Face, vast.ai and Civitai keys: plain files the apps read (see keys.ts). The stores never throw; a
+  // failure that gets here anyway is answered with a fixed text, never one that could hold a value.
+  handle('keys:status', async () => {
+    try {
+      return await keys.status()
+    } catch {
+      const line = 'The key could not be read.'
+      return { hf: { set: false, from: null, line }, vast: { set: false, from: null, line }, civitai: { set: false, from: null, line } }
+    }
+  })
+  handle('keys:save', async (name, value) => {
+    try {
+      return await keys.save(name, value)
+    } catch {
+      return { ok: false, message: 'The key could not be saved on this PC.' }
+    } finally {
+      if (name === 'vast') rentals.keyChanged()
+    }
+  })
+  handle('keys:clear', async (name) => {
+    try {
+      return await keys.clear(name)
+    } catch {
+      return { ok: false, message: 'The saved key could not be removed.' }
+    } finally {
+      if (name === 'vast') rentals.keyChanged()
+    }
+  })
 
   handle('apps:list', () => apps.views())
   handle('apps:refresh', async () => {
@@ -420,20 +642,26 @@ async function main(): Promise<void> {
   handle('apps:install', (id, opts) => apps.install(id, opts))
   handle('apps:update', (id) => apps.update(id))
   handle('apps:repair', (id) => apps.repair(id))
+  handle('apps:versions', (id) => apps.versions(id))
+  handle('apps:installVersion', (id, tag) => apps.installVersion(id, tag))
+  handle('apps:setHold', (id, held) => apps.setHold(id, held))
   handle('apps:cancel', (id) => apps.cancel(id))
   /** Close-on-launch's wait after the Launch button (800 ms). */
   let launchCloseTimer: ReturnType<typeof setTimeout> | null = null
   handle('apps:launch', async (id) => {
     await apps.launch(id)
     // The app runs on its own, so the launcher can go (to the tray, when it is on). Not while an install is still
-    // running: quitting would cancel it. Only the Launch button: starts from the tray, the quick box or the jump list don't.
-    if (store.getSettings().closeOnLaunch && !apps.hasActiveJobs()) {
+    // running: quitting would cancel it. Nor during a Destroy on the Rentals page: its outcome would be lost. Only the
+    // Launch button: starts from the tray, the quick box or the jump list don't.
+    // Nor while something sent from an app is asked about or handed over.
+    const busy = (): boolean => apps.hasActiveJobs() || rentals.destroyRunning() > 0 || sendTo.active
+    if (store.getSettings().closeOnLaunch && !busy()) {
       // One at a time, and called off when the window is brought back in the meantime (see showWindow).
       if (launchCloseTimer) clearTimeout(launchCloseTimer)
       launchCloseTimer = setTimeout(() => {
         launchCloseTimer = null
         // Looked at again: an install started (or the setting turned off) in the meantime keeps the launcher as it is.
-        if (!store.getSettings().closeOnLaunch || apps.hasActiveJobs()) return
+        if (!store.getSettings().closeOnLaunch || busy()) return
         if (trayActive()) hideMain()
         else app.quit()
       }, 800)
@@ -459,7 +687,98 @@ async function main(): Promise<void> {
   })
   handle('apps:setShortcuts', (id, opts) => apps.setShortcuts(id, opts))
   handle('apps:openFolder', (id) => apps.openFolder(id))
+  handle('apps:openBrowser', (id) => apps.openInBrowser(id))
+  handle('apps:stopInfo', (id) => apps.stopInfo(id))
+  handle('apps:stop', (id, force, confirmId) => apps.stop(id, force === true, typeof confirmId === 'string' ? confirmId : null))
+  handle('apps:stopCheck', (id) => apps.stopCheck(id))
+  handle('gpu:status', () => nvidiaStatus())
+  // The Maintenance page: health check, disk use and Clean up (see maintenance.ts).
+  const maintenance = new Maintenance({
+    userData,
+    views: () => apps.views(),
+    anyBusy: () => apps.busyFor('cleanup'),
+    trash: (path) => shell.trashItem(path),
+    open: (path) => shell.openPath(path),
+    setLock: (on) => apps.setLock('cleanup', on),
+    env: process.env,
+    home: homedir(),
+    emitRow: (row) => broadcast('maintenance:row', row),
+    emitProgress: (p) => broadcast('maintenance:diskProgress', p)
+  })
+  handle('maintenance:check', () => maintenance.check())
+  handle('maintenance:report', (rows) => maintenance.report(rows))
+  handle('maintenance:diskCached', () => maintenance.cachedDisk())
+  handle('maintenance:diskMeasure', () => maintenance.measureDisk())
+  handle('maintenance:diskCancel', () => maintenance.cancelDisk())
+  handle('maintenance:diskStatus', () => maintenance.diskStatus())
+  handle('maintenance:diskAttach', () => maintenance.attachDisk())
+  handle('maintenance:cleanupList', () => maintenance.cleanupList())
+  handle('maintenance:cleanup', (confirmId, ids) => maintenance.cleanup(confirmId, ids))
+  handle('maintenance:openFolder', (path) => maintenance.openKept(path))
+  // Back up and restore settings (see settingsBackup.ts). What comes from the window is checked there; none of these throws.
+  const places = settingsPlaces({ real: sysMode === 'real', env: process.env, home: homedir(), appData: app.getPath('appData'), userData, temp: app.getPath('temp') })
+  const settingsBackup = new SettingsBackup({
+    ...places,
+    spec: SETTINGS_SPEC,
+    launcherVersion: app.getVersion(),
+    now: () => Date.now(),
+    views: () => places.views(apps.views()),
+    runsNow: (ids) => apps.runsNowAll(ids),
+    anyBusy: () => apps.busyFor('settings'),
+    setLock: (on) => apps.setLock('settings', on),
+    holdLaunch: (ids) => apps.holdLaunch(ids),
+    saveDialog: async (name) => {
+      const r = await dialog.showSaveDialog(mainWindow!, {
+        title: 'Save your settings',
+        defaultPath: join(app.getPath('documents'), name),
+        filters: [{ name: 'RulZ settings', extensions: ['json'] }]
+      })
+      return r.canceled || !r.filePath ? null : r.filePath
+    },
+    openDialog: async () => {
+      const r = await dialog.showOpenDialog(mainWindow!, {
+        title: 'Open a settings backup',
+        defaultPath: app.getPath('documents'),
+        filters: [{ name: 'RulZ settings', extensions: ['json'] }],
+        properties: ['openFile']
+      })
+      return r.canceled ? null : (r.filePaths[0] ?? null)
+    },
+    log
+  })
+  handle('settingsBackup:save', () => settingsBackup.backup())
+  handle('settingsBackup:open', () => settingsBackup.preview())
+  handle('settingsBackup:check', (confirmId) => settingsBackup.check(confirmId))
+  handle('settingsBackup:restore', (confirmId, choices) => settingsBackup.restore(confirmId, choices))
+  handle('settingsBackup:undoView', () => settingsBackup.undoView())
+  handle('settingsBackup:undo', (confirmId, closedByOwner) => settingsBackup.undo(confirmId, closedByOwner))
   handle('apps:log', (id) => apps.getLog(id))
+
+  // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
+  handle('rentals:state', () => rentals.state())
+  handle('rentals:refresh', () => rentals.refresh())
+  handle('rentals:watch', (open) => {
+    rentals.setVisible(mainVisible())
+    return rentals.watch(open === true)
+  })
+  handle('rentals:prepareDestroy', (id) => rentals.prepareDestroy(id))
+  handle('rentals:destroy', (confirmId) => rentals.destroy(confirmId))
+  handle('rentals:setIgnored', (id, ignored) => rentals.setIgnored(id, ignored))
+
+  handle('jobnews:state', () => jobNews.state())
+  handle('jobnews:markRead', () => jobNews.markAllRead())
+  handle('jobnews:clear', () => jobNews.clear())
+  handle('jobnews:takeOpenPanel', () => {
+    const wanted = newsPanelWanted
+    newsPanelWanted = false
+    return wanted
+  })
+  handle('jobnews:test', () => {
+    if (sysMode === 'off') return { ok: false, message: 'Notifications are off in this run of the launcher.' }
+    if (!Notification.isSupported()) return { ok: false, message: 'Windows does not support notifications here.' }
+    showNotification('RulZ AI Tools Suite', 'This is a test notification. Job notifications look like this.', () => requests.openFromOutside())
+    return { ok: true, message: 'Test notification sent. If you do not see it, check the Windows notification settings and Focus assist.' }
+  })
 
   handle('phone:latest', (id) => latestPhoneApp(id))
 
@@ -469,8 +788,15 @@ async function main(): Promise<void> {
       // Installs the update this process found on GitHub; the window only says which one.
       const known = offeredUpdate(u.tag)
       if (!known) throw new Error('Check for updates again, then update.')
-      await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => apps.activeJobNames())
+      // No workflow is started from here on: the setup would end it.
+      flow.hold(true)
+      await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => {
+        // (asked before the download and again before the updater starts: it ends in a quit)
+        if (rentals.destroyRunning()) throw new Error('A vast.ai instance is still being destroyed. Update the launcher when that is done.')
+        return apps.activeJobNames()
+      }, () => flow.running())
     } catch (e) {
+      flow.hold(false)
       broadcast('self:progress', -1)
       throw e
     }
@@ -487,30 +813,31 @@ async function main(): Promise<void> {
 
   // Quitting mid-install would leave pip, git or a setup program running on their own, with a half-made install
   // behind; ask first, and cancel the jobs properly when the answer is to quit.
+  /** The quit is certain (see quitDecision): nothing is asked any more. Only set together with rentals.close(). */
   let quitting = false
   /** "Cancel install and quit" was chosen and the jobs are still being stopped: a further quit waits for that. */
   let cancelling = false
   /** The question is open: a second quit (the tray's Quit again) must not open a second one on top. */
   let asking = false
   const confirmQuit = (): boolean => {
-    const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking })
+    const destroyRun = rentals.destroyRunning()
+    const destroying = destroyRun > 0
+    const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking, destroying })
     if (decision === 'quit') return true
     // Windows is shutting down or signing out: never hold it up with a question. The jobs end with the session.
     if (decision === 'stop-and-quit') {
       quitting = true
+      rentals.close()
       void apps.cancelAll().catch(() => undefined)
       return true
     }
     // The quit comes by itself once the jobs are stopped (below, at most 15 s); quitting now would leave them running
     // half-stopped. The open question is not asked twice.
     if (decision === 'wait') return false
-    const names = apps.activeJobNames()
     const options: Electron.MessageBoxSyncOptions = {
       type: 'warning',
       title: 'RulZ AI Tools Suite',
-      message: `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} still being installed or updated.`,
-      detail: 'Quitting now cancels it. You can install or repair it again later.',
-      buttons: ['Keep installing', 'Cancel install and quit'],
+      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying),
       defaultId: 0,
       cancelId: 0,
       noLink: true
@@ -526,6 +853,16 @@ async function main(): Promise<void> {
       asking = false
     }
     if (choice !== 1) return false
+    // Nothing is closed yet, so an answer to this second question can still keep the launcher as it was.
+    if (askAgain({ decision, destroyRun }, { hasJobs: apps.hasActiveJobs(), destroyRun: rentals.destroyRunning() })) return confirmQuit()
+    // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked or handed over, also
+    // not during the up to 15 s the jobs take to stop.
+    rentals.close()
+    sendTo.close()
+    if (decision === 'ask-destroy') {
+      quitting = true
+      return true
+    }
     cancelling = true
     void apps.cancelAll().finally(() => {
       cancelling = false
@@ -542,7 +879,12 @@ async function main(): Promise<void> {
       return
     }
     realQuit = true
+    // The windows close next, each asking confirmQuit: a Destroy or install begun since must not stop a quit half-way.
+    quitting = true
+    rentals.close()
     requests.markQuitting()
+    // An open question counts as No; a hand-over nobody was started for is deleted (flushed in will-quit below).
+    sendTo.close()
   })
 
   /** The window and everything that comes with it. Once: every path that shows the launcher comes here. */
@@ -557,6 +899,25 @@ async function main(): Promise<void> {
     win.once('ready-to-show', () => {
       windowShown = true
     })
+    // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized or closed).
+    // The Rentals page's reads likewise.
+    const watch = (): void => {
+      apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      rentals.setVisible(mainVisible())
+    }
+    win.on('show', watch)
+    win.on('hide', watch)
+    win.on('minimize', watch)
+    win.on('restore', watch)
+    win.on('closed', () => {
+      apps.setWatching(false)
+      rentals.setVisible(false)
+      rentals.watch(false)
+    })
+    // A page that was reloaded or crashed never says that it was left. (did-navigate, not did-start-navigation: that
+    // one also comes for a link that is then opened in the browser instead.)
+    win.webContents.on('did-navigate', () => rentals.watch(false))
+    win.webContents.on('render-process-gone', () => rentals.watch(false))
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.
@@ -570,6 +931,11 @@ async function main(): Promise<void> {
     // Closed for real (the tray off, or a real quit): the quick-launch box goes too, so no window keeps a launcher
     // without its main window running. In 'closed', not 'close': the question above may still keep the window.
     win.on('closed', () => quickBox.destroy())
+    // An open Send to question likewise. Its owner still counts as a window, so the quit does not come by itself.
+    win.on('closed', () => {
+      sendTo.close()
+      if (sendOwner && !trayActive()) app.quit()
+    })
     // Only the session that really ends: query-session-end can be followed by the user cancelling the shut-down, with
     // no event to say so, and the launcher would then quit on the next close instead of hiding. Neither is stopped.
     win.on('session-end', endSession)
@@ -587,6 +953,9 @@ async function main(): Promise<void> {
   app.on('will-quit', () => jumpList?.flush())
   // The shortcut, the tray icon and its timer go with the launcher.
   app.on('will-quit', () => {
+    rentals.dispose()
+    jobNews.dispose()
+    sendTo.close()
     quickKey.stop()
     try {
       globalShortcut.unregisterAll()
@@ -608,27 +977,34 @@ async function main(): Promise<void> {
       // again, which schedules an update. One task later, so the callbacks of that write have run. Within the same
       // 2-second bound.
       () =>
-        Promise.all([tracker?.flush(), usage.flush()])
-          .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
-          .then(() => jumpList?.flush()),
+        Promise.all([
+          Promise.all([tracker?.flush(), usage.flush()])
+            .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+            .then(() => jumpList?.flush()),
+          sendTo.flush()
+        ]),
       () => app.exit(0)
     )
   )
   // With the tray, closing windows never ends the launcher (Alt+F4 on the quick box of a tray start has no main window
   // to fall back on); only a quit does. A quit that went through (or an ended session) still ends here.
   app.on('window-all-closed', () => {
-    if (!trayActive() || realQuit) app.quit()
+    // Without a window (a start from the jump list or from Send to) the only one that closes is the owner of a Send to
+    // question: LaunchRequests quits when everything is done.
+    if (requests.state === 'headless') return
+    if (!trayActive() || realQuit || quitting) app.quit()
   })
 
-  // A normal start opens the window. A start from the jump list starts its app without one, and one from the login
-  // item stays in the tray (see launchRequests.ts); the requests of second copies held since the start are handled now.
+  // A normal start opens the window. A start from the jump list starts its app without one, one from an app's Send to
+  // button asks without one, and one from the login item stays in the tray (see launchRequests.ts); the requests of second copies held since the start are handled now.
   // The tray start needs the tray icon first: without it, it is a normal start.
-  const asksTray = trayArg && !launchAtStart
+  const asksTray = trayArg && !launchAtStart && !sendAtStart
   const trayMode = store.getSettings().trayMode
   const resident = trayStart({ trayArg: asksTray, trayMode, trayOk: asksTray && trayMode === true && ensureTray() })
   requests.start(
     {
       launch: (id) => apps.launch(id),
+      send: (refuse) => sendTo.run(refuse),
       openWindow,
       hasWindow: () => !!mainWindow && !mainWindow.isDestroyed(),
       showWindow: () => {
@@ -651,7 +1027,7 @@ async function main(): Promise<void> {
       },
       log: (e) => console.warn(e)
     },
-    launchAtStart,
+    launchAtStart ?? sendAtStart,
     resident
   )
 }

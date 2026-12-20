@@ -10,20 +10,33 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import _proc
+
 PROVIDERS = ("claude", "codex", "grok", "agy")
 PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok Build", "agy": "Antigravity (agy)"}
+# whose servers a prompt (and any image) goes to
+PROVIDER_COMPANY = {"claude": "Anthropic", "codex": "OpenAI", "grok": "xAI", "agy": "Google"}
 CONTEXT_FILE = "advisor_context.md"
 
 # No quotes or shell characters in it: on Windows a .cmd shim goes through cmd.exe.
 INSTRUCTION = ("Read advisor_context.md in the working directory. Answer the question at its end. "
                "Do not edit or create files.")
+
+IMAGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]*\.(?:png|jpg|jpeg|webp)", re.I)
+
+
+def image_instruction(names: list[str]) -> str:
+    """The instruction for an ask with images (same shell-safety rule as INSTRUCTION)."""
+    return ("Read advisor_context.md in the working directory. Then look at the image files " + " ".join(names) +
+            " in the same folder. Answer the question at its end. Do not edit or create files.")
+
 
 SETUP_HINT = {
     "claude": "Install Claude Code and sign in (run `claude` once).",
@@ -49,13 +62,35 @@ class AdvisorResult:
     seconds: float
 
 
+AVAILABLE_SECONDS = 30.0  # how long available() remembers its answer: a newly installed CLI shows up after this
+_available_lock = threading.Lock()
+_available: tuple[float, tuple[str | None, str | None], dict[str, Path | None]] | None = None
+
+
 def available() -> dict[str, Path | None]:
-    """Where each CLI is (shutil.which resolves Windows .cmd and .exe shims), None when it is not installed."""
-    found: dict[str, Path | None] = {}
-    for name in PROVIDERS:
-        path = shutil.which(name)
-        found[name] = Path(path) if path else None
-    return found
+    """Where each CLI is (shutil.which resolves Windows .cmd and .exe shims), None when it is not installed.
+    Remembered for AVAILABLE_SECONDS while PATH stays the same: looking through a long PATH takes about 100 ms and one
+    page load asks twice. ask() looks for itself, so it never runs on an old answer."""
+    global _available
+    path_now = (os.environ.get("PATH"), os.environ.get("PATHEXT"))
+    with _available_lock:
+        if _available is not None:
+            at, path_then, found = _available
+            if path_then == path_now and time.monotonic() - at < AVAILABLE_SECONDS:
+                return dict(found)
+        found = {}
+        for name in PROVIDERS:
+            path = shutil.which(name)
+            found[name] = Path(path) if path else None
+        _available = (time.monotonic(), path_now, found)
+        return dict(found)
+
+
+def forget_available() -> None:
+    """Makes the next available() look again."""
+    global _available
+    with _available_lock:
+        _available = None
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -69,6 +104,16 @@ def _g(obj: Any, name: str, default: Any = None) -> Any:
 def _fmt_value(value: Any) -> str:
     text = repr(value) if not isinstance(value, str) else value
     return text if len(text) <= 120 else text[:117] + "..."
+
+
+def _choice_confidence(c: Any) -> str:
+    """A recommendation row's confidence column: the code, or "your run <job>" for a setting copied from one of the
+    user's runs (yourruns.apply_recipe: origin your_run, confidence None)."""
+    if _g(c, "origin") == "your_run":
+        job = str(_g(c, "run_job") or "").replace("|", "/").replace("\n", " ").strip()
+        return f"your run {job}" if job else "your run"
+    conf = _g(c, "confidence")
+    return "" if conf is None else str(conf)
 
 
 def _src(k: Any, model_id: str, ids: list[str]) -> str:
@@ -155,7 +200,7 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
                 "| key | value | confidence | why |", "| --- | --- | --- | --- |"]
         for key, c in (_g(rec, "choices", {}) or {}).items():
             why = str(c.why or "").replace("|", "/").replace("\n", " ")
-            out.append(f"| {key} | {_fmt_value(c.value)} | {c.confidence} | {why} |")
+            out.append(f"| {key} | {_fmt_value(c.value)} | {_choice_confidence(c)} | {why} |")
         out += [""] + [f"- warning: {scrub_paths(str(w))}" for w in (_g(rec, "warnings", []) or [])]
         out += [f"- note: {n}" for n in (_g(rec, "notes", []) or [])] + [""]
 
@@ -219,24 +264,33 @@ def _num(v: Any) -> str:
 # Running the CLIs
 # ---------------------------------------------------------------------------------------------------------------------
 
-def build_command(provider: str, exe: str, model: str | None = None) -> list[str]:
-    """The exact command line for a provider, read-only (see docs/DESIGN.md)."""
+def build_command(provider: str, exe: str, model: str | None = None, images: list[str] | None = None) -> list[str]:
+    """The exact command line for a provider, read-only (see docs/DESIGN.md). images are file names in the working
+    folder: the instruction names them, and codex also gets -i per image and -- before the instruction."""
+    names = [Path(str(i)).name for i in (images or [])]
+    for n in names:
+        if not IMAGE_NAME.fullmatch(n):
+            raise ValueError(f"Image file name {n!r} is not a plain png, jpg or webp name.")
+    instruction = image_instruction(names) if names else INSTRUCTION
     model = (model or "").strip() or None
     # The npm CLIs are .cmd shims that Windows runs through cmd.exe, so a typed model name must not carry cmd
     # metacharacters (& | < > ^ % " and spaces). Real model ids only use these characters.
     if model and not re.fullmatch(r"[A-Za-z0-9._:/\-\[\]]+", model):
         raise ValueError(f"Model name {model!r} has characters a model id never uses.")
     if provider == "claude":
-        cmd = [exe, "-p", INSTRUCTION, "--permission-mode", "plan", "--output-format", "text"]
+        cmd = [exe, "-p", instruction, "--permission-mode", "plan", "--output-format", "text"]
         return cmd + (["--model", model] if model else [])
     if provider == "codex":
         cmd = [exe, "exec", "--sandbox", "read-only", "--skip-git-repo-check"]
-        return cmd + (["-m", model] if model else []) + [INSTRUCTION]
+        cmd += ["-m", model] if model else []
+        for n in names:
+            cmd += ["-i", n]
+        return cmd + (["--"] if names else []) + [instruction]
     if provider == "grok":
-        cmd = [exe, "-p", INSTRUCTION, "--permission-mode", "plan", "--output-format", "plain"]
+        cmd = [exe, "-p", instruction, "--permission-mode", "plan", "--output-format", "plain"]
         return cmd + (["-m", model] if model else [])
     if provider == "agy":
-        cmd = [exe, "-p", INSTRUCTION, "--mode", "plan", "--output-format", "text"]
+        cmd = [exe, "-p", instruction, "--mode", "plan", "--output-format", "text"]
         return cmd + (["--model", model] if model else [])
     raise ValueError(f"Unknown provider {provider!r}")
 
@@ -258,8 +312,10 @@ def explain_failure(provider: str, code: int | None, text: str) -> str:
     return f"{label} failed (exit code {code})."
 
 
-def ask(provider: str, context: str, question: str, model: str | None = None, timeout: int = 600) -> AdvisorResult:
-    """Write the context to a fresh temp folder as advisor_context.md and run the CLI there, read-only."""
+def ask(provider: str, context: str, question: str, model: str | None = None, timeout: int = 600,
+        images: list[Path] | None = None) -> AdvisorResult:
+    """Write the context to a fresh temp folder as advisor_context.md and run the CLI there, read-only. images
+    (already prepared files) are copied into that folder under their own names first."""
     started = time.time()
     if provider not in PROVIDERS:
         return AdvisorResult(provider, False, f"Unknown provider {provider!r}.", [], 0.0)
@@ -269,24 +325,30 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
                              f"{PROVIDER_LABELS[provider]} is not installed (`{provider}` not found on PATH). "
                              f"{SETUP_HINT[provider]}", [], 0.0)
     try:
-        command = build_command(provider, exe, model)
+        command = build_command(provider, exe, model, [Path(p).name for p in images or []])
     except ValueError as e:
         return AdvisorResult(provider, False, str(e), [], 0.0)
     q = question.strip()
     # build_context already ends with the question when it was given there; add it only when it is not.
     full = context if (not q or context.rstrip().endswith(q)) else context.rstrip() + "\n\n## Question\n\n" + q + "\n"
     env = dict(os.environ, PYTHONUTF8="1")
-    with tempfile.TemporaryDirectory(prefix="rulz-advisor-") as tmp:
+    # ignore_cleanup_errors: a CLI's last child may still hold the folder for a moment (Windows)
+    with tempfile.TemporaryDirectory(prefix="rulz-advisor-", ignore_cleanup_errors=True) as tmp:
         (Path(tmp) / CONTEXT_FILE).write_text(full, encoding="utf-8")
         try:
-            done = subprocess.run(command, cwd=tmp, capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired as e:
-            partial = (e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else e.stdout) or ""
-            text = explain_failure(provider, -1, "") + (f"\n\nPartial output:\n{partial}" if partial.strip() else "")
-            return AdvisorResult(provider, False, text, command, time.time() - started)
+            for img in images or []:
+                shutil.copyfile(img, Path(tmp) / Path(img).name)
+        except OSError as e:
+            return AdvisorResult(provider, False, f"Could not copy an image: {e}", command, time.time() - started)
+        try:
+            # run_capture kills the whole process tree on a timeout (the npm .cmd shims start node as a child)
+            done = _proc.run_capture(command, cwd=tmp, timeout=timeout, env=env)
         except OSError as e:
             return AdvisorResult(provider, False, f"Could not start {exe}: {e}", command, time.time() - started)
+    if done.timed_out:
+        partial = done.stdout or ""
+        text = explain_failure(provider, -1, "") + (f"\n\nPartial output:\n{partial}" if partial.strip() else "")
+        return AdvisorResult(provider, False, text, command, time.time() - started)
     out = (done.stdout or "").strip()
     err = (done.stderr or "").strip()
     seconds = time.time() - started

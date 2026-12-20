@@ -8,6 +8,7 @@ import random
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 from PIL import Image
@@ -390,3 +391,327 @@ def test_a_state_folder_without_its_last_file_is_not_a_state(tmp_path):
     random.seed(0)
     with pytest.raises(Exception):
         tr.load_state(state, {}, None, None, None, None)
+
+
+# ------------------------------------------------------------ Keel's lookahead: the timestep switches in a whole run
+def _switching(cfg):
+    """A short Keel run that starts on style and has two timestep switches to make."""
+    cfg.optimizer, cfg.steps, cfg.timestep_buckets = "keel", 10, 4
+    cfg.automagic_min_lr, cfg.automagic_max_lr = 1e-6, 1e-2
+    cfg.keel_lookahead, cfg.keel_lookahead_grace = True, 0
+    cfg.timestep_sampling = "style"
+    cfg.keel_lookahead_switch1, cfg.keel_lookahead_switch1_lr = "logit_normal", 2e-4
+    cfg.keel_lookahead_switch2, cfg.keel_lookahead_switch2_lr = "identity", 1e-4
+    cfg.save_state, cfg.save_state_every, cfg.keep_states = True, 1, 0
+    return cfg
+
+
+def _drawn(monkeypatch):
+    """The timestep sampling each training step really drew with."""
+    names, real = [], T.draw_sigmas
+
+    def draw(c, *a, **k):
+        names.append(c.timestep_sampling)
+        return real(c, *a, **k)
+
+    monkeypatch.setattr(T, "draw_sigmas", draw)
+    return names
+
+
+def test_a_run_switches_its_timesteps_at_the_pulls_and_resumes_in_its_stage(rig, monkeypatch):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.probe_every, cfg.probe_face_prompt, cfg.probe_at_start = 1, "a face", False
+    cfg.likeness_normalize, cfg.probe_ema, cfg.likeness_patience = False, 0.0, 2
+    # anchor, pull (1st switch), mark, pull (2nd), mark, then flat: a pull and the stop, both in the last type
+    flat = {1: 50.0, 2: 40.0, 3: 30.0, 4: 30.0, 5: 20.0, 6: 20.0, 7: 20.0, 8: 20.0, 9: 20.0, 10: 20.0}
+    scores.update({s: (v, None) for s, v in flat.items()})
+    names = _drawn(monkeypatch)
+    tr = _go(cfg)
+    assert tr.ts_starts == [0, 2, 4] and tr.ts_stage == 2 and cfg.timestep_sampling == "style"
+    assert names == ["style"] * 2 + ["logit_normal"] * 2 + ["identity"] * 2
+    st = _status(cfg)
+    assert st["step"] == 6 and st["stage"] == "finished"  # patience 2, counted from the last switch at step 4
+    assert st["timestep_stage"] == {"stage": 3, "count": 3, "sampling": "identity", "since": 4, "starts": [0, 2, 4],
+                                    "whys": ["", "score", "score"], "source": "probes"}
+    assert _finite(_job(cfg) / "job.safetensors")
+    # from the state of step 3 (the second type): the same draws and the same second switch
+    names.clear()
+    again = _go(dataclasses.replace(cfg, resume_state=str(_job(cfg) / "state_000003")))
+    assert names == ["logit_normal"] + ["identity"] * 2 and again.ts_starts == [0, 2, 4]
+    assert _status(cfg)["step"] == 6
+
+
+def test_a_run_that_follows_the_held_out_sweeps_switches_and_resumes(rig, monkeypatch):
+    from rulztrainer import regionsweep as RS
+
+    cfg, _, _ = rig
+    _switching(cfg)
+    cfg.keel_lookahead_holdout, cfg.holdout_images, cfg.holdout_patience = True, 1, 2
+    loss = {0: 1.0, 1: 0.5, 2: 0.6, 3: 0.7, 4: 0.7, 5: 0.8}  # a lower loss is a better score; 5 and on: flat
+    seen = []
+
+    class Sweep(RS.RegionSweep):
+        def _forward(self, model, device, chosen, averaged):
+            seen.append(self.sigmas)
+            n, v = len(RS.COLUMNS), loss[min(self.at, 5)]
+            return {pr["key"]: [[[v] * n, [1000] * n] for _ in self.sigmas] for pr in chosen}
+
+        def run(self, step, *a, **k):
+            self.at = step
+            return super().run(step, *a, **k)
+
+    def setup(self, c, step):
+        self.sweep = Sweep(self.job_dir, [{"key": "a", "parts": np.zeros((4, 4), np.uint8), "held": True,
+                                           "load": None}], 1, resume=step > 0, patience=c.holdout_patience,
+                           sigmas=RS.LOOKAHEAD_SIGMAS)
+
+    monkeypatch.setattr(T.Trainer, "_setup_sweep", setup)
+    monkeypatch.setattr(T.Trainer, "_split_holdout", lambda self, c, items: items)  # (three photos: too few to split)
+    names = _drawn(monkeypatch)
+    tr = _go(cfg)
+    assert set(seen) == {(0.25, 0.5, 0.75, 0.9)}
+    assert tr.la_source == "holdout" and tr.ts_stage == 2 and tr.ts_starts == [0, 2, 4]
+    assert names == ["style"] * 2 + ["logit_normal"] * 2 + ["identity"] * 2
+    st = _status(cfg)
+    assert st["step"] == 6 and st["timestep_stage"]["source"] == "held-out"  # holdout_patience 2 from the last switch
+    names.clear()
+    again = _go(dataclasses.replace(cfg, resume_state=str(_job(cfg) / "state_000005")))
+    assert again.ts_stage == 2 and set(names) == {"identity"}
+
+
+def test_without_probes_during_the_steps_nothing_is_pulled(rig, monkeypatch):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.steps, cfg.probe_every, cfg.probe_face_prompt, cfg.probe_at_start = 3, 0, "a face", True
+    cfg.likeness_normalize, cfg.probe_ema = False, 0.0
+    monkeypatch.setattr(T.Trainer, "_make_controller", lambda self, items: LikenessController(
+        self.cfg, face_ceiling=70.0, body_ceiling=80.0))  # (as a reward stage's probes make one)
+    scores.update({s: (50.0 - 10 * s, None) for s in range(4)})
+    tr = _go(cfg)
+    assert tr.la_source == "none" and tr.ts_stage == 0
+
+
+def test_no_switch_is_made_at_the_last_step(rig):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.steps, cfg.probe_every, cfg.probe_face_prompt, cfg.probe_at_start = 2, 1, "a face", False
+    cfg.likeness_normalize, cfg.probe_ema = False, 0.0
+    scores.update({1: (50.0, None), 2: (40.0, None)})
+    tr = _go(cfg)
+    assert tr.ts_stage == 0 and tr.ts_starts == [0]
+
+
+# ------------------------------------------------------------ step limits per timestep type, a LoRA at each switch
+def _probed(cfg, scores, values, last=None):
+    """probe_every 1 with these scores from step 1 (a dict step -> score), a long patience."""
+    cfg.probe_every, cfg.probe_face_prompt, cfg.probe_at_start = 1, "a face", False
+    cfg.likeness_normalize, cfg.probe_ema, cfg.likeness_patience = False, 0.0, 99
+    scores.update({s: (v, None) for s, v in values.items()})
+
+
+def _switch_spy(monkeypatch, tmp_path):
+    """What each timestep switch saved: the weights it should hold (the weight average when there is one, saved as the
+    trainer saves) and whether the training weights were left as they were."""
+    from rulztrainer import lora as lora_mod
+
+    seen = []
+    real = T.Trainer._save_switch_lora
+
+    def spy(self, n, frm, to):
+        live = lora_mod.lora_state(self.injected)
+        want = tmp_path / f"want{n}.safetensors"
+        with self._averaged():
+            lora_mod.save_lora(self.injected, want, dtype=self.cfg.lora_save_dtype, fmt=self.arch.lora_format)
+        real(self, n, frm, to)
+        after = lora_mod.lora_state(self.injected)
+        same = all(torch.equal(live[k]["params"][p], after[k]["params"][p]) for k in live for p in live[k]["params"])
+        seen.append({"n": n, "from": frm, "to": to, "step": self.la_now, "want": want, "untouched": same})
+
+    monkeypatch.setattr(T.Trainer, "_save_switch_lora", spy)
+    return seen
+
+
+def _same_tensors(a, b):
+    x, y = load_file(str(a)), load_file(str(b))
+    return x.keys() == y.keys() and all(torch.equal(x[k], y[k]) for k in x)
+
+
+def test_a_minimum_delays_the_pull_and_the_first_miss_after_it_pulls(rig):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.keel_lookahead_stage1_min = 4
+    cfg.keel_lookahead_switch2 = ""  # one switch
+    _probed(cfg, scores, {s: 60.0 - 10 * s for s in range(1, 11)})  # an anchor, then a miss at every probe
+    tr = _go(cfg)
+    assert tr.ts_starts == [0, 4]  # without the minimum the pull comes at step 2 (the test above)
+    assert _status(cfg)["timestep_stage"]["whys"] == ["", "score"]
+
+
+def test_limits_at_zero_change_nothing_in_a_whole_run(rig, monkeypatch):
+    cfg, _, scores = rig
+    _switching(cfg)
+    assert [getattr(cfg, k) for k in ("keel_lookahead_stage1_min", "keel_lookahead_stage1_max",
+                                      "keel_lookahead_stage2_min", "keel_lookahead_stage2_max")] == [0, 0, 0, 0]
+    _probed(cfg, scores, {1: 50.0, 2: 40.0, 3: 30.0, 4: 30.0, 5: 20.0, 6: 20.0, 7: 20.0, 8: 20.0, 9: 20.0, 10: 20.0})
+    cfg.likeness_patience = 2
+    names = _drawn(monkeypatch)
+    tr = _go(cfg)
+    assert tr.ts_starts == [0, 2, 4] and names == ["style"] * 2 + ["logit_normal"] * 2 + ["identity"] * 2
+
+
+def test_a_maximum_switches_while_the_score_still_rises_and_saves_the_pulled_weights(rig, monkeypatch, tmp_path):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.keel_lookahead_stage1_max, cfg.keel_lookahead_stage2_max = 3, 2
+    _probed(cfg, scores, {s: 10.0 * s for s in range(1, 11)})  # always better: no pull would ever come
+    seen = _switch_spy(monkeypatch, tmp_path)
+    names = _drawn(monkeypatch)
+    tr = _go(cfg)
+    assert tr.ts_starts == [0, 3, 5] and tr.ts_whys == ["", "limit", "limit"] and tr.ts_stage == 2
+    assert names == ["style"] * 3 + ["logit_normal"] * 2 + ["identity"] * 5
+    assert [(x["n"], x["from"], x["to"], x["step"], x["untouched"]) for x in seen] == [
+        (1, "style", "logit_normal", 3, True), (2, "logit_normal", "identity", 5, True)]
+    st = _status(cfg)
+    assert st["step"] == 10 and st["timestep_stage"]["whys"] == ["", "limit", "limit"]
+    for x in seen:
+        f = _job(cfg) / f"job_switch{x['n']}_{x['from']}_{x['step']:06d}.safetensors"
+        assert f.is_file() and _finite(f) and _same_tensors(f, x["want"])  # the weights after the pull, as saved
+        assert str(f) in st["saved"]
+        assert ckptnames_kind(f.name) == "switch"
+        meta = _meta(f)
+        assert meta["ss_steps"] == str(x["step"]) and meta["rulztrainer_timestep_from"] == x["from"]
+        assert meta["rulztrainer_timestep_to"] == x["to"] and meta["rulztrainer_switch"] == str(x["n"])
+
+
+def ckptnames_kind(name):
+    from rulztrainer import ckptnames
+
+    return ckptnames.parse(name, prefix="job").kind
+
+
+def _meta(path):
+    with safe_open(str(path), "pt") as f:
+        return f.metadata()
+
+
+@pytest.mark.parametrize("ema", [0.98, 0.0])
+def test_the_switch_files_hold_the_pulled_weights_with_and_without_the_weight_average(rig, monkeypatch, tmp_path, ema):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.lora_ema = ema
+    _probed(cfg, scores, {1: 50.0, 2: 40.0, 3: 30.0, 4: 30.0, 5: 20.0, 6: 20.0, 7: 20.0, 8: 20.0, 9: 20.0, 10: 20.0})
+    seen = _switch_spy(monkeypatch, tmp_path)
+    tr = _go(cfg)
+    assert [x["step"] for x in seen] == [2, 4] and all(x["untouched"] for x in seen)  # the pulls at steps 2 and 4
+    assert (tr.ema is not None) == (ema > 0)
+    for x in seen:
+        f = _job(cfg) / f"job_switch{x['n']}_{x['from']}_{x['step']:06d}.safetensors"
+        assert _same_tensors(f, x["want"]) and _finite(f)
+    first = load_file(str(_job(cfg) / "job_switch1_style_000002.safetensors"))
+    second = load_file(str(_job(cfg) / "job_switch2_logit_normal_000004.safetensors"))
+    assert any(not torch.equal(first[k], second[k]) for k in first)  # (two different moments, not one file twice)
+
+
+def test_a_maximum_with_no_anchor_and_no_live_source_still_switches(rig, monkeypatch):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.steps, cfg.probe_every, cfg.probe_face_prompt, cfg.probe_at_start = 8, 0, "a face", True
+    cfg.likeness_normalize, cfg.probe_ema = False, 0.0
+    cfg.keel_lookahead_stage1_max, cfg.keel_lookahead_stage2_max = 3, 2
+    monkeypatch.setattr(T.Trainer, "_make_controller", lambda self, items: LikenessController(
+        self.cfg, face_ceiling=70.0, body_ceiling=80.0))  # (as a reward stage's probes make one)
+    scores.update({s: (50.0 - 10 * s, None) for s in range(9)})
+    names = _drawn(monkeypatch)
+    tr = _go(cfg)
+    assert tr.la_source == "none" and tr.ts_starts == [0, 3, 5]
+    assert names == ["style"] * 3 + ["logit_normal"] * 2 + ["identity"] * 3
+    assert (_job(cfg) / "job_switch1_style_000003.safetensors").is_file()
+    assert (_job(cfg) / "job_switch2_logit_normal_000005.safetensors").is_file()
+    assert _status(cfg)["timestep_stage"]["source"] == "none"
+
+
+def test_a_maximum_makes_no_switch_at_the_last_step_and_a_pull_in_the_same_step_makes_one(rig, monkeypatch, tmp_path):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.steps, cfg.keel_lookahead_stage1_max = 3, 3  # the maximum is reached at the last step: no switch
+    _probed(cfg, scores, {s: 10.0 * s for s in range(1, 4)})
+    tr = _go(cfg)
+    assert tr.ts_stage == 0 and tr.ts_starts == [0]
+    assert not list(_job(cfg).glob("*_switch*"))
+
+    cfg2 = dataclasses.replace(cfg, job_name="job2", steps=10, keel_lookahead_stage1_max=2, keel_lookahead_stage2_max=0)
+    scores.clear()
+    _probed(cfg2, scores, {1: 50.0, 2: 40.0, 3: 30.0, 4: 30.0, 5: 20.0, 6: 20.0, 7: 20.0, 8: 20.0, 9: 20.0, 10: 20.0})
+    calls = []
+    real = T.Trainer._ts_switch
+
+    def count(self, optimizer, why="score"):
+        calls.append((self.la_now, why))
+        return real(self, optimizer, why)
+
+    monkeypatch.setattr(T.Trainer, "_ts_switch", count)
+    tr2 = _go(cfg2)  # the probe's pull at step 2 and the maximum of 2 steps fall on one step
+    assert calls[0] == (2, "score") and [c[0] for c in calls].count(2) == 1
+    assert tr2.ts_starts[:2] == [0, 2]
+
+
+def test_a_resume_before_and_past_a_maximum(rig, monkeypatch):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.steps, cfg.keel_lookahead_switch2 = 8, ""
+    cfg.keel_lookahead_stage1_max = 5
+    cfg.probe_every = 0
+    names = _drawn(monkeypatch)
+    tr = _go(cfg)
+    assert tr.ts_starts == [0, 5] and names == ["style"] * 5 + ["logit_normal"] * 3
+    # from the state of step 3 (before the maximum): the same switch at step 5
+    names.clear()
+    again = _go(dataclasses.replace(cfg, resume_state=str(_job(cfg) / "state_000003")))
+    assert again.ts_starts == [0, 5] and names == ["style"] * 2 + ["logit_normal"] * 3
+    # a state of step 6 is already in the second type: it stays there
+    names.clear()
+    late = _go(dataclasses.replace(cfg, resume_state=str(_job(cfg) / "state_000006")))
+    assert late.ts_starts == [0, 5] and late.ts_stage == 1 and set(names) == {"logit_normal"}
+    # past the maximum: the state of step 3 resumed with a maximum of 2 switches at the first step after it (step 4),
+    # never before training
+    names.clear()
+    past = _go(dataclasses.replace(cfg, resume_state=str(_job(cfg) / "state_000003"), keel_lookahead_stage1_max=2))
+    assert past.ts_starts == [0, 4] and names == ["style"] + ["logit_normal"] * 4
+
+
+def test_the_switch_files_survive_keep_checkpoints_and_are_known_to_the_name_helpers(rig, monkeypatch):
+    from rulztrainer import ckptnames
+
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.save_every, cfg.keep_checkpoints = 1, 1
+    cfg.keel_lookahead_stage1_max, cfg.keel_lookahead_stage2_max = 3, 2
+    cfg.probe_every = 0
+    _go(cfg)
+    names = sorted(p.name for p in _job(cfg).glob("*.safetensors"))
+    steps = [n for n in names if ckptnames.step_of(n, "job") is not None]
+    assert steps == ["job_000009.safetensors"]  # keep_checkpoints 1: the newest step checkpoint only
+    switch = [n for n in names if "_switch" in n]
+    assert switch == ["job_switch1_style_000003.safetensors", "job_switch2_logit_normal_000005.safetensors"]
+    assert [ckptnames.parse(n, prefix="job").kind for n in switch] == ["switch", "switch"]
+    assert "job.safetensors" in names
+
+
+def test_a_switch_file_that_cannot_be_saved_does_not_end_the_run(rig, monkeypatch):
+    cfg, _, scores = rig
+    _switching(cfg)
+    cfg.keel_lookahead_stage1_max, cfg.keel_lookahead_stage2_max = 3, 2
+    cfg.probe_every = 0
+    real = T.Trainer._save_adapter
+
+    def save(self, injected, path, metadata, dtype):
+        if "_switch" in Path(path).name:
+            raise OSError("the disk is full")
+        return real(self, injected, path, metadata, dtype)
+
+    monkeypatch.setattr(T.Trainer, "_save_adapter", save)
+    tr = _go(cfg)
+    st = _status(cfg)
+    assert st["stage"] == "finished" and st["step"] == 10 and tr.ts_starts == [0, 3, 5]
+    assert not list(_job(cfg).glob("*_switch*")) and _finite(_job(cfg) / "job.safetensors")

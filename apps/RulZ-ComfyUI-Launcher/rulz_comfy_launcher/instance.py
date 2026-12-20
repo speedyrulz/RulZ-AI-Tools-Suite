@@ -10,14 +10,16 @@ time are SIGTERM, SIGKILL and finally ending ``wsl.exe`` used.
 """
 from __future__ import annotations
 
+import time
 from enum import Enum
+from typing import Callable
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 
 from . import wsl
-from .command import (LOG_PREFIX, PID_PATTERN, READY_PATTERN, build_launch_script,
-                      build_signal_script, instance_url, launch_signature)
+from .command import (EXIT_NO_FOLDER, EXIT_NO_PIDFILE, EXIT_NO_PYTHON, LOG_PREFIX, PID_PATTERN,
+                      READY_PATTERN, build_launch_script, build_signal_script, instance_url, launch_signature)
 from .model import Profile
 from .options import Catalog
 from .textstream import LineSplitter, TextStream
@@ -36,6 +38,62 @@ ACTIVE_STATES = (State.STARTING, State.RUNNING, State.STOPPING)
 
 _TERM_GRACE_MS = 5000
 _KILL_GRACE_MS = 2000
+_CRASH_RESTART_DELAY_MS = 2000   # least wait before an automatic restart (a crash loop is not instant)
+
+
+def _now() -> float:
+    """Seconds on a clock that never goes back (a function, so tests can move it)."""
+    return time.monotonic()
+
+
+def is_crash(exit_code: int | None, detached: bool = False) -> bool:
+    """Whether a Failed instance with this exit code died by itself.
+
+    The launcher's own start-check codes (no folder, port busy, no GPU, ...) and -1 (wsl.exe
+    could not be started, or the process was killed) would only fail the same way again.
+    ``detached``: a server that keeps running when the launcher closes, whose run script has one more
+    start check (EXIT_NO_PIDFILE).
+    """
+    if exit_code is None or exit_code == -1:
+        return False
+    if detached and exit_code == EXIT_NO_PIDFILE:
+        return False
+    return not (EXIT_NO_FOLDER <= exit_code <= EXIT_NO_PYTHON)
+
+
+def delete_when_idle(obj: QObject) -> None:
+    """``deleteLater`` once no process ``obj`` owns still runs: deleting the parent would delete a running
+    QProcess with it (that blocks and warns). That covers every QProcess below it: short wsl.exe calls
+    (also one killed after its timeout that has not ended yet), a log reader being stopped, and the
+    server's own wsl.exe. One that never ends keeps ``obj`` alive. (Not checked from ``destroyed``: a child
+    being destroyed must not be looked at.)"""
+    state = {"deleting": False, "watched": set()}
+
+    def check(*_args):
+        if state["deleting"]:
+            return
+        try:
+            # A short call not answered yet may not even have started its process.
+            calls = [c for c in obj.findChildren(wsl.Command) if not c.done or c.process_running]
+            running = [p for p in obj.findChildren(QProcess)
+                       if p.state() != QProcess.ProcessState.NotRunning]
+        except RuntimeError:   # already deleted
+            return
+        if not calls and not running:
+            state["deleting"] = True
+            obj.deleteLater()
+            return
+        for cmd in calls:
+            if id(cmd) not in state["watched"]:
+                state["watched"].add(id(cmd))
+                cmd.ended.connect(check)
+        for proc in running:
+            if id(proc) not in state["watched"]:
+                state["watched"].add(id(proc))
+                proc.finished.connect(check)
+                proc.errorOccurred.connect(check)
+
+    check()
 
 
 class Instance(QObject):
@@ -71,6 +129,16 @@ class Instance(QObject):
     def active(self) -> bool:
         return self.state in ACTIVE_STATES
 
+    @property
+    def stop_requested(self) -> bool:
+        """Whether the current (or last) run was told to stop, as opposed to ending by itself."""
+        return self._stop_requested
+
+    @property
+    def stop_timeout(self) -> int:
+        """The stop timeout in seconds this instance was started with."""
+        return max(1, self._stop_timeout_ms // 1000)
+
     def start(self, profile: Profile, catalog: Catalog, stop_timeout: int = 10) -> bool:
         if self.active:
             return False
@@ -88,9 +156,6 @@ class Instance(QObject):
         self._stream = TextStream()
         self._lines = LineSplitter()
 
-        where = self.profile.distro or "the default WSL distro"
-        self._say(f"Starting '{self.profile.name}' in {where} ...")
-
         proc = QProcess(self)
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         proc.setProcessEnvironment(wsl.process_environment())
@@ -100,6 +165,9 @@ class Instance(QObject):
         proc.errorOccurred.connect(self._on_error)
         self._proc = proc
         self._set_state(State.STARTING)
+        # After the state change, so a log file opened for this run (on Starting) gets this line too.
+        where = self.profile.distro or "the default WSL distro"
+        self._say(f"Starting '{self.profile.name}' in {where} ...")
         proc.start(wsl.WSL_EXE, wsl.bash_stdin_args(self.profile.distro, self.profile.user))
         return True
 
@@ -260,6 +328,16 @@ class InstanceManager(QObject):
     state_changed = Signal(str)
     output = Signal(str, str)
     ready = Signal(str)
+    crashed = Signal(str, int)             # profile id, exit code (restart on or off)
+    restart_scheduled = Signal(str, int, int)   # profile id, try number, max tries
+    restart_refused = Signal(str, str)     # profile id, reason
+    restart_gave_up = Signal(str, int)     # profile id, tries used
+    # A queued start nobody is watching (a batch from rcl, the control service or sign-in) that the
+    # unattended check refused right before it would have started: profile id, reasons.
+    queued_start_refused = Signal(str, str)
+    # Servers that keep running when the launcher closes (detached.py):
+    reattach_gone = Signal(list)           # names found not running any more when the launcher started
+    detached_gone = Signal(str)            # profile id: it ended while watched, how is not known
 
     def __init__(self, job=None, parent: QObject | None = None):
         super().__init__(parent)
@@ -267,10 +345,20 @@ class InstanceManager(QObject):
         self._instances: dict[str, Instance] = {}
         self._queue: list[tuple[Profile, Catalog, int]] = []
         self._restart: dict[str, tuple[Profile, Catalog, int]] = {}
+        # Automatic crash restarts: ids whose entry in the queue is one, and when each
+        # profile's automatic restarts were scheduled (for the retry cap).
+        self._auto_ids: set[str] = set()
+        self._auto_times: dict[str, list[float]] = {}
+        # Queued starts nobody is watching: each is checked again right before it really starts.
+        self._unattended_ids: set[str] = set()
+        self._unattended_check: Callable[[Profile], str | None] | None = None
         self._stagger_ms = 0
         self._queue_timer = QTimer(self)
         self._queue_timer.setSingleShot(True)
         self._queue_timer.timeout.connect(self._start_next)
+        self._records = None        # detachedrun.DetachedRecords; None: no record file (tests)
+        self._log_lines = 5000      # old log lines shown when a detached server is re-attached
+        self._reattach_checker = None
 
     # -- queries ------------------------------------------------------------
     def instance(self, profile_id: str) -> Instance | None:
@@ -283,6 +371,10 @@ class InstanceManager(QObject):
                 return State.QUEUED
         inst = self._instances.get(profile_id)
         return inst.state if inst else State.STOPPED
+
+    def restart_pending(self, profile_id: str) -> bool:
+        """True while a restart waits for the old process to end (it starts again by itself)."""
+        return profile_id in self._restart
 
     def is_busy(self, profile_id: str) -> bool:
         return self.state(profile_id) not in (State.STOPPED, State.FAILED)
@@ -299,31 +391,148 @@ class InstanceManager(QObject):
     def active_ids(self) -> list[str]:
         return [pid for pid, inst in self._instances.items() if inst.active]
 
-    def any_active(self) -> bool:
-        return bool(self._queue) or bool(self._restart) or any(i.active for i in self._instances.values())
+    def any_active(self, include_detached: bool = True) -> bool:
+        """Anything running, starting, stopping or waiting. ``include_detached`` False leaves out servers
+        that keep running when the launcher closes (an exit waits only for the others)."""
+        if include_detached:
+            return bool(self._queue) or bool(self._restart) or any(i.active for i in self._instances.values())
+        return any(i.active for i in self._instances.values() if not getattr(i, "detached", False))
+
+    def detached_ids(self) -> list[str]:
+        """Active servers that keep running when the launcher closes."""
+        return [pid for pid, inst in self._instances.items() if inst.active and getattr(inst, "detached", False)]
 
     # -- actions ------------------------------------------------------------
+    def set_unattended_check(self, fn: Callable[[Profile], str | None] | None) -> None:
+        """Set the check run before an automatic restart and before each queued unattended start (see
+        ``start_many``): it returns a reason to refuse, or None."""
+        self._unattended_check = fn
+
+    def set_detached_records(self, records) -> None:
+        """The record file of the servers that keep running when the launcher closes."""
+        self._records = records
+
+    def set_log_lines(self, lines: int) -> None:
+        self._log_lines = int(lines)
+        for inst in self._instances.values():
+            if getattr(inst, "detached", False):
+                inst.set_log_lines(self._log_lines)
+
+    def reattach(self, catalog_for: Callable[[Profile], Catalog | None], stop_timeout: int = 10) -> list[str]:
+        """Take over the servers an earlier launcher left running (from the record file). They are busy
+        ("checking") at once; whether each still runs is found out in the background. Returns their ids."""
+        if self._records is None or not self._records.servers:
+            return []
+        from .detached import ReattachChecker, reattach_instances
+
+        def make(profile_id: str):
+            return self._make_instance(profile_id, True)
+
+        made = reattach_instances(self._records, make, catalog_for, stop_timeout, self.is_busy)
+        if made:
+            checker = ReattachChecker(made, self)
+            checker.finished_group.connect(self.reattach_gone)
+            self._reattach_checker = checker
+            QTimer.singleShot(0, self, checker.start)
+        return [inst.profile_id for inst in made]
+
+    def release_detached(self, unless_stopping: bool = False) -> None:
+        """The launcher exits: stop watching the servers that keep running (their records stay).
+        ``unless_stopping``: leave out the ones the user asked to stop (an exit waits for those)."""
+        for inst in self._instances.values():
+            if getattr(inst, "detached", False):
+                if unless_stopping and inst.active and inst.stop_requested:
+                    continue
+                inst.release()
+
+    def stopping_detached(self) -> list[str]:
+        """Servers that keep running when the launcher closes, but that the user asked to stop and that
+        have not ended yet (an exit that leaves the others running still waits for these)."""
+        return [pid for pid, inst in self._instances.items()
+                if getattr(inst, "detached", False) and inst.active and inst.stop_requested]
+
+    def set_stagger_seconds(self, seconds: float) -> None:
+        """The pause between queued starts (also used by automatic restarts)."""
+        self._stagger_ms = int(max(0.0, float(seconds)) * 1000)
+
     def start(self, profile: Profile, catalog: Catalog, stop_timeout: int = 10) -> bool:
+        """A start the user asked for: it also forgets earlier automatic restarts."""
+        self._forget_auto(profile.id)
+        return self._start_now(profile, catalog, stop_timeout)
+
+    def _start_now(self, profile: Profile, catalog: Catalog, stop_timeout: int = 10) -> bool:
+        windows = profile.is_windows
+        # "Keep running when the launcher closes" is for WSL only; a Windows server ends with the launcher.
+        detached = bool(profile.keep_running) and not windows
         inst = self._instances.get(profile.id)
+        if inst is not None and not inst.active and (
+                bool(getattr(inst, "detached", False)) != detached
+                or bool(getattr(inst, "windows", False)) != windows):
+            # The option or the backend was switched since the last run: the other kind of instance.
+            self._drop_instance(profile.id)
+            inst = None
         if inst is None:
-            inst = Instance(profile.id, self._job, self)
-            inst.state_changed.connect(self._on_state_changed)
-            inst.output.connect(self.output)
-            inst.ready.connect(self.ready)
-            self._instances[profile.id] = inst
+            inst = self._make_instance(profile.id, detached, windows)
         return inst.start(profile, catalog, stop_timeout)
 
+    def _make_instance(self, profile_id: str, detached: bool, windows: bool = False):
+        if windows:
+            from .wininstance import WindowsInstance
+            inst = WindowsInstance(profile_id, self._job, self)
+        elif detached:
+            from .detached import DetachedInstance
+            inst = DetachedInstance(profile_id, self._job, self._records, self._log_lines, self)
+            inst.gone.connect(self.detached_gone)
+        else:
+            inst = Instance(profile_id, self._job, self)
+        inst.state_changed.connect(self._on_state_changed)
+        inst.output.connect(self.output)
+        inst.ready.connect(self.ready)
+        self._instances[profile_id] = inst
+        return inst
+
+    def _drop_instance(self, profile_id: str) -> None:
+        """Forget an instance that is not active. Its signals are disconnected at once; the object itself
+        is deleted only once the short wsl.exe calls it started have ended (deleting a running QProcess
+        blocks and warns)."""
+        inst = self._instances.pop(profile_id, None)
+        if inst is None:
+            return
+        links = [(inst.state_changed, self._on_state_changed), (inst.output, self.output),
+                 (inst.ready, self.ready)]
+        if getattr(inst, "detached", False):
+            links.append((inst.gone, self.detached_gone))
+        for signal, slot in links:
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        dispose = getattr(inst, "dispose", None)
+        if dispose is not None:
+            dispose()
+        delete_when_idle(inst)
+
     def start_many(self, items: list[tuple[Profile, Catalog]], stagger_seconds: float,
-                   stop_timeout: int = 10) -> None:
-        """Start several profiles, with a pause between them."""
+                   stop_timeout: int = 10, unattended: bool = False) -> None:
+        """Start several profiles, with a pause between them.
+
+        ``unattended``: nobody is watching (rcl, the control service, sign-in). Things change during the
+        pauses (RAM runs low, another server takes the port), so each profile that waits in the queue runs
+        the unattended check again right before it starts; a refusal is logged ("Not started: ...") and
+        reported with ``queued_start_refused``. One that starts at once is not checked again: the caller
+        has just checked it."""
+        first_now = not self._queue_timer.isActive() and not self._queue
         for profile, catalog in items:
             if self.is_busy(profile.id):
                 continue
+            self._forget_auto(profile.id)
             self._queue.append((profile.snapshot(), catalog, stop_timeout))
+            if unattended:
+                self._unattended_ids.add(profile.id)
             self.state_changed.emit(profile.id)
         self._stagger_ms = int(max(0.0, stagger_seconds) * 1000)
         if not self._queue_timer.isActive():
-            self._start_next()
+            self._start_next(checked_now=first_now)
 
     def stop(self, profile_id: str) -> None:
         self._cancel_restart(profile_id)
@@ -340,21 +549,26 @@ class InstanceManager(QObject):
         if inst:
             inst.force_stop()
 
-    def stop_all(self) -> None:
+    def stop_all(self, include_detached: bool = True) -> None:
+        """Stop everything. ``include_detached`` False leaves the servers that keep running when the
+        launcher closes alone (a normal exit)."""
         self._clear_waiting()
         for inst in list(self._instances.values()):
-            inst.stop()
+            if include_detached or not getattr(inst, "detached", False):
+                inst.stop()
 
-    def force_stop_all(self) -> None:
+    def force_stop_all(self, include_detached: bool = True) -> None:
         self._clear_waiting()
         for inst in list(self._instances.values()):
-            inst.force_stop()
+            if include_detached or not getattr(inst, "detached", False):
+                inst.force_stop()
 
     def restart(self, profile: Profile, catalog: Catalog, stop_timeout: int = 10) -> None:
         inst = self._instances.get(profile.id)
         if inst is None or not inst.active:
             self.start(profile, catalog, stop_timeout)
             return
+        self._forget_auto(profile.id)
         self._restart[profile.id] = (profile.snapshot(), catalog, stop_timeout)
         inst.stop()
 
@@ -368,6 +582,8 @@ class InstanceManager(QObject):
         waiting = [p.id for p, _c, _t in self._queue] + list(self._restart)
         self._queue.clear()
         self._restart.clear()
+        self._auto_ids.clear()
+        self._unattended_ids.clear()
         self._queue_timer.stop()
         for profile_id in waiting:
             self.state_changed.emit(profile_id)
@@ -382,6 +598,8 @@ class InstanceManager(QObject):
             self.state_changed.emit(profile_id)
 
     def _unqueue(self, profile_id: str) -> bool:
+        self._auto_ids.discard(profile_id)
+        self._unattended_ids.discard(profile_id)
         before = len(self._queue)
         self._queue = [item for item in self._queue if item[0].id != profile_id]
         if len(self._queue) != before:
@@ -389,14 +607,101 @@ class InstanceManager(QObject):
             return True
         return False
 
-    def _start_next(self):
+    def _forget_auto(self, profile_id: str) -> None:
+        """The user is starting this profile: drop its automatic restart and its restart count."""
+        self._auto_times.pop(profile_id, None)
+        if profile_id in self._auto_ids:
+            self._unqueue(profile_id)
+
+    def _log(self, profile_id: str, message: str) -> None:
+        self.output.emit(profile_id, f"\n{LOG_PREFIX}{message}\n")
+
+    def _start_next(self, checked_now: bool = False):
+        """Start the first queued profile. ``checked_now``: the caller checked it a moment ago (the first
+        of an unattended batch), so the unattended check is not run twice for it."""
         if not self._queue:
             return
         profile, catalog, stop_timeout = self._queue.pop(0)
-        if not self.start(profile, catalog, stop_timeout):
+        unattended = profile.id in self._unattended_ids
+        self._unattended_ids.discard(profile.id)
+        if profile.id in self._auto_ids:
+            self._auto_ids.discard(profile.id)
+            self._start_automatic(profile, catalog, stop_timeout)
+        elif unattended and not checked_now:
+            self._start_unattended_queued(profile, catalog, stop_timeout)
+        elif not self.start(profile, catalog, stop_timeout):
             self.state_changed.emit(profile.id)
         if self._queue:
             self._queue_timer.start(self._stagger_ms)
+
+    def _run_check(self, profile: Profile) -> str | None:
+        if self._unattended_check is None:
+            return None
+        try:
+            return self._unattended_check(profile)
+        except Exception as exc:   # a broken check must not stop the queue
+            return f"the safety check failed ({exc})"
+
+    def _start_unattended_queued(self, profile: Profile, catalog: Catalog, stop_timeout: int) -> None:
+        """Leave the queue as an unattended start: the same check as right before a crash restart."""
+        reason = self._run_check(profile)
+        if reason:
+            self._log(profile.id, f"Not started: {reason}")
+            # Before state_changed: the window still knows then where the start came from.
+            self.queued_start_refused.emit(profile.id, str(reason))
+            self.state_changed.emit(profile.id)
+            return
+        if not self.start(profile, catalog, stop_timeout):
+            self.state_changed.emit(profile.id)
+
+    def _start_automatic(self, profile: Profile, catalog: Catalog, stop_timeout: int) -> None:
+        """Leave the queue as an automatic restart: ask the unattended check first."""
+        reason = self._run_check(profile)
+        if reason:
+            times = self._auto_times.get(profile.id)
+            if times:
+                times.pop()   # a refusal does not use up a try
+            self._log(profile.id, f"Not restarted: {reason}")
+            self.restart_refused.emit(profile.id, str(reason))
+            self.state_changed.emit(profile.id)
+            return
+        if not self._start_now(profile, catalog, stop_timeout):
+            self.state_changed.emit(profile.id)
+
+    def _handle_crash(self, inst: Instance) -> None:
+        """A server ended by itself with an error: report it and, if wanted, restart it."""
+        profile_id = inst.profile_id
+        code = int(inst.exit_code if inst.exit_code is not None else 0)
+        self.crashed.emit(profile_id, code)
+        started_with = inst.profile
+        if started_with is None or inst.catalog is None or not started_with.restart_on_crash:
+            return
+        window = started_with.restart_window_minutes * 60.0
+        now = _now()
+        recent = [t for t in self._auto_times.get(profile_id, []) if now - t < window]
+        self._auto_times[profile_id] = recent
+        max_tries = started_with.restart_max_tries
+        if len(recent) >= max_tries:
+            self._log(profile_id, f"Gave up after {len(recent)} restarts in "
+                                  f"{started_with.restart_window_minutes} minutes.")
+            self.restart_gave_up.emit(profile_id, len(recent))
+            return
+        recent.append(now)
+        try_number = len(recent)
+        # Several crashes at once go through the queue, one start per stagger.
+        if self._queue_timer.isActive():
+            wait_ms = self._queue_timer.remainingTime() + len(self._queue) * self._stagger_ms
+        else:
+            wait_ms = max(self._stagger_ms, _CRASH_RESTART_DELAY_MS)
+        self._log(profile_id, f"ComfyUI crashed (exit code {code}). Restarting in "
+                              f"{max(1, round(wait_ms / 1000))} s (try {try_number} of {max_tries}).")
+        # The restart uses the settings the server was started with, not later edits.
+        self._queue.append((started_with.snapshot(), inst.catalog, inst.stop_timeout))
+        self._auto_ids.add(profile_id)
+        self.restart_scheduled.emit(profile_id, try_number, max_tries)
+        self.state_changed.emit(profile_id)
+        if not self._queue_timer.isActive():
+            self._queue_timer.start(wait_ms)
 
     def _on_state_changed(self, profile_id: str):
         inst = self._instances.get(profile_id)
@@ -405,6 +710,10 @@ class InstanceManager(QObject):
             # later. The request stays registered until then, so Stop can cancel it.
             QTimer.singleShot(300, self, lambda: self._run_restart(profile_id))
         self.state_changed.emit(profile_id)
+        if (inst is not None and inst.state == State.FAILED and not inst.stop_requested
+                and profile_id not in self._restart
+                and is_crash(inst.exit_code, bool(getattr(inst, "detached", False)))):
+            self._handle_crash(inst)
 
 
 class PortWatcher(QObject):
@@ -431,8 +740,19 @@ class PortWatcher(QObject):
     def stop(self):
         self._timer.stop()
 
+    def set_interval(self, interval_ms: int) -> None:
+        """Change how often the ports are checked (slower while the window is in the tray)."""
+        # setInterval restarts a running timer: only change it when the value changes, or frequent
+        # calls (one per state change) would keep putting the next check off.
+        if self._timer.interval() != int(interval_ms):
+            self._timer.setInterval(int(interval_ms))
+
     def set_ports(self, ports) -> None:
+        old = self._ports
         self._ports = {int(p) for p in ports if 1 <= int(p) <= 65535}
+        if self._ports - old:
+            # A new port has no answer yet (the next regular check is up to 4 s away).
+            QTimer.singleShot(0, self, self.check_now)
         for port in list(self._open):
             if port not in self._ports:
                 del self._open[port]

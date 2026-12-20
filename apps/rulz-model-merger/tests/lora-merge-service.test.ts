@@ -122,7 +122,8 @@ beforeEach(() => problems.mockReset().mockReturnValue([]))
 
 describe('start validation', () => {
   it.each([
-    [{ inputs: [{ name: 'a', weight: 1 }] }, 'at least two'],
+    [{ inputs: [{ name: 'a', weight: 1 }] }, 'same file'],
+    [{ inputs: [] }, 'at least two'],
     [{ inputs: Array.from({ length: 11 }, (_, i) => ({ name: `n${i}`, weight: 1 })) }, 'At most 10'],
     [{ inputs: [{ name: ' ', weight: 1 }, { name: 'b', weight: 1 }] }, 'file name'],
     [{ inputs: [{ name: 'a', weight: 11 }, { name: 'b', weight: 1 }] }, 'from -10 to 10'],
@@ -294,7 +295,9 @@ describe('a merge', () => {
     await settle()
     const job = f.svc.jobs()[0]
     expect(job.status).toBe('error')
-    expect(job.error).toBe('The move failed.')
+    // Audit 2026-12-13: a failed move keeps the finished merge in the staging folder and says where it is.
+    expect(job.error).toBe(`The move failed. The merged LoRA was kept at ${STAGING}/job1/my merge.safetensors.`)
+    expect(f.unlinked).toEqual([])
   })
 
   it('cancel stops the worker and deletes only this job files', async () => {

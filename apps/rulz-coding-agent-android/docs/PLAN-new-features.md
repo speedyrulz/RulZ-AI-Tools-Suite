@@ -1,6 +1,6 @@
 # Plan: 9 new features for RulZ Coding Agent for Android
 
-Written 2026-12-13. Status: **decisions answered 2026-12-13 (see "Answers"); nothing is built yet.**
+Written 2026-12-13. Status: **decisions answered 2026-12-13 (see "Answers"); progress per release at the end.**
 
 ## Answers (owner, 2026-12-13)
 
@@ -26,15 +26,15 @@ Five releases, smallest and safest first. Each is its own branch, PR, merge, ver
 | Release | Features | Apps changed | Level | Rough size |
 | --- | --- | --- | --- | --- |
 | A. Android 0.15.0 | 2 Notes and interrupt, 3 Message actions, 6 Quick prompts | Phone only | 2 | Small |
-| B. Android 0.16.0 | 1 Answer from the notification | Phone only (incl. native Java) | 3 | Medium |
-| C. Android 0.17.0 | 4 Share into the agent, 7 Widget and tile, 9 QR scanner | Phone only (mostly native) | 2 | Medium |
-| D. Coding Agent 0.28.0 + Android 0.18.0 | 5 Browse and read project files | Both | 3 | Medium |
-| E. Android 0.19.0 | 8 Several computers at once | Phone only | 3 | Large |
+| B. Android 0.18.0 | 1 Answer from the notification | Phone only (incl. native Java) | 3 | Medium |
+| C. Android 0.20.0 | 4 Share into the agent, 7 Widget and tile, 9 QR scanner | Phone only (mostly native) | 2 | Medium |
+| D. Coding Agent (next free) + Android (next free) | 5 Browse and read project files | Both | 3 | Medium |
+| E. Android (next free) | 8 Several computers at once | Phone only | 3 | Large |
 
 Why this order:
 - A uses requests the computer already serves, so it ships value fast with no risk to the computer app.
-- B is the most useful feature, but needs a short test first (see B.0) because it depends on how Android hands
-  notification buttons to the app.
+- B is the most useful feature, but depends on how Android hands notification buttons to the app, so the owner
+  tests it on the phone before merge (B.0, a separate test step, was dropped; see Release B).
 - C is three independent native pieces that share only `AndroidManifest.xml` and `MainActivity.java`.
 - D is the only release that changes the computer app and the protocol between the two.
 - E reworks the connection and state code that everything else uses, so it goes last and adapts the earlier
@@ -102,7 +102,7 @@ check the buttons are hidden.
 
 ---
 
-## Release B: Android 0.16.0 (level 3)
+## Release B: Android 0.18.0 (level 3)
 
 ### 1. Answer "Is this OK?" and questions from the notification
 
@@ -112,47 +112,71 @@ What it does:
 - The answer goes through the same `task:answer` request as the in-app sheet; the notification then disappears on
   the phone and the computer, as it does today when answered anywhere.
 - If the prompt was already answered elsewhere, or the connection is down, pressing a button does nothing harmful:
-  the notification updates to say so.
+  the notification is replaced by one that says why ("Couldn't answer from here", with the reason); tapping it opens
+  the app.
 
 **Where the connection lives:** `ConnectionService.java` only keeps the app alive (ongoing notification, wake
 lock); it holds no socket. The connection to the computer is in the app's web part (`src/lib/remote.ts`, inside
 the WebView). So a button press must reach that web part, and it can only answer while the WebView is alive.
 
-**B.0 Test first (half a day, before any building):**
-- How `@capacitor/local-notifications` 8.3.1 handles action buttons on Android: does a button open the app instead
-  of acting in the background, and does a reply text box work? (Not settled from its docs; to check on the phone.)
-- What happens when a button is pressed while the background service is alive but Android has dropped the
-  WebView: the answer must not be lost silently. Expected fallback: the press opens the app on that prompt.
-- Expected outcome, to be confirmed: the waiting notifications move to native Java, posted by
-  `KeepAlivePlugin.java` / `ConnectionService.java`, with Android's own reply box; a button press is handed to
-  the web part, which sends the answer.
+**B.0 dropped** as a separate step on 2026-12-13: the app already posts its notifications natively
+(`KeepAlivePlugin`), so the question of how the local-notifications plugin handles buttons doesn't apply. The
+remaining unknowns are checked in the phone test, with the failure reason shown in the notification.
+
+How a press reaches the web part: `NotificationActionReceiver` (not exported) hands it to the live
+`KeepAlivePlugin` (`notificationAction` event); the web part checks it, answers through `useWorkspace.answer`, and
+reports back with `KeepAlive.actionDone`. Meanwhile the notification says "Sending your answer…". If the WebView is
+gone, no answer comes within 8 seconds, or the answer fails, the notification is replaced by "Couldn't answer from
+here" with the reason (a receiver can't open the app on Android 12 and later, so this replaced notification is the
+fallback; tapping it opens the app).
 
 Safety:
-- **Allow** needs the phone unlocked. Android can require that on a notification button only from **Android 12**
-  (API 31, to be confirmed in B.0). The app supports Android 7.0 (`minSdkVersion = 24`), so on Android 7 to 11
-  **Allow** opens the app on the approval sheet instead of acting from the notification. Don't allow, Reply,
-  Keep going and Stop work from the notification on every version. Decision 1 below.
-- The notification shows exactly what is being approved (the command or file), cut to fit, so you're not
-  approving blind. If it's too long to show, the notification has only **Open** for that prompt, no Allow.
+- **Allow** acts from the notification only on **Android 12** and later (API 31), where Android asks to unlock the
+  phone first when it's locked (`setAuthenticationRequired`); when it's unlocked, Allow is one tap. The app supports
+  Android 7.0 (`minSdkVersion = 24`), so on Android 7 to 11 **Allow** opens the app on the approval sheet instead.
+  Decision 1 below.
+- **Reply** and **Keep going** also need the phone unlocked (owner's decision, 2026-12-13): on Android 12 and later
+  they ask to unlock first like Allow; on Android 7 to 11 they open the app instead (Reply then has no text box).
+  **Don't allow** and **Stop** are one tap on every version.
+- **Double-tap guard:** an Allow press less than one second after the notification appeared is ignored (the
+  notification stays as it was), so a tap meant for something else under the finger doesn't allow.
+- The notification shows what is being approved: the first line of the command or file on its own line, cut at
+  200 characters, with no markdown removed. **Allow acts from the notification only when that line is the whole
+  command**: it opens the app instead when the request has a risk warning, or when the command is more than one
+  line or longer than 200 characters (`MAX_ALLOW_DETAIL` in `src/lib/notificationAnswer.ts`), or is empty, or has
+  anything but printable ASCII with single spaces (an allow list, so hidden, reordering, blank or padding
+  characters can't make a command look like something else). While Allow acts from the notification, the collapsed (heads-up) row shows
+  that command, since it shows only one line of text next to the buttons; the expanded text keeps the action, the
+  risk and the command.
+- The notification is private with a title-only public version ("Permission needed · project"). Don't allow and
+  Stop work without unlocking only when the lock screen shows notification content: a lock screen set to hide
+  sensitive content shows only the title there, with no command, question or buttons, so the owner unlocks first.
+  A lock screen set to show all content shows everything (Android's choice); Allow, Reply and Keep going still ask
+  to unlock there.
 - Buttons are only offered while **Stay connected in the background** is on; otherwise the notification stays
   tap-to-open, as now.
 - An answer carries the prompt's id. The computer already ignores an answer whose id isn't the prompt waiting now
   (`ProjectSession.answer()` in `apps/rulz-coding-agent/src/main/agent/session.ts`), and requests for a project
   that isn't open are refused (`requireSession()` in `src/main/index.ts`). A phone test checks a stale button press.
 
-Files: `android/.../KeepAlivePlugin.java`, `android/.../ConnectionService.java`, maybe a new
-`NotificationActionReceiver.java`, `AndroidManifest.xml`, `src/stores/alerts.ts`, `src/lib/native.ts`, tests.
+Files: `android/.../WaitingNotification.java` (new), `android/.../NotificationActionReceiver.java` (new),
+`android/.../KeepAlivePlugin.java`, `android/.../ConnectionService.java`, `AndroidManifest.xml`,
+`src/lib/notificationAnswer.ts` (new), `src/lib/alerts.ts`, `src/stores/alerts.ts`, `src/stores/workspace.ts`,
+tests (`tests/notification-answer.test.ts`).
 
-**Team:** the advisor (Fable) reads this plan and the B.0 result before building, as a level 3 security-sensitive
+**Team:** the advisor (Fable) reads this plan before building, as a level 3 security-sensitive
 change. Opus builds. Reviews: Codex and Antigravity, plus a background Grok review.
 
-**Phone checklist:** with the phone locked: Allow asks to unlock, Don't allow works without unlocking; reply to
-a question from the notification; answer the same prompt on the computer first and check the notification goes
-away; turn the background connection off and check the buttons go away.
+**Phone checklist:** with the phone locked: Allow, Reply and Keep going ask to unlock; Don't allow and Stop work
+without unlocking when the lock screen shows notification content; reply to a question from the notification;
+answer the same prompt on the computer first and check the notification goes away; turn the background connection
+off and check the buttons go away. Also: press a button after the phone was locked 10 minutes or more; with the
+lock screen set to hide sensitive content, check that only the title shows there, with no buttons; a 200-character
+command shows in full in the pop-up and in the collapsed heads-up row (if not, lower the limit).
 
 ---
 
-## Release C: Android 0.17.0 (level 2)
+## Release C: Android 0.20.0 (level 2)
 
 ### 4. Share into the agent
 
@@ -178,7 +202,8 @@ away; turn the background connection off and check the buttons go away.
 ### 9. Built-in QR scanner for pairing
 
 - **Scan QR code** on the Add computer page opens the camera in the app and pairs from the code, with the existing
-  typed-in fallback kept. Needs the camera permission, asked only when you press Scan.
+  typed-in fallback kept. Chosen: no native plugin; jsQR 1.4.0 (pure JavaScript) decodes frames from the WebView
+  camera, so nothing leaves the phone and no Google components are needed. Needs the camera permission, asked only when you press Scan.
 - The scanner plugin is chosen by the orchestrator before the step is handed out (an official Capacitor scanner
   if it fits). It must work in a sideloaded APK without extra Google components, and must not send anything off
   the phone.
@@ -194,7 +219,7 @@ and the widget and watch them change during a task; pair a computer by scanning.
 
 ---
 
-## Release D: Coding Agent 0.28.0 + Android 0.18.0 (level 3)
+## Release D: Coding Agent (next free) + Android (next free) (level 3)
 
 ### 5. Browse and read the project's files
 
@@ -216,6 +241,12 @@ Computer side (`apps/rulz-coding-agent`):
 - Skips what the agent's file tools skip (`node_modules`, `.git` and the like); a size limit for reading (for
   example 1 MB, then "too large to show"), and binary files say so, as the diff view does.
 - Sensitive files: a fixed block list that holds whichever folder is open as the project (Decision 2).
+- Owner's decision 2026-12-14 (after the advisor found that opening a folder from the phone puts it in the
+  recent list, so "recent projects only" protected nothing): the phone may browse only projects opened or created
+  on the computer at least once (`openedHere` in the recent list; entries from before the update count). Never a
+  drive root, the user folder or an ancestor of it, its Desktop, Documents, Downloads, Pictures, Music, Videos,
+  OneDrive or anything in AppData. Checked in the handlers, not only hidden in the listing. The phone shows the
+  tab by probing `files:list`, not by a version number.
 - Added to the shared types in `src/shared/ipc.ts`, copied to the phone with `npm run sync-shared`. No change to
   the protocol number is needed (new requests, nothing changed or removed); the phone hides the tab for computers
   older than 0.28.0.
@@ -237,7 +268,7 @@ the tab is hidden.
 
 ---
 
-## Release E: Android 0.19.0 (level 3)
+## Release E: Android (next free) (level 3)
 
 ### 8. Several computers at once
 
@@ -252,6 +283,12 @@ How:
 - Earlier features adapted: notification buttons (B) answer on the right computer; widget and tile (C) show the
   computer that needs you most, or the selected one; shared items (C) go to the selected computer.
 - Background: Decision 5 below.
+
+Built differently (2026-12-14, after the principal engineer's review): the stores are NOT keyed by computer. The
+computer on screen keeps today's connection and stores; every other saved computer gets a small *watcher* (its own
+connection) that keeps only its state: project, running task, waiting question. One notification code path serves
+all computers, each computer keeps its own notification numbers whichever is on screen, and after every reconnect
+the app compares with the computer's real state so a task that ended meanwhile is still reported once.
 
 **Team:** the advisor reads the plan first (it changes how the app's state is organized). Opus builds. Reviews:
 Codex and Antigravity, plus a background Grok review.
@@ -285,8 +322,18 @@ notification on the second computer; forget one computer while the other runs.
 
 ## Where this file is
 
-This plan is an uncommitted draft in the local checkout, which is on the old branch `ccr-82a403da-200yjk`. It is
-not on `main`. It gets committed with release A, updated with the answers to the decisions above.
+Committed with release A (Android 0.15.0). Each later release updates the status here.
+
+Version numbers moved on 2026-12-14: the Coding Agent features plan released Coding Agent 0.28.0 and Android
+0.17.0 (PR #570) first, so B became 0.18.0 and C-E moved up. Each release takes the next free number when it is built.
+
+| Release | Status |
+| --- | --- |
+| A. Android 0.15.0 | Shipped 2026-12-13 (PR #554) |
+| B. Android 0.18.0 | Shipped 2026-12-14 (PR #567), tested on the owner's phone |
+| C. Android 0.20.0 | Shipped 2026-12-14 (PR #577; 0.19.0 was taken by PR #581, so released as 0.20.0), tested on the owner's phone |
+| D. Coding Agent 0.30.0 + Android 0.21.0 | Shipped 2026-12-14 (PR #588), not tested on a phone (ships automatically) |
+| E. Android (next free) | Being built 2026-12-14; waits for the owner's phone test |
 
 ## Not covered by this plan
 

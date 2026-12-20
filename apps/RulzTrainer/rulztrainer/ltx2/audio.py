@@ -308,6 +308,65 @@ def read_clip_audio(
     return torch.from_numpy(out)
 
 
+# ---------------------------------------------------------------- whole sound files (recordings)
+
+
+def audio_file_info(path: str | Path) -> tuple[float | None, bool]:
+    """(seconds the file's first audio stream holds, whether it has one) from the headers: the stream's own duration,
+    else the container's. None for the seconds when the headers hold no usable length (a stream without one, an
+    mp3 without a length header): read_audio_file then measures it by decoding. A cover-art stream (an mp3's or
+    an m4a's picture) is a video stream and never counts."""
+    import av
+
+    with av.open(str(path)) as container:
+        if not container.streams.audio:
+            return None, False
+        stream = container.streams.audio[0]
+        if stream.duration is not None and stream.time_base is not None and stream.duration > 0:
+            return float(stream.duration * stream.time_base), True
+        if container.duration is not None and container.duration > 0:
+            return float(container.duration) / 1_000_000.0, True
+    return None, True
+
+
+def read_audio_file(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seconds: float | None = None) -> torch.Tensor | None:
+    """A sound file's first audio stream, from its start, as [2, n] float32 at `sample_rate` (mono duplicated, more than
+    two channels cut to two), at most `max_seconds` of it (None: all). None when the file has no audio stream. The
+    start is the stream's own start, not a video stream's (a cover picture beside the sound shifts nothing)."""
+    import av
+
+    limit = None if max_seconds is None else max(0, int(round(float(max_seconds) * sample_rate)))
+    chunks: list[np.ndarray] = []
+    have = 0
+    with av.open(str(path)) as container:
+        if not container.streams.audio:
+            return None
+        stream = container.streams.audio[0]
+        # a mono file is resampled as mono and duplicated: swresample's own mono -> stereo mix is 3 dB quieter
+        mono = int(getattr(stream.layout, "nb_channels", 0) or getattr(stream.codec_context, "channels", 0) or 2) == 1
+        resampler = av.AudioResampler(format="fltp", layout="mono" if mono else "stereo", rate=int(sample_rate))
+        done = False
+        for frame in container.decode(stream):
+            for rf in _as_frame_list(resampler.resample(frame)):
+                arr = _frame_to_stereo_f32(rf)
+                chunks.append(arr)
+                have += arr.shape[1]
+                if limit is not None and have >= limit:
+                    done = True
+                    break
+            if done:
+                break
+        if not done:
+            for rf in _as_frame_list(resampler.resample(None)):
+                arr = _frame_to_stereo_f32(rf)
+                chunks.append(arr)
+                have += arr.shape[1]
+    out = np.concatenate(chunks, axis=1) if chunks else np.zeros((2, 0), dtype=np.float32)
+    if limit is not None:
+        out = out[:, :limit]
+    return torch.from_numpy(np.ascontiguousarray(out, dtype=np.float32))
+
+
 # ---------------------------------------------------------------- PyAV MP4 writer
 
 

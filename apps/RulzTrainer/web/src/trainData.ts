@@ -6,6 +6,7 @@ import { DraftStore } from './draftStore'
 import { onTopic } from './liveBus'
 import { currentState, useLiveTopics } from './store'
 import { toast } from './toast'
+import { parseConflicts, type Conflicts } from './conflictsModel'
 import { buildLayout, draftKey, holdText, summaryWait, type Layout } from './trainModel'
 import type { DatasetInfo, Draft, Estimates, Notice, Schema, Summary, TrainOptions } from './trainTypes'
 
@@ -104,6 +105,12 @@ export interface DatasetsState {
   add: (path: string) => Promise<string | null>
 }
 
+const DATASETS_CHANGED = 'rulz:datasets-changed'
+/** Tell every open dataset list that the server's list changed (Use as dataset added a folder). */
+export function datasetsChanged(): void {
+  window.dispatchEvent(new Event(DATASETS_CHANGED))
+}
+
 export function useDatasets(): DatasetsState {
   // the last list is drawn at once (back from another tab) and read again behind it; a late answer of a page left behind never replaces a newer one
   const [st, setSt] = useState<{ list: DatasetInfo[] | null; unavailable: boolean; loading: boolean }>(() => ({ list: datasetsKept?.list ?? null, unavailable: false, loading: !datasetsKept }))
@@ -120,6 +127,11 @@ export function useDatasets(): DatasetsState {
       .catch(() => { if (n === seq.current) setSt((s) => ({ list: s.list, unavailable: true, loading: false })) })
   }, [])
   useEffect(() => load(), [load])
+  // a folder was added from elsewhere in the app (a folder another RulZ app sent): the list is read again
+  useEffect(() => {
+    window.addEventListener(DATASETS_CHANGED, load)
+    return () => window.removeEventListener(DATASETS_CHANGED, load)
+  }, [load])
   const add = useCallback(async (path: string): Promise<string | null> => {
     try {
       await sendJson('POST', '/api/v1/train/datasets', { path })
@@ -308,6 +320,122 @@ export function useEstimates(draft: Draft | null): EstimatesState {
   }, [key, ask])
   return st
 }
+// ---------------------------------------------------------------- the settings that do not go together
+
+/**
+ * GET /api/v1/train/conflicts?id=&rev= once per rev, after the summary for that rev is in (the summary already waits 300 ms
+ * after the last change, which is the debounce; the request itself takes up to a second). One request is out at a time: a
+ * change that comes meanwhile asks for the latest rev when it ends. An answer counts only for the id:rev it was asked for
+ * and while the next rev's answer loads (same draft id); a setting that is on now is never blocked by it.
+ * A 409 (the draft moved on), any other failure and a server without the route (404) drop it and leave everything open. Never blocks
+ * typing or Start: the summary's issues and the server's checks stay the authority.
+ */
+/** Re-asks after a `pending` answer (a model layout still being built): these waits, then every RETRY_EVERY_MS, at most
+ * RETRY_MORE more times (about 2 minutes in all). */
+export const CONFLICTS_RETRY_MS = [500, 1000, 2000, 4000]
+const CONFLICTS_RETRY_EVERY_MS = 5000
+const CONFLICTS_RETRY_MORE = 22
+const isPending = (raw: unknown): boolean =>
+  !!raw && typeof raw === 'object' && (raw as { pending?: unknown }).pending === true
+
+/** How long the last answer keeps blocking after the draft moved on, when no answer for the new rev comes. */
+export const CONFLICTS_HOLD_MS = 3000
+
+export function useConflicts(draft: Draft | null, sum: Pick<SummaryState, 'forKey' | 'loading' | 'waiting'>): Conflicts | null {
+  // (the last answer stays for the same draft while the next rev's answer loads, so blocked rows do not flash open after
+  // every edit; a failed ask for the current rev drops it, so does HOLD_MS without a new answer, and what is on now is
+  // never blocked: conflictsModel.ts)
+  const [st, setSt] = useState<{ key: string; id: string; data: Conflicts } | null>(null)
+  const key = draftKey(draft)
+  const keyRef = useRef(key)
+  keyRef.current = key
+  const cur = useRef<{ id: string; rev: number } | null>(null)
+  cur.current = draft && key ? { id: draft.id, rev: draft.rev } : null
+  const ready = !!key && sum.forKey === key && !sum.loading && !sum.waiting
+  const readyRef = useRef(ready)
+  readyRef.current = ready
+  const run = useRef({ inflight: false, stale: false, missing: false, alive: true, asked: '', abort: null as AbortController | null,
+    tries: 0, timer: null as ReturnType<typeof setTimeout> | null, timerKey: '' })
+  const askRef = useRef<() => void>(() => {})
+  const ask = useCallback(() => {
+    const r = run.current
+    if (!r.alive || r.missing || r.inflight) return
+    const want = cur.current
+    if (!want) return
+    const k = `${want.id}:${want.rev}`
+    r.inflight = true
+    r.stale = false
+    r.asked = k
+    const ac = new AbortController()
+    r.abort = ac
+    getJson<unknown>(`/api/v1/train/conflicts?id=${encodeURIComponent(want.id)}&rev=${want.rev}`, ac.signal)
+      .then((raw) => {
+        if (!r.alive || k !== keyRef.current) return
+        if (isPending(raw)) {
+          // (a model layout the checks need is still being built: no answer yet, the last one stays; ask again soon)
+          if (r.tries >= CONFLICTS_RETRY_MS.length + CONFLICTS_RETRY_MORE) return
+          const wait = CONFLICTS_RETRY_MS[r.tries] ?? CONFLICTS_RETRY_EVERY_MS
+          r.tries += 1
+          r.timerKey = k
+          r.timer = setTimeout(() => {
+            r.timer = null
+            if (!r.alive || keyRef.current !== k) return
+            r.asked = ''  // (not ready yet: the ready effect asks then)
+            if (!readyRef.current) return
+            askRef.current()
+          }, wait)
+          return
+        }
+        const data = parseConflicts(raw, want.id, want.rev)
+        setSt(data ? { key: k, id: want.id, data } : null)
+      })
+      .catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 404) r.missing = true
+        if (r.alive && k === keyRef.current) setSt(null)
+        // (a 409 `rev` and every other failure: nothing is blocked for this rev, the next rev asks again)
+      })
+      .finally(() => {
+        r.inflight = false
+        r.abort = null
+        if (!r.alive || !r.stale) return
+        r.stale = false
+        if (readyRef.current && r.asked !== keyRef.current) ask()
+      })
+  }, [])
+  askRef.current = ask
+  useEffect(() => {
+    const r = run.current
+    r.alive = true
+    return () => {
+      r.alive = false
+      r.abort?.abort()
+      if (r.timer) clearTimeout(r.timer)
+    }
+  }, [])
+  useEffect(() => {
+    const r = run.current
+    if (r.timerKey !== key) {  // (another rev: its own re-asks)
+      if (r.timer) clearTimeout(r.timer)
+      r.timer = null
+      r.tries = 0
+      r.timerKey = key
+    }
+    if (!ready || r.missing || r.asked === key) return
+    if (r.inflight) {
+      r.stale = true
+      return
+    }
+    ask()
+  }, [ready, key, ask])
+  const heldKey = st && st.key !== key ? st.key : ''
+  useEffect(() => {
+    if (!heldKey) return
+    const t = setTimeout(() => setSt((prev) => (prev && prev.key === heldKey ? null : prev)), CONFLICTS_HOLD_MS)
+    return () => clearTimeout(t)
+  }, [heldKey])
+  return st && (st.key === key || (!!draft && st.id === draft.id)) ? st.data : null
+}
+
 // ---------------------------------------------------------------- Start and Add to queue
 
 export interface ActionResult {

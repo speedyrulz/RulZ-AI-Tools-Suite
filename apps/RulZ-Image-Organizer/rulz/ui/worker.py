@@ -5,9 +5,15 @@ import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .. import clustering, scanner
+from .. import clustering, duplicates, export, scanner, transfer, xmp
 from ..db import Database
 from ..faces import FaceEngine
+
+# Jobs the user can cancel, and that report with a title and a summary. The exports and sidecars only read the library
+# and the photos and write files elsewhere (or next to the photos); "duplicates" sends photos to the Recycle Bin.
+FILE_JOBS = {"export_training": "Export training set", "export_family": "Export for family tree",
+             "sidecars": "Write XMP sidecars", "duplicates": "Remove duplicates"}
+EXPORT_JOBS = ("export_training", "export_family")
 
 
 class _Thread(QThread):
@@ -15,11 +21,17 @@ class _Thread(QThread):
     changed = Signal()
     rewritten = Signal(list, list)  # photo ids, face ids whose thumbnail / crop file was (re)written
     done = Signal(str)
+    transferred = Signal(str, list)  # transfer: summary, [(path, problem)]
+    # an export or sidecar job: title, summary, [(path, problem)], the folder files were saved in ("" if none)
+    reported = Signal(str, str, list, str)
 
     def __init__(self, job: str, arg):
         super().__init__()
         self.job = job
-        self.arg = arg  # regroup: match threshold (or None); remove: folder id
+        # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep, paths);
+        # exports: (person id, dest[, options]); sidecars: None (all), ("photos", ids) or ("person", id);
+        # duplicates: a tuple of duplicates.Request
+        self.arg = arg
         self.stop_requested = False
 
     def run(self):
@@ -28,15 +40,44 @@ class _Thread(QThread):
             db = Database()
             if self.job == "regroup":
                 self.progress.emit(0, 0, "Regrouping faces…")
+                # Steps made before the regroup can't be undone safely after it, nor while it runs (the window
+                # blocks Undo meanwhile); an edit made during it is cleared at the end.
+                _clear_undo(db)
                 r = clustering.regroup(db, self.arg)
+                _clear_undo(db)
                 self.changed.emit()
                 self.done.emit(f"Grouping updated · {r['new_people']} groups found")
                 return
             if self.job == "remove":
                 self.progress.emit(0, 0, "Removing the folder from your library…")
+                _clear_undo(db)  # nor around a folder removal
                 self.rewritten.emit(*db.remove_folder(self.arg))  # their ids may come back for new photos
+                _clear_undo(db)
                 self.changed.emit()
                 self.done.emit("Folder removed")
+                return
+            if self.job == "transfer":
+                ids, dest, keep, paths = self.arg
+                try:
+                    res = transfer.transfer_photos(db, ids, dest, keep, self.progress.emit,
+                                                   lambda: self.stop_requested, paths)
+                except Exception as e:
+                    traceback.print_exc()
+                    self.done.emit(f"Could not finish: {e}")
+                    self.transferred.emit(f"Could not finish: {e}", [])
+                    return
+                if res.deleted_photos or res.deleted_faces:
+                    self.rewritten.emit(res.deleted_photos, res.deleted_faces)
+                self.changed.emit()
+                msg = res.summary()
+                self.done.emit(msg)
+                self.transferred.emit(msg, res.problems)
+                return
+            if self.job == "duplicates":
+                self._run_duplicates(db)
+                return
+            if self.job in FILE_JOBS:
+                self._run_file_job(db)
                 return
             # A factory: the models only load if old faces still need expressions or poses.
             msg = scanner.full_scan(db, FaceEngine, self.progress.emit, self.changed.emit,
@@ -47,10 +88,69 @@ class _Thread(QThread):
             self.done.emit("Scan paused")
         except Exception as e:  # keep the app alive whatever happens
             traceback.print_exc()
-            self.done.emit(f"Scan failed: {e}")
+            if self.job == "transfer":  # e.g. the library couldn't be opened: nothing was copied or moved
+                self.done.emit(f"Could not copy the photos: {e}")
+                self.transferred.emit(f"Could not copy the photos: {e}", [])
+            elif self.job in FILE_JOBS:
+                self.done.emit(f"Could not finish: {e}")
+                self._report_failure(f"Could not finish: {e}")
+            else:
+                self.done.emit(f"Scan failed: {e}")
         finally:
             if db is not None:
                 db.close()
+
+    def _report_failure(self, msg: str) -> None:
+        self.reported.emit(FILE_JOBS[self.job], msg, [], "")
+
+    def _run_duplicates(self, db: Database) -> None:
+        """Send duplicates to the Recycle Bin. A cancelled job finishes the photo it is on. As with a regroup, the
+        undo history is cleared before and after: its steps may be about photos and faces that are gone now."""
+        _clear_undo(db)
+        try:
+            res = duplicates.remove_duplicates(db, list(self.arg), self.progress.emit, lambda: self.stop_requested)
+        finally:
+            _clear_undo(db)
+            self.changed.emit()
+        if res.deleted_photos or res.deleted_faces:
+            self.rewritten.emit(res.deleted_photos, res.deleted_faces)
+        msg = res.summary()
+        self.done.emit(msg)
+        text = msg + (f"\n{duplicates.size_text(res.freed)} can be freed by emptying the Recycle Bin."
+                      if res.removed else "")
+        self.reported.emit(FILE_JOBS[self.job], text, res.problems, "")
+
+    def _run_file_job(self, db: Database) -> None:
+        """An export or a sidecar job: runs with progress, stops at the next photo when cancelled, and ends with a
+        summary and the list of what was left out."""
+        stop = lambda: self.stop_requested  # noqa: E731
+        try:
+            if self.job == "export_training":
+                person_id, dest, opts = self.arg
+                res = export.export_training_set(db, person_id, dest, opts, self.progress.emit, stop)
+            elif self.job == "export_family":
+                person_id, dest = self.arg
+                res = export.export_family_tree(db, person_id, dest, self.progress.emit, stop)
+            else:
+                res = xmp.write_sidecars(db, self.arg, self.progress.emit, stop)
+        except Exception as e:
+            traceback.print_exc()
+            self.done.emit(f"Could not finish: {e}")
+            self._report_failure(f"Could not finish: {e}")
+            return
+        msg = res.summary()
+        saved = ""
+        if self.job in EXPORT_JOBS and (res.written or res.texts or res.extras):
+            saved = res.dest  # "Saved in" only when something was written there
+        self.done.emit(msg)
+        self.reported.emit(FILE_JOBS[self.job], msg, res.problems, saved)
+
+
+def _clear_undo(db: Database) -> None:
+    try:
+        db.clear_undo_history()
+    except Exception:  # noqa: BLE001 - a busy library: an undo of an older step is still checked row by row
+        traceback.print_exc()
 
 
 class ScanController(QObject):
@@ -59,6 +159,9 @@ class ScanController(QObject):
     rewritten = Signal(list, list)
     started = Signal()
     finished = Signal(str)
+    transferred = Signal(str, list)  # a copy / move ended: summary, [(path, problem)]
+    # an export or sidecar job ended: title, summary, [(path, problem)], the folder files were saved in ("" if none)
+    reported = Signal(str, str, list, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -93,9 +196,80 @@ class ScanController(QObject):
         self._enqueue("remove", folder_id)
         self._enqueue("scan", None)
 
+    def transfer(self, photo_ids: list[int], dest: str, keep: bool, paths: dict[int, str] | None = None):
+        """Copy (``keep``) or move photos to ``dest`` on the background thread. Like a folder removal: a running
+        scan stops first, and scanning carries on afterwards when it was interrupted or the new files can be in
+        the library (the destination is in a library folder, or photos were moved). ``paths`` (id -> path the
+        user saw) lets the job skip an id that names another file by then."""
+        scan_after = not keep or any(q[0] == "scan" for q in self.queued) or (
+            self.thread is not None and self.thread.job == "scan")
+        if not scan_after:
+            try:
+                db = Database(timeout=2)
+                try:
+                    scan_after = transfer.inside_library(db, dest)
+                finally:
+                    db.close()
+            except Exception:
+                scan_after = True  # can't tell right now: a scan afterwards does no harm
+        self.queued = [q for q in self.queued if q[0] != "scan"]
+        if self.thread is not None and self.thread.job == "scan":
+            self.thread.stop_requested = True
+        self._enqueue("transfer", (list(photo_ids), dest, keep, dict(paths or {})))
+        if scan_after:
+            self._enqueue("scan", None)
+
+    @property
+    def cancelable(self) -> bool:
+        """An export, a sidecar job or a removal of duplicates is running: the sidebar's Cancel button stops it."""
+        return self.thread is not None and self.thread.job in FILE_JOBS
+
+    def cancel_job(self):
+        """Stop the running job at its next photo (what is done stays)."""
+        if self.cancelable:
+            self.thread.stop_requested = True
+
+    def export_destinations(self) -> list[str]:
+        """The folders of the exports that are running or waiting: no library folder may be added there."""
+        jobs = list(self.queued) + ([(self.thread.job, self.thread.arg)] if self.thread is not None else [])
+        return [arg[1] for job, arg in jobs if job in EXPORT_JOBS]
+
+    def _file_job(self, job: str, arg):
+        """Queue an export, sidecar or duplicates job. It takes over from a running scan, which carries on
+        afterwards. An export never lands in a library folder (it is refused), so nothing is scanned because of it."""
+        scan_after = any(q[0] == "scan" for q in self.queued) or (
+            self.thread is not None and self.thread.job == "scan")
+        self.queued = [q for q in self.queued if q[0] != "scan"]
+        if self.thread is not None and self.thread.job == "scan":
+            self.thread.stop_requested = True
+        self._enqueue(job, arg)
+        if scan_after:
+            self._enqueue("scan", None)
+
+    def export_training(self, person_id: int, dest: str, opts: "export.TrainingOptions"):
+        self._file_job("export_training", (person_id, dest, opts))
+
+    def export_family(self, person_id: int, dest: str):
+        self._file_job("export_family", (person_id, dest))
+
+    def write_sidecars(self, scope=None):
+        """Write XMP sidecars: ``scope`` None for the whole library, ("photos", ids) or ("person", person id)."""
+        self._file_job("sidecars", scope)
+
+    def remove_duplicates(self, requests: "list[duplicates.Request]"):
+        """Send these photos to the Recycle Bin (see duplicates.remove_duplicates)."""
+        self._file_job("duplicates", tuple(requests))
+
+    @property
+    def removing_duplicates(self) -> bool:
+        """A removal of duplicates is running or waiting."""
+        return any(q[0] == "duplicates" for q in self.queued) or (
+            self.thread is not None and self.thread.job == "duplicates")
+
     def stop(self):
-        # Pause / close drop queued scans, but a removal the user confirmed still happens.
-        self.queued = [q for q in self.queued if q[0] == "remove"]
+        # Pause / close drop queued scans, but a removal or a copy the user confirmed still happens (a running
+        # copy finishes its current file and stops there).
+        self.queued = [q for q in self.queued if q[0] in ("remove", "transfer")]
         if self.thread:
             self.thread.stop_requested = True
 
@@ -113,6 +287,8 @@ class ScanController(QObject):
         t.progress.connect(self.progress)
         t.changed.connect(self.changed)
         t.rewritten.connect(self.rewritten)
+        t.transferred.connect(self.transferred)
+        t.reported.connect(self.reported)
         t.done.connect(self._on_done)
         t.finished.connect(self._on_finished)
         self.thread = t

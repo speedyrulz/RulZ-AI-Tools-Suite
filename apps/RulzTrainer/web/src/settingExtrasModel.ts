@@ -7,9 +7,9 @@ export const EXTRAS_URL = '/api/v1/train/extras'
 /** How long the page waits after the draft changes before it asks again (typing in a box changes the draft often). */
 export const EXTRAS_WAIT_MS = 350
 
-export type ExtraKind = 'steps' | 'alpha' | 'clean' | 'sample' | 'still'
+export type ExtraKind = 'steps' | 'alpha' | 'clean' | 'sample' | 'still' | 'edit'
 /** The readouts the server works out one by one (`?parts=`). */
-export type ExtraPart = 'steps' | 'alpha' | 'clean' | 'sample'
+export type ExtraPart = 'steps' | 'alpha' | 'clean' | 'sample' | 'edit'
 
 /**
  * The settings an extra sits after: the first one a card shows (the same rule as the helper buttons), so an extra is
@@ -20,11 +20,12 @@ export const EXTRA_ANCHORS: Record<ExtraKind, string[]> = {
   alpha: ['lr_alpha_scale', 'learning_rate'],
   clean: ['clean_share'],
   sample: ['sample_downscale', 'sample_width'],
-  still: ['still_lora_blocks', 'still_lora_targets']
+  still: ['still_lora_blocks', 'still_lora_targets'],
+  edit: ['datasets']
 }
 
 /** The order the extras are drawn in when one setting holds several (none does today). */
-const ORDER: ExtraKind[] = ['steps', 'alpha', 'clean', 'sample', 'still']
+const ORDER: ExtraKind[] = ['steps', 'alpha', 'clean', 'sample', 'still', 'edit']
 
 /** The extras that sit after the setting `itemId` in a card that shows `shown` (the ids of its settings, in order). */
 export function extrasAfter(itemId: string, shown: string[]): ExtraKind[] {
@@ -53,6 +54,8 @@ export interface Extras {
   alpha?: { text: string; warn: boolean } | null
   clean?: string
   sample?: string
+  /** The note under the datasets when a ticked one has a control folder (edit training); null when there is none. */
+  edit?: { text: string; warn: boolean } | { error: string } | null
   presets: Presets
 }
 

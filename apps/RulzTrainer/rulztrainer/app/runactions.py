@@ -516,6 +516,7 @@ def register(api, ui, *, json_body, no_store: dict) -> None:
 
         def work() -> tuple[int, int]:
             try:
+                past.unhide_folders()  # (asked for by hand: the job folders removed from the list count again)
                 local = past.import_jobs()
             finally:
                 lock.release()

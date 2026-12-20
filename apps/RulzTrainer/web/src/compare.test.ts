@@ -7,7 +7,7 @@ import {
 } from './compareModel'
 import { compareHref } from './route'
 import { keepSlices, liveSignature, stillChanging } from './useCompare'
-import { identitySpecs, likenessSpecs, lossSpecs, sweepRegionSpecs } from './chartsModel'
+import { identitySpecs, likenessSpecs, lossSpecs, raceGapSpecs, raceHeldSpecs, sweepRegionSpecs } from './chartsModel'
 import { dashType } from './chartOptions'
 import { CHART_TOKENS } from './chartColors'
 import { readFileSync } from 'node:fs'
@@ -281,6 +281,20 @@ const status = {
 }
 const answer = (st: unknown, record: unknown = null): StatusAnswer => ({ id: 'x', canonical: 'history:x', kind: 'history', state: 'finished', interrupted: false, where: '', files: true, status: st, record, activity: null, notes: {} }) as unknown as StatusAnswer
 
+describe('a race\'s sweep lines', () => {
+  it('held-out scores: one line per racer, also without training sweeps', () => {
+    const configs = [
+      { index: 0, config: 'a', dropped: true, history: [{ step: 10, train: { subject: 0.3 }, held: { subject: 0.1 } }, { step: 20, held: { subject: 0.254 } }] },
+      { index: 1, config: 'b', history: [{ step: 10, train: null, held: { subject: -0.02 } }, { step: 20, held: { subject: null } }] },
+      { index: 2, config: 'c', history: [{ step: 10, train: { subject: 0.2 }, held: null }] }
+    ]
+    expect(raceHeldSpecs(configs).map((s) => [s.name, s.group, s.data])).toEqual([['a (dropped)', 'a', [[10, 10], [20, 25.4]]], ['b', 'b', [[10, -2]]]])
+    expect(raceGapSpecs(configs).map((s) => s.data)).toEqual([[[10, 20]]])
+    expect([raceHeldSpecs(configs)[0].tone, raceGapSpecs(configs)[0].tone]).toEqual(['text', 'faint'])
+    expect(raceHeldSpecs([])).toEqual([])
+  })
+})
+
 describe('Compare lines are the run page\'s lines', () => {
   const a = answer(status)
   const input = { id: 'history:x', name: 'X', slot: 1, answer: a }
@@ -318,7 +332,7 @@ describe('Compare lines are the run page\'s lines', () => {
 
 describe('the Compare chart', () => {
   const colors = {
-    text: 'T', muted: 'M', faint: 'F', border: 'B', borderStrong: 'BS', ok: 'O', warn: 'W', panel: 'P', panel2: 'P2', font: 'x',
+    text: 'T', muted: 'M', faint: 'F', border: 'B', borderStrong: 'BS', ok: 'O', warn: 'W', panel: 'P', panel2: 'P2', font: 'x', textSize: 14,
     chart: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6']
   }
   const lines = [

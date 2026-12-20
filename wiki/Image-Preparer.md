@@ -1,0 +1,92 @@
+# RulZ Image Preparer
+
+Cleans up and crops a set of pictures before you use them to train an AI model. Drop in a folder of images, move
+three sliders, check the result on any picture, and save them all in one go. Or type what you want, such as
+"face", and crop every picture to it. Everything runs on your own PC; nothing is
+uploaded.
+
+![The main window with a set of pictures and the three sliders](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/catalog/image-preparer/screenshots/01-grid.png)
+
+## What it does
+
+- **Color noise removal:** gets rid of the colored speckles (red, green and blue blotches) you see in photos taken
+  in low light. Only the color is smoothed, so detail stays sharp.
+- **JPEG artifact removal:** removes the damage JPEG compression leaves behind: little 8×8 squares, halos around
+  edges and blocky color. Pick **Balanced** (a fast filter) or **Best quality (AI)** (an AI model that runs on an
+  NVIDIA graphics card and does a much cleaner job).
+- **Detail recovery:** sharpens fine detail back up after the clean-up, without making leftover noise worse.
+- **One setting for all, or per picture:** the sliders on the main screen apply to every picture. Open any picture
+  to give it its own values.
+- **Before and after:** compare the original and the cleaned picture side by side, or with a divider you drag
+  across.
+- **Shadow areas:** paint over a shadow and it's brightened to match the light around it, keeping texture,
+  contrast and color, with the edge blended in.
+- **Auto crop:** type what to crop (a face, a dog, a car) and an AI model (SAM 3.1) finds it in each picture.
+  Preview the crop, then crop and save them all, optionally cleaning them up in the same press.
+- **Save all:** writes every picture, with its own settings, to a folder you choose. Your originals are never
+  changed. Re-saved JPG, PNG and WebP pictures keep the camera details (make, model, dates, exposure, lens)
+  but never the GPS location, thumbnails or the camera maker's notes; pictures copied unchanged keep everything.
+
+## Start here
+
+| If you want to… | Read |
+| --- | --- |
+| Install it and set up the AI mode | [Getting Started](Image-Preparer-Getting-Started) |
+| Know what each slider does and when to use it | [Clean-up Options](Image-Preparer-Clean-up-Options) |
+| Compare, fine-tune and save your pictures | [Comparing and Saving](Image-Preparer-Comparing-and-Saving) |
+| Brighten shadows in a picture | [Shadow Areas](Image-Preparer-Shadow-Areas) |
+| Crop pictures to something you describe | [Auto Crop](Image-Preparer-Auto-Crop) |
+| Find where settings and files are kept | [Settings and Data](Image-Preparer-Settings-and-Data) |
+| Fix a problem | [Troubleshooting](Image-Preparer-Troubleshooting) |
+
+## Requirements
+
+- Windows 10 or 11
+- Python 3.10 or newer: the launcher installs it for you if it's missing
+- About 250 MB of disk space for the app
+- **Only for Best quality (AI) mode and Auto crop:** an NVIDIA graphics card (GeForce 20-series or newer, RTX 50-series included)
+  with an up-to-date driver, and a few GB more for the AI parts (about 3 GB to download, plus 1.7 GB for Auto
+  crop's model). Without a supported card the AI features still run, but very slowly.
+
+## Links
+
+- Source code: <https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-Image-Preparer>
+- Full technical README: [README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Image-Preparer/README.md#readme)
+- Report a bug or request a feature: [Issues](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/issues)
+- License: MIT. The RulZ name and logo are excluded from it (see [LOGO-NOTICE](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Image-Preparer/LOGO-NOTICE.md)).
+  The AI models are by their authors: [FBCNN](https://github.com/jiaxi-jiang/FBCNN) under Apache-2.0, and
+  SAM 3.1 by Meta under the SAM License.
+
+## What's new
+
+| Version | Highlights |
+| --- | --- |
+| **0.11.1** | Testing without interrupting you, for Send to as well: pictures sent by an app a coding agent is testing are added without the window coming in front of your work, and Send to Training Captioner from such a test says so too. A send of your own brings the window forward as before. |
+| **0.11.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
+| **0.10.0** | **Send to.** Takes pictures sent by the Image Crawler, the Image Organizer and the Image Tournament, and after **Save all** a **Send to Training Captioner** button hands on the output folder. Needs launcher 1.44.0 or newer, which asks first. See [Send to](Settings-and-Launcher-Updates#send-to). Adding a folder no longer goes round when a junction (folder link) inside it leads back to a parent folder. |
+| **0.9.3** | Best quality's model loads faster: the step before the first cleaned picture took up to about 11 seconds on a busy PC and now takes under half a second. The results are exactly the same. Best quality and Auto crop were also tested with the real models on a graphics card and in the app's window. |
+| **0.9.2** | Fixed: when an output file is a link, a save that was cut short could leave a temporary `.part` file in the folder the link points to; it is now cleared (only that file's own, since the folder may be shared). Replacing a hidden or system file keeps it hidden or system. |
+| **0.9.1** | Fixed: if the full-size result failed after you went back to earlier settings, the quick draft of the other settings stayed on screen under the error message; it's now taken down. A failure for settings you've already left no longer shows an error for your current ones. |
+| **0.9.0** | **Camera details, a quick draft, and the rest of the audit's open items.** Cleaned, cropped and shadow-lifted JPG, PNG and WebP pictures keep the camera details: make and model, the dates, exposure and lens. The GPS location, thumbnails, the camera maker's notes and serial numbers are left out on purpose. TIFF pictures keep their color profile. On a big photo the editor shows a quick **Draft** of Color noise and shadow changes in under a second, then the full-size result. The Best quality download picks up where it stopped after a dropped connection, and Cancel answers within about 2 seconds. Cancel in Save all and Crop now stops Best quality partway through a picture. Painting with many strokes stays quick, and a long list uses about half the memory. Also fixed: saving into a folder with links writes through the link again, and leftover temporary files from a crash are cleaned up. |
+
+<details>
+<summary>Older versions</summary>
+
+| Version | Highlights |
+| --- | --- |
+| **0.8.0** | **Fixes and speed-ups from an audit.** Saving is safe against crashes: a picture is written to a side file and only then swapped in, so a crash or a full disk can't leave a cut-off file over one you agreed to replace. When Best quality runs on the processor instead of the graphics card, the editor and Save all now say it's very slow instead of looking stuck. The window stays smooth while card previews update after a slider move (they're made in the background), slider steps react faster with thousands of pictures, and Auto crop opens at once with thousands of pictures. Black-and-white pictures ignore Color noise removal (it changed nothing you could see but made Save all re-save them instead of copying), and a picture whose painted shadow areas were all erased is copied unchanged. Also fixed: the editor's picture counter and Next button after adding pictures while it's open; a Preview asked for while Auto crop's old search was ending; damaged saved Auto crop settings stopping the screen from opening. |
+| **0.7.0** | **Light theme and new look.** A Light mode / Dark mode button switches the look (**Ctrl+Shift+L**) and your choice is remembered. Both looks use the launcher's colours, fonts, buttons and keyboard focus outline. The app has its own icon, a wand. |
+| **0.6.0** | New: **Keep lit spots** in Shadow areas. A lit spot with shadow all around it, like sun through leaves, looks just like a bright object in the shadow and was brightened far too much. Tick it and lit spots in the painted shadow are left lit, in any light. While it's on, a thing in the shadow about as bright as sunlit ground isn't brightened either, so it's off at first and set per picture ([Shadow Areas](Image-Preparer-Shadow-Areas)). |
+| **0.5.2** | Fixed: a lit strip between two painted shadows, or one cutting into a shadow, was brightened like a bright object when it was narrower than about an eighth of the picture, and its edges came out much too bright. It's now left lit. A lit spot with shadow all around it is still brightened, and so is part of a strip with something bright in it: erase those ([Shadow Areas](Image-Preparer-Shadow-Areas)). |
+| **0.5.1** | Fixed: painting past the soft edge of a shadow (which the guide says is fine) left a bright ring around it, because the soft edge got the whole shadow's lift. Now the soft edge is brightened only as much as it was darkened, and bright things inside the shadow still get the full lift. [Shadow Areas](Image-Preparer-Shadow-Areas) has a new picture. |
+| **0.5.0** | Saved JPGs keep full color detail (4:4:4), and a photo's color profile (Display P3, Adobe RGB) is kept in saved JPG, PNG and WebP files, so they look the same as the originals in other apps. Much faster with big lists: Save all and Crop… start in a fraction of a second with 3,000 pictures instead of over a minute, and adding a big folder is about seven times faster. Brush strokes are about 40% faster after the first one on a picture, Auto crop's Preview opens big JPGs twice as fast, and the window no longer stutters when a full-size preview arrives. Fixed: Auto crop could write over a picture in the list that wasn't selected; a brush stroke could jump to the top-left corner if the full picture loaded while you painted, or across the picture in Side by side; ← / → right after moving a slider opened another picture; closing Auto crop while the AI was loading froze the window; the AI could stay in graphics memory after closing Auto crop straight away; a cancelled AI setup could leave a broken PyTorch that the app treated as ready; thumbnails on screen updated last after moving a slider; closed Auto crop windows kept their memory. |
+| **0.4.2** | Painting shadow areas responds about three times faster on big photos, and Save all finishes in a little over half the time (two pictures at once on PCs with 16 GB of memory or more). Pictures with no changes are copied exactly instead of saved again, so they lose nothing. The next picture opens straight away even while the last one is still being worked on, and a long list uses about a quarter of the memory. Fixed: Save all could write over another picture in the list with the same name; Auto crop took only the last picture you opened instead of all of them; Esc or closing the setup window left the AI download running; see-through TIFFs came in darker; the *Starting SAM 3.1…* note never showed; an empty file gave a wall of technical text. |
+| **0.4.1** | New **Set all to 0** button, on the main screen for the global sliders and in the single-picture view for that picture. Fixed: the percentage on progress bars (Auto crop, Save all, AI setup) was cut off. |
+| **0.4.0** | Closing Auto crop gives back about 1.6 GB of graphics memory, and the JPEG clean-up model is released when you switch to Balanced or finish a batch. Pictures open about twice as fast and JPEG thumbnails about six times faster; Crop all cleans only the cropped area (much faster in Best); moving the colour or detail slider no longer re-runs JPEG clean-up. Fixed: the Auto crop preview crashing on an empty mask, and transparent PNG/WebP files ignoring their rotation. |
+| **0.3.2** | Auto crop's number boxes (Padding, Top/Bottom/Left/Right, Divisible by, Confidence, Mask threshold) showed nothing and hid what you typed. Fixed. |
+| **0.3.1** | All three global sliders start at 0, so pictures are left as they are until you choose a setting (Color noise removal used to start at 50). Values you've set are kept. |
+| **0.3.0** | [Shadow areas](Image-Preparer-Shadow-Areas): paint over shadows to brighten them to match their surroundings, keeping texture and contrast, with Shadow lift and Edge blend sliders. |
+| **0.2.0** | [Auto crop](Image-Preparer-Auto-Crop): crop pictures to something you describe, found by SAM 3.1, with every RulZ Mask Intelligent Crop setting, a preview, and optional clean-up in the same press. |
+| **0.1.0** | First version in the RulZ AI Tools Suite: color noise removal, JPEG artifact removal (Balanced, or Best quality with AI), detail recovery, global and per-picture settings, side-by-side and slider comparison, and Save all. |
+
+</details>

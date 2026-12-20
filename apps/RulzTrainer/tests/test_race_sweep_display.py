@@ -24,6 +24,10 @@ def test_race_sweeps_are_kept_separate(tmp_path):
     lines, names = webui.race_sweep_gap_series(data["race"], tmp_path)
     assert names == ["racer 0 (dropped)", "racer 1"]
     assert [point[0] for point in lines[1]["data"]] == [10, 30]
+    lines, names = webui.race_sweep_held_series(data["race"], tmp_path)
+    assert names == ["racer 0 (dropped)", "racer 1"]
+    assert [line["data"] for line in lines] == [[[10, 2.5], [100, 25.0]], [[10, 2.5], [30, 7.5]]]
+    assert lines[0]["itemStyle"]["color"] == webui.CHART_COLORS[0]  # dropped, but told apart from the others
     run = runreport.load(tmp_path)
     assert len(run.race_sweeps) == 2
     assert [row["step"] for row in run.sweeps] == [10, 30]
@@ -71,6 +75,16 @@ def test_history_picks_highest_step_by_index_and_skips_failed(tmp_path):
                                     {"index": 10, "config": "b", "dropped": True}])
     assert [c["index"] for c in runreport.load(tmp_path).race_sweeps] == [2, 10]
     assert [r["step"] for r in runreport.load(tmp_path).sweeps] == [110]
+
+
+def test_held_scores_need_no_training_sweeps():
+    held_only = {"index": 0, "config": "a", "history": [{"step": 10, "train": None, "held": {"subject": -0.012}},
+                                                        {"step": 20, "held": {"subject": None}}]}
+    no_held = {"index": 1, "config": "b", "history": [{"step": 10, "train": {"subject": 0.2}, "held": None}]}
+    lines, names = webui.race_sweep_held_series([held_only, no_held])
+    assert names == ["a"] and lines[0]["data"] == [[10, -1.2]]
+    assert webui.race_sweep_gap_series([held_only, no_held]) == ([], [])
+    assert webui.race_sweep_held_series([]) == ([], [])
 
 
 def test_config_labels_show_state():

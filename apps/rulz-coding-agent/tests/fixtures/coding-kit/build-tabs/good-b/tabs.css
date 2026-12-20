@@ -1,0 +1,3 @@
+.panel { display: none; }
+.panel.show { display: block; }
+.tabs .active { font-weight: bold; }

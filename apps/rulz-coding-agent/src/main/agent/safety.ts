@@ -121,6 +121,23 @@ const HIDDEN: Rule[] = [
   }
 ]
 
+/** `git push`, with any options in between: `git -c "a b" --no-pager push`. Each place is tried once, so many options stay quick. */
+function gitPush(command: string): boolean {
+  const places = [...command.matchAll(/\bgit(?:\.exe)?/gi)].map((m) => m.index + m[0].length)
+  const tried = new Set<number>()
+  for (let at = places.pop(); at !== undefined; at = places.pop()) {
+    if (tried.has(at)) continue
+    tried.add(at)
+    const matchAt = (re: RegExp): boolean => {
+      re.lastIndex = at
+      return re.test(command)
+    }
+    if (matchAt(/\s+push\b/iy)) return true
+    for (const option of [/\s+-c\s+"[^"]*"/iy, /\s+-c\s+'[^']*'/iy, /\s+-c\s+\S+/iy, /\s+--?[\w-]+(?:=\S+)?/iy]) if (matchAt(option)) places.push(option.lastIndex)
+  }
+  return false
+}
+
 const ASK: (Rule & { kind: RiskKind })[] = [
   {
     kind: 'admin',
@@ -139,7 +156,8 @@ const ASK: (Rule & { kind: RiskKind })[] = [
   },
   {
     kind: 'internet',
-    re: /\bgit(\.exe)?((\s+-c\s+("[^"]*"|'[^']*'|\S+))|(\s+--?[\w-]+(=\S+)?))*\s+push\b|\b(npm|yarn|pnpm)(\.cmd)?\s+publish\b|\btwine\s+upload\b|\bgh(\.exe)?\s+\w|\bdocker\s+push\b|\b(vercel|netlify|surge|firebase)(\.cmd)?\s+(deploy|publish|login|--prod)\b|\bnpx\s+(vercel|netlify|surge)\b|\bgh-pages\b|\b(scp|sftp|ftp|rsync|ssh)(\.exe)?\s|\bcurl(\.exe)?\b[^\n]*\s(-d|--data\S*|-F|--form|-T|--upload-file|-X\s*['"]?(POST|PUT|PATCH|DELETE))\b|\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*(-method[\s:]+['"]?(post|put|patch|delete)\b|-body\b|-infile\b)|\b(iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^\n]*https?:\/\/[^\s'"]*\$\(|\bsend-mailmessage\b/i,
+    re: /\b(npm|yarn|pnpm)(\.cmd)?\s+publish\b|\btwine\s+upload\b|\bgh(\.exe)?\s+\w|\bdocker\s+push\b|\b(vercel|netlify|surge|firebase)(\.cmd)?\s+(deploy|publish|login|--prod)\b|\bnpx\s+(vercel|netlify|surge)\b|\bgh-pages\b|\b(scp|sftp|ftp|rsync|ssh)(\.exe)?\s|\bcurl(\.exe)?\b[^\n]*\s(-d|--data\S*|-F|--form|-T|--upload-file|-X\s*['"]?(POST|PUT|PATCH|DELETE))\b|\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n]*(-method[\s:]+['"]?(post|put|patch|delete)\b|-body\b|-infile\b)|\b(iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^\n]*https?:\/\/[^\s'"]*\$\(|\bsend-mailmessage\b/i,
+    test: gitPush,
     reason: 'This sends something to the internet.'
   },
   {
@@ -192,11 +210,264 @@ const VALUE_PARENT = /(\$[\w:]+|\$\{[^}\n]+\}|\))([^\s'"`;|&()<>,]*[\\/]\.\.)(?=
 /** A parent folder looked up while the command runs (`Split-Path $pwd`, `(Get-Item .).Parent`): it can be outside. */
 const PARENT_LOOKUP =
   // Split-Path's switches may come after a bracketed argument (`Split-Path ($f) -Leaf`); `.Parent.Name` is only a name.
-  /\bsplit-path\b(?!(?:[^;|\n()]|\([^()\n]*\))*\s-(?:leaf|leafbase|extension|qualifier|noqualifier|isabsolute)\b(?!\s*:\s*\$false))|\.parent\b(?!\.(?:name|basename|exists)\b)|::getdirectoryname\b|::getparent\b/i
+  // The drive's root or the temp folder, looked up the same way (`(Get-Item .).PSDrive.Root`, `$pwd.Drive`,
+  // `[IO.Path]::GetPathRoot($pwd)`, `(Get-PSDrive C).Root`): only right after a variable (`$pwd`, `${pwd}`) or a bracket, so a
+  // `.root` folder or a `cache.root` file isn't one.
+  /\bsplit-path\b(?!(?:[^;|\n()]|\([^()\n]*\))*\s-(?:leaf|leafbase|extension|qualifier|noqualifier|isabsolute)\b(?!\s*:\s*\$false))|\.parent\b(?!\.(?:name|basename|exists)\b)|::getdirectoryname\b|::getparent\b|(?<=[)\]}]|\$[\w:]+)\.(?:ps)?drive\b(?!\.name\b)|(?<=[)\]}]|\$[\w:]+|\.(?:ps)?drive)\.root\b(?!\.name\b)|::get(?:pathroot|temppath)\b/i
 /** `C:Windows`: a drive letter and a name with no slash goes from that drive's current folder. */
 const DRIVE_RELATIVE = /(?:^|[\s'"(=,;])([a-z]):(?![\\/])([\w.$-][^\s'"`;|&)<>,]*)/gi
 /** A command that changes the current folder, after which a drive-relative path can lead anywhere. */
 const MOVES_LOCATION = new RegExp(String.raw`${START}(?:cd|chdir|sl|pushd|popd|set-location|push-location|pop-location)(?=$|[\s;|&)'"])`, 'i')
+
+// --- Deletes: what deletes, and a target worked out while the command runs ---
+//
+// A delete of the drive or a parent folder can be written without naming either: `$pwd.Path.Substring(0,3)`,
+// `os.path.dirname(os.getcwd())`, `%cd:~0,3%`. Three steps: split the command into statements and find the
+// ones that delete; rewrite every way to say "the current folder" as `$pwd`; then look for a cut of it.
+// All of this is only for the check. Every repeat is bounded, so a very long command stays quick.
+
+/** The start of a one-liner, up to its code: `node -e `, `python -I -c `, `deno eval `. */
+const ONE_LINER =
+  /(?<![\w.-])(?:node|nodejs|deno|bun|tsx|python[\d.]*|pyw?)(?:\.exe)?["']?(?:\s+-[^\s"']+(?:\s+[^\s"'-][^\s"']*)?){0,10}?\s+(?:-[a-z]{0,4}[cep]|--eval|--print|eval)(?=[\s"'=])[\s=]*/gi
+/** Its code: one quoted text, a here-string, or else all that follows. */
+const ONE_LINER_CODE = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|@"[\s\S]*?\n"@|@'[\s\S]*?\n'@|[\s\S]*/y
+/** Code piped in: `'...' | python -`. */
+const PIPED_CODE = /\|\s*(?:node|deno|bun|python[\d.]*|py)(?:\.exe)?(?:\s+-)?[^\S\n]*(?=$|[;\n])/i
+
+/** The delete functions of Node and Python, however they are reached (`fs.rm`, `{rm}`, `x['rmSync']`), not the word in a text (`'unlink' in line`). */
+const CODE_DELETE_NAMES = 'rm|rmsync|rmdir|rmdirsync|unlink|unlinksync|rmtree|removedirs|removesync|deletesync|rimraf|rimrafsync'
+const CODE_DELETE = new RegExp(
+  String.raw`(?<![\w-])(?:${CODE_DELETE_NAMES})(?![\w-])(?!\\?['"](?!\s*[\])]))|\b(?:fs\w*(?:-extra['"]\s*\))?|deno)\s*\.\s*remove\b|\bfrom\s+os\s+import\b[^;\n]{0,80}\bremove\b|['"]git\\?['"]\s*,\s*\[?\s*\\?['"]clean\b`,
+  'i'
+)
+/** Another name given to one: `r=require('fs').rmSync`, `{rmSync:r}`, `rmtree as r`, `import os as o`. */
+const CODE_ALIASES: [RegExp, (name: string) => string][] = [
+  [new RegExp(String.raw`(?<![\w$])([\w$]{1,60})\s*=\s*(?:[^;\n=]{0,80}[.\s'"(])?(?:${CODE_DELETE_NAMES}|os\.remove)['"]?\s*(?=$|[;,\n)}"'])`, 'gi'), (n) => n],
+  [new RegExp(String.raw`(?<![\w-])(?:${CODE_DELETE_NAMES}|remove)\s*(?:\bas\s+|:\s*)([\w$]{1,60})`, 'gi'), (n) => n],
+  [/\bos\s+as\s+(\w{1,60})/gi, (n) => String.raw`${n}\.remove`]
+]
+/** PowerShell: `(Get-Item x).Delete()`, `$_.Delete()`, `| % Delete`. */
+const ITEM_DELETE = /(?:[)\]}]|\$[\w:]+)(?:\s*\.\s*\w+){0,10}\s*\.\s*delete\s*\(|\|\s*(?:%|foreach-object|foreach)\s+(?:-m\w*[\s:]+)?['"]?delete\b/i
+
+interface Statement {
+  text: string
+  /** Part of a Node or Python one-liner. */
+  code: boolean
+  deletes: boolean
+}
+
+/** Shell text split on `;`, `&&`, `||` and new lines, outside quotes; a line that goes on after `|`, `,` or `(` stays whole. */
+function shellStatements(text: string): string[] {
+  const t = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join('\n')
+  const found: string[] = []
+  let start = 0
+  let quote = ''
+  let last = ''
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i]
+    const pair = (c === '&' || c === '|') && t[i + 1] === c
+    if (quote) {
+      if (c === quote) quote = ''
+    } else if (c === '"' || c === "'") quote = c
+    else if (c === ';' || pair || (c === '\n' && !'|,('.includes(last) && t[i + 1] !== '|')) {
+      found.push(t.slice(start, i))
+      if (pair) i++
+      start = i + 1
+    }
+    if (c !== '\n' && c !== ' ') last = c
+  }
+  found.push(t.slice(start))
+  return found
+}
+
+/** The command's statements and the names its one-liners give to delete functions (as regex text). */
+function splitCommand(command: string): { statements: Statement[]; names: string } {
+  const shell: string[] = []
+  const code: string[] = []
+  if (PIPED_CODE.test(command)) {
+    // What comes before the pipe can be a PowerShell delete of its own, so it is read both ways.
+    code.push(command)
+    shell.push(command)
+  } else {
+    let at = 0
+    const head = new RegExp(ONE_LINER.source, ONE_LINER.flags)
+    for (let m = head.exec(command); m; m = head.exec(command)) {
+      ONE_LINER_CODE.lastIndex = head.lastIndex
+      const text = ONE_LINER_CODE.exec(command)?.[0] ?? ''
+      shell.push(command.slice(at, m.index))
+      code.push(text)
+      at = head.lastIndex += text.length
+    }
+    shell.push(command.slice(at))
+  }
+  const names = [CODE_DELETE_NAMES]
+  for (const text of code) {
+    for (const [re, name] of CODE_ALIASES) for (const m of text.matchAll(re)) if (names.length < 20) names.push(name(m[1].replace(/\$/g, '\\$')))
+  }
+  const call = new RegExp(String.raw`(?<![\w$])(?:${names.join('|')})\s*\(`, 'i')
+  return {
+    names: names.join('|'),
+    statements: [
+      ...shell.flatMap(shellStatements).map((text) => ({ text, code: false, deletes: DELETE.test(text) || ITEM_DELETE.test(text) })),
+      ...code.flatMap((c) => c.split(/[;\n]/)).map((text) => ({ text, code: true, deletes: DELETE.test(text) || CODE_DELETE.test(text) || call.test(text) }))
+    ]
+  }
+}
+
+const AS_OBJECT = '$pwd'
+const AS_TEXT = '$pwd.path'
+const HERE = String.raw`\$pwd(?:\.path)?(?!\w)`
+/** `.`, `./` or the current folder itself, as an argument. */
+const DOT = String.raw`['"]?(?:\.[\\/]?|${HERE})['"]?`
+const EACH = String.raw`(?:%|foreach-object|foreach)\s+(?:-m\w*[\s:]+)?['"]?`
+
+/** Ways to write the current folder that need no brackets around them. */
+const LOCATION_NAMES: [RegExp, string][] = [
+  [/\$(?:\{(?:\w+:)?pwd\}|(?:\w+:)?pwd(?!\w))/gi, AS_OBJECT],
+  [/\$(?:\{psscriptroot\}|psscriptroot(?!\w))/gi, AS_TEXT],
+  [/\[(?:system\.)?environment\]::currentdirectory\b|\[(?:system\.)?io\.directory\]::getcurrentdirectory\s*\(\s*\)/gi, AS_TEXT],
+  [/\[(?:system\.)?io\.path\]::getfullpath\s*\(\s*['"]\.[\\/]?['"]\s*\)/gi, AS_TEXT],
+  // Python and Node one-liners.
+  [/\b(?:os\s*\.\s*)?getcwdb?\s*\(\s*\)|\b(?:pathlib\s*\.\s*)?path\s*\.\s*cwd\s*\(\s*\)|\b(?:process\s*\.\s*)?cwd\s*\(\s*\)/gi, AS_TEXT],
+  [/\b(?:pathlib\s*\.\s*)?path\s*\(\s*(?:['"]\.['"])?\s*\)\s*\.\s*(?:resolve|absolute)\s*\(\s*\)/gi, AS_TEXT],
+  [/\b(?:os\s*\.\s*)?path\s*\.\s*(?:(?:abspath|realpath)\s*\(\s*['"]\.['"]|resolve\s*\(\s*(?:['"]\.['"])?)\s*\)/gi, AS_TEXT]
+]
+
+/** A path looked up from an argument, which stays as it is when the argument is a cut itself. */
+const unlessCut =
+  (to: string) =>
+  (found: string): string =>
+    CUT_ANYWHERE.test(found) ? found : to
+
+/** Ways to write it in brackets, and what may be around or after it; repeated, as they go inside each other. */
+const LOCATION_WRAPS: [RegExp, (found: string) => string][] = [
+  [/\$?\(\s*(?:get-location|gl|pwd)(?:\s+-[^()|;\n]{0,80})?\s*\)/gi, () => AS_OBJECT],
+  [new RegExp(String.raw`\$?\(\s*(?:convert-path|cvpa)\s+(?:-\w+[\s:]+)*${DOT}\s*\)`, 'gi'), () => AS_TEXT],
+  [/\$?\(\s*(?:resolve-path|rvpa|convert-path|cvpa)\s(?:[^()|;\n]|\([^()|;\n]{0,200}\)){0,200}\)/gi, unlessCut(AS_OBJECT)],
+  [new RegExp(String.raw`\$?\(\s*(?:get-item|gi)\s+(?:-\w+[\s:]+)*${DOT}(?:\s+-\w+)*\s*\)`, 'gi'), () => AS_OBJECT],
+  // `(Get-Location | Select-Object -ExpandProperty Path)`, `(gi . | % FullName)`
+  [
+    new RegExp(
+      String.raw`\$?\(\s*(?:get-location|gl|pwd|(?:resolve-path|rvpa|convert-path|cvpa|get-item|gi)\s+${DOT})\s*\|\s*(?:select(?:-object)?\s+-exp\w*[\s:]+['"]?|${EACH})(?:path|providerpath|fullname)['"]?\s*\)`,
+      'gi'
+    ),
+    () => AS_TEXT
+  ],
+  [new RegExp(String.raw`\[(?:system\.)?string\]\s*${HERE}`, 'gi'), () => AS_TEXT],
+  [new RegExp(String.raw`\b(?:(?:os|pathlib)\s*\.\s*)?(?:str|string|fspath|path)\s*\(\s*${HERE}\s*\)`, 'gi'), () => AS_TEXT],
+  [new RegExp(String.raw`(?:::getfullpath|\bpath\s*\.\s*(?:abspath|realpath|normpath|resolve|normalize))\s*\(\s*${HERE}\s*\)`, 'gi'), () => AS_TEXT],
+  [new RegExp(String.raw`\\?"${HERE}\\?"`, 'gi'), () => AS_TEXT],
+  [new RegExp(String.raw`${HERE}\s*\.\s*(?:path|providerpath|fullname|(?:tostring|resolve|absolute)\s*\(\s*\))(?!\w)`, 'gi'), () => AS_TEXT],
+  // Extra brackets, but not those of a call that makes something else of it (`path.basename($pwd)`).
+  [new RegExp(String.raw`(?<![.:]\w+|\b(?:dirname|basename|splitdrive|parse|split))\$?\(\s*${HERE}\s*\)`, 'gi'), (found) => (/\.path\s*\)$/i.test(found) ? AS_TEXT : AS_OBJECT)]
+]
+
+function withPlainLocation(command: string): string {
+  let text = command
+  for (const [re, to] of LOCATION_NAMES) text = text.replace(re, () => to)
+  // Deeper nesting than this is left as it is, and still asked about every time (CUT_ANYWHERE).
+  for (let depth = 0; depth < 10; depth++) {
+    const before = text
+    for (const [re, to] of LOCATION_WRAPS) text = text.replace(re, to)
+    if (text === before) break
+  }
+  return text
+}
+
+/** The first piece: `[0]`, `[0..2]`, `[:3]`, `[0:3]`. */
+const FIRST = String.raw`\[\s*(?:0+\s*(?:\]|\.\.|,|:)|:)`
+/** Keeps the front of a path: `.Substring(0, n)`, `.Remove(n)`, `.Split('\')[0]`, `-split '\\')[0]`. */
+const FRONT_CUT = String.raw`\s*(?:\.\s*(?:(?:substring|substr|slice)\s*\(\s*0+\s*,|remove\s*\((?:[^(),]|\([^()]{0,80}\)){1,80}\)|split\s*\((?:[^()]|\([^()]{0,80}\)){0,80}\)[\s)]*(?:${FIRST}|\.\s*slice\s*\(\s*0+\s*,))|-[ci]?split\b(?:'[^'\n]{0,80}'|"[^"\n]{0,80}"|\([^()\n]{0,80}\)|[^'"()\n;|]){0,80}\)[\s)]*${FIRST})`
+/** The drive or the parent, picked by name in a pipe: `| % Root`, `| select -exp Parent`. */
+const PICK = String.raw`(?:root|parent|psdrive|drive|psparentpath)(?=$|[\s;|)}'"])`
+const PICKED = String.raw`(?:\bselect(?:-object)?\b[^;|\n]{0,200}?\s-exp\w*[\s:]+['"]?${PICK}|\|\s*${EACH}${PICK}|\bforeach-object\b[^;|\n]{0,200}?\s-m\w*[\s:]+['"]?${PICK})`
+/** A pipeline that starts at the current folder or at the drives. */
+const FROM_HERE = String.raw`(?:^|[({=;"'])\s*(?:${HERE}|get-psdrive|gdr|get-location|gl|pwd|(?:get-item|gi|resolve-path|rvpa)\s+(?:-\w+[\s:]+)*${DOT})(?![\w.\\/-])`
+
+/** The drive or a parent folder taken straight from the current folder: refused in a statement that deletes. */
+const ABOVE_HERE: RegExp[] = [
+  new RegExp(HERE + FRONT_CUT, 'i'),
+  // `$pwd.Path[0]` is the drive's letter. Only on text: `(Resolve-Path dist*)[0]` is the first path found.
+  new RegExp(String.raw`\$pwd\.path[^\S\n]{0,8}${FIRST}`, 'i'),
+  // `"$($pwd.Drive.Name):\"`, `(gi .).Root.Name`, Python's `Path.cwd().anchor`, `.parents[1]`, `.parts[0]`
+  new RegExp(String.raw`${HERE}\s*\.\s*(?:(?:ps)?drive\s*\.\s*name[)"']*\s*(?:\+\s*["'])?:|root\s*\.\s*name\b|(?:anchor|parents|psparentpath)\b|parent\b(?!\s*\.\s*name\b)|parts${FIRST})`, 'i'),
+  // `os.path.dirname(os.getcwd())`, `$(dirname $PWD)`, `os.path.split(...)[0]`, `path.parse(process.cwd()).dir`
+  new RegExp(String.raw`\bdirname(?:\s*\(|\s)\s*${HERE}|\bsplitdrive\s*\(\s*${HERE}|\bsplit\s*\(\s*${HERE}\s*\)\s*${FIRST}|\bparse\s*\(\s*${HERE}\s*\)\s*\.\s*(?:dir|root)\b`, 'i'),
+  /::getdirectoryroot\b/i,
+  /\bsplit-path\b(?:[^;|\n()]|\([^()\n]{0,200}\)){0,200}\s-q\w*/i,
+  new RegExp(String.raw`${FROM_HERE}[^;\n]{0,300}?${PICKED}`, 'i'),
+  // cmd: `%cd:~0,3%`, `%cd%\..`, `%~dp0..`, `%~d0\`
+  /[%!]cd:~\s*(?:0+\s*)?,|(?:[%!]cd[%!]|%~\w{1,9})["']?[\\/]?\.\.|%~d\w(?!\w)/i,
+  // bash: `${PWD%/*}`, `${PWD:0:3}`
+  /\$\{pwd(?:%|:\s*0*\s*:)/i,
+  // The root of the drive after any switches: `rd /s /q \`, `rm -rf /*`
+  new RegExp(String.raw`${START}(?:remove-item|ri|rm|rmdir|rd|del|erase|rimraf)(?:\s+[^\s;|&()+]+){0,20}?\s+["']?[\\/]+(?:\*(?:\.\*)?)?["']?(?=$|[^\S\n]|[;|&)"'])`, 'i')
+]
+/** The root of the drive, the parent or the user's folder in a one-liner: `rmtree('/')`, `rmSync(path.sep)`, `Path.home()`. */
+const topInCode = (names: string): RegExp => {
+  const root = String.raw`(?:\\?['"][\\/]+['"]|(?:\w+\s*\.\s*|\)\s*\.\s*){1,2}sep\b|require\s*\(\s*['"]path['"]\s*\)\s*\.\s*sep\b)`
+  return new RegExp(
+    String.raw`(?<![\w$])(?:${names}|path|resolve|normalize|abspath|chdir)\s*\(\s*${root}\s*[,)+]|\bjoin\s*\(\s*${root}\s*,|\bcwd\s*[=:]\s*${root}|\b(?:homedir|path\s*\.\s*home)\s*\(|\bos\s*\.\s*(?:path\s*\.\s*)?pardir\b`,
+    'i'
+  )
+}
+
+/** The current folder, anywhere in the command (after withPlainLocation). */
+const LOCATION_ANYWHERE =
+  /\$pwd(?!\w)|\$\{pwd\b|\b(?:get-location|resolve-path|convert-path)\b|(?:^|[;|({='"\n])[^\S\n]*(?:gl|pwd|rvpa|cvpa)(?=$|[\s;|)}])|\b(?:get-item|gi)\s+(?:-\w+[\s:]+)*['"]?\.[\\/]?(?=$|['"\s;|)}])|[%!]cd[%!:]/i
+/** Text cut, split or replaced, or one piece of a value taken, anywhere (`os.remove(` and `fs.remove(` delete a file). */
+const CUT_ANYWHERE = new RegExp(
+  [
+    String.raw`(?<!\b(?:os|fs))\.\s*(?:substring|substr|slice|r?split|r?partition|replace|replaceall|remove|tochararray|chars|charat)\s*\(`,
+    String.raw`(?:(?<![\w-])|(?<=\$[\w.:]+))-[ci]?(?:split|replace)\b`,
+    String.raw`\[regex\]::(?:match|matches|replace|split)\b`,
+    String.raw`[\w)\]}]\[\s*(?:[-+]?\d\w*\s*(?:\]|\.\.|,|:)|[:$(\[])|[\w)\]]\s{1,8}\[\s{0,8}\w{0,20}\s{0,8}:|"\[\s*[-+]?\d\w*\s*(?:\]|\.\.)`,
+    String.raw`\|\s*${EACH}(?:substring|remove|split|replace)\b`,
+    String.raw`\bdirname[\s(]|\bsplitdrive\s*\(|\.\s*(?:(?:ps)?drive|anchor|parents?|psparentpath)\b|\.\s*root\s*\.\s*name\b|(?<!\bjson)\s*\.\s*parse\s*\(`,
+    String.raw`[%!]\w+:(?:~|[^%!\n=]{1,80}=)|\$\{\w+(?:[%#\/]|:\s*-?\d)`
+  ].join('|'),
+  'i'
+)
+/** Other places that may be above: the front of any full path, a drive or parent picked in any pipe, cmd's path pieces. */
+const MAYBE_ABOVE = new RegExp(
+  String.raw`\.\s*(?:fullname|directoryname)[)"]{0,20}${FRONT_CUT}|${PICKED}|(?:[%!]cd[%!]|%~\w{1,9})[^\s"'|;&]{0,200}\.\.|%~\w{0,5}p[a-z]\b`,
+  'i'
+)
+
+// No `:`, which can name another drive (`New-PSDrive Scratch ...; ri Scratch:\x`), and no value given to a switch (`-Path:$p`).
+const PLAIN_NAME = String.raw`[^\s"'$%!(){}\[\]<>;|&,:@-][^\s"'$%!(){}\[\]<>;|&,:]*`
+const PLAIN_SWITCH = String.raw`\s+-\w+(?::(?:\$(?:true|false)\b|\w+))?`
+const PLAIN_TARGET = String.raw`(?:${PLAIN_NAME}|'[^'%!:]*'|"(?:\$(?:pwd|psscriptroot)[\\/]\.?\w)?[^"$%!:]*"|\$(?:pwd|psscriptroot)[\\/]${PLAIN_NAME})`
+/** A whole statement that deletes only what is written out: `Remove-Item -Recurse "$pwd\dist", build`, `if (Test-Path x) { ri x }`. */
+const WRITTEN_OUT = new RegExp(
+  String.raw`^\s*(?:if\s*\(\s*test-path\s[^(){}\n]{1,200}\)\s*\{\s*)?(?:remove-item|ri|rm|rmdir|rd|del|erase|(?:npx\s+)?rimraf)(?:${PLAIN_SWITCH})*\s+${PLAIN_TARGET}(?:${PLAIN_SWITCH}|(?:\s+|\s*,\s*)${PLAIN_TARGET})*(?:\s*(?:\|\s*out-null|\d?>\s*\$null))?\s*\}?\s*$`,
+  'i'
+)
+/** `$pwd = ...`, after which `"$pwd\dist"` can be anywhere, and targets given to every delete at once. */
+const SETS_LOCATION = /\$\{?(?:\w+:)?(?:pwd|psscriptroot)\}?\s*[-+]?=(?!=)|\$psdefaultparametervalues\b/i
+
+/**
+ * For a command that deletes: whether a statement that deletes takes the drive or a parent folder
+ * straight from the current folder ('above'), or the command may work such a place out on the way ('unclear').
+ * `exact` is false when the split into statements can be wrong, so a target only looks written out.
+ */
+function pathCut(command: string, deleting: Statement[], names: string, exact: boolean): 'above' | 'unclear' | null {
+  const top = topInCode(names)
+  for (const s of deleting) {
+    const text = withPlainLocation(s.text)
+    if (ABOVE_HERE.some((re) => re.test(text)) || (s.code && top.test(text))) return 'above'
+  }
+  // `\"` in the delete itself is an escaped quote in bash (`rm "x\";$(...)"`), so its text may go on after the split.
+  if (exact && !MOVES_LOCATION.test(command) && !SETS_LOCATION.test(command) && deleting.every((s) => !s.code && WRITTEN_OUT.test(s.text) && !s.text.includes('\\"'))) return null
+  const text = withPlainLocation(command)
+  const unclear =
+    (LOCATION_ANYWHERE.test(text) && CUT_ANYWHERE.test(text)) || MAYBE_ABOVE.test(text) || ABOVE_HERE.some((re) => re.test(text)) || (deleting.some((s) => s.code) && top.test(text))
+  return unclear ? 'unclear' : null
+}
 
 /** For a path from the root of the drive (`/name/...`): whether its first folder is there. */
 function rootFolderExists(root: string, p: string): boolean {
@@ -329,11 +600,25 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
 
   for (const r of REFUSE) if (matches(r, text)) return { verdict: 'refuse', reason: r.reason }
   const outside = outsidePaths(text, root)
-  const deletes = DELETE.test(text)
-  if (deletes && outside.length) {
+  const split = splitCommand(text)
+  let deleting = split.statements.filter((s) => s.deletes)
+  // A delete written over more than one statement (`robocopy a "b;c" /MIR`) counts as the whole command.
+  if (!deleting.length && DELETE.test(text)) deleting = [{ text, code: false, deletes: true }]
+  const deletes = deleting.length > 0
+  // `p.parent.mkdir(); p.unlink()`: a one-liner's delete under another name, and the parent of some file. Asked about, not refused.
+  const parentOfFile =
+    !DELETE.test(text) && deleting.every((s) => s.code) && outside.every((p) => /^\.parent$/i.test(p)) && [...text.matchAll(new RegExp(PARENT_LOOKUP, 'gi'))].every((m) => /^\.parent$/i.test(m[0]))
+  if (deletes && outside.length && !parentOfFile) {
     return { verdict: 'refuse', reason: `It would delete something outside the project folder (${outside[0]}).` }
   }
+  // An escaped quote (`"x`";$(...)"`) loses its escape in normalizeCommand, so the split may cut a text in two; a decoded script may hold one too.
+  const exact = !/[`^]["'\u2018-\u201f]/.test(command) && text === normalizeCommand(command)
+  const cut = deletes ? pathCut(text, deleting, split.names, exact) : null
+  if (cut === 'above') {
+    return { verdict: 'refuse', reason: 'It would delete something outside the project folder (the drive, your user folder or a parent folder, worked out while it runs).' }
+  }
   for (const r of HIDDEN) if (matches(r, text)) add('hidden', r.reason)
+  if (cut === 'unclear' || (deletes && outside.length)) add('hidden', 'This deletes files at a place worked out while it runs, so it can’t be checked first.')
   for (const r of ASK) if (matches(r, text)) add(r.kind, r.reason)
   if (GLOBAL_PIP.test(text) && !/\bactivate(\.ps1|\.bat)?\b/i.test(text)) {
     add('install-global', 'This installs Python packages for your whole computer, not just this project.')
@@ -351,22 +636,37 @@ export type ActionKind =
   | { type: 'command'; risk?: RiskKind }
   /** A tool from a tool server; `destructive` when the server says it may change things or run programs. */
   | { type: 'tool'; server: string; tool: string; destructive: boolean }
+  /** Clicking and typing in the app's own page in check_page's hidden window (check_page with actions). */
+  | { type: 'page' }
 
 /**
  * The "Allow for this task" key an action falls under. A server's ordinary tools share one key, so
- * one OK covers a whole analysis; each destructive tool has its own.
+ * one OK covers a whole analysis; each destructive tool has its own. Page actions have their own key,
+ * so allowing them never allows file changes, and the other way round.
  */
 export function approvalKey(action: ActionKind): string {
-  if (action.type === 'command') return action.risk ? `risk:${action.risk}` : 'commands'
-  if (action.type === 'tool') return action.destructive ? `tool:${action.server}:${action.tool}` : `tool:${action.server}`
-  return action.type === 'delete' ? 'delete' : 'files'
+  switch (action.type) {
+    case 'command':
+      return action.risk ? `risk:${action.risk}` : 'commands'
+    case 'tool':
+      return action.destructive ? `tool:${action.server}:${action.tool}` : `tool:${action.server}`
+    case 'page':
+      return 'page'
+    case 'delete':
+      return 'delete'
+    case 'read':
+    case 'write':
+      return 'files'
+  }
 }
+
+/** Hidden code can be anything, so one OK never covers the next one: "Allow for this task" does not apply. */
+export const askedEveryTime = (action: ActionKind): boolean => action.type === 'command' && action.risk === 'hidden'
 
 /** Whether the owner must be asked, given the approval level and what they allowed for this task. */
 export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedForTask: ReadonlySet<string>): boolean {
   if (action.type === 'read') return false
-  // Hidden code can be anything, so one OK never covers the next one.
-  if (action.type === 'command' && action.risk === 'hidden') return true
+  if (askedEveryTime(action)) return true
   if (allowedForTask.has(approvalKey(action))) return false
   switch (action.type) {
     case 'delete':
@@ -377,5 +677,8 @@ export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedF
       return action.risk !== undefined || level !== 'handsoff'
     case 'tool':
       return action.destructive || level !== 'handsoff'
+    case 'page':
+      // Only the owner's own page, in a sandboxed window whose requests that send data to the internet are blocked.
+      return level === 'careful'
   }
 }

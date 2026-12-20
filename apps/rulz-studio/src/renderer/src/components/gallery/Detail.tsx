@@ -12,16 +12,18 @@ import {
   Layers,
   LayoutGrid,
   Send,
+  Shuffle,
   Star,
   Trash2,
   Wand2,
   X
 } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
 import { TAB_LABELS, canReseed, visibleTabs } from '../../lib/edit'
 import { detailRows } from '../../lib/gallery'
+import { isWorkflowItem } from '../../lib/workflows'
 import { guard } from '../../lib/notify'
 import { useApp } from '../../stores/app'
 import { useCatalog } from '../../stores/catalog'
@@ -30,7 +32,9 @@ import { useEdit } from '../../stores/edit'
 import { useGallery } from '../../stores/gallery'
 import { useTests } from '../../stores/tests'
 import { useVideo } from '../../stores/video'
+import { useWorkflows } from '../../stores/workflows'
 import { Badge, Button, ConfirmDialog, Dialog, Input, Spinner, Tooltip } from '../ui'
+import { WorkflowSettingsRows } from '../workflows/ChangedValues'
 import type { LibraryItem } from '@shared/types'
 
 export function RatingStars({ value, onChange }: { value: number; onChange: (n: number) => void }) {
@@ -55,12 +59,14 @@ export function RatingStars({ value, onChange }: { value: number; onChange: (n: 
 
 function TagEditor({ item }: { item: LibraryItem }) {
   const suggestions = useGallery((s) => s.tags)
-  const setTags = useGallery((s) => s.setTags)
+  // one tag at a time, on the newest tags: two quick adds both stay
+  const addTag = useGallery((s) => s.addTag)
+  const removeTag = useGallery((s) => s.removeTag)
   const [text, setText] = useState('')
   const add = (): void => {
     const t = text.trim()
     setText('')
-    if (t && !item.tags.includes(t)) void setTags(item.id, [...item.tags, t])
+    if (t) void addTag(item.id, t)
   }
   return (
     <div className="space-y-2">
@@ -68,7 +74,7 @@ function TagEditor({ item }: { item: LibraryItem }) {
         {item.tags.map((t) => (
           <Badge key={t}>
             {t}
-            <button aria-label={`Remove tag ${t}`} onClick={() => void setTags(item.id, item.tags.filter((x) => x !== t))}>
+            <button aria-label={`Remove tag ${t}`} onClick={() => void removeTag(item.id, t)}>
               <X size={12} />
             </button>
           </Badge>
@@ -110,6 +116,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 function Settings({ item }: { item: LibraryItem }) {
   const t = item.timings
+  const byWorkflow = isWorkflowItem(item)
   return (
     <dl className="divide-y divide-border">
       {detailRows(item).map((r) => (
@@ -117,30 +124,36 @@ function Settings({ item }: { item: LibraryItem }) {
           <span className={cn(r.label === 'Seed' && 'font-mono tabular-nums')}>{r.value}</span>
         </Row>
       ))}
-      <Row label="Models">
-        <ul className="space-y-0.5">
-          {Object.entries(item.settings.models).map(([slot, file]) => (
-            <li key={slot} title={file}>
-              <span className="text-faint">{slot}: </span>
-              {splitFile(file).name}
-            </li>
-          ))}
-        </ul>
-      </Row>
-      <Row label="LoRAs">
-        {item.settings.loras.length === 0 ? (
-          <span className="text-faint">None</span>
-        ) : (
-          <ul className="space-y-1">
-            {item.settings.loras.map((l) => (
-              <li key={l.file}>
-                {splitFile(l.file).name} <span className="text-faint tabular-nums">at {l.strength}</span>
-                {l.triggers.length > 0 && <div className="text-xs text-faint">Trigger words: {l.triggers.join(', ')}</div>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </Row>
+      {byWorkflow ? (
+        <WorkflowSettingsRows item={item} />
+      ) : (
+        <>
+          <Row label="Models">
+            <ul className="space-y-0.5">
+              {Object.entries(item.settings.models).map(([slot, file]) => (
+                <li key={slot} title={file}>
+                  <span className="text-faint">{slot}: </span>
+                  {splitFile(file).name}
+                </li>
+              ))}
+            </ul>
+          </Row>
+          <Row label="LoRAs">
+            {item.settings.loras.length === 0 ? (
+              <span className="text-faint">None</span>
+            ) : (
+              <ul className="space-y-1">
+                {item.settings.loras.map((l) => (
+                  <li key={l.file}>
+                    {splitFile(l.file).name} <span className="text-faint tabular-nums">at {l.strength}</span>
+                    {l.triggers.length > 0 && <div className="text-xs text-faint">Trigger words: {l.triggers.join(', ')}</div>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Row>
+        </>
+      )}
       <Row label="Queued">{formatDateTime(t.queuedAt)}</Row>
       <Row label="Started">{formatDateTime(t.startedAt)}</Row>
       <Row label="Finished">{formatDateTime(t.finishedAt)}</Row>
@@ -185,7 +198,25 @@ export function GridInfo({ item }: { item: LibraryItem }) {
   )
 }
 
-function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
+/** Runs a request once at a time: a second call while one is running does nothing. `onOk` runs when it returned true. */
+export async function runOnce(
+  inFlight: { current: boolean },
+  setBusy: (busy: boolean) => void,
+  fn: () => Promise<boolean>,
+  onOk?: () => void
+): Promise<void> {
+  if (inFlight.current) return
+  inFlight.current = true
+  setBusy(true)
+  try {
+    if ((await fn()) && onOk) onOk()
+  } finally {
+    inFlight.current = false
+    setBusy(false)
+  }
+}
+
+export function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
   const targets = useApp((s) => s.targets)
   const openWithItem = useTests((s) => s.openWithItem)
   const isGrid = item.kind === 'grid'
@@ -193,14 +224,23 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   const makeVideo = useVideo((s) => s.openWithPicture)
   const canMakeVideo = useCatalog((s) => s.recipes.some((r) => r.task === 'reference-to-video'))
   const applyItem = useCreate((s) => s.applyItem)
+  const applyPattern = useCreate((s) => s.applyPattern)
   const sameNew = useCreate((s) => s.sameWithNewSeed)
   const variations = useCreate((s) => s.variations)
   const recipes = useCatalog((s) => s.recipes)
   const openEdit = useEdit((s) => s.openWithItem)
-  const reseed = canReseed(recipes.find((r) => r.id === item.settings.recipeId))
+  // A picture a workflow made is redone from the Workflows page: it has no recipe, and no seed this page could change.
+  const byWorkflow = isWorkflowItem(item)
+  const openWorkflow = useWorkflows((s) => s.openFromItem)
+  const reseed = !byWorkflow && canReseed(recipes.find((r) => r.id === item.settings.recipeId))
   const [editOpen, setEditOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
   const trash = useGallery((s) => s.trash)
+  // One batch per click: both buttons are off while a request runs, so a double-click cannot queue two.
+  // A clip's "same with a new seed" moves to the Video page: the picture closes, or it would open again on the next visit.
+  const run = (fn: () => Promise<boolean>, closeAfter: boolean): Promise<void> => runOnce(inFlight, setBusy, fn, closeAfter ? onClose : undefined)
 
   const gated = (ok: boolean, label: string, button: React.ReactNode): React.ReactNode =>
     isVideo ? (
@@ -220,6 +260,13 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
       <div className="flex flex-wrap gap-2">
         <Button
           onClick={() => {
+            // The Workflows page closes this window when the form could be opened; if not, the reason is shown and this stays.
+            if (byWorkflow) {
+              void openWorkflow(item).then((ok) => {
+                if (ok) onClose()
+              })
+              return
+            }
             applyItem(item)
             onClose()
           }}
@@ -227,19 +274,30 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           <Wand2 size={16} />
           Use these settings
         </Button>
+        {!isGrid && !isVideo && !byWorkflow && item.promptPattern && (
+          <Button
+            onClick={() => {
+              applyPattern(item)
+              onClose()
+            }}
+          >
+            <Shuffle size={16} />
+            Use the pattern
+          </Button>
+        )}
         {!isGrid && reseed && (
-          <Button onClick={() => void sameNew(item)}>
+          <Button disabled={busy} onClick={() => void run(() => sameNew(item), isVideo)}>
             <Dices size={16} />
             Same with a new seed
           </Button>
         )}
         {!isGrid && !isVideo && reseed && (
-          <Button onClick={() => void variations(item)}>
+          <Button disabled={busy} onClick={() => void run(() => variations(item), false)}>
             <Layers size={16} />
             Variations
           </Button>
         )}
-        {!isVideo && (
+        {!isVideo && !byWorkflow && (
           <Button onClick={() => openWithItem(item)}>
             <FlaskConical size={16} />
             Test these settings
@@ -328,8 +386,16 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   )
 }
 
+/** Whether Previous and Next can do anything: the picture must be in the loaded list, and not at that end of it. */
+export function stepAvailable(items: ReadonlyArray<{ id: string }>, detailId: string | null): { prev: boolean; next: boolean } {
+  const i = items.findIndex((x) => x.id === detailId)
+  return { prev: i > 0, next: i >= 0 && i < items.length - 1 }
+}
+
 export function DetailDialog() {
   const detailId = useGallery((s) => s.detailId)
+  const items = useGallery((s) => s.items)
+  const can = stepAvailable(items, detailId)
   const item = useGallery((s) => s.detail)
   const close = useGallery((s) => s.closeDetail)
   const step = useGallery((s) => s.step)
@@ -345,11 +411,11 @@ export function DetailDialog() {
       title={item ? item.recipeLabel : 'Picture'}
       footer={
         <>
-          <Button onClick={() => step(-1)}>
+          <Button disabled={!can.prev} onClick={() => step(-1)}>
             <ChevronLeft size={16} />
             Previous
           </Button>
-          <Button onClick={() => step(1)}>
+          <Button disabled={!can.next} onClick={() => step(1)}>
             Next
             <ChevronRight size={16} />
           </Button>

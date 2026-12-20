@@ -95,6 +95,9 @@ export default {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const typing = t && (t.isContentEditable || (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) && t.type !== 'range'));
       if (typing) return;
+      // Space (and Enter) belong to a focused button, link, switch or checkbox: let the browser activate it
+      const control = t && t.closest && t.closest('button, a[href], [role="button"], [role="switch"], [role="checkbox"], .q-btn, .q-toggle, .q-checkbox');
+      if (control && e.key === ' ') return;
       if (e.key === ' ') {
         e.preventDefault();
         this.toggle();

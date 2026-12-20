@@ -5,11 +5,14 @@ from pathlib import Path
 
 from nicegui import run, ui
 
+from ..prep import health
+from ..train import read_sidecars, scan_dataset
 from . import dataset, settings, state
 from .frame import frame, notify_error
 from .jobs import suggest_free_name
 from .license_dialog import ensure_sa3_license, license_info, open_license_dialog
-from .runconfig import FAMILY_LABELS, SA3_VARIANT_LABELS, TRAIN_VARIANTS, recommend, sa3_variants, validate
+from .audio import duration_seconds
+from .runconfig import FAMILY_LABELS, SA3_VARIANT_LABELS, TRAIN_VARIANTS, form_defaults, recommend, sa3_variants, validate
 from .theme import button
 from .train_page import SA3_HINT
 from .widgets import card, folder_input, page_title
@@ -33,9 +36,43 @@ def settings_summary(rec: dict) -> str:
             f"crop {rec['max_seconds']:g} s, save and sample every {rec['save_every']} steps{extra}")
 
 
+# What an earlier choice on the Train page can leave in the form that the wizard's recommendation does not set: the
+# wizard starts a plain LoRA run on the mix, with no race, no full fine-tune and the default loudness.
+WIZARD_RESET_KEYS = ("ft_enabled", "race_values", "loudness_lufs", "audio_source")
+
+
+def count_songs(path: str) -> dict:
+    """The numbers the wizard shows for a folder, without the Dataset page's per-song work (no prepare records, no
+    stems): the audio files, their lengths (read once and remembered) and whether each has a caption and lyrics.
+    Raises FileNotFoundError or ValueError (an unreadable sidecar JSON) like the Dataset page does. Runs in a worker."""
+    songs = scan_dataset(path)
+    seconds, with_lyrics, with_captions = 0.0, 0, 0
+    for audio in songs:
+        side = read_sidecars(audio)
+        seconds += float(duration_seconds(audio) or 0.0)
+        with_lyrics += 1 if str(side.get("lyrics", "")).strip() else 0
+        with_captions += 1 if side.get("caption") else 0
+    return {"songs": len(songs), "minutes": seconds / 60.0, "with_lyrics": with_lyrics, "with_captions": with_captions,
+            "health": health_note(path)}
+
+
+def health_note(path: str) -> str:
+    """One line about the Dataset page's health check: what its last, still current report found, or a reminder."""
+    try:
+        counts = health.last_report_counts(path)
+    except Exception:  # noqa: BLE001
+        counts = None
+    if counts is None:
+        return "Not health-checked yet: Check songs on the Dataset page finds clipped, silent or broken songs."
+    if counts["error"] or counts["warn"]:
+        return (f"Health check: {counts['error']} problem{'s' if counts['error'] != 1 else ''} and {counts['warn']} "
+                "to check. See the Dataset page.")
+    return "Health check: no problems found."
+
+
 def build() -> None:
     st = state.get()
-    info: dict = {"songs": 0, "minutes": 0.0}
+    info: dict = {"songs": 0, "minutes": 0.0, "path": None, "gen": 0}
     with frame("wizard") as look:
         vast_ui = getattr(look, "vast_ui", None)
 
@@ -46,7 +83,7 @@ def build() -> None:
 
         with card("1  Dataset", "library_music", "A folder of songs. Sidecar files next to a song hold its caption and lyrics."):
             folder = folder_input("Dataset folder", st.dataset_dir, title="Choose the dataset folder",
-                                  on_pick=lambda: scan())
+                                  on_pick=lambda: scan(True))
             summary = ui.label("Choose a folder to count its songs.").classes("text-sm rulz-muted")
 
         with card("2  Hardware", "memory"):
@@ -56,7 +93,10 @@ def build() -> None:
             initial_family = str(st.form.get("family") or "acestep15")
             if initial_family == "stableaudio3" and not bool(st.settings.sa3_license_accepted):
                 initial_family = "acestep15"
-            family_toggle = ui.toggle(dict(FAMILY_LABELS), value=initial_family) \
+            wizard_families = {k: v for k, v in FAMILY_LABELS.items() if k in ("acestep15", "stableaudio3")}
+            if initial_family not in wizard_families:  # YuE2 is set up on the Train page, not by the wizard
+                initial_family = "acestep15"
+            family_toggle = ui.toggle(wizard_families, value=initial_family) \
                 .props("no-caps unelevated").mark("wizard-family")
             with ui.row().classes("items-center gap-3") as ace_head:
                 ui.label("ACE-Step 1.5").classes("rz-title")
@@ -176,28 +216,36 @@ def build() -> None:
 
         family_toggle.on_value_change(on_family_change)
 
-        async def scan() -> None:
+        async def scan(force: bool = True) -> None:
+            """Count the folder's songs. `force` False (the field lost focus): nothing happens when the path is the one
+            already counted. A newer scan makes an older one's answer be dropped."""
             path = (folder.value or "").strip()
-            info.update(songs=0, minutes=0.0)
+            if not force and path == info["path"]:
+                return
+            info["gen"] += 1
+            gen = info["gen"]
+            info.update(songs=0, minutes=0.0, path=path)
             create.disable()
             if not path:
                 summary.set_text("Choose a folder to count its songs.")
                 update_preview()
                 return
             try:
-                rows = await run.io_bound(dataset.load_songs, path)
+                s = await run.io_bound(count_songs, path)
             except (OSError, ValueError) as e:
-                summary.set_text(str(e))
-                update_preview()
+                if gen == info["gen"]:
+                    summary.set_text(str(e))
+                    update_preview()
                 return
-            s = dataset.summarize(rows)
+            if gen != info["gen"]:
+                return
             info.update(songs=s["songs"], minutes=s["minutes"])
             st.dataset_dir = path
-            if not rows:
+            if not s["songs"]:
                 summary.set_text("No audio files found (wav, flac, mp3, ogg, m4a, aac, opus). Hidden files and folders are skipped.")
             else:
                 summary.set_text(f"{s['songs']} songs, {s['minutes']:.1f} minutes, {s['with_lyrics']} with lyrics, "
-                                 f"{s['with_captions']} with captions.")
+                                 f"{s['with_captions']} with captions. {s['health']}")
                 create.enable()
             update_preview()
 
@@ -212,6 +260,8 @@ def build() -> None:
         def _apply_wizard_form(path: str) -> str:
             out = st.output_root()
             chosen_family = str(family_toggle.value or "acestep15")
+            defaults = form_defaults()
+            st.form.update({k: defaults[k] for k in WIZARD_RESET_KEYS})  # nothing from an earlier choice carries over
             st.form.update(recommend(st.gpu["gb"] if st.gpu else None, info["songs"], variant.value,
                                      family=chosen_family))
             st.form.update(family=chosen_family, dataset=path, output_root=str(out), prompts=[],
@@ -238,7 +288,7 @@ def build() -> None:
                 vast_ui.sending_busy = False
 
         def make_run():
-            path = (folder.value or "").strip()
+            path = info["path"] or ""  # the folder that was counted, whatever the field says now
             if not info["songs"] or not Path(path).is_dir():
                 notify_error("Choose a dataset folder with songs first.")
                 return None
@@ -248,10 +298,10 @@ def build() -> None:
             ui.navigate.to("/train")
             return None
 
-        folder.on("keydown.enter", scan)
-        folder.on("blur", scan)
+        folder.on("keydown.enter", lambda: scan(True))
+        folder.on("blur", lambda: scan(False))
         variant.on_value_change(lambda _: update_preview())
         create.on_click(make_run)
         ui.timer(0.2, load_gpu, once=True)
         if (folder.value or "").strip():
-            ui.timer(0.3, scan, once=True)
+            ui.timer(0.3, lambda: scan(True), once=True)

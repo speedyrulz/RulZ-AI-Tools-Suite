@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 
 from rulztrainer import clarity
 
-from . import actions, runview, security, settings
+from . import actions, runremove, runview, security, settings
 from .runs import Run
 from .security import ApiError, is_local_viewer, local_only
 
@@ -173,8 +173,12 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
         return reply(runview.log_answer(get_run(run_id), hooks, lines))
 
     @api.get("/runs/{run_id}/saved")
-    def api_run_saved(run_id: str) -> Response:
-        return reply(runview.saved_answer(get_run(run_id, allow_subrun=True), hooks))
+    def api_run_saved(run_id: str, request: Request) -> Response:
+        answer = runview.saved_answer(get_run(run_id, allow_subrun=True), hooks)
+        # Send to RulZ Render: offered to a page on this PC only, and while the launcher's shortcut is there
+        answer["send_studio"] = bool(answer.get("comfyui") and is_local_viewer(request)
+                                     and getattr(hooks, "sendto", None) is not None and hooks.sendto.can_send())
+        return reply(answer)
 
     @api.get("/runs/{run_id}/config")
     def api_run_config(run_id: str) -> Response:
@@ -252,9 +256,21 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     def api_run_rename(run_id: str, body=Depends(json_body)) -> Response:
         return reply(actions.rename(get_run(run_id), ui.resolver, as_dict(body).get("label")))
 
+    @api.post("/runs/remove-plan")
+    def api_runs_remove_plan(body=Depends(json_body)) -> Response:
+        """{"ids"}: what Remove with the files would do to each run (runremove.plan). Nothing is changed."""
+        return reply(runremove.plan(ui.resolver, hooks, as_dict(body).get("ids"), actions.REMOVE_MAX))
+
     @api.post("/runs/remove")
     def api_runs_remove(body=Depends(json_body)) -> Response:
-        return reply(actions.remove(ui.resolver, as_dict(body).get("ids")))
+        b = as_dict(body)
+        files = b.get("files", False)
+        if not isinstance(files, bool):
+            raise ApiError(400, "bad_request", "files: true or false.")
+        if files:  # the job folders too, as the plan said (runremove.py)
+            return reply(runremove.remove_with_files(ui.resolver, hooks, b.get("ids"), b.get("plan"),
+                                                     actions.REMOVE_MAX))
+        return reply(actions.remove(ui.resolver, b.get("ids")))
 
     @api.post("/runs/{run_id}/trim")
     def api_run_trim(run_id: str, body=Depends(json_body)) -> Response:
@@ -273,6 +289,15 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     def api_run_comfyui(run_id: str, body=Depends(json_body)) -> Response:
         b = as_dict(body)
         return reply(actions.comfyui(get_run(run_id, allow_subrun=True), hooks, b.get("name"), b.get("how")))
+
+    local_route("POST", "/runs/{run_id}/send-to-studio")
+
+    @api.post("/runs/{run_id}/send-to-studio", dependencies=[Depends(local_only)])
+    def api_run_send_to_studio(run_id: str, body=Depends(json_body)) -> Response:
+        """Send to RulZ Render: the same copy as /comfyui ({name, how}, the same 409 `exists` and `comfyui_folder`), then
+        the launcher is asked to open the copy in Studio. This PC only."""
+        b = as_dict(body)
+        return reply(actions.send_to_studio(get_run(run_id, allow_subrun=True), hooks, b.get("name"), b.get("how")))
 
     # ---- the queue
 

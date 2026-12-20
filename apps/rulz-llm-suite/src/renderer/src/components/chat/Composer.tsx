@@ -1,14 +1,18 @@
-import { ArrowUp, Clock, CornerDownRight, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react'
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowUp, BookMarked, Clock, CornerDownRight, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react'
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { Attachment } from '@shared/types'
+import { fillPrompt, matchPrompts, promptFields, slashQuery, type SavedPrompt } from '@shared/prompts'
 import { isPdfFile } from '@shared/pdf'
 import { cancelPdfRead, filesToAttachments, pdfToAttachment } from '../../lib/attachments'
 import { formatBytes, uid } from '../../lib/format'
 import { useApp } from '../../stores/app'
 import { chatBenchRefusal, isPoolChat, useChat } from '../../stores/chat'
 import { modelById, useModels } from '../../stores/models'
+import { usePrompts } from '../../stores/prompts'
 import { IconButton, Kbd } from '../ui'
+import { MicButton } from '../voice/MicButton'
+import { builtins, FillDialog, PromptLibraryDialog, SlashMenu } from './PromptLibrary'
 
 export interface ComposerHandle {
   addFiles: (files: File[]) => Promise<void>
@@ -45,6 +49,36 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
   const activeModelId = useModels((s) => s.activeModelId)
   const instances = useModels((s) => s.instances)
   const openPicker = useApp((s) => s.openPicker)
+  // Prompt library: "/" in an empty box lists the saved prompts.
+  const prompts = usePrompts((s) => s.list)
+  const promptsLoaded = usePrompts((s) => s.loaded)
+  const usedPrompt = usePrompts((s) => s.used)
+  const openLibrary = usePrompts((s) => s.openLibrary)
+  const [slashActive, setSlashActive] = useState(0)
+  const [slashClosed, setSlashClosed] = useState(false)
+  const [filling, setFilling] = useState<SavedPrompt | null>(null)
+  const query = slashQuery(text)
+  const slashItems = useMemo(() => (query === null ? [] : matchPrompts(prompts, query)), [prompts, query])
+  const slashOpen = query !== null && !slashClosed && !poolOwned
+  useEffect(() => {
+    if (query !== null && !promptsLoaded) void usePrompts.getState().load()
+    setSlashActive(0)
+    if (query === null) setSlashClosed(false)
+  }, [query])
+  const insertText = (t: string): void => {
+    setText(t)
+    setTimeout(() => {
+      const el = textRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(t.length, t.length)
+    }, 0)
+  }
+  const pickPrompt = async (p: SavedPrompt): Promise<void> => {
+    usedPrompt(p.id)
+    if (promptFields(p.text).some((f) => !f.builtin)) setFilling(p)
+    else insertText(fillPrompt(p.text, await builtins()))
+  }
 
   useLayoutEffect(() => {
     mounted.current = true
@@ -151,6 +185,16 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           ))}
         </div>
       )}
+      {slashOpen && <SlashMenu items={slashItems} active={slashActive} onPick={(p) => void pickPrompt(p)} onHover={setSlashActive} />}
+      <FillDialog
+        prompt={filling}
+        onCancel={() => setFilling(null)}
+        onDone={(t) => {
+          setFilling(null)
+          insertText(t)
+        }}
+      />
+      <PromptLibraryDialog />
       <div className="rounded-2xl border border-border bg-panel shadow-sm focus-within:border-accent/60">
         {(attachments.length > 0 || reading.length > 0) && (
           <div className="flex flex-wrap gap-2 px-3 pt-3">
@@ -206,6 +250,25 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           className="block max-h-[40vh] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14px] leading-relaxed placeholder:text-faint focus:outline-none focus-visible:outline-none"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
+            if (slashOpen && slashItems.length) {
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const n = slashItems.length
+                setSlashActive((i) => (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+                return
+              }
+              if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                e.preventDefault()
+                void pickPrompt(slashItems[Math.min(slashActive, slashItems.length - 1)])
+                return
+              }
+            }
+            if (slashOpen && e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              setSlashClosed(true)
+              return
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               submit(e.ctrlKey || e.metaKey ? 'later' : 'now')
@@ -225,6 +288,17 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           <IconButton label="Attach images, PDFs or text files" onClick={() => fileRef.current?.click()} disabled={poolOwned}>
             <Paperclip size={16} />
           </IconButton>
+          <IconButton label="Prompt library (type / in the box to use one)" onClick={() => openLibrary()}>
+            <BookMarked size={16} />
+          </IconButton>
+          <MicButton
+            hotkey
+            disabled={poolOwned}
+            onText={(words) => {
+              const t = textRef.current?.value ?? text
+              insertText(t && !/\s$/.test(t) ? `${t} ${words}` : `${t}${words}`)
+            }}
+          />
           <input
             ref={fileRef}
             type="file"

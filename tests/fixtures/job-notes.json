@@ -1,0 +1,244 @@
+[
+  {
+    "why": "the smallest note",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "my-character-v3",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "every field",
+    "file": "1765780000000-rulz-studio-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-studio\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"failed\",\"title\":\"my-character-v3\",\"where\":\"vast\",\"at\":1765780000000,\"seconds\":5400,\"done\":12,\"failed\":1}",
+    "expect": {
+      "app": "rulz-studio",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "failed",
+      "title": "my-character-v3",
+      "where": "vast",
+      "at": 1765780000000,
+      "seconds": 5400,
+      "done": 12,
+      "failed": 1
+    }
+  },
+  {
+    "why": "unknown fields are ignored",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000,\"url\":\"https://example.com\",\"error\":\"x\"}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "my-character-v3",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "a later version",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":2,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "my-character-v3",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "an unknown result shows as ended",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"paused\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "ended",
+      "title": "my-character-v3",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "no usable key",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"C:\\\\runs\\\\a\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": null,
+      "result": "done",
+      "title": "my-character-v3",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "an empty title",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "a title with control characters and line breaks",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"a\\n\\tb\\u0007 c\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "a b c",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "a title that is too long is cut",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "counts that make no sense are dropped",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000,\"seconds\":-1,\"done\":\"3\",\"failed\":1000000000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "my-character-v3",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "an unknown place counts as this PC",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"moon\",\"at\":1765780000000}",
+    "expect": {
+      "app": "rulz-trainer",
+      "key": "5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de",
+      "result": "done",
+      "title": "my-character-v3",
+      "where": "pc",
+      "at": 1765780000000,
+      "seconds": null,
+      "done": null,
+      "failed": null
+    }
+  },
+  {
+    "why": "the app in the name is another one",
+    "file": "1765780000000-music-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": null
+  },
+  {
+    "why": "an unknown app",
+    "file": "1765780000000-evil-app-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"evil-app\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": null
+  },
+  {
+    "why": "not JSON",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\": 1,",
+    "expect": null
+  },
+  {
+    "why": "not an object",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "[]",
+    "expect": null
+  },
+  {
+    "why": "no version",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": null
+  },
+  {
+    "why": "a version that is no number",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":\"1\",\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": null
+  },
+  {
+    "why": "no result",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": null
+  },
+  {
+    "why": "no time",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\"}",
+    "expect": null
+  },
+  {
+    "why": "too big",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000,\"filler\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+    "expect": null
+  },
+  {
+    "why": "a name without the pattern",
+    "file": "note.json",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": null
+  },
+  {
+    "why": "a half-written file",
+    "file": "1765780000000-rulz-trainer-0a1b2c3d.json.tmp",
+    "body": "{\"version\":1,\"app\":\"rulz-trainer\",\"key\":\"5f0c9b0e6d0f4c1c9a53c2f0b7f7a1de\",\"result\":\"done\",\"title\":\"my-character-v3\",\"where\":\"pc\",\"at\":1765780000000}",
+    "expect": null
+  }
+]

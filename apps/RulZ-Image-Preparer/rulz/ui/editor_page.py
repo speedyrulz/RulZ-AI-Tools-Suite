@@ -3,17 +3,19 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtCore import QThreadPool, QTimer, Qt, Signal
+import cv2
+from PySide6.QtCore import QRunnable, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSlider, QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QSlider, QVBoxLayout, QWidget,
 )
 
-from .. import config, imageio
-from ..filters import ADJUSTMENTS, BALANCED, BEST
+from .. import ai_jpeg, config, imageio
+from ..filters import ADJUSTMENTS, BALANCED, BEST, is_noop, process
 from ..shadows import ShadowEdit
 from . import theme
+from .ai_setup import cpu_warning
 from .compare_view import ERASE, PAINT, SIDE, SLIDER, CompareView
 from .controls import AdjustRow, ModeSwitch
 from .workers import FullLoad, ImageItem, Process, make_emitter
@@ -37,6 +39,49 @@ def _pixmap(img) -> QPixmap:
     return QPixmap.fromImage(imageio.to_qimage(img))
 
 
+# A picture longer than this gets a quick draft from a copy this size while the full-size result is made
+# (a 24 MP photo takes seconds a step on the CPU; a screen shows no more than this anyway).
+DRAFT_SIDE = 1920
+
+
+def _screen_copy(img):
+    f = DRAFT_SIDE / max(img.shape[:2])
+    h, w = img.shape[:2]
+    return cv2.resize(img, (max(1, round(w * f)), max(1, round(h * f))), interpolation=cv2.INTER_AREA)
+
+
+def _draft_text(settings: dict) -> str:
+    """What the note under a draft says is still to come: the two steps a shrunken copy leaves out."""
+    late = [name for key, name in (("jpeg", "JPEG clean-up"), ("detail", "Detail")) if settings.get(key, 0) > 0]
+    if not late:
+        return "Draft"
+    return f"Draft: {' and '.join(late)} {'show' if len(late) > 1 else 'shows'} when the full-size result is ready"
+
+
+class DraftProcess(QRunnable):
+    """The editor's quick draft: the settings on a screen-sized copy of the picture, without the JPEG clean-up
+    and Detail (full_size=False), so it never runs the AI model. It has its own one-thread pool, so it isn't
+    queued behind the slow full-size job. The copy is made by the first draft and kept in `screen` (one dict
+    per opened picture) for the next ones. Emits (QImage, None) or an Exception."""
+
+    def __init__(self, key, full, screen: dict, settings: dict, mode: str, shadow, emitter):
+        super().__init__()
+        self.key, self.full, self.screen, self.settings = key, full, screen, settings
+        self.mode, self.shadow, self.emitter = mode, shadow, emitter
+
+    def run(self):
+        try:
+            small = self.screen.get("small")
+            if small is None:
+                small = self.screen["small"] = _screen_copy(self.full)
+            result = (imageio.to_qimage(process(small, self.settings, self.mode, full_size=False,
+                                                shadow=self.shadow)), None)
+        except Exception as e:  # noqa: BLE001
+            result = e
+        self.full = self.screen = None
+        self.emitter.done.emit(self.key, result)
+
+
 class EditorPage(QWidget):
     back = Signal()
     navigate = Signal(int)  # -1 previous, +1 next
@@ -53,6 +98,16 @@ class EditorPage(QWidget):
         self._cache = None  # the JPEG/shadow stage of the last preview (filters.process_cached)
         self._shown_key = None
         self._running = False
+        # The quick draft shown until the full-size result is ready (see DraftProcess).
+        self._draft_shown = None  # the key of the draft on screen, or None
+        self._draft_asked = None  # the key a draft was last asked for
+        self._basis = None  # the key of the last full-size result shown for this picture
+        # The order settings were asked for in: a result never covers one for settings asked for later.
+        self._order = {}
+        self._order_n = 0
+        self._order_last = None
+        self._screen = {}  # the screen-sized copy of this picture, made by the first draft
+        self._draft_note = self._ai_note = ""  # the two parts of the message line
         # Bumped whenever the picture changes: results of work for a picture left since are dropped.
         self._gen = 0
         # Loading has its own thread, so the next picture shows at full size straight away instead of
@@ -61,10 +116,14 @@ class EditorPage(QWidget):
         self._pool.setMaxThreadCount(1)
         self._loader = QThreadPool(self)
         self._loader.setMaxThreadCount(1)
+        self._draft_pool = QThreadPool(self)
+        self._draft_pool.setMaxThreadCount(1)
         self._emitter = make_emitter(self)
         self._emitter.done.connect(self._on_done)
         self._load_emitter = make_emitter(self)
         self._load_emitter.done.connect(self._on_loaded)
+        self._draft_emitter = make_emitter(self)
+        self._draft_emitter.done.connect(self._on_draft)
         self._debounce = QTimer(self, singleShot=True, interval=60, timeout=self._request)
 
         # top bar
@@ -318,9 +377,7 @@ class EditorPage(QWidget):
         self.message.setText("")
         self.title.setText(item.path.name)
         self.title.setToolTip(str(item.path))
-        self.counter.setText(f"{index + 1} / {total}")
-        self.prev_btn.setEnabled(index > 0)
-        self.next_btn.setEnabled(index < total - 1)
+        self.set_position(index, total)
         self._sync_controls()
         thumb = _pixmap(item.thumb) if item.thumb is not None else None
         self.view.set_shadow(None)
@@ -329,6 +386,12 @@ class EditorPage(QWidget):
         self.view.set_busy(True)
         self._loader.start(FullLoad(item, self._load_emitter, (self._gen, item)))
         self.view.setFocus()
+
+    def set_position(self, index: int, total: int):
+        """The "i / total" counter and the Previous/Next buttons; also after pictures were added while open."""
+        self.counter.setText(f"{index + 1} / {total}")
+        self.prev_btn.setEnabled(index > 0)
+        self.next_btn.setEnabled(index < total - 1)
 
     def set_globals(self, globals_: dict, mode: str):
         self.globals = dict(globals_)
@@ -349,14 +412,19 @@ class EditorPage(QWidget):
         self._gen += 1
         self._running = False
         self._full = self._cache = None
+        self._draft_shown = self._draft_asked = self._basis = None
+        self._order, self._order_n, self._order_last = {}, 0, None
+        self._screen = {}  # a job still running writes into the old one
+        self._draft_note = self._ai_note = ""
         self._loader.clear()
         self._pool.clear()
+        self._draft_pool.clear()
 
     def shutdown(self):
         """Stop background work before the window goes away."""
         self.close_image()
         self._debounce.stop()
-        for pool in (self._loader, self._pool):
+        for pool in (self._loader, self._pool, self._draft_pool):
             pool.clear()
             pool.waitForDone()
 
@@ -408,18 +476,65 @@ class EditorPage(QWidget):
     def _request(self):
         if self.item is None or self._full is None:
             return
+        key = self._wanted()
+        if key != self._order_last:  # asked for again after others counts as new
+            self._order_n += 1
+            self._order[key] = self._order_n
+            self._order_last = key
+        self._request_draft(key)  # also while the full-size job runs: the latest values show soonest
         if self._running:
             return  # _on_done asks again with the latest values
-        key = self._wanted()
         if key == self._shown_key:
             self.view.set_busy(False)
             return
         self._running = True
         self.view.set_busy(True)
         if key[1] == BEST:
-            self.message.setText("AI is working… a few seconds")
+            self._show_ai_busy()
+            if ai_jpeg.device() is None:  # the model is still loading: look again once it knows its device
+                QTimer.singleShot(1000, self._refresh_ai_busy)
         self._pool.start(Process((self._gen, key), self._full, dict(key[0]), key[1], self._emitter, key[2],
                                  self._cache))
+
+    def _request_draft(self, key):
+        """A quick draft of `key` from the screen-sized copy, unless the full result for it is on screen, a draft
+        for it was asked for already, nothing would change, or the picture is small enough to be as quick."""
+        if key == self._shown_key or key == self._draft_asked or (is_noop(dict(key[0])) and key[2] is None):
+            return
+        if max(self._full.shape[:2]) <= DRAFT_SIDE:
+            return
+        if not self._truer(dict(key[0]), key):
+            return
+        self._draft_asked = key
+        self._draft_pool.clear()  # drafts waiting for an older key are of no use now
+        self._draft_pool.start(DraftProcess((self._gen, key), self._full, self._screen, dict(key[0]), key[1],
+                                            key[2], self._draft_emitter))
+
+    def _truer(self, settings: dict, key) -> bool:
+        """Whether a draft would show something truer than what is on screen. A draft leaves out the JPEG clean-up
+        and Detail, so it must not replace a full result that has them, nor stand in for them (the unprocessed
+        picture): before any result, only color noise or shadow areas make it worth showing; after one, only
+        when just those two changed and the result on screen had no JPEG clean-up or Detail to lose."""
+        if self._basis is None:
+            return bool(settings.get("color", 0) or key[2] is not None)
+        old = dict(self._basis[0])
+        same = all(settings.get(k, 0) == old.get(k, 0) for k in set(settings) | set(old) if k != "color")
+        return same and key[1] == self._basis[1] and not old.get("jpeg", 0) and not old.get("detail", 0)
+
+    def _show_message(self):
+        self.message.setText(" ".join(t for t in (self._draft_note, self._ai_note) if t))
+
+    def _show_ai_busy(self):
+        # On the CPU (no CUDA) a picture takes minutes, not seconds: say so, or it looks stuck.
+        warning = cpu_warning()
+        self._ai_note = f"AI is working… {warning}" if warning else "AI is working… a few seconds"
+        self._show_message()
+
+    def _refresh_ai_busy(self):
+        if self._running and self.mode == BEST and ai_jpeg.device() is None:
+            QTimer.singleShot(1000, self._refresh_ai_busy)  # still loading
+        if self._running and self._ai_note:
+            self._show_ai_busy()
 
     def _on_loaded(self, key, result):
         gen, _item = key
@@ -434,20 +549,50 @@ class EditorPage(QWidget):
         self.view.set_busy(True)
         self._request()
 
+    def _on_draft(self, key, result):
+        gen, drafted = key
+        if gen != self._gen or self.item is None or self._full is None or isinstance(result, Exception):
+            return  # a picture left since; or no draft: the full-size result comes anyway
+        if drafted != self._wanted() or drafted == self._shown_key:
+            return  # the settings moved on, or its full-size result is already on screen
+        if not self._truer(dict(drafted[0]), drafted):
+            return  # a full-size result with JPEG clean-up or Detail came in since: a draft would lose them
+        self._shown_key = None  # what's on screen is not the full-size result of any settings
+        self._draft_shown = drafted
+        self.view.set_processed(QPixmap.fromImage(result[0]))
+        self._draft_note = _draft_text(dict(drafted[0]))
+        self._show_message()
+
     def _on_done(self, key, result):
         gen, wanted = key
         if gen != self._gen:
             return  # for a picture left since; this one's own work is already queued or running
         self._running = False
+        self._ai_note = ""
         if self.item is not None and self._full is not None:
             if isinstance(result, Exception):
-                self.message.setText(f"Couldn't process: {result}")
-                self._shown_key = wanted  # don't retry the same failing settings in a loop
+                if wanted == self._wanted():
+                    if self._draft_shown is not None:
+                        # The draft on screen may be of other settings (the user went back to these while it
+                        # showed): don't leave it there as if it were these settings' result.
+                        self.view.set_processed(None)
+                    self._draft_shown = None
+                    self._draft_note = ""
+                    self.message.setText(f"Couldn't process: {result}")
+                    self._shown_key = wanted  # don't retry the same failing settings in a loop
+                # else: settings the user has left since failed; what is shown for the current ones stays, and
+                # their own job starts below
             else:
                 image, self._cache = result
-                self.message.setText("")
-                self._shown_key = wanted
-                self.view.set_processed(QPixmap.fromImage(image))
+                if self._draft_shown is not None and self._draft_shown != wanted \
+                        and self._order.get(self._draft_shown, 0) > self._order.get(wanted, 0):
+                    self._show_message()  # the draft on screen is for settings asked for after this result's
+                else:
+                    self._draft_shown = None
+                    self._draft_note = ""
+                    self._show_message()
+                    self._shown_key = self._basis = wanted
+                    self.view.set_processed(QPixmap.fromImage(image))
         self._request()
         if self.item is not None and self._shown_key == self._wanted():
             self.view.set_busy(False)

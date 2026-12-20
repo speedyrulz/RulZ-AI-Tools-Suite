@@ -7,16 +7,19 @@ import { applies, cloudLabel, ModeController } from '../lib/mode'
 import { isNative } from '../lib/native'
 import { link } from '../lib/remote'
 import { useLink } from '../stores/link'
+import { useProject } from '../stores/project'
 import { Badge, Button } from './ui'
 
 export function ModeLine({ mode, modelId }: { mode: PhoneMode; modelId: string | null }) {
   const computer = useLink((s) => s.currentId)
   const state = useLink((s) => s.state)
+  // The project comes from the phone's copy: the computer has not opened it, and the model is none of its business yet. Nothing is asked.
+  const fromCopy = useProject((s) => s.fromCopy)
   const [, render] = useReducer((n: number) => n + 1, 0)
   // A controller belongs to this mounted screen and this exact connection target.
   const controller = useModeController(computer, mode, modelId, render)
   useEffect(() => {
-    if (!controller || state.kind !== 'connected') { controller?.invalidate(); return }
+    if (!controller || state.kind !== 'connected' || fromCopy) { controller?.invalidate(); return }
     controller.reconnect()
     let visible = document.visibilityState !== 'hidden'
     let disposed = false
@@ -48,9 +51,9 @@ export function ModeLine({ mode, modelId }: { mode: PhoneMode; modelId: string |
     const offAdventure = link.on('adventure:job', (job) => { if (visible && ['done', 'error', 'stopped'].includes(job.status)) tick() })
     if (visible) { tick(); startTimer() }
     return () => { disposed = true; controller.invalidate(); if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', onVisibility); removeNative?.(); offWriting(); offAdventure() }
-  }, [controller, state.kind])
+  }, [controller, state.kind, fromCopy])
   const info = controller?.info
-  if (!controller || !info || !info.modelId) return null
+  if (!controller || !info || !info.modelId || fromCopy) return null
   const details = applies(info)
   return <div className="shrink-0 space-y-2 border-b border-border bg-panel px-4 py-2 text-[12px] text-muted">
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="min-w-0 break-words">{info.name}</span>{info.cloud && <Badge><Cloud size={12} /> {cloudLabel(info)}</Badge>}{info.rental && <Badge><Cloud size={12} /> Rental</Badge>}{info.rental && info.rental.label === null && <span>Not loaded on a rental</span>}{info.rental?.reconnecting && <span>Reconnecting</span>}{details && <span>{details}</span>}</div>

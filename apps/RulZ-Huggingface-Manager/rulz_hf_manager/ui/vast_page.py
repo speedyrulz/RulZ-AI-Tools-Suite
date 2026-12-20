@@ -17,7 +17,8 @@ from nicegui import run, ui
 from .. import config, hub, vast
 from ..jobs import Job
 from ..remote_agent import COMFY_DIRS
-from .common import browse_url, confirm, fmt_date, fmt_duration, frame, masked_hint, notify_error, notify_ok, prompt, run_job
+from .common import (OnceGuard, await_dialog, browse_url, confirm, delete_when_hidden, fmt_date, fmt_duration, frame,
+                     masked_hint, notify_error, notify_ok, on_switch_busy, prompt, run_job)
 
 # What the user collected to send together (lives as long as the app runs).
 BASKET: list[vast.Source] = []
@@ -30,6 +31,26 @@ STATE_LOOK = {
     'running': ('downloading', 'primary'), 'done': ('check_circle', 'positive'), 'error': ('error', 'negative'),
     'cancelled': ('block', 'grey'), 'stopped': ('pause_circle', 'warning'),
 }
+
+
+async def look_up_pasted(lines: list[str]) -> tuple[list, list[str]]:
+    """Look each pasted line up on the Hub, all at once (one round trip each, not one after the other). Returns the
+    sources found and the ``"line: error"`` texts of the lines that failed, both in the order of ``lines``."""
+    slots = asyncio.Semaphore(8)  # a huge paste must not fill NiceGUI's shared worker pool for everyone else
+
+    async def look_up(line: str):
+        async with slots:
+            return await run.io_bound(vast.source_from_text, line)
+    results = await asyncio.gather(*(look_up(line) for line in lines), return_exceptions=True)
+    added, bad = [], []
+    for line, result in zip(lines, results):
+        if isinstance(result, Exception):
+            bad.append(f'{line}: {result}')
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            added.append(result)
+    return added, bad
 
 
 async def gather_in(element: ui.element, *coros) -> list:
@@ -327,10 +348,12 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
                             hint='Created when the first file arrives.',
                             validation=lambda v: None if v and '/' not in v and v not in {'.', '..'}
                             else 'One folder name, without "/".')
-        if name:
+        if name and not dialog.is_deleted:  # the picker may have been closed while the name was asked
             await go(posixpath.join(state['path'], name))
 
     async def go(path: str) -> None:
+        if dialog.is_deleted:  # a late click, hidden toggle or the first timer after the picker was closed
+            return
         state['ticket'] += 1
         ticket = state['ticket']
         choose.disable()
@@ -341,13 +364,13 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
         try:
             r = await run.io_bound(lambda: vast.Remote(conn).call('ls', timeout=45, path=path, hidden=state['hidden']))
         except Exception as e:  # noqa: BLE001
-            if ticket == state['ticket']:
+            if ticket == state['ticket'] and not dialog.is_deleted:
                 listing.clear()
                 path_input.value = state['path']  # Choose still means the last folder that did open
                 choose.enable()
                 notify_vast_error(e)
             return
-        if ticket != state['ticket']:
+        if ticket != state['ticket'] or dialog.is_deleted:  # a newer go(), or the picker was closed meanwhile
             return
         choose.enable()
         state['path'] = r.get('path') or path
@@ -391,7 +414,7 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
                 ui.label(f'... and {len(files) - 300} more files').classes('text-xs rulz-muted p-2')
 
     ui.timer(0.05, lambda: go(state['path']), once=True)
-    return await dialog
+    return await await_dialog(dialog)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -412,6 +435,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Later', on_click=d.close).props('flat')
                 ui.button('Go to the vast.ai page', icon='dns', on_click=lambda: ui.navigate.to('/vast'))
+        delete_when_hidden(d)
         d.open()
         return
 
@@ -477,7 +501,11 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             start_btn = ui.button('Send', icon='send', on_click=lambda: start())
             start_btn.disable()
 
+    # Work that outlives the dialog (a space check or a listing still running when it is closed) must not touch it
+    # once it is deleted: each such callback below starts with ``dialog.is_deleted``.
     def render_chips(info: dict | None) -> None:
+        if dialog.is_deleted:
+            return
         chips.clear()
         options: list[tuple[str, str]] = []
         for p in settings.vast_recent_dests[:4]:
@@ -502,10 +530,12 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
 
     async def browse() -> None:
         picked = await pick_vast_folder(dest.value or '/workspace', conn=conn)
-        if picked:
+        if picked and not dialog.is_deleted:  # Send may have been closed while the picker was open
             await set_dest(picked)
 
     async def check_space() -> None:
+        if dialog.is_deleted:
+            return
         replan()  # the example line shows the folder in the box, not the one before it was edited
         state['space_ticket'] = state.get('space_ticket', 0) + 1
         ticket = state['space_ticket']
@@ -516,10 +546,12 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         try:
             r = await run.io_bound(lambda: vast.Remote(conn).call('df', timeout=30, path=path))
         except Exception as e:  # noqa: BLE001
+            if dialog.is_deleted:
+                return
             if ticket == state['space_ticket'] and path == (dest.value or '').strip():
                 free_label.text = f'Could not check the space there: {error_text(e, vast.attached())}'
             return
-        if ticket != state['space_ticket'] or path != (dest.value or '').strip():
+        if dialog.is_deleted or ticket != state['space_ticket'] or path != (dest.value or '').strip():
             return
         state['free'] = r.get('free')
         free_label.text = (f'{hub.human_size(r["free"])} free there' if r.get('free') is not None else '') + \
@@ -530,6 +562,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
     dest.on('keydown.enter', check_space)
 
     def update_warning() -> None:
+        if dialog.is_deleted:
+            return
         plan: vast.Plan | None = state['plan']
         clashes = plan.collisions() if plan else []
         msgs = []
@@ -550,7 +584,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
                               and 'send_token' in state)
 
     def replan() -> None:
-        if len(state['listed']) < len(sources):
+        if dialog.is_deleted or len(state['listed']) < len(sources):
             return
         try:
             plan = vast.build_plan(sources, layout.value, vast.split_patterns(include.value),
@@ -605,9 +639,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             return
         vast.remember_destination(path)
         follow_job(st['id'], f'To vast.ai: {title}', conn)
+        state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
         dialog.submit(True)
-        if on_started:
-            on_started()
 
     async def load() -> None:
         async def info() -> None:
@@ -617,7 +650,10 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             try:
                 state['info'] = await instance_info(force=True, conn=conn)
             except Exception as e:  # noqa: BLE001
-                inst_note.text = f'(not reachable: {error_text(e, vast.attached())})'
+                if not dialog.is_deleted:
+                    inst_note.text = f'(not reachable: {error_text(e, vast.attached())})'
+                return
+            if dialog.is_deleted:
                 return
             i = state['info'] or {}
             ws = i.get('workspace') or i.get('home_disk') or {}
@@ -634,6 +670,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             # All sources at once: a transfer list of ten repos is ten Hub listings, not ten in a row.
             results = await asyncio.gather(*(run.io_bound(vast.list_source_files, s) for s in sources),
                                            return_exceptions=True)
+            if dialog.is_deleted:
+                return
             for n, (s, r) in enumerate(zip(sources, results)):
                 if isinstance(r, BaseException):
                     summary.text = f'{s.repo_id}: {hub.friendly_error(r)}'
@@ -651,16 +689,22 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
                     needed, failed = await run.io_bound(vast.token_check, sources)
                 except Exception:  # noqa: BLE001
                     needed, failed = None, sources[0].repo_id
+            if dialog.is_deleted:
+                return
             state['send_token'] = have and needed is True
             token_label.text = vast.token_note(needed, failed, have_token=have)
             token_icon.name = 'key' if state['send_token'] else 'key_off'
             update_warning()
 
+        if dialog.is_deleted:  # closed within the first moments
+            return
         render_chips(None)
         await gather_in(chips, info(), files(), check_space(), token())
 
     ui.timer(0.05, load, once=True)
-    await dialog
+    await await_dialog(dialog)
+    if state.get('started') and on_started:
+        on_started()  # not from start(): that runs inside the dialog, and what it creates (a timer) dies with it
 
 
 def host_key_text(e: vast.HostKeyChanged, card: vast.Conn | None) -> str:
@@ -743,15 +787,21 @@ async def vast_page() -> None:
     # and the page's start, change it; the transfer list and the command prompt belong to it. Another tab attaching a
     # different instance does not move them (they say so instead).
     state: dict = {'instances': [], 'jobs': [], 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
+    once = OnceGuard()  # a double click on Connect, Test or Attach must connect (and ask) once
 
-    with frame('vast'):
-        ui.label('vast.ai').classes('rz-page-title')
-        ui.label('Send models and whole repos from Hugging Face straight to your vast.ai instance. The instance '
+    with frame('vast') as look:
+        new = look.new
+        intro = ('Send models and whole repos from Hugging Face straight to your vast.ai instance. The instance '
                  'downloads them itself, at datacenter speed: nothing passes through this computer, and transfers '
-                 'keep going when you close the app.').classes('text-sm rulz-muted -mt-2')
+                 'keep going when you close the app.')
+        if new:  # the new look: a page header; the attached instance goes under its line (below)
+            head_line, _intro, _actions = look.frame.head('vast.ai', intro)
+        else:
+            ui.label('vast.ai').classes('rz-page-title')
+            ui.label(intro).classes('text-sm rulz-muted -mt-2')
 
         # ------------------------------------------------------------------ instance
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as instance_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('dns').classes('rz-sec-icon')
                 ui.label('Instance').classes('rz-title')
@@ -768,7 +818,7 @@ async def vast_page() -> None:
                 with ui.row().classes('w-full items-center gap-2 no-wrap'):
                     ssh_input = ui.input(placeholder='ssh -p 12345 root@ssh4.vast.ai -L 8080:localhost:8080') \
                         .props('outlined dense').classes('flex-1 rulz-mono')
-                    ui.button('Connect', icon='link', on_click=lambda: attach_manual())
+                    ui.button('Connect', icon='link', on_click=lambda: once.run('connect', attach_manual, grace=0))
             with ui.expansion('vast.ai API key and ssh key', icon='key').classes('w-full rz-box').props('dense'):
                 key_note = ui.label().classes('text-xs rulz-muted')
                 with ui.row().classes('w-full items-center gap-2 no-wrap'):
@@ -789,7 +839,7 @@ async def vast_page() -> None:
                     .classes('text-xs rulz-muted')
 
         # ------------------------------------------------------------------ command prompt
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as prompt_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('terminal').classes('rz-sec-icon')
                 ui.label('Command prompt').classes('rz-title')
@@ -824,7 +874,7 @@ async def vast_page() -> None:
                                       '{ e.preventDefault(); emit(e.key); } }')
 
         # ------------------------------------------------------------------ pick
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as pick_card:
             with ui.row().classes('items-center gap-3 no-wrap'):
                 ui.icon('playlist_add').classes('rz-sec-icon')
                 ui.label('Pick what to send').classes('rz-title')
@@ -850,7 +900,7 @@ async def vast_page() -> None:
             results = ui.column().classes('w-full gap-0')
 
         # ------------------------------------------------------------------ basket
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as basket_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('shopping_basket').classes('rz-sec-icon')
                 ui.label('Transfer list').classes('rz-title')
@@ -861,7 +911,7 @@ async def vast_page() -> None:
             basket_box = ui.column().classes('w-full gap-1')
 
         # ------------------------------------------------------------------ remote jobs
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as jobs_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('downloading').classes('rz-sec-icon')
                 ui.label('Transfers on the instance').classes('rz-title')
@@ -874,6 +924,27 @@ async def vast_page() -> None:
                                   lambda st: cancel(st), lambda st, with_token=None: retry(st, with_token),
                                   lambda st: forget(st))
 
+        if new:  # the new look: the instance in the header, and three view tabs instead of one long page
+            attached_box.move(head_line)
+            attached_box.classes('rz-attached')
+            view = 'send' if vast.attached() else 'connection'
+            counts = look.frame.view_tabs([('send', 'Send'), ('prompt', 'Command prompt'), ('connection', 'Connection')],
+                                          view, lambda k: panels.set_value(k), 'vast.ai')
+            with ui.tab_panels(value=view, animated=False).classes('w-full rz-panels') as panels:
+                for key, page_cards in (('send', (pick_card, basket_card, jobs_card)), ('prompt', (prompt_card,)),
+                                        ('connection', (instance_card,))):
+                    with ui.tab_panel(key).classes('p-0 gap-4') as tab:
+                        pass
+                    for c in page_cards:
+                        c.move(tab)
+
+            def show_count() -> None:
+                n = len(BASKET)
+                counts['send'].set_text(str(n) if n else '')
+                counts['send'].set_visibility(n > 0)
+            show_count()
+            ui.timer(1.0, show_count)
+
     # ======================================================================== instance
     def render_attached(conn: vast.Conn | None, info: dict | None = None, error: str = '',
                         host_key_changed: bool = False) -> None:
@@ -885,7 +956,8 @@ async def vast_page() -> None:
             if not conn:
                 with ui.row().classes('w-full items-center gap-2 rz-banner info no-wrap'):
                     ui.icon('link_off')
-                    ui.label('No instance attached. Pick a running one below.')
+                    ui.label('No instance attached. Pick a running one under Connection.' if new
+                             else 'No instance attached. Pick a running one below.')
                 return
             with ui.row().classes('w-full items-center gap-3 rz-box p-3'):
                 ui.icon('check_circle' if not error else 'error', color='positive' if not error else 'negative',
@@ -905,7 +977,8 @@ async def vast_page() -> None:
                     ui.button("Forget this host's key", icon='key_off', on_click=lambda: forget_host_key(conn)) \
                         .props('flat no-caps color=negative') \
                         .tooltip('Delete the host key saved for this instance, so ssh accepts the one it shows now')
-                ui.button('Test', icon='network_check', on_click=lambda: test_attached()).props('flat no-caps')
+                ui.button('Test', icon='network_check', on_click=lambda: once.run('test', test_attached, grace=0)) \
+                    .props('flat no-caps')
                 ui.button('Browse files', icon='folder_open', on_click=lambda: pick_vast_folder(
                     '/workspace', 'Files on the instance', conn=conn)).props('flat no-caps')
                 ui.button('Detach', icon='link_off', on_click=lambda: detach()).props('flat no-caps')
@@ -1011,7 +1084,9 @@ async def vast_page() -> None:
                     if conn and conn.instance_id == inst.id:
                         ui.badge('attached', color='positive')
                     else:
-                        b = ui.button('Attach', icon='link', on_click=lambda i=inst: attach(i)).props('no-caps')
+                        b = ui.button('Attach', icon='link',
+                                      on_click=lambda i=inst: once.run(('attach', i.id), lambda: attach(i), grace=0)) \
+                            .props('no-caps')
                         b.set_enabled(inst.running)
 
     async def load_instances() -> None:
@@ -1105,12 +1180,7 @@ async def vast_page() -> None:
         lines = [x.strip() for x in (paste.value or '').splitlines() if x.strip()]
         if not lines:
             return
-        added, bad = [], []
-        for line in lines:
-            try:
-                added.append(await run.io_bound(vast.source_from_text, line))
-            except Exception as e:  # noqa: BLE001
-                bad.append(f'{line}: {e}')
+        added, bad = await look_up_pasted(lines)
         if added:
             add_to_basket(added)
             render_basket()
@@ -1221,7 +1291,9 @@ async def vast_page() -> None:
             render_jobs(note=note)
         return bool(note)
 
-    async def load_jobs() -> None:
+    async def load_jobs(shared: bool = False) -> None:
+        """``shared``: the 5 s timer's refresh, which may reuse what another tab of this instance just fetched. Every
+        refresh a person or an action asks for makes its own call."""
         state['jobs_ticket'] += 1
         ticket = state['jobs_ticket']
         if attached_elsewhere_shown():
@@ -1241,7 +1313,7 @@ async def vast_page() -> None:
         state['jobs_conn'] = conn
         state['jobs_inflight'] = ticket  # the newest request; an older one still hanging does not count
         try:
-            r = await run.io_bound(lambda: vast.Remote(conn).call('jobs', timeout=45))
+            r = await run.io_bound(lambda: vast.shared_jobs(conn, fresh=not shared))
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
                 state['jobs'] = r.get('jobs', [])
                 render_jobs()
@@ -1469,7 +1541,7 @@ async def vast_page() -> None:
         if state.get('jobs_inflight') is not None and state['jobs_inflight'] == state['jobs_ticket']:
             return  # a slow instance: do not stack a new ssh call every 5 s behind the one still running
         if any(j.get('state') in ACTIVE_STATES for j in state['jobs']):
-            await load_jobs()
+            await load_jobs(shared=True)
 
     async def init() -> None:
         render_key_box()
@@ -1488,6 +1560,8 @@ async def vast_page() -> None:
             threading.Thread(target=proc.stop, daemon=True).start()
 
     ui.context.client.on_delete(page_closed)
+    on_switch_busy(lambda: 'A command is running in the command prompt. Reloading the page stops it.'
+                   if shell['run'] is not None else '')
     ui.timer(0.01, init, once=True)
     ui.timer(5.0, auto_refresh)
     ui.timer(1.0, show_live)

@@ -15,6 +15,16 @@ if str(APP) not in sys.path:
 os.environ["RULZMUSIC_VAST_HOME"] = tempfile.mkdtemp(prefix="rulzmusic_vast_tests_")
 
 
+# job notes (rulz_events.py): none is written into the real %APPDATA%\RulZ AI Tools Suite\events; a test of notes sets
+# RULZ_EVENTS_DIR to a folder of its own
+os.environ["RULZ_EVENTS_DIR"] = ""
+
+
+@pytest.fixture(autouse=True)
+def _no_job_notes(monkeypatch):
+    monkeypatch.setenv("RULZ_EVENTS_DIR", "")
+
+
 @pytest.fixture(autouse=True)
 def _no_real_vast_or_hugging_face(tmp_path_factory, monkeypatch):
     """# Copied from RulZ AI Trainer's tests/conftest.py (MT: the key and state variable names of this app too).

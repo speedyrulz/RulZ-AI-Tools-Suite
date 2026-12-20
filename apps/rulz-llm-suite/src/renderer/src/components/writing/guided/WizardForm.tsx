@@ -289,7 +289,7 @@ export function WizardForm({ draftKey }: { draftKey: string }) {
 
           {isOverview && (
             <section className="space-y-4 rounded-xl border border-border bg-panel p-4" aria-label="Story settings">
-              <h3 className="text-[11px] font-semibold tracking-wide text-faint uppercase">Story settings</h3>
+              <h3 className="text-xs font-semibold text-faint">Story settings</h3>
               <Field label="Point of view and tense" hint="Sent with the style">
                 <Input aria-label="Point of view and tense" value={d.form.povTense} disabled={locked} placeholder="Close third, past tense" onChange={(e) => store.setForm(d.key, { povTense: e.target.value })} />
               </Field>

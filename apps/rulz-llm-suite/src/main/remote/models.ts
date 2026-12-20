@@ -11,8 +11,8 @@ export const REMOTE_FOLDER = 'vast.ai'
 
 // ---------- Validation ----------
 
-const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
-const REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/
+export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
+export const REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/
 
 /** A path inside a repo: no empty, `.` or `..` parts, no backslash or control characters. Returns it without a leading slash. */
 function cleanRepoPath(raw: unknown, what: string, required: boolean): string {
@@ -240,6 +240,7 @@ export function toModelEntry(def: RemoteModelDef, getModel: (id: string) => Mode
     files: [...src.files],
     sizeBytes: src.sizeBytes,
     mmproj: src.mmproj,
+    ...(src.ple ? { ple: src.ple } : {}),
     draft: src.draft,
     draftSidecar: src.draftSidecar,
     info: src.info,
@@ -250,7 +251,7 @@ export function toModelEntry(def: RemoteModelDef, getModel: (id: string) => Mode
 // ---------- Files ----------
 
 export interface RemoteFile {
-  role: 'main' | 'mmproj' | 'draft' | 'adapter'
+  role: 'main' | 'mmproj' | 'ple' | 'draft' | 'adapter'
   /** Name inside models/<slug>/ on the instance. */
   name: string
   /** A file on this PC to upload; null for a download. */
@@ -379,6 +380,7 @@ function buildFileList(def: RemoteModelDef, deps: FileListDeps, configs: (LoadCo
     const parts = model.files.length ? model.files : [model.path]
     for (const p of parts) local('main', p)
     if (model.mmproj) local('mmproj', model.mmproj.path, model.mmproj.sizeBytes || null)
+    if (model.ple) local('ple', model.ple.path, model.ple.sizeBytes || null)
     draftSource = model
   }
   // One config after another, the default first: a mode added later never takes a name the default's files already have.

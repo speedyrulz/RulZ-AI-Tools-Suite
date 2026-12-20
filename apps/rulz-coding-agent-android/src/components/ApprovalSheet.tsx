@@ -1,6 +1,7 @@
 import { ChevronDown, ShieldAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/format'
+import { firstLinePreview, moreLines } from '../lib/uiLogic'
 import { useWorkspace } from '../stores/workspace'
 import { Markdown } from './Markdown'
 import { Button, Sheet } from './ui'
@@ -35,6 +36,22 @@ export function createArming(onArmed: (armed: boolean) => void, ms = ARM_MS): { 
   }
 }
 
+type Decision = 'allow' | 'allow-task' | 'deny'
+
+/** The answers. A question that is asked every time (`once`) has no "Allow for this task": it would not apply. */
+export function ApprovalButtons({ once, armed, decide }: { once?: boolean; armed: boolean; decide: (decision: Decision) => void }) {
+  const dim = !armed && 'opacity-50'
+  return (
+    <div className="grid w-full grid-cols-2 gap-2">
+      <Button aria-disabled={!armed} className={cn(once && 'col-span-2', dim)} onClick={() => decide('deny')}>Don’t allow</Button>
+      {!once && <Button aria-disabled={!armed} className={cn(dim)} onClick={() => decide('allow-task')}>Allow for this task</Button>}
+      <Button variant="primary" size="lg" aria-disabled={!armed} className={cn('col-span-2', dim)} onClick={() => decide('allow')}>
+        Allow
+      </Button>
+    </div>
+  )
+}
+
 /** "Is this OK?" before a command or a risky step, answered from the phone. */
 export function ApprovalSheet() {
   const prompt = useWorkspace((s) => s.prompt)
@@ -55,10 +72,11 @@ export function ApprovalSheet() {
 
   const open = prompt?.kind === 'approval'
   const req = open ? prompt : null
-  const decide = (decision: 'allow' | 'allow-task' | 'deny'): void => {
+  const decide = (decision: Decision): void => {
     if (req && armedFor.current === req.id && arming.current?.isArmed()) void answer(req.id, { kind: 'approval', decision })
   }
-  const dim = !armed && 'opacity-50'
+  const preview = firstLinePreview(req?.detail)
+  const more = moreLines(req?.detail)
 
   return (
     <Sheet
@@ -67,21 +85,21 @@ export function ApprovalSheet() {
       onOpenChange={() => undefined}
       dismissable={false}
       title="Is this OK?"
-      footer={
-        <div className="grid w-full grid-cols-2 gap-2">
-          <Button aria-disabled={!armed} className={cn(dim)} onClick={() => decide('deny')}>Don’t allow</Button>
-          <Button aria-disabled={!armed} className={cn(dim)} onClick={() => decide('allow-task')}>Allow for this task</Button>
-          <Button variant="primary" size="lg" aria-disabled={!armed} className={cn('col-span-2', dim)} onClick={() => decide('allow')}>
-            Allow
-          </Button>
-        </div>
-      }
+      footer={<ApprovalButtons once={req?.once} armed={armed} decide={decide} />}
     >
       {req && (
         <div className="space-y-4 px-4 pb-4">
-          <p className="text-[17px] font-medium">{req.action}</p>
+          <div>
+            <p className="text-[17px] font-medium">{req.action}</p>
+            {!details && preview && <p className="mt-1 truncate font-mono text-[12px] text-muted">{preview}</p>}
+            {!details && preview && more > 0 && (
+              <p className="text-[12px] text-faint">
+                and {more} more {more === 1 ? 'line' : 'lines'}: open Show details to see all of it
+              </p>
+            )}
+          </div>
           {req.risk && (
-            <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[14px] text-warn">
+            <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[14px] text-warn-text">
               <ShieldAlert size={18} className="mt-px shrink-0" /> {req.risk}
             </p>
           )}

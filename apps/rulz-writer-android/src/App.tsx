@@ -6,6 +6,7 @@ import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
 import { isNative, onBackButton, onPairingLink, onResume } from './lib/native'
+import { CaptureOverlay, requestCaptureBack } from './pages/Capture'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
 import { Adventures, AdventureNew } from './pages/Adventures'
@@ -14,12 +15,17 @@ import { listenForAdventureChanges, useAdventure } from './stores/adventure'
 import { Settings } from './pages/Settings'
 import { leaveProject, Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
+import { openCapture, useCapture } from './stores/capture'
 import { isDarkTheme, useApp } from './stores/app'
-import { listenForFileChanges, resyncEditors, useEntry, useScene } from './stores/editor'
+import { afterConnect, initDraftSync } from './stores/draftSync'
+import { keepDraftsNow, listenForFileChanges, useEntry, useScene } from './stores/editor'
 import { listenForGuidedChanges, useGuided } from './stores/guided'
+import { useGoals } from './stores/goals'
+import { useChapterCheck } from './stores/chapterCheck'
 import { useInterview } from './stores/interview'
 import { anyJobRunning, useJobs } from './stores/jobs'
 import { useLink } from './stores/link'
+import { useOffline } from './stores/offline'
 import { listenForProjectChanges, useProject } from './stores/project'
 import { useUi } from './stores/ui'
 
@@ -34,35 +40,43 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useAlerts.getState().init()
   void useJobs.getState().init()
   void useInterview.getState().init()
+  void useCapture.getState().init()
+  void useGoals.getState().init()
+  void useChapterCheck.getState().init()
+  void useOffline.getState().init()
+  initDraftSync()
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()
   listenForGuidedChanges()
 
   // After every (re)connection: the computer let go of the project with the old connection, so open it again,
-  // then send what was typed while away and pick up what happened on the computer.
+  // then send what was typed while away (also in other projects) and pick up what happened on the computer.
   link.onState((s) => {
     if (s.kind !== 'connected') return
-    useApp.setState({ connectedOnce: true })
-    void (async () => {
+    useApp.setState({ connectedOnce: true, offline: false })
+    void useAdventure.getState().load()
+    void useAdventure.getState().refresh()
+    void afterConnect(async () => {
       const project = useProject.getState().state
-      void useAdventure.getState().load()
-      void useAdventure.getState().refresh()
-      if (project) {
-        await useProject.getState().reopen()
-        if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
-        await useJobs.getState().refresh(project.folder)
-        resyncEditors()
-      }
-    })()
+      if (!project) return
+      if (useUi.getState().tab === 'guided') void useGuided.getState().refresh()
+      await useJobs.getState().refresh(project.folder)
+    })
   })
   let active = true
   const updateBackoff = (): void => {
     link.backgroundIdle = !active && !anyJobRunning(useJobs.getState().jobs)
   }
   useJobs.subscribe(updateBackoff)
-  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => { active = isActive; updateBackoff() })
-  else document.addEventListener('visibilitychange', () => { active = document.visibilityState === 'visible'; updateBackoff() })
+  const setActive = (now: boolean): void => {
+    active = now
+    updateBackoff()
+    // The phone may close the app in the background: what was typed is written before that.
+    if (!now) void keepDraftsNow()
+  }
+  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
+  else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))
   onResume(() => {
     active = true
     updateBackoff()
@@ -71,10 +85,20 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   onPairingLink((url) => {
     // A tapped notification (rulzwriter://open/...): the app is already where the job is.
     if (/^rulzwriter:\/\/open\b/i.test(url)) return
+    // The "Quick note" shortcut: the capture layer, over whatever is on screen.
+    if (/^rulzwriter:\/\/capture\b/i.test(url)) {
+      openCapture()
+      return
+    }
     const parsed = parsePairingLink(url)
     if (parsed) askToPair(parsed)
   })
   onBackButton(() => {
+    // The quick note layer is on top of everything (sheets included): Back closes it first, asking when text would be lost.
+    if (useUi.getState().captureOpen) {
+      requestCaptureBack()
+      return true
+    }
     if (document.querySelector('[role="dialog"]')) {
       // The conflict sheet needs an answer; the back button must not skip it.
       if (useScene.getState().buffer?.conflict || useEntry.getState().buffer?.conflict) return true
@@ -82,6 +106,11 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
       return true
     }
     const ui = useUi.getState()
+    // Focus mode ends first; the back button does nothing else this time.
+    if (ui.focus) {
+      ui.setFocus(false)
+      return true
+    }
     if (ui.view === 'projects') return false
     if (ui.view === 'adventure-play') useAdventure.getState().close()
     if (ui.view === 'workspace') {
@@ -100,7 +129,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
 export function App() {
   const loaded = useLink((s) => s.loaded)
   const currentId = useLink((s) => s.currentId)
-  const ready = useApp((s) => s.connectedOnce)
+  // "Work offline": the same pages without the computer, from the copies on this phone.
+  const ready = useApp((s) => s.connectedOnce || s.offline)
   const theme = useApp((s) => s.theme)
   const view = useUi((s) => s.view)
   const project = useProject((s) => s.state)
@@ -111,14 +141,15 @@ export function App() {
 
   // A different computer starts from a clean slate.
   useEffect(() => {
-    useApp.setState({ connectedOnce: false })
+    useApp.setState({ connectedOnce: false, offline: false })
     useScene.getState().drop()
     useEntry.getState().drop()
-    useProject.setState({ state: null, projects: [], trash: [] })
+    useProject.getState().reset()
     useJobs.getState().clear()
     useAdventure.getState().close()
     useGuided.getState().reset()
-    useUi.setState({ view: 'projects', sceneId: null })
+    // The quick note layer stays open: a shared note may arrive before the computer has been found.
+    useUi.setState({ view: 'projects', sceneId: null, focus: false })
   }, [currentId])
 
   let page
@@ -135,6 +166,8 @@ export function App() {
   return (
     <>
       {page}
+      {/* Over the page (and any open sheet): works without the computer, the note waits on the phone. */}
+      {loaded && <CaptureOverlay />}
       {ready && currentId && <LinkBanner />}
       <Sheet
         open={!!pairing}

@@ -47,6 +47,7 @@ from .security import ApiError, is_local_viewer, local_only, register_local_only
 from .testroutes import START_KEY_RE, StartKeys
 
 FRESH_READ_GAP = 5.0  # seconds between two forced account reads (GET /vast/instances?fresh=1)
+LEFT_AFTER = 120.0  # seconds in the Fleet before an account read that does not list an instance says it has left
 
 BASE = "/vast"
 ANSWERS_KEPT_FOR = 24 * 3600.0  # seconds a kept rent / start / destroy answer is never dropped
@@ -112,6 +113,18 @@ def fingerprint(*parts) -> str:
 def rent_mark(khash: str) -> str:
     """What a rent's note carries so its intent and its rental are found by the press that made them."""
     return f"new UI rent {khash[:12]}"
+
+
+def boot_module():
+    """scripts/vast/rulz_boot.py (the boot timer's texts: the only copies, docs/vast-send-contract.md section 14), or
+    None when it cannot be loaded; the dialogs then say nothing about the timer."""
+    try:
+        V.mk()  # (puts scripts/vast on sys.path)
+        import rulz_boot
+
+        return rulz_boot
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # ---------------------------------------------------------------- small stores
@@ -672,7 +685,9 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
         """Every instance of the account (the watch's last read) joined with the Fleet's view of it (state, current
         run, RulZ AI Trainer version), its machine's mark, an open stop and the actions this browser may take.
         `?fresh=1` first reads the account now (a page waiting for a new rental); at most one such read per
-        FRESH_READ_GAP seconds for the whole server, any other call is answered from the last read."""
+        FRESH_READ_GAP seconds for the whole server, any other call is answered from the last read.
+        An instance the Fleet holds and the account's list does not is `on_account: false`; `left_account` says the
+        list can be believed on that (a whole read with no error, LEFT_AFTER seconds or more after it joined)."""
         local = is_local_viewer(request)
         try:
             m = market(need_key=False)
@@ -715,13 +730,20 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
             view = V.instance_row(row)
             out.append(instance_entry(view, lines.get(iid), local, stopping, ignored, favorites, sends.get(iid),
                                       jobs.get(iid)))
+        # A Fleet line that is not in the account's list has LEFT the account only when that list is a whole read with
+        # no error, made well after the line joined the Fleet: with no key, before the first read, after a failed one
+        # or for an instance rented a moment ago, the list simply does not say.
+        read_at = V.num(snap.get("at")) or 0.0
+        whole_read = (bool(snap.get("key")) and isinstance(snap.get("account"), dict) and not snap.get("error")
+                      and read_at > 0)
         for iid, line in sorted(lines.items()):  # in the Fleet, not (or no longer) on the account
             if iid in seen:
                 continue
+            left = whole_read and (V.num(line.get("added")) or 0.0) + LEFT_AFTER < read_at
             view = {"id": iid, "label": V.safe_text(line.get("label") or "", 120), "status": "not on the account",
                     "gpu_name": V.safe_text(line.get("gpu") or "", 80), "dph_total": V.money(line.get("dph")),
                     "billing": False, "up": False, "stopped": False, "ours": False, "machine_id": None,
-                    "on_account": False}
+                    "on_account": False, "left_account": left}
             out.append(instance_entry(view, line, local, stopping, ignored, favorites, sends.get(iid),
                                       jobs.get(iid)))
         return reply({"available": True, "local": local, "key": has_key(), "read_at": V.num(snap.get("at")) or None,
@@ -735,6 +757,7 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
         fl_view = V.fleet_line(line)
         mid = view.get("machine_id")
         view.setdefault("on_account", True)
+        view.setdefault("left_account", False)
         view.update({
             "in_fleet": fl_view is not None, "fleet": fl_view,
             "mark": V.machine_mark(mid, ignored, favorites),
@@ -928,8 +951,9 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
 
     @api.post(BASE + "/instances/{iid}/fleet-remove")
     def api_fleet_remove(iid: str, body=Depends(json_body)) -> Response:
-        """Take an instance out of the Fleet ({"confirm": true}; Fleet.remove_instance): its runs stay on record,
-        discovery leaves it out from then on, nothing on vast.ai changes."""
+        """Take an instance out of the Fleet ({"confirm": true}; Fleet.remove_instance): its runs stay on record (one
+        still going there is closed as lost: nothing looks at it any more), discovery leaves it out from then on,
+        nothing on vast.ai changes."""
         n = iid_of(iid)
         b = as_dict(body)
         need_confirm(b, "remove the instance from the Fleet")
@@ -1315,7 +1339,8 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
                       "template": (chosen.get("hash_id") or "builtin") if chosen else "builtin",
                       "templates_error": terror or None, "intents": intents, "blocked": blocked,
                       "can_rent": not blocked, "local": local,
-                      "billing_note": "It keeps billing until you stop or destroy it."})
+                      "billing_note": "It keeps billing until you stop or destroy it.",
+                      "no_timer_note": getattr(boot_module(), "LEAVE_TEXT", None)})  # (a rent here has no run: no timer)
 
     def find_by_mark(m, khash: str) -> tuple[str, dict] | None:
         mark = rent_mark(khash)

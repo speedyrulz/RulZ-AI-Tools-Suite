@@ -41,8 +41,7 @@ You need Python 3.12 and an NVIDIA GPU. Setup downloads about 4 GB. Git is optio
 for a llama.cpp folder you name in **Settings**, or the one RulZ LLM Suite already has. Base models come from Hugging
 Face the first time a run needs them (Qwen3-8B is about 16 GB), or from a folder on your disk.
 
-The WebUI opens at `http://localhost:7890`. Closing its console window stops the WebUI; a training run keeps going in
-its own process, and the WebUI picks it up again when you start it.
+The WebUI opens at `http://localhost:7890`. It runs with a system tray icon and no console window: right-click the icon for Open in browser, Open log and Quit. Quit asks first while a job is running, because it ends that job. To run it in a console window as before, start it with `run_webui.bat --console` or turn on **Show console window** for it in the launcher. The log is in `logs\webui.log`.
 
 ## A first LoRA
 
@@ -59,6 +58,10 @@ its own process, and the WebUI picks it up again when you start it.
    puts the adapter where RulZ LLM Suite loads models from.
 
 Training writes its own export at the end of a run, so step 4 is only needed to export another checkpoint.
+
+When a training run that this WebUI is watching ends (done or failed; not a stopped one, not one under a minute), the app
+leaves a small job note, with no error text and no path, that the RulZ AI Tools Suite launcher shows as a Windows
+notification and in its news list. A run that ends after the WebUI was restarted leaves none.
 
 ## What it trains on
 

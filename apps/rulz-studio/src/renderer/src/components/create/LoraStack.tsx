@@ -18,6 +18,13 @@ import { useCreate } from '../../stores/create'
 import { Badge, Button, Card, Chip, IconButton, Input, NumberInput } from '../ui'
 import { useRecipe } from './useRecipe'
 
+/** A key handler that runs `cancel` on Escape (to cancel an edit or close a small panel). */
+export function onEscape(cancel: () => void): (e: { key: string }) => void {
+  return (e) => {
+    if (e.key === 'Escape') cancel()
+  }
+}
+
 function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | undefined; family: string }) {
   const setStrength = useCreate((s) => s.setStrength)
   const remove = useCreate((s) => s.removeLora)
@@ -105,7 +112,7 @@ function LoraRow({ entry, info, family }: { entry: LoraEntry; info: LoraInfo | u
               if (e.key === 'Enter') {
                 setEditing(false)
                 void setWords(entry.file, parseWords(text))
-              }
+              } else onEscape(() => setEditing(false))(e)
             }}
           />
           <Button
@@ -136,7 +143,7 @@ function AddPanel({ onDone }: { onDone: () => void }) {
     [loras, search, stack]
   )
   return (
-    <div className="space-y-2 rounded-lg border border-border bg-sunken p-2">
+    <div className="space-y-2 rounded-lg border border-border bg-sunken p-2" onKeyDown={onEscape(onDone)}>
       <div className="relative">
         <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
         <Input

@@ -1,0 +1,502 @@
+"""Tests for mqo.optimize (pure Python port of the dashboard vram_target optimizer)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from mqo import optimize
+from mqo.optimize import assign, estimate, make_recipe
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def layer(name, saved, error, time_saved):
+    """Same shape as layer() in tests/dashboard_optimizer.test.js."""
+    return {"name": name, "block": "b", "kind": "other", "allowed": ["bf16", "int8_convrot", "nvfp4"],
+            "bytes": {"bf16": saved + 200, "int8_convrot": saved + 100, "nvfp4": 100},
+            "error": {"int8_convrot": {"rel_mse": 0}, "nvfp4": {"rel_mse": error}},
+            "time_ms": {"bf16": 30, "int8_convrot": 20, "nvfp4": 20 - time_saved}, "calls_per_step": 1}
+
+
+def small_report(layers, **extra):
+    r = {"schema": "mqo/1", "kind": "report", "model": {"name": "test", "sha256": "abc"},
+         "non_quantizable_bytes": 0, "baseline_step_ms": 1000, "layers": layers}
+    r.update(extra)
+    return r
+
+
+def generated():
+    return {"schema": "mqo/1", "kind": "report", "model": {"name": "test"}, "non_quantizable_bytes": 100,
+            "baseline_step_ms": 1000,
+            "layers": [{"name": f"l{i}", "allowed": ["bf16", "int8_convrot", "nvfp4"],
+                        "bytes": {"bf16": 2000 + i * 13, "int8_convrot": 1000 + i * 7, "nvfp4": 500 + i * 3},
+                        "error": {"int8_convrot": {"rel_mse": (i % 5) * 0.0001},
+                                  "nvfp4": {"rel_mse": 0.001 + (i * 17 % 37) * 0.0003}},
+                        "time_ms": {"bf16": 4, "int8_convrot": 2, "nvfp4": 1 + (i % 7) * 0.3},
+                        "calls_per_step": 1 + i % 3} for i in range(60)]}
+
+
+NODE_SCRIPT = r"""
+const fs = require('node:fs'), vm = require('node:vm');
+const html = fs.readFileSync(process.argv[2], 'utf8');
+const script = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace('  init();\n})();',
+  '  globalThis.api = { state, computeAssignments, computeEstimates, normalizeReport };\n})();');
+const elements = {};
+const document = { getElementById(id) { return elements[id] ||= { value: '', textContent: '', hidden: false, listeners: {}, addEventListener() {}, classList: { toggle() {} } }; }, querySelectorAll() { return []; } };
+const context = { document, window: { addEventListener() {} }, setTimeout() {}, console };
+vm.runInNewContext(script, context);
+const { state, computeAssignments, computeEstimates, normalizeReport } = context.api;
+const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const out = cases.map(c => {
+  const report = JSON.parse(JSON.stringify(c.report));
+  if (normalizeReport(report).error) return { error: true };
+  state.report = report; state.overrides = {}; state.mode = 'vram_target'; state.int8Threshold = 0.0018;
+  state.metric = c.metric || 'auto'; state.allowSyntheticNvfp4 = !!c.allow_synthetic;
+  state.vramTargetGb = c.target / 1e9; state.speedWeight = c.weight; state.isExample = false;
+  computeAssignments();
+  const est = computeEstimates();
+  return { target_bytes: state.vramTargetGb * 1e9, assignments: state.assignments, mixBytes: est.mixBytes,
+    bf16Bytes: est.bf16Bytes, sumRelMse: est.sumRelMse, sumModelMse: est.sumModelMse, metric: state.metricActive,
+    sum_model_mse5: Number(est.sumModelMse.toFixed(5)), stepMs: est.stepMs, counts: est.counts,
+    speed_weight: Number(state.effectiveSpeedWeight.toFixed(4)),
+    sum_rel_mse5: Number(est.sumRelMse.toFixed(5)), step_ms1: est.stepMs !== null ? Number(est.stepMs.toFixed(1)) : null };
+});
+fs.writeFileSync(process.argv[4], JSON.stringify(out));
+"""
+
+
+def random_report(seed):
+    rng = random.Random(seed)
+    n = rng.randint(1, 40)
+    quant = rng.choice([1, 3, 10])  # coarse values create ties
+    layers = []
+    for i in range(n):
+        allowed = ["bf16", "int8_convrot", "nvfp4"]
+        roll = rng.random()
+        if roll < .12:
+            allowed.remove("int8_convrot")
+        elif roll < .22:
+            allowed.remove("bf16")
+        elif roll < .28:
+            allowed.remove("nvfp4")
+        rng.shuffle(allowed)
+        bf = rng.randint(1, 50) * 1000 * quant
+        i8 = bf // 2 + rng.randint(0, 3) * 10
+        nv = bf // 4 + rng.randint(0, 3) * 10
+        if rng.random() < .1:
+            nv = i8 + rng.randint(0, 5)  # nvfp4 not smaller: not a candidate
+        err = {"int8_convrot": {"rel_mse": rng.randint(0, 5) * 0.0004},
+               "nvfp4": {"rel_mse": rng.randint(0, 8) * 0.0013 / quant}}
+        if rng.random() < .1:
+            del err["nvfp4"]
+        if rng.random() < .05:
+            err = {}
+        tm = {"bf16": rng.choice([4.0, 6.5, 8.0]), "int8_convrot": rng.choice([2.0, 3.25, 4.0]),
+              "nvfp4": rng.choice([1.0, 1.5, 2.0, 3.25, 5.0, 9.0])}
+        if rng.random() < .08:
+            del tm["nvfp4"]
+        t = tm if rng.random() > .04 else None
+        l = {"name": f"layer{i}", "allowed": allowed, "bytes": {"bf16": bf, "int8_convrot": i8, "nvfp4": nv},
+             "error": err, "time_ms": t}
+        if rng.random() < .8:
+            l["calls_per_step"] = rng.choice([1, 2, 3, 0.5])
+        if t is None:
+            del l["time_ms"]
+        layers.append(l)
+    r = {"schema": "mqo/1", "kind": "report", "model": {"name": "m"}, "layers": layers}
+    if rng.random() < .8:
+        r["non_quantizable_bytes"] = rng.randint(0, 5000)
+    if rng.random() < .9:
+        r["baseline_step_ms"] = rng.choice([500.0, 1000.0, 3.0])
+    return r
+
+
+def add_model_fields(report, seed):
+    """A copy of report with model_mse values and some made-up-input layers (own rng: random_report is unchanged)."""
+    rng = random.Random(seed + 10_000)
+    r = copy.deepcopy(report)
+    scale = rng.choice([0.05, 0.2, 1.0])
+    for l in r["layers"]:
+        for fmt in ("int8_convrot", "nvfp4"):
+            e = l["error"].get(fmt)
+            if e is not None and rng.random() < .85:
+                e["model_mse"] = rng.randint(0, 8) * 0.0007 * scale / (1 if fmt == "nvfp4" else 4)
+        if rng.random() < .2:
+            l["error_source"] = "synthetic"
+        elif rng.random() < .5:
+            l["error_source"] = "captured"
+    return r
+
+
+def model_report(rows):
+    """rows: (name, layer rel_mse of nvfp4, model_mse of nvfp4). Four-byte-equal layers, int8 errors 0."""
+    layers = []
+    for name, rel, model in rows:
+        l = layer(name, 1000, rel, 0)
+        l["error"]["int8_convrot"]["model_mse"] = 0
+        if model is not None:
+            l["error"]["nvfp4"]["model_mse"] = model
+        layers.append(l)
+    return small_report(layers)
+
+
+class OptimizeTests(unittest.TestCase):
+    # ---- cases from tests/dashboard_optimizer.test.js ----
+
+    def test_negative_costs_rank_by_cost_and_positive_moves_are_pruned(self):
+        r = small_report([layer("A", 1000, .01, 10), layer("B", 10, .01, 10), layer("F", 10, .5, -10)])
+        assert assign(r, 320, .5) == {"A": "nvfp4", "B": "int8_convrot", "F": "int8_convrot"}
+        r = small_report([layer("A", 10, .001, -.001), layer("B", 1000, .1, -10)])
+        assert assign(r, 210, .25) == {"A": "int8_convrot", "B": "nvfp4"}
+        assert assign(r, 210, 0) == {"A": "nvfp4", "B": "nvfp4"}
+
+    def test_weight_is_clamped_to_point_nine(self):
+        a, b = layer("A", 100, .01, 5), layer("B", 100, .01, 5)
+        a["allowed"] = ["bf16", "nvfp4"]
+        a["time_ms"].update(bf16=10, int8_convrot=30, nvfp4=15)
+        r = small_report([a, b])
+        assert assign(r, 1, 4) == assign(r, 1, 0.9)
+        assert make_recipe(r, target_bytes=1, speed_weight=4, output_name="o")["params"]["speed_weight"] == 0.9
+        assert make_recipe(r, target_bytes=1, speed_weight=-3, output_name="o")["params"]["speed_weight"] == 0.0
+        assert make_recipe(r, target_bytes=1, speed_weight=float("nan"), output_name="o")["params"]["speed_weight"] == 0.0
+
+    def test_start_format_uses_int8_then_bf16_then_first(self):
+        c = layer("C", 100, .01, 5)
+        c["allowed"] = ["bf16", "int8_convrot"]
+        a = layer("A", 100, .01, 5)
+        a["allowed"] = ["bf16", "nvfp4"]
+        n = layer("N", 100, .01, 5)
+        n["allowed"] = ["nvfp4"]
+        r = small_report([c, a, n])
+        out = assign(r, 10**9, 0)  # target already met: start formats only
+        assert out == {"C": "int8_convrot", "A": "bf16", "N": "nvfp4"}
+
+    def test_int8_not_allowed_moves_from_bf16(self):
+        a = layer("A", 100, .01, 5)
+        a["allowed"] = ["bf16", "nvfp4"]
+        r = small_report([a])
+        assert assign(r, 100, 0) == {"A": "nvfp4"}
+        assert assign(r, 10**6, 0) == {"A": "bf16"}
+
+    def test_bf16_not_allowed_layer(self):
+        a = layer("A", 100, .01, 5)
+        a["allowed"] = ["int8_convrot", "nvfp4"]
+        b = layer("B", 100, .01, 5)
+        b["allowed"] = ["nvfp4", "bf16", "nvfp4", "bogus"]  # dedupe, unknown dropped
+        r = small_report([a, b])
+        assert assign(r, 100, 0) == {"A": "nvfp4", "B": "nvfp4"}
+        assert assign(r, 10**6, 0) == {"A": "int8_convrot", "B": "bf16"}
+
+    def test_missing_timing_disables_speed(self):
+        r = generated()
+        del r["layers"][1]["time_ms"]["nvfp4"]
+        target = 60000
+        rec = make_recipe(r, target_bytes=target, speed_weight=0.5, output_name="o")
+        assert rec["params"]["speed_weight"] == 0.0
+        assert rec["layers"] == assign(r, target, 0)
+        r2 = generated()
+        for l in r2["layers"]:
+            l["time_ms"] = None
+        assert assign(r2, target, .5) == assign(r2, target, 0)
+        assert estimate(r2, assign(r2, target, 0))["step_ms"] is None
+
+    def test_missing_time_ms_key_and_null_time(self):
+        r = generated()
+        for l in r["layers"]:
+            del l["time_ms"]
+        e = estimate(r, assign(r, 60000, .25))
+        assert e["step_ms"] is None
+
+    def test_unreachable_target_gives_all_nvfp4_candidates(self):
+        r = generated()
+        out = assign(r, 1, 0)
+        assert set(out.values()) == {"nvfp4"}
+        out = assign(r, 1, .25)
+        assert set(out.values()) <= {"nvfp4", "int8_convrot"}
+
+    def test_target_already_met_changes_nothing(self):
+        out = assign(generated(), 10**12, .25)
+        assert set(out.values()) == {"int8_convrot"}
+
+    def test_ties_keep_report_order(self):
+        layers = [layer(n, 100, .01, 0) for n in "ABCDE"]
+        r = small_report(layers)
+        # each move saves 100 bytes (int8 200 -> nvfp4 100); total 1000, target 800 -> two moves
+        assert assign(r, 800, 0) == {"A": "nvfp4", "B": "nvfp4", "C": "int8_convrot", "D": "int8_convrot",
+                                     "E": "int8_convrot"}
+        # weight>0 with zero time saved everywhere: no usable time, weight is 0, same order
+        assert assign(r, 800, .5) == assign(r, 800, 0)
+
+    def test_missing_error_counts_as_zero(self):
+        a = layer("A", 100, .5, 1)
+        b = layer("B", 100, .5, 1)
+        del a["error"]
+        b["error"] = {"int8_convrot": {"rel_mse": 0}}
+        r = small_report([a, b])
+        assert assign(r, 399, 0) == {"A": "nvfp4", "B": "int8_convrot"}
+        assert estimate(r, {"A": "nvfp4", "B": "nvfp4"})["sum_rel_mse"] == 0.0
+
+    def test_default_calls_per_step_is_one(self):
+        r1 = generated()
+        r2 = copy.deepcopy(r1)
+        for l in r1["layers"]:
+            l["calls_per_step"] = 1
+        for l in r2["layers"]:
+            l.pop("calls_per_step")
+        assert assign(r1, 50000, .5) == assign(r2, 50000, .5)
+        r3 = copy.deepcopy(r1)
+        for l in r3["layers"]:
+            l["calls_per_step"] = "x"
+        assert assign(r1, 50000, .5) == assign(r3, 50000, .5)
+
+    # ---- estimate ----
+
+    def test_estimate_values(self):
+        r = small_report([layer("A", 1000, .01, 10), layer("B", 10, .02, 5)], non_quantizable_bytes=7)
+        a = {"A": "nvfp4", "B": "int8_convrot"}
+        e = estimate(r, a)
+        assert e["bytes"] == 7 + 100 + 110
+        assert e["bf16_bytes"] == 7 + 1200 + 210
+        assert e["sum_rel_mse"] == 0.01
+        assert e["step_ms"] == 1000 - ((30 - 10) + (30 - 20))
+        assert e["counts"] == {"bf16": 0, "int8_convrot": 1, "nvfp4": 1}
+
+    def test_estimate_nonpositive_step_is_none_and_no_baseline(self):
+        r = small_report([layer("A", 1000, .01, 10)], baseline_step_ms=0.01)
+        assert estimate(r, {"A": "nvfp4"})["step_ms"] is None
+        r = small_report([layer("A", 1000, .01, 10)])
+        del r["baseline_step_ms"]
+        assert estimate(r, {"A": "nvfp4"})["step_ms"] is None
+
+    def test_estimate_unassigned_layer_uses_first_allowed(self):
+        a = layer("A", 1000, .01, 10)
+        a["allowed"] = ["nvfp4", "bf16"]
+        r = small_report([a])
+        assert estimate(r, {})["bytes"] == 100
+
+    # ---- make_recipe ----
+
+    def test_make_recipe_shape(self):
+        r = generated()
+        rep = copy.deepcopy(r)
+        rec = make_recipe(r, target_bytes=60000, speed_weight=0.25, output_name="x.safetensors", report_sha256="deadbeef")
+        assert r == rep  # not mutated
+        assert list(rec) == ["schema", "kind", "report_sha256", "model", "mode", "params", "default_format",
+                             "layers", "output_name", "estimate"]
+        assert rec["schema"] == "mqo/1" and rec["kind"] == "recipe" and rec["mode"] == "vram_target"
+        assert rec["model"] == {"name": "test"}
+        assert rec["params"] == {"target_bytes": 60000, "speed_weight": 0.25, "metric": "layer",
+                                 "allow_synthetic_nvfp4": False}
+        assert "sum_model_mse" not in rec["estimate"]
+        assert rec["default_format"] == "bf16"
+        assert set(rec["layers"]) == {l["name"] for l in r["layers"]}
+        assert rec["output_name"] == "x.safetensors"
+        e = estimate(r, rec["layers"])
+        assert rec["estimate"]["bytes"] == e["bytes"]
+        assert rec["estimate"]["sum_rel_mse"] == round(e["sum_rel_mse"], 5)
+        json.dumps(rec)
+        assert "report_sha256" not in make_recipe(r, target_bytes=1, output_name="o")
+
+    def test_make_recipe_model_sha(self):
+        r = small_report([layer("A", 10, .01, 1)])
+        assert make_recipe(r, target_bytes=1, output_name="o")["model"] == {"name": "test", "sha256": "abc"}
+
+    def test_bad_target(self):
+        for bad in (0, -5, float("nan"), float("inf"), None, "9", True):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    make_recipe(generated(), target_bytes=bad, output_name="o")
+                with self.assertRaises(ValueError):
+                    assign(generated(), bad, .25)
+
+    def test_empty_and_malformed_layers(self):
+        for r in (small_report([]), {"layers": None}, {}, small_report([{"name": "", "allowed": ["bf16"]}])):
+            with self.assertRaises(ValueError):
+                make_recipe(r, target_bytes=1, output_name="o")
+        with self.assertRaises(ValueError):
+            make_recipe(small_report([layer("A", 1, 1, 1), layer("A", 1, 1, 1)]), target_bytes=1, output_name="o")
+
+    def test_layer_without_allowed_format(self):
+        for allowed in ([], ["fp8"], None):
+            l = layer("A", 10, .01, 1)
+            l["allowed"] = allowed
+            with self.assertRaises(ValueError):
+                make_recipe(small_report([l]), target_bytes=1, output_name="o")
+
+    def test_report_not_mutated(self):
+        r = generated()
+        r["layers"][0]["allowed"] = ["nvfp4", "nvfp4", "zzz", "bf16"]
+        rep = copy.deepcopy(r)
+        make_recipe(r, target_bytes=50000, output_name="o")
+        assert r == rep
+
+    def test_rounding_helpers(self):
+        assert optimize._to_fixed(0.25, 1) == 0.3  # JS toFixed rounds the exact tie up
+        assert optimize._to_fixed(0.125, 2) == 0.13
+        assert optimize._to_fixed(0.0000049999, 5) == 0.0
+        assert optimize._js_round(2.5) == 3
+        assert optimize._js_round(-2.5) == -2
+
+    # ---- error score (layer / model output) and made-up inputs ----
+
+    def test_metric_auto_layer_model(self):
+        # the layer score ranks A < B < C < D, the model score the other way round
+        r = model_report([("A", .01, .04), ("B", .02, .03), ("C", .03, .02), ("D", .04, .01)])
+        moved = lambda out: sorted(k for k, v in out.items() if v == "nvfp4")
+        assert moved(assign(r, 2400, 0)) == ["C", "D"]                          # auto = model
+        assert moved(assign(r, 2400, 0, metric="auto")) == ["C", "D"]
+        assert moved(assign(r, 2400, 0, metric="model")) == ["C", "D"]
+        assert moved(assign(r, 2400, 0, metric="layer")) == ["A", "B"]
+        plain = small_report([layer("A", 1000, .01, 0), layer("B", 1000, .02, 0), layer("C", 1000, .005, 0)])
+        assert assign(plain, 2400, 0) == assign(plain, 2400, 0, metric="layer")   # no model_mse: auto = layer
+        assert make_recipe(plain, target_bytes=2400, speed_weight=0, output_name="o")["params"]["metric"] == "layer"
+        for bad in ("Model", "", 5, "both"):
+            with self.assertRaises(ValueError):
+                assign(r, 2400, 0, metric=bad)
+            with self.assertRaises(ValueError):
+                make_recipe(r, target_bytes=2400, output_name="o", metric=bad)
+        assert assign(r, 2400, 0, metric=None) == assign(r, 2400, 0)
+
+    def test_model_score_needs_model_mse_for_nvfp4_and_start_format(self):
+        m = model_report([("M", .001, None), ("OK", .001, .01)])                   # M: no nvfp4 model score
+        n = model_report([("N", .001, .01)]).get("layers")[0]
+        del n["error"]["int8_convrot"]["model_mse"]                                # N: none for its start format (int8)
+        b = model_report([("B0", .001, .01)]).get("layers")[0]                    # B0: starts at bf16, no int8 allowed
+        b["allowed"] = ["bf16", "nvfp4"]
+        del b["error"]["int8_convrot"]
+        r = small_report(m["layers"] + [n, b])
+        assert assign(r, 1, 0) == {"M": "int8_convrot", "OK": "nvfp4", "N": "int8_convrot", "B0": "nvfp4"}
+        assert assign(r, 1, 0, metric="layer") == {k: "nvfp4" for k in ("M", "OK", "N", "B0")}
+        assert assign(r, 1, .5) == assign(r, 1, 0)  # equal times: no speed signal
+        rec = make_recipe(r, target_bytes=1, speed_weight=0, output_name="o")
+        assert rec["params"]["metric"] == "model" and rec["layers"] == assign(r, 1, 0)
+        # an explicit model on a report with no model_mse at all moves nothing
+        plain = small_report([layer("A", 1000, .01, 0), layer("B", 1000, .02, 0)])
+        assert set(assign(plain, 1, 0, metric="model").values()) == {"int8_convrot"}
+
+    def test_made_up_inputs_never_move_unless_allowed(self):
+        r = small_report([layer("A", 1000, .01, 0), layer("S", 1000, .001, 0), layer("B", 1000, .01, 0)])
+        r["layers"][1]["error_source"] = "synthetic"
+        assert assign(r, 1, 0) == {"A": "nvfp4", "S": "int8_convrot", "B": "nvfp4"}
+        assert assign(r, 1, 0, allow_synthetic_nvfp4=False) == assign(r, 1, 0)
+        assert set(assign(r, 1, 0, allow_synthetic_nvfp4=True).values()) == {"nvfp4"}
+        r["layers"][1]["error_source"] = "captured"
+        assert set(assign(r, 1, 0).values()) == {"nvfp4"}
+        for bad in ("false", 1, None):
+            with self.assertRaises(ValueError):
+                assign(r, 1, 0, allow_synthetic_nvfp4=bad)
+
+    def test_recipe_and_estimate_fields_for_the_model_score(self):
+        r = model_report([("A", .01, .04), ("B", .02, .03), ("C", .03, .02), ("D", .04, .01)])
+        rec = make_recipe(r, target_bytes=2400, speed_weight=0, output_name="o", allow_synthetic_nvfp4=True)
+        assert rec["params"] == {"target_bytes": 2400, "speed_weight": 0.0, "metric": "model", "allow_synthetic_nvfp4": True}
+        assert rec["estimate"]["sum_model_mse"] == 0.03       # C and D moved
+        assert rec["estimate"]["sum_rel_mse"] == 0.07         # the layer sum is always written
+        e = estimate(r, rec["layers"])
+        assert e["sum_model_mse"] == 0.02 + 0.01 and e["sum_rel_mse"] == 0.03 + 0.04
+        rec = make_recipe(r, target_bytes=2400, speed_weight=0, output_name="o", metric="layer")
+        assert rec["params"]["metric"] == "layer" and "sum_model_mse" not in rec["estimate"]
+        assert rec["estimate"]["sum_rel_mse"] == 0.03         # A and B moved
+        json.dumps(rec)
+
+    def test_old_reports_unchanged_by_the_new_rules(self):
+        for seed in range(25):
+            r = random_report(seed)
+            total = sum(l["bytes"]["bf16"] for l in r["layers"]) + r.get("non_quantizable_bytes", 0)
+            for frac in (0.6, 0.3, 0.01):
+                base = assign(r, int(total * frac), .25)
+                assert base == assign(r, int(total * frac), .25, metric="layer")
+                assert base == assign(r, int(total * frac), .25, metric="auto", allow_synthetic_nvfp4=False)
+                assert base == assign(r, int(total * frac), .25, allow_synthetic_nvfp4=True)  # nothing is made up
+
+    # ---- parity with the real dashboard script ----
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_parity_with_dashboard(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_path = Path(tmp.name)
+        script = tmp_path / "run.js"
+        script.write_text(NODE_SCRIPT, encoding="utf-8")
+        cases = []
+        for seed in range(40):
+            report = random_report(seed)
+            total = sum(l["bytes"]["bf16"] for l in report["layers"]) + report.get("non_quantizable_bytes", 0)
+            for weight in (0, 0.25, 0.5, 0.9):
+                for frac in (0.9, 0.6, 0.45, 0.3, 0.01):
+                    cases.append({"report": report, "weight": weight, "target": float(int(total * frac))})
+        # the new rules: model scores, made-up inputs, every metric choice
+        for seed in range(40):
+            report = add_model_fields(random_report(seed), seed)
+            total = sum(l["bytes"]["bf16"] for l in report["layers"]) + report.get("non_quantizable_bytes", 0)
+            for weight in (0, 0.5):
+                for frac in (0.6, 0.3, 0.01):
+                    for metric in ("auto", "layer", "model"):
+                        for allow in (False, True):
+                            cases.append({"report": report, "weight": weight, "target": float(int(total * frac)),
+                                          "metric": metric, "allow_synthetic": allow})
+        cases.append({"report": generated(), "weight": 0.25, "target": 60000.0})
+        cases.append({"report": generated(), "weight": 0.9, "target": 45000.0})
+        cases.append({"report": generated(), "weight": 0.0, "target": 45000.0})
+        (tmp_path / "in.json").write_text(json.dumps(cases), encoding="utf-8")
+        proc = subprocess.run(["node", str(script), str(ROOT / "dashboard" / "index.html"),
+                               str(tmp_path / "in.json"), str(tmp_path / "out.json")],
+                              capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, proc.stderr
+        js = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+        assert len(js) == len(cases)
+        moved_total = model_moved = synth_effect = noscore_effect = 0
+        for case, j in zip(cases, js):
+            kw = {"metric": case.get("metric", "auto"), "allow_synthetic_nvfp4": case.get("allow_synthetic", False)}
+            if j.get("error"):
+                with self.assertRaises(ValueError):
+                    assign(case["report"], case["target"], case["weight"], **kw)
+                continue
+            target = j["target_bytes"]  # (gb * 1e9) exactly as the dashboard computed it
+            got = assign(case["report"], target, case["weight"], **kw)
+            assert got == j["assignments"], (case["weight"], case["target"], kw)
+            assert list(got) == list(j["assignments"])
+            est = estimate(case["report"], got)
+            assert est["bytes"] == j["mixBytes"]
+            assert est["bf16_bytes"] == j["bf16Bytes"]
+            assert est["sum_rel_mse"] == j["sumRelMse"]
+            assert est["sum_model_mse"] == j["sumModelMse"]
+            assert est["step_ms"] == j["stepMs"]
+            assert est["counts"] == j["counts"]
+            rec = make_recipe(case["report"], target_bytes=target, speed_weight=case["weight"], output_name="o", **kw)
+            assert rec["layers"] == j["assignments"]
+            assert rec["params"]["speed_weight"] == j["speed_weight"]
+            assert rec["params"]["metric"] == j["metric"]
+            assert rec["params"]["allow_synthetic_nvfp4"] == kw["allow_synthetic_nvfp4"]
+            assert rec["estimate"]["sum_rel_mse"] == j["sum_rel_mse5"]
+            assert rec["estimate"]["step_ms"] == j["step_ms1"]
+            if j["metric"] == "model":
+                assert rec["estimate"]["sum_model_mse"] == j["sum_model_mse5"]
+            else:
+                assert "sum_model_mse" not in rec["estimate"]
+            n_moved = sum(1 for v in got.values() if v == "nvfp4")
+            moved_total += n_moved
+            if j["metric"] == "model":
+                model_moved += n_moved
+            if "metric" in case and not kw["allow_synthetic_nvfp4"]:
+                other = assign(case["report"], target, case["weight"], metric=kw["metric"], allow_synthetic_nvfp4=True)
+                synth_effect += other != got
+            if "metric" in case and j["metric"] == "model":
+                noscore_effect += got != assign(case["report"], target, case["weight"], metric="layer",
+                                                allow_synthetic_nvfp4=kw["allow_synthetic_nvfp4"])
+        assert moved_total > 0  # the cases do exercise moves
+        assert model_moved > 0 and synth_effect > 0 and noscore_effect > 0  # ... and the new rules change results
+
+
+if __name__ == "__main__":
+    unittest.main()

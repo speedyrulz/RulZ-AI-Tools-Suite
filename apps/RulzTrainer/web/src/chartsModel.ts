@@ -5,7 +5,8 @@ import { ema, probeRacer, type Pt } from './statusModel'
 import { clockPending, ClockSource, pickClock, remapPoints } from './xaxis'
 import type { XMode } from './xaxis'
 
-export type Tone = 'text' | 'muted' | 'faint' | 'warn' | 'ok'
+/** 'c1' and 'c2' are the guide's --chart-1 and --chart-2 (blue and orange): a run's own second and third line. */
+export type Tone = 'text' | 'muted' | 'faint' | 'warn' | 'ok' | 'c1' | 'c2'
 /** 'solid', 'dashed' and 'dotted' are ECharts' own; the others are Compare's run patterns (chartOptions.dashType). */
 export type Dash = 'solid' | 'dashed' | 'dotted' | 'long' | 'short' | 'dashdot' | 'longdashdot'
 
@@ -129,7 +130,7 @@ export function lossSpecs(st: RunStatusData | null, smoothing: number, mode: XMo
   const hideId = mode === 'time' && (unnumbered(st) || !!(st?.clock_racers && Object.keys(st.clock_racers as object).length))
   const specs: Spec[] = [
     { name: 'raw', data: raw, tone: 'faint', width: 1, label: 'loss' },
-    { name: 'smoothed', data: ema(raw, smoothing), tone: 'text', width: 2, label: 'loss' }
+    { name: 'smoothed', data: ema(raw, smoothing), tone: 'c1', width: 2.5, label: 'loss' }
   ]
   if (idRaw.length && !hideId) specs.push({ name: 'id loss (smoothed)', data: ema(idRaw, smoothing), tone: 'muted', width: 1.5, dash: 'dashed', yAxis: 1, label: 'id loss' })
   return specs
@@ -152,7 +153,7 @@ export function gradSpecs(st: RunStatusData | null, smoothing: number, mode: XMo
   const shown = mode === 'time' && unnumbered(st) ? [] : raw
   const specs: Spec[] = [
     { name: 'raw', data: shown, tone: 'faint', width: 1, label: 'gradient norm' },
-    { name: 'smoothed', data: ema(shown, smoothing), tone: 'text', width: 2, label: 'gradient norm' }
+    { name: 'smoothed', data: ema(shown, smoothing), tone: 'c1', width: 2.5, label: 'gradient norm' }
   ]
   const clip = st?.grad_clip
   if (finite(clip) && clip > 0 && shown.length) specs.push({ name: 'clip limit', data: [[shown[0][0], clip], [shown[shown.length - 1][0], clip]], tone: 'warn', width: 1, dash: 'dashed', flat: true })
@@ -232,12 +233,12 @@ export function likenessSpecs(st: RunStatusData | null, record: RunRecord | null
       const specs: Spec[] = [
         { name: 'face (probe)', data: probePts(rows, 'face_norm', 'face'), tone: 'faint', scatter: true, label: 'this run' },
         { name: 'body (probe)', data: probePts(rows, 'body_norm', 'body'), tone: 'faint', scatter: true, symbol: 'diamond', label: 'this run' },
-        { name: 'face', data: probePts(rows, 'face_norm_ema', 'face_ema'), tone: 'muted', width: 1.5, label: 'this run' },
-        { name: 'body', data: probePts(rows, 'body_norm_ema', 'body_ema'), tone: 'muted', width: 1.5, dash: 'dashed', label: 'this run' }
+        { name: 'face', data: probePts(rows, 'face_norm_ema', 'face_ema'), tone: 'c1', width: 2, label: 'this run' },
+        { name: 'body', data: probePts(rows, 'body_norm_ema', 'body_ema'), tone: 'c2', width: 2, dash: 'dashed', label: 'this run' }
       ]
       const gold = probePts(rows, 'gold_norm_ema', 'gold_ema')
       if (gold.length) specs.push({ name: 'gold face', data: gold, tone: 'ok', width: 1.5, dash: 'dashed', label: 'this run' })
-      specs.push({ name: 'combined', data: combined, tone: 'text', width: 2.5, dots: combined.length <= 60, ring: bestRing ? best : null, label: 'this run' })
+      specs.push({ name: 'combined', data: combined, tone: 'text', width: 3, dots: combined.length <= 60, ring: bestRing ? best : null, label: 'this run' })
       return specs
     }
     // a race: one colour per configuration; combined thick, face solid, body dashed; the winner's probes after the race
@@ -275,9 +276,9 @@ export function likenessSpecs(st: RunStatusData | null, record: RunRecord | null
     }
     let best: [number, number] | null = null
     for (const [st0, v] of tidy(s.combined)) if (!best || v > best[1]) best = [st0, v]
-    if (s.face?.length) specs.push({ name: 'face', data: tidy(s.face), tone: 'muted', width: 1.5, label: 'this run' })
-    if (s.body?.length) specs.push({ name: 'body', data: tidy(s.body), tone: 'muted', width: 1.5, dash: 'dashed', label: 'this run' })
-    specs.push({ name: 'combined', data: tidy(s.combined), tone: 'text', width: 2.5, ring: bestRing ? best : null, label: 'this run' })
+    if (s.face?.length) specs.push({ name: 'face', data: tidy(s.face), tone: 'c1', width: 2, label: 'this run' })
+    if (s.body?.length) specs.push({ name: 'body', data: tidy(s.body), tone: 'c2', width: 2, dash: 'dashed', label: 'this run' })
+    specs.push({ name: 'combined', data: tidy(s.combined), tone: 'text', width: 3, ring: bestRing ? best : null, label: 'this run' })
     return specs
   }
   return []
@@ -510,13 +511,26 @@ export function sweepGapSpecs(history: SweepRow[]): Spec[] {
   return specs
 }
 
+/** Each racer's subject gap: training minus held-out, in points. */
 export function raceGapSpecs(configs: SweepSource[]): Spec[] {
+  return raceSweepSpecs(configs, (h) => (finite(h.train?.subject) && finite(h.held?.subject) ? (h.train!.subject as number) - (h.held!.subject as number) : null))
+}
+
+/** Each racer's held-out subject score: the share of its starting error gone on the held-out photos, in percent. A dropped
+ *  racer keeps its own look here, so every racer can be told apart. */
+export function raceHeldSpecs(configs: SweepSource[]): Spec[] {
+  return raceSweepSpecs(configs, (h) => (finite(h.held?.subject) ? (h.held!.subject as number) : null), false)
+}
+
+function raceSweepSpecs(configs: SweepSource[], value: (row: SweepRow) => number | null, greyDropped = true): Spec[] {
   const specs: Spec[] = []
   configs.forEach((c, i) => {
-    const data: Pt[] = (c.history ?? [])
-      .filter((h) => finite(h.train?.subject) && finite(h.held?.subject))
-      .map((h) => [h.step, Math.round(100 * ((h.train!.subject as number) - (h.held!.subject as number)) * 10) / 10] as Pt)
-    if (data.length) specs.push({ name: configLabel(c), data, tone: c.dropped ? 'faint' : RACER_TONES[i % 4], dash: RACER_DASH[Math.floor(i / 4) % 3], width: 2, dots: true, group: c.config ?? null, label: configLabel(c) })
+    const data: Pt[] = []
+    for (const h of c.history ?? []) {
+      const v = value(h)
+      if (v != null) data.push([h.step, Math.round(100 * v * 10) / 10])
+    }
+    if (data.length) specs.push({ name: configLabel(c), data, tone: greyDropped && c.dropped ? 'faint' : RACER_TONES[i % 4], dash: RACER_DASH[Math.floor(i / 4) % 3], width: 2, dots: true, group: c.config ?? null, label: configLabel(c) })
   })
   return specs
 }

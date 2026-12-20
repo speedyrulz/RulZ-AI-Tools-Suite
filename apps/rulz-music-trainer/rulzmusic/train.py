@@ -99,12 +99,19 @@ def _read_text(path: Path) -> str | None:
 def read_sidecars(audio: Path) -> dict[str, Any]:
     """ACE-Step's sidecar files next to an audio file: `<name>.json` (caption, bpm, keyscale, timesignature,
     language, custom_tag), `<name>.caption.txt` and `<name>.lyrics.txt` (or `<name>.lyrics`, SimpleTuner's name).
-    A caption or lyrics file wins over the same field in the JSON."""
+    A caption or lyrics file wins over the same field in the JSON; a JSON file that does not parse, or holds no
+    object, is a ValueError naming it (never skipped: its caption and BPM would be lost without notice)."""
     item: dict[str, Any] = {"audio_path": str(audio)}
     base = audio.with_suffix("")  # every sidecar is "<name>" + its own ending: "song.v2.wav" has "song.v2.json"
     meta_file = Path(str(base) + ".json")
     if meta_file.is_file():
-        meta = json.loads(_read_text(meta_file) or "{}")
+        try:
+            meta = json.loads(_read_text(meta_file) or "{}")
+        except ValueError as e:
+            raise ValueError(f"{meta_file} is not valid JSON: {e}. Fix or remove it.") from e
+        if not isinstance(meta, dict):
+            raise ValueError(f"{meta_file} must hold a JSON object ({{...}}), not {type(meta).__name__}. Fix or remove "
+                             "it.")
         item.update({k: meta[k] for k in META_KEYS if meta.get(k) not in (None, "")})
         if meta.get("lyrics"):
             item["lyrics"] = str(meta["lyrics"]).replace("\r\n", "\n").replace("\r", "\n")
@@ -246,6 +253,9 @@ def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneCo
     if model.get("dora"):
         raise ValueError("a full fine-tune has no DoRA (it trains the weights themselves): turn DoRA off or turn the "
                          "full fine-tune off")
+    if float((cfg.train or {}).get("ema_decay") or 0) > 0:
+        raise ValueError("a full fine-tune has no weight average (EMA): set ema_decay to 0 or turn the full fine-tune "
+                         "off")
     return ft
 
 
@@ -270,8 +280,14 @@ def build_family(cfg: RunConfig):
 
 # Loop settings a family's official training uses, applied only where train: leaves them out. Stable Audio 3:
 # the reference timestep sampler (truncated logit-normal, flipped, length shift), the 0.1 CFG dropout and no clipping.
+# ACE-Step 1.5: its own sample_t_r timesteps (the WebUI and the example config set them too).
 FAMILY_LOOP_DEFAULTS: dict[str, dict[str, Any]] = {
+    "acestep15": {"timestep_mode": "reference"},
     "stableaudio3": {"timestep_mode": "reference", "caption_dropout": 0.1, "max_grad_norm": 0.0},
+    # YuE2: ai-toolkit's flow-matching default (sigmoid of a standard normal) and no caption dropout
+    "yue2": {"timestep_mode": "logit_normal", "caption_dropout": 0.0},
+    # HeartMuLa: next-token loss (no timesteps); 10% of steps without the prompt keep classifier-free guidance working
+    "heartmula": {"caption_dropout": 0.1},
 }
 
 
@@ -283,6 +299,12 @@ def check_loop_for_family(family_name: str, loop: LoopConfig) -> None:
                          "would leak into each other); raise grad_accum instead")
     if family_name == "stableaudio3" and loop.batch_size != 1:
         raise ValueError("stableaudio3 trains with batch_size 1; raise grad_accum instead")
+    if family_name == "yue2" and loop.batch_size != 1:
+        raise ValueError("yue2 trains with batch_size 1; raise grad_accum instead")
+    if family_name == "heartmula" and loop.batch_size != 1:
+        raise ValueError("heartmula trains with batch_size 1; raise grad_accum instead")
+    if family_name == "yue2" and loop.timestep_mode == "reference":
+        raise ValueError("yue2 has no reference timestep distribution: use timestep_mode uniform or logit_normal")
 
 
 def _cache_name(audio: Path, dataset: Path) -> str:
@@ -413,6 +435,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     settings_of = getattr(stage, "cache_settings", None)
     settings = settings_of() if callable(settings_of) else {}
     items = []
+    timed = 0
     if progress is not None:
         progress(0, len(files))
     for i, audio in enumerate(files, 1):
@@ -428,6 +451,13 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
             source_audio = Path(stem_path(dataset, audio, "instrumental"))
             sidecars["audio_path"] = str(source_audio)
             sidecars["lyrics"] = "[Instrumental]"
+        elif settings.get("section_crops"):
+            from .prep.timing import read_timing
+
+            lines = read_timing(dataset, audio, sidecars["lyrics"])
+            if lines:
+                sidecars["timing"] = lines
+                timed += 1
         key = _item_key(source_audio, sidecars, settings)
         if target.is_file():
             try:
@@ -450,6 +480,9 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
     release = getattr(stage, "release_encoders", None)
     if callable(release):
         release()
+    if settings.get("section_crops"):
+        log.info("section crops: %d of %d song(s) have lyric timings (the others pair every crop with their whole "
+                 "lyrics; run Prepare with Time lyric lines)", timed, len(files))
     return items
 
 
@@ -1043,6 +1076,10 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         if status is not None:  # a resumed run shows its restored step, not 0
             status.update(force=True, step=step, steps=loop_cfg.steps)
 
+    def on_skip(step: int, total: int) -> None:  # the loop has logged the step; the Monitor shows the count
+        if status is not None:
+            status.update(skipped_steps=total)
+
     ft_run = None
     ft_paths: dict[str, Path] = {}  # fine-tune: the delta file and every LoRA written so far, by name
     if ft is not None:
@@ -1126,7 +1163,9 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         result = train(stage, items, loop_cfg, nets=nets, resume_from=cfg.resume_from, on_step=on_step,
                        should_stop=None if status is None else (lambda: stop_requested(status.job_dir)),
                        every_steps=every_steps, save_steps=save_steps, on_checkpoint=on_checkpoint, on_resume=on_resume,
-                       finetune=ft_run)
+                       finetune=ft_run, on_skip=on_skip)
+        if result.skipped_steps:
+            log.warning("%d step(s) of this run were left out for non-finite gradients", result.skipped_steps)
         stopped = result.stopped
         if remote is not None:
             if stopped or stop_seen():
@@ -1164,6 +1203,7 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
             folder = out / f"{cfg.name}_peft"
             stage.export(fmt="peft_folder", path=folder, **meta)
             paths["peft_folder"] = folder
+    paths.update(comfy_workflows(cfg, paths))
     written.update({key: str(path) for key, path in paths.items()})
     exports = {key: rel_path(job_root, path) for key, path in paths.items()}
     written["final_loss"] = result.losses[-1] if result.losses else None
@@ -1177,6 +1217,32 @@ def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig]
         status.update(force=True, exports=exports)
         status.finish("stopped" if stopped else "done")
     return written
+
+
+def comfy_workflows(cfg: RunConfig, paths: dict[str, Any]) -> dict[str, Path]:
+    """A ComfyUI workflow next to each ComfyUI LoRA file of an export (rulzmusic.comfy_workflow): the run's "lora", and
+    for a full fine-tune each extracted `<name>-ft-r<rank>.safetensors`. Keys: "workflow" for the run's LoRA,
+    "<file stem>.workflow" for the others. A workflow that cannot be written is logged and left out: the LoRA is
+    what matters."""
+    from .comfy_workflow import write_workflow
+
+    targets: list[tuple[str, Path]] = []
+    if paths.get("lora"):
+        targets.append(("workflow", Path(paths["lora"])))
+    for key, value in paths.items():
+        p = Path(value)
+        if key != "lora" and re.fullmatch(r".+-ft-r\d+\.safetensors", p.name):
+            targets.append((p.stem + ".workflow", p))
+    out: dict[str, Path] = {}
+    for key, lora_file in targets:
+        try:
+            written = write_workflow(cfg, lora_file)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not write the ComfyUI workflow for %s: %s", lora_file.name, e)
+            continue
+        if written is not None:
+            out[key] = written
+    return out
 
 
 def check_run_config(path: str | Path) -> dict[str, Any]:
@@ -1198,6 +1264,9 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         if cfg.family == "stableaudio3" and (cfg.model or {}).get("license_accepted") is not True:
             raise ValueError("Stable Audio 3 needs the Stability AI Community License and the Gemma Terms of Use "
                              "accepted in the WebUI first (model.license_accepted is not true)")
+        if cfg.family == "yue2" and (cfg.model or {}).get("license_accepted") is not True:
+            raise ValueError("YuE2's weights are non-commercial (CC BY-NC 4.0): accept that in the WebUI first "
+                             "(model.license_accepted is not true)")
         parts = PurePosixPath(str(cfg.output_dir).replace("\\", "/")).parts
         if len(parts) != 2 or parts[0] != "output" or parts[1] in ("", ".", ".."):
             raise ValueError(f"output_dir must be output/<job name> for a run on this machine, not {cfg.output_dir!r}")

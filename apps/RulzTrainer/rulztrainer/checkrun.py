@@ -353,6 +353,27 @@ CASES: tuple[Case, ...] = (
               "on long single-paragraph audio-visual captions: short captions give weaker samples. The sample is a "
               "9-frame clip: its .mp4 beside the .webp carries the sound (needs PyAV with an H.264 and AAC "
               "encoder)."),
+    Case("h3_clips_audio", "MiniMax H3 short video LoRA run on clips with sound: the sound of each real-time clip "
+                           "trained beside its video, the sample clip saved as an MP4 with sound",
+         overrides={"train_frames": 22, "sample_frames": 56, "train_video_mode": "fps", "network_type": "lora"},
+         families=("minimax_h3",),
+         expect={"log": [r"Dataset: \d+ images and \d+ video clips of \d+ frames",
+                         r"Clips with sound: [1-9]\d* of \d+"]},
+         note="Experimental: H3 sound has not run on the real weights. Needs a MiniMax H3 base config and video "
+              "files with a sound stream in its dataset (at least 22 frames at 24 fps read in real time); a dataset "
+              "of silent clips fails on the clips-with-sound line. The sample is a 56-frame clip: its .mp4 beside "
+              "the .webp carries the sound (needs PyAV with an H.264 and AAC encoder). Listen to it: the check "
+              "cannot hear it."),
+    Case("h3_recordings", "MiniMax H3 short voice LoRA run on sound recordings (no video, train_frames 1): the "
+                          "sound of each recording trained, the sample clip saved as an MP4 with sound",
+         overrides={"train_frames": 1, "sample_frames": 56, "network_type": "lora"},
+         families=("minimax_h3",),
+         expect={"log": [r"Sound recordings: [1-9]\d* files?, [\d.]+ s in all"]},
+         note="Experimental: H3 sound has not run on the real weights. Needs a MiniMax H3 base config whose dataset "
+              "holds sound recordings (.wav, .mp3, .flac, .m4a, .aac, .ogg or .opus; one spoken line each, with a "
+              ".txt of the same name holding the exact words, 0.3 to 15 s), alone or beside pictures. The check "
+              "only sees the dataset log's recordings line, that the run finished and that a sample was rendered: "
+              "listen to the sample's .mp4 beside the .webp."),
     Case("run_report", "The run report written when a training ends (run_report, 3.5.0); needs matplotlib",
          overrides={"run_report": True},
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),
@@ -364,7 +385,7 @@ CASES: tuple[Case, ...] = (
                     "race": False, "race_follow": False, "race_configs": [], "attn_localize": False,
                     "training_maps": False, "isolation": False, "reward_steps": 0, "selftrain": False,
                     "resolution_step_up": False, "region_sweep_every": 0, "holdout_images": 0,
-                    "finetune": False, "remote_render": "off"},
+                    "holdout_percent": 0, "finetune": False, "remote_render": "off"},
          families=("fibo2",), steps=200,
          expect={"log": [r"Edit training: likeness probes are off; judge the samples",
                          r"Edit samples: \d+ pair\(s\) rendered at every sample point"],
@@ -484,7 +505,7 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
     from PIL import Image
 
     from . import lora as lora_mod
-    from .archs import detect_arch, get_arch
+    from .archs import detect_arch, get_arch, refuse_without_velocity
     from .comfy_files import resolve_downloads
     from .config import TrainConfig
     from .dataset import load_image_fit
@@ -501,6 +522,7 @@ def edit_control_check(entry: dict, folder, device: str = "cuda:0") -> dict:
     arch = get_arch(cfg)
     model_dir = arch.resolve_for_config(cfg)
     arch = detect_arch(cfg, model_dir)
+    refuse_without_velocity(arch, "The edit check")
     side = EDIT_SIDE
 
     def pixels(path):
@@ -591,13 +613,15 @@ def plain_settings(base: dict, steps: int) -> dict:
         prompts = [f"a photo of {str(base.get('trigger_word') or '').strip() or 'a person'}"]
     return {
         "steps": int(steps), "warmup_steps": min(int(base.get("warmup_steps") or 0), max(0, int(steps) // 5)),
+        "save_every_unit": "steps", "save_state_every_unit": "steps", "sample_every_unit": "steps",
+        "probe_every_unit": "steps",
         "save_every": 0, "save_state_every": 0, "sample_every": 0, "sample_before_training": False,
         "sample_prompts": prompts, "checkpoint_keep_blocks": 0, "compile_model": False,
         "probe_every": 0, "probe_checks": [], "likeness_patience": 0, "likeness_best_min_kept": 0.0,
         "race_drop_drift": 0.0, "resolution_step_up": False, "race": False, "race_configs": [],
         "reward_steps": 0, "selftrain": False, "soup_files": [], "noise_files": [], "resume_from": "",
         "resume_state": "", "finetune": False, "run_report": False, "recache": False, "oom_retries": 0,
-        "training_maps": False, "region_sweep_every": 0, "holdout_images": 0, "holdout_track_best": False,
+        "training_maps": False, "region_sweep_every": 0, "holdout_images": 0, "holdout_percent": 0, "holdout_track_best": False,
         "holdout_patience": 0, "region_steer": False, "reg_dir": "", "isolation": False,
     }
 

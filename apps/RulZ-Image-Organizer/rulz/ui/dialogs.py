@@ -1,14 +1,20 @@
 """Dialogs: text input, confirmation, person picker, and the rename/merge flows."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QVBoxLayout, QWidget)
+import os
+import sqlite3
+import threading
+from typing import Callable
 
-from ..db import Database, Person
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
+
+from .. import export, transfer
+from ..db import AlbumNameTaken, Database, Person
 from . import theme
-from .common import button, circle_pixmap, face_image, plural
+from .common import Segmented, button, circle_pixmap, face_image, label, plural
 
 
 class _Base(QDialog):
@@ -66,18 +72,450 @@ def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = F
     return dlg.exec() == QDialog.Accepted
 
 
-def info(parent, title: str, text: str) -> None:
+def undo_hint(parent, otherwise: str = "") -> str:
+    """" You can undo this with Ctrl+Z." when the window's Undo will be able to undo the edit (undo on for this
+    library and not paused by a regroup or a folder removal, which clear the history); ``otherwise`` if not."""
+    try:
+        blocked = getattr(parent.window(), "_undo_blocked", None)
+        ok = blocked is not None and blocked() is None
+    except Exception:  # noqa: BLE001 - no window (a test's stand-in): no promise
+        ok = False
+    return " You can undo this with Ctrl+Z." if ok else otherwise
+
+
+def info(parent, title: str, text: str, *, send: tuple[str, object] | None = None) -> None:
+    info_dialog(parent, title, text, send=send).exec()
+
+
+def info_dialog(parent, title: str, text: str, *, send: tuple[str, object] | None = None) -> QDialog:
+    """The dialog `info` shows (tests drive it without exec): a message with an OK button. ``send`` is (button text,
+    function) for a Send to button beside OK (a secondary one: OK stays the only primary button); the function returns
+    the sentence to show once it has asked, or None."""
     dlg = _Base(parent, title)
     lb = QLabel(text)
     lb.setWordWrap(True)
     dlg.lay.addWidget(lb)
     row = QHBoxLayout()
     row.addStretch(1)
+    if send is not None:
+        sent = label("", "Muted", wrap=True)
+        dlg.lay.addWidget(sent)
+        send_btn = button(send[0])
+        dlg.send_btn = send_btn
+
+        def clicked():
+            told = send[1]()
+            if told:
+                sent.setText(told)
+                send_btn.setEnabled(False)  # asked once; the launcher is already showing its question
+
+        send_btn.clicked.connect(clicked)
+        row.addWidget(send_btn)
     ok = button("OK", primary=True)
     ok.clicked.connect(dlg.accept)
     row.addWidget(ok)
     dlg.lay.addLayout(row)
-    dlg.exec()
+    return dlg
+
+
+class FolderCheck(QObject):
+    """Looks at a folder on a thread of its own: one on a network drive that doesn't answer can take a minute, and the
+    window must stay usable. ``start(look, callback)`` runs ``look()`` there and ``callback(answer)`` on the GUI thread
+    (None when ``look`` failed). A folder that answers within ``QUICK`` seconds, as one on this PC does, is delivered
+    before ``start`` returns, so nothing flickers. After ``cancel`` the answer is dropped."""
+
+    QUICK = 0.2
+    _done = Signal(int, object)  # which look, its answer
+
+    def __init__(self, parent: QObject):
+        super().__init__(parent)
+        self.busy = False
+        self._gen = 0
+        self._callback: Callable[[object], None] | None = None
+        self._done.connect(self._deliver)
+
+    def start(self, look: Callable[[], object], callback: Callable[[object], None]) -> None:
+        self._gen += 1
+        gen, self._callback, self.busy = self._gen, callback, True
+        answer: list = []
+
+        def work():
+            try:
+                found = look()
+            except Exception:  # a busy library, a path Windows can't read: the job itself looks again
+                found = None
+            answer.append(found)
+            try:
+                self._done.emit(gen, found)
+            except RuntimeError:
+                pass  # the dialog is gone
+
+        t = threading.Thread(target=work, name="folder-look", daemon=True)
+        t.start()
+        t.join(self.QUICK)
+        if answer:
+            self._deliver(gen, answer[0])
+
+    def cancel(self) -> None:
+        self._gen += 1
+        self.busy = False
+
+    def _deliver(self, gen: int, found) -> None:
+        if gen != self._gen:
+            return  # cancelled, or delivered already
+        self.cancel()
+        self._callback(found)
+
+
+LOOKING = "Looking for the folder you used last…"
+
+
+class TransferDialog(_Base):
+    """Choose a folder for Copy to folder, and copy or move. ``result_value`` is (folder, keep_originals)."""
+
+    HINT_COPY = "The photos stay where they are; copies are added to the folder."
+    HINT_MOVE = ("The photos are moved. Photos moved into a library folder keep their names and tags; photos "
+                 "moved anywhere else leave RulZ.")
+
+    def __init__(self, parent, db: Database, count: int, has_videos: bool = False):
+        super().__init__(parent, "Copy to folder", 480)
+        self.db = db
+        self.count = count
+        self.noun = "item" if has_videos else "photo"  # in a library with videos, a count includes them
+        self.result_value = None
+        start = db.get_setting("transfer_dir", "") or ""
+        self.path = QLineEdit()
+        self.path.setReadOnly(True)
+        self.path.setProperty("plain", True)
+        self.path.setPlaceholderText("Choose a folder…")
+        self._check = FolderCheck(self)
+        self.browse_btn = button("Browse…", "open_folder")
+        self.browse_btn.clicked.connect(self._browse)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.path, 1)
+        row.addWidget(self.browse_btn)
+        self.lay.addLayout(row)
+        self.keep = QCheckBox("Keep the originals where they are")
+        self.keep.setChecked(db.get_setting("transfer_keep", "1") != "0")
+        self.keep.toggled.connect(self._update)
+        self.lay.addWidget(self.keep)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setProperty("muted", True)
+        self.lay.addWidget(self.hint)
+        self.ok = self.add_buttons("Copy")
+        self.ok.clicked.disconnect()
+        self.ok.clicked.connect(self._accept)
+        self._update()
+        if start:  # offered again when it is still there
+            self.path.setPlaceholderText(LOOKING)
+            self._check.start(lambda: os.path.isdir(start), lambda there: self._found(start if there else ""))
+
+    def _found(self, folder: str):
+        self.path.setPlaceholderText("Choose a folder…")
+        self.path.setText(folder)
+        self._update()
+
+    def done(self, result: int):
+        self._check.cancel()
+        super().done(result)
+
+    def _browse(self):
+        start = self.path.text() or os.path.expanduser("~")
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the photos", start)
+        if folder:
+            self._check.cancel()  # the folder of last time isn't needed any more
+            self._found(os.path.normpath(folder))
+
+    def _update(self):
+        n = self.count
+        verb = "Copy" if self.keep.isChecked() else "Move"
+        self.ok.setText(f"{verb} {n:,} {self.noun}{'s' if n != 1 else ''}")
+        self.hint.setText(self.HINT_COPY if self.keep.isChecked() else self.HINT_MOVE)
+        self.ok.setEnabled(bool(self.path.text().strip()))
+
+    def _accept(self):
+        dest, keep = self.path.text().strip(), self.keep.isChecked()
+        if not dest:
+            return
+        try:  # remembered for next time; a busy library only loses the memory
+            self.db.set_setting("transfer_dir", dest)
+            self.db.set_setting("transfer_keep", "1" if keep else "0")
+        except sqlite3.OperationalError:
+            pass
+        self.result_value = (dest, keep)
+        self.accept()
+
+
+def ask_transfer(parent, db: Database, count: int, has_videos: bool = False) -> tuple[str, bool] | None:
+    """Ask where to copy or move ``count`` photos: (folder, keep the originals) or None."""
+    dlg = TransferDialog(parent, db, count, has_videos)
+    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+
+
+def _has_videos(db: Database) -> bool:
+    try:
+        return db.one("SELECT 1 FROM photos WHERE kind=1 LIMIT 1") is not None
+    except sqlite3.Error:
+        return False
+
+
+EXPORT_DIR = "export_dir"   # the folder the last export went into (its parent: the next default goes beside it)
+
+
+def _with_library(path: str, look: Callable[[Database], object]):
+    """``look(db)`` on a connection of its own: for a FolderCheck, whose thread can't use the window's."""
+    db = Database(path, timeout=5)
+    try:
+        return look(db)
+    finally:
+        db.close()
+
+
+def _path_problem(db: Database, folder: str) -> str:
+    """Why an export can't go into ``folder``, or "": exported copies inside a library folder would be scanned in as
+    new photos, so such a folder is refused (checked before anything starts)."""
+    return ("That folder is part of your library: the exported copies would be added to it as new photos. "
+            "Choose a folder outside your library folders.") if transfer.inside_library(db, folder) else ""
+
+
+def _outside_library(db: Database, folder: str) -> bool:
+    try:
+        return not transfer.inside_library(db, folder)
+    except sqlite3.Error:
+        return True
+
+
+def _export_base(db: Database) -> str:
+    """Where a new export folder is made by default: the last one used, else Pictures. Never inside a library
+    folder (the scan would take the exported copies in as new photos): then ``Documents\\RulZ exports``."""
+    last = db.get_setting(EXPORT_DIR, "") or ""
+    if last and os.path.isdir(last) and _outside_library(db, last):
+        return last
+    pics = os.path.expanduser("~\\Pictures")
+    if os.path.isdir(pics) and _outside_library(db, pics):
+        return pics
+    docs = os.path.join(os.path.expanduser("~\\Documents"), "RulZ exports")
+    return docs if _outside_library(db, docs) else ""
+
+
+class _ExportDialog(_Base):
+    """The folder row shared by the two export dialogs; the person's own folder under the last export folder is the
+    default. A folder can be on an unreachable network drive, so it is looked at (is it in the library?) only when
+    the dialog opens (the default, once) and when Export is pressed, never while options change, and always by a
+    FolderCheck: meanwhile another folder can be chosen, or the dialog closed."""
+
+    CHECKING = ("Checking the folder… A network folder that doesn't answer can take a minute. You can wait, choose "
+                "another folder, or cancel.")
+
+    def __init__(self, parent, db: Database, person: Person, title: str, width: int = 520):
+        super().__init__(parent, title, width)
+        self.db = db
+        self.person = person
+        self.result_value = None
+        self._check = FolderCheck(self)
+        self._base = ""
+        self.path = QLineEdit()
+        self.path.setReadOnly(True)
+        self.path.setProperty("plain", True)
+        self.path.setPlaceholderText("Choose a folder…")
+        self.browse_btn = button("Browse…", "open_folder")
+        self.browse_btn.clicked.connect(self._browse)
+        self.path.textChanged.connect(lambda *_: self._path_changed())
+        self.lay.addWidget(label("Save in this folder (made if it isn't there):", "Muted"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.path, 1)
+        row.addWidget(self.browse_btn)
+        self.lay.addLayout(row)
+        self.path_error = label("", "Muted", wrap=True)
+        self.path_error.setStyleSheet(f"color: {theme.C['danger']};")
+        self.path_error.hide()
+        self.lay.addWidget(self.path_error)
+        self.checking = label(self.CHECKING, "Muted", wrap=True)
+        self.checking.hide()
+        self.lay.addWidget(self.checking)
+
+    def _find_default(self):
+        """The last step of opening: offer the person's own folder where the last export went."""
+        self.path.setPlaceholderText(LOOKING)
+        library = self.db.path
+        self._check.start(lambda: _with_library(library, _export_base), self._default_found)
+        self._update()
+
+    def _default_found(self, base):
+        self.path.setPlaceholderText("Choose a folder…")
+        self._base = base or ""
+        if self._base:
+            who = export.safe_name(self.person.name, "Unnamed")
+            self.path.setText(os.path.normpath(os.path.join(self._base, who)))
+        self._update()
+
+    def done(self, result: int):
+        self._check.cancel()
+        super().done(result)
+
+    def _has_path(self) -> bool:
+        return bool(self.path.text().strip())
+
+    def _ready(self) -> bool:
+        """A folder is chosen, and it isn't being looked at right now."""
+        return self._has_path() and not self._check.busy
+
+    def _path_changed(self):
+        self._check.cancel()    # whatever was being looked at is not the folder any more
+        self.checking.hide()
+        self.path_error.hide()  # looked at again when Export is pressed
+        self._update()
+
+    def _accept(self):
+        """Export was pressed: the folder must be outside the library. Looked at once; _finish runs when it is."""
+        if not self._ready():
+            return
+        self.path_error.hide()
+        library, dest = self.db.path, self.path.text().strip()
+        self._check.start(lambda: _with_library(library, lambda db: _path_problem(db, dest)),
+                          lambda problem: self._checked(dest, problem))
+        if self._check.busy:  # no answer yet
+            self.checking.show()
+            self._update()
+
+    def _checked(self, dest: str, problem):
+        self.checking.hide()
+        self._update()
+        self.path_error.setText(problem or "")
+        self.path_error.setVisible(bool(problem))
+        if not problem and self.ok.isEnabled():  # options changed meanwhile may have left nothing to export
+            self._remember(dest)
+            self._finish(dest)
+
+    def _finish(self, dest: str):
+        raise NotImplementedError
+
+    def _browse(self):
+        # Not at a folder that is being looked at: the folder window would wait for it too.
+        start = "" if self._check.busy else self.path.text().strip() or self._base
+        if not self.checking.isHidden():
+            self._path_changed()  # Export was pressed: a late answer must not start it behind the folder window
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the export",
+                                                  start or os.path.expanduser("~"))
+        if folder:
+            self.path.setPlaceholderText("Choose a folder…")
+            self.path.setText(os.path.normpath(folder))
+            self._path_changed()  # also when it is the same folder again
+
+    def _update(self):
+        pass
+
+    def _remember(self, dest: str):
+        parent = os.path.dirname(os.path.normpath(dest))
+        try:  # remembered for next time; a busy library only loses the memory
+            if parent:
+                self.db.set_setting(EXPORT_DIR, parent)
+        except sqlite3.OperationalError:
+            pass
+
+
+class TrainingExportDialog(_ExportDialog):
+    """Export training set…: a folder and the options. ``result_value`` is (folder, export.TrainingOptions)."""
+
+    HELP = ("Captioning stays in the Training Captioner: the .txt files only hold the photo's AI tags (from "
+            "Library ▸ AI tagging) and your trigger word.")
+
+    def __init__(self, parent, db: Database, person: Person):
+        super().__init__(parent, db, person, "Export training set")
+        who = person.name or "this person"
+        left_out = " Faces in videos are left out." if _has_videos(db) else ""
+        self.lay.addWidget(label(f"One picture for each face of {who}, saved as JPEG files for LoRA training. "
+                                 f"Your photos are never changed.{left_out}", "Muted", wrap=True))
+        self.lay.addWidget(label("Crop"))
+        self.crop = Segmented(["Face and shoulders", "Whole photo"])
+        self.lay.addWidget(self.crop)
+        self.lay.addWidget(label("Size (longest side, never enlarged)"))
+        self.size = Segmented(["768", "1024", "1536", "Original"])
+        self.size.set_current(1)
+        self.lay.addWidget(self.size)
+        self.only_alone = QCheckBox("Only photos where they are the only person")
+        self.only_confirmed = QCheckBox("Only faces you confirmed or tagged")
+        self.write_txt = QCheckBox("Write a .txt with each image")
+        self.crop.changed.connect(self._update)
+        for box in (self.only_alone, self.only_confirmed, self.write_txt):
+            box.toggled.connect(self._update)
+            self.lay.addWidget(box)
+        self.trigger = QLineEdit()
+        self.trigger.setProperty("plain", True)
+        self.trigger.setPlaceholderText("Trigger word (optional)")
+        self.lay.addWidget(self.trigger)
+        self.help = label(self.HELP, "Muted", wrap=True)
+        self.lay.addWidget(self.help)
+        self.count = label("", "Muted", wrap=True)
+        self.lay.addWidget(self.count)
+        self.ok = self.add_buttons("Export")
+        self.ok.clicked.disconnect()
+        self.ok.clicked.connect(self._accept)
+        self._find_default()
+
+    def options(self) -> export.TrainingOptions:
+        return export.TrainingOptions(
+            crop="face" if self.crop.current() == 0 else "photo",
+            size=export.SIZES[self.size.current()],
+            only_alone=self.only_alone.isChecked(), only_confirmed=self.only_confirmed.isChecked(),
+            write_txt=self.write_txt.isChecked(), trigger=self.trigger.text().strip())
+
+    def _update(self, *_):
+        self.trigger.setEnabled(self.write_txt.isChecked())
+        try:
+            n = export.count_training_faces(self.db, self.person.id, self.only_alone.isChecked(),
+                                            self.only_confirmed.isChecked(),
+                                            "face" if self.crop.current() == 0 else "photo")
+        except sqlite3.Error:
+            n = 0
+        self.count.setText(f"About {plural(n, 'image')} will be made.")
+        self.ok.setText("Export")
+        self.ok.setEnabled(self._ready() and n > 0)
+
+    def _finish(self, dest: str):
+        self.result_value = (dest, self.options())
+        self.accept()
+
+
+def ask_training_export(parent, db: Database, person: Person) -> tuple[str, "export.TrainingOptions"] | None:
+    dlg = TrainingExportDialog(parent, db, person)
+    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
+
+
+class FamilyExportDialog(_ExportDialog):
+    """Export for family tree…: a folder. ``result_value`` is the folder."""
+
+    HELP = ("Copies the person's photos here (the originals stay where they are), with a portrait.jpg and a "
+            "photos.csv. The folder can be added to any family-tree program.")
+
+    def __init__(self, parent, db: Database, person: Person):
+        super().__init__(parent, db, person, "Export for family tree")
+        self.lay.addWidget(label(self.HELP, "Muted", wrap=True))
+        self.count = label("", "Muted")
+        self.lay.addWidget(self.count)
+        self.ok = self.add_buttons("Export")
+        self.ok.clicked.disconnect()
+        self.ok.clicked.connect(self._accept)
+        self._find_default()
+
+    def _update(self, *_):
+        n = self.person.photo_count
+        what = "item" if _has_videos(self.db) else "photo"  # the copies include the person's videos
+        self.count.setText(f"{plural(n, what)} will be copied.")
+        self.ok.setText(f"Copy {plural(n, what)}")
+        self.ok.setEnabled(self._ready() and n > 0)
+
+    def _finish(self, dest: str):
+        self.result_value = dest
+        self.accept()
+
+
+def ask_family_export(parent, db: Database, person: Person) -> str | None:
+    dlg = FamilyExportDialog(parent, db, person)
+    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
 
 
 class PersonPicker(_Base):
@@ -210,17 +648,20 @@ def rename_person(parent, db: Database, person_id: int) -> int | None:
     if name is None:
         return None
     if not name:
-        db.rename_person(person_id, None)
+        with db.undoable(f"Remove the name “{p.name}”" if p.name else None):
+            db.rename_person(person_id, None)
         return person_id
     other = db.person_by_name(name)
     if other and other.id != person_id:
         if confirm(parent, "Same person?",
                    f"You already have someone named “{other.name}”. Are these the same person?\n\n"
-                   f"Their photos will be combined.", ok_text="Yes, merge"):
-            db.merge_people([person_id], other.id)
+                   f"Their photos will be combined." + undo_hint(parent), ok_text="Yes, merge"):
+            with db.undoable(f"Merge “{p.display_name}” into “{other.name}”"):
+                db.merge_people([person_id], other.id)
             return other.id
         return None
-    db.rename_person(person_id, name)
+    with db.undoable(f"Rename “{p.name}” to “{name}”" if p.name else f"Name “{name}”"):
+        db.rename_person(person_id, name)
     return person_id
 
 
@@ -252,9 +693,11 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
         target = db.person(lst.currentItem().data(Qt.UserRole))
     elif not confirm(parent, "Merge people",
                      f"Combine these {len(people)} groups into one person"
-                     + (f" named “{names[0]}”" if names else "") + "?", ok_text="Merge"):
+                     + (f" named “{names[0]}”" if names else "") + "?" + undo_hint(parent),
+                     ok_text="Merge"):
         return None
-    db.merge_people([p.id for p in people if p.id != target.id], target.id)
+    with db.undoable(f"Merge {len(people)} people" + (f" into “{target.name}”" if target.name else "")):
+        db.merge_people([p.id for p in people if p.id != target.id], target.id)
     return target.id
 
 
@@ -266,12 +709,130 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
     if target is None:
         return None
     t = db.person(target)
-    if p and p.name and t and not t.name:
-        # Keep the name when merging a named person into an unnamed group.
-        db.merge_people([target], person_id)
-        return person_id
-    db.merge_people([person_id], target)
+    a, b = (p.display_name if p else "this person"), (t.display_name if t else "this person")
+    keep = (p.name if p and p.name else None) or (t.name if t else None)  # the name the merged person keeps
+    if not confirm(parent, "Merge people",
+                   f"Merge “{a}” and “{b}”? The two become one person"
+                   + (f" named “{keep}”." if keep else ".")
+                   + undo_hint(parent, " This can't be undone." if db.undo_unavailable else ""),
+                   ok_text="Merge", danger=True):
+        return None
+    with db.undoable(f"Merge “{a}” and “{b}”"):
+        if p and p.name and t and not t.name:
+            # Keep the name when merging a named person into an unnamed group.
+            db.merge_people([target], person_id)
+            return person_id
+        db.merge_people([person_id], target)
     return target
+
+
+class AlbumPicker(_Base):
+    """Pick an album, or type a name to make a new one. ``result_value`` is ('album', id) or ('new', name)."""
+
+    NEW = -1
+
+    def __init__(self, parent, db: Database, count: int, title: str = "Add to album"):
+        super().__init__(parent, title, 440)
+        self.db = db
+        self.result_value = None
+        lb = QLabel(f"Add {plural(count, 'photo')} to an album, or type a name to make a new album. "
+                    "A photo that is already in the album stays as it is.")
+        lb.setWordWrap(True)
+        lb.setProperty("muted", True)
+        self.lay.addWidget(lb)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter albums, or type a new name…")
+        self.search.setProperty("plain", True)
+        self.lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setMinimumHeight(280)
+        self.lay.addWidget(self.list)
+        self.albums = db.albums()
+        self.search.textChanged.connect(self._fill)
+        self.search.returnPressed.connect(self._enter)
+        self.list.itemActivated.connect(self._choose)
+        self.list.itemClicked.connect(self._choose)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = button("Cancel")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        self.lay.addLayout(row)
+        self._fill("")
+        self.search.setFocus()
+
+    def _fill(self, text: str):
+        self.list.clear()
+        name = self.db.album_name(text)
+        q = name.casefold()
+        if q and not any(a.name.casefold() == q for a in self.albums):
+            it = QListWidgetItem(theme.icon("add", theme.C["accent"], 22), f"New album “{name}”")
+            it.setData(Qt.UserRole, self.NEW)
+            self.list.addItem(it)
+        for a in self.albums:
+            if q and q not in a.name.casefold():
+                continue
+            it = QListWidgetItem(theme.icon("album", theme.C["text"], 22),
+                                 f"{a.name}   ·   {plural(a.photo_count, 'photo')}")
+            it.setData(Qt.UserRole, a.id)
+            self.list.addItem(it)
+        if not self.list.count():
+            it = QListWidgetItem("No albums yet. Type a name above to make one.")
+            it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+            self.list.addItem(it)
+        for i in range(self.list.count()):
+            if self.list.item(i).flags() & Qt.ItemIsEnabled:
+                self.list.setCurrentRow(i)
+                break
+
+    def _enter(self):
+        it = self.list.currentItem()
+        if it is not None:
+            self._choose(it)
+
+    def _choose(self, item: QListWidgetItem):
+        if not item.flags() & Qt.ItemIsEnabled:
+            return
+        album_id = item.data(Qt.UserRole)
+        if album_id == self.NEW:
+            self.result_value = ("new", self.db.album_name(self.search.text()))
+        else:
+            self.result_value = ("album", album_id)
+        self.accept()
+
+
+def pick_album(parent, db: Database, count: int) -> int | None:
+    """Show the album picker and return an album id (making the album if a new name was typed)."""
+    dlg = AlbumPicker(parent, db, count)
+    if dlg.exec() != QDialog.Accepted or not dlg.result_value:
+        return None
+    kind, value = dlg.result_value
+    if kind == "album":
+        return value
+    try:
+        return db.create_album(value)
+    except AlbumNameTaken:  # made by someone else while the dialog was open
+        existing = db.album_by_name(value)
+        return existing.id if existing else None
+
+
+def ask_album_name(parent, db: Database, title: str, ok_text: str, text: str = "",
+                   album_id: int | None = None) -> str | None:
+    """Ask for an album name until it is a free one. Returns the name, or None if cancelled."""
+    while True:
+        name = ask_text(parent, title, "Pick a name for the album.", text, ok_text=ok_text, placeholder="Album name")
+        if name is None:
+            return None
+        name = db.album_name(name)
+        if not name:
+            info(parent, title, "Type a name for the album.")
+            continue
+        other = db.album_by_name(name)
+        if other is not None and other.id != album_id:
+            info(parent, title, f"You already have an album called “{other.name}”. Pick another name.")
+            text = name
+            continue
+        return name
 
 
 # ---- first run: choose Dark or Light -------------------------------------------------

@@ -1,6 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Cloud, Eye, Filter, FilterX, Globe, RotateCcw, Search, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { labelOf } from '@shared/modelLabels'
 import { APP_MODES, leftoverSampling, MODE_LABELS, modeDefaultsEmpty } from '@shared/modes'
@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { errorMessage, invoke } from '../../lib/api'
 import { priceShort } from '../../lib/cloud'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
+import { loadLastModelId, pickOpeningModel } from '../../lib/lastModel'
 import { activeFilterCount, FILTER_KEYS, filterOptions, matchesSearch, passesFilters, useModelFilters } from '../../lib/modelFilters'
 import { modesFor, pickerScope, scopeFromValue, scopeLoad, scopeValue, startLoad, startScope, withModeLoad, withModeSaves, type PickerScope } from '../../lib/modes'
 import { loadPlan, rentalLabel } from '../../lib/remote'
@@ -19,26 +20,31 @@ import { modeDefaultsOf, useModels } from '../../stores/models'
 import { loadRemoteModel, useRemote } from '../../stores/remote'
 import { Badge, Button, Field, Select, Switch, Tooltip } from '../ui'
 import { CloudPanel } from './CloudPanel'
-import { EstimateView, useEstimate } from './EstimateView'
+import { EstimateView, FitBadge, useEstimate } from './EstimateView'
 import { LoadSettingsForm } from './LoadSettingsForm'
 import { ColorDot, FilterSelect, TagBadges } from './ModelLabels'
 import { OwnSampling } from './OwnSampling'
+import { UnloadToLoadDialog } from './UnloadToLoadDialog'
 
 export function ModelPicker() {
   const open = useApp((s) => s.pickerOpen)
   const preselect = useApp((s) => s.pickerModelId)
   const close = useApp((s) => s.closePicker)
   return (
+    <>
+    {/* Opened by a load after the picker has closed, so it lives out here (VRAM-aware auto-unload). */}
+    <UnloadToLoadDialog />
     <DialogPrimitive.Root open={open} onOpenChange={(o) => !o && close()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/30 dark:bg-black/50 backdrop-blur-[2px]" />
-        <DialogPrimitive.Content className="fixed top-[6vh] left-1/2 z-50 flex h-[84vh] w-[min(1060px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-panel shadow-2xl focus:outline-none">
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
+        <DialogPrimitive.Content className="fixed top-[6vh] left-1/2 z-50 flex h-[84vh] w-[min(1060px,calc(100vw-32px))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-panel shadow-[0_30px_80px_-20px_var(--shadow)] focus:outline-none">
           <DialogPrimitive.Title className="sr-only">Load a model</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">Choose a model and its load settings</DialogPrimitive.Description>
           {open && <PickerBody preselect={preselect} onDone={close} />}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+    </>
   )
 }
 
@@ -48,11 +54,6 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
   const activeModelId = useModels((s) => s.activeModelId)
   const settings = useApp((s) => s.settings)
   const labels = useModels((s) => s.labels)
-  // Opened for one model (its Load button): filters that would hide it go, or another model would be the one loaded.
-  useLayoutEffect(() => {
-    const want = preselect ? models.find((m) => m.id === preselect) : undefined
-    if (want && !passesFilters(want, useModelFilters.getState().picker, labels)) useModelFilters.getState().clear('picker')
-  }, [])
   const filters = useModelFilters((s) => s.picker)
   const clearFilters = useModelFilters((s) => s.clear)
   const filterCount = activeFilterCount(filters)
@@ -61,15 +62,35 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
   // Only columns where models differ are worth a filter (one that is set always shows, to clear it).
   const filterKeys = FILTER_KEYS.filter((k) => filters[k] || filterOptions(models, k, labels).length > (k === 'tag' ? 0 : 1))
   const [query, setQuery] = useState('')
-  const [selectedId, setSelectedId] = useState<string | null>(preselect ?? activeModelId ?? null)
-  const filtered = useMemo(() => models.filter((m) => matchesSearch(m, query, labels) && passesFilters(m, filters, labels)), [models, query, labels, filters])
+  // What the window opens with, read once. The list may still be scanning, so the choice is made from the list as it is now.
+  const [openWith] = useState(() => ({ active: activeModelId, last: loadLastModelId() }))
+  // The user's own choice; until then the opening order decides (preselect, active, last used, first).
+  const [pickedId, setPickedId] = useState<string | null>(null)
+  // The model this window was opened for shows even when the saved filters hide it (they stay as they are saved); the search still applies.
+  const filtered = useMemo(
+    () => models.filter((m) => matchesSearch(m, query, labels) && (passesFilters(m, filters, labels) || m.id === preselect)),
+    [models, query, labels, filters, preselect]
+  )
   // Only from the visible list: Enter must not load a model the search has hidden.
-  const selected = filtered.find((m) => m.id === selectedId) ?? filtered[0] ?? null
+  const visibleIds = filtered.map((m) => m.id)
+  const selectedId = pickedId && visibleIds.includes(pickedId) ? pickedId : pickedId ? (visibleIds[0] ?? null) : pickOpeningModel(visibleIds, preselect, openWith.active, openWith.last)
+  const selected = filtered.find((m) => m.id === selectedId) ?? null
+  const setSelectedId = setPickedId
   const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     searchRef.current?.focus()
   }, [])
+
+  // Scrolls the selected row into view once, when the window opens (the list can arrive later than the window).
+  const scrolledRef = useRef(false)
+  useEffect(() => {
+    if (scrolledRef.current || !selected) return
+    const row = document.getElementById(`model-row-${selected.id}`)
+    if (!row) return
+    scrolledRef.current = true
+    row.scrollIntoView({ block: 'center' })
+  }, [selected?.id])
 
   const move = (delta: number): void => {
     if (!filtered.length) return
@@ -88,6 +109,8 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
             ref={searchRef}
             className="h-8 flex-1 bg-transparent text-sm placeholder:text-faint focus:outline-none"
             placeholder={`Search ${models.length} models…`}
+            aria-label="Search models"
+            aria-describedby="picker-keys-hint"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -133,6 +156,9 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
             )}
           </div>
         )}
+        <p id="picker-keys-hint" className="sr-only">
+          Up and Down choose a model, Enter loads it, Esc closes.
+        </p>
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {filtered.length === 0 && (
             <div className="p-6 text-center text-sm text-muted">
@@ -162,6 +188,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
               <button
                 id={`model-row-${m.id}`}
                 key={m.id}
+                aria-pressed={selected?.id === m.id}
                 onClick={() => setSelectedId(m.id)}
                 onDoubleClick={() => document.getElementById('picker-load-button')?.click()}
                 className={cn(
@@ -208,7 +235,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                     <span className="flex-1" />
                     {m.cloud.info.vision && (
                       <Tooltip content="Takes images">
-                        <Eye size={12} className="text-accent" />
+                        <Eye size={12} className="text-muted" aria-label="Takes images" />
                       </Tooltip>
                     )}
                   </div>
@@ -219,7 +246,7 @@ function PickerBody({ preselect, onDone }: { preselect: string | null; onDone: (
                   <span className="flex-1" />
                   {m.mmproj && (
                     <Tooltip content="Has a vision projector">
-                      <Eye size={12} className="text-accent" />
+                      <Eye size={12} className="text-muted" aria-label="Takes images" />
                     </Tooltip>
                   )}
                   {m.info?.quantization && <Badge>{m.info.quantization}</Badge>}
@@ -327,13 +354,14 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
     // Loading for a mode from that mode's own page stays there.
     if (!scope || scope === 'chat' || useApp.getState().page !== scope) useApp.getState().setPage('chat')
     if (plan?.kind === 'load') await loadRemoteModel(plan.rentalId, model.id, config)
-    else await load(model.id, config)
+    // Asks before unloading idle models to make room (VRAM-aware auto-unload).
+    else await load(model.id, config, undefined, true)
   }
 
   return (
     <>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
-        {model.error && <div className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">Could not read this file: {model.error}</div>}
+        {model.error && <div className="rounded-md border border-danger-border bg-danger-bg p-2 text-xs text-danger-text">Could not read this file: {model.error}</div>}
         {plan?.kind === 'go' && (
           <div className="flex items-start gap-2 rounded-md border border-border bg-panel-2 px-3 py-2 text-xs text-muted">
             <Cloud size={14} className="mt-px shrink-0" />
@@ -345,8 +373,11 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
             Loads on {rentalLabel(rentals?.find((r) => r.id === plan.rentalId) ?? { id: plan.rentalId, gpuName: 'instance', numGpus: 1 })}.
           </div>
         )}
-        <Field label="Load for">
-          <Select value={scopeValue(scope)} onChange={(e) => pickScope(scopeFromValue(e.target.value))} aria-label="Load for">
+        <Field
+          label="Settings for"
+          hint={scope ? `Loads with the settings saved for ${MODE_LABELS[scope]}` : 'Loads with this model\'s default settings'}
+        >
+          <Select value={scopeValue(scope)} onChange={(e) => pickScope(scopeFromValue(e.target.value))}>
             <option value="all">All modes (default)</option>
             {APP_MODES.map((m) => (
               <option key={m} value={m}>
@@ -374,7 +405,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
       <div className="flex items-center gap-3 border-t border-border px-5 py-3">
         <label className="flex items-center gap-2 text-xs text-muted">
           <Switch checked={remember} onCheckedChange={setRemember} />
-          {scope ? `Remember ${MODE_LABELS[scope]} settings for this model` : 'Remember settings for this model'}
+          {scope ? `Save as this model's ${MODE_LABELS[scope]} settings` : "Save as this model's default settings"}
         </label>
         {hasCustom && (
           <Tooltip content={scope ? `Forget this model's own ${MODE_LABELS[scope]} load settings and use its default ones` : "Forget this model's saved settings and use the app defaults"}>
@@ -406,6 +437,7 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
           </Tooltip>
         )}
         <div className="flex-1" />
+        <FitBadge estimate={estimate} />
         {inst && (
           <Button variant="ghost" onClick={() => void unload(inst.instanceId)}>
             Eject

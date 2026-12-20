@@ -29,6 +29,15 @@ export function normalizeKeys(header: SafetensorsHeader): { prefix: string; keys
   return { prefix, keys }
 }
 
+/** normalizeKeys with the names ComfyUI gives them: for the Flux family it loads (and so saves) `<x>_norm.scale` as
+ *  `<x>_norm.weight` (process_unet_state_dict in comfy/supported_models.py). For comparing two files by name, where one
+ *  may have been saved by ComfyUI and the other not. */
+export function comparableKeys(header: SafetensorsHeader): Map<string, SafetensorsTensor> {
+  const out = new Map<string, SafetensorsTensor>()
+  for (const [k, t] of normalizeKeys(header).keys) out.set(k.endsWith('_norm.scale') ? `${k.slice(0, -'.scale'.length)}.weight` : k, t)
+  return out
+}
+
 function labelFromText(text: string): string | null {
   const t = text.toLowerCase()
   if (t.includes('nvfp4')) return 'nvfp4'
@@ -114,9 +123,31 @@ function floatInputs(node: Record<string, unknown>): { required: Record<string, 
   return { required, floats }
 }
 
+/**
+ * The keys that start with `prefix` form one contiguous run in a sorted key list. Returns its [lo, hi) bounds
+ * (lo === hi when none match). Same startsWith meaning as before: "double_blocks.1" also covers "double_blocks.10.x".
+ */
+function prefixRange(sorted: string[], prefix: string): [number, number] {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (sorted[mid] < prefix) lo = mid + 1
+    else hi = mid
+  }
+  const start = lo
+  let end = sorted.length
+  while (lo < end) {
+    const mid = (lo + end) >>> 1
+    if (sorted[mid].startsWith(prefix)) lo = mid + 1
+    else end = mid
+  }
+  return [start, lo]
+}
+
 /** Block merge nodes on the server (two MODEL inputs plus FLOAT block inputs), scored against model A's keys. */
 export function blockNodeOptions(objectInfo: Record<string, unknown>, aHeader: SafetensorsHeader | null): BlockNodeOption[] {
-  const keyList = aHeader ? [...normalizeKeys(aHeader).keys.keys()] : null
+  const keyList = aHeader ? [...normalizeKeys(aHeader).keys.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : null
   const out: BlockNodeOption[] = []
   for (const [name, raw] of Object.entries(objectInfo)) {
     if (!name.startsWith('ModelMerge') || EXCLUDED_BLOCK_NODES.has(name)) continue
@@ -129,10 +160,18 @@ export function blockNodeOptions(objectInfo: Record<string, unknown>, aHeader: S
     let match: number | null = null
     let activeInputs = floats
     if (keyList) {
-      activeInputs = floats.filter((f) => keyList.some((k) => k.startsWith(f)))
+      const ranges = floats.map((f) => prefixRange(keyList, f))
+      activeInputs = floats.filter((_, i) => ranges[i][1] > ranges[i][0])
       // Share of A's layers that some input controls. Counting matched inputs instead would rank a generic DiT node
       // above the model's own node when that node has inputs for more blocks than this model has.
-      const covered = keyList.filter((k) => floats.some((f) => k.startsWith(f))).length
+      // Covered = size of the union of the ranges (ranges of different inputs can overlap).
+      let covered = 0
+      let curEnd = 0
+      for (const [s, e] of ranges.filter((r) => r[1] > r[0]).sort((x, y) => x[0] - y[0])) {
+        const from = Math.max(s, curEnd)
+        if (e > from) covered += e - from
+        if (e > curEnd) curEnd = e
+      }
       match = keyList.length > 0 ? covered / keyList.length : 0
     }
     out.push({ node: name, inputs: floats, match, activeInputs })
@@ -156,9 +195,12 @@ export function isTextEncoderLoraKey(key: string): boolean {
   return TE_PREFIXES.some((p) => k.startsWith(p)) || TE_PATTERN.test(k)
 }
 
-type LoraFormat = 'LoRA' | 'LoKr' | 'LoHa'
-// Longest suffixes first. rank: the suffix names a down / A matrix (its smaller dimension is the rank).
+type LoraFormat = 'LoRA' | 'LoKr' | 'LoHa' | 'OFT' | 'BOFT'
+// Longest suffixes first. rank: the suffix names a down / A matrix (its smaller dimension is the rank). oft_blocks is
+// OFT (3-D, [blocks, b, b]) or BOFT (4-D, [m, blocks, b, b]); the loop below tells them apart by the shape.
 const LORA_SUFFIXES: Array<{ suffix: string; fmt: LoraFormat | 'DoRA' | null; rank?: boolean }> = [
+  { suffix: '.oft_blocks', fmt: 'OFT' },
+  { suffix: '.rescale', fmt: null },
   { suffix: '.lora_down.weight', fmt: 'LoRA', rank: true },
   { suffix: '.lora_up.weight', fmt: 'LoRA' },
   { suffix: '.lora_A.default.weight', fmt: 'LoRA', rank: true },
@@ -236,6 +278,38 @@ function bare(name: string): string {
   return name.replace(/^to_/, '').replace(/_proj$/, '')
 }
 
+/** Key prefix of the RulZ AI Trainer's combined files: layout 1 "rz_oft." / "rz_lora.", layout 2 "rz2_oft." / "rz2_lora." /
+ *  "rz2_lokr.". Decided by the prefix, never by the file's metadata. */
+const COMBINED_PREFIX = /^rz2?_(oft|lora|lokr|loha)\./
+const COMBINED_PARTS: Array<{ part: string; label: string }> = [
+  { part: 'oft', label: 'OFT' },
+  { part: 'lora', label: 'LoRA' },
+  { part: 'lokr', label: 'LoKr' },
+  { part: 'loha', label: 'LoHa' }
+]
+
+/** Why a bake cannot use a combined file: ComfyUI's own LoRA loader does not read the rz_ / rz2_ keys. */
+export const COMBINED_BAKE_BLOCK =
+  "This file holds several adapters in one (RulZ AI Trainer combined format). ComfyUI's own LoRA loader cannot read it; " +
+  'load it with the RulZ OFT + LoRA + LoKr Loader node from ComfyUI-RulZnodes instead.'
+
+/** The parts ("OFT", "LoRA", "LoKr", "LoHa") of a combined file by key prefix, in a fixed order; null when the header
+ *  has no combined keys. */
+export function combinedParts(keys: Iterable<string>): string[] | null {
+  const found = new Set<string>()
+  for (const key of keys) {
+    const m = COMBINED_PREFIX.exec(key)
+    if (m) found.add(m[1])
+  }
+  if (found.size === 0) return null
+  return COMBINED_PARTS.filter((p) => found.has(p.part)).map((p) => p.label)
+}
+
+/** "Combined (OFT + LoRA + LoKr)". */
+export function combinedFormatName(parts: string[]): string {
+  return `Combined (${parts.join(' + ')})`
+}
+
 export function describeLoraFile(
   name: string,
   header: SafetensorsHeader | null,
@@ -251,6 +325,8 @@ export function describeLoraFile(
       tensorCount: 0,
       format: 'unknown',
       rank: null,
+      blockSize: null,
+      blockedReason: null,
       keyStyle: 'unknown',
       modules: 0,
       match: null,
@@ -261,15 +337,24 @@ export function describeLoraFile(
   const formats = new Set<LoraFormat>()
   let dora = false
   let rank: number | null = null
+  let blockSize: number | null = null
   const diffusionModules = new Set<string>()
   const teModules = new Set<string>()
-  for (const [key, t] of Object.entries(header.tensors)) {
+  const parts = combinedParts(Object.keys(header.tensors))
+  for (const [rawKey, t] of Object.entries(header.tensors)) {
+    // A combined file names its layers "rz2_oft.<layer>.oft_blocks": the layer is what comes after the prefix.
+    const key = parts ? rawKey.replace(COMBINED_PREFIX, '') : rawKey
     const hit = LORA_SUFFIXES.find((x) => key.endsWith(x.suffix))
     if (!hit) continue
     const module = key.slice(0, key.length - hit.suffix.length)
     if (module === '') continue
-    if (hit.fmt === 'DoRA') dora = true
-    else if (hit.fmt) formats.add(hit.fmt)
+    let fmt = hit.fmt
+    if (hit.suffix === '.oft_blocks') {
+      fmt = t.shape.length >= 4 ? 'BOFT' : 'OFT'
+      if (blockSize === null && t.shape.length >= 3) blockSize = t.shape[t.shape.length - 1]
+    }
+    if (fmt === 'DoRA') dora = true
+    else if (fmt) formats.add(fmt)
     if (hit.rank && rank === null && t.shape.length >= 2) rank = Math.min(t.shape[0], t.shape[1])
     if (isTextEncoderLoraKey(module)) teModules.add(module)
     else diffusionModules.add(module)
@@ -279,6 +364,14 @@ export function describeLoraFile(
   else if (formats.size > 1) format = 'mixed'
   else format = [...formats][0]
   if (dora && formats.size === 1 && formats.has('LoRA')) format = 'DoRA'
+  let blockedReason: string | null = null
+  if (parts) {
+    // Several adapters in one file: no single rank or block size describes it, and ComfyUI's LoRA loader cannot read it.
+    format = combinedFormatName(parts)
+    rank = null
+    blockSize = null
+    blockedReason = COMBINED_BAKE_BLOCK
+  }
 
   const styleCount = new Map<LoraFileInfo['keyStyle'], number>()
   for (const m of diffusionModules) {
@@ -297,7 +390,8 @@ export function describeLoraFile(
 
   let match: number | null = null
   if (aHeader && (keyStyle === 'comfy' || keyStyle === 'kohya') && diffusionModules.size > 0) {
-    const aKeys = [...normalizeKeys(aHeader).keys.keys()]
+    // ComfyUI's names: a LoRA made from a model ComfyUI loaded says "<x>_norm" for a weight the file calls "<x>_norm.scale".
+    const aKeys = [...comparableKeys(aHeader).keys()]
     let hits = 0
     // Weights of A per parent module, to find fused layers (q/k/v trained apart, stored as one qkv weight).
     const children = new Map<string, string[]>()
@@ -344,6 +438,8 @@ export function describeLoraFile(
     tensorCount: Object.keys(header.tensors).length,
     format,
     rank,
+    blockSize,
+    blockedReason,
     keyStyle,
     modules: diffusionModules.size,
     match,
@@ -361,14 +457,17 @@ interface Source {
 const RAM_FACTOR_PLAIN = 1.2
 const RAM_FACTOR_QUANT = 1.5
 
-function formatName(info: ModelFileInfo): string {
+/** The merge warns about memory when what it needs is above this share of what is free. */
+export const RAM_WARN_SHARE = 0.8
+
+export function formatName(info: ModelFileInfo): string {
   return info.quantized ? (info.quantLabel ?? 'quantized') : 'unquantized'
 }
 
 const PACKED_DTYPES = new Set(['U8', 'U4', 'F4'])
 /** Quantization data next to a weight (weight_scale, weight_scale_2, input_scale, scale_weight, comfy_quant), not a
  *  layer that merely has "scale" in its name (upscale.weight, scale_shift_table). */
-const QUANT_META_KEY = /(^|\.)(weight_scale(_2)?|input_scale|scale_weight|comfy_quant)$/
+export const QUANT_META_KEY = /(^|\.)(weight_scale(_2)?|input_scale|scale_weight|comfy_quant)$/
 
 /** Shapes that legitimately differ between storage formats, only when the two files are stored differently (checkMerge
  *  allows mixed formats; the result is saved in A's format): quantization scales, and a packed 4-bit weight against a
@@ -384,9 +483,9 @@ function formatDependentShape(key: string, a: SafetensorsTensor, b: SafetensorsT
   return packed.shape[last] === wide.shape[last] || packed.shape[last] * 2 === wide.shape[last]
 }
 
-function comparePair(la: string, a: SafetensorsHeader, lb: string, b: SafetensorsHeader, problems: string[], mixed: boolean): void {
-  const ka = normalizeKeys(a).keys
-  const kb = normalizeKeys(b).keys
+export function comparePair(la: string, a: SafetensorsHeader, lb: string, b: SafetensorsHeader, problems: string[], mixed: boolean): void {
+  const ka = comparableKeys(a)
+  const kb = comparableKeys(b)
   const smaller = Math.min(ka.size, kb.size)
   if (smaller === 0) {
     problems.push(`${la} and ${lb} look like different model types (no diffusion-model layers found in one of them).`)
@@ -488,6 +587,10 @@ export function checkMerge(input: {
       warnings.push(`${l.name} could not be read${why}, so it was not checked.`)
       continue
     }
+    if (l.blockedReason) {
+      problems.push(`${l.name}: ${l.blockedReason}`)
+      continue
+    }
     if (l.modules === 0) {
       // A checkpoint's LoraLoader can apply a text-encoder-only LoRA; a diffusion-model file has nothing for it.
       if (input.kind === 'checkpoint' && l.textEncoderModules > 0) {
@@ -522,7 +625,7 @@ export function checkMerge(input: {
     ramNeeded = Math.round(
       (readableSources.reduce((n, s) => n + (s.info.sizeBytes ?? s.header!.fileBytes), 0) + loraBytes) * factor
     )
-    if (input.ramFreeBytes !== null && ramNeeded > input.ramFreeBytes * 0.8) {
+    if (input.ramFreeBytes !== null && ramNeeded > input.ramFreeBytes * RAM_WARN_SHARE) {
       const gib = (n: number): string => (n / 1024 ** 3).toFixed(1)
       warnings.push(
         `The merge may need about ${gib(ramNeeded)} GiB of memory and only ${gib(input.ramFreeBytes)} GiB is free. It may run slowly or fail.`

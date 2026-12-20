@@ -280,6 +280,12 @@ describe('script text', () => {
       { name: 'b.gguf', size: 5, sha256: '-', source: '-' }
     ])
   })
+
+  it('reads when the container started, and takes anything implausible as unknown', () => {
+    const b = '0b1c2d3e-0000-4000-8000-123456789abc'
+    expect(parseProbe(`@rz BOOT=${b}:4711|90`).boot).toEqual({ id: `${b}:4711`, ageSeconds: 90 })
+    for (const bad of ['', '@rz BOOT=', `@rz BOOT=${b}:|90`, `@rz BOOT=${b}:4711|-5`, `@rz BOOT=${b}:4711|`, '@rz BOOT=:4711|90', `@rz BOOT=${b}:4711|9e9x`]) expect(parseProbe(bad).boot, bad).toBeNull()
+  })
 })
 
 // ---------- Real bash ----------
@@ -424,12 +430,98 @@ describe.skipIf(!hasBash)('bash: watchdog', () => {
     run((box) => {
       box.put('bin/nvidia-smi', FAKE_NVIDIA, true)
       box.put('bin/curl', FAKE_VAST_CURL, true)
-      box.put('watchdog.sh', WATCHDOG_PROGRAM)
+      box.put('root/watchdog.sh', WATCHDOG_PROGRAM)
       const r = box.run(
-        'mkdir -p "$RZ_ROOT"; printf "idle=0\\ncap=0\\n" >"$RZ_ROOT/limits"; (RZ_TICK=1 bash $T/watchdog.sh &) ; sleep 1.5; a=$(cat "$RZ_ROOT/watchdog.pid"); bash $T/watchdog.sh; echo "second exited $?"; b=$(cat "$RZ_ROOT/watchdog.pid"); [ "$a" = "$b" ] && echo same-pid; kill "$a"'
+        'mkdir -p "$RZ_ROOT"; printf "idle=0\\ncap=0\\n" >"$RZ_ROOT/limits"; (RZ_TICK=1 bash "$RZ_ROOT/watchdog.sh" &) ; sleep 1.5; a=$(cat "$RZ_ROOT/watchdog.pid"); bash "$RZ_ROOT/watchdog.sh"; echo "second exited $?"; b=$(cat "$RZ_ROOT/watchdog.pid"); [ "$a" = "$b" ] && echo same-pid; kill "$a"'
       )
       expect(r.stdout).toContain('second exited 0')
       expect(r.stdout).toContain('same-pid')
+    })
+  )
+
+  // The pid file stays on the disk after a stop and start, and pids repeat from boot to boot.
+  const stalePid = (fn: (box: Sandbox) => void): void =>
+    run((box) => {
+      box.put('bin/nvidia-smi', FAKE_NVIDIA, true)
+      box.put('bin/curl', FAKE_VAST_CURL, true)
+      fn(box)
+    })
+  const vastEnv = { CONTAINER_ID: '12', CONTAINER_API_KEY: 'k' }
+  /** Another shell that only mentions this folder's program, as the onstart shell does; its pid is in the pid file. No child process is left behind when it ends. */
+  const mention = `bash -c 'exec 3<> <(:); read -rt 300 <&3; :' "$RZ_ROOT/watchdog.sh" >/dev/null 2>&1 </dev/null & s=$!; echo $s >"$RZ_ROOT/watchdog.pid"; sleep 0.3`
+  const onstartIn = (root: string): string => onstartScript({ idleMinutes: 45, capHours: 6 }).replace('R=/workspace/rulz-llm; [ -d /workspace ] || R=/root/rulz-llm', `R=${root}`)
+
+  bashIt('a pid file left by the last boot that holds the own pid of the new watchdog does not end it', () =>
+    stalePid((box) => {
+      box.put('root/watchdog.sh', WATCHDOG_PROGRAM)
+      box.sh(`printf 'idle=0\\ncap=1\\norg=app\\n' >"$RZ_ROOT/limits"`)
+      box.run(`bash -c 'echo $$ >"$RZ_ROOT/watchdog.pid"; exec bash "$RZ_ROOT/watchdog.sh"'`, { env: { ...vastEnv, RZ_TICK: '0', RZ_N: '1' } })
+      expect(box.sh('cat "$RZ_ROOT/watchdog.log"')).toContain('stopping the instance (cap limit)')
+    })
+  )
+
+  bashIt('a pid file left by the last boot that holds a shell which only mentions watchdog.sh does not end the new watchdog', () =>
+    stalePid((box) => {
+      box.put('root/watchdog.sh', WATCHDOG_PROGRAM)
+      box.sh(`printf 'idle=0\\ncap=1\\norg=app\\n' >"$RZ_ROOT/limits"`)
+      const r = box.run(`${mention}\nbash "$RZ_ROOT/watchdog.sh"; kill -0 $s && echo STRANGER-ALIVE; kill $s`, { env: { ...vastEnv, RZ_TICK: '0', RZ_N: '1' } })
+      expect(r.stdout).toContain('STRANGER-ALIVE')
+      expect(box.sh('cat "$RZ_ROOT/watchdog.log"')).toContain('stopping the instance (cap limit)')
+    })
+  )
+
+  bashIt('onstart, the probe and arm do not take a shell that only mentions watchdog.sh for the watchdog, and leave it alone', () => {
+    const left = '; kill -0 $s && echo STRANGER-ALIVE; kill $s; n=$(cat "$RZ_ROOT/watchdog.pid"); [ "$n" != $s ] && kill "$n" && echo NEW-WATCHDOG'
+    stalePid((box) => {
+      const r = box.run(`${mention}\n( ${onstartIn('$RZ_ROOT')} )\nsleep 2${left}`, { env: { ...vastEnv, RZ_TICK: '1' } })
+      expect(r.stdout).toContain('STRANGER-ALIVE')
+      expect(r.stdout).toContain('NEW-WATCHDOG')
+    })
+    stalePid((box) => {
+      const r = box.run(`${mention}\n( ${probeScript()} )\nkill $s`)
+      expect(parseProbe(r.stdout).watchdogRunning).toBe(false)
+    })
+    const arm = armScript({ idleMinutes: 20, capAt: 1900000000, origin: 'app', capHours: 12 })
+    // With a new program text (it replaces the old one) and with the same text.
+    for (const program of ['echo old', WATCHDOG_PROGRAM]) {
+      stalePid((box) => {
+        box.put('root/watchdog.sh', program)
+        const r = box.run(`${mention}\n( ${arm} )\n:${left}`, { env: { ...vastEnv, RZ_TICK: '1' } })
+        expect(marker(r.stdout, 'ARMED')).toBe('1')
+        expect(r.stdout).toContain('STRANGER-ALIVE')
+        expect(r.stdout).toContain('NEW-WATCHDOG')
+      })
+    }
+  })
+
+  bashIt('a watchdog that onstart started through a symlinked folder is recognised: the probe sees it, arm keeps it, a new program text replaces it', () =>
+    stalePid((box) => {
+      box.sh('ln -s "$T" "$T/link"')
+      const env = { ...vastEnv, RZ_TICK: '1' }
+      box.run(`( ${onstartIn('$T/link/root')} )\nsleep 1`, { env })
+      const a = box.sh('cat "$RZ_ROOT/watchdog.pid"')
+      expect(a).toMatch(/^\d+$/)
+      expect(box.sh(`tr '\\0' ' ' </proc/${a}/cmdline`)).toContain('/link/root/watchdog.sh')
+      expect(parseProbe(box.run(probeScript()).stdout).watchdogRunning).toBe(true)
+      const arm = armScript({ idleMinutes: 5, capAt: null, origin: 'app', capHours: 12 })
+      expect(marker(box.run(arm, { env }).stdout, 'ARMED')).toBe('1')
+      expect(box.sh('cat "$RZ_ROOT/watchdog.pid"')).toBe(a)
+      box.sh('echo "# older" >>"$RZ_ROOT/watchdog.sh"')
+      expect(marker(box.run(arm, { env }).stdout, 'ARMED')).toBe('1')
+      const b = box.sh('cat "$RZ_ROOT/watchdog.pid"')
+      expect(b).not.toBe(a)
+      expect(box.sh(`kill -0 ${a} 2>/dev/null && echo alive`)).toBe('')
+      box.sh(`kill ${b}`)
+    })
+  )
+
+  bashIt('a time limit that passed before a restart does not stop the rental again: onstart counts it from this boot', () =>
+    stalePid((box) => {
+      box.sh(`printf 'idle=0\\ncap=1\\norg=app\\n' >"$RZ_ROOT/limits"; printf 'bi=0\\nbh=3\\n' >"$RZ_ROOT/boot"; touch -d '2 days ago' "$RZ_ROOT/keepalive"`)
+      const r = box.run(`( ${onstartIn('$RZ_ROOT')} )\nsleep 3; n=$(cat "$RZ_ROOT/watchdog.pid"); kill "$n" && echo RAN`, { env: { ...vastEnv, RZ_TICK: '0.2', RZ_RETRY: '0' } })
+      expect(r.stdout).toContain('RAN')
+      expect(box.sh('cat "$RZ_ROOT/watchdog.log"')).not.toContain('stopping')
+      expect(box.sh('cat "$T/vast.argv" 2>/dev/null')).toBe('')
     })
   )
 
@@ -527,6 +619,38 @@ describe.skipIf(!hasBash)('bash: foreign process check (probe)', () => {
       expect(p.watchdogRunning).toBe(false)
       expect(p.foreign).toBe(false)
       expect(p.root).toMatch(/\/root$/)
+    })
+  )
+
+  bashIt('tells when the container started, the same at every look', () =>
+    withBox((box) => {
+      const a = probe(box, {}).boot
+      const b = probe(box, {}, 'sleep 1.2').boot
+      expect(a).not.toBeNull()
+      expect(b!.id).toBe(a!.id)
+      expect(b!.ageSeconds).toBeGreaterThan(a!.ageSeconds)
+    })
+  )
+
+  bashIt('takes the uptime as the age where it is shorter than the start ticks (lxcfs)', () =>
+    withBox((box) => {
+      // One tick per second makes the start later than the uptime, as a container with its own uptime has it.
+      box.put('bin/getconf', '#!/bin/bash\necho 1\n', true)
+      box.put('bin/sed', '#!/bin/bash\n[ "$2" = /proc/1/stat ] && { echo "S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 999999999 0"; exit; }\nexec /bin/sed "$@"\n', true)
+      const b = probe(box, {}).boot
+      expect(b!.id).toMatch(/:999999999$/)
+      expect(b!.ageSeconds).toBeGreaterThan(0)
+    })
+  )
+
+  bashIt('takes the uptime as the age where the container has its own, also when the start ticks are fewer (lxcfs)', () =>
+    withBox((box) => {
+      box.put('bin/cut', '#!/bin/bash\n[ "$3" = /proc/uptime ] && { echo 7200; exit; }\nexec /usr/bin/cut "$@"\n', true)
+      box.put('bin/getconf', '#!/bin/bash\necho 100\n', true)
+      box.put('bin/sed', '#!/bin/bash\n[ "$2" = /proc/1/stat ] && { echo "S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 360000 0"; exit; }\nexec /bin/sed "$@"\n', true)
+      expect(probe(box, {}).boot!.ageSeconds).toBe(3600)
+      box.put('bin/grep', '#!/bin/bash\n[ "$3" = /proc/self/mounts ] && exit 0\nexec /bin/grep "$@"\n', true)
+      expect(probe(box, {}).boot!.ageSeconds).toBe(7200)
     })
   )
 

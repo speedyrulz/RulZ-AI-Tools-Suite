@@ -533,6 +533,7 @@ def cmd_snapshot(args) -> int:
     data["tests_running"] = 0  # MT: no LoRA tests; the key stays for the Fleet's reader
     data["watchdog"] = watchdog_block(data["now"])
     data["autostop"] = autostop_block()
+    data["boot_timer"] = boot_timer_contact()
     current = current_job_dir()
     if current is not None:
         status = read_json(current / "status.json", {}) or {}
@@ -657,7 +658,7 @@ def kind_files(d: Path, kind: str, tag_step: int | None) -> list[Path]:
     if kind == "exports":
         name, rels = export_names(d)
         picked = [d / f"{name}.safetensors", d / f"{name}_sa3.safetensors", d / f"{name}.NOTICE.txt",
-                  d / f"{name}.LICENSE.md", *tree(d / f"{name}_peft")]
+                  d / f"{name}.LICENSE.md", d / f"{name}.workflow.json", *tree(d / f"{name}_peft")]
         for rel in rels:
             if PurePosixPath(rel.replace("\\", "/")).name == DELTA_FILE:
                 continue  # the multi-GB delta is status-visible but only the "delta" kind downloads it
@@ -1420,6 +1421,13 @@ AUTOSTOP_FILE = OUTPUT / "_autostop.json"  # machine.AutoStop's record
 WATCH_PROGRAM_NAME = music_identity.WATCH_SERVICE  # MT: the watchdog's supervisor program
 WATCH_CONF = Path("/etc/supervisor/conf.d") / f"{WATCH_PROGRAM_NAME}.conf"  # MT: name from the identity
 WATCH_START_WAIT = 6.0  # seconds arm waits to see the program write its pid
+# the boot timer of the machine's own start command (rulz_boot.py). MT: typed here, not read from music_identity: this
+# program is piped to the instance and gets the install's own music_identity, which may be older than these names (a
+# test holds them equal to it)
+BOOT_DIR = Path("/root/.rulz-music-boot")
+BOOT_MARK = ".rulz-music-boot"
+RT_BOOT_DIR = Path("/root/.rulz-boot")  # MT: RulZ AI Trainer's own timer, on an instance that app rented
+PROC = Path("/proc")
 VAST_API = "https://console.vast.ai/api/v0"
 HASH_BLOCK = 8 * 1024 * 1024
 
@@ -2523,6 +2531,47 @@ def watchdog_block(now: float | None = None) -> dict:
     return block
 
 
+def boot_timer_touch(name: str, folder: Path | None = None) -> None:
+    """Touch a file the boot timer reads. Only where the timer is: the folder is never made here."""
+    folder = BOOT_DIR if folder is None else folder
+    try:
+        if folder.is_dir():
+            (folder / name).touch()
+            os.utime(folder / name, None)
+    except OSError:
+        pass
+
+
+def boot_timer_contact() -> dict | None:
+    """A look of the PC: tells the boot timer so, then reads its state (in this order: the PC writes first) with
+    `alive` (its program runs) and `off` (that file is there). None: no timer of ours here. Never fails the snapshot.
+    MT: RulZ AI Trainer's timer, when that app rented this instance, is told too (its `contact`, nothing else): its
+    own app may be closed while this one works here."""
+    boot_timer_touch("contact", RT_BOOT_DIR)
+    try:
+        if not BOOT_DIR.is_dir():
+            return None
+        boot_timer_touch("contact")
+        state = read_json(BOOT_DIR / "state.json")
+        state = state if isinstance(state, dict) else {}
+        return dict(state, alive=BOOT_MARK in read_text(PROC / str(state.get("pid")) / "cmdline"),
+                    off=(BOOT_DIR / "off").exists())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def boot_timer_off(off: bool) -> None:
+    """`off`: the owner wants this machine left running. Taken away again, the wait begins anew (a contact)."""
+    if off:
+        boot_timer_touch("off")
+        return
+    boot_timer_touch("contact")
+    try:
+        (BOOT_DIR / "off").unlink()
+    except OSError:
+        pass
+
+
 def watch_conf_text(python: str, root: Path) -> str:
     return (f"[program:{WATCH_PROGRAM_NAME}]\n"
             f"command={python} {(root / WATCH_FILE).as_posix()} --root {root.as_posix()} --supervised\n"
@@ -2596,10 +2645,12 @@ def watchdog_arm(minutes: int) -> dict:
         update_watch_state(supervised=False)  # supervisor did not start it: the detached one
         start_watch_process(root)
         time.sleep(1.0)
+    boot_timer_off(False)
     return dict(watchdog_block(), can_stop=True)
 
 
 def watchdog_disarm() -> dict:
+    boot_timer_off(True)  # first: the boot timer takes over whenever the watchdog does not guard
     st = update_watch_state(armed=False, idle_since=None)
     ctl = supervisorctl()
     if ctl is not None and WATCH_CONF.exists():

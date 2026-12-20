@@ -99,7 +99,8 @@ class BodyAnalyzer:
         cxy = deltas[:, :2] / size + self.anchors
         wh = deltas[:, 2:4] / size
         boxes = np.concatenate([(cxy - wh / 2) * scale - pad, (cxy + wh / 2) * scale - pad], axis=1)
-        keep = cv2.dnn.NMSBoxes(boxes.tolist(), scores.tolist(), self.score_threshold, 0.3)
+        xywh = np.c_[boxes[:, :2], boxes[:, 2:] - boxes[:, :2]]  # NMSBoxes wants x, y, width, height
+        keep = cv2.dnn.NMSBoxes(xywh.tolist(), scores.tolist(), self.score_threshold, 0.3)
         if len(keep) == 0:
             return np.empty((0, 13), np.float32)
         keep = np.asarray(keep).reshape(-1)

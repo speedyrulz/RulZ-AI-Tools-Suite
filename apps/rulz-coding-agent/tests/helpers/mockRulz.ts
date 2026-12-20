@@ -57,6 +57,10 @@ export interface MockOptions {
   }[]
   template?: string
   nCtx?: number
+  /** What /props says about pictures, as llama-server does (`modalities.vision`). Without it the field is missing, like a server that says nothing. */
+  vision?: boolean | (() => boolean)
+  /** /props?model=: per model, its own context and vision, or an error status (a 503 is a model that failed to load). */
+  propsFor?: (model: string) => { status?: number; error?: string; nCtx?: number; vision?: boolean } | undefined
   turns?: MockTurn[] | ((req: MockRequest, index: number) => MockTurn)
   /** Answer the non-streamed requests (summaries): an error or a cost instead of the plain summary. */
   complete?: (req: MockRequest, index: number) => { status: number; error: string; code?: string } | { cost: number } | undefined
@@ -69,6 +73,8 @@ export interface MockOptions {
     draft_n?: number
     draft_n_accepted?: number
   }
+  /** Leave `fillLimitGb` out of the load settings, like a RulZ LLM Suite before 0.83.0. */
+  noFill?: boolean
   /** Answer GET/POST /v1/models/{id}/load-config like newer RulZ LLM Suite versions. */
   loadConfig?: boolean
   /**
@@ -104,7 +110,7 @@ export async function startMockRulz(opts: MockOptions = {}) {
   const models = opts.models ?? [{ id: 'Qwen3-Coder-30B-A3B-Instruct-Q5_K_M', state: 'loaded', loaded_context_length: opts.nCtx ?? 65536 }]
   let turnIndex = 0
   let completeIndex = 0
-  const loadConfig = {
+  const loadConfig: Record<string, unknown> & { contextLength: number | null; splitMode: string; mainGpu: number; tensorSplit: string; fillLimitGb?: number | null } = {
     contextLength: 65536,
     gpuLayers: 'auto',
     flashAttention: 'auto',
@@ -114,6 +120,7 @@ export async function startMockRulz(opts: MockOptions = {}) {
     splitMode: 'auto',
     mainGpu: 0,
     tensorSplit: '',
+    ...(opts.noFill ? {} : { fillLimitGb: null }),
     useDraft: true,
     draftTokens: 2,
     draftMinTokens: null,
@@ -245,6 +252,19 @@ export async function startMockRulz(opts: MockOptions = {}) {
         }
       }
       const gpuBytes = 18 * GiB + (config.contextLength ?? 0) * 64 * 1024
+      // "Fill GPU n first": 40 of the 49 layers fit on the chosen GPU, fewer with a limit.
+      const onMain = config.fillLimitGb ? 20 : 40
+      const fill = {
+        mainGpu: config.mainGpu,
+        gpus: gpus.map((g) => ({ index: g.index, name: g.name, layers: g.index === config.mainGpu ? onMain : 49 - onMain })),
+        cpuLayers: 0,
+        layers: 49,
+        contextLength: config.contextLength,
+        autoContext: false,
+        limitBytes: 0,
+        limitGb: config.fillLimitGb ?? null,
+        spill: 'none'
+      }
       const shares = config.splitMode === 'custom' && config.tensorSplit ? config.tensorSplit.split(',').map(Number) : [50, 50]
       const total = shares.reduce((a, b) => a + b, 0) || 1
       const perGpu = gpus.map((g, i) => ({ index: g.index, name: g.name, share: shares[i] / total, bytes: (gpuBytes * shares[i]) / total, freeBytes: (g.memTotalMiB - g.memUsedMiB) * 1024 * 1024, totalBytes: g.memTotalMiB * 1024 * 1024 }))
@@ -257,7 +277,7 @@ export async function startMockRulz(opts: MockOptions = {}) {
         has_draft: true,
         moe_layers: 48,
         gpus,
-        estimate: { gpuBytes, totalBytes: gpuBytes, verdict: 'fits', perGpu }
+        estimate: { gpuBytes, totalBytes: gpuBytes, verdict: 'fits', perGpu, ...(config.splitMode === 'fill' ? { fill } : {}) }
       })
     }
     if (url.pathname === '/v1/re/overview' && !opts.lmStudio) {
@@ -317,7 +337,14 @@ export async function startMockRulz(opts: MockOptions = {}) {
     if (url.pathname === '/props') {
       modeLog('/props', named ?? '')
       if (refuseRental(named)) return
-      return json(200, { chat_template: opts.template ?? QWEN_CODER_TEMPLATE, default_generation_settings: { n_ctx: opts.nCtx ?? 65536 } })
+      const own = opts.propsFor?.(named ?? '')
+      if (own?.status) return json(own.status, { error: { message: own.error ?? 'error' } })
+      const vision = own?.vision ?? (typeof opts.vision === 'function' ? opts.vision() : opts.vision)
+      return json(200, {
+        chat_template: opts.template ?? QWEN_CODER_TEMPLATE,
+        default_generation_settings: { n_ctx: own?.nCtx ?? opts.nCtx ?? 65536 },
+        ...(vision !== undefined ? { modalities: { vision } } : {})
+      })
     }
     if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req)) as MockRequest['body']

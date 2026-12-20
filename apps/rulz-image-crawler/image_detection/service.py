@@ -24,9 +24,25 @@ EXPANSION_VERSION = "v2"
 SCORING_VERSION = "p1"
 # Part of the raw-bytes -> prepared-hash key: bump when prepare_image's output for the same input changes.
 # "r3" = 16-bit grayscale is scaled to 8 bits instead of clipped to white, and MIN_SHORT_EDGE joined the key.
-PREPARE_VERSION = "r3"
+# "r4" = palette and 1-bit images are resized smoothly (were nearest-neighbour). Other images prepare to the
+# same bytes as under r3 (checked on Pillow 12.2 and 13.0), so they only get decoded once more and keep
+# their cached verdicts; palette and 1-bit images are judged again.
+PREPARE_VERSION = "r4"
 
 T = TypeVar("T")
+
+
+def b64_size(n_bytes: int) -> int:
+    """Characters of base64 for n_bytes bytes (padded)."""
+    return (n_bytes + 2) // 3 * 4
+
+
+def b64_limit(max_bytes: int) -> int:
+    """Longest data_b64 accepted for an image of at most max_bytes: its base64 size plus room for a
+    data: prefix and line breaks (4% on top: CRLF every 64 characters is 3.1%). The decoded size is
+    checked again afterwards, so this slack never lets a bigger image through."""
+    size = b64_size(max_bytes)
+    return size + size // 25 + 128
 
 
 def _sha256(data: bytes) -> str:
@@ -145,7 +161,7 @@ class DetectionService:
             self.llamas = [LlamaClient(self.s, url=u) for u in self.s.llama_urls]
         self.llama = self.llamas[0]
         self.pool = LlamaPool(self.llamas, self.s.llama_parallel)
-        self.cache = cache or ResultCache(self.s.cache_path)
+        self.cache = cache or ResultCache(self.s.cache_path, self.s.cache_max_rows)
         self._fetch = fetch_client or httpx.AsyncClient()
         self._owns_fetch = fetch_client is None
         self._fetch_slots = asyncio.Semaphore(self.s.fetch_concurrency)
@@ -189,15 +205,86 @@ class DetectionService:
         hit = self.cache.get_expansion(key, model_id)
         if hit:
             return {"id": hit[0], "rubric": hit[1]}
+        async def call(c: LlamaClient) -> tuple[tuple[str, str], str | None]:
+            out = await c.expand_tag(text.strip())
+            try:
+                return out, await c.model_id()  # the server that really answered
+            except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
+                return out, None
+
         try:
-            raw_id, rubric = await self.pool.call(lambda c: c.expand_tag(text.strip()))
+            (raw_id, rubric), answered_by = await self.pool.call(call)
         except ModelServerDown:
             self._forget_model_id()
             raise
         tag_id = normalize_tag_id(raw_id)
         rubric = enforce_adult_subject(text, rubric)
-        self.cache.put_expansion(key, model_id, tag_id, rubric)
+        if answered_by is not None:  # stored under the model that wrote it (see _run_chunk)
+            self.cache.put_expansion(key, answered_by, tag_id, rubric)
         return {"id": tag_id, "rubric": rubric}
+
+    async def refine_rubric(
+        self, rubric: str, wrong: Sequence[tuple[str, str]], tag_text: str = ""
+    ) -> str:
+        """A tighter checklist: one text call to the same model as expand_tag. `wrong`: (kind, evidence)
+        pairs for pictures a person marked wrong, kind "false_positive" or "missed". Not cached."""
+        if not rubric.strip():
+            raise ValueError("the checklist is empty")
+        if not wrong:
+            raise ValueError("nothing is marked wrong")
+
+        async def call(c: LlamaClient) -> str:
+            return await c.refine_rubric(rubric, wrong)
+
+        try:
+            new = await self.pool.call(call)
+        except ModelServerDown:
+            self._forget_model_id()
+            raise
+        return enforce_adult_subject(tag_text, new) if tag_text else new
+
+    async def _prepared_for_model(self, image: ImageInput | PreparedImage) -> PreparedImage:
+        """The picture as the model sees it (EXIF-rotated, at most max_edge, JPEG or PNG). No minimum size
+        here: the caller (the training export) has its own."""
+        if isinstance(image, PreparedImage):
+            return image
+        data = await self._raw(image)
+        return await asyncio.to_thread(prepare_image, data, self.s.max_edge, 1, self.s.jpeg_quality)
+
+    async def caption(self, image: ImageInput | PreparedImage, prompt: str) -> str:
+        """A caption for one picture (the training export): one model call through the same slot gate as
+        classify, temperature 0, never cached. Returns "" when the model refuses or answers nothing (the
+        caller counts that picture as refused); a failed call raises ModelError, an unreadable picture
+        ImageError, an unreachable server ModelServerDown."""
+        if not prompt.strip():
+            raise ValueError("the caption prompt is empty")
+        prepared = await self._prepared_for_model(image)
+
+        async def call(c: LlamaClient) -> str:
+            return await c.caption(prepared, prompt.strip())
+
+        try:
+            return await self.pool.call(call)
+        except ModelServerDown:
+            self._forget_model_id()
+            raise
+
+    async def subject_box(
+        self, image: ImageInput | PreparedImage
+    ) -> tuple[float, float, float, float] | None:
+        """The box around the main subject as 0..1 fractions of the picture (x1, y1, x2, y2), relative to the
+        EXIF-rotated picture (as prepare_image rotates it); None when the model's answer has no valid box.
+        Same gate, errors and temperature as caption."""
+        prepared = await self._prepared_for_model(image)
+
+        async def call(c: LlamaClient) -> tuple[float, float, float, float] | None:
+            return await c.subject_box(prepared)
+
+        try:
+            return await self.pool.call(call)
+        except ModelServerDown:
+            self._forget_model_id()
+            raise
 
     async def health(self) -> dict[str, Any]:
         ups = await asyncio.gather(*(c.is_up() for c in self.llamas))
@@ -249,7 +336,13 @@ class DetectionService:
         if img.data is not None:
             return img.data
         if img.data_b64:
-            return decode_b64(img.data_b64)
+            # base64 is 4 characters per 3 bytes; a little extra for line breaks and a data: prefix
+            if len(img.data_b64) > b64_limit(self.s.max_image_bytes):
+                raise ImageError("image too large")
+            data = await asyncio.to_thread(decode_b64, img.data_b64)
+            if len(data) > self.s.max_image_bytes:  # the length check above leaves room for line breaks
+                raise ImageError("image too large")
+            return data
         if img.url:
             async with self._fetch_slots:
                 return await fetch_url(self._fetch, img.url, self.s.fetch_timeout_s, self.s.max_image_bytes)
@@ -272,17 +365,30 @@ class DetectionService:
 
     async def _run_chunk(self, prepared: PreparedImage, chunk: Sequence[Tag], model_id: str) -> dict[str, TagResult]:
         pairs = [(t.id, t.rubric) for t in chunk]
+        async def call(c: LlamaClient) -> tuple[tuple[dict[str, TagResult], set[str]], str | None]:
+            out = await c.classify(prepared, pairs)
+            try:
+                return out, await c.model_id()  # the server that really answered (cached per client)
+            except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
+                return out, None
+
         self._busy += 1
         try:
-            results, missing = await self.pool.call(lambda c: c.classify(prepared, pairs))
+            (results, missing), answered_by = await self.pool.call(call)
         finally:
             self._busy -= 1
-        # Only fully answered tags are cached; a "missing" key is not a real answer.
-        self.cache.put_many(
-            prepared.sha256,
-            model_id,
-            {rubric_hash(t.rubric): results[t.id] for t in chunk if t.id not in missing},
-        )
+        # The servers may run different models (one was already running on its port when the app
+        # started), so the verdicts are stored under the model that gave them, not under the first
+        # server's. Lookups still use the first server's id: a miss only costs a call, never a wrong answer.
+        if answered_by is not None:
+            if self.s.confidence_from_logprobs:
+                answered_by = f"{answered_by}|{SCORING_VERSION}"
+            # Only fully answered tags are cached; a "missing" key is not a real answer.
+            self.cache.put_many(
+                prepared.sha256,
+                answered_by,
+                {rubric_hash(t.rubric): results[t.id] for t in chunk if t.id not in missing},
+            )
         return results
 
     async def _process_image(

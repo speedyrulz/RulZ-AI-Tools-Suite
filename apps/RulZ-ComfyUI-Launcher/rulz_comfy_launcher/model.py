@@ -20,7 +20,14 @@ CONFIG_VERSION = 1
 GPU_AUTO = "auto"      # do not pass --cuda-device: ComfyUI sees every card
 GPU_SELECT = "select"  # pass --cuda-device with the chosen cards
 GPU_CPU = "cpu"        # pass --cpu
-GPU_MODES = (GPU_AUTO, GPU_SELECT, GPU_CPU)
+GPU_LEAST = "least"    # the window picks the least used allowed card at start (Profile.gpus = allowed)
+GPU_MODES = (GPU_AUTO, GPU_SELECT, GPU_CPU, GPU_LEAST)
+
+BACKEND_WSL = "wsl"            # ComfyUI inside WSL, started through wsl.exe
+BACKEND_WINDOWS = "windows"    # ComfyUI installed on Windows itself (a folder with a venv, or the portable build)
+BACKENDS = (BACKEND_WSL, BACKEND_WINDOWS)
+WSL_DEFAULT_DIR = "~/ComfyUI"
+WSL_DEFAULT_PYTHON = "venv/bin/python"
 
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
@@ -34,6 +41,25 @@ def default_config_dir() -> Path:
 
 def _new_id() -> str:
     return uuid.uuid4().hex[:12]
+
+
+def _flag(data: dict, key: str, default: bool) -> bool:
+    """A saved on/off value; anything that is not a real boolean gives the default."""
+    value = data.get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def _clamped_int(data: dict, key: str, default: int, lo: int, hi: int) -> int:
+    """A saved whole number kept inside lo..hi; a missing or wrong-type value gives the default."""
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    try:
+        if not math.isfinite(value):
+            return default
+        return max(lo, min(hi, int(value)))
+    except (OverflowError, ValueError):
+        return default
 
 
 @dataclass
@@ -94,6 +120,19 @@ class Profile:
     auto_open: bool = False           # open the browser when the server is ready
     open_rulzflow: bool = False
     checked: bool = False             # part of the "start checked" set
+    restart_on_crash: bool = False    # start again by itself when the server crashes
+    restart_max_tries: int = 3        # automatic restarts allowed within the window (1..20)
+    restart_window_minutes: int = 10  # length of that window in minutes (1..1440)
+    log_to_file: bool = False         # also write the server output to a log file
+    idle_stop_minutes: int = 0        # stop the server after this many idle minutes (0 = off, 1..1440)
+    keep_running: bool = False        # the server keeps running when the launcher closes (detached.py)
+    # Where ComfyUI runs. "windows": comfy_dir is a Windows folder and python is "" (found automatically) or a
+    # path (full, or inside comfy_dir); distro, user, pre_commands and keep_running are not used then.
+    backend: str = BACKEND_WSL
+
+    @property
+    def is_windows(self) -> bool:
+        return self.backend == BACKEND_WINDOWS
 
     def to_dict(self) -> dict:
         return {
@@ -115,6 +154,13 @@ class Profile:
             "auto_open": self.auto_open,
             "open_rulzflow": self.open_rulzflow,
             "checked": self.checked,
+            "restart_on_crash": self.restart_on_crash,
+            "restart_max_tries": self.restart_max_tries,
+            "restart_window_minutes": self.restart_window_minutes,
+            "log_to_file": self.log_to_file,
+            "idle_stop_minutes": self.idle_stop_minutes,
+            "keep_running": self.keep_running,
+            "backend": self.backend,
         }
 
     @staticmethod
@@ -124,10 +170,17 @@ class Profile:
             return p
         p.id = str(data.get("id") or _new_id())
         p.name = str(data.get("name") or "ComfyUI")
+        backend = data.get("backend", BACKEND_WSL)
+        p.backend = backend if backend in BACKENDS else BACKEND_WSL
         p.distro = str(data.get("distro") or "")
         p.user = str(data.get("user") or "")
-        p.comfy_dir = str(data.get("comfy_dir") or "~/ComfyUI")
-        p.python = str(data.get("python") or "venv/bin/python")
+        if p.is_windows:
+            # No WSL defaults here: an empty python means "find it", an empty folder is reported by validate.
+            p.comfy_dir = "" if data.get("comfy_dir") is None else str(data.get("comfy_dir"))
+            p.python = "" if data.get("python") is None else str(data.get("python"))
+        else:
+            p.comfy_dir = str(data.get("comfy_dir") or WSL_DEFAULT_DIR)
+            p.python = str(data.get("python") or WSL_DEFAULT_PYTHON)
         try:
             p.port = int(data.get("port", 8188))
         except (TypeError, ValueError, OverflowError):
@@ -156,6 +209,12 @@ class Profile:
         p.auto_open = bool(data.get("auto_open", False))
         p.open_rulzflow = data.get("open_rulzflow") is True
         p.checked = bool(data.get("checked", False))
+        p.restart_on_crash = _flag(data, "restart_on_crash", False)
+        p.restart_max_tries = _clamped_int(data, "restart_max_tries", 3, 1, 20)
+        p.restart_window_minutes = _clamped_int(data, "restart_window_minutes", 10, 1, 1440)
+        p.log_to_file = _flag(data, "log_to_file", False)
+        p.idle_stop_minutes = _clamped_int(data, "idle_stop_minutes", 0, 0, 1440)
+        p.keep_running = _flag(data, "keep_running", False)
         return p
 
     def clone(self, name: str) -> "Profile":
@@ -179,6 +238,16 @@ class Settings:
     splitter: list[int] = field(default_factory=list)
     close_to_tray: bool = False    # closing the window hides it to the tray instead of exiting
     theme: str = THEME_DARK        # "dark" (default) or "light"
+    notify_ready: bool = False     # tray message when a server is ready
+    notify_crash: bool = True      # tray message when a server crashes or is restarted
+    notify_stopped: bool = False   # tray message when a server stops
+    ram_warn_percent: int = 10     # warn when free RAM is below this share of the total (1..50)
+    ram_notify: bool = False       # also send a tray message for the low-RAM warning
+    log_file_max_mb: int = 20      # size of one log file before a new one is started (1..500)
+    log_files_keep: int = 10       # how many log files are kept per configuration (1..100)
+    control_http_enabled: bool = False   # the HTTP control service on 127.0.0.1 (off by default)
+    control_http_port: int = 8799        # its port (1024..65535)
+    autostart_checked: bool = False      # a start at sign-in (Startup shortcut) also starts the checked ones
 
     def to_dict(self) -> dict:
         return {
@@ -187,6 +256,16 @@ class Settings:
             "log_max_lines": self.log_max_lines,
             "close_to_tray": self.close_to_tray,
             "theme": self.theme,
+            "notify_ready": self.notify_ready,
+            "notify_crash": self.notify_crash,
+            "notify_stopped": self.notify_stopped,
+            "ram_warn_percent": self.ram_warn_percent,
+            "ram_notify": self.ram_notify,
+            "log_file_max_mb": self.log_file_max_mb,
+            "log_files_keep": self.log_files_keep,
+            "control_http_enabled": self.control_http_enabled,
+            "control_http_port": self.control_http_port,
+            "autostart_checked": self.autostart_checked,
             "last_profile": self.last_profile,
             "geometry": self.geometry,
             "splitter": list(self.splitter),
@@ -213,6 +292,16 @@ class Settings:
         s.close_to_tray = data.get("close_to_tray") is True
         theme = data.get("theme")
         s.theme = theme if theme in THEMES else THEME_DARK
+        s.notify_ready = _flag(data, "notify_ready", False)
+        s.notify_crash = _flag(data, "notify_crash", True)
+        s.notify_stopped = _flag(data, "notify_stopped", False)
+        s.ram_warn_percent = _clamped_int(data, "ram_warn_percent", 10, 1, 50)
+        s.ram_notify = _flag(data, "ram_notify", False)
+        s.log_file_max_mb = _clamped_int(data, "log_file_max_mb", 20, 1, 500)
+        s.log_files_keep = _clamped_int(data, "log_files_keep", 10, 1, 100)
+        s.control_http_enabled = _flag(data, "control_http_enabled", False)
+        s.control_http_port = _clamped_int(data, "control_http_port", 8799, 1024, 65535)
+        s.autostart_checked = _flag(data, "autostart_checked", False)
         s.last_profile = str(data.get("last_profile") or "")
         s.geometry = str(data.get("geometry") or "")
         splitter = data.get("splitter") or []
@@ -230,12 +319,16 @@ class ConfigStore:
         self.profiles: list[Profile] = []
         self.settings = Settings()
         self.load_error: str = ""
+        # Set when the unreadable config file could not be moved aside: save() must not
+        # overwrite it until the move works.
+        self._unsaved_backup: Path | None = None
 
     # -- loading and saving -------------------------------------------------
     def load(self) -> None:
         self.profiles = []
         self.settings = Settings()
         self.load_error = ""
+        self._unsaved_backup = None
         if not self.path.exists():
             self.profiles.append(Profile())
             return
@@ -243,6 +336,8 @@ class ConfigStore:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
+            if "profiles" in data and not isinstance(data["profiles"], list):
+                raise ValueError("'profiles' is not a list")
         except (OSError, ValueError) as exc:
             # Keep the unreadable file instead of overwriting it on the next save.
             backup = self.path.with_name(f"{self.path.stem}.unreadable-{int(time.time())}.json")
@@ -251,7 +346,10 @@ class ConfigStore:
                 self.load_error = (f"The config file could not be read ({exc}). "
                                    f"It was kept as {backup.name} and a new one was started.")
             except OSError:
-                self.load_error = f"The config file could not be read ({exc})."
+                self._unsaved_backup = backup
+                self.load_error = (f"The config file could not be read ({exc}) and could not be "
+                                   "set aside. Changes will not be saved until the file can be "
+                                   "set aside.")
             self.profiles.append(Profile())
             return
         self.settings = Settings.from_dict(data.get("settings"))
@@ -273,6 +371,15 @@ class ConfigStore:
         }
 
     def save(self) -> None:
+        if self._unsaved_backup is not None:
+            try:
+                if self.path.exists():
+                    os.replace(self.path, self._unsaved_backup)
+            except OSError as exc:
+                raise OSError("the old config file could not be read or set aside, so it was "
+                              f"not overwritten: {exc}") from exc
+            self.load_error = (f"The old config file was kept as {self._unsaved_backup.name}.")
+            self._unsaved_backup = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         text = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)

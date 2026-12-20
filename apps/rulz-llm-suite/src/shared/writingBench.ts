@@ -2,6 +2,7 @@
 // Design: docs/writing-mode-design.md, "Stage 4 design" (Writing benchmark). Contract: change only with both sides.
 import type { LoadAdapter, LoadConfig, SamplingParams } from './types'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING } from './defaults'
+import { cleanVerdict, type JudgeVerdict } from './judge'
 
 export const WBENCH_FORMAT = 1
 
@@ -61,6 +62,8 @@ export interface BenchPair {
   b: string
   vote: BenchVote | null
   votedAt: string | null
+  /** The judge model's verdict (0.76.0): 'a' = the output shown as A won. Kept apart from your vote. */
+  judge?: JudgeVerdict | null
 }
 
 export type WritingBenchStatus = 'pending' | 'running' | 'stopped' | 'done'
@@ -147,17 +150,31 @@ export function addPairs(run: WritingBenchRun, rand: () => number): WritingBench
   return { ...run, pairs }
 }
 export function nextPair(run: WritingBenchRun): BenchPair | null { return run.pairs.find((p) => p.vote === null) ?? null }
-export function scores(run: WritingBenchRun): BenchScore[] {
-  const result = run.candidates.map((c) => ({ candidateId: c.id, rating: 1000, wins: 0, losses: 0, ties: 0, votes: 0 }))
+/** What one Elo rating keeps: the rating and how the votes went. */
+export interface EloStat { rating: number; wins: number; losses: number; ties: number; votes: number }
+export const ELO_START = 1000
+export const ELO_K = 32
+/** A new rating record. */
+export function newEloStat(): EloStat { return { rating: ELO_START, wins: 0, losses: 0, ties: 0, votes: 0 } }
+/** One vote between `a` and `b`, applied in place: 'a' means `a` won. The writing benchmark and the chat compare both rate with this. */
+export function applyEloVote(a: EloStat, b: EloStat, vote: 'a' | 'b' | 'tie'): void {
+  const actual = vote === 'a' ? 1 : vote === 'b' ? 0 : 0.5
+  const change = ELO_K * (actual - 1 / (1 + 10 ** ((b.rating - a.rating) / 400)))
+  a.rating += change; b.rating -= change; a.votes++; b.votes++
+  if (actual === 0.5) { a.ties++; b.ties++ } else if (actual === 1) { a.wins++; b.losses++ } else { b.wins++; a.losses++ }
+}
+export function scores(run: WritingBenchRun, by: 'you' | 'judge' = 'you'): BenchScore[] {
+  const result = run.candidates.map((c) => ({ candidateId: c.id, ...newEloStat() }))
   const byCandidate = new Map(result.map((s) => [s.candidateId, s]))
   const outputs = new Map(run.outputs.map((o) => [o.key, o]))
-  for (const p of [...run.pairs].filter((p) => p.vote && p.vote !== 'skip').sort((a, b) => (a.votedAt ?? '').localeCompare(b.votedAt ?? ''))) {
+  const votes = run.pairs.flatMap((p) => {
+    if (by === 'judge') return p.judge ? [{ p, vote: p.judge.winner, at: p.judge.at }] : []
+    return p.vote && p.vote !== 'skip' ? [{ p, vote: p.vote, at: p.votedAt ?? '' }] : []
+  })
+  for (const { p, vote } of votes.sort((x, y) => x.at.localeCompare(y.at))) {
     const a = byCandidate.get(outputs.get(p.a)?.candidateId ?? ''), b = byCandidate.get(outputs.get(p.b)?.candidateId ?? '')
     if (!a || !b || a === b) continue
-    const actual = p.vote === 'a' ? 1 : p.vote === 'b' ? 0 : 0.5
-    const change = 32 * (actual - 1 / (1 + 10 ** ((b.rating - a.rating) / 400)))
-    a.rating += change; b.rating -= change; a.votes++; b.votes++
-    if (actual === 0.5) { a.ties++; b.ties++ } else if (actual === 1) { a.wins++; b.losses++ } else { b.wins++; a.losses++ }
+    applyEloVote(a, b, vote)
   }
   return result
 }
@@ -261,5 +278,11 @@ export function cleanRun(raw: unknown): { ok: true; run: WritingBenchRun } | { o
   // Run files from before per-candidate load settings have no `load`: that means the model's saved settings.
   const cleaned = candidates.map((c) => ({ ...c, load: c.load ? ({ ...DEFAULT_LOAD_CONFIG, ...c.load } as LoadConfig) : null }))
   const outputs = (raw.outputs as unknown[]).map((o) => keys.get((o as { key: string }).key) as BenchOutput)
-  return { ok: true, run: { ...(raw as unknown as WritingBenchRun), candidates: cleaned, outputs } }
+  // A judge verdict that is not one is dropped, never the run.
+  const pairs = (raw.pairs as BenchPair[]).map((p) => {
+    const { judge: rawJudge, ...rest } = p
+    const judge = cleanVerdict(rawJudge)
+    return judge ? { ...rest, judge } : rest
+  })
+  return { ok: true, run: { ...(raw as unknown as WritingBenchRun), candidates: cleaned, outputs, pairs } }
 }

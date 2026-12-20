@@ -1,4 +1,5 @@
-import { ArrowUpFromLine, ChevronDown, Cpu, FileText, LoaderCircle, Moon, Sun } from 'lucide-react'
+import { ArrowUpFromLine, ChevronDown, Cpu, FileText, LoaderCircle, MemoryStick, Moon, Sun } from 'lucide-react'
+import { SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
 import { cn, formatBytes } from '../../lib/format'
 import { isDarkTheme, useApp } from '../../stores/app'
@@ -62,8 +63,12 @@ function ThemeToggle() {
 function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean }) {
   const setActive = useModels((s) => s.setActive)
   const unload = useModels((s) => s.unload)
+  const setMoeCache = useModels((s) => s.setMoeCache)
+  const moeBusy = useModels((s) => s.moeBusy.includes(inst.instanceId))
   const showLog = useApp((s) => s.showLog)
   const loading = inst.status === 'loading'
+  const cache = inst.status === 'ready' && !inst.cloud && !inst.host ? inst.moeCache : undefined
+  const freed = cache?.state === 'released'
 
   return (
     <div
@@ -85,10 +90,21 @@ function InstanceChip({ inst, active }: { inst: LoadedInstance; active: boolean 
           </span>
         ) : (
           <span className="text-[10px] text-muted">
-            {inst.status === 'stopping' ? (inst.cloud ? 'Disconnecting…' : 'Unloading…') : `${inst.cloud ? 'OpenRouter · ' : ''}${inst.contextLength ? `${inst.contextLength.toLocaleString()} ctx` : 'Ready'}${inst.hasVision ? ' · vision' : ''}`}
+            {inst.status === 'stopping' ? (inst.cloud ? 'Disconnecting…' : inst.stage === SAVING_CHATS_STAGE ? `${SAVING_CHATS_STAGE}…` : 'Unloading…') : `${inst.cloud ? 'OpenRouter · ' : ''}${inst.contextLength ? `${inst.contextLength.toLocaleString()} ctx` : 'Ready'}${inst.hasVision ? ' · vision' : ''}${freed ? ' · VRAM freed' : ''}`}
           </span>
         )}
       </button>
+      {cache && (
+        <IconButton
+          size="sm"
+          label={moeBusy ? (freed ? 'Taking VRAM back…' : 'Freeing VRAM…') : freed ? 'Take VRAM back' : `Free VRAM (${formatBytes(cache.configuredMiB * 1024 ** 2)})`}
+          active={freed}
+          disabled={moeBusy}
+          onClick={() => void setMoeCache(inst.instanceId, freed ? 'restore' : 'release')}
+        >
+          {moeBusy ? <LoaderCircle size={13} className="animate-spin" /> : <MemoryStick size={13} />}
+        </IconButton>
+      )}
       {!inst.cloud && (
         <IconButton size="sm" label="Server log" onClick={() => showLog(inst.instanceId)}>
           <FileText size={13} />

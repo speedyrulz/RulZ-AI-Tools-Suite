@@ -47,17 +47,17 @@ SUMMARY_KEYS = (
     ("Steps", "steps"), ("Batch size", "batch_size"), ("Resolution", lambda c: _resolution(c)),
     ("Trigger word", "trigger_word"), ("Seed", "seed"), ("Noise levels", "timestep_sampling"),
     ("Caption dropout", "caption_dropout"), ("Weight average (EMA)", "lora_ema"),
-    ("Probes", lambda c: f"every {c.get('probe_every')} steps, {c.get('probe_seeds')} seeds" if c.get("probe_every") else "off"),
+    ("Probes", lambda c: f"every {c.get('probe_every')} {c.get('probe_every_unit') or c.get('every_unit') or 'steps'}, {c.get('probe_seeds')} seeds" if c.get("probe_every") else "off"),
 )
 SWITCHES = (  # settings worth naming on the summary when they are on
     ("race", "configuration race"), ("region_watch", "region watch"), ("region_steer", "region steering"),
-    ("region_class_weights", "region class weights"), ("holdout_images", "held-out photos"),
+    ("region_class_weights", "region class weights"), ("holdout_images", "held-out photos"), ("holdout_percent", "held-out photos (percent)"),
     ("training_maps", "training maps"), ("likeness_curriculum", "face / body curriculum"),
     ("likeness_lr_control", "likeness lr control"), ("likeness_track_best", "best checkpoint kept"),
     ("region_weights", "region-weighted loss"), ("element_boost", "element boost"), ("loss_watch", "loss watch"), ("per_image_lr", "per-image lr"),
     ("isolation", "LoRA Isolation"), ("finetune", "full fine-tune"), ("dora", "DoRA"),
     ("block_audit_every", "block audit"), ("resolution_shift", "resolution shift"),
-    ("weight_noise", "weight noise"), ("automagic_lr_reset", "LR reset at Max lr"),
+    ("weight_noise", "weight noise"), ("module_dropout", "module dropout"), ("automagic_lr_reset", "LR reset at Max lr"),
 )
 
 
@@ -187,10 +187,11 @@ def load(job_dir, root=None) -> Run:
     run.watch = watch_data(job_dir)
     run.audits = [r for r in _jsonl(job_dir / "block_audit.jsonl") if isinstance(r, dict) and r.get("groups")]
     maps_dir = job_dir / "training_maps"
-    pictures = (_json(maps_dir / "probes.json", {}) or {}).get("probes") or []
+    meta = _json(maps_dir / "probes.json", {}) or {}
+    pictures = meta.get("probes") or []
     rows = _jsonl(maps_dir / "maps.jsonl")
     if pictures and rows:
-        run.maps = {"pictures": pictures, "rows": rows, "dir": maps_dir}
+        run.maps = {"pictures": pictures, "rows": rows, "dir": maps_dir, "labels": meta.get("sigma_labels")}
     run.dataset = dataset_images(root, run.cfg)
     try:
         text = (job_dir / "train.log").read_text(encoding="utf-8", errors="replace")
@@ -1061,6 +1062,35 @@ def header(page: Page, run: Run, title_size=24, band_h=1.9, tiles=True):
         page.text(tx + 0.14, 0.82, v, size=15, color=BAND_INK, weight="bold")
 
 
+def noise_chain(run: Run) -> str:
+    """The run's noise levels as a chain when Keel's lookahead switched them at its pulls ("style -> logit_normal (from
+    step 4200) -> identity (from step 7000)"), "" otherwise. The steps are the ones the trainer recorded in status.json
+    (timestep_stage.starts), and a type that began because the one before it ran its step limit says so ("from step
+    4200, after its step limit"; timestep_stage.whys, which an older status does not have); a switch that never
+    happened is marked as such."""
+    c = run.cfg
+    if not c.get("keel_lookahead") or not str(c.get("optimizer") or "").lower().startswith("keel"):
+        return ""
+    first, second = str(c.get("keel_lookahead_switch1") or ""), str(c.get("keel_lookahead_switch2") or "")
+    if not first:
+        return ""
+    names = [str(c.get("timestep_sampling") or ""), first] + ([second] if second else [])
+    info = run.status.get("timestep_stage") or {}
+    starts = info.get("starts") or []
+    whys = info.get("whys") or []
+    reached = int(info.get("stage") or 0)
+    parts = [names[0]]
+    for i, name in enumerate(names[1:], 1):
+        if reached and i >= reached:
+            parts.append(f"{name} (never reached)")
+        elif i < len(starts):
+            limit = i < len(whys) and whys[i] == "limit"
+            parts.append(f"{name} (from step {starts[i]}{', after its step limit' if limit else ''})")
+        else:
+            parts.append(name)
+    return " -> ".join(parts)
+
+
 def settings_rows(run: Run) -> list[tuple[str, str]]:
     c = run.cfg
     rows = [("Model", model_name(run))]
@@ -1071,6 +1101,9 @@ def settings_rows(run: Run) -> list[tuple[str, str]]:
             value = None
         if value not in (None, ""):
             rows.append((label, _value(value) if not isinstance(value, str) else value))
+    chain = noise_chain(run)
+    if chain:
+        rows = [(k, chain if k == "Noise levels" else v) for k, v in rows]
     n = len(run.dataset)
     names = ", ".join(Path(str(d.get("path") if isinstance(d, dict) else d)).name for d in c.get("datasets") or [])
     rows.insert(1, ("Dataset", f"{names} ({n} images)" if n else names or "n/a"))
@@ -1080,8 +1113,13 @@ def settings_rows(run: Run) -> list[tuple[str, str]]:
     return rows
 
 
+def maps_level(run: Run) -> str:
+    """The name of the level map_views takes: a model whose levels are not noise names its own (probes.json)."""
+    return str(((run.maps or {}).get("labels") or {}).get("0.5") or "middle noise level")
+
+
 def map_views(run: Run, row: dict, pid: str) -> list[tuple[str, dict]]:
-    """The map grids of one picture at one capture, at the middle noise level: [(label, grid)]."""
+    """The map grids of one picture at one capture, at the middle level: [(label, grid)]."""
     levels = (row.get("maps") or {}).get(str(pid)) or {}
     if not levels:
         return []
@@ -1632,7 +1670,7 @@ def pdf(run: Run, path: Path) -> Path:
             for pic in run.maps["pictures"][:3]:
                 page = new("Training maps")
                 page.text(0.5, 0.85, "One training photo, and what the maps showed at three points of the run "
-                          "(middle noise level)", size=8.5, color=MUTED)
+                          f"({maps_level(run)})", size=8.5, color=MUTED)
                 yy = 1.15
                 tile = 1.32
                 for row in picks:

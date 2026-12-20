@@ -10,10 +10,14 @@ import { InstallDialog } from './components/InstallDialog'
 import { RequirementGuide } from './components/RequirementGuide'
 import { SelfUpdateDialog } from './components/SelfUpdateDialog'
 import { ThemeChooser } from './components/ThemeChooser'
+import { GpuPanel } from './components/GpuPanel'
+import { JobNewsPanel, useJobNews } from './components/JobNewsPanel'
 import { SettingsDialog } from './components/SettingsDialog'
 import { TopBar } from './components/TopBar'
 import { AppPage } from './pages/AppPage'
 import { HomePage } from './pages/HomePage'
+import { MaintenancePage } from './pages/MaintenancePage'
+import { RentalsPage } from './pages/RentalsPage'
 import { act, useApps } from './stores/apps'
 
 /** True while a dialog or menu is open: its own keys (Esc closes it) come first. */
@@ -38,6 +42,17 @@ export function App() {
   const [query, setQuery] = useState('')
   const [installId, setInstallId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [gpuOpen, setGpuOpen] = useState(false)
+  /** The list of finished jobs (the top bar's bell) is open. */
+  const [newsOpen, setNewsOpen] = useState(false)
+  /** The Maintenance page is showing (reached from the top bar; Back and Esc return to the home page). */
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false)
+  const maintenanceNow = useRef(false)
+  maintenanceNow.current = maintenanceOpen
+  /** The Rentals page is showing (reached from the top bar; Back and Esc return to the home page). */
+  const [rentalsOpen, setRentalsOpen] = useState(false)
+  const rentalsNow = useRef(false)
+  rentalsNow.current = rentalsOpen
   /** Whether the search box has the keyboard focus, and which result Up / Down last moved to (by app id). */
   const [searchFocused, setSearchFocused] = useState(false)
   const [picked, setPicked] = useState<{ id: string; query: string } | null>(null)
@@ -59,6 +74,25 @@ export function App() {
 
   useEffect(() => void init(), [init])
 
+  // The news list of finished jobs: read once, and a notification about several jobs opens it. Listening first; a click
+  // that came before this page had loaded is asked for once (and the flag is cleared by asking).
+  const initNews = useJobNews((s) => s.init)
+  useEffect(() => {
+    initNews()
+    const show = (): void => {
+      setSettingsOpen(false)
+      setGpuOpen(false)
+      setInstallId(null)
+      setNewsOpen(true)
+    }
+    const off = on('jobnews:openPanel', () => {
+      void invoke('jobnews:takeOpenPanel').catch(() => undefined)
+      show()
+    })
+    void invoke('jobnews:takeOpenPanel').then((wanted) => wanted && show(), () => undefined)
+    return off
+  }, [initNews])
+
   const selected = apps.find((a) => a.app.id === selectedId) ?? null
   const installing = apps.find((a) => a.app.id === installId) ?? null
 
@@ -68,11 +102,33 @@ export function App() {
       opened.current = id
       openedFromStep.current = fromStep
       arrow.current = null
+      setMaintenanceOpen(false)
+      setRentalsOpen(false)
       select(id)
     },
     [select]
   )
-  const back = useCallback((): void => select(null), [select])
+  const back = useCallback((): void => {
+    setMaintenanceOpen(false)
+    setRentalsOpen(false)
+    select(null)
+  }, [select])
+  const openMaintenance = useCallback((): void => {
+    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+    opened.current = null
+    openedFromStep.current = false
+    select(null)
+    setRentalsOpen(false)
+    setMaintenanceOpen(true)
+  }, [select])
+  const openRentals = useCallback((): void => {
+    if (!useApps.getState().selectedId && !maintenanceNow.current && !rentalsNow.current) homeScroll.current = scroller.current?.scrollTop ?? 0
+    opened.current = null
+    openedFromStep.current = false
+    select(null)
+    setMaintenanceOpen(false)
+    setRentalsOpen(true)
+  }, [select])
 
   // A start from the taskbar's jump list that the launcher refused: that app's page, with the same toast as a failed
   // Launch button. Those refused before this page loaded are pulled once (a toast each, the last one's page); later
@@ -85,6 +141,7 @@ export function App() {
       if (!last) return
       setSettingsOpen(false)
       setInstallId(null)
+      setNewsOpen(false)
       open(last.appId)
       // An empty message only opens the page (the quick-launch box sends one for an app that needs its page).
       for (const r of list) if (r.message) toast.error(r.message)
@@ -106,6 +163,8 @@ export function App() {
       homeScroll.current = 0
       opened.current = null
       openedFromStep.current = false
+      setMaintenanceOpen(false)
+      setRentalsOpen(false)
       select(null)
       scroller.current?.scrollTo({ top: 0 })
     },
@@ -119,8 +178,8 @@ export function App() {
   useLayoutEffect(() => {
     const el = scroller.current
     if (!el) return
-    el.scrollTo({ top: showing ? 0 : homeScroll.current })
-    if (showing || !opened.current) return
+    el.scrollTo({ top: showing || maintenanceOpen || rentalsOpen ? 0 : homeScroll.current })
+    if (showing || maintenanceOpen || rentalsOpen || !opened.current) return
     // A step of the Start here panel first (the panel may be gone by now: then the card).
     const id = CSS.escape(opened.current)
     const target =
@@ -129,7 +188,7 @@ export function App() {
     target?.focus({ preventScroll: true })
     opened.current = null
     openedFromStep.current = false
-  }, [showing])
+  }, [showing, maintenanceOpen, rentalsOpen])
 
   // The recent order is held still: a launch sends the app list again with a new time, and if the tiles followed it at
   // once, the app just started would jump to first place between the two clicks of a double-click and the second click
@@ -260,7 +319,7 @@ export function App() {
       } else if (e.key === 'Escape') {
         // On an app's page: back to the list, search results included. On the list: clear the search, wherever
         // the cursor is; with nothing to clear, leave the search box.
-        if (useApps.getState().selectedId) {
+        if (useApps.getState().selectedId || maintenanceNow.current || rentalsNow.current) {
           e.preventDefault()
           back()
         } else if (queryNow.current) {
@@ -269,14 +328,14 @@ export function App() {
         } else if (e.target === search.current) {
           search.current?.blur()
         }
-      } else if (e.altKey && e.key === 'ArrowLeft' && useApps.getState().selectedId) {
+      } else if (e.altKey && e.key === 'ArrowLeft' && (useApps.getState().selectedId || maintenanceNow.current || rentalsNow.current)) {
         e.preventDefault()
         back()
       }
     }
     // The mouse's Back button (button 3) leaves an app's page.
     const onMouse = (e: MouseEvent): void => {
-      if (e.button !== 3 || overlayOpen() || !useApps.getState().selectedId) return
+      if (e.button !== 3 || overlayOpen() || !(useApps.getState().selectedId || maintenanceNow.current || rentalsNow.current)) return
       e.preventDefault()
       back()
     }
@@ -295,6 +354,10 @@ export function App() {
         onQuery={onQuery}
         onHome={back}
         onSettings={() => setSettingsOpen(true)}
+        onGpu={() => setGpuOpen(true)}
+        onMaintenance={openMaintenance}
+        onRentals={openRentals}
+        onNews={() => setNewsOpen(true)}
         searchRef={search}
         onSearchKeyDown={onSearchKey}
         onSearchFocus={() => setSearchFocused(true)}
@@ -320,6 +383,10 @@ export function App() {
             next={neighbor('next')}
             focusArrow={arrow.current}
           />
+        ) : maintenanceOpen ? (
+          <MaintenancePage onBack={back} onOpenApp={open} />
+        ) : rentalsOpen ? (
+          <RentalsPage onBack={back} onOpenSettings={() => setSettingsOpen(true)} />
         ) : (
           <HomePage
             apps={apps}
@@ -344,6 +411,16 @@ export function App() {
         }}
       />
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+      {gpuOpen && <GpuPanel onClose={() => setGpuOpen(false)} />}
+      {newsOpen && (
+        <JobNewsPanel
+          onClose={() => setNewsOpen(false)}
+          onOpenApp={(id) => {
+            setNewsOpen(false)
+            open(id)
+          }}
+        />
+      )}
       <RequirementGuide />
       <SelfUpdateDialog />
       {needsTheme && <ThemeChooser />}

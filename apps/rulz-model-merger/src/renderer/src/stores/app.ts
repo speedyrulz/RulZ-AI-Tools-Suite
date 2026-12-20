@@ -2,8 +2,9 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { AppSettings, ConnectionStatus, OwnServerSettings, ServerCapabilities, ServerState, Theme } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
+import { CAPABILITY_RETRY_MS } from '../lib/capabilities'
 
-export type Page = 'merge' | 'loras' | 'quantize' | 'sweep' | 'results' | 'history' | 'server' | 'settings'
+export type Page = 'merge' | 'loras' | 'quantize' | 'sweep' | 'queue' | 'results' | 'history' | 'server' | 'settings'
 
 export function applyTheme(theme: Theme): void {
   document.documentElement.classList.toggle('dark', theme === 'dark')
@@ -17,13 +18,16 @@ interface AppStore {
   serverState: ServerState | null
   status: ConnectionStatus | null
   capabilities: ServerCapabilities | null
+  /** Text of the last failed capabilities read; null when the last read worked or none ran. */
+  capabilitiesError: string | null
   setPage: (p: Page) => void
   /** Saves a patch; the screen updates at once and is replaced by what the main process kept. */
   patchSettings: (patch: SettingsPatch) => Promise<void>
   setTheme: (t: Theme) => Promise<void>
   setStatus: (s: ConnectionStatus) => void
   refreshStatus: () => Promise<ConnectionStatus | undefined>
-  refreshCapabilities: () => Promise<void>
+  /** Reads the server's model lists again. The automatic retries after a failure pass `retry`. */
+  refreshCapabilities: (retry?: boolean) => Promise<void>
   init: () => () => void
 }
 
@@ -31,11 +35,20 @@ interface AppStore {
 let saveSeq = 0
 let statusSeq = 0
 let capSeq = 0
+/** Automatic retries made since the last read the user or a connection change asked for. */
+let capAttempt = 0
+let capRetryTimer: number | undefined
 /** Changes made before the first settings:get came back; applied once it has. */
 let pendingPatch: SettingsPatch | null = null
 
 function mergePatch(a: SettingsPatch | null, b: SettingsPatch): SettingsPatch {
   return { ...a, ...b, ownServer: a?.ownServer || b.ownServer ? { ...a?.ownServer, ...b.ownServer } : undefined }
+}
+
+/** Reads the server's model lists again after a file landed in the models folder; does nothing while disconnected. */
+export function refreshModelLists(): void {
+  const app = useApp.getState()
+  if (app.status?.reachable) void app.refreshCapabilities()
 }
 
 export const useApp = create<AppStore>((set, get) => ({
@@ -44,6 +57,7 @@ export const useApp = create<AppStore>((set, get) => ({
   serverState: null,
   status: null,
   capabilities: null,
+  capabilitiesError: null,
 
   setPage: (page) => set({ page }),
 
@@ -81,9 +95,12 @@ export const useApp = create<AppStore>((set, get) => ({
     set({ status })
     if (!status.reachable) {
       capSeq++
-      set({ capabilities: null })
+      capAttempt = 0
+      window.clearTimeout(capRetryTimer)
+      set({ capabilities: null, capabilitiesError: null })
     } else if (!was || !was.reachable || was.url !== status.url) {
-      // A connection that just became reachable (or changed server) has new models and nodes.
+      // A connection that just became reachable (or changed server) has new models and nodes; the old server's lists do not apply.
+      if (was?.reachable && was.url !== status.url) set({ capabilities: null })
       void get().refreshCapabilities()
     }
   },
@@ -96,17 +113,31 @@ export const useApp = create<AppStore>((set, get) => ({
     return s
   },
 
-  refreshCapabilities: async () => {
+  refreshCapabilities: async (retry = false) => {
     const seq = ++capSeq
+    window.clearTimeout(capRetryTimer)
+    if (!retry) capAttempt = 0
     const url = get().status?.url ?? null
     try {
       const caps = await invoke('comfy:capabilities')
       const now = get().status
-      if (seq === capSeq && now?.reachable && now.url === url) set({ capabilities: caps })
+      if (seq === capSeq && now?.reachable && now.url === url) set({ capabilities: caps, capabilitiesError: null })
     } catch (e) {
       if (seq !== capSeq) return
-      set({ capabilities: null })
-      toast.error(errText(e))
+      const text = errText(e)
+      // A list that was read before stays; the error is kept beside it.
+      set({ capabilitiesError: text })
+      const delay = CAPABILITY_RETRY_MS[capAttempt]
+      if (delay === undefined) {
+        toast.error(text)
+        return
+      }
+      capAttempt++
+      // Tries again while the server stays reachable at the same address; a disconnect or a new address cancels it.
+      capRetryTimer = window.setTimeout(() => {
+        const now = get().status
+        if (now?.reachable && now.url === url) void get().refreshCapabilities(true)
+      }, delay)
     }
   },
 

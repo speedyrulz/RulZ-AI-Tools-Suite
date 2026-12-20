@@ -18,9 +18,10 @@ from typing import Any
 
 from nicegui import run, ui
 
+from rulzllm.export import gguf as gguf_mod
 from . import settings as settings_mod
 from . import state
-from .frame import frame, notify_error, notify_ok, open_folder
+from .frame import confirm, frame, notify_error, notify_ok, open_folder
 from .jobs import (JobError, export_dir, export_entry, list_checkpoints, list_exports, list_runs, read_status,
                    run_folder_target, tail_lines)
 from .theme import button
@@ -56,6 +57,16 @@ def check_lines(check: dict | None) -> list[str]:
             f"Gap with the adapter (llama.cpp against the trained model): {_sci(check.get('gap'))}{gap_limit}",
             f"Base gap G (llama.cpp against the model without the adapter): {_sci(check.get('G'))}",
             f"Adapter effect (the model with and without it): {_sci(check.get('effect'))}{effect_min}"]
+
+
+def exit_text(exit_info: dict) -> str:
+    """What the page says about an export that ended with a non-zero exit code (jobs.JobManager.last_exit)."""
+    if exit_info.get("forced"):
+        return "The export was stopped. Files it had not finished were not kept."
+    code = exit_info.get("exit_code")
+    if code == 2:
+        return "The export finished, but the logits check failed: see the numbers below. The PEFT folder is valid."
+    return f"The export ended with exit code {code}."
 
 
 def unique_path(path: str | Path) -> Path:
@@ -187,6 +198,18 @@ def gguf_options(run_dir: str | Path) -> dict[str, str]:
     return out
 
 
+def cache_text(files: int, size: int) -> str:
+    """The GGUF base cache in one line: "2 cached base GGUFs, 31.9 GB" or "Empty"."""
+    if not files:
+        return "Empty."
+    return f"{files} cached base GGUF{'' if files == 1 else 's'}, {size / 1024 ** 3:.1f} GB."
+
+
+def clear_confirm_text(files: int, size: int) -> str:
+    return (f"Delete {files} cached base GGUF{'' if files == 1 else 's'} ({size / 1024 ** 3:.1f} GB)? "
+            "The logits check converts the base again next time.")
+
+
 def run_wants_check(run_dir: str | Path) -> bool:
     """The run's own config says whether it checks its GGUF (export.logits_check); True without a config."""
     try:
@@ -230,6 +253,8 @@ def build() -> None:
                      "that the adapter helps.").classes("rz-hint")
             with ui.row().classes("items-center gap-3"):
                 export_btn = button("Export", icon="inventory_2", kind="primary").mark("export-button")
+                stop_btn = button("Force stop", icon="stop_circle").mark("force-stop-button")
+                stop_btn.set_visibility(False)
             status = ui.label("").classes("text-sm")
             log_box = ui.element("div").classes("rz-well w-full").style("max-height: 220px; overflow: auto")
             with log_box:
@@ -238,6 +263,12 @@ def build() -> None:
 
         with card("Exports of this run", "folder_zip", "PEFT folder, GGUF adapter and the check's verdict."):
             results_box = ui.column().classes("w-full gap-3")
+
+        with card("GGUF base cache", "storage", "The logits check converts the original base model to GGUF once and keeps "
+                                                "the 2 most recently used. An 8B model's file is about 16 GB."):
+            with ui.row().classes("items-center gap-3"):
+                cache_label = ui.label("").classes("text-sm rulz-mono").mark("cache-label")
+                clear_btn = button("Clear GGUF cache", icon="delete_sweep").mark("clear-cache-button")
 
         with card("Copy GGUF to folder", "file_copy", "Copies the adapter file. A file of the same name is never "
                                                       "overwritten: the copy gets -2, -3 ..."):
@@ -307,6 +338,67 @@ def build() -> None:
 
         export_btn.on_click(start_export)
 
+        def refresh_cache() -> tuple[int, int]:
+            try:
+                usage = gguf_mod.cache_usage()
+            except OSError:
+                usage = (0, 0)
+            cache_label.set_text(cache_text(*usage))
+            return usage
+
+        async def clear_cache() -> None:
+            if st.export.is_running():
+                notify_error("An export is running: wait for it to end.")
+                return
+            files, size = refresh_cache()
+            if not files:
+                notify_ok("The GGUF cache is empty.")
+                return
+            if not await confirm("Clear the GGUF cache?", clear_confirm_text(files, size), ok_label="Delete",
+                                 primary=False):
+                return
+            if cache_busy():  # an export or a training run may have started while the dialog was open
+                notify_error("An export or a training run is using the cache: wait for it to end.")
+                return
+            try:
+                n, freed = await run.io_bound(gguf_mod.clear_cache)
+                left, _left_size = await run.io_bound(gguf_mod.cache_usage)
+            except OSError as e:
+                notify_error(f"Could not clear the cache: {e}")
+                refresh_cache()
+                return
+            refresh_cache()
+            done = f"Deleted {n} cached base GGUF{'' if n == 1 else 's'} ({freed / 1024 ** 3:.1f} GB)."
+            if left:
+                notify_error(f"{done} {left} could not be deleted: another program may have them open.")
+            else:
+                notify_ok(done)
+
+        clear_btn.on_click(clear_cache)
+
+        def cache_busy() -> bool:
+            """An export or a training run (its own export at the end runs the logits check on a cached base GGUF)."""
+            return st.export.is_running() or st.jobs.is_running()
+
+        async def force_stop() -> None:
+            if not st.export.is_running():
+                return
+            if not await confirm("Stop the export?", "Stop the export now? Files it has not finished are not kept.",
+                                 ok_label="Stop export", primary=False):
+                return
+            try:
+                stopped = await run.io_bound(st.export.force_stop)  # may wait seconds for the processes to end
+            except JobError as e:
+                notify_error(e)
+                return
+            if stopped:
+                notify_ok("Export stopped")
+            else:
+                notify_ok("No export was running.")
+            tick()
+
+        stop_btn.on_click(force_stop)
+
         async def do_copy() -> None:
             src, dst = gguf_sel.value, (target.value or "").strip()
             if not src:
@@ -330,6 +422,11 @@ def build() -> None:
             running = st.export.is_running()
             gpu_busy = st.jobs.is_running() or st.fit.is_running()
             export_btn.set_enabled(not running and not gpu_busy and step_sel.value is not None)
+            stop_btn.set_visibility(running)
+            clear_btn.set_enabled(not cache_busy())
+            if shown.get("running") != running:  # an export ends: the converter may have added a base GGUF
+                shown["running"] = running
+                refresh_cache()
             if running:
                 status.set_text("Exporting... the converter and the check can take several minutes.")
                 log_box.set_visibility(True)
@@ -351,12 +448,7 @@ def build() -> None:
                 shown["sig"] = sig
                 fill_results()
             if exit_info is not None and exit_info["exit_code"] not in (0,):
-                code = exit_info["exit_code"]
-                if code == 2:
-                    status.set_text("The export finished, but the logits check failed: see the numbers below. "
-                                    "The PEFT folder is valid.")
-                else:
-                    status.set_text(f"The export ended with exit code {code}.")
+                status.set_text(exit_text(exit_info))
                 last = tail_lines(Path(work) / st.export.log_name, LOG_LINES)
                 log_box.set_visibility(bool(last))
                 log_label.set_text(last)
@@ -365,5 +457,6 @@ def build() -> None:
                 log_box.set_visibility(False)
 
         fill_steps()
+        refresh_cache()
         tick()
         ui.timer(1.0, tick)

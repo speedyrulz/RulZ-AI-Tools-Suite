@@ -205,6 +205,7 @@ function remotePaths(base: string, files: RemoteFile[], adapters: InstanceAdapte
   const paths: RemotePaths = {
     main: at(main),
     mmproj: files.find((f) => f.role === 'mmproj') ? at(files.find((f) => f.role === 'mmproj') as RemoteFile) : undefined,
+    ple: files.find((f) => f.role === 'ple') ? at(files.find((f) => f.role === 'ple') as RemoteFile) : undefined,
     draft: files.find((f) => f.role === 'draft') ? at(files.find((f) => f.role === 'draft') as RemoteFile) : undefined,
     adapters: []
   }

@@ -150,6 +150,7 @@ def test_list_create_and_add_with_ids_that_hold_no_path(w, tmp_path):
     assert made.is_dir() and r.json()["id"] == w.ident(made)
     img(made / "a.png", "cap")
     (made / "clip.mp4").write_bytes(b"x")
+    (made / "voice.wav").write_bytes(b"x")  # a sound recording counts beside the clips, not as a clip or a picture
     outside = tmp_path / "elsewhere" / "photos"
     img(outside / "p.png")
     r = w.call("POST", "/datasets/add", {"path": str(outside)})
@@ -160,6 +161,7 @@ def test_list_create_and_add_with_ids_that_hold_no_path(w, tmp_path):
     a, p = by["anna"], by["photos"]
     assert a["source"] == "folder" and a["owned"] and a["deletable"] and a["exists"] and not a["network"]
     assert (a["images"], a["captions"], a["videos"], a["thumbs"], a["training"]) == (1, 1, 1, ["a.png"], True)
+    assert a["recordings"] == 1
     assert p["source"] == "registry" and p["owned"] and not p["deletable"] and p["training"] is False
     for d in body["datasets"]:
         assert datasets.ID_RE.match(d["id"]) and d["id"] not in d["path"]
@@ -245,10 +247,11 @@ def test_pictures_page_and_captions(w):
     (ds / "excluded_by_look").mkdir()
     img(ds / "excluded_by_look" / "x.png", "gone")
     (ds / "clip.mp4").write_bytes(b"v")
+    (ds / "line.mp3").write_bytes(b"s")
     ident = w.ident(ds)
     w.change({"face_refs": str(ds / "a.png")})
     body = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=2").json()
-    assert body["total"] == 3 and body["videos"] == 1 and body["json_captions"] is False and body["pairs"] is None
+    assert body["total"] == 3 and body["videos"] == 1 and body["recordings"] == 1 and body["json_captions"] is False and body["pairs"] is None
     a, b = body["pictures"]
     assert a["name"] == "a.png" and a["caption"] == {"file": "a.txt", "kind": "txt", "text": "a red car",
                                                      "stamp": datasets.stamp_of(b"a red car")}
@@ -260,6 +263,29 @@ def test_pictures_page_and_captions(w):
     r = w.call("GET", f"/datasets/{ident}/thumb/sub/c.png")
     assert r.headers["content-type"] == "image/jpeg" and (ds / ".rulz_cache" / "thumbs").is_dir()
     assert w.call("GET", f"/datasets/{ident}/image/a.png").headers["content-type"] == "image/png"
+
+
+def test_a_control_folder_that_is_not_set_is_warned_about(w):
+    ds = anna(w)
+    ident = w.ident(ds)
+    plain = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert plain["pairs"] is None and "control_hint" not in plain
+    img(ds / "control" / "a.png")
+    img(ds / "control" / "b.png")
+    body = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert body["pairs"] is None
+    assert body["control_hint"] == webui.unset_control_hint(ds)
+    assert "pictures train as ordinary pictures" in body["control_hint"] and "classic" not in body["control_hint"].lower()
+    # set as the control folder on the dataset's row: pairs are shown and the hint goes
+    w.change({"datasets": [{"path": str(ds), "control_dir": "control"}]})
+    body = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert body["pairs"] is not None and "control_hint" not in body
+    # another folder is the control folder: pairs exist, but `control/` still trains as ordinary pictures
+    img(ds / "references" / "a.png")
+    w.change({"datasets": [{"path": str(ds), "control_dir": "references"}]})
+    body = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert body["pairs"] is not None and body["pairs"]["control_dir"] == "references"
+    assert body["control_hint"] == webui.unset_control_hint(ds, "references") and "2 pictures" in body["control_hint"]
 
 
 BAD_NAMES = ["../a.png", "sub/../a.png", ".rulz_cache/thumbs/x.jpg", "excluded_by_look/x.png", "CON.png",

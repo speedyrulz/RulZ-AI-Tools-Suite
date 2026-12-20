@@ -133,6 +133,7 @@ describe('Plan chapters', () => {
     await waitFor(() => t.requests.length === 1)
     expect(t.novel.ownersOf(t.folder)).toContain(`job:${job.id}`)
     const req = t.requests[0]
+    expect(req.resumeKey).toMatch(/^writing:./)
     expect(req.sampling.thinking).toBe('off')
     expect(JSON.parse(req.sampling.jsonSchema).required).toEqual(['chapters'])
     // The count comes from the story size (short: 3 chapters).

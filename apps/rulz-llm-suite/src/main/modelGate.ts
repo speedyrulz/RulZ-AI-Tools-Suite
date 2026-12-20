@@ -16,10 +16,13 @@ const DESCRIPTIONS: readonly (readonly [string, string])[] = [
   ['chat:', 'a chat reply'],
   ['editor:', 'a Writing action'],
   ['wbench:', 'the writing benchmark'],
+  ['compare:', 'a side-by-side compare'],
   ['bench:', 'the hardware benchmark'],
   ['batch:', 'a practice or batch run'],
   ['re:', 'a Reverse Engineering session'],
-  ['guided:', 'a guided writing step']
+  ['guided:', 'a guided writing step'],
+  ['dataset:', 'the dataset generator'],
+  ['judge:', 'the judge model']
 ]
 
 /** "adventure:<id>" and "writing:<id>" read as what is running, not as an id. */
@@ -77,6 +80,7 @@ export class ModelGate implements ModelGateLike {
 
   private sentence(): string {
     if (this.holder?.startsWith('reload:')) return 'LLM Suite is loading a model.'
+    if (this.holder?.startsWith('engine:')) return 'LLM Suite is switching the llama.cpp engine.'
     // A load from the window outside any job (src/main/gateIpc.ts, guardLoad).
     if (this.holder?.startsWith('load:')) return 'LLM Suite is loading a model on the computer.'
     return `LLM Suite is already writing ${describe(this.holder ?? '')} on the computer.`

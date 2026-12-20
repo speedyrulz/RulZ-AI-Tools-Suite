@@ -100,6 +100,7 @@ FAMILY_FLAGS = ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")
 NOTE_ROLES = {
     "alpha_scale": ("lr_alpha_scale",),
     "weight_noise": ("weight_noise", "weight_noise_mode", "weight_noise_bound_norm"),
+    "module_dropout": ("module_dropout",),
     "schedule": ("lr_scheduler", "warmup_steps", "warmup_fraction", "lr_min_factor", "lr_cycles"),
 }
 # ---- release 3a: the Guide over the draft
@@ -265,6 +266,16 @@ def json_safe(value):
     if isinstance(value, dict):
         return {str(k): json_safe(v) for k, v in value.items()}
     return str(value)
+
+
+def _now_text(ctl) -> str:
+    """What a control holds now, worded as its recommendation is (G._show: "0.25 MP" beside "0.25 MP, 0.5 MP, 1 MP");
+    "" for a value that cannot be worded that way (the page then words the bare value itself)."""
+    try:
+        value = ctl.value
+        return "none" if value is None else G._show(ctl, value)
+    except Exception:  # noqa: BLE001 - only the wording: the offer stands without it
+        return ""
 
 
 def choices(ctl) -> list:
@@ -451,6 +462,23 @@ def _bad_kept(kept) -> str | None:
 PICK_MEMBERS = {"now": "_now", "run": "_run", "gap_anchor": "_gap_anchor"}
 
 
+def upgrade_controls(values: dict) -> dict:
+    """Control values of an older version in this one's keys (a saved draft's form, a recipe): the one every_unit
+    control (until 4.145.0) becomes each interval's own unit control, where the values do not hold that one already
+    (TrainConfig.upgrade, which config files go through). A copy when anything changed."""
+    from rulztrainer.config import TrainConfig
+    return TrainConfig.upgrade(values) if isinstance(values, dict) else values
+
+
+def upgrade_origins(origins):
+    """The owner's keys of a saved draft in this version's keys: every_unit's owner owns each unit that replaced it."""
+    if not isinstance(origins, list) or "every_unit" not in origins:
+        return origins
+    from rulztrainer.config import EVERY_KEYS
+    out = [k for k in origins if k != "every_unit"]
+    return out + [u for u in EVERY_KEYS.values() if u not in out]
+
+
 def from_version_1(data: dict) -> dict:
     """A version 1 file (4.74.0 to 4.75.x) as a version 2 state, without its origins (rule 8 needs a fresh form:
     Draft._load works them out). Its engine state was kept at the top level; a file of 4.74.0 to 4.75.0 lacks the
@@ -492,6 +520,7 @@ class Draft:
         self.gpu_stats = gpu_stats
         self.scan = scan
         self._smi: list[dict] = []
+        self._smi_applied = False  # a reading (even one with no GPU) has been put in: a later change is news
         self._data: dict | None = None  # the last scan
         self._data_paths: tuple | None = None  # the ticked folders it was made for
         self._guide_force = False  # the Guide writes whoever set the key (an explicit request: set-up, Use ...)
@@ -530,6 +559,11 @@ class Draft:
         self.passes = 0  # the passes the last _by_value took (from-classic; a look in a test or a debugger)
         self._judging: dict | None = None  # a PATCH's bookkeeping while it applies (the preset switch's handler)
         self._values: dict = {}  # the last values served (snapshot keeps a value it cannot read right now)
+        # conflicts_for: one worker at a time, the last answer with the (id, rev) it was worked out for, and a fresh
+        # form's values (this machine's: never change while the process runs)
+        self._conflict_lock = threading.Lock()
+        self._conflict_kept: tuple | None = None
+        self._conflict_defaults: dict | None = None
         self._sink = self._on_error
         with self._request():
             self._load()
@@ -689,7 +723,10 @@ class Draft:
         g.restore_model_auto(rec["model_auto"])
         g.focus_loads = getattr(form, "loads", 0)
         if g.set_up and not self._smi_read:  # (a set-up draft's app values depend on the rows: read them once)
-            self._smi = self._read_gpus() or self._smi
+            rows = self._read_gpus()
+            if rows is not None:
+                self._smi_applied = True
+            self._smi = rows or self._smi
         g.smi, g.data = list(self._smi), self._data
         try:
             cfg = form.to_config()
@@ -723,6 +760,7 @@ class Draft:
         controls they grey out) follow the draft's values, not only the last change a handler saw."""
         form.rules.sync_alpha_scale()
         form.rules.sync_weight_noise()
+        form.rules.sync_module_dropout()
         form.rules.sync_schedule()
 
     def _read_saved(self) -> dict | None:
@@ -755,6 +793,7 @@ class Draft:
             bad = _bad_engine(data)
             if bad:
                 raise ValueError(bad)
+            data["form"] = upgrade_controls(data["form"])
             return {"id": None, **from_version_1(data)}
         ident = data.get("id")
         if not isinstance(ident, str) or not ID_RE.fullmatch(ident):
@@ -772,7 +811,8 @@ class Draft:
         bad = _bad_kept(kept)
         if bad:
             raise ValueError(bad)
-        return {"id": ident, "rev": rev, "form": data["form"], "origins": origins, "base": data.get("base"),
+        return {"id": ident, "rev": rev, "form": upgrade_controls(data["form"]), "origins": upgrade_origins(origins),
+                "base": data.get("base"),
                 "base_source": data.get("base_source"), "engine": data["engine"], "kept": kept,
                 "guide": data.get("guide"),  # (absent before 4.88.0: not set up; guide_record reads any shape)
                 "run_as": data.get("run_as")}  # (absent before release 3b: one run; clean_run_as reads any shape)
@@ -1036,7 +1076,7 @@ class Draft:
 
         _QUIET.threads.add(threading.get_ident())
         try:
-            runplan.first_checks(pending)
+            runplan.first_checks(pending, wait=False)  # (a page event waits: no model build is waited for)
         except (TypeError, ValueError) as e:
             return [cls._issue(pending, str(e))]
         except Exception as e:  # noqa: BLE001 - a check that broke is still a reason the run would not start
@@ -1135,6 +1175,7 @@ class Draft:
                     continue
                 ctl = self.control(key)
                 offers.append({"key": key, "value": json_safe(value), "text": G._show(ctl, value),
+                               "now": _now_text(ctl),
                                "reason": f"{reason[:1].upper()}{reason[1:]}." if reason else "",
                                "applied": G._same(ctl.value, value), "auto": key in AUTO_KEYS,
                                "visible": shown(key)})
@@ -1583,9 +1624,12 @@ class Draft:
         ticked now; a dataset list that changed since forgets the last scan). {"gpus": changed, "scan": changed}."""
         g = self.guide
         out = {"gpus": False, "scan": False}
-        if smi is not None and gpu_totals(smi) != gpu_totals(self._smi):
-            self._smi = list(smi)
-            out["gpus"] = True
+        if smi is not None:
+            # (news only when a reading was applied before, even an empty one: the first reading after start is not)
+            if gpu_totals(smi) != gpu_totals(self._smi):
+                out["gpus"] = self._smi_applied
+                self._smi = list(smi)
+            self._smi_applied = True
         g.smi = list(self._smi)
         ticked = self._ticked()
         if scan is not None and same_folders(scan[0], ticked):
@@ -2020,6 +2064,8 @@ class Draft:
         key the recipe does not hold is the app's value. Whose each value is: the recipe's values the owner's, the
         run-bound keys as they were. The Guide's record stays (goal, focus, set-up, Kinds), its family values' record
         decided again for the new form (restore_model_auto)."""
+        settings = upgrade_controls(settings)  # (a recipe saved before 4.149.0: its one every_unit, per interval)
+
         def inner():
             current = json_safe(self.form.snapshot(self._values))
             known = set(self.keys())
@@ -2238,7 +2284,7 @@ class Draft:
                 if got["scan"]:
                     self._late_scan()
                 if got["gpus"]:
-                    self._notify("The GPU rows changed: the recommendations follow them (Use takes one).",
+                    self._notify("This PC's GPUs changed, so the recommendations changed too. Press Use on one to take it.",
                                  type="info")
             return self._guide_op(run, force=False, what="", undo=False)
 
@@ -2290,6 +2336,64 @@ class Draft:
                                "app": json_safe(app.get(k))}
                               for k in owned if not same(json_safe(values.get(k)), json_safe(app.get(k)))]
             return out
+
+    def conflicts_for(self, ident: str, rev: int) -> dict | None:
+        """The controls and choices the draft cannot take now and why (conflicts.compute: {"conflicts", "option_conflicts"}),
+        for the draft as it is at (ident, rev): None when it is not that any more (the page asks again for the new
+        one). Worked out on scratch forms outside the draft's lock (it only reads a whole copy of the draft under it, so
+        nothing of the draft, its file, rev, undo or notices is touched), once per rev: the answer is kept, and a second
+        request for the same rev waits for the first. The work stops between tries once the draft is not at (ident, rev)
+        any more (a request for the newer rev is then waiting for the lock: it is freed at once). An answer that is not
+        settled (the checks skipped a rule whose model build was not ready, or the work was stopped: "pending": True,
+        empty) is not kept: the next ask works it out again. Never raises."""
+        from . import conflicts
+
+        with self._conflict_lock:
+            kept = self._conflict_kept
+            if kept is not None and kept[0] == (ident, rev):
+                return copy.deepcopy(kept[1])
+            with self._request():
+                if (self.id, self.rev) != (ident, rev):
+                    return None
+                state = self._state()
+            thread = threading.get_ident()
+
+            def swallow(error: BaseException) -> None:  # (a rule that raised on a scratch form: not the draft's error)
+                if threading.get_ident() != thread:
+                    print(f"[rules] a change handler raised {type(error).__name__}: {error}", file=sys.stderr,
+                          flush=True)
+
+            _QUIET.threads.add(thread)
+            rules.ERROR_SINKS.append(swallow)
+            try:
+                if self._conflict_defaults is None:
+                    self._conflict_defaults = self._make_form(lambda *a, **k: None).snapshot()
+                answer = conflicts.compute(state, lambda: self._make_form(lambda *a, **k: None),
+                                           self._conflict_defaults, spec_labels(), spec_order(),
+                                           stop=lambda: self.ident != (ident, rev))
+            finally:
+                with contextlib.suppress(ValueError):
+                    rules.ERROR_SINKS.remove(swallow)
+                _QUIET.threads.discard(thread)
+            if not answer.get("pending"):
+                self._conflict_kept = ((ident, rev), answer)
+            return copy.deepcopy(answer)
+
+    def conflicts_checked(self, ident, rev) -> tuple[int, dict]:
+        """GET /train/conflicts: (200, {"id", "rev", "conflicts", "option_conflicts"[, "pending": True]}) when (ident,
+        rev) is the draft's (conflicts_for), else (409, the rev answer). A draft that moved on while it was worked out
+        is the 409 too. "pending" (only when true): the answer is empty because it could not be settled yet (a model
+        build the checks need was still running): the page asks again."""
+        status, out = self._checked(ident, rev, lambda: None, answer=False)
+        if status != 200:
+            return status, out
+        found = self.conflicts_for(ident, rev)
+        status, out = self._checked(ident, rev, lambda: None, answer=False)  # (moved on meanwhile: the 409)
+        if status != 200:
+            return status, out
+        if found is None:
+            found = {"conflicts": {}, "option_conflicts": {}}
+        return 200, {"id": ident, "rev": rev, **found}
 
     def state_checked(self, ident, rev) -> tuple[int, dict]:
         """A whole copy of the draft as its file keeps it (_state(): form, origins, base, base_source, engine, kept)

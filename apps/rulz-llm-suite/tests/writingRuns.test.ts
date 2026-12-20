@@ -205,6 +205,7 @@ describe('prose actions', () => {
     const user = String(t.requests[0].messages[1].content)
     expect(user).toContain('Mara')
     expect(t.requests[0]).toMatchObject({ prefitted: true, overflow: 'stop', disableThinking: true })
+    expect(t.requests[0].resumeKey).toMatch(/^writing:./)
     expect(t.requests[0].sampling).toMatchObject({ seed: 100, thinking: 'off', jsonSchema: '' })
     expect(t.requests[1].sampling.seed).toBe(101)
     // Status phases, in order, without repeats of the final state.
@@ -268,6 +269,7 @@ describe('structured actions', () => {
     const done = await finished(t.runs, t.runs.run(request({ action: 'summarizeScene' })).id)
     expect(done.result).toEqual({ kind: 'summary', target: 'scene', targetId: 's2', reply: { summary: 'Mara reaches the dock.' }, summaryOf: `hash:${SCENE_TEXT}` })
     expect(t.requests[0].sampling.jsonSchema).not.toBe('')
+    expect(t.requests[0].resumeKey).toMatch(/^writing:./)
     // Structured actions run with thinking off too: a thinking model can spend the whole reply reasoning (2026-12-10).
     expect(t.requests[0].disableThinking).toBe(true)
     expect(t.requests[0].sampling.thinking).toBe('off')
@@ -543,6 +545,7 @@ describe('interview', () => {
     expect(msgs.slice(-3)).toEqual(['user:Who are you?', 'assistant:Mara.', 'user:Were you afraid?'])
     expect(t.requests[0].messages[0].role).toBe('system')
     expect(t.requests[0]).toMatchObject({ disableThinking: true })
+    expect(t.requests[0].resumeKey).toMatch(/^writing:./)
   })
 
   it('needs a known character and a question', async () => {

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type {
   Attachment,
+  ChatExportScope,
   ChatMessage,
   Conversation,
   FileToolScope,
@@ -12,25 +13,29 @@ import type {
   ReSession,
   SamplingParams,
   StreamEvent,
+  TokenAlt,
   ToolCall,
   ToolResult,
   WireMessage
 } from '@shared/types'
+import { editedReply, replacedRepliesOf, TOKEN_ALTS } from '@shared/types'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { type AllModeDefaults, modePromptExtra, modeSampling, withPromptExtra } from '@shared/modes'
 import { errorMessage, invoke, on } from '../lib/api'
 import { uid } from '../lib/format'
 import { type QueuedNote, takeQueued } from '../lib/interject'
 import { editMessages, idsToDelete, removeMessages, restoreMessages } from '../lib/messages'
+import { mergeTokenProbs, messageWithPick } from '../lib/tokenProbs'
 import { chatDefaultsFor, followChatDefaults, isFollowable, modesFor } from '../lib/modes'
 import { once } from '../lib/once'
+import { COMPARE_BUSY, compareRunning } from '../lib/compareFlag'
 import { WBENCH_BUSY, wbenchRunning } from '../lib/wbenchFlag'
 import { acquireModelLock, isCloudModel, ModelLockCancelled, type ModelLockHold } from '../lib/modelLock'
 import { buildWire } from '../lib/wire'
 import { isCloudModelId } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
 import { useApp } from './app'
-import { availableTools, effectiveToolMode, tokensOf, toolBudget, toolRequestFor } from './mcp'
+import { availableTools, chatRoomFor, effectiveToolMode, tokensOf, toolBudget, toolRequestFor } from './mcp'
 import {
   CLONE_STARTER_TOOLS,
   cloneFirstMessage,
@@ -47,10 +52,11 @@ import {
 } from '@shared/re'
 import { withSkillsSection } from '@shared/skills'
 import { modeDefaultsOf, readyInstance, useModels } from './models'
-import { META_TOOLS, resolveTool } from '@shared/tools'
-import { loadToolNames, runLoaderTool } from '@shared/toolSession'
+import { describedTools, META_TOOLS, resolveTool } from '@shared/tools'
+import { runLoaderTool, useToolName } from '@shared/toolSession'
 import { isStaleChatError } from '@shared/batch'
 import { activeBenchRun, useBench } from './bench'
+import { useVoice } from './voice'
 
 export const NEW_CHAT_TITLE = 'New Chat'
 
@@ -58,12 +64,13 @@ export const NEW_CHAT_TITLE = 'New Chat'
 let chatOpenSeq = 0
 
 /**
- * Why a chat reply cannot start now because of a benchmark, or null. A writing benchmark blocks every chat; a hardware
+ * Why a chat reply cannot start now because of a benchmark, or null. A writing benchmark and a side-by-side compare block every chat; a hardware
  * benchmark unloads the models on this PC, so it blocks all but an OpenRouter model (which uses nothing here).
  * The stores are read at call time only (stores/bench imports lib/aiBusy, which imports this file).
  */
 export function chatBenchRefusal(modelId?: string | null): string | null {
   if (wbenchRunning()) return WBENCH_BUSY
+  if (compareRunning()) return COMPARE_BUSY
   const b = useBench.getState()
   if ((b.starting || activeBenchRun(b.runs)) && !(modelId && isCloudModelId(modelId))) return 'A hardware benchmark is running.'
   return null
@@ -159,6 +166,14 @@ interface ChatState {
   editMessage: (messageId: string, content: string, resend: boolean) => Promise<void>
   deleteMessage: (messageId: string) => void
   branchFrom: (messageId: string) => Promise<void>
+  /** Opens a branch of the chat in which the reply picked `alt` at token `index`, and lets the model write on from there. */
+  continueFromPick: (messageId: string, index: number, alt: TokenAlt) => Promise<void>
+  /** Thumbs up or down on an assistant reply; the same rating again takes it back. */
+  rateMessage: (messageId: string, rating: 'up' | 'down') => void
+  /** Exports a chat, a folder of chats or all chats as Markdown or JSON files into a folder the user picks. */
+  exportChats: (scope: ChatExportScope, format: 'markdown' | 'json') => Promise<void>
+  /** Exports rated, edited and regenerated replies as train.jsonl, pairs.jsonl and manifest.json into a new folder. */
+  exportTraining: (scope: ChatExportScope) => Promise<void>
   stop: () => void
   rename: (id: string, title: string) => Promise<void>
   togglePin: (id: string) => Promise<void>
@@ -215,15 +230,21 @@ function keepFullToolResults(): number | null {
   return s?.compactToolResults ? s.keepFullToolResults : null
 }
 
+/** Tokens of the context the chat itself may take; see chatRoomOf. */
+function roomFor(conv: Conversation, contextLength: number | null): number | undefined {
+  return chatRoomFor(contextLength, conv.sampling.maxTokens, toolOpts(conv))
+}
+
 /** Converts chat history to the wire format, compacting old tool results as the settings say. */
 export function toWire(
   messages: ChatMessage[],
   systemPrompt: string,
   vision: boolean,
   keepFull: number | null = keepFullToolResults(),
-  keepReasoning = false
+  keepReasoning = false,
+  contextTokens?: number
 ): WireMessage[] {
-  return buildWire(messages, systemPrompt, vision, keepFull, keepReasoning)
+  return buildWire(messages, systemPrompt, vision, keepFull, keepReasoning, contextTokens)
 }
 
 /** Where a clone session's write/read file tools may work; undefined for other chats. */
@@ -246,6 +267,12 @@ function reCopy(re: ReSession | undefined): ReSession | undefined {
 /** Last part of a path. */
 function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+}
+
+/** Saves every chat whose save is still waiting, so an export reads what the window shows. */
+async function flushUnsaved(): Promise<void> {
+  const saved = await Promise.all([...unsaved.values()].map((c) => persistNow(c)))
+  if (saved.includes(false)) throw new Error('A chat could not be saved, so the export was stopped. Try again once the chat saves.')
 }
 
 // ---- Persistence (debounced per conversation) ----
@@ -290,9 +317,10 @@ async function reloadStale(id: string): Promise<void> {
   }
 }
 
-async function persistNow(conv: Conversation): Promise<void> {
+/** Saves the chat now. Resolves true when it is on disk (or was deleted meanwhile), false when the save failed or was refused as stale. */
+async function persistNow(conv: Conversation): Promise<boolean> {
   cancelSave(conv.id)
-  if (deletedIds.has(conv.id)) return
+  if (deletedIds.has(conv.id)) return true
   unsaved.set(conv.id, conv)
   try {
     const summary = await invoke('conversations:save', conv).finally(() => {
@@ -300,14 +328,19 @@ async function persistNow(conv: Conversation): Promise<void> {
       if (unsaved.get(conv.id) === conv) unsaved.delete(conv.id)
     })
     // Deleted while the save was in flight: keep it out of the list.
-    if (deletedIds.has(conv.id)) return
+    if (deletedIds.has(conv.id)) return true
     useChat.setState((s) => ({ summaries: upsertSummary(s.summaries, summary) }))
+    return true
   } catch (e) {
     // Main refuses saves of deleted chats; that's the intended outcome, not a failure to report.
-    if (deletedIds.has(conv.id)) return
+    if (deletedIds.has(conv.id)) return true
     // A batch run owns the chat or wrote it after this copy was made: the run's copy wins, quietly.
-    if (isStaleChatError(errorMessage(e))) return void reloadStale(conv.id)
+    if (isStaleChatError(errorMessage(e))) {
+      void reloadStale(conv.id)
+      return false
+    }
     toast.error(`Could not save chat: ${errorMessage(e)}`)
+    return false
   }
 }
 
@@ -562,10 +595,18 @@ export const useChat = create<ChatState>((set, get) => {
           ...m,
           stats: e.stats,
           reasoningMs: e.type === 'done' ? (e.reasoningMs ?? m.reasoningMs) : m.reasoningMs,
-          error: e.type === 'error' ? e.error : undefined
+          error: e.type === 'error' ? e.error : undefined,
+          tokenProbs: mergeTokenProbs(m.content, m.tokenProbs, e.type === 'done' ? e.tokenProbs : undefined),
+          // A reply that goes on after tools keeps the sources of its first round.
+          ragSources: (e.type === 'done' ? e.ragSources : undefined) ?? m.ragSources
         }))
         const conv = get().genConversation
         set({ generation: null, genConversation: null })
+        // Voice (0.81.0): a finished reply is read aloud when that setting is on.
+        if (e.type === 'done' && !e.toolCalls?.length && useApp.getState().settings?.voice?.autoRead) {
+          const reply = conv?.messages.find((m) => m.id === gen.messageId)
+          if (reply?.content.trim()) void useVoice.getState().speak(reply.id, reply.content)
+        }
         const note = interject?.requestId === gen.requestId ? interject : null
         interject = null
         if (conv && note) {
@@ -606,16 +647,22 @@ export const useChat = create<ChatState>((set, get) => {
     set({ genConversation: next, current: get().current?.id === next.id ? next : get().current })
   }
 
-  /** Marks tools as loaded and most recently used, then evicts the least recently used over budget. */
-  const loadTools = (names: string[]): string[] => {
+  /**
+   * The tools the chat describes in its load results, when this chat describes loaded tools (every model but an OpenRouter
+   * one, in on-demand mode); null otherwise, where loading puts the tool in the list at the start and may unload another.
+   */
+  const describedInChat = (): ReadonlySet<string> | null => {
+    const gen = get().genConversation
+    if (!gen || isCloudModelId(gen.modelId ?? '')) return null
+    const mode = effectiveToolMode({ re: !!gen.re, files: fileScope(gen), practice: !!gen.re?.practice, skills: !!gen.re?.skills })
+    return mode === 'dynamic' ? describedTools(gen.messages) : null
+  }
+
+  /** Marks a tool the model called as most recently used; one that was never loaded joins the list. Never unloads a listed tool for a described one. */
+  const markToolUsed = (name: string): void => {
     const budget = toolBudget({ re: !!get().genConversation?.re })
-    let evicted: string[] = []
-    setActiveTools((active) => {
-      const r = loadToolNames(active, names, budget, tokensOf)
-      evicted = r.evicted
-      return r.active
-    })
-    return evicted
+    const described = describedInChat()
+    setActiveTools((active) => useToolName(active, name, described, budget, tokensOf))
   }
 
   /** Runs one of the built-in loader tools; these change chat state only, so they need no approval. */
@@ -623,7 +670,8 @@ export const useChat = create<ChatState>((set, get) => {
     const gen = get().genConversation
     const tools = availableTools({ clone: !!fileScope(gen), practice: !!gen?.re?.practice, skills: !!gen?.re?.skills })
     const active = gen?.activeTools ?? []
-    const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf)
+    const described = describedInChat()
+    const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf, described ? { described } : undefined)
     if (r.active !== active) setActiveTools(() => r.active)
     return r.result
   }
@@ -678,7 +726,7 @@ export const useChat = create<ChatState>((set, get) => {
       }
       const isRe = !!get().genConversation?.re
       // Calling a tool keeps it loaded and marks it recently used.
-      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') loadTools([target.qualifiedName])
+      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') markToolUsed(target.qualifiedName)
       const s = useApp.getState().settings
       const gen = get().genConversation
       // A model at OpenRouter gets the same fence as a rental: its text leaves this PC, so tools ask first and REA is private.
@@ -809,9 +857,13 @@ export const useChat = create<ChatState>((set, get) => {
     } else {
       history = conv.messages
       messageId = uid()
+      // Replies a regenerate removed go with the new reply to the same prompt; a pending set for another prompt is stale.
+      const pending = conv.pendingReplaced
+      const replaced = pending && pending.afterId === history.at(-1)?.id ? pending.replies : []
+      const { pendingReplaced: _pending, ...rest } = conv
       conv = {
-        ...conv,
-        messages: [...conv.messages, { id: messageId, role: 'assistant', content: '', createdAt: Date.now() }]
+        ...rest,
+        messages: [...conv.messages, { id: messageId, role: 'assistant', content: '', ...(replaced.length ? { replacedReplies: replaced } : {}), createdAt: Date.now() }]
       }
     }
     conv = { ...conv, modelId, updatedAt: Date.now() }
@@ -836,13 +888,17 @@ export const useChat = create<ChatState>((set, get) => {
         requestId,
         modelId,
         sessionKey: conv.id,
-        messages: toWire(history, conv.systemPrompt, inst.hasVision, undefined, !!conv.re),
+        resumeKey: `chat:${conv.id}`,
+        messages: toWire(history, conv.systemPrompt, inst.hasVision, undefined, !!conv.re, roomFor(conv, inst.contextLength)),
         sampling: conv.sampling,
         adapters: conv.adapters ?? null,
         overflow: settings?.contextOverflow ?? 'truncateMiddle',
         tools: toolRequestFor(conv.activeTools, toolOpts(conv)),
         record: conv.re?.collect ? { conversationId: conv.id } : undefined,
-        gateToken: turnHold?.token
+        gateToken: turnHold?.token,
+        // One more than the alternatives kept: the token the model picked is usually among them.
+        ...(conv.tokenProbs ? { tokenProbs: TOKEN_ALTS + 1 } : {}),
+        ...(conv.ragFolders?.length ? { rag: { folderIds: conv.ragFolders } } : {})
       })
     } catch (e) {
       // A refused request (the gate) ends the turn like any failed one.
@@ -1180,7 +1236,14 @@ export const useChat = create<ChatState>((set, get) => {
       const idx = cur.messages.findIndex((m) => m.id === messageId)
       if (idx < 0) return
       const keep = cur.messages[idx].role === 'assistant' ? idx : idx + 1
-      await startGeneration({ ...cur, messages: cur.messages.slice(0, keep) }, 'new')
+      // The reply this removes becomes the rejected side of a pair for the new one.
+      // It is saved with the chat (pendingReplaced), so a failed load or a restart before the new reply keeps it.
+      const replies = replacedRepliesOf(cur.messages[keep])
+      const afterId = keep > 0 ? cur.messages[keep - 1].id : null
+      const { pendingReplaced: old, ...rest } = cur
+      // A retry of a regenerate that did not finish removes nothing new: what was pending stays.
+      const pendingReplaced = afterId && replies.length ? { afterId, replies } : old && old.afterId === afterId ? old : undefined
+      await startGeneration({ ...rest, messages: cur.messages.slice(0, keep), ...(pendingReplaced ? { pendingReplaced } : {}) }, 'new')
     },
 
     continueMessage: async (messageId) => {
@@ -1203,9 +1266,12 @@ export const useChat = create<ChatState>((set, get) => {
       if (resend && target.role === 'user' && !isChatBusy(get())) {
         const refusal = chatBenchRefusal(useModels.getState().activeModelId ?? cur.modelId)
         if (refusal) return void toast(refusal)
-        await startGeneration({ ...cur, messages: editMessages(cur.messages, messageId, content, true) }, 'new')
+        // The prompt changed, so replies regenerated away from the old one do not belong to the new answer.
+        const { pendingReplaced: _stale, ...rest } = cur
+        await startGeneration({ ...rest, messages: editMessages(cur.messages, messageId, content, true) }, 'new')
       } else {
-        get().mutateCurrent((c) => ({ ...c, messages: editMessages(c.messages, messageId, content, false) }))
+        // An assistant reply keeps the model's own text the first time the user changes it (a pair for training data).
+        get().mutateCurrent((c) => ({ ...c, messages: c.messages.map((m) => (m.id === messageId ? editedReply(m, content) : m)) }))
       }
     },
 
@@ -1251,6 +1317,73 @@ export const useChat = create<ChatState>((set, get) => {
       set({ current: branch, tokenCount: null })
       get().refreshTokenCount()
       toast.success('Branched into a new chat')
+    },
+
+    continueFromPick: async (messageId, index, alt) => {
+      const cur = get().current
+      if (!cur || isChatBusy(get()) || poolBlocked(cur.id)) return
+      const refusal = chatBenchRefusal(useModels.getState().activeModelId ?? cur.modelId)
+      if (refusal) return void toast(refusal)
+      const idx = cur.messages.findIndex((m) => m.id === messageId)
+      const picked = idx >= 0 ? messageWithPick(cur.messages[idx], index, alt) : null
+      if (!picked) return void toast('This reply was changed after it was written, so it cannot go on from that token.')
+      chatOpenSeq++
+      const now = Date.now()
+      const { pendingReplaced: _p, ...rest } = cur
+      const branch: Conversation = {
+        ...rest,
+        id: uid(),
+        title: `${cur.title} (branch)`,
+        pinned: false,
+        re: reCopy(cur.re),
+        createdAt: now,
+        updatedAt: now,
+        messages: [...cur.messages.slice(0, idx).map((m) => ({ ...m, id: uid() })), { ...picked, id: uid(), createdAt: now }]
+      }
+      await persistNow(branch)
+      set({ current: branch, tokenCount: null })
+      toast.success('Branched into a new chat with the other token')
+      await startGeneration(branch, 'continue')
+    },
+
+    rateMessage: (messageId, rating) => {
+      get().mutateCurrent((c) => ({
+        ...c,
+        messages: c.messages.map((m) => {
+          if (m.id !== messageId || m.role !== 'assistant') return m
+          const { rating: _old, ...rest } = m
+          return m.rating === rating ? rest : { ...rest, rating }
+        })
+      }))
+    },
+
+    exportChats: async (scope, format) => {
+      try {
+        await flushUnsaved()
+        const r = await invoke('chatExport:docs', { scope, format })
+        if (!r) return
+        const dir = r.outDir
+        toast.success(`Exported ${r.files.length} ${r.files.length === 1 ? 'chat' : 'chats'}`, { action: { label: 'Show folder', onClick: () => void invoke('shell:showItem', dir) } })
+        if (r.skipped.length) toast.warning(`${r.skipped.length} ${r.skipped.length === 1 ? 'chat was' : 'chats were'} left out because they could not be read.`)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    exportTraining: async (scope) => {
+      try {
+        await flushUnsaved()
+        const r = await invoke('chatExport:training', { scope })
+        if (!r) return
+        const dir = r.outDir
+        toast.success(`Exported ${r.train} training ${r.train === 1 ? 'row' : 'rows'} and ${r.pairs} ${r.pairs === 1 ? 'pair' : 'pairs'}`, {
+          action: { label: 'Show folder', onClick: () => void invoke('shell:showItem', dir) }
+        })
+        if (r.skipped.length) toast.warning(`${r.skipped.length} ${r.skipped.length === 1 ? 'chat was' : 'chats were'} left out because they could not be read.`)
+        if (!r.train && !r.pairs) toast('Nothing was marked for training in these chats yet. Rate replies with the thumbs, edit them or regenerate them first.')
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
     },
 
     stop: () => stopTurn(),
@@ -1422,7 +1555,8 @@ export const useChat = create<ChatState>((set, get) => {
         await invoke('chat:start', {
           requestId,
           modelId,
-          messages: [...toWire(conv.messages, conv.systemPrompt, inst.hasVision), { role: 'user', content: HANDOFF_PROMPT }],
+          resumeKey: `chat:${conv.id}`,
+          messages: [...toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, false, roomFor(conv, inst.contextLength)), { role: 'user', content: HANDOFF_PROMPT }],
           sampling: { ...conv.sampling, temperature: Math.min(conv.sampling.temperature, 0.5), maxTokens: null, jsonSchema: '' },
           adapters: conv.adapters ?? null,
           // The chat is near the limit by definition, so always make room rather than refuse.
@@ -1544,7 +1678,7 @@ export const useChat = create<ChatState>((set, get) => {
         const inst = readyInstance(modelId)
         if (!conv || !inst) return set({ tokenCount: null })
         const tools = toolRequestFor(conv.activeTools, toolOpts(conv)) ?? null
-        const wire = toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re)
+        const wire = toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re, roomFor(conv, inst.contextLength))
         const n = await invoke('chat:countTokens', inst.modelId, wire, tools).catch(
           () => null
         )

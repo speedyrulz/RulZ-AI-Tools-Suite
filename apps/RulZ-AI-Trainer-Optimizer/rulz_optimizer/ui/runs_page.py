@@ -3,30 +3,589 @@ flaws, flaws ticked from the images, proposed fixes and the exported next config
 
 from __future__ import annotations
 
-import re
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from nicegui import ui
+from nicegui import background_tasks, ui
 
-from .. import bridge, settings
+from .. import advisor, bridge, flawspot, marks, race, runs, settings, yourruns
 from . import common, theme
 from .common import AppState, Output
+
+LIVE_SECONDS = 60  # how often the Live check re-reads a run that is not finished
+MAX_SETTING_ROWS = 40  # rows of "Settings that differ" shown before "and N more"
+MARK_LOOK = (("good", "Good", "thumb_up_off_alt", "thumb_up"), ("ok", "OK", "thumbs_up_down", "thumbs_up_down"),
+             ("bad", "Bad", "thumb_down_off_alt", "thumb_down"))  # mark, word, icon off, icon selected
+MARK_HINT = "Marks stay on this PC. The Recommend tab uses them to pick your best run."
+LIVE_HINT = "This view checks for new data every minute. A vast.ai run is only as fresh as its last pull."
+
+
+def status_line(text: str, icon: str, css: str) -> ui.row:
+    """One line with an icon and a word-bearing text in a status colour (never colour alone)."""
+    row = ui.row().classes("items-start gap-2 no-wrap w-full")
+    with row:
+        ui.icon(icon).classes(css)
+        ui.label(text).classes(f"text-sm min-w-0 {css}")
+    return row
+
+
+def read_live(path: Path) -> tuple[Any, list[Any], float | None]:
+    """Re-read a run folder: (the run, its live findings, the time of its newest data). Blocking: run it off the UI thread."""
+    from .. import diagnose
+
+    run = runs.load_run(path)
+    return run, diagnose.live_findings(run), runs.data_time(run)
+
+
+class LiveCheck:
+    """The "Live check" section of a run that is not finished: its contents are redrawn by tick(), nothing else on the
+    page is touched, so the flaws and fixes the user ticked stay. The timer stops (stop()) when another run is opened
+    (`alive` turns false), when the section is deleted, when the run is seen finished, or with the client."""
+
+    def __init__(self, run: Any, findings: list[Any], when: float | None, alive: Callable[[], bool],
+                 reload: Callable[[], Any]) -> None:
+        self.run, self.alive, self.busy, self.stopped = run, alive, False, False
+        with common.section("Live check", "monitor_heart"):
+            self.box = ui.column().classes("w-full gap-1")
+            self.draw(findings, when)
+            common.secondary_button("Reload run", "refresh", reload, small=True)
+            # immediate=False: the run was just read to draw this section; the first re-read is a minute later
+            self.timer = ui.timer(LIVE_SECONDS, self.tick, immediate=False)
+
+    def draw(self, findings: list[Any], when: float | None) -> None:
+        self.box.clear()
+        with self.box:
+            age = "no run data yet" if when is None else runs.data_age_text(time.time() - when)
+            ui.label(f"Data from {age}.").classes("text-sm rulz-muted")
+            ui.label(LIVE_HINT).classes("text-xs rulz-faint")
+            for f in findings:
+                bad = f.severity == "bad"
+                status_line(f"{'Problem' if bad else 'Warning'}: {f.detail}", "error" if bad else "warning",
+                            "rz-err" if bad else "rz-warn")
+            if not findings:
+                with ui.row().classes("items-center gap-2 no-wrap"):
+                    ui.icon("check_circle").classes("rulz-muted")
+                    ui.label("No warning signs so far.").classes("text-sm rulz-muted")
+
+    def stop(self) -> None:
+        self.stopped = True
+        try:
+            self.timer.deactivate()
+            self.timer.cancel()
+        except Exception:  # noqa: BLE001  (already gone with its section)
+            pass
+
+    async def tick(self) -> None:
+        """One refresh. Skipped while the last one still runs; stops itself when it is no longer wanted."""
+        if self.stopped:
+            return
+        if self.busy:
+            return
+        if self.box.is_deleted or not self.alive():
+            self.stop()
+            return
+        self.busy = True
+        try:
+            try:
+                run, findings, when = await common.io(read_live, self.run.path)
+            except Exception as e:  # noqa: BLE001
+                err = f"Could not re-read the run: {e}"
+                if not self.stopped and not self.box.is_deleted and self.alive():
+                    self.box.clear()
+                    with self.box:
+                        ui.label(err).classes("text-sm rulz-muted")
+                return
+            if self.box.is_deleted or not self.alive():
+                self.stop()
+                return
+            if run.finished:
+                self.box.clear()
+                with self.box:
+                    common.banner("The run has finished. Reload run for the full diagnosis.", "info", "info")
+                self.stop()
+                return
+            self.draw(findings, when)
+        finally:
+            self.busy = False
+
+
+def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
+    """What links this run to the run its config was made from, for the "Did the fix work?" section. Blocking.
+    None: no export record. ("missing", record). ("error", record, text). ("ok", record, Comparison)."""
+    from .. import lineage
+
+    record = lineage.find_parent(run.job)
+    if record is None:
+        return None
+    try:
+        folder = lineage.locate_parent_run(record, candidates, exclude=run.path)
+        if folder is None:
+            return ("missing", record)
+        return ("ok", record, lineage.compare(runs.load_run(folder), run, record))
+    except Exception as e:  # noqa: BLE001
+        return ("error", record, str(e))
+
+
+def _legacy_is_this_runs(entry: dict, config_time: float | None) -> bool:
+    """Is a per-folder mark (the older `folder:<path>` key) this run's? Yes when it kept no time, or its time is within
+    yourruns.FOLDER_MARK_WINDOW of the folder's current config.yaml time (else it belongs to an earlier run)."""
+    given = entry.get("started")
+    if isinstance(given, bool) or not isinstance(given, (int, float)):
+        return True
+    return config_time is not None and abs(float(given) - config_time) <= yourruns.FOLDER_MARK_WINDOW
+
+
+def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | None, float | None, str | None]:
+    """(the key the run's mark is kept under, its mark or None, the time kept with it or None, the older per-folder key
+    the shown mark was read from or None). Keyed by the run id in status.json when there is one (with status.json's
+    "started" if it has one), else by this run of the folder (marks.folder_run_key: the folder and its config.yaml
+    time, since status.json has no start time and a later re-run of the job name in the same folder must neither show
+    nor overwrite this run's mark). Without a per-run mark, an older per-folder mark is shown when it is this run's
+    (_legacy_is_this_runs); a save then moves it to the per-run key. Blocking (reads status.json, config.yaml's time and
+    marks.json): run it off the UI thread."""
+    rid = marks.run_id_of(path)
+    if rid:
+        started = (status or {}).get("started")
+        started = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
+        return rid, marks.get_mark(rid), started, None
+    started = marks.config_time(path)
+    key, legacy = marks.folder_run_key(path, started), marks.folder_key(path)
+    saved = marks.load_marks()
+    entry = saved.get(key)
+    if entry or key == legacy:
+        return key, entry.get("mark") if entry else None, started, None
+    old = saved.get(legacy)
+    if old and _legacy_is_this_runs(old, started):
+        return key, old.get("mark"), started, legacy
+    return key, None, started, None
+
+
+class MarkControl:
+    """The "Your mark" control of one run: Good / OK / Bad and Clear. A click saves at once, off the UI thread; when the
+    save fails the old selection stays and a muted line says why."""
+
+    def __init__(self, run: Any, info: tuple, alive: Callable[[], bool]) -> None:
+        self.run, self.alive, self.busy = run, alive, False
+        # info: load_mark_info's (key, mark, started, legacy key the shown mark came from); a 3-tuple has no legacy key
+        self.key, self.mark, self.started, self.legacy = (*info, None)[:4]
+        self.buttons: dict[str, ui.button] = {}
+        with ui.column().classes("gap-1 w-full"):
+            with ui.row().classes("items-center gap-2"):
+                ui.label("Your mark").classes("text-sm font-semibold")
+                for mark, word, off_icon, _on_icon in MARK_LOOK:
+                    btn = common.secondary_button(word, off_icon, small=True)
+                    btn.on_click(lambda m=mark: self.choose(m))
+                    self.buttons[mark] = btn
+                self.clear_btn = common.ghost_button("Clear", "close", small=True)
+                self.clear_btn.on_click(lambda: self.choose(None))
+            self.error = ui.label("").classes("text-xs rulz-muted")
+            self.error.set_visibility(False)
+            ui.label(MARK_HINT).classes("text-xs rulz-faint")
+        self.show()
+
+    def show(self) -> None:
+        """Draw the selection: the selected button is marked (class, aria-pressed and a filled icon)."""
+        for mark, _word, off_icon, on_icon in MARK_LOOK:
+            btn, on = self.buttons[mark], mark == self.mark
+            btn.props(f"icon={on_icon if on else off_icon}")
+            btn.props["aria-pressed"] = "true" if on else "false"
+            btn.classes(add="rz-on") if on else btn.classes(remove="rz-on")
+        self.clear_btn.set_visibility(self.mark is not None)
+
+    async def choose(self, mark: str | None) -> None:
+        if self.busy or mark == self.mark:
+            return
+        self.busy = True
+        try:
+            await common.io(self.save, mark)
+        except Exception as e:  # noqa: BLE001  (MarksUnreadable, OSError, ValueError)
+            if not self.error.is_deleted:
+                self.error.set_text(f"Could not save the mark: {e}")
+                self.error.set_visibility(True)
+            return
+        finally:
+            self.busy = False
+        if self.error.is_deleted:
+            return
+        self.error.set_visibility(False)
+        self.mark = mark
+        self.show()
+
+    def save(self, mark: str | None) -> None:
+        """Save under self.key; an older per-folder mark shown for this run is removed in the same write (moved)."""
+        kwargs = {"replaces": self.legacy} if self.legacy else {}
+        marks.set_mark(self.key, mark, folder=str(self.run.path), job=self.run.job, started=self.started, **kwargs)
+        self.legacy = None
+
+
+def signed(value: float | None, digits: int = 1) -> str:
+    return "-" if value is None else f"{value:+.{digits}f}"
+
+
+MAX_AI_IMAGES = flawspot.MAX_IMAGES
+LOOKING_LINE = "Looking for AI helpers..."
+AI_DECLINED_LINE = ("The provider declined to judge these images; nothing is ticked. This does not mean there are no "
+                    "flaws.")
+AI_NONE_LINE = "No flaws suggested."
+AI_OPINION_LINE = "This is only the AI's opinion: look at the images yourself."
+VERDICT_ICONS = {race.AHEAD: "trending_up", race.BEHIND: "trending_down", race.CLOSE: "drag_handle",
+                 race.REFERENCE: "flag", race.NOISE_RULER: "straighten", race.NOT_ENOUGH: "hourglass_empty",
+                 race.LEFT: "logout"}
+
+
+def race_verdict_section(verdict: Any) -> None:
+    """The "Race verdict" card of a race run (race.race_verdict): each row's second-half mean combined score, its gap
+    to the reference row, the ruler and the words ahead / behind / too close to call, then the verdict's own lines
+    (they always say it is one seed and name the second seed)."""
+    with common.section("Race verdict", "compare_arrows",
+                        f"The mean combined likeness of each row over the second half of the run (from step "
+                        f"{verdict.from_step:g}), against {verdict.reference}."):
+        with ui.element("table").classes("rz-set-table"):
+            with ui.element("thead"), ui.element("tr"):
+                for head in ("Row", "Mean combined", "Gap to " + verdict.reference, "Verdict"):
+                    with ui.element("th"):
+                        ui.label(head)
+            with ui.element("tbody"):
+                for r in verdict.racers:
+                    with ui.element("tr"):
+                        with ui.element("td").classes("key"):
+                            ui.label(r.name)
+                        with ui.element("td"):
+                            ui.label(common.fmt_num(r.mean, 1) + (f" ({r.probes} probes)" if r.mean is not None else ""))
+                        with ui.element("td"):
+                            ui.label("-" if r.name == verdict.reference else signed(r.gap, 1))
+                        with ui.element("td"):
+                            with ui.row().classes("items-center gap-1 no-wrap"):
+                                ui.icon(VERDICT_ICONS.get(r.verdict, "info")).classes("rulz-muted")
+                                ui.label(r.verdict)
+        ui.label(f"Ruler: {verdict.ruler:.1f} points" + (" (set by the twin row)" if verdict.ruler_from_twin else "")
+                 + ". A row counts only when it is further than that from the reference.").classes("text-xs rulz-muted")
+        for line in verdict.lines:
+            ui.label(line).classes("text-sm")
+
+
+def image_groups(run: Any) -> dict[int, list[Path]]:
+    """The probe images and the sample images of a run grouped by step (samples with no step under -1). The probe
+    images are those of the racer that owns the run's result, so a race does not mix its rows."""
+    racer = next((p.racer for p in runs.main_probes(run) if p.racer), "")
+    groups: dict[int, list[Path]] = {}
+    for step, images in runs.probe_images_of(run, racer).items():
+        groups.setdefault(step, []).extend(images)
+    for step, images in runs.sample_steps(run).items():
+        known = groups.setdefault(step, [])
+        known.extend(img for img in images if img not in known)
+    return {step: images for step, images in sorted(groups.items()) if images}
+
+
+class FlawSpotter:
+    """"Ask an AI to look at these images", under the visual flaw ticks: pick up to six probe or sample images of one
+    step and a provider; Ask always opens a confirmation first (the images that will be sent, the provider, where they
+    go) and nothing is remembered. The AI runs off the UI thread; its answer lists suggested flaws that "Add to my
+    ticks" ticks in the list above. `alive()` is false once another run is opened: an answer then is dropped."""
+
+    def __init__(self, run: Any, knowledge: Any, boxes: dict[str, Any], alive: Callable[[], bool]) -> None:
+        self.run, self.knowledge, self.boxes, self.alive = run, knowledge, boxes, alive
+        self.groups = image_groups(run)
+        self.checks: list[tuple[Path, Any]] = []
+        self.suggested: dict[str, Any] = {}
+        self.busy = False
+        with ui.column().classes("w-full gap-2") as self.box:
+            ui.label("Ask an AI to look at these images").classes("text-sm font-semibold")
+            ui.label(f"Pick up to {MAX_AI_IMAGES} probe or sample images of one step. An AI helper on this PC suggests "
+                     "which of the flaws above it sees. Nothing is sent until you confirm.") \
+                .classes("text-xs rulz-muted")
+            if not self.groups:
+                ui.label("This run has no probe or sample images to look at.").classes("text-sm rulz-muted")
+                return
+            steps = sorted(self.groups, reverse=True)
+            self.step = next((s for s in steps if s >= 0), steps[0])
+            self.picker = ui.select({s: self.step_label(s) for s in steps}, value=self.step, label="Step") \
+                .props("outlined dense").classes("w-96")
+            self.picker.on_value_change(lambda e: self.show_step(e.value))
+            self.grid = ui.column().classes("w-full gap-1")
+            self.count = ui.label("").classes("text-xs rulz-muted")
+            self.found: dict[str, Any] = {}
+            with ui.row().classes("items-center gap-3"):
+                self.provider = ui.select({}, value=None, label="Provider").props("outlined dense") \
+                    .classes("w-64")
+                self.ask_btn = common.secondary_button("Ask AI to look at these samples", "image_search", self.ask)
+                self.ask_btn.disable()  # until the providers are found
+                self.spinner = ui.spinner(size="sm")
+                self.spinner.set_visibility(False)
+                self.wait = ui.label("").classes("text-xs rulz-muted")
+            self.answer = ui.column().classes("w-full gap-2")
+            self.wait.set_text(LOOKING_LINE)
+            self.show_step(self.step)
+            background_tasks.create(self.find_providers())
+
+    async def find_providers(self) -> None:
+        """Look for the AI programs on PATH off the UI thread, then fill the select and enable Ask."""
+        try:
+            options, found, first = await common.io(common.provider_choices)
+        except Exception:  # noqa: BLE001
+            options, found, first = {}, {}, None
+        if not self.live():
+            return
+        self.found = found
+        self.provider.set_options(options, value=first)
+        self.wait.set_text("")
+        if not self.busy:
+            self.ask_btn.enable()
+
+    def step_label(self, step: int) -> str:
+        n = len(self.groups[step])
+        return f"Other samples ({n} images)" if step < 0 else f"Step {step}, {n} images"
+
+    def live(self) -> bool:
+        return self.alive() and not self.box.is_deleted
+
+    def picked(self) -> list[Path]:
+        return [img for img, box in self.checks if box.value]
+
+    def show_step(self, step: int) -> None:
+        self.checks = []
+        self.grid.clear()
+        with self.grid:
+            with ui.element("div").classes("rz-probe-grid"):
+                shown = 0
+                for img in self.groups.get(step, []):
+                    url = common.probe_url(self.run.path, img)
+                    if url is None:
+                        continue
+                    with ui.column().classes("gap-1 items-start"):
+                        image = common.image_element(common.thumb_url(url), img.name, loading="lazy", tabindex=0,
+                                                     role="button", **{"aria-label": f"Enlarge {img.name}"})
+                        for event in ("click", "keydown.enter", "keydown.space.prevent"):
+                            image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))
+                        box = ui.checkbox(img.name, value=shown < MAX_AI_IMAGES)
+                        box.on_value_change(lambda e, box=box: self.toggled(box, e.value))
+                        self.checks.append((img, box))
+                        shown += 1
+        self.update_count()
+
+    def toggled(self, box: Any, on: bool) -> None:
+        if on and len(self.picked()) > MAX_AI_IMAGES:
+            box.set_value(False)
+            ui.notify(f"At most {MAX_AI_IMAGES} images can be sent.", type="warning")
+            return
+        self.update_count()
+
+    def update_count(self) -> None:
+        self.count.set_text(f"{len(self.picked())} of {MAX_AI_IMAGES} images chosen.")
+
+    async def confirm(self, picked: list[Path], label: str, company: str) -> bool:
+        """The send confirmation, every time: the exact images, the provider and where they go."""
+        n = len(picked)
+        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("max-width: 92vw"):
+            ui.label(f"Send {n} image{'s' if n != 1 else ''} to {label}?").classes("rz-dialog-title")
+            with ui.element("div").classes("rz-probe-grid"):
+                for img in picked:
+                    url = common.probe_url(self.run.path, img)
+                    if url is not None:
+                        common.image_element(common.thumb_url(url), img.name)
+            ui.label(f"{'These ' + str(n) + ' images leave' if n != 1 else 'This image leaves'} this PC and go"
+                     f"{'es' if n == 1 else ''} to {company}'s servers ({label}). Only the images and the flaw list are sent.") \
+                .classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                common.secondary_button("Cancel", on_click=lambda: dialog.submit(False)).props("autofocus")
+                common.secondary_button("Send", "send", on_click=lambda: dialog.submit(True))
+        try:
+            result = await dialog
+        finally:
+            if not dialog.is_deleted:
+                dialog.delete()
+        return result is True
+
+    async def ask(self) -> None:
+        if self.busy:
+            return
+        picked = self.picked()
+        if not picked:
+            ui.notify("Choose at least one image.", type="warning")
+            return
+        prov = self.provider.value
+        if prov not in advisor.PROVIDERS:
+            ui.notify("Choose a provider.", type="warning")
+            return
+        label = advisor.PROVIDER_LABELS[prov]
+        if not self.found.get(prov):
+            ui.notify(f"{label} was not found on PATH. {advisor.SETUP_HINT[prov]}", type="warning")
+            return
+        self.busy = True  # before the confirm: a second click while it is open must not open another
+        self.ask_btn.disable()
+        try:
+            sure = await self.confirm(picked, label, advisor.PROVIDER_COMPANY.get(prov, label))
+        except BaseException:
+            self.busy = False
+            if not self.box.is_deleted:
+                self.ask_btn.enable()
+            raise
+        if not sure or not self.live():
+            self.busy = False
+            if not self.box.is_deleted:
+                self.ask_btn.enable()
+            return
+        self.spinner.set_visibility(True)
+        self.wait.set_text("Waiting for the answer. This can take a few minutes.")
+        self.answer.clear()
+        started = time.monotonic()
+        model = settings.get().model_for(prov) or None
+        answer, error = None, ""
+        try:
+            answer = await common.io(flawspot.ask_flaws, prov, self.knowledge, picked, model)
+        except ValueError as e:  # an image that cannot be read
+            error = str(e)
+        except Exception as e:  # noqa: BLE001
+            error = f"Could not ask {label}: {e}"
+        finally:
+            self.busy = False
+            if not self.box.is_deleted:
+                self.ask_btn.enable()
+                self.spinner.set_visibility(False)
+                self.wait.set_text("")
+        if not self.live():
+            return
+        self.show_answer(answer, error, picked, label, time.monotonic() - started)
+
+    def show_answer(self, answer: Any, error: str, picked: list[Path], label: str, seconds: float) -> None:
+        self.answer.clear()
+        self.suggested = {}
+        with self.answer:
+            if answer is None:
+                status_line(error or "No answer.", "error", "rz-err")
+                return
+            ok = answer.status == "ok"
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("check_circle" if ok else "error").classes("rz-ok" if ok else "rz-err")
+                ui.label(f"{label}: {'answered' if ok else answer.status} in {seconds:.0f} s") \
+                    .classes("text-sm font-semibold")
+            if ok and answer.suggestions:
+                for s in answer.suggestions:
+                    known = self.knowledge.symptoms.get(s.id)
+                    names = [picked[i - 1].name for i in s.images if 1 <= i <= len(picked)]
+                    with ui.row().classes("items-start gap-2 no-wrap w-full"):
+                        self.suggested[s.id] = ui.checkbox(value=True)
+                        with ui.column().classes("gap-0 min-w-0"):
+                            ui.label(known.label if known else s.id).classes("text-sm font-semibold")
+                            if names:
+                                ui.label("Seen in: " + ", ".join(names)).classes("text-xs rulz-muted")
+                            if s.why:
+                                ui.label(s.why).classes("text-xs rulz-muted")
+                common.secondary_button("Add to my ticks", "playlist_add_check", self.add_ticks)
+                ui.label(AI_OPINION_LINE).classes("text-xs rulz-faint")
+            elif ok:
+                ui.label(AI_NONE_LINE).classes("text-sm")
+                ui.label(AI_OPINION_LINE).classes("text-xs rulz-faint")
+            else:
+                ui.label(AI_DECLINED_LINE if answer.status == "declined"
+                         else f"{answer.message} Nothing is ticked.".strip()).classes("text-sm rz-warn")
+            if answer.raw.strip():
+                with ui.expansion("Show the AI's raw answer", icon="notes").classes("w-full text-sm"):
+                    ui.label(answer.raw).classes("rz-pre w-full")
+
+    def add_ticks(self) -> None:
+        ticked = 0
+        for fid, box in self.suggested.items():
+            target = self.boxes.get(fid)
+            if box.value and target is not None:
+                target.set_value(True)
+                ticked += 1
+        ui.notify(f"Ticked {ticked} flaw{'s' if ticked != 1 else ''} in the list above." if ticked
+                  else "Nothing ticked: no suggested flaw is selected.", type="positive" if ticked else "info")
+
+
+def lineage_section(info: tuple, knowledge: Any) -> None:
+    """The "Did the fix work?" card. `info` comes from load_lineage (not None)."""
+    kind, record = info[0], info[1]
+    with common.section("Did the fix work?", "compare_arrows"):
+        if kind != "ok":
+            text = (f"This config was made from {record.parent_job}, but that run folder was not found. "
+                    "Add its folder under Find runs." if kind == "missing"
+                    else f"Could not compare with {record.parent_job}: {info[2]}")
+            ui.label(text).classes("text-sm rulz-muted")
+            return
+        cmp = info[2]
+        ui.label(f"Compared with {record.parent_job}, the run this config was made from.").classes("rz-tagline")
+        verdict = cmp.verdict
+        if verdict.startswith("Better"):
+            status_line(verdict, "trending_up", "rz-ok")
+        elif verdict.startswith("Worse"):
+            status_line(verdict, "trending_down", "rz-warn")
+        else:
+            common.banner(verdict, "info", "info")
+        rows = [("Face", cmp.parent.face, cmp.child.face, cmp.deltas.get("face"), 1),
+                ("Body", cmp.parent.body, cmp.child.body, cmp.deltas.get("body"), 1),
+                ("Combined", cmp.parent.combined, cmp.child.combined, cmp.deltas.get("combined"), 1)]
+        step_delta = (None if cmp.parent.best_step is None or cmp.child.best_step is None
+                      else cmp.child.best_step - cmp.parent.best_step)
+        with ui.element("table").classes("rz-set-table"):
+            with ui.element("thead"), ui.element("tr"):
+                for head in ("", "Before", "After", "Change"):
+                    with ui.element("th"):
+                        ui.label(head)
+            with ui.element("tbody"):
+                for name, before, after, delta, digits in rows:
+                    with ui.element("tr"):
+                        for text in (name, common.fmt_num(before, digits), common.fmt_num(after, digits),
+                                     signed(delta, digits)):
+                            with ui.element("td"):
+                                ui.label(text)
+                with ui.element("tr"):
+                    for text in ("Best step", "-" if cmp.parent.best_step is None else str(cmp.parent.best_step),
+                                 "-" if cmp.child.best_step is None else str(cmp.child.best_step),
+                                 "-" if step_delta is None else f"{step_delta:+d}"):
+                        with ui.element("td"):
+                            ui.label(text)
+        ui.label("Fixes applied").classes("text-sm font-semibold")
+        if not cmp.fixes:
+            ui.label("No fixes were ticked.").classes("text-sm rulz-muted")
+        for fix in cmp.fixes:
+            symptom = str(fix.get("symptom", ""))
+            known = knowledge.symptoms.get(symptom) if knowledge else None
+            words = known.label if known else symptom
+            changes = fix.get("set") if isinstance(fix.get("set"), dict) else {}
+            text = "; ".join(f"{k} {v}" for k, v in changes.items())
+            ui.label(f"{words}: {text}" if text else words).classes("text-sm")
+        with ui.expansion(f"Settings that differ ({len(cmp.settings)})").props("dense").classes("w-full"):
+            if not cmp.settings:
+                ui.label("No differences.").classes("text-sm rulz-muted")
+            else:
+                with ui.element("table").classes("rz-set-table"):
+                    with ui.element("thead"), ui.element("tr"):
+                        for head in ("Setting", "Before", "After"):
+                            with ui.element("th"):
+                                ui.label(head)
+                    with ui.element("tbody"):
+                        for key, before, after in cmp.settings[:MAX_SETTING_ROWS]:
+                            with ui.element("tr"):
+                                for text in (key, "-" if before is None else common.fmt_value(before),
+                                             "-" if after is None else common.fmt_value(after)):
+                                    with ui.element("td"):
+                                        ui.label(text)
+                if len(cmp.settings) > MAX_SETTING_ROWS:
+                    ui.label(f"and {len(cmp.settings) - MAX_SETTING_ROWS} more").classes("text-sm rulz-muted")
+        ui.label("To overlay both runs' likeness, open them on RulZ AI Trainer's Previous Runs page.") \
+            .classes("text-xs rulz-faint")
 
 
 def chart_options(run: Any, light: bool = False) -> dict:
     """ECharts options: face, body and combined likeness against step, in the colours of the current look.
 
-    The colours are the --rz-* tokens read from the theme (a canvas cannot use CSS variables). The three lines differ in
-    lightness, dash and marker as well as colour: face in the red link colour, body in the text colour, combined in grey.
+    The colours are the --rz-* tokens read from the theme (a canvas cannot use CSS variables). Data lines never use red
+    (the design guide), and the lines match RulZ AI Trainer's own likeness chart: face solid and body dashed, both in
+    the muted tone at width 1.5, combined in the text tone at width 2.5. The markers differ too. The points are those
+    of the racer that owns the result (runs.main_probes), so a race does not zigzag between its racers.
     """
     def tok(name: str) -> str:
         return theme.token(name, light)
 
-    def series(name: str, attr: str, color: str, dash: str, symbol: str) -> dict:
-        data = [[p.step, round(getattr(p, attr), 4)] for p in run.probes if getattr(p, attr) is not None]
+    probes = runs.main_probes(run)
+
+    def series(name: str, attr: str, color: str, dash: str, symbol: str, width: float) -> dict:
+        data = [[p.step, round(getattr(p, attr), 4)] for p in probes if getattr(p, attr) is not None]
         return {"name": name, "type": "line", "showSymbol": True, "symbol": symbol, "symbolSize": 6, "data": data,
-                "lineStyle": {"color": color, "width": 2, "type": dash}, "itemStyle": {"color": color}}
+                "lineStyle": {"color": color, "width": width, "type": dash}, "itemStyle": {"color": color}}
 
     muted, text, border = tok("muted"), tok("text"), tok("border")
     return {
@@ -44,10 +603,26 @@ def chart_options(run: Any, light: bool = False) -> dict:
         "yAxis": {"type": "value", "scale": True, "axisLabel": {"color": muted},
                   "axisLine": {"lineStyle": {"color": tok("border-strong")}},
                   "splitLine": {"lineStyle": {"color": border}}},
-        "series": [series("face", "face", tok("link"), "solid", "circle"),
-                   series("body", "body", text, "dashed", "triangle"),
-                   series("combined", "combined", muted, "dotted", "diamond")],
+        "series": [series("face", "face", muted, "solid", "circle", 1.5),
+                   series("body", "body", muted, "dashed", "triangle", 1.5),
+                   series("combined", "combined", text, "solid", "diamond", 2.5)],
     }
+
+
+def chart_note(run: Any) -> str:
+    """For a race: whose probes the chart shows. Empty for a run without a race."""
+    names = sorted({p.racer for p in runs.main_probes(run) if p.racer})
+    if not names:
+        return ""
+    if not (run.race or {}).get('winner'):  # no pick recorded yet: rows take turns
+        return f"the chart shows the probes of {names[0]}, the row that probed last"
+    return (f"the chart shows the configuration RulZ AI Trainer picked (its best probe): {names[0]}; the race verdict "
+            "below says whether it really is ahead")
+
+
+def best_images(run: Any, point: Any) -> tuple[int | None, list[Path]]:
+    """The probe images nearest to a best point, from the same racer as the point (not the mixed list of a race)."""
+    return nearest(runs.probe_images_of(run, point.racer), point.step)
 
 
 def nearest(items: dict[int, list[Path]], step: int | None) -> tuple[int | None, list[Path]]:
@@ -73,6 +648,7 @@ def build(state: AppState) -> None:
 
     knowledge, kerr = common.get_knowledge()
     cur: dict[str, Any] = {"proposals": [], "checks": [], "visual": set()}
+    written: dict[str, tuple[int, int] | None] = {}  # the config files this page wrote: only these are replaced without asking
 
     # ------------------------------------------------------------------ run list
     with common.section("Find runs", "folder_open",
@@ -88,19 +664,12 @@ def build(state: AppState) -> None:
         run_select.set_visibility(False)
         found_label = ui.label("").classes("text-xs rulz-muted")
 
-    def roots() -> list[Path]:
-        trainer = common.get_trainer()
-        out = list(runs.default_roots(trainer.root if trainer else None))
-        out += [Path(p).expanduser() for p in settings.get().run_roots if p]
-        if extra.value:
-            out.append(Path(common.clean_path(extra.value)).expanduser())
-        return out
-
     async def find() -> None:
         find_btn.disable()
         spinner.set_visibility(True)
         try:
-            paths = await common.io(runs.find_runs, roots())
+            folders = extra.value or ""
+            paths = await common.io(lambda: runs.find_runs(common.run_roots(folders)))  # listing folders can be slow
         except Exception as e:  # noqa: BLE001
             ui.notify(f"Search failed: {e}", type="negative")
             return
@@ -117,23 +686,54 @@ def build(state: AppState) -> None:
     detail_box = ui.column().classes("w-full gap-3")
 
     # ------------------------------------------------------------------ one run
+    opened = {"n": 0}  # the newest pick: a slower, older load must not render over it
+
     async def open_run(path_text: str) -> None:
+        opened["n"] += 1
+        mine = opened["n"]
         detail_box.clear()
+        state.live_check = None  # its section is gone with the box; its timer stops itself (alive() is false now)
+        state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
+        cur.update(proposals=[], checks=[], visual=set())
+        state.changed()
         if not path_text:
             return
         try:
             run = await common.io(runs.load_run, Path(path_text))
+            if mine != opened["n"]:
+                return
             findings = await common.io(diagnose.detect, run)
+            if mine != opened["n"]:
+                return
             findings += await common.io(diagnose.alpha_findings, run, knowledge)
-        except Exception as e:  # noqa: BLE001
+            if mine != opened["n"]:
+                return
+            live = None
+            if not run.finished:
+                live_found = await common.io(diagnose.live_findings, run)  # the run just read: no second read
+                live_when = await common.io(runs.data_time, run)
+                if mine != opened["n"]:
+                    return
+                live = (live_found, live_when)
+            lineage_info = await common.io(load_lineage, run, [Path(k) for k in run_select.options])
+            if mine != opened["n"]:
+                return
+            try:
+                mark_info = await common.io(load_mark_info, run.path, run.status)
+            except Exception:  # noqa: BLE001  (the control still works, with no mark shown)
+                mark_info = (marks.folder_key(run.path), None, None)
+            if mine != opened["n"]:
+                return
+            common.run_token(run.path)
             with detail_box:
-                common.banner(f"Could not read this run: {e}", "error", "info")
+                render_run(run, findings, live, lineage_info, mine, mark_info)
+        except Exception as e:  # noqa: BLE001
+            if mine == opened["n"]:
+                detail_box.clear()
+                with detail_box:
+                    common.banner(f"Could not read this run: {e}", "error", "info")
             return
-        state.run, state.findings, state.proposals = run, findings, []
-        cur.update(proposals=[], checks=[], visual=set())
-        common.run_token(run.path)
-        with detail_box:
-            render_run(run, findings)
+        state.run, state.findings = run, findings
         state.changed()
 
     run_select.on_value_change(lambda e: open_run(e.value))
@@ -141,12 +741,80 @@ def build(state: AppState) -> None:
     def model_of(run: Any) -> str | None:
         return run.arch or run.config.get("model_arch")
 
-    def render_run(run: Any, findings: list[Any]) -> None:
+    async def ask_copy_choice(name: str, folder: str) -> str | None:
+        """A file with this name but other content is already there: "keep_both", "replace" or None (cancel)."""
+        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+            ui.label("A file with this name exists").classes("rz-dialog-title")
+            ui.label(f"A different file named {name} is already in {folder}.").classes("text-sm rulz-muted rz-pre")
+            with ui.row().classes("w-full justify-end gap-2"):
+                common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
+                common.secondary_button("Keep both", on_click=lambda: dialog.submit("keep_both"))
+                # the danger look: danger wash, danger border and danger text (theme.py, .bg-negative)
+                ui.button("Replace", color="negative", on_click=lambda: dialog.submit("replace")) \
+                    .props("unelevated no-caps")
+        try:
+            result = await dialog
+        finally:
+            if not dialog.is_deleted:
+                dialog.delete()
+        return result if result in ("keep_both", "replace") else None
+
+    async def copy_to_comfy(run: Any, ck: Any, step: int | None, kind: str, btn: Any) -> None:
+        """Copy a best checkpoint into the ComfyUI loras folder through the trainer's own code (RulZ AI Trainer 4.14.0+)."""
+        trainer = common.get_trainer()
+        if trainer is None:
+            ui.notify("Set the RulZ AI Trainer folder under Settings first.", type="warning")
+            return
+        btn.disable()
+        try:
+            name = bridge.comfy_name(run.job, step, kind)
+            info = await common.io(bridge.comfy_target, trainer, ck.path, model_of(run) or "", name)
+            if not info.get("ok"):
+                ui.notify(info.get("message") or "Could not find the ComfyUI folder.", type="negative")
+                return
+            target = info.get("target", "")
+            if info.get("state") == "same":
+                ui.notify(f"Already in ComfyUI: {target}", type="info")
+                return
+            how = "new"
+            if info.get("state") == "differs":
+                how = await ask_copy_choice(Path(target).name, str(info.get("folder") or Path(target).parent))
+                if how is None:
+                    return
+            done = await common.io(bridge.comfy_copy, trainer, ck.path, target, how)
+            if not done.get("ok"):
+                ui.notify(done.get("message") or "Could not copy the file.", type="negative")
+                return
+            where = done.get("target") or target
+            if done.get("result") == "same":
+                ui.notify(f"Already in ComfyUI: {where}", type="info")
+                return
+            parts = [f"Copied to {where}"]
+            if info.get("note"):
+                parts.append(str(info["note"]))
+            if info.get("found_by") == "launcher":
+                parts.append("Found through the RulZ ComfyUI Launcher; set the folder in RulZ AI Trainer to keep it.")
+            ui.notify(" ".join(parts), type="positive")
+        except Exception as e:  # noqa: BLE001
+            ui.notify(f"Could not copy to ComfyUI: {e}", type="negative")
+        finally:
+            if not btn.is_deleted:
+                btn.enable()
+
+    def render_run(run: Any, findings: list[Any], live: tuple | None = None, lineage_info: tuple | None = None,
+                   mine: int = 0, mark_info: tuple | None = None) -> None:
         mid = model_of(run)
+        if live is not None:  # a run that is not finished: warnings and a timer, above the chart
+            state.live_check = LiveCheck(run, live[0], live[1], lambda: opened["n"] == mine,
+                                         lambda: open_run(str(run.path)))
+        note = chart_note(run) if run.probes else ""
         with common.section(run.job or run.path.name, "show_chart",
                             f"{mid or 'unknown model'} | {'finished' if run.finished else 'not finished (or still running)'}"
-                            f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"):
+                            f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"
+                            + (f" | {note}" if note else "")):
             ui.label(str(run.path)).classes("text-xs rulz-muted rulz-mono")
+            if mark_info is not None:
+                MarkControl(run, mark_info, lambda: opened["n"] == mine)
             for err in run.errors[:5]:
                 ui.label(err).classes("text-xs rz-warn")
             if run.probes:
@@ -167,6 +835,17 @@ def build(state: AppState) -> None:
             else:
                 ui.label("This run has no likeness probes yet.").classes("rulz-muted")
 
+        try:
+            verdict = race.race_verdict(run)
+        except Exception as e:  # noqa: BLE001  (an odd race record: the rest of the page still works)
+            verdict = None
+            ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted")
+        if verdict is not None:
+            race_verdict_section(verdict)
+
+        if lineage_info is not None:
+            lineage_section(lineage_info, knowledge)
+
         best = runs.best_points(run)
         if any(best.values()):
             with common.section("Best checkpoints", "emoji_events",
@@ -177,10 +856,18 @@ def build(state: AppState) -> None:
                         continue
                     value = {"face": p.face, "body": p.body, "combined": p.combined}[name]
                     ck = _checkpoint_near(run, p.step)
-                    step_key, images = nearest(run.probe_images, p.step)
+                    step_key, images = best_images(run, p)
                     with ui.column().classes("gap-1 w-full"):
-                        ui.label(f"Best {name}: step {p.step}, score {common.fmt_num(value)}"
-                                 + (f" | checkpoint {ck.path.name}" if ck else "")).classes("text-sm font-semibold")
+                        with ui.row().classes("items-center gap-3"):
+                            ui.label(f"Best {name}: step {p.step}, score {common.fmt_num(value)}"
+                                     + (f" | checkpoint {ck.path.name}" if ck else "")) \
+                                .classes("text-sm font-semibold")
+                            if ck and ck.path.suffix.lower() == ".safetensors":
+                                copy_btn = common.secondary_button("Copy to ComfyUI", "content_copy", small=True)
+                                # the file is the nearest saved checkpoint, so its own step names it
+                                ck_step = ck.step if ck.step is not None else p.step
+                                copy_btn.on_click(lambda run=run, ck=ck, s=ck_step, name=name, copy_btn=copy_btn:
+                                                  copy_to_comfy(run, ck, s, name, copy_btn))
                         if step_key is not None and step_key != p.step:
                             ui.label(f"(probe images from the nearest saved step, {step_key})") \
                                 .classes("text-xs rulz-muted")
@@ -235,11 +922,15 @@ def build(state: AppState) -> None:
                             "Tick the flaws you see in the probe or sample images; they add to the detected ones."):
             if not visual:
                 ui.label("No visual flaw list: " + (kerr or "the knowledge base has none.")).classes("rulz-muted")
+            flaw_boxes: dict[str, Any] = {}  # the ticks by flaw id: the AI's suggestions tick them
             with ui.row().classes("gap-x-6 gap-y-1"):
                 for s in visual:
                     cb = ui.checkbox(s.label, on_change=lambda e, sid=s.id: _toggle(sid, e.value))
+                    flaw_boxes[s.id] = cb
                     with cb:
                         ui.tooltip(s.description or s.label)
+            if visual and knowledge is not None:
+                FlawSpotter(run, knowledge, flaw_boxes, lambda: opened["n"] == mine)
             propose_btn = common.primary_button("Propose fixes", "build")
 
         proposals_box = ui.column().classes("w-full gap-3")
@@ -322,23 +1013,61 @@ def build(state: AppState) -> None:
                 q_vast = common.secondary_button("Queue on vast.ai", "cloud_upload")
                 web_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new")
             out = Output()
+            lineage_note = ui.label("").classes("text-xs rulz-muted")
+            lineage_note.set_visibility(False)
 
-            def make(job: str) -> Path:
-                chosen = [i for i, on in enumerate(cur["checks"]) if on]
-                cfg = diagnose.next_config(run, cur["proposals"], chosen)
+            def target(job: str) -> Path:
+                return common.export_dir() / f"{job}.yaml"
+
+            class RunChanged(Exception):
+                pass
+
+            def make(job: str, path: Path, overwrite: bool, proposals: list, chosen: list[int], gen: int) -> Path:
+                if opened["n"] != gen:  # another run was picked while this export waited
+                    raise RunChanged
+                cfg = diagnose.next_config(run, proposals, chosen)
                 cfg["job_name"] = job  # checked by act(); passed in so a later edit cannot change the path
                 trainer = common.get_trainer()
                 m = knowledge.models.get(mid) if knowledge else None
                 header = common.export_header(m.name if m else mid, trainer.version if trainer else None)
-                return export.write(cfg, common.export_dir() / f"{cfg['job_name']}.yaml", header)
+                return export.write(cfg, path, header, overwrite=overwrite)
+
+            def datasets_of(path: Path) -> list[Path]:
+                return run_datasets(export.load_trainer_config(path))
+
+            async def note_export(job: str, path: Path, proposals: list, chosen: list[int]) -> None:
+                """Log which run this config came from. A failure only shows a small line: the export is done."""
+                from .. import lineage
+                try:
+                    await common.io(lineage.record_export, job, run, proposals, chosen, path)
+                    lineage_note.set_visibility(False)
+                except Exception as e:  # noqa: BLE001
+                    lineage_note.set_text(f"Could not note where this config came from: {e}")
+                    lineage_note.set_visibility(True)
 
             async def act(kind: str) -> None:
                 job = (job_in.value or "").strip()
-                if not re.fullmatch(r"[A-Za-z0-9_.-]+", job):
-                    ui.notify("Job name: letters, digits, _ . - only.", type="warning")
+                problem = common.job_name_problem(job)
+                if problem:
+                    ui.notify(problem, type="warning")
                     return
+                buttons = (save_btn, val_btn, q_local, q_vast)
+                for b in buttons:
+                    b.disable()  # a second click must not queue (or copy the dataset) twice
+                gen = opened["n"]  # what this export is for: the run and its ticked fixes, as they are now
+                proposals = list(cur["proposals"])
+                chosen = [i for i, on in enumerate(cur["checks"]) if on]
                 try:
-                    path = await common.io(make, job)
+                    path = await common.io(target, job)
+                    path = await common.write_config(
+                        lambda p, overwrite: make(job, p, overwrite, proposals, chosen, gen), path, written)
+                    if path is None:
+                        out.show("Not saved: the existing file was kept.", None)
+                        return
+                    await note_export(job, path, proposals, chosen)
+                    if opened["n"] != gen:
+                        out.show("The run changed; export again.", False)
+                        return
                     if kind == "save":
                         out.show(f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True)
                         return
@@ -351,20 +1080,23 @@ def build(state: AppState) -> None:
                     elif kind == "local":
                         ok, msg = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
                     else:
-                        folders = run_datasets(export.load_trainer_config(path))
+                        folders = await common.io(datasets_of, path)
                         if not folders:
                             out.show("The config's dataset folders are not on this PC, so there is nothing to copy "
                                      "to vast.ai.", False)
                             return
                         ok, msg = await common.io(bridge.queue_vast, trainer, path, job, folders)
                     out.show(f"{path}\n{msg}", ok)
+                except RunChanged:
+                    out.show("The run changed; export again.", False)
                 except Exception as e:  # noqa: BLE001
                     out.show(f"Failed: {e}", False)
+                finally:
+                    for b in buttons:
+                        b.enable()
 
             async def open_trainer() -> None:
-                trainer = common.get_trainer()
-                out.show(await common.io(bridge.open_webui, trainer) if trainer else
-                         "RulZ AI Trainer not found: set its folder in Settings.", None)
+                await common.start_webui(web_btn, out)
 
             save_btn.on_click(lambda: act("save"))
             val_btn.on_click(lambda: act("validate"))
@@ -388,12 +1120,16 @@ def probe_images(run: Any, images: list[Path]) -> None:
             url = common.probe_url(run.path, img)
             if url is None:
                 continue
-            image = ui.element("img").props(f'src="{url}" alt="{img.name}" loading="lazy"')
-            image.on("click", lambda _, u=url: _zoom(u))
+            # focusable and a button for a screen reader; Enter and Space open it like a click
+            image = common.image_element(common.thumb_url(url), img.name, loading="lazy", tabindex=0, role="button",
+                                         **{"aria-label": f"Enlarge {img.name}"})
+            for event in ("click", "keydown.enter", "keydown.space.prevent"):
+                image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))
 
 
-def _zoom(url: str) -> None:
+def _zoom(url: str, name: str = "") -> None:
     with ui.dialog() as dialog, ui.card().classes("rulz-card p-2"):
-        ui.element("img").props(f'src="{url}"').style("max-width: 90vw; max-height: 85vh")
+        common.image_element(url, name).style("max-width: 90vw; max-height: 85vh")
         common.secondary_button("Close", on_click=dialog.close)
+    dialog.on("hide", dialog.delete)  # closed by Close, Esc or a click outside: gone, so they do not pile up
     dialog.open()

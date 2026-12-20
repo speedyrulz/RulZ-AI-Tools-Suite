@@ -1,0 +1,117 @@
+# Ostris MGIT (preview): character LoRA starting recipe from ai-toolkit's Ostris MGIT defaults, checked in short runs.
+id: ostris_mgit
+name: Ostris MGIT
+kind: image
+updated: 2026-12-16
+summary: >-
+  Ostris MGIT is Ostris' picture model that is not a diffusion model: a MaskGIT with 36 Qwen3 blocks (width 4096)
+  that writes a picture as a grid of codes (8 codes for every 16 px square) and is trained by hiding some of the codes
+  and guessing them. There is no noise: a training step's "timestep" is the share of codes hidden, and previews fill
+  the codes in over 30 steps at CFG 3.5. It is a preview whose weights will change, so a LoRA belongs to the weights it
+  was trained on. The model is Apache-2.0, not gated, one 17 GB file; the LoRA needs the ComfyUI-Ostris-MGIT nodes.
+  Every setting below is ai-toolkit's published default or a conservative starting point. Short runs on one face set
+  (RTX 5090, 2026-12-16) learned the face with them; nothing was tuned.
+model_preset: Ostris-MGIT-Preview
+model_path: ostris/ostris_mgit_preview
+facts:
+  - text: "The model (ostris/ostris_mgit_preview, Apache-2.0, not gated) is one file of about 17 GB: 36 Qwen3 blocks of width 4096 (about 13.9 GB in bf16), the code in and out layers, a Qwen3 word table (1.24 GB, used for the prompt) and an image tokenizer. Pictures are grids of 8 codes per 16 px square (64000 possible codes); sizes are multiples of 32. The authors call it a preview and say its weights will change."
+    confidence: DOC
+    sources: [hf_ostris_mgit_2026_12]
+  - text: "Training, from ai-toolkit's ostris_mgit extension: a share of the picture's codes is hidden (the model input marks them -1) and the model guesses them; the draw is uniform, with a 10% chance of hiding all of them (first_timestep_chance 0.1, shift 1). A second loss decodes the guessed codes to a picture and compares SigLIP 2 features with the real picture (weight 1.0, for pictures with at least 20% of their codes known)."
+    confidence: DOC
+    sources: [atk_ostris_mgit_2026_12]
+  - text: "ai-toolkit's samples: 1024 x 1024, 30 steps, guidance 3.5, temperature 1.0 falling to 0.2 over the steps. Prompts are cut at 256 tokens."
+    confidence: DOC
+    sources: [atk_ostris_mgit_2026_12]
+  - text: "Peak GPU memory measured on an RTX 5090 (rank 16, 1 MP, batch 1, every block checkpointed, previews and probes included): bf16 19.2 GB, int8 12.2 GB, nvfp4 9.2 GB; int8 with 18 blocks swapped 8.6 GB, nvfp4 with 14 swapped 7.5 GB. 0.55 to 0.70 seconds a step. The decoded-picture loss costs about 1.5 GB of it and makes the steps that use it (about 7 in 10) 70 to 80% longer."
+    confidence: MEAS
+    sources: [meas_mgit_2026_12]
+  - text: "A small set of portraits of one person, defaults, single runs: raw face likeness 18% untrained, about 40% at 200 to 600 steps, 45% at step 2000 (bf16); int8 45% at step 600; nvfp4 28% at step 200 against 37% (bf16) and 42% (int8). 4e-4 scored the same as 1e-4 up to step 1000."
+    confidence: MEAS
+    sources: [meas_mgit_2026_12]
+  - text: "ComfyUI needs Ostris' custom nodes (ComfyUI-Ostris-MGIT: MGIT Checkpoint Loader and MGIT Sampler). A LoRA is written as ai-toolkit does, under diffusion_model.language_model.layers.N names. LoRAs trained here in bf16 and int8 loaded there with the normal LoRA loader (252 layers) and showed the trained face."
+    confidence: MEAS
+    sources: [meas_mgit_2026_12]
+base:
+  network_type: {value: lora, why: "ai-toolkit trains a plain LoRA on this model; no other adapter type has been tried here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  lora_rank: {value: 16, why: "ai-toolkit's Ostris MGIT default; unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  lora_alpha: {value: 16.0, why: "Alpha equal to rank keeps the adapter's scale at 1; unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  optimizer: {value: adamw8bit, why: "AdamW with 8-bit state, the usual LoRA starting point; unmeasured on this model.", confidence: GUESS, sources: []}
+  learning_rate: {value: 1.0e-4, why: "The usual LoRA rate and ai-toolkit's default; 4e-4 scored the same in one run here.", confidence: MEAS, sources: [meas_mgit_2026_12, atk_ostris_mgit_2026_12]}
+  timestep_sampling: {value: reference, why: "Ostris' recipe: the share of hidden codes drawn evenly, with a 10% chance of hiding every code. timestep_shift stays 1. Unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  batch_size: {value: 1, why: "A conservative memory starting point; unmeasured here.", confidence: GUESS, sources: []}
+  resolutions: {value: [1.0], why: "ai-toolkit samples at 1024 x 1024; unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  caption_dropout: {value: 0.05, why: "The trainer's default; unmeasured on this model.", confidence: GUESS, sources: []}
+  isolation: {value: false, why: "Left off: the trigger-free pass (DOP weight) of LoRA Isolation is refused on Ostris MGIT, because this model has no noise levels to hold it against. Isolation without that pass is not tried here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  turbo_lora: {value: "", why: "No turbo LoRA exists for Ostris MGIT.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  training_adapter: {value: "", why: "Ostris MGIT has no training adapter.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  sample_steps: {value: 30, why: "ai-toolkit's Ostris MGIT sample setting; unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  sample_cfg: {value: 3.5, why: "ai-toolkit's Ostris MGIT guidance; unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  probe_steps: {value: 30, why: "Probes render on the model itself like previews; unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  probe_cfg: {value: 3.5, why: "Match the previews; unmeasured here.", confidence: GUESS, sources: [atk_ostris_mgit_2026_12]}
+  probe_seeds: {value: 4, why: "Several seeds help compare checkpoints; unmeasured here.", confidence: GUESS, sources: []}
+steps:
+  epochs: 50
+  min: 1000
+  max: 4000
+  round_to: 50
+  why: "A starting length for a small character set, not a measured one: one face set was still rising slowly at step 2000, so judge the checkpoints by the samples."
+  confidence: GUESS
+  sources: []
+adjust:
+  - id: tiny_dataset
+    when: {images_max: 14}
+    set:
+      lora_rank: {value: 8, why: "A smaller adapter may overfit less on a very small set. Unmeasured here.", confidence: GUESS, sources: []}
+      lora_alpha: {value: 8.0, why: "Alpha equal to rank.", confidence: GUESS, sources: []}
+    note: "A small dataset and the minimum step count can mean many passes; inspect early checkpoints."
+  - id: goal_quick
+    when: {goal: quick}
+    set:
+      resolutions: {value: [0.5], why: "Half the pixels of 1 MP, so a smaller and faster step. Unmeasured here.", confidence: GUESS, sources: []}
+evaluate:
+  strength: "Start at 1.0; compare the same strength across checkpoints."
+  sampler: "Previews take 30 steps at CFG 3.5, the temperature falling from 1.0 to 0.2 (ai-toolkit's values)."
+  steps: "30 (ai-toolkit)."
+  cfg: "3.5 (ai-toolkit); 1 would be guidance off."
+  notes:
+    - "A LoRA belongs to the preview weights it was trained on: after Ostris updates the file, train again."
+    - "Test a new prompt, a full-body shot and another character."
+flaws:
+  - symptom: out_of_memory
+    causes: ["Weights plus activations exceed the card; the decoded-picture loss takes about 1.5 GB at 1 MP."]
+    fixes:
+      - set: {mgit_feature_weight: {value: 0.0}}
+        why: "Turns the decoded-picture loss off, which drops its extra memory; the effect on the LoRA has not been measured here."
+        confidence: GUESS
+        sources: [atk_ostris_mgit_2026_12]
+      - set: {resolutions: {value: [0.5]}}
+        why: "Smaller buckets cut activation memory; the effect on this model has not been measured here."
+        confidence: GUESS
+        sources: []
+open_questions:
+  - "Which rank, step budget and optimizer work best for Ostris MGIT LoRAs in RulZ AI Trainer? Only 1e-4 against 4e-4 was compared, in one run each."
+  - "Does the decoded-picture loss help a character LoRA? Only its cost was measured."
+  - "What lifts the likeness past about 45%? Rank, adapter type, more steps and the mask draw are untried."
+sources:
+  meas_mgit_2026_12:
+    kind: measured
+    where: "RulZ AI Trainer own runs on a rented RTX 5090 (Ostris MGIT preview, a small set of portraits, plus a ComfyUI loading test)"
+    date: "2026-12"
+    people: null
+    url: null
+    note: "Rank 16, AdamW 8-bit, 1 MP, reference timesteps: bf16 600 and 2000 steps, int8 600, nvfp4 200, 4e-4 for 1000, block swap and resume. One run each. Not run: a card smaller than 32 GB, two GPUs, styles, other LoRA types."
+  hf_ostris_mgit_2026_12:
+    kind: official
+    where: "Hugging Face: ostris/ostris_mgit_preview (model card, licence, file list)"
+    date: "2026-12"
+    people: null
+    url: https://huggingface.co/ostris/ostris_mgit_preview
+    note: "One file of about 17 GB; Apache-2.0; a preview whose weights will change."
+  atk_ostris_mgit_2026_12:
+    kind: official
+    where: "ai-toolkit (ostris/ai-toolkit): the ostris_mgit extension and its UI defaults, and the ComfyUI-Ostris-MGIT nodes"
+    date: "2026-12"
+    people: 1
+    url: https://github.com/ostris/ai-toolkit
+    note: "1024 px, 30 steps, CFG 3.5, temperature 1.0 to 0.2, 256 prompt tokens; first-step chance 0.1; SigLIP 2 decoded-picture loss weight 1.0 with cutoff 0.2; rank 16."

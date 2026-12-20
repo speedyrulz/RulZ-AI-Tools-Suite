@@ -5,11 +5,12 @@ import type { Theme, ToolServersInfo } from '@shared/types'
 import { ApprovalChooser, ModelSelect, RentalGoneNote } from '../components/common'
 import { FolderPicker } from '../components/FolderPicker'
 import { ModelSettings } from '../components/ModelSettings'
-import { Button, Field, IconButton, Input, Switch, Textarea, TopBar } from '../components/ui'
+import { Button, Field, IconButton, Input, Sheet, Switch, Textarea, TopBar } from '../components/ui'
 import { toast } from 'sonner'
 import { errorMessage, invoke, on } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
+import { inIntRange } from '../lib/uiLogic'
 import { useAlerts } from '../stores/alerts'
 import { activeModelId, useApp } from '../stores/app'
 import { useLink } from '../stores/link'
@@ -41,7 +42,7 @@ function ExtraTools() {
     return on('tools:changed', setInfo)
   }, [])
   if (!info) return <p className="text-[14px] text-faint">Loading…</p>
-  if (info.error) return <p className="text-[14px] text-danger">{info.error}</p>
+  if (info.error) return <p className="text-[14px] text-danger-text">{info.error}</p>
   if (!info.configured.length) return <p className="text-[14px] text-muted">None yet. Tool servers set up in RulZ LLM Suite on the computer (like REA) appear here.</p>
   const word = (name: string): string => {
     const s = info.servers.find((x) => x.name === name)
@@ -56,7 +57,7 @@ function ExtraTools() {
       <ul className="space-y-1 text-[14px]">
         {info.configured.map((n) => (
           <li key={n}>
-            <b>{n}</b> <span className={cn('text-muted', info.servers.find((s) => s.name === n)?.state === 'error' && 'text-danger')}>— {word(n)}</span>
+            <b>{n}</b> <span className={cn('text-muted', info.servers.find((s) => s.name === n)?.state === 'error' && 'text-danger-text')}>— {word(n)}</span>
           </li>
         ))}
       </ul>
@@ -111,7 +112,7 @@ function Notifications() {
         </Field>
       )}
       {any && (permission === 'denied' || problem) && (
-        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[14px] text-warn">
+        <div className="space-y-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[14px] text-warn-text">
           <p>{problem || "Notifications are turned off for RulZ Agent in Android's settings."}</p>
           {isNative && (
             <Button size="sm" onClick={openNotificationSettings}>
@@ -120,8 +121,8 @@ function Notifications() {
           )}
         </div>
       )}
-      {any && isNative && !prefs.background && <p className="text-[13px] text-warn">Without the background connection, notifications only come while the app is open or was just closed.</p>}
-      {backgroundError && <p className="text-[13px] text-danger">{backgroundError}</p>}
+      {any && isNative && !prefs.background && <p className="text-[13px] text-warn-text">Without the background connection, notifications only come while the app is open or was just closed.</p>}
+      {backgroundError && <p className="text-[13px] text-danger-text">{backgroundError}</p>}
       {any && isNative && prefs.background && unrestricted === false && (
         <div className="space-y-2 text-[13px] text-muted">
           <p>If notifications stop after the phone has been locked a while, let RulZ Agent run without battery limits.</p>
@@ -136,7 +137,7 @@ function Notifications() {
         </Button>
       )}
       {last && (
-        <p className={cn('text-[12px]', last.error ? 'text-danger' : 'text-faint')}>
+        <p className={cn('text-[12px]', last.error ? 'text-danger-text' : 'text-faint')}>
           Last notification: “{last.title}”, {relativeTime(last.at)}
           {last.error ? `, didn't show: ${last.error}` : '.'}
         </p>
@@ -160,6 +161,7 @@ export function Settings() {
   const remove = useLink((s) => s.remove)
   const [details, setDetails] = useState(false)
   const [picker, setPicker] = useState(false)
+  const [forget, setForget] = useState(false)
   const modelSettingsOpen = useUi((s) => s.modelSettingsOpen)
   const setModelSettingsOpen = useUi((s) => s.setModelSettingsOpen)
   const modelId = activeModelId(settings, connection)
@@ -228,7 +230,7 @@ export function Settings() {
                       </Button>
                     </div>
                   </Field>
-                  <Field label="Most steps per task" hint="I pause and ask after this many" inline>
+                  <Field label="Most steps per task" hint="I pause and ask after this many. 5 to 500." inline>
                     <Input
                       type="number"
                       inputMode="numeric"
@@ -236,19 +238,25 @@ export function Settings() {
                       defaultValue={settings.maxSteps}
                       onBlur={(e) => {
                         const v = Math.round(Number(e.target.value))
-                        if (v >= 5 && v <= 500 && v !== settings.maxSteps) void update({ maxSteps: v })
+                        if (!inIntRange(v, 5, 500)) {
+                          e.target.value = String(settings.maxSteps)
+                          toast.error('Most steps per task is 5 to 500.')
+                        } else if (v !== settings.maxSteps) void update({ maxSteps: v })
                       }}
                     />
                   </Field>
-                  <Field label="Time limit for one command (minutes)" inline>
+                  <Field label="Time limit for one command (minutes)" hint="1 to 120." inline>
                     <Input
                       type="number"
                       inputMode="numeric"
                       className="w-24 text-right"
                       defaultValue={settings.commandTimeoutMin}
                       onBlur={(e) => {
-                        const v = Number(e.target.value)
-                        if (v >= 1 && v <= 120 && v !== settings.commandTimeoutMin) void update({ commandTimeoutMin: v })
+                        const v = Math.round(Number(e.target.value))
+                        if (!inIntRange(v, 1, 120)) {
+                          e.target.value = String(settings.commandTimeoutMin)
+                          toast.error('The time limit is 1 to 120 minutes.')
+                        } else if (v !== settings.commandTimeoutMin) void update({ commandTimeoutMin: v })
                       }}
                     />
                   </Field>
@@ -279,7 +287,7 @@ export function Settings() {
               <div className="flex flex-wrap gap-2">
                 <Button onClick={() => select(null)}>Switch computer</Button>
                 {computer && (
-                  <Button variant="ghost" className="text-danger" onClick={() => void remove(computer.id)}>
+                  <Button variant="danger" onClick={() => setForget(true)}>
                     Forget this computer
                   </Button>
                 )}
@@ -289,6 +297,27 @@ export function Settings() {
           </Section>
         </div>
       </div>
+      <Sheet
+        open={forget && !!computer}
+        onOpenChange={setForget}
+        title={`Forget ${computer?.name}?`}
+        footer={
+          <>
+            <Button onClick={() => setForget(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (computer) void remove(computer.id)
+                setForget(false)
+              }}
+            >
+              Forget
+            </Button>
+          </>
+        }
+      >
+        <p className="px-4 pb-4 text-[15px] text-muted">To connect again later, scan the QR code in RulZ Coding Agent's Settings on the computer.</p>
+      </Sheet>
       <FolderPicker
         open={picker}
         onOpenChange={setPicker}

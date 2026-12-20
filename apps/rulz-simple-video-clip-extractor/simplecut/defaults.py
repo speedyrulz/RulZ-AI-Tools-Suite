@@ -622,9 +622,18 @@ class ChooseLookDialog(QDialog):
         super().reject()
 
 
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def ensure_theme_chosen(app) -> str:
-    """The stored theme; on first run (none stored) ask with ChooseLookDialog and save the answer."""
+    """The stored theme; on first run (none stored) ask with ChooseLookDialog and save the answer. In
+    background mode (an agent testing) nothing is asked or saved: Dark for this run."""
     m = stored_theme()
+    if m is None and background_mode():
+        return theme.DARK
     if m is None:
         dlg = ChooseLookDialog(app)
         dlg.exec()

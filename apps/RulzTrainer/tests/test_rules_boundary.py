@@ -45,6 +45,8 @@ DISPLAY_ONLY = {
     "TrainAdvanced.__init__ | lambda _: self.apply()":
         "shows or hides the Advanced panels and sections that hold an experimental setting that is on",
     "Wizard.show_when | lambda _: self.update_visibility()": "shows or hides the wizard's settings",
+    "Wizard.every_box | show": ("the unit shown after the wizard's save / sample / probe every boxes, from each one's "
+                                "own steps-or-epochs choice"),
     "Wizard.build | lambda _: self.update_visibility()": "shows or hides the wizard's settings (the region weights)",
     "Wizard.step_start | lambda _: self.job_name_changed()": "the note under Job name saying why Start would refuse it",
     "Wizard.build_rules | lambda _: self.estimate_race()": "the wizard's race time estimate",
@@ -65,6 +67,8 @@ DISPLAY_ONLY = {
     "build_page | lambda e: w['datasets'].set_probe_visible(bool(e.value))":
         "shows the per-person probe prompts with LoRA Isolation (the headless DatasetsControl keeps the flag)",
     "build_page | show_probe_gpu": "shows or hides the probe GPU",
+    "build_page | show_step_up_at_pull": "shows or hides Step up resolution at each pull (Lookahead and Resolution "
+                                         "step-up)",
     "build_page | show_link_clash": "the either-or note under the model link (file and link both set)",
     "Wizard.model_link_setting | show_clash": "the either-or note under the wizard's model link (file and link both set)",
     "build_page | race_rules_visible": "shows the race rules that apply",
@@ -547,6 +551,15 @@ VISIBILITY_SITES = {
         ('zimage_variant',),
     "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         ('sdxl_prediction', 'sdxl_zero_terminal_snr'),
+    "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
+        ('mgit_feature_cutoff', 'mgit_feature_weight', 'mgit_first_step_chance', 'mgit_temperature',
+         'mgit_temperature_end'),
+    "train tab | fields().bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3_image')":
+        ('sample_int8_attention', 'sample_lcm_noise', 'sample_lcm_noise_end', 'sample_sampler', 'sample_speed_boost'),
+    "train tab | hint('Ostris MGIT (experimental preview): a Ma...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
+        (),
+    "train tab | hint('Ostris MGIT: samples render 30 steps at ...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ostris_mgit')":
+        (),
     "train tab | hint('SDXL: a LoRA on the UNet only. Give it a...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'sdxl')":
         (),
     "train tab | hint('LTX-2.5: uses the gated Hugging Face dif...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx25')":
@@ -585,13 +598,19 @@ VISIBILITY_SITES = {
         ('nvfp4_backward',),
     "train tab | w['nvfp4_backward_cache'].bind_visibility_from(w['nvfp4_backward'], 'value', lambda x: x == 'fp4')":
         ('nvfp4_backward_cache',),
+    "train tab | w['nvfp4_stabilizer_rank'].bind_visibility_from(w['nvfp4_matmul'], 'value', lambda x: bool(x))":
+        ('nvfp4_stabilizer_rank',),
+    "train tab | w['nvfp4_fused_lora'].bind_visibility_from(w['nvfp4_matmul'], 'value', lambda x: bool(x))":
+        ('nvfp4_fused_lora',),
+    "train tab | fields().bind_visibility_from(w['high_noise_downscale'], 'value', lambda x: bool(x))":
+        ('high_noise_sigma', 'high_noise_from'),
     'train tab | edit_note.visible = False':
         (),
     'train tab.update_edit_note | edit_note.visible = bool(text)':
         (),
     "train tab | fields().bind_visibility_from(w['resolution_step_up'], 'value')":
-        ('step_up_patience', 'step_up_stop_patience'),
-    "train tab | w['audio_loss_weight'].bind_visibility_from(model_view, 'state', lambda m: is_ltx_arch(m.family))":
+        ('step_up_holdout', 'step_up_patience', 'step_up_stop_patience'),
+    "train tab | w['audio_loss_weight'].bind_visibility_from(model_view, 'state', lambda m: capabilities.trains_sound(m.family))":
         ('audio_loss_weight',),
     "train tab | video_row.bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
         ('audio_loss_weight', 'train_frames', 'train_video_mode', 'video_resolution'),
@@ -690,9 +709,15 @@ VISIBILITY_SITES = {
          'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
          'keel_face_gain_beta', 'keel_face_gain_max', 'keel_gauge', 'keel_gauge_eps', 'keel_lookahead',
          'keel_lookahead_grace', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
-         'keel_lookahead_pullback', 'keel_pair_sigma'),
+         'keel_lookahead_holdout', 'keel_lookahead_holdout_band', 'keel_lookahead_pullback', 'keel_lookahead_stage1_max', 'keel_lookahead_stage1_min',
+         'keel_lookahead_stage2_max', 'keel_lookahead_stage2_min', 'keel_lookahead_step_up', 'keel_lookahead_switch1',
+         'keel_lookahead_switch1_lr', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_pair_sigma'),
     "train tab | w['automagic_lr_reset_to'].bind_visibility_from(w['automagic_lr_reset'], 'value')":
         ('automagic_lr_reset_to',),
+    "train tab | w['keel_lookahead_holdout_band'].bind_visibility_from(w['keel_lookahead_holdout'], 'value')":
+        ('keel_lookahead_holdout_band',),
+    "train tab.show_step_up_at_pull | w['keel_lookahead_step_up'].set_visibility(bool(w['keel_lookahead'].value and w['resolution_step_up'].value))":
+        ('keel_lookahead_step_up',),
     "train tab | w[lcm_key].bind_visibility_from(w['sample_sampler'], 'value', lambda x: x == 'lcm')":
         ('sample_lcm_noise', 'sample_lcm_noise_end'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in ('automagic4', 'keel', 'keel_fb'))":
@@ -702,25 +727,19 @@ VISIBILITY_SITES = {
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL) #2":
         ('keel_band_weights', 'keel_bands', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power',
          'keel_face_gain', 'keel_face_gain_beta', 'keel_face_gain_max', 'keel_lookahead', 'keel_lookahead_grace',
-         'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to', 'keel_lookahead_pullback',
-         'keel_pair_sigma'),
+         'keel_lookahead_holdout', 'keel_lookahead_holdout_band', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
+         'keel_lookahead_pullback', 'keel_lookahead_stage1_max', 'keel_lookahead_stage1_min',
+         'keel_lookahead_stage2_max', 'keel_lookahead_stage2_min', 'keel_lookahead_step_up', 'keel_lookahead_switch1',
+         'keel_lookahead_switch1_lr', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_pair_sigma'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL_FB)":
         ('keel_body_weight',),
-    "train tab | w['logsnr_mean'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logsnr')":
-        ('logsnr_mean',),
-    "train tab | w['logsnr_std'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logsnr')":
-        ('logsnr_std',),
-    "train tab | w['content_power'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x in ('content', 'style'))":
-        ('content_power',),
-    "train tab | w['sigmoid_scale'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'sigmoid')":
-        ('sigmoid_scale',),
-    "train tab | w['logit_mean'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logit_normal')":
-        ('logit_mean',),
-    "train tab | w['logit_std'].bind_visibility_from(w['timestep_sampling'], 'value', lambda x: x == 'logit_normal')":
-        ('logit_std',),
+    "train tab.show_ts_params | w[key].set_visibility(shown)":
+        ('content_power', 'logit_mean', 'logit_std', 'logsnr_mean', 'logsnr_std', 'sigmoid_scale'),
     "train tab | ui.button('H3 Image likeness').bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3_image')":
         (),
     'train tab | weight_noise_why.visible = False':
+        (),
+    'train tab | module_dropout_why.visible = False':
         (),
     "train tab | w['sample_start_images'].bind_visibility_from(model_view, 'state', show_start_images)":
         ('sample_start_images',),
@@ -821,6 +840,8 @@ VISIBILITY_SITES = {
         ('training_maps_images',),
     "train tab | w['training_maps_every'].bind_visibility_from(w['training_maps'], 'value')":
         ('training_maps_every',),
+    "train tab | w['training_maps_every_unit'].bind_visibility_from(w['training_maps'], 'value')":
+        ('training_maps_every_unit',),
     "train tab | w['training_maps_trigger_off'].bind_visibility_from(w['training_maps'], 'value')":
         ('training_maps_trigger_off',),
     "train tab | iso_fields.bind_visibility_from(w['isolation'], 'value')":

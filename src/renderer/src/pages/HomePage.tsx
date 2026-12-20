@@ -95,9 +95,12 @@ export function HomePage({
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          {/* Two by two: four in a row left the text beside them a few letters wide. */}
+          <div className="grid shrink-0 grid-cols-2 gap-2.5">
             <PhoneAppButton appId="coding-agent-android" />
             <PhoneAppButton appId="writer-android" />
+            <PhoneAppButton appId="studio-android" />
+            <PhoneAppButton appId="comfyui-android-remote" />
           </div>
         </div>
       </section>

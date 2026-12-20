@@ -17,7 +17,7 @@ import { Viewer, type ViewerItem } from './Viewer'
 import { BulkPanel, JobBar, PictureCard, PlanDialog, UploadList } from './DatasetParts'
 import { CheckPanel, LookPanel } from './DatasetPanels'
 import {
-  COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, imageUrl,
+  COLUMN_CHOICES, DEFAULT_COLUMNS, HF_REMOTE_NOTE, NETWORK_NOTE, PAGE_SIZE, PHONE_COLUMNS, SOURCE_LABEL, canOpen, countOf, dsPath, errText, hfPath, cacheText, imageUrl,
   picturePath, plural, refLineMatches, type DatasetItem, type Plan, type PicturesAnswer
 } from './datasetModel'
 import { pickFolder, useDatasetList, useJob, useLocalViewer, useLook, usePictures, useUploads } from './useDatasets'
@@ -30,6 +30,8 @@ const TOOLS: { id: Tool; label: string }[] = [
 
 /** A job answer: its id, as the server sends `{job: "<id>"}` or `{job: {id}}`. */
 const jobId = (r: { job?: string | { id: string } }): string | null => (typeof r.job === 'string' ? r.job : r.job?.id ?? null)
+
+const SAVE_CACHE_TIP = "After a vast.ai run, upload this dataset's cache (face analysis, region maps, latents, text features) next to its zip, with the same password, so new instances skip that work."
 
 const count = (n: number | null | undefined): number => n ?? 0
 
@@ -346,6 +348,14 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
     lst.reload()
   }
   const askDownload = () => guard(() => downloadHf())
+  const toggleSaveCache = async () => {
+    if (!item?.hf) return
+    setError(null)
+    try {
+      await sendJson('PUT', hfPath(item.hf.name, '/save_cache'), { on: !item.hf.save_cache })
+      lst.reload()
+    } catch (e) { setError(errText(e)) }
+  }
 
   // ---- not usable
   if (lst.loading && !lst.list) return <div className={`ds ds--${panel ? 'panel' : 'page'}`}><p className="rz-muted" role="status">Loading the dataset.</p></div>
@@ -367,7 +377,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
           <h1 className="ds-h1">{item.name}</h1>
           <p className="ds-path" title={item.path}>{item.path}</p>
           <div className="ds-badges"><ItemBadges d={item} />{training && <span className="rz-badge rz-badge--sm rz-badge--accent"><I.Check className="rz-icon" aria-hidden />Training</span>}</div>
-          <p className="rz-muted ds-counts">{plural(count(item.images), 'picture')}, {count(item.captions).toLocaleString('en-US')} captioned{count(item.videos) > 0 ? `, ${plural(count(item.videos), 'video')}` : ''}</p>
+          <p className="rz-muted ds-counts">{plural(count(item.images), 'picture')}, {count(item.captions).toLocaleString('en-US')} captioned{count(item.videos) > 0 ? `, ${plural(count(item.videos), 'video')}` : ''}{count(item.recordings) > 0 ? `, ${plural(count(item.recordings), 'recording')}` : ''}</p>
           {inUse && <p className="ds-note" role="status"><I.Clock className="rz-icon" aria-hidden />{inUse}</p>}
           {item.note ? <p className="ds-note"><I.Info className="rz-icon" aria-hidden />{item.note}</p> : item.network && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />This is a folder on the network: it can be slow.</p>}
         </div>
@@ -384,6 +394,12 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
               {item.source === 'registry' && <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDialog('remove')}><I.ListX className="rz-icon" aria-hidden />Remove from list</button>}
               {item.deletable && usable && <button type="button" className="rz-btn rz-btn--danger" disabled={!!inUse || busy} onClick={() => { void askDelete() }}><I.Trash className="rz-icon" aria-hidden />Delete dataset</button>}
             </div>
+            {hf && (
+              <div className="ds-cache">
+                <label className="rz-check ds-train" title={SAVE_CACHE_TIP}><CheckBox checked={!!hf.save_cache} onChange={() => { void toggleSaveCache() }} label="Save cache for reuse" /><span className="rz-check__label">Save cache for reuse</span></label>
+                {hf.cache && <p className="rz-muted ds-counts" data-testid="saved-cache">{cacheText(hf.cache)}</p>}
+              </div>
+            )}
           </div>
         ) : null}
       </header>
@@ -406,7 +422,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
           {tool === 'pictures' && (
             <section aria-label="Pictures">
               <div className="ds-bar">
-                <span className="rz-muted rz-tnum" role="status">{total === 0 ? (pics.loading ? 'Loading the pictures.' : 'No pictures.') : `Pictures ${(offset + 1).toLocaleString('en-US')} to ${Math.min(offset + PAGE_SIZE, total).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`}</span>
+                <span className="rz-muted rz-tnum" role="status">{total === 0 ? (pics.loading ? 'Loading the pictures.' : count(pics.data?.recordings) > 0 ? `No pictures, ${plural(count(pics.data?.recordings), 'recording')} (a voice trains from these).` : 'No pictures.') : `Pictures ${(offset + 1).toLocaleString('en-US')} to ${Math.min(offset + PAGE_SIZE, total).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`}</span>
                 <span className="grow" />
                 {!phone && (
                   <label className="ds-cols"><span className="rz-faint">Columns</span>
@@ -415,6 +431,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
                 )}
               </div>
               {pics.data?.control_note && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />{pics.data.control_note}</p>}
+              {pics.data?.control_hint && <p className="ds-note ds-note--warn" data-testid="control-hint"><I.Warn className="rz-icon" aria-hidden />{pics.data.control_hint}</p>}
               {pics.data?.pairs && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />Control folder {pics.data.pairs.control_dir}: {plural(countOf(pics.data.pairs.missing), 'picture')} without a pair, {plural(countOf(pics.data.pairs.duplicates), 'duplicate')}.</p>}
               {pics.data?.json_captions && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />This model reads JSON captions: the boxes below are .json files.</p>}
               {pics.error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{pics.error} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={pics.reload}>Try again</button></p>}
@@ -496,7 +513,7 @@ export function DatasetSidePanel({ path, onClose }: { path: string; name?: strin
   }, [])
   const askClose = () => { if (!shown || confirmLeave(shown)) onClose() }
   return (
-    <aside ref={ref} tabIndex={-1} className="ds-sheet" role="dialog" aria-modal={phone ? true : undefined} aria-label="Dataset"
+    <section ref={ref} tabIndex={-1} className="ds-sheet" role="dialog" aria-modal={phone ? true : undefined} aria-label="Dataset"
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented && !(e.target as HTMLElement).closest?.('[role="dialog"][aria-modal="true"]:not(.ds-sheet)')) { e.stopPropagation(); askClose() } }}>
       {shown ? <DatasetPage key={shown} id={shown} panel onClose={onClose} /> : (
         <div className="ds ds--panel">
@@ -513,7 +530,7 @@ export function DatasetSidePanel({ path, onClose }: { path: string; name?: strin
           )}
         </div>
       )}
-    </aside>
+    </section>
   )
 }
 

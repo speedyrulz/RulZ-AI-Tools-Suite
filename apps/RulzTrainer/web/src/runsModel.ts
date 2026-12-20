@@ -1,9 +1,9 @@
 // Everything the Runs list derives from /api/v1/runs and the live topics, as plain functions (tested).
 import type { QueueInfo, QueueRow, RowRemote, RowState, RunRow } from './runTypes'
 import type { Run } from './types'
-import { etaText, groupInt, percentOf } from './format'
+import { etaText, groupInt, percentOf, wholePercent } from './format'
 import { ownCountLabel, ownCountText } from './statusModel'
-import { rowRemoteLine, type FleetTopic } from './remoteModel'
+import { fleetKey, rowRemoteLine, type FleetTopic } from './remoteModel'
 
 export type GroupId = 'running' | 'queued' | 'finished' | 'problem'
 export type ChipId = 'all' | GroupId
@@ -188,7 +188,7 @@ export function stepsText(it: Item): string {
 /** Percent for the row's bar: the live fraction, else step over total. */
 export function percentText(it: Item): number | null {
   if (it.row?.state === 'running' && ownCountLabel(it.live?.stage)) return null
-  if (it.live && it.live.frac != null && !it.live.setup) return Math.round(it.live.frac * 100)
+  if (it.live && it.live.frac != null && !it.live.setup) return wholePercent(it.live.frac)
   return percentOf(it.step, it.total)
 }
 
@@ -233,5 +233,102 @@ export function moveTarget(position: number, delta: number, count: number): numb
 
 /** Ids of the shown items that can be ticked (records and job folders; queued runs are not records). */
 export function tickable(items: Item[]): Item[] {
-  return items.filter((it) => it.row != null && it.row.kind !== 'fleet') // (a run on a vast.ai instance has its own menu)
+  // (a run on a vast.ai instance too since 4.149.0: Remove forgets its record; a queued one is not a run yet)
+  return items.filter((it) => it.row != null)
+}
+
+/** A run that Remove leaves in the list: one that is running. A vast.ai run whose instance is gone is not running any
+ *  more, whatever its record says: the Fleet settles it when it is forgotten. */
+export function staysRunning(it: Item): boolean {
+  if (it.row?.state !== 'running') return false
+  return !(it.row.kind === 'fleet' && it.remote?.connection === 'instance_gone')
+}
+
+/** A ticked run as the Remove dialog needs it; a vast.ai run carries its Fleet record key. */
+export function removeItem(it: Item): RemoveItem {
+  return { id: it.id, name: it.name, running: staysRunning(it), ...(it.row?.kind === 'fleet' ? { fleet: fleetKey(it.id) } : {}) }
+}
+
+// ---------------------------------------------------------------- Remove from the list (POST /runs/remove)
+
+/** A ticked run as the Remove dialog needs it. */
+export interface RemoveItem { id: string; name: string; running: boolean; /** a run on a vast.ai instance: its Fleet record key */ fleet?: string }
+
+/** Fleet record keys one request takes (fleetroutes.KEYS_MAX): forget and remove go 50 at a time. */
+export const FLEET_KEYS_MAX = 50
+/** The server's answer: how many left the list, and the ones it left with its reason. */
+export interface RemoveAnswer { ok: boolean; removed: number; skipped?: { id: string; why: string }[] }
+
+/** The most ids the server takes in one request (actions.REMOVE_MAX). */
+export const REMOVE_MAX = 2000
+
+/** The ids in requests the server takes: a list longer than its limit goes in several, in order. */
+export function removeBatches(ids: string[], size: number = REMOVE_MAX): string[][] {
+  const out: string[][] = []
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size))
+  return out
+}
+
+export const removedText = (n: number): string => `${n} ${n === 1 ? 'run is' : 'runs are'} removed from the list.`
+
+/** The runs the server left, by the names the list shows (never the id), the first three spelled out. */
+export function skippedText(skipped: { id: string; why: string }[], items: RemoveItem[]): string {
+  if (!skipped.length) return ''
+  const name = (id: string) => items.find((it) => it.id === id)?.name ?? 'A run'
+  const shown = skipped.slice(0, 3).map((s) => `${name(s.id)}: ${s.why}`)
+  const more = skipped.length - shown.length
+  return `${skipped.length} ${skipped.length === 1 ? 'run stays' : 'runs stay'} in the list. ${shown.join(' ')}${more > 0 ? ` And ${more} more.` : ''}`
+}
+
+// ---- Remove with the files (POST /runs/remove-plan, then /runs/remove {"files": true, "plan"}; since 4.137.0)
+
+/** What Remove with the files would do to one run. `delete`: its job folder goes; `keep`: it has one that stays, with
+ *  the reason; `none`: it has no folder of its own on that machine; `skip`: the run itself stays in the list. */
+export interface RemovePlanRow { id: string; files: 'delete' | 'keep' | 'none' | 'skip'; why: string; bytes: number; recycle: boolean; token: string }
+export interface RemovePlan { runs: RemovePlanRow[]; folders: number; bytes: number; disposal: 'recycle' | 'permanent' | 'mixed' | 'none' }
+export interface RemoveFilesAnswer extends RemoveAnswer { failed?: { id: string; why: string }[]; deleted?: { folders: number; bytes: number; recycled: number } }
+
+/** Runs sent in one request when their folders are deleted: small, so the dialog can say how far it is. */
+export const REMOVE_FILES_BATCH = 20
+
+/** Several plans (a list longer than one request takes) as one. */
+export function mergePlans(plans: RemovePlan[]): RemovePlan {
+  const runs = plans.flatMap((p) => p.runs)
+  const kinds = new Set(plans.map((p) => p.disposal).filter((d) => d !== 'none'))
+  return {
+    runs, folders: plans.reduce((n, p) => n + p.folders, 0), bytes: plans.reduce((n, p) => n + p.bytes, 0),
+    disposal: kinds.size === 0 ? 'none' : kinds.size > 1 ? 'mixed' : [...kinds][0]
+  }
+}
+
+const folders = (n: number): string => `${n} job ${n === 1 ? 'folder' : 'folders'}`
+
+/** Where the deleted folders go, in the words the dialog shows before the press. */
+export function disposalText(d: RemovePlan['disposal']): string {
+  if (d === 'recycle') return 'They go to the Recycle Bin of the PC that runs RulZ AI Trainer: restore them from there. Windows deletes a folder for good when it is larger than the Recycle Bin\'s limit.'
+  if (d === 'mixed') return 'Those on a network drive are deleted for good; the others go to the Recycle Bin of the PC that runs RulZ AI Trainer.'
+  if (d === 'permanent') return 'They are deleted for good: there is no Recycle Bin for them on the machine that runs RulZ AI Trainer.'
+  return ''
+}
+
+/** The plan in sentences: what is deleted, then each group of runs whose files stay, with the server's reason. */
+export function planLines(plan: RemovePlan, size: (bytes: number) => string): { deletes: string; kept: string[] } {
+  const deletes = plan.folders
+    ? `${folders(plan.folders)} (${size(plan.bytes)}) will be deleted with everything in them: the checkpoints (the trained LoRA files), the sample and probe pictures, the saved training state and the logs.`
+    : 'None of these runs has files that can be deleted from here.'
+  const kept: string[] = []
+  const reasons = new Map<string, number>()
+  for (const r of plan.runs) if (r.files === 'keep') reasons.set(r.why, (reasons.get(r.why) ?? 0) + 1)
+  for (const [why, n] of reasons) kept.push(`${n} ${n === 1 ? 'run keeps its files' : 'runs keep their files'}. ${why}`)
+  const none = plan.runs.filter((r) => r.files === 'none').length
+  if (none) kept.push(`${none} ${none === 1 ? 'run has' : 'runs have'} no folder of ${none === 1 ? 'its' : 'their'} own any more (it is gone, or holds a later run): only the list entry goes.`)
+  return { deletes, kept }
+}
+
+/** What happened to the files, for the toast after the press. */
+export function deletedText(d: { folders: number; bytes: number; recycled: number } | undefined, size: (bytes: number) => string): string {
+  if (!d || !d.folders) return ''
+  // (Windows reports success too when it deleted a folder for good because it was larger than the bin's limit: no promise)
+  const bin = d.recycled === 0 ? '' : d.recycled === d.folders ? ` Look in the Recycle Bin: ${d.folders === 1 ? 'it is' : 'they are'} there unless Windows found ${d.folders === 1 ? 'it' : 'one'} too large for it.` : ` ${d.recycled} of them went by way of the Recycle Bin.`
+  return `${folders(d.folders)} (${size(d.bytes)}) ${d.folders === 1 ? 'was' : 'were'} deleted.${bin}`
 }

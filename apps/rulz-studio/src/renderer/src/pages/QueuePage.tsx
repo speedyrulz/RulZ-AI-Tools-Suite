@@ -7,10 +7,12 @@ import { useCatalog } from '../stores/catalog'
 import { sameJob } from '../components/create/PreviewPane'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
-import { serverLabel } from '../lib/create'
+import { isRentalServer, serverLabel } from '../lib/create'
 import { formatGiB, formatMiB } from '../lib/format'
 import { STATE_LABELS, batchTitle, groupBatches, isActive, isFinished, jobFraction, stateTone } from '../lib/jobs'
+import { isRentalId, perHour, rentalName } from '../lib/rental'
 import { useJobs } from '../stores/jobs'
+import { useRental } from '../stores/rental'
 import { useServers } from '../stores/servers'
 
 function Stat({ label, value }: { label: string; value: string }) {
@@ -24,12 +26,15 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 function ServerCard({ server, status }: { server: ServerConfig; status: ServerStatus | undefined }) {
   const online = status?.online ?? false
+  const live = useRental((s) => s.state?.rental ?? null)
+  const rental = isRentalServer(server) ? live : null
   return (
     <Card className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">{serverLabel(server, status)}</h3>
-          <div className="text-xs text-faint">{server.url}</div>
+          {/* a rental's address is a tunnel on this PC: it says nothing */}
+          <div className="text-xs text-faint tabular-nums">{rental ? `Rented on vast.ai, ${perHour(rental.runningDollarsPerHour)} per hour` : server.url}</div>
         </div>
         <StatusChip tone={online ? 'ok' : 'danger'} label={online ? 'Online' : 'Offline'} />
       </div>
@@ -38,7 +43,7 @@ function ServerCard({ server, status }: { server: ServerConfig; status: ServerSt
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Stat label="RAM free / total" value={`${formatGiB(status.ramFreeGiB)} / ${formatGiB(status.ramTotalGiB)}`} />
             <Stat label="VRAM free" value={formatMiB(status.vramFreeMiB)} />
-            <Stat label="Studio running / pending" value={`${status.studioRunning} / ${status.studioPending}`} />
+            <Stat label="RulZ Render running / pending" value={`${status.studioRunning} / ${status.studioPending}`} />
             <Stat label="GPU" value={status.gpuName ?? '-'} />
           </div>
           {status.otherJobs > 0 && (
@@ -61,6 +66,9 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
   const cancel = useJobs((s) => s.cancel)
   const video = useCatalog((s) => isVideoTask(s.recipes.find((r) => r.id === job.settings.recipeId)?.task))
   const [now, setNow] = useState(() => Date.now())
+  // A workflow's first file may be a video, which has no thumbnail: the tile then shows a film icon.
+  const [thumbFailed, setThumbFailed] = useState(false)
+  const workflow = job.settings.workflow
   const running = video && job.state === 'running'
   useEffect(() => {
     if (!running) return
@@ -69,18 +77,32 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
   }, [running])
   const left = video ? videoTimeLeft(job, now) : null
   // A finished clip has no thumbnail file: the tile shows a film icon instead.
-  const thumb = preview ?? (!video && job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
+  const thumb = preview ?? (!video && !thumbFailed && job.state === 'done' && job.resultIds[0] ? api().library.mediaUrl(job.resultIds[0], true) : undefined)
   return (
     <li className="flex items-center gap-3 rounded-lg border border-border bg-panel-2 p-2">
       <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-md bg-media">
-        {thumb ? <img src={thumb} alt="" className="size-full object-contain" /> : video && <Film size={20} className="text-faint" />}
+        {thumb ? (
+          <img src={thumb} alt="" loading="lazy" decoding="async" onError={() => setThumbFailed(true)} className="size-full object-contain" />
+        ) : (
+          (video || workflow) && <Film size={20} className="text-faint" />
+        )}
       </div>
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>
-          <span className="text-xs text-faint tabular-nums">
-            {video ? 'Clip' : 'Picture'} {job.index + 1}
-          </span>
+          {workflow ? (
+            <>
+              <Badge>Workflow</Badge>
+              <span className="min-w-0 truncate text-xs font-medium text-body" title={workflow.name}>
+                {workflow.name}
+              </span>
+              <span className="text-xs text-faint tabular-nums">Run {job.index + 1}</span>
+            </>
+          ) : (
+            <span className="text-xs text-faint tabular-nums">
+              {video ? 'Clip' : 'Picture'} {job.index + 1}
+            </span>
+          )}
           {serverName && <span className="text-xs text-faint">{serverName}</span>}
           {left && <span className="text-xs text-muted tabular-nums">{left}</span>}
         </div>
@@ -94,7 +116,7 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
         {job.error && <p className="truncate text-xs text-danger-text">{job.error}</p>}
       </div>
       {isActive(job) && (
-        <Button size="sm" variant="ghost" aria-label={`Cancel picture ${job.index + 1}`} onClick={() => void cancel(job.id)}>
+        <Button size="sm" variant="ghost" aria-label={`Cancel ${workflow ? 'run' : 'picture'} ${job.index + 1}`} onClick={() => void cancel(job.id)}>
           <X size={14} />
           Cancel
         </Button>
@@ -113,14 +135,17 @@ export function QueuePage() {
   const [confirmAll, setConfirmAll] = useState(false)
   const recipes = useCatalog((s) => s.recipes)
   const groups = groupBatches(jobs)
+  const rentalView = useRental((s) => s.state?.rental ?? null)
   const nameOf = (id: string | undefined): string | undefined => {
     const s = servers.find((x) => x.id === id)
-    return s ? serverLabel(s, statuses.find((t) => t.id === s.id)) : undefined
+    if (s) return serverLabel(s, statuses.find((t) => t.id === s.id))
+    // a job pinned to a rental that is not in the list (coming up, or gone) still names it
+    return isRentalId(id) ? rentalName(rentalView, id) : undefined
   }
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-8">
-      <PageTitle title="Queue">Studio&apos;s own jobs on each server. Jobs from other programs are never touched.</PageTitle>
+      <PageTitle title="Queue">RulZ Render&apos;s own jobs on each server. Jobs from other programs are never touched.</PageTitle>
       <div className="grid gap-4 lg:grid-cols-2">
         {servers
           .filter((s) => s.enabled)
@@ -129,7 +154,7 @@ export function QueuePage() {
           ))}
       </div>
       <div className="flex items-center justify-between gap-3">
-        <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">Studio&apos;s jobs</h2>
+        <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">RulZ Render&apos;s jobs</h2>
         <div className="flex gap-2">
           <Button size="sm" disabled={!jobs.some(isFinished)} onClick={() => void clearFinished()}>
             <Trash2 size={14} />
@@ -149,7 +174,11 @@ export function QueuePage() {
           {groups.map((g) => (
             <Card
               key={g.batchId}
-              title={batchTitle(g.jobs.length, isVideoTask(recipes.find((r) => r.id === g.jobs[0].settings.recipeId)?.task))}
+              title={
+                g.jobs[0].settings.workflow
+                  ? `${g.jobs[0].settings.workflow.name}: ${g.jobs.length} ${g.jobs.length === 1 ? 'run' : 'runs'}`
+                  : batchTitle(g.jobs.length, isVideoTask(recipes.find((r) => r.id === g.jobs[0].settings.recipeId)?.task))
+              }
               description={
                 String(g.jobs[0].settings.values.prompt ?? '').slice(0, 120) ||
                 `${g.done} done, ${g.active} active${g.failed ? `, ${g.failed} failed` : ''}`
@@ -180,7 +209,7 @@ export function QueuePage() {
         danger
         onConfirm={() => cancelAll()}
       >
-        Every waiting and running job of Studio is cancelled. Jobs of other programs are not touched.
+        Every waiting and running job of RulZ Render is cancelled. Jobs of other programs are not touched.
       </ConfirmDialog>
     </div>
   )

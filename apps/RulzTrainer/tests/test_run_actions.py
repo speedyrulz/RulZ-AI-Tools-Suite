@@ -201,9 +201,9 @@ def test_open_takes_a_free_job_name_and_offers_undo(fake):
     gone = open_in_train(fake, [rec], form)
     assert gone == ["Train"] and fake.notices == []
     [cfg] = form.loaded
-    assert cfg.job_name == "alice_2" and cfg.seed == 42
+    assert cfg.job_name == "alice_001" and cfg.seed == 42
     [card] = [e for e in fake.labels() if e.text.startswith("Opened")]
-    assert card.text == "Opened Alice in the Train tab as 'alice_2'."
+    assert card.text == "Opened Alice in the Train tab as 'alice_001'."
     assert "rz-warn" not in card.cls
     assert fake.of("dialog")[0].opened and fake.of("timer")[0].args[0] == 30.0
     fake.find_button("Undo").kw["on_click"]()
@@ -216,7 +216,7 @@ def test_open_a_name_waiting_in_the_queue_is_skipped(fake):
     webui.QUEUE.add(full(fake.tmp), label="x")
     form = FakeForm()
     open_in_train(fake, [record(fake.tmp)], form)
-    assert form.loaded[0].job_name == "alice_2"
+    assert form.loaded[0].job_name == "alice_001"
 
 
 def test_open_a_partial_record_with_an_option_this_version_lacks(fake):
@@ -333,10 +333,10 @@ def test_queue_again_the_same_seed_keeps_the_name_or_the_next_free_one(fake):
     assert fake.notices[-1] == ("Queued 1 run in the queue.", {"type": "positive", "multi_line": True,
                                                                 "timeout": 5000})
     queue_again(fake, [record(fake.tmp)])
-    assert [w[0] for w in waiting()] == ["alice", "alice_2"]
+    assert [w[0] for w in waiting()] == ["alice", "alice_001"]
     earlier_output(fake.tmp, "bob")
     queue_again(fake, [record(fake.tmp, "bob-1", "bob", "Bob", config_all=full(fake.tmp, "bob"))])
-    assert [w[0] for w in waiting()] == ["alice", "alice_2", "bob_2"]
+    assert [w[0] for w in waiting()] == ["alice", "alice_001", "bob_001"]
 
 
 def test_queue_again_seeds_and_an_experiment_make_arms(fake):
@@ -384,7 +384,7 @@ def test_queue_again_refusals_and_the_summary(fake):
 
 def test_queue_again_a_name_taken_between_the_free_name_and_the_add(fake, monkeypatch):
     """The free name is worked out before the queue's locks; the add's own check (queue_add_result) has the last
-    word, with the classic text."""
+    word: since 4.140.0 it gives the run the next free name (it refused the run until then)."""
     real = webui.free_job_name
 
     def racing(name, busy, out, resume=""):
@@ -394,9 +394,8 @@ def test_queue_again_a_name_taken_between_the_free_name_and_the_add(fake, monkey
 
     monkeypatch.setattr(webui, "free_job_name", racing)
     queue_again(fake, [record(fake.tmp)])
-    assert fake.notices[-1][0] == (
-        "Queued 0 runs in the queue. 1 not queued: Alice (alice): Job name 'alice' is already running or queued; give "
-        "this run another job name so it doesn't overwrite that one's folder ('alice_2' is free).")
+    assert fake.notices[-1][0] == "Queued 1 run in the queue."
+    assert [(w[0], w[1]) for w in waiting()] == [("alice", 42), ("alice_001", 42)]  # (someone else's, then this one)
 
 
 # ---------------------------------------------------------------- Queue again (the Fleet)
@@ -443,11 +442,11 @@ def test_queue_again_on_the_fleet_seeds_experiment_and_busy_names(fake, monkeypa
                                                                      "timeout": 5000})
     reached = queue_again_fleet(fake, monkeypatch, [bob, bob])
     assert fake.of("radio")[-1].value == "pc"  # (no vast.ai run ticked)
-    assert reached == [("bob_2", 42, "", ""), ("bob_3", 42, "", "")]  # ("bob" waits in the Fleet queue; the batch's
+    assert reached == [("bob_001", 42, "", ""), ("bob_002", 42, "", "")]  # ("bob" waits in the Fleet queue; the batch's
     assert waiting() == []  # own adds are busy too) (nothing on this PC's queue)
     reached = queue_again_fleet(fake, monkeypatch, [record(fake.tmp, "c-1", "carl", "Carl",
                                                            config_all=full(fake.tmp, "carl"))])
-    assert reached == [("carl_2", 42, "", "")]  # ("carl" is active on the Fleet)
+    assert reached == [("carl_001", 42, "", "")]  # ("carl" is active on the Fleet)
 
 
 def test_queue_again_on_the_fleet_refusals_and_the_summary(fake, monkeypatch):

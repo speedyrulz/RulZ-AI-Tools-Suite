@@ -81,6 +81,8 @@ def env_for(root: Path) -> dict:
     return {"RULZ_TRAINER_HOME": str(root / "home"), "RULZ_VAST_HOME": str(root / "vast"),
             "RULZ_VAST_MACHINES_FILE": str(root / "vast" / "vast-machines.json"), "PYTHONUTF8": "1",
             "CUDA_VISIBLE_DEVICES": "-1", "HF_HUB_OFFLINE": "1",  # (4d: a backstop; the hub client is a fake anyway)
+            # set and blank: the demo has no launcher to ask and no inbox to look in (Send to, job notes)
+            "RULZ_SEND_DIR": "", "RULZ_EVENTS_DIR": "",
             **{name: "" for name in KEY_VARIABLES}}
 
 
@@ -1286,6 +1288,7 @@ def seed_fleet(root: Path) -> dict:
     job = out / DEMO_REMOTE_JOB
     cfg = config(DEMO_REMOTE_JOB, Path("output"), 400)
     st = status_for(job, 150, 400, run_id=DEMO_REMOTE_RUN_ID, seed=41)
+    st["clock"] = demo_clock(150)  # (the training time, as the trainer there writes it: the charts by Time)
     fake_safetensors(job / f"{DEMO_REMOTE_JOB}_000100.safetensors", 100)
     st["saved"] = [f"output/{DEMO_REMOTE_JOB}/{DEMO_REMOTE_JOB}_000100.safetensors"]
     # the instance's paths, as the trainer there writes them (relative to its app folder)
@@ -1510,9 +1513,10 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
         with job.start_lock:
             if jobs.running(job):
                 return {"ok": False, "message": "A training job is already running.", "job_dir": None}
-            taken = webui.job_name_refusal(cfg, webui.busy_job_names())
-            if taken:
-                return {"ok": False, "message": f"Not started: {taken}", "job_dir": None}
+            # (as the real start: a job name whose folder holds an earlier run is numbered, not refused, 4.140.0)
+            from rulztrainer import runplan
+
+            renamed = runplan.settle_job_name(cfg, webui.busy_job_names(), webui._waiting_job_names())
             job_dir = cfg.job_dir()
             job_dir.mkdir(parents=True, exist_ok=True)
             cfg_path = job_dir / "config.yaml"
@@ -1522,8 +1526,9 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
                                                  "done": False, "error": DEMO_NO_TRAINER, "samples": [], "saved": [],
                                                  "losses": [], "probes": [], "face_scores": [], "run_id": ""})
             (job_dir / "train.log").write_text(f"[demo] {DEMO_NO_TRAINER}\n", encoding="utf-8")
-        return {"ok": True, "message": f"Started job '{cfg.job_name}' (demo: no process). Config saved to {cfg_path}",
-                "job_dir": job_dir}
+        note = "" if renamed is None else " " + runplan.renamed_note(renamed[0], cfg.job_name, renamed[1], done=True)
+        return {"ok": True, "message": f"Started job '{cfg.job_name}' (demo: no process). Config saved to {cfg_path}"
+                                       f"{note}", "job_dir": job_dir}
 
     h = webui.new_ui_hooks()
     h.job = job
@@ -1532,6 +1537,17 @@ def make_hooks(root: Path, info: dict | None = None, patch=None, fleet: bool = F
     h.autostop = lambda: autostop
     h.queue_snapshot = lambda: queue.snapshot()
     h.runs_folders = lambda: [root / "output"]
+
+    def demo_dispose(path) -> bool:  # (Remove with the files: the demo's own folders only; never the real Recycle Bin)
+        p = Path(path).resolve()
+        if not p.is_relative_to(Path(root).resolve() / "output") or p == Path(root).resolve() / "output":
+            raise OSError(f"{DEMO_OUTSIDE} ({p.name})")
+        import shutil
+
+        shutil.rmtree(p)
+        return False
+
+    h.dispose_folder = demo_dispose
     h.models_dir = lambda: root / "models"
     h.settings_file = root / "settings.json"
     h.comfy_settings_path = root / "settings.json"

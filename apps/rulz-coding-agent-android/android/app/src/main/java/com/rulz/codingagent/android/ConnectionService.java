@@ -28,6 +28,9 @@ public class ConnectionService extends Service {
     static final int NOTIFICATION_ID = 7420;
     static final String EXTRA_TITLE = "title";
     static final String EXTRA_TEXT = "text";
+    static final String EXTRA_STATE = "state";
+    static final String EXTRA_PROJECT = "project";
+    static final String EXTRA_COMPUTER = "computerId";
     /** A task can't keep the phone awake longer than this. */
     private static final long MAX_BUSY_MS = 3 * 60 * 60 * 1000L;
 
@@ -35,6 +38,11 @@ public class ConnectionService extends Service {
     private static boolean busy;
     private static String title = "Connected";
     private static String text = "";
+    /** working, waiting, paused, idle or offline: for the tile and the widget. */
+    private static String state = "idle";
+    private static String project = "";
+    /** The computer the status is about (the one that needs the owner most): tapping the notification, tile or widget opens it. */
+    private static String computerId = "";
     private PowerManager.WakeLock wakeLock;
     private boolean destroyed;
 
@@ -57,13 +65,56 @@ public class ConnectionService extends Service {
         nm.createNotificationChannel(finished);
     }
 
+    /** The intent that opens the app; `what` tells it where to go (rulzagent://open/<what>). */
+    static Intent openIntent(Context context, String what) {
+        return openIntent(context, what, null);
+    }
+
+    /**
+     * The intent that opens the app on one computer's notification: rulzagent://open/<what>?c=<computer id>, so the
+     * app chooses that computer first. Different computers give different PendingIntents (the data URI differs).
+     */
+    static Intent openIntent(Context context, String what, String computerId) {
+        Uri.Builder uri = new Uri.Builder().scheme("rulzagent").authority("open").appendPath(what);
+        if (computerId != null && !computerId.isEmpty()) uri.appendQueryParameter("c", computerId);
+        // A one-time mark with the time it was made (<id>.<ms>): the app counts a tap as the owner's own try only the
+        // first time it sees it and only shortly after it was made, so the same intent handed over again (the
+        // activity restored from Recents) never tries a refused computer. The status (ongoing notification, tile,
+        // widget) never tries one, so it has none.
+        if (!"status".equals(what)) uri.appendQueryParameter("tap", java.util.UUID.randomUUID().toString() + "." + System.currentTimeMillis());
+        return new Intent(context, MainActivity.class)
+            .setAction(Intent.ACTION_VIEW)
+            .setData(uri.build())
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+    }
+
     /** Opens the app; `what` tells it where to go (rulzagent://open/<what>). */
     static PendingIntent openApp(Context context, String what, int requestCode) {
-        Intent open = new Intent(context, MainActivity.class)
-            .setAction(Intent.ACTION_VIEW)
-            .setData(Uri.parse("rulzagent://open/" + what))
-            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        return PendingIntent.getActivity(context, requestCode, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return openApp(context, what, null, requestCode);
+    }
+
+    /** Opens the app on a computer (see openIntent). */
+    static PendingIntent openApp(Context context, String what, String computerId, int requestCode) {
+        return PendingIntent.getActivity(context, requestCode, openIntent(context, what, computerId), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /**
+     * What the tile and the widget show, read at once so they never mix two computers: { state, project, computer id }
+     * (the id "" when not known: a tap then opens the app as it is), or null while the background connection isn't running.
+     */
+    static synchronized String[] agentState() {
+        if (running == null || running.destroyed) return null;
+        return new String[] { state, project, computerId };
+    }
+
+    /** Tells the tile and the widget that the state changed (or that the connection stopped). */
+    private static void refreshSurfaces(Context context) {
+        try {
+            AgentWidgetProvider.refresh(context);
+            AgentTileService.refresh(context);
+        } catch (RuntimeException e) {
+            // They are extras: never let them break the connection.
+        }
     }
 
     private static Notification build(Context context) {
@@ -73,7 +124,7 @@ public class ConnectionService extends Service {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(context, "project", 0))
+            .setContentIntent(openApp(context, "status", computerId, 0))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -82,17 +133,26 @@ public class ConnectionService extends Service {
             .build();
     }
 
+    /** Whether the background connection runs now (notification buttons are offered only then). */
+    static synchronized boolean isRunning() {
+        return running != null && !running.destroyed;
+    }
+
     /** Changes what the ongoing notification says. Works while the app is in the background. */
-    static synchronized boolean update(Context context, String newTitle, String newText) {
+    static synchronized boolean update(Context context, String newTitle, String newText, String newState, String newProject, String newComputerId) {
         // Kept even while the service isn't running: the next start shows it.
         title = newTitle;
         text = newText;
+        state = newState;
+        project = newProject;
+        computerId = newComputerId == null ? "" : newComputerId;
         if (running == null || running.destroyed) return false;
         try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, build(running));
         } catch (SecurityException e) {
             // No permission to show notifications; the service keeps running anyway.
         }
+        refreshSurfaces(context.getApplicationContext());
         return true;
     }
 
@@ -102,6 +162,12 @@ public class ConnectionService extends Service {
         if (destroyed) return START_NOT_STICKY;
         if (intent != null && intent.hasExtra(EXTRA_TITLE)) title = intent.getStringExtra(EXTRA_TITLE);
         if (intent != null && intent.hasExtra(EXTRA_TEXT)) text = intent.getStringExtra(EXTRA_TEXT);
+        if (intent != null && intent.hasExtra(EXTRA_STATE)) state = intent.getStringExtra(EXTRA_STATE);
+        if (intent != null && intent.hasExtra(EXTRA_PROJECT)) project = intent.getStringExtra(EXTRA_PROJECT);
+        if (intent != null && intent.hasExtra(EXTRA_COMPUTER)) {
+            String c = intent.getStringExtra(EXTRA_COMPUTER);
+            computerId = c == null ? "" : c;
+        }
         createChannels(this);
         Notification notification = build(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -111,6 +177,7 @@ public class ConnectionService extends Service {
         }
         running = this;
         applyBusy();
+        refreshSurfaces(getApplicationContext());
         return START_NOT_STICKY;
       }
     }
@@ -144,6 +211,10 @@ public class ConnectionService extends Service {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
             wakeLock = null;
         }
+        // Outside the lock above: WaitingNotification takes its own lock and may ask isRunning().
+        WaitingNotification.backgroundStopped(getApplicationContext());
+        // Back to "Open the app to connect" (isRunning() is false by now).
+        refreshSurfaces(getApplicationContext());
         super.onDestroy();
     }
 

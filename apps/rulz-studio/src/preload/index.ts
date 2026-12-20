@@ -72,16 +72,79 @@ const api: StudioApi = {
     remove: call('tests.remove'),
     checkpointGroups: call('tests.checkpointGroups')
   },
+  likeness: {
+    state: call('likeness.state'),
+    downloadModels: call('likeness.downloadModels'),
+    people: {
+      list: call('likeness.people.list'),
+      save: call('likeness.people.save'),
+      remove: call('likeness.people.remove'),
+      pick: call('likeness.people.pick')
+    },
+    list: call('likeness.list'),
+    get: call('likeness.get'),
+    score: call('likeness.score'),
+    cancel: call('likeness.cancel'),
+    redrawGrid: call('likeness.redrawGrid')
+  },
   promptSets: { list: call('promptSets.list'), save: call('promptSets.save'), remove: call('promptSets.remove') },
+  looks: { list: call('looks.list'), save: call('looks.save'), remove: call('looks.remove') },
+  wildcards: { list: call('wildcards.list'), save: call('wildcards.save'), remove: call('wildcards.remove') },
+  workflows: {
+    list: call('workflows.list'),
+    open: call('workflows.open'),
+    openSnapshot: call('workflows.openSnapshot'),
+    saveLayout: call('workflows.saveLayout'),
+    run: call('workflows.run')
+  },
   promptHelper: { status: call('promptHelper.status'), run: call('promptHelper.run'), cancel: call('promptHelper.cancel') },
   settings: { get: call('settings.get'), set: call('settings.set'), chooseLibraryDir: call('settings.chooseLibraryDir') },
   app: { version: call('app.version'), openExternal: call('app.openExternal') },
+  phone: {
+    status: call('phone.status'),
+    setEnabled: call('phone.setEnabled'),
+    pairing: call('phone.pairing'),
+    newCode: call('phone.newCode'),
+    disconnect: call('phone.disconnect'),
+    setPort: call('phone.setPort')
+  },
+  sendTo: { pending: call('sendTo.pending'), done: call('sendTo.done'), loras: call('sendTo.loras') },
+  rental: {
+    state: call('rental.state'),
+    setVastKey: call('rental.setVastKey'),
+    setHfToken: call('rental.setHfToken'),
+    addSshKey: call('rental.addSshKey'),
+    choices: call('rental.choices'),
+    searchOffers: call('rental.searchOffers'),
+    estimate: call('rental.estimate'),
+    rent: call('rental.rent'),
+    checkRent: call('rental.checkRent'),
+    dismissRent: call('rental.dismissRent'),
+    addChoices: call('rental.addChoices'),
+    retrySetup: call('rental.retrySetup'),
+    forgetHostKey: call('rental.forgetHostKey'),
+    start: call('rental.start'),
+    stop: call('rental.stop'),
+    destroy: call('rental.destroy'),
+    keepOneHour: call('rental.keepOneHour'),
+    setLimits: call('rental.setLimits'),
+    log: call('rental.log'),
+    machines: call('rental.machines'),
+    ignoreMachine: call('rental.ignoreMachine'),
+    unignoreMachine: call('rental.unignoreMachine'),
+    favoriteMachine: call('rental.favoriteMachine'),
+    unfavoriteMachine: call('rental.unfavoriteMachine')
+  },
   on: {
     jobs: (cb) => subscribe('jobs', cb),
     preview: (cb) => subscribe('preview', cb),
     servers: (cb) => subscribe('servers', cb),
     libraryAdded: (cb) => subscribe('libraryAdded', cb),
-    tests: (cb) => subscribe('tests', cb)
+    tests: (cb) => subscribe('tests', cb),
+    likeness: (cb) => subscribe('likeness', cb),
+    phoneStatus: (cb) => subscribe('phoneStatus', cb),
+    sendTo: (cb) => subscribe('sendTo', () => cb()),
+    rental: (cb) => subscribe('rental', cb)
   }
 }
 

@@ -8,14 +8,16 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import type { GridTemplateInfo } from '@shared/grid'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
-import { DEFAULT_MEASURE } from '@shared/quant'
+import { DEFAULT_MEASURE, QUANT_KEY_NAMES } from '@shared/quant'
 import type {
   QuantFormat,
   QuantInspect,
   QuantJob,
   QuantKeyName,
+  QuantKeySource,
   QuantKeysStatus,
   QuantRentalCheck,
   QuantVastOffer,
@@ -43,6 +45,7 @@ import type { MixAssignment, MixEstimate } from '@shared/quantOptimizer'
 import * as realOptimizer from '@shared/quantOptimizer'
 import { buildMeasureWorkflow, inspectTemplate } from '../grid/template'
 import { moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
+import { BusyError } from '../queue/busy'
 import { shellQuote, toWslPath, type WslOptions, type WslRunner } from '../server/wsl'
 import { readMachines } from './ignoredMachines'
 import {
@@ -66,6 +69,7 @@ import {
   parseVastCheck,
   parseVastLine,
   parseVastOffer,
+  rentalCheckComplete,
   rentalEnv,
   maskJsonText,
   rentalVerdict,
@@ -246,6 +250,57 @@ export interface QuantServiceDeps {
 export interface QuantKeysApi {
   status(): QuantKeysStatus
   get(name: QuantKeyName): string | null
+  /** The key in use and where it comes from, from one lookup (the value and its source cannot disagree). */
+  read(name: QuantKeyName): { value: string | null; from: QuantKeySource | null; envVar: string | null }
+}
+
+const KEY_IN_REQUEST = 'A source contains one of your keys. Remove it from the path; the app uses the saved key itself.'
+
+/** Every string in the request (names and values, nested), so a key typed anywhere in it is found. */
+function requestHoldsKey(req: unknown, secrets: Array<string | null>): boolean {
+  const list = secrets.filter((x): x is string => typeof x === 'string' && x.length >= 4)
+  if (!list.length) return false
+  const seen = new Set<unknown>()
+  const walk = (v: unknown, depth: number): boolean => {
+    if (typeof v === 'string') return list.some((k) => v.includes(k))
+    if (!v || typeof v !== 'object' || depth > 8 || seen.has(v)) return false
+    seen.add(v)
+    return Object.entries(v as Record<string, unknown>).some(([name, x]) => walk(name, depth + 1) || walk(x, depth + 1))
+  }
+  return walk(req, 0)
+}
+
+const NO_KEY_OR_SSH = 'Set the vast.ai API key and make the app SSH key first (Settings, Cloud keys).'
+
+/** Where each token that would go to a rented machine comes from (null = no such token). */
+export type TokenSources = Record<'HF_TOKEN' | 'CIVITAI_TOKEN', { from: QuantKeySource; envVar: string | null } | null>
+
+/**
+ * The "tokens go to the rented machine" confirmation. Its code names the source of each token, so a token that is
+ * cleared in the app (and replaced by the one saved on this PC) or that appears later needs a fresh confirm. A token
+ * that is not the app's own is shared with other programs on this PC, and the text says so. Null when none would be sent.
+ */
+export function tokensSentConfirm(sources: TokenSources): { code: string; message: string } | null {
+  if (!sources.HF_TOKEN && !sources.CIVITAI_TOKEN) return null
+  const part = (s: TokenSources['HF_TOKEN']): string => (s ? (s.from === 'env' ? `env:${s.envVar ?? ''}` : s.from) : 'none')
+  const shared = (
+    [
+      ['the Hugging Face token', sources.HF_TOKEN],
+      ['the Civitai token', sources.CIVITAI_TOKEN]
+    ] as const
+  )
+    .filter(([, s]) => s && s.from !== 'app')
+    .map(([label, s]) =>
+      s?.from === 'env'
+        ? `${label} comes from the environment variable ${s.envVar ?? 'of this PC'} (set for every program on this PC)`
+        : `${label} is the one saved on this PC (shared with the suite launcher and other RulZ apps)`
+    )
+  return {
+    code: `vast-tokens-sent:hf=${part(sources.HF_TOKEN)},civitai=${part(sources.CIVITAI_TOKEN)}`,
+    message:
+      'HF_TOKEN and CIVITAI_TOKEN are given to the rented machine (mqo puts them in its environment). Use a Hugging Face token that can only write to the bucket.' +
+      (shared.length ? ` Not stored in this app: ${shared.join('; ')}. It is sent to the rented machine all the same.` : '')
+  }
 }
 
 const defaultHttp: HttpFn = async (method, url, headers, body) => {
@@ -303,6 +358,18 @@ type AnyJob = QuantJob | QuantMeasureJob | QuantVerifyJob
 
 const ID_RULE = /^[A-Za-z0-9-]{1,64}$/
 const SIDECAR_MAX_BYTES = 16 * 1024 * 1024
+
+/** Writes a Windows text file through a unique temp sibling and a rename, so the target is never left half written. */
+async function writeTextAtomic(path: string, text: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`
+  try {
+    await writeFile(tmp, text, 'utf8')
+    await rename(tmp, path)
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw e
+  }
+}
 const LPIPS_INSTALL_MS = 15 * 60 * 1000
 const LPIPS_JOB_ID = 'lpips-install'
 
@@ -315,6 +382,8 @@ interface Proc {
 
 /** What a measurement needs after its start checks. */
 interface MeasurePrep {
+  /** The settings snapshot the checks ran with; the start uses the same one. */
+  settings: OwnServerSettings
   modelsAbs: string
   modelPath: string
   modelNode: string
@@ -330,6 +399,8 @@ interface MeasurePrep {
 
 /** What a verification needs after its start checks. */
 interface VerifyPrep {
+  /** The settings snapshot the checks ran with; the start uses the same one. */
+  settings: OwnServerSettings
   modelsAbs: string
   /** Absolute path of the quantized file. */
   targetPath: string
@@ -409,6 +480,12 @@ export class QuantService extends EventEmitter {
 
   private installingLpips = false
 
+  /** A quantize, mix build, measurement, verification or lpips install is starting or running. The flag is cleared after the
+   *  last job event, so an event is not proof that the service is free. */
+  isBusy(): boolean {
+    return this.busy
+  }
+
   private busyText(): string {
     return this.installingLpips
       ? 'lpips is being installed. Wait for it to finish.'
@@ -454,28 +531,38 @@ export class QuantService extends EventEmitter {
     return parseManifest(text)
   }
 
-  private installing: Promise<{ dir: string; manifest: EngineManifest }> | null = null
+  /** One in-flight install per distro. */
+  private installing = new Map<string, Promise<{ dir: string; manifest: EngineManifest }>>()
 
-  /** Installs the bundled engine in WSL when it is missing or differs; returns the absolute install folder. Calls that
-   *  overlap (the page probes and inspects at once) share one install, so two copies never replace each other. */
-  private ensureInstalled(): Promise<{ dir: string; manifest: EngineManifest }> {
-    if (!this.installing) {
-      this.installing = this.installOnce().finally(() => {
-        this.installing = null
+  /** Installs the bundled engine in WSL when it is missing or differs; returns the absolute install folder. Calls for
+   *  the same distro that overlap (the page probes and inspects at once) share one install, so two copies never replace
+   *  each other; another distro gets its own. */
+  private ensureInstalled(distro: string): Promise<{ dir: string; manifest: EngineManifest }> {
+    let p = this.installing.get(distro)
+    if (!p) {
+      const mine: Promise<{ dir: string; manifest: EngineManifest }> = this.installOnce(distro).finally(() => {
+        if (this.installing.get(distro) === mine) this.installing.delete(distro)
       })
+      p = mine
+      this.installing.set(distro, p)
     }
-    return this.installing
+    return p
   }
 
-  private async installOnce(): Promise<{ dir: string; manifest: EngineManifest }> {
+  private async installOnce(distro: string): Promise<{ dir: string; manifest: EngineManifest }> {
     const manifest = this.manifest()
-    const s = this.d.settings()
     const src = toWslPath(join(this.d.engineDir(), 'mqo'))
-    const r = await this.d.wsl.run(s.distro, buildInstallScript(manifest, src), { timeoutMs: 180000 })
+    const r = await this.d.wsl.run(distro, buildInstallScript(manifest, src), { timeoutMs: 180000 })
     const parsed = parseInstall(r.stdout)
     if ('error' in parsed) throw new Error(parsed.error)
     if (r.code !== 0) throw new Error(`The engine install failed: ${r.stderr.trim() || 'WSL did not answer'}`)
     return { dir: parsed.dir, manifest }
+  }
+
+  /** The installed engine folder in WSL (the one that holds `mqo/`), installing the bundled copy first when needed. Used by
+   *  the sweep scorer, which imports the engine's image metrics. */
+  async engineInstallDir(distro: string): Promise<string> {
+    return (await this.ensureInstalled(distro)).dir
   }
 
   async probe(): Promise<QuantProbe> {
@@ -484,7 +571,7 @@ export class QuantService extends EventEmitter {
     let installed = false
     let installError: string | null = null
     try {
-      const r = await this.ensureInstalled()
+      const r = await this.ensureInstalled(s.distro)
       manifest = r.manifest
       installed = true
     } catch (e) {
@@ -531,7 +618,7 @@ export class QuantService extends EventEmitter {
     }
     let installDir: string
     try {
-      installDir = (await this.ensureInstalled()).dir
+      installDir = (await this.ensureInstalled(s.distro)).dir
     } catch (e) {
       return { info: analyzeSource(rel, stat.sizeBytes, null, `The engine could not be installed in WSL: ${(e as Error).message}`, stat.freeBytes), insp: null, modelsAbs, file }
     }
@@ -604,7 +691,7 @@ export class QuantService extends EventEmitter {
   }
 
   async start(recipe: QuickQuantRecipe): Promise<QuantJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -642,7 +729,7 @@ export class QuantService extends EventEmitter {
 
   /** Builds a saved mix of a report into a model file. The recipe is made here from the saved mix, never taken from the page. */
   async buildMix(req: QuantMixBuildRequest): Promise<QuantJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -919,7 +1006,7 @@ export class QuantService extends EventEmitter {
     const prep: MeasurePrep | null =
       blocked || !modelsAbs || !modelPath || !workflow || !modelNode
         ? null
-        : { modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun }
+        : { settings: s, modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun }
     return { check: { issues, extraFiles, workflowWarnings, runs }, prep }
   }
 
@@ -932,7 +1019,7 @@ export class QuantService extends EventEmitter {
   // Issue codes of a vast check (quant:checkMeasure with target "vast"):
   //   block  invalid-request, busy, model-source-missing (neither remoteSource nor local source given), source, workflow,
   //          file-name, name-clash, file-missing (as for a local run; extra files with a remote source are not looked
-  //          for), keys-unreadable (the key store cannot be read), keys-unavailable (Windows cannot encrypt),
+  //          for), keys-unreadable (the key store cannot be read),
   //          vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (ssh, scp, ssh-agent or
   //          ssh-add missing in WSL), python-requests (requests missing in the ComfyUI venv), hf-hub-missing
   //          (huggingface_hub missing while a bucket is used), hf-token-missing (builds upload with it), node-missing
@@ -940,7 +1027,7 @@ export class QuantService extends EventEmitter {
   //          (node packs exceed 800 MB), node-packs-failed (custom node pack check failed),
   //          source-not-found (an hf: or civitai: source does not exist), source-denied (it exists but cannot be
   //          downloaded), source-invalid (mqo cannot read the source text)
-  //   confirm  vast-tokens-sent (HF_TOKEN / CIVITAI_TOKEN go to the rented machine), node-packs (custom node packs that
+  //   confirm  vast-tokens-sent:hf=<source>,civitai=<source> (HF_TOKEN / CIVITAI_TOKEN go to the rented machine; the code names where each comes from), node-packs (custom node packs that
   //          will be uploaded and installed on the rental)
   //   info   source-unchecked (a source could not be looked up now, or WSL could not run the lookup; mqo checks it again
   //          before renting), upload-large (over 2 GiB of local files to upload; traffic is billed apart from the cap),
@@ -953,21 +1040,35 @@ export class QuantService extends EventEmitter {
 
   /** Masker for any currently stored cloud keys (used when surfacing WSL output/errors). */
   private storedKeysMasker(): (text: string) => string {
-    try {
-      const k = this.d.keys
-      if (!k) return (t) => t
-      return makeMasker([k.get('VAST_API_KEY'), k.get('HF_TOKEN'), k.get('CIVITAI_TOKEN')])
-    } catch {
-      return (t) => t
-    }
+    return makeMasker(this.readSecrets())
+  }
+
+  /** Every key in use, each looked up in its own try: one key that cannot be read never hides the others from the masker. */
+  private readSecrets(): Array<string | null> {
+    const k = this.d.keys
+    if (!k) return []
+    return QUANT_KEY_NAMES.map((name) => {
+      try {
+        return k.get(name)
+      } catch {
+        return null
+      }
+    })
   }
 
   /** The three keys for a rental (VAST_API_KEY required). Main process only; never stored in a job. */
   private rentalKeys(): Record<QuantKeyName, string | null> {
+    return this.rentalRead().keys
+  }
+
+  /** The same, with where each token comes from, all from one read per key (so the source matches the value sent). */
+  private rentalRead(): { keys: Record<QuantKeyName, string | null>; tokens: TokenSources } {
     const k = this.keysApi()
-    const out = { VAST_API_KEY: k.get('VAST_API_KEY'), HF_TOKEN: k.get('HF_TOKEN'), CIVITAI_TOKEN: k.get('CIVITAI_TOKEN') }
-    if (!out.VAST_API_KEY) throw new Error('Set the vast.ai API key first.')
-    return out
+    const r = { VAST_API_KEY: k.read('VAST_API_KEY'), HF_TOKEN: k.read('HF_TOKEN'), CIVITAI_TOKEN: k.read('CIVITAI_TOKEN') }
+    const keys = { VAST_API_KEY: r.VAST_API_KEY.value, HF_TOKEN: r.HF_TOKEN.value, CIVITAI_TOKEN: r.CIVITAI_TOKEN.value }
+    if (!keys.VAST_API_KEY) throw new Error('Set the vast.ai API key first.')
+    const source = (x: (typeof r)['HF_TOKEN']): TokenSources['HF_TOKEN'] => (x.value && x.from ? { from: x.from, envVar: x.envVar } : null)
+    return { keys, tokens: { HF_TOKEN: source(r.HF_TOKEN), CIVITAI_TOKEN: source(r.CIVITAI_TOKEN) } }
   }
 
   /** Lookups of hf:/civitai: sources: "<source>\n<tokens>" -> answer. ok/skipped stay 10 minutes, the rest 45 seconds. */
@@ -989,7 +1090,7 @@ export class QuantService extends EventEmitter {
    * Looks the sources up with `mqo check-sources` in WSL (anonymous unless `tokens`; then HF_TOKEN / CIVITAI_TOKEN go in
    * the environment only). Throws with an exit code only (no stderr) when WSL cannot answer.
    */
-  private async lookUpSources(s: OwnServerSettings, sources: string[], tokens: boolean): Promise<Map<string, SourceCheckEntry>> {
+  private async lookUpSources(s: OwnServerSettings, sources: string[], tokens: boolean): Promise<{ found: Map<string, SourceCheckEntry>; mask: (text: string) => string }> {
     const found = new Map<string, SourceCheckEntry>()
     const todo: string[] = []
     // The token values this lookup will use, read once: they are part of the cache keys, so a changed or removed key
@@ -997,14 +1098,23 @@ export class QuantService extends EventEmitter {
     let hf: string | null = null
     let civitai: string | null = null
     if (tokens) {
-      try {
-        const k = this.keysApi()
-        hf = k.get('HF_TOKEN')
-        civitai = k.get('CIVITAI_TOKEN')
-      } catch {
-        // No key store: the lookup runs anonymously.
+      // Each token in its own try, and only one the masker can really hide is used: a token that cannot be read or hidden
+      // from the output makes that lookup anonymous for it, never an authenticated one.
+      const usable = (name: QuantKeyName): string | null => {
+        try {
+          const value = this.keysApi().get(name)
+          if (!value) return null
+          const sample = `x ${value} y`
+          return makeMasker([value])(sample) === sample ? null : value
+        } catch {
+          return null
+        }
       }
+      hf = usable('HF_TOKEN')
+      civitai = usable('CIVITAI_TOKEN')
     }
+    // The masker of what this lookup is given: built from these very values, not from a second read of the keys.
+    const mask = makeMasker([hf, civitai])
     const who = tokens ? createHash('sha256').update(hf ?? '').update('\0').update(civitai ?? '').digest('hex').slice(0, 16) : 'anon'
     for (const src of new Set(sources)) {
       const hit = this.sourceFresh(`${src}\n${who}`)
@@ -1016,7 +1126,7 @@ export class QuantService extends EventEmitter {
       let flight = this.sourceInflight.get(flightKey)
       if (!flight) {
         flight = (async () => {
-          const { dir: installDir } = await this.ensureInstalled()
+          const { dir: installDir } = await this.ensureInstalled(s.distro)
           const env: WslOptions = tokens ? rentalEnv({ HF_TOKEN: hf, CIVITAI_TOKEN: civitai }) : {}
           const r = await this.d.wsl.run(s.distro, buildSourceCheckScript(s, { installDir, sources: todo, tokens }), { ...env, timeoutMs: 45000 })
           if (r.code !== 0) throw new Error(`mqo check-sources stopped with exit code ${r.code ?? 'unknown (it did not answer in time)'}.`)
@@ -1031,7 +1141,7 @@ export class QuantService extends EventEmitter {
       }
       for (const e of await flight) if (todo.includes(e.source)) found.set(e.source, e)
     }
-    return found
+    return { found, mask }
   }
 
   private async checkVast(
@@ -1060,19 +1170,31 @@ export class QuantService extends EventEmitter {
       add('block', 'keys-unreadable', `The stored keys could not be read: ${(e as Error).message}`)
     }
     if (keys) {
-      if (!keys.encryptionAvailable) add('block', 'keys-unavailable', 'Windows cannot encrypt keys for this app, so the vast.ai key cannot be stored or used.')
-      else if (!keys.set.VAST_API_KEY) add('block', 'vast-key-missing', 'Set the vast.ai API key first.')
+      // Encryption is needed only to keep a key in this app. A key from the environment or the PC key files works without it.
+      if (!keys.set.VAST_API_KEY) {
+        add(
+          'block',
+          'vast-key-missing',
+          'Set the vast.ai API key first' +
+            (keys.appUnreadable.VAST_API_KEY ? ' (the one saved in this app cannot be read)' : '') +
+            (keys.encryptionAvailable ? '.' : ': this PC cannot encrypt keys for the app, so use the VAST_API_KEY environment variable or the vastai key file.')
+        )
+      }
       if (req.build && !keys.set.HF_TOKEN) add('block', 'hf-token-missing', 'The builds are uploaded to the bucket with HF_TOKEN. Set it first.')
       else if (usesHf && !keys.set.HF_TOKEN) add('info', 'hf-token-unset', 'HF_TOKEN is not set, so only public Hugging Face files can be downloaded.')
       if (usesCivitai && !keys.set.CIVITAI_TOKEN) add('info', 'civitai-token-unset', 'CIVITAI_TOKEN is not set; Civitai files that need a login cannot be downloaded.')
-      if (req.vast?.sendTokens && (keys.set.HF_TOKEN || keys.set.CIVITAI_TOKEN)) {
-        add(
-          'confirm',
-          'vast-tokens-sent',
-          'HF_TOKEN and CIVITAI_TOKEN are given to the rented machine (mqo puts them in its environment). Use a Hugging Face token that can only write to the bucket.'
-        )
+      if (req.vast?.sendTokens) {
+        const source = (n: 'HF_TOKEN' | 'CIVITAI_TOKEN'): TokenSources['HF_TOKEN'] => {
+          const from = keys?.set[n] ? keys.from[n] : null
+          return from ? { from, envVar: keys?.envVar[n] ?? null } : null
+        }
+        const confirm = tokensSentConfirm({ HF_TOKEN: source('HF_TOKEN'), CIVITAI_TOKEN: source('CIVITAI_TOKEN') })
+        if (confirm) add('confirm', confirm.code, confirm.message)
       }
     }
+
+    // A key typed into a source path would end up in job.json and the remote job: block it (the value is never shown).
+    if (requestHoldsKey(req, this.readSecrets())) add('block', 'key-in-source', KEY_IN_REQUEST)
 
     // the model file (not needed when it comes from a remote source)
     let modelsAbs: string | null = null
@@ -1144,7 +1266,7 @@ export class QuantService extends EventEmitter {
         const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
         const comfyRoot = parseComfyRoot(rc.stdout)
         if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
-        const { dir: installDir } = await this.ensureInstalled()
+        const { dir: installDir } = await this.ensureInstalled(s.distro)
         scratchDir = await this.makeRunDir(s, `packs-${this.newJobId()}`.slice(0, 64))
         const wfWslPath = `${scratchDir}/workflow.json`
         await this.writeText(s.distro, wfWslPath, `${JSON.stringify(workflow, null, 2)}\n`)
@@ -1190,14 +1312,19 @@ export class QuantService extends EventEmitter {
       for (const [name, src] of Object.entries(remoteExtras)) labelled.push({ label: name, source: src })
       const remote = labelled.filter((x) => typeof x.source === 'string' && (x.source.startsWith('hf:') || x.source.startsWith('civitai:')))
       if (remote.length) {
-        const mask = this.storedKeysMasker()
+        const stored = this.storedKeysMasker()
+        // Once the lookup has run, its own credentials are hidden too (the exact values it was given).
+        let lookupMask: (text: string) => string = (t) => t
+        const mask = (text: string): string => lookupMask(stored(text))
         const tokens = !!req.vast?.sendTokens
         const clean = (text: string): string => mask(text).replace(/\s+/g, ' ').trim()
         const one = (text: string): string => clean(text).slice(0, 300)
         // The whole message is masked, not just the detail: a stored key can sit in a path the user typed.
         const addClean: typeof add = (level, code, message) => add(level, code, clean(message))
         try {
-          const found = await this.lookUpSources(s, remote.map((x) => x.source), tokens)
+          const looked = await this.lookUpSources(s, remote.map((x) => x.source), tokens)
+          lookupMask = looked.mask
+          const found = looked.found
           for (const { label, source } of remote) {
             const e = found.get(source)
             if (!e) {
@@ -1230,6 +1357,7 @@ export class QuantService extends EventEmitter {
       blocked || !workflow || !modelNode || (!remoteModel && !modelPath)
         ? null
         : {
+            settings: s,
             modelsAbs: modelsAbs ?? '',
             modelPath: modelPath ?? '',
             modelNode,
@@ -1251,6 +1379,34 @@ export class QuantService extends EventEmitter {
     return { ignored: ids(r.ignored), favorites: ids(r.favorites), error: r.error }
   }
 
+  /** Reads the keys once and checks the app SSH key against the vast.ai key just read; returns those keys. */
+  private async keysForRental(req: QuantMeasureRequest, s: OwnServerSettings): Promise<Record<QuantKeyName, string | null>> {
+    let read: ReturnType<QuantService['rentalRead']> | null = null
+    try {
+      read = this.rentalRead()
+    } catch (e) {
+      if ((e as Error).message !== 'Set the vast.ai API key first.') throw e
+    }
+    if (!read) throw new Error(NO_KEY_OR_SSH)
+    this.assertNoKeyInRequest(req, Object.values(read.keys))
+    await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string, s)
+    return read.keys
+  }
+
+  /** Refuses a request whose free text (a source path, a name, a prompt...) holds one of the keys in use. Never says which. */
+  private assertNoKeyInRequest(req: QuantMeasureRequest, secrets: Array<string | null>): void {
+    if (requestHoldsKey(req, secrets)) throw new Error(KEY_IN_REQUEST)
+  }
+
+  /** A rental that cannot log in over SSH only spends money: the app key must be on the account of this vast.ai key. */
+  private async assertSshKeyOnVast(vastKey: string, s: OwnServerSettings): Promise<void> {
+    const appSsh = await this.sshKey(false, s)
+    if (!vastKey || !appSsh.exists || !appSsh.publicKey) throw new Error(NO_KEY_OR_SSH)
+    if (!(await vastHasSshKey(appSsh.publicKey, vastKey, this.d.http ?? defaultHttp))) {
+      throw new Error('The app SSH key is not on your vast.ai account yet, so a rented machine could not be reached. Add it in Settings, Cloud keys, then check the price again.')
+    }
+  }
+
   /** What `mqo run job.json --dry-run` would rent now. Rents nothing; the real start searches again (the cap binds). */
   async vastDryRun(raw: QuantMeasureRequest): Promise<QuantVastOffer> {
     if (!raw || typeof raw !== 'object' || raw.target !== 'vast') throw new Error('The dry run is for a measurement on vast.ai.')
@@ -1261,16 +1417,12 @@ export class QuantService extends EventEmitter {
     if (blocks.length) throw new Error(blocks.map((i) => i.message).join(' '))
     if (!prep) throw new Error('The measurement cannot be planned.')
     // A rental that cannot log in over SSH only spends money: the app key must be on the vast.ai account first.
-    const vastKey = this.keysApi().get('VAST_API_KEY')
-    const appSsh = await this.sshKey(false)
-    if (!vastKey || !appSsh.exists || !appSsh.publicKey) throw new Error('Set the vast.ai API key and make the app SSH key first (Settings, Cloud keys).')
-    if (!(await vastHasSshKey(appSsh.publicKey, vastKey, this.d.http ?? defaultHttp))) {
-      throw new Error('The app SSH key is not on your vast.ai account yet, so a rented machine could not be reached. Add it in Settings, Cloud keys, then check the price again.')
-    }
-    const keys = this.rentalKeys()
+    // One read of the keys serves the SSH check and the run below: the key that was checked is the key that is used.
+    // The same settings snapshot serves the SSH check and the run (the distribution cannot change in between).
+    const s = structuredClone(prep.settings)
+    const keys = await this.keysForRental(req, s)
     const mask = makeMasker(Object.values(keys))
-    const s = structuredClone(this.d.settings())
-    const { dir: installDir } = await this.ensureInstalled()
+    const { dir: installDir } = await this.ensureInstalled(s.distro)
     const runDir = await this.makeRunDir(s, `dry-${this.newJobId()}`.slice(0, 64))
     const lists = this.machineLists()
     const jobJson = buildJobJson(
@@ -1309,8 +1461,7 @@ export class QuantService extends EventEmitter {
 
   // ---- keys and the app SSH key ----
 
-  private async sshKey(create: boolean): Promise<QuantKeysStatus['sshKey']> {
-    const s = this.d.settings()
+  private async sshKey(create: boolean, s: OwnServerSettings = this.d.settings()): Promise<QuantKeysStatus['sshKey']> {
     const r = await this.d.wsl.run(s.distro, buildSshKeyScript(create), { timeoutMs: 60000 })
     const k = parseSshKey(r.stdout)
     if (create && (k.error || !k.exists)) throw new Error(k.error ?? `The SSH key was not made: ${r.stderr.trim() || 'WSL did not answer'}`)
@@ -1353,17 +1504,14 @@ export class QuantService extends EventEmitter {
     if (!key) throw new Error('Set the vast.ai API key first.')
     // Label and error text can come from files the remote run wrote. Hide every stored key, not only the vast key
     // this call used (a changed key, or HF_TOKEN echoed in an error, must not land in the job).
-    let extras: Array<string | null> = []
-    try {
-      const k = this.keysApi()
-      extras = [k.get('VAST_API_KEY'), k.get('HF_TOKEN'), k.get('CIVITAI_TOKEN')]
-    } catch {
-      extras = []
-    }
-    const mask = makeMasker([key, ...extras])
-    const { dir } = await this.ensureInstalled()
+    const mask = makeMasker([key, ...this.readSecrets()])
+    const { dir } = await this.ensureInstalled(s.distro)
     const r = await this.d.wsl.run(s.distro, buildRentalCheckScript(s, dir, q), { ...rentalEnv({ VAST_API_KEY: key }), timeoutMs: 300000 })
     // Mask text fields after parsing. Masking the whole line first would drop a row that merely quoted a key.
+    // A check that ended early (a cut-off ssh, a killed script) shows only some rows: that is not an answer.
+    if (!rentalCheckComplete(r.stdout)) {
+      throw new Error(mask(`vast.ai could not be asked fully (${r.stderr.trim().split(/\r?\n/).pop() || `exit code ${r.code}`}).`))
+    }
     const rows = parseRentalCheck(r.stdout).map((row) => maskRentalFields(row, mask))
     if (!rows.length && r.code !== 0) throw new Error(mask(`vast.ai could not be asked: ${r.stderr.trim().split(/\r?\n/).slice(-3).join(' ') || 'WSL did not answer'}`))
     return rows
@@ -1494,8 +1642,7 @@ export class QuantService extends EventEmitter {
   private warnRentalsUnchecked(detail: string): void {
     let text = 'WSL did not answer'
     try {
-      const keys = this.d.keys ? [this.d.keys.get('VAST_API_KEY'), this.d.keys.get('HF_TOKEN'), this.d.keys.get('CIVITAI_TOKEN')] : []
-      text = makeMasker(keys)(detail).slice(0, 240)
+      text = makeMasker(this.readSecrets())(detail).slice(0, 240)
     } catch {
       text = 'WSL did not answer'
     }
@@ -1523,7 +1670,7 @@ export class QuantService extends EventEmitter {
   }
 
   async startMeasure(raw: QuantMeasureRequest): Promise<QuantMeasureJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -1535,6 +1682,7 @@ export class QuantService extends EventEmitter {
       const unconfirmed = check.issues.filter((i) => i.level === 'confirm' && !confirmed.includes(i.code))
       if (unconfirmed.length) throw new Error(`Confirm first: ${unconfirmed.map((i) => i.message).join(' ')}`)
       if (!prep) throw new Error('The measurement cannot start.')
+      const s = structuredClone(prep.settings)
       const vast = req.target === 'vast'
       let keys: Record<QuantKeyName, string | null> | null = null
       if (vast) {
@@ -1543,9 +1691,19 @@ export class QuantService extends EventEmitter {
         if (typeof req.confirmedCapUsd !== 'number' || req.confirmedCapUsd !== cap) {
           throw new Error(`Confirm the spend cap first: up to $${cap}, plus traffic.`)
         }
-        keys = this.rentalKeys()
+        const read = this.rentalRead()
+        keys = read.keys
+        // The same SSH check as the dry run, with this very vast.ai key, before anything is rented.
+        // A key value typed into a source path would be written to job.json and sent on: refuse it (the read used for the rental).
+        this.assertNoKeyInRequest(req, Object.values(read.keys))
+        await this.assertSshKeyOnVast(read.keys.VAST_API_KEY as string, s)
+        // The tokens that go to the machine are the ones read just now, not the ones the check saw: one that appeared (or
+        // came from another source) since then needs its own confirm.
+        if (req.vast?.sendTokens) {
+          const need = tokensSentConfirm(read.tokens)
+          if (need && !confirmed.includes(need.code)) throw new Error(`Confirm first: ${need.message}`)
+        }
       }
-      const s = structuredClone(this.d.settings())
       const id = this.newJobId()
       const runDir = await this.makeRunDir(s, id)
       const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
@@ -1646,10 +1804,21 @@ export class QuantService extends EventEmitter {
   /** A WSL file as text: through the UNC path, else `cat` in WSL. */
   private async readWslText(s: OwnServerSettings, path: string): Promise<string> {
     const unc = this.unc(s.distro, path)
+    let tooLarge = false
     try {
+      // Look at the size first: the whole file is never read into memory when it is over the cap.
+      if (!this.d.readText && (await stat(unc)).size > SIDECAR_MAX_BYTES) {
+        tooLarge = true
+        throw new Error('too large')
+      }
       const text = this.d.readText ? await this.d.readText(unc) : await readFile(unc, 'utf8')
+      if (text.length > SIDECAR_MAX_BYTES) {
+        tooLarge = true
+        throw new Error('too large')
+      }
       return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
     } catch {
+      if (tooLarge) throw new Error(`${path} is too large.`)
       const r = await this.d.wsl.run(s.distro, `cat -- ${shellQuote(path)}\n`, { timeoutMs: 60000 })
       if (r.code !== 0) throw new Error(`${path} could not be read: ${r.stderr.trim() || `exit code ${r.code}`}`)
       if (r.stdout.length > SIDECAR_MAX_BYTES) throw new Error(`${path} is too large.`)
@@ -1769,7 +1938,7 @@ export class QuantService extends EventEmitter {
     const prep: VerifyPrep | null =
       blocked || !modelsAbs || !targetPath || !sourceAbs || !facts || !wf.workflow || !wf.modelNode
         ? null
-        : { modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun, lpips: !!env.lpips }
+        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun, lpips: !!env.lpips }
     return done(prep)
   }
 
@@ -1778,7 +1947,7 @@ export class QuantService extends EventEmitter {
   }
 
   async startVerify(req: QuantVerifyRequest): Promise<QuantVerifyJob> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
     try {
@@ -1789,7 +1958,7 @@ export class QuantService extends EventEmitter {
       const unconfirmed = check.issues.filter((i) => i.level === 'confirm' && !confirmed.includes(i.code))
       if (unconfirmed.length) throw new Error(`Confirm first: ${unconfirmed.map((i) => i.message).join(' ')}`)
       if (!prep) throw new Error('The verification cannot start.')
-      const s = structuredClone(this.d.settings())
+      const s = structuredClone(prep.settings)
       const id = this.newJobId()
       const runDir = await this.makeRunDir(s, id)
       const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
@@ -1982,7 +2151,7 @@ export class QuantService extends EventEmitter {
    * lines on failure. Installs nothing else.
    */
   async installLpips(): Promise<QuantLpipsStatus> {
-    if (this.busy) throw new Error(this.busyText())
+    if (this.busy) throw new BusyError(this.busyText())
     if (this.disposed) throw new Error('The app is closing.')
     this.busy = true
     this.installingLpips = true
@@ -2122,7 +2291,7 @@ export class QuantService extends EventEmitter {
     const recipe = opt.makeRecipe(report, meta.reportSha256, mix.settings, opt.computeAssignments(report, mix.settings), stem)
     const target = this.d.pickSave ? await this.d.pickSave(`${stem}.recipe.json`) : null
     if (!target) return null
-    await (this.d.writeLocal ?? ((p, t) => writeFile(p, t, 'utf8')))(target, `${JSON.stringify(recipe, null, 2)}\n`)
+    await (this.d.writeLocal ?? writeTextAtomic)(target, `${JSON.stringify(recipe, null, 2)}\n`)
     return target
   }
 
@@ -2310,11 +2479,16 @@ export class QuantService extends EventEmitter {
       let stdout = ''
       let stderr = ''
       let done = false
+      // One decoder per stream: a multi-byte character split across two chunks stays whole.
+      const outDec = new StringDecoder('utf8')
+      const errDec = new StringDecoder('utf8')
       const finish = (code: number | null): void => {
         if (done) return
         done = true
         proc.exited = true
         if (proc.killTimer) clearTimeout(proc.killTimer)
+        for (const l of outS.push(outDec.end())) handle(l.replace(/\0/g, ''), 'out')
+        for (const l of errS.push(errDec.end())) handle(l.replace(/\0/g, ''), 'err')
         for (const l of outS.flush()) handle(l, 'out')
         for (const l of errS.flush()) handle(l, 'err')
         if (a.proc === proc) a.proc = null
@@ -2356,10 +2530,10 @@ export class QuantService extends EventEmitter {
         return
       }
       child.stdout?.on('data', (c: Buffer | string) => {
-        for (const l of outS.push(c.toString())) handle(l.replace(/\0/g, ''), 'out')
+        for (const l of outS.push(typeof c === 'string' ? c : outDec.write(c))) handle(l.replace(/\0/g, ''), 'out')
       })
       child.stderr?.on('data', (c: Buffer | string) => {
-        for (const l of errS.push(c.toString())) handle(l.replace(/\0/g, ''), 'err')
+        for (const l of errS.push(typeof c === 'string' ? c : errDec.write(c))) handle(l.replace(/\0/g, ''), 'err')
       })
       child.on('error', (e) => {
         stderr += `${a.mask(e.message)}\n`
@@ -2379,7 +2553,7 @@ export class QuantService extends EventEmitter {
     let failedInMove = false
     try {
       // install
-      const { dir: installDir, manifest } = await this.ensureInstalled()
+      const { dir: installDir, manifest } = await this.ensureInstalled(s.distro)
       ensureNotCancelled()
 
       // hash
@@ -2466,6 +2640,7 @@ export class QuantService extends EventEmitter {
       } else {
         job.status = 'error'
         job.error = (e as Error).message
+        // A move that ran out of time (MoveUnfinishedError) leaves the built file in place: it is kept like any failed move.
         if (failedInMove) job.error += ` The built file was kept in ${job.runDir}.`
       }
     }
@@ -2512,7 +2687,7 @@ export class QuantService extends EventEmitter {
       if (a.cancelled) throw new Cancelled()
     }
     try {
-      const { dir: installDir } = await this.ensureInstalled()
+      const { dir: installDir } = await this.ensureInstalled(s.distro)
       m.installDir = installDir
       ensureNotCancelled()
 
@@ -2749,7 +2924,7 @@ export class QuantService extends EventEmitter {
     let status: QuantMeasureJob['status'] = 'error'
     let error: string | null = null
     try {
-      const { dir: installDir } = await this.ensureInstalled()
+      const { dir: installDir } = await this.ensureInstalled(s.distro)
       mm.installDir = installDir
       if (a.cancelled) throw new Cancelled()
       this.advanceVast(a, 'rent')
@@ -2859,7 +3034,7 @@ export class QuantService extends EventEmitter {
     let rebuilt = false
     let refChecked = false
     try {
-      const { dir: installDir } = await this.ensureInstalled()
+      const { dir: installDir } = await this.ensureInstalled(s.distro)
       v.installDir = installDir
       ensureNotCancelled()
 

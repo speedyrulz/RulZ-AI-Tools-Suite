@@ -1,5 +1,9 @@
 // Single source of truth for IPC channels between the renderer and the main process.
+import type { JobNewsState, TestNoticeAnswer } from './jobNews'
 import type { OpenAppRequest } from './launchRequest'
+import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } from './maintenance'
+import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
+import type { BackupAnswer, PreviewAnswer, RestoreChoice, RestorePreview, RestoreResult, UndoResult, UndoView } from './settingsBackup'
 import type {
   AppView,
   InstallOptions,
@@ -12,7 +16,11 @@ import type {
   RequirementStatus,
   Settings,
   ShortcutOptions,
-  ThemeName
+  GpuStatus,
+  StopInfo,
+  StopResult,
+  ThemeName,
+  VersionList
 } from './types'
 
 export interface AppInfo {
@@ -45,6 +53,27 @@ export type GitHubLimitStatus = {
   resetAt: number
 }
 
+/** The keys in Settings' Keys section (saved as the plain files the apps read; see main's keys.ts). */
+export type KeyName = 'hf' | 'vast' | 'civitai'
+
+/** Where a key comes from, never its value. */
+export interface KeyStatus {
+  set: boolean
+  /** The environment (which wins), the saved file, the old vast.ai file (~/.vast_api_key), or nowhere. */
+  from: 'env' | 'saved' | 'old' | null
+  /** The variable it comes from, when `from` is 'env'. */
+  envName?: string
+  /** "Hugging Face token: saved on this PC" and the like. */
+  line: string
+  /** Something that may make an app use another key (vast.ai: a key file under XDG_CONFIG_HOME). */
+  warning?: string
+}
+
+export type KeysStatus = Record<KeyName, KeyStatus>
+
+/** A save's or removal's answer; the message never holds the key. */
+export type KeyResult = { ok: true; message: string } | { ok: false; message: string }
+
 export interface LogLine {
   appId: string
   line: string
@@ -71,6 +100,12 @@ export interface IpcInvoke {
   'github:setToken': (token: string | null) => GitHubTokenStatus
   /** Asks GitHub how many requests the launcher has left this hour, and whose token it uses. */
   'github:test': () => GitHubLimitStatus
+  /** Where the Hugging Face, vast.ai and Civitai keys come from (never their values). */
+  'keys:status': () => KeysStatus
+  /** Saves a typed key in the file the apps read. Never throws; the answer never holds the key. */
+  'keys:save': (name: KeyName, value: string) => KeyResult
+  /** Removes the saved key file (refused when the key comes from the environment). Never throws. */
+  'keys:clear': (name: KeyName) => KeyResult
 
   'apps:list': () => AppView[]
   /** Checks GitHub for the latest versions again. */
@@ -82,6 +117,12 @@ export interface IpcInvoke {
   'apps:install': (appId: string, opts: InstallOptions) => void
   'apps:update': (appId: string) => void
   'apps:repair': (appId: string) => void
+  /** The app's "Other versions": up to 10 releases, newest first. Asks GitHub when called (the page's list is opened). Throws a plain error text. */
+  'apps:versions': (appId: string) => VersionList
+  /** Installs one release (a tag from 'apps:versions') through the update job; any but the newest turns Hold on. */
+  'apps:installVersion': (appId: string, tag: string) => void
+  /** Holds the app at its version (no updates offered), or releases the hold. */
+  'apps:setHold': (appId: string, held: boolean) => void
   'apps:cancel': (appId: string) => void
   'apps:launch': (appId: string) => void
   /** Removes the app; files go to the Recycle Bin. For installs the launcher didn't make, only forgets them. */
@@ -90,6 +131,16 @@ export interface IpcInvoke {
   'apps:locate': (appId: string) => boolean
   'apps:setShortcuts': (appId: string, opts: ShortcutOptions) => void
   'apps:openFolder': (appId: string) => void
+  /** Opens a running browser app's page (127.0.0.1 only) in the user's browser. Throws when its port isn't answering. */
+  'apps:openBrowser': (appId: string) => void
+  /** What the Stop question needs: the app's programs, and whether a browser app says it is busy. Looks at the PC (a few seconds). */
+  'apps:stopInfo': (appId: string) => StopInfo
+  /** Stops the app (see AppManager.stop); `force` ends a window app that did not close. Resolves when it is over. */
+  'apps:stop': (appId: string, force: boolean, confirmId: string | null) => StopResult
+  /** Looks again at the programs of a stop whose outcome was not known (see StopResult.unknown). */
+  'apps:stopCheck': (appId: string) => StopResult
+  /** nvidia-smi's cards for the GPU panel and the launch note. Never throws: a missing tool is in `error`. */
+  'gpu:status': () => GpuStatus
   'apps:log': (appId: string) => string[]
 
   /** The newest Android app release with an APK (null when there is none or GitHub was never reached). */
@@ -112,10 +163,71 @@ export interface IpcInvoke {
   'quick:resize': (height: number) => void
   /** Why the saved quick-launch shortcut is not working (registering it failed at start-up), or null. */
   'quick:status': () => { error: string | null }
+
+  /** Maintenance page: checks every installed app (each row also comes as 'maintenance:row' when it is ready). Asking again while it runs shares that run. */
+  'maintenance:check': () => CheckRow[]
+  /** The plain-text report of those rows for the clipboard, with the home folder written as %USERPROFILE%. */
+  'maintenance:report': (rows: CheckRow[]) => string
+  /** The sizes measured last time, or null when they never were. */
+  'maintenance:diskCached': () => DiskReport | null
+  /** Measures the installs and the shared caches (progress comes as 'maintenance:diskProgress'). Null when cancelled. */
+  'maintenance:diskMeasure': () => DiskReport | null
+  'maintenance:diskCancel': () => void
+  /** Whether a measurement is running, and how far it has got (the page asks when it opens). */
+  'maintenance:diskStatus': () => { running: boolean; progress: DiskProgress | null }
+  /** For a page opened again: the running measurement's result when it ends, else the last saved result. Never starts a measurement. */
+  'maintenance:diskAttach': () => DiskReport | null
+  /** The folders Clean up would move to the Recycle Bin now, with sizes, and a confirmation id that names this list. */
+  'maintenance:cleanupList': () => CleanupList
+  /** Moves the chosen items of that list (once, within 10 minutes), each after a new look at the rule and at the folder itself. */
+  'maintenance:cleanup': (confirmId: string, itemIds: string[]) => CleanupResult
+  /** Opens a kept ".rulz-old" folder in Explorer. Only those folders. */
+  'maintenance:openFolder': (path: string) => void
+
+  /** Asks where to save, then writes the settings of the installed apps to one file (never a key). Never throws: a failure is in the answer. */
+  'settingsBackup:save': () => BackupAnswer
+  /** Asks for a backup file, reads and checks it, and says what a restore would do, with a single-use confirm id. Never throws. */
+  'settingsBackup:open': () => PreviewAnswer
+  /** Restores the ticked apps of that file (once, within 10 minutes). Never throws: what went wrong is in the result. */
+  'settingsBackup:restore': (confirmId: string, choices: RestoreChoice[]) => RestoreResult
+  /** The last restore that can still be undone, or null. */
+  'settingsBackup:undoView': () => UndoView | null
+  /** Puts the last restore back, app by app; a setting changed since is kept. `closedByOwner`: apps the launcher can't tell about that the owner closed. */
+  'settingsBackup:undo': (confirmId: string, closedByOwner: string[]) => UndoResult
+  /** Looks again at which apps run, for the same confirm id. Null when the confirm id is old. */
+  'settingsBackup:check': (confirmId: string) => RestorePreview | null
+
+  /** The instances on the vast.ai account as last read; asks vast.ai nothing. */
+  'rentals:state': () => RentalsState
+  /** Reads the list now (joins a read that is under way). Never throws: what went wrong is in the state. */
+  'rentals:refresh': () => RentalsState
+  /** The Rentals page was opened (reads now, then every 5 minutes) or left. */
+  'rentals:watch': (open: boolean) => RentalsState
+  /** Reads one instance again and gives what the Destroy question shows, with a single-use confirm id. */
+  'rentals:prepareDestroy': (id: number) => RentalsAnswer<DestroyAsk>
+  /** Destroys the instance of that confirm id, if it is still the same one. One request, never repeated. Never throws. */
+  'rentals:destroy': (confirmId: string) => DestroyResult
+  /** Adds the machine of this instance to the shared ignored list, or takes it off. Never throws. */
+  'rentals:setIgnored': (id: number, ignored: boolean) => RentalsAnswer<RentalsState>
+
+  /** The news list of finished jobs as it is now. */
+  'jobnews:state': () => JobNewsState
+  /** The list was opened: every item counts as read. */
+  'jobnews:markRead': () => JobNewsState
+  /** Empties the list (the jobs that were shown do not come back). */
+  'jobnews:clear': () => JobNewsState
+  /** Shows one Windows notification as a test. Never throws: when Windows can't show it, the answer says so. */
+  'jobnews:test': () => TestNoticeAnswer
+  /** True once when a notification about several jobs was clicked before the window could show the list. */
+  'jobnews:takeOpenPanel': () => boolean
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
 export interface IpcEvents {
+  'rentals:changed': RentalsState
+  'jobnews:changed': JobNewsState
+  /** A notification about several jobs was clicked: show the news list. */
+  'jobnews:openPanel': true
   'self:progress': number
   'apps:changed': AppView[]
   'job:update': JobState
@@ -125,6 +237,10 @@ export interface IpcEvents {
   'launcher:openApp': OpenAppRequest
   /** The quick-launch box is being shown: start again from an empty search (sent to the box only). */
   'quick:shown': { theme: ThemeName }
+  /** One app's row of the running health check. */
+  'maintenance:row': CheckRow
+  /** The running disk measurement: entries counted so far and what is being counted. */
+  'maintenance:diskProgress': DiskProgress
 }
 
 export type InvokeChannel = keyof IpcInvoke

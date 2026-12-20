@@ -12,6 +12,8 @@ import {
   Github,
   Info,
   MoreHorizontal,
+  Pin,
+  PinOff,
   RefreshCw,
   Trash2,
   Wrench,
@@ -20,16 +22,18 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { githubUrl } from '@shared/catalog'
 import { refFor, requirementRefLabel } from '@shared/requirements'
-import type { AppView } from '@shared/types'
+import { gpuNote } from '@shared/running'
+import type { AppView, GpuStatus } from '@shared/types'
 import { worksWithRows } from '@shared/worksWith'
 import { AppActions, jobDetail, useJob } from '../components/AppActions'
-import { StatusBadge } from '../components/AppCard'
+import { knownVersionText, StatusBadge } from '../components/AppCard'
 import { Gallery } from '../components/Gallery'
 import { LogDialog } from '../components/LogDialog'
 import { PhoneAppQr } from '../components/PhoneAppQr'
 import { Readme, type ReadmeHeading } from '../components/Readme'
 import { RequirementList } from '../components/Requirements'
 import { RemoveDialog } from '../components/RemoveDialog'
+import { VersionsDialog } from '../components/VersionsDialog'
 import { WorksWithList } from '../components/WorksWith'
 import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '../components/ui'
 import { invoke } from '../lib/api'
@@ -78,6 +82,36 @@ function LaunchOptions({ view }: { view: AppView }) {
   )
 }
 
+/**
+ * One line under Launch of a GPU app when a card is over half full, with the suite's GPU apps that are running. Read
+ * once when the page opens (no polling). It never stops a start.
+ */
+function GpuNote({ appId }: { appId: string }) {
+  const [note, setNote] = useState<string | null>(null)
+  // Joined into one string: a selector must return something that compares equal when nothing changed.
+  const others = useApps((s) =>
+    s.apps
+      .filter((v) => v.running && v.app.gpuHeavy && v.app.id !== appId)
+      .map((v) => v.app.name)
+      .join('|')
+  )
+  const [status, setStatus] = useState<GpuStatus | null>(null)
+  useEffect(() => {
+    let alive = true
+    void invoke('gpu:status')
+      .then((s) => alive && setStatus(s))
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [appId])
+  useEffect(() => {
+    setNote(gpuNote(status, others ? others.split('|') : []))
+  }, [status, others])
+  if (!note) return null
+  return <div className="relative border-t border-border px-7 py-2 text-xs text-warn-text">{note}</div>
+}
+
 /** Another app's page, one step away (the Previous / Next buttons). */
 interface Neighbor {
   name: string
@@ -115,6 +149,7 @@ export function AppPage({
   const refresh = useApps((s) => s.refresh)
   const [logOpen, setLogOpen] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [versionsOpen, setVersionsOpen] = useState(false)
   const lastLine = useApps((s) => s.logs[app.id]?.at(-1) ?? '')
   const busy = isActive(job)
   const apps = useApps((s) => s.apps)
@@ -316,6 +351,7 @@ export function AppPage({
           </div>
         </div>
 
+        {installed && app.gpuHeavy && !view.running && <GpuNote appId={app.id} />}
         {installed && !!app.launch.options?.length && <LaunchOptions view={view} />}
 
         {job && (job.phase === 'error' || job.phase === 'cancelled') && (
@@ -419,6 +455,12 @@ export function AppPage({
             </dl>
           </SideCard>
 
+          {installed?.managed && (
+            <SideCard title="Version">
+              <VersionCard view={view} busy={busy} onOther={() => setVersionsOpen(true)} />
+            </SideCard>
+          )}
+
           {app.requirements.length > 0 && (
             <SideCard title="Requirements">
               <RequirementList refs={app.requirements} />
@@ -486,6 +528,7 @@ export function AppPage({
 
       {logOpen && <LogDialog appId={app.id} title={`${app.name}: install log`} onClose={() => setLogOpen(false)} />}
       {confirmRemove && <RemoveDialog view={view} onClose={() => setConfirmRemove(false)} />}
+      {versionsOpen && <VersionsDialog view={view} onClose={() => setVersionsOpen(false)} />}
       </div>
     </>
   )
@@ -497,6 +540,43 @@ function SideCard({ title, children }: { title: string; children: ReactNode }) {
       <h3 className="mb-3 text-[11px] font-semibold tracking-[0.14em] text-faint uppercase">{title}</h3>
       {children}
     </section>
+  )
+}
+
+/**
+ * Hold and Other versions. A held app is kept at its version: no update is offered for it (the check still runs, so
+ * the page says what is available). Both wait for a running job, which would write the record back as it was.
+ */
+function VersionCard({ view, busy, onOther }: { view: AppView; busy: boolean; onOther: () => void }) {
+  const held = !!view.held
+  return (
+    <div className="space-y-2.5 text-[13px]">
+      {held ? (
+        <>
+          <p className="flex items-start gap-2 text-text">
+            <Pin className="mt-0.5 size-3.5 shrink-0 text-accent" />
+            <span>
+              Held at {knownVersionText(view) ?? 'this version'}. No updates are offered.
+              {view.newerAvailable && view.latest ? <span className="text-muted"> {view.latest.label} is available.</span> : null}
+            </span>
+          </p>
+          <Button size="sm" disabled={busy} onClick={() => void act(() => invoke('apps:setHold', view.app.id, false))}>
+            <PinOff className="size-3.5" /> Release hold
+          </Button>
+        </>
+      ) : (
+        <Button size="sm" disabled={busy} onClick={() => void act(() => invoke('apps:setHold', view.app.id, true))}>
+          <Pin className="size-3.5" /> Hold at this version
+        </Button>
+      )}
+      {view.app.repo && (
+        <div>
+          <Button size="sm" variant="ghost" className="-ml-3" disabled={busy} onClick={onOther}>
+            Other versions…
+          </Button>
+        </div>
+      )}
+    </div>
   )
 }
 

@@ -50,10 +50,11 @@ import { useMeasure } from '../../stores/quantMeasure'
 import { useVerify } from '../../stores/quantVerify'
 import { useMix, workingDirty, type HeatMode } from '../../stores/quantMix'
 import { ModelSelect } from '../merge/controls'
+import { AddToQueueButton } from '../queue/AddToQueueButton'
 import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, Input, NumberInput, Segmented } from '../ui'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 const RANGE_CLASS = 'h-2 w-full cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 function Confirm({
@@ -117,7 +118,8 @@ export function ReportCard() {
   const settingSource = useMix((s) => s.settingSource)
   const models = useQuant((s) => s.models)
   const [confirm, setConfirm] = useState(false)
-  const { loadReports, selectReport, importReport, deleteReport, setReportSource } = useMix.getState()
+  const switchBlock = useMix((s) => s.switchBlock)
+  const { loadReports, selectReport, importReport, deleteReport, setReportSource, confirmSwitch, cancelSwitch } = useMix.getState()
   return (
     <Card
       title="Report"
@@ -196,6 +198,25 @@ export function ReportCard() {
           </div>
         )}
       </div>
+      <Dialog
+        open={switchBlock !== null}
+        onOpenChange={(o) => {
+          if (!o) cancelSwitch()
+        }}
+        title="Switch report?"
+        footer={
+          <>
+            <Button onClick={cancelSwitch}>Stay on this report</Button>
+            <Button variant="danger" onClick={() => void confirmSwitch()}>
+              Switch anyway
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] break-words text-muted">
+          Your mix changes could not be saved: {switchBlock?.error}. Switch anyway? The changes will be lost.
+        </p>
+      </Dialog>
       <Confirm
         open={confirm}
         title="Delete this report?"
@@ -734,6 +755,15 @@ function MixItem({ mix, loaded, dirty }: { mix: QuantMix; loaded: boolean; dirty
     void s.building
     return s.buildReason(mix.id)
   })
+  // "Add to queue" asks the form questions only: running work does not matter, the queue waits for it.
+  const queueReason = useMix((s) => {
+    void s.settings
+    void s.loadedMixId
+    void s.mixes
+    void s.outputNames
+    void s.meta
+    return s.queueReason(mix.id)
+  })
   // The reason also depends on running quantize and measure jobs: subscribe so it is worked out again when one starts or ends.
   const quantBusy = useQuant((s) => s.jobs.some((j) => j.status === 'running'))
   const measureBusy = useMeasure((s) => s.jobs.some((j) => j.status === 'running'))
@@ -846,6 +876,7 @@ function MixItem({ mix, loaded, dirty }: { mix: QuantMix; loaded: boolean; dirty
             <Hammer size={14} />
             Build
           </Button>
+          <AddToQueueButton size="sm" reason={queueReason} onAdd={() => store.addToQueue(mix.id)} />
         </div>
         {reason && <p className="basis-full text-xs text-muted">{reason}</p>}
       </div>

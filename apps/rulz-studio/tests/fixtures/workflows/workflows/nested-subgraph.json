@@ -1,0 +1,554 @@
+{
+ "id": "00000000-0000-4000-8000-000000000007",
+ "revision": 0,
+ "last_node_id": 43,
+ "last_link_id": 305,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "LoadImage",
+   "pos": [
+    280,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "Node name for S&R": "LoadImage"
+   },
+   "inputs": [
+    {
+     "localized_name": "image",
+     "name": "image",
+     "type": "COMBO",
+     "widget": {
+      "name": "image"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "IMAGE",
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "links": [
+      1
+     ]
+    },
+    {
+     "localized_name": "MASK",
+     "name": "MASK",
+     "type": "MASK",
+     "links": []
+    }
+   ],
+   "widgets_values": [
+    "example.png",
+    "image"
+   ],
+   "widgets_values_named": {
+    "image": "example.png",
+    "upload": "image"
+   }
+  },
+  {
+   "id": 7,
+   "type": "00000000-0000-4000-8000-0000000000a3",
+   "pos": [
+    1960,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 0,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "previewExposures": []
+   },
+   "inputs": [
+    {
+     "name": "image",
+     "type": "IMAGE",
+     "link": 1
+    }
+   ],
+   "outputs": [
+    {
+     "name": "IMAGE",
+     "type": "IMAGE",
+     "links": [
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "PreviewImage",
+   "pos": [
+    1120,
+    0
+   ],
+   "size": [
+    240,
+    120
+   ],
+   "flags": {},
+   "order": 2,
+   "mode": 0,
+   "properties": {
+    "cnr_id": "comfy-core",
+    "ver": "0.48.0",
+    "Node name for S&R": "PreviewImage"
+   },
+   "inputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "link": 2
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "images",
+     "name": "images",
+     "type": "IMAGE",
+     "links": null
+    }
+   ]
+  }
+ ],
+ "links": [
+  [
+   1,
+   1,
+   0,
+   7,
+   0,
+   "IMAGE"
+  ],
+  [
+   2,
+   7,
+   0,
+   4,
+   0,
+   "IMAGE"
+  ]
+ ],
+ "groups": [],
+ "definitions": {
+  "subgraphs": [
+   {
+    "id": "00000000-0000-4000-8000-0000000000a2",
+    "version": 1,
+    "state": {
+     "lastGroupId": 0,
+     "lastNodeId": 43,
+     "lastLinkId": 305,
+     "lastRerouteId": 0
+    },
+    "revision": 0,
+    "config": {},
+    "name": "Invert and preview",
+    "inputNode": {
+     "id": -10,
+     "bounding": [
+      0,
+      80,
+      120,
+      60
+     ]
+    },
+    "outputNode": {
+     "id": -20,
+     "bounding": [
+      880,
+      80,
+      120,
+      60
+     ]
+    },
+    "inputs": [
+     {
+      "id": "00000000-0000-4000-8000-00000000b000",
+      "name": "image",
+      "type": "IMAGE",
+      "linkIds": [
+       201
+      ],
+      "pos": [
+       100,
+       100
+      ]
+     }
+    ],
+    "outputs": [
+     {
+      "id": "00000000-0000-4000-8000-00000000c000",
+      "name": "IMAGE",
+      "type": "IMAGE",
+      "linkIds": [
+       202
+      ],
+      "pos": [
+       900,
+       100
+      ]
+     }
+    ],
+    "widgets": [],
+    "nodes": [
+     {
+      "id": 31,
+      "type": "ImageInvert",
+      "pos": [
+       280,
+       960
+      ],
+      "size": [
+       240,
+       120
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+       "cnr_id": "comfy-core",
+       "ver": "0.48.0",
+       "Node name for S&R": "ImageInvert"
+      },
+      "inputs": [
+       {
+        "localized_name": "image",
+        "name": "image",
+        "type": "IMAGE",
+        "link": 201
+       }
+      ],
+      "outputs": [
+       {
+        "localized_name": "IMAGE",
+        "name": "IMAGE",
+        "type": "IMAGE",
+        "links": [
+         202,
+         203
+        ]
+       }
+      ]
+     },
+     {
+      "id": 32,
+      "type": "PreviewImage",
+      "pos": [
+       560,
+       960
+      ],
+      "size": [
+       240,
+       120
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {
+       "cnr_id": "comfy-core",
+       "ver": "0.48.0",
+       "Node name for S&R": "PreviewImage"
+      },
+      "inputs": [
+       {
+        "localized_name": "images",
+        "name": "images",
+        "type": "IMAGE",
+        "link": 203
+       }
+      ],
+      "outputs": [
+       {
+        "localized_name": "images",
+        "name": "images",
+        "type": "IMAGE",
+        "links": null
+       }
+      ]
+     }
+    ],
+    "groups": [],
+    "links": [
+     {
+      "id": 202,
+      "origin_id": 31,
+      "origin_slot": 0,
+      "target_id": -20,
+      "target_slot": 0,
+      "type": "IMAGE"
+     },
+     {
+      "id": 203,
+      "origin_id": 31,
+      "origin_slot": 0,
+      "target_id": 32,
+      "target_slot": 0,
+      "type": "IMAGE"
+     },
+     {
+      "id": 201,
+      "origin_id": -10,
+      "origin_slot": 0,
+      "target_id": 31,
+      "target_slot": 0,
+      "type": "IMAGE"
+     }
+    ],
+    "extra": {}
+   },
+   {
+    "id": "00000000-0000-4000-8000-0000000000a3",
+    "version": 1,
+    "state": {
+     "lastGroupId": 0,
+     "lastNodeId": 43,
+     "lastLinkId": 305,
+     "lastRerouteId": 0
+    },
+    "revision": 0,
+    "config": {},
+    "name": "Outer",
+    "inputNode": {
+     "id": -10,
+     "bounding": [
+      0,
+      80,
+      120,
+      60
+     ]
+    },
+    "outputNode": {
+     "id": -20,
+     "bounding": [
+      880,
+      80,
+      120,
+      60
+     ]
+    },
+    "inputs": [
+     {
+      "id": "00000000-0000-4000-8000-00000000b000",
+      "name": "image",
+      "type": "IMAGE",
+      "linkIds": [
+       301
+      ],
+      "pos": [
+       100,
+       100
+      ]
+     }
+    ],
+    "outputs": [
+     {
+      "id": "00000000-0000-4000-8000-00000000c000",
+      "name": "IMAGE",
+      "type": "IMAGE",
+      "linkIds": [
+       304
+      ],
+      "pos": [
+       900,
+       100
+      ]
+     }
+    ],
+    "widgets": [],
+    "nodes": [
+     {
+      "id": 41,
+      "type": "00000000-0000-4000-8000-0000000000a2",
+      "pos": [
+       280,
+       1280
+      ],
+      "size": [
+       240,
+       120
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+       "cnr_id": "comfy-core",
+       "ver": "0.48.0",
+       "previewExposures": [
+        {
+         "name": "$$canvas-image-preview",
+         "sourceNodeId": "32",
+         "sourcePreviewName": "$$canvas-image-preview"
+        }
+       ]
+      },
+      "inputs": [
+       {
+        "name": "image",
+        "type": "IMAGE",
+        "link": 301
+       }
+      ],
+      "outputs": [
+       {
+        "name": "IMAGE",
+        "type": "IMAGE",
+        "links": [
+         302
+        ]
+       }
+      ]
+     },
+     {
+      "id": 42,
+      "type": "00000000-0000-4000-8000-0000000000a2",
+      "pos": [
+       560,
+       1280
+      ],
+      "size": [
+       240,
+       120
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 4,
+      "properties": {
+       "cnr_id": "comfy-core",
+       "ver": "0.48.0",
+       "previewExposures": [
+        {
+         "name": "$$canvas-image-preview",
+         "sourceNodeId": "32",
+         "sourcePreviewName": "$$canvas-image-preview"
+        }
+       ]
+      },
+      "inputs": [
+       {
+        "name": "image",
+        "type": "IMAGE",
+        "link": 302
+       }
+      ],
+      "outputs": [
+       {
+        "name": "IMAGE",
+        "type": "IMAGE",
+        "links": [
+         303
+        ]
+       }
+      ]
+     },
+     {
+      "id": 43,
+      "type": "ImageInvert",
+      "pos": [
+       840,
+       1280
+      ],
+      "size": [
+       240,
+       120
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {
+       "cnr_id": "comfy-core",
+       "ver": "0.48.0",
+       "Node name for S&R": "ImageInvert"
+      },
+      "inputs": [
+       {
+        "localized_name": "image",
+        "name": "image",
+        "type": "IMAGE",
+        "link": 303
+       }
+      ],
+      "outputs": [
+       {
+        "localized_name": "IMAGE",
+        "name": "IMAGE",
+        "type": "IMAGE",
+        "links": [
+         304
+        ]
+       }
+      ]
+     }
+    ],
+    "groups": [],
+    "links": [
+     {
+      "id": 302,
+      "origin_id": 41,
+      "origin_slot": 0,
+      "target_id": 42,
+      "target_slot": 0,
+      "type": "IMAGE"
+     },
+     {
+      "id": 303,
+      "origin_id": 42,
+      "origin_slot": 0,
+      "target_id": 43,
+      "target_slot": 0,
+      "type": "IMAGE"
+     },
+     {
+      "id": 304,
+      "origin_id": 43,
+      "origin_slot": 0,
+      "target_id": -20,
+      "target_slot": 0,
+      "type": "IMAGE"
+     },
+     {
+      "id": 301,
+      "origin_id": -10,
+      "origin_slot": 0,
+      "target_id": 41,
+      "target_slot": 0,
+      "type": "IMAGE"
+     }
+    ],
+    "extra": {}
+   }
+  ]
+ },
+ "config": {},
+ "extra": {
+  "ds": {
+   "scale": 1,
+   "offset": [
+    0,
+    0
+   ]
+  }
+ },
+ "version": 0.4
+}

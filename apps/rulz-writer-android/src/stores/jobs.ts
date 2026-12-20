@@ -11,8 +11,11 @@ import { link } from '../lib/remote'
 // opening a project asks the computer for everything it still holds. For prose jobs the phone also remembers
 // the text it sent, so Accept can tell whether the buffer is still what the result was written for.
 
-type StoredMemo = RunMemo & { at: number }
+/** `folder` is missing in memos saved by older versions of the app. */
+type StoredMemo = RunMemo & { at: number; folder?: string }
 const MEMO_DAYS = 7
+/** A memo of a job the computer no longer lists is dropped once it is this old. */
+const GONE_MEMO_MS = 86_400_000
 
 interface JobsStore {
   jobs: JobMap
@@ -27,7 +30,8 @@ interface JobsStore {
   abort: (id: string) => Promise<void>
   dismiss: (id: string) => Promise<void>
   /** Asks the computer for the jobs it holds for a project (after opening it and after a reconnect). */
-  refresh: (folder: string) => Promise<void>
+  /** Resolves true when the computer answered the listing, false when it could not be asked. */
+  refresh: (folder: string) => Promise<boolean>
   clear: () => void
   memoOf: (id: string) => RunMemo | null
 }
@@ -52,10 +56,13 @@ export const useJobs = create<JobsStore>((set, get) => {
     run: async (req) => {
       try {
         const job = await link.invoke('writing:run', req)
+        // Already finished and dismissed (an interview answer adopted from its event) before this answer came: its
+        // older "preparing" snapshot must not bring it back as a running job.
+        if (get().removedAt[job.id]) return job
         set((s) => ({
           jobs: reduceJobs(s.jobs, { type: 'update', job }),
           receivedAt: { ...s.receivedAt, [job.id]: Date.now() },
-          memos: { ...s.memos, [job.id]: { text: req.text, baseHash: req.baseHash, at: Date.now() } }
+          memos: { ...s.memos, [job.id]: { text: req.text, baseHash: req.baseHash, at: Date.now(), folder: req.folder } }
         }))
         saveMemos()
         return job
@@ -93,8 +100,18 @@ export const useJobs = create<JobsStore>((set, get) => {
       try {
         const jobs = await link.invoke('writing:jobs', folder)
         set((s) => ({ jobs: reduceJobs(s.jobs, { type: 'load', folder, jobs, startedAt, receivedAt: s.receivedAt, removedAt: s.removedAt }) }))
+        // The text a job was sent with is only useful while the computer still holds the job.
+        const listed = new Set(jobs.map((j) => j.id))
+        const old = Date.now() - GONE_MEMO_MS
+        const stale = Object.entries(get().memos).filter(([id, m]) => m.folder === folder && !listed.has(id) && !get().jobs[id] && m.at < old)
+        if (stale.length) {
+          set((s) => ({ memos: Object.fromEntries(Object.entries(s.memos).filter(([id]) => !stale.some(([sid]) => sid === id))) }))
+          saveMemos()
+        }
+        return true
       } catch {
         // The next reconnect asks again.
+        return false
       }
     },
 

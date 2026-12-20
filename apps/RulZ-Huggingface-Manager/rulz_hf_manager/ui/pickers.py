@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime
 from pathlib import Path
@@ -10,12 +11,13 @@ from nicegui import run, ui
 
 from .. import hub
 from ..platform_utils import quick_locations, to_local_path
-from .common import SIZE_FORMAT_JS, fmt_date, notify_error
+from .common import SIZE_FORMAT_JS, KeySelectTable, await_dialog, fmt_date, notify_error
 
 _last_local_dir: Path | None = None
 
 
 _WIN_HIDDEN = 0x2 | 0x4  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+ROW_LIMIT = 5000  # a folder with more entries sends this many rows at a time (the Filter then works on the server)
 
 
 class LatestOnly:
@@ -57,13 +59,15 @@ def _scan(path: Path, folders_only: bool, show_hidden: bool) -> list[dict]:
                 st = entry.stat()
                 if not show_hidden and getattr(st, 'st_file_attributes', 0) & _WIN_HIDDEN:
                     continue
-                rows.append({
+                # Only what the table draws (and 'enter' reads): every row of a big folder goes to the browser.
+                row = {
                     'path': entry.path, 'name': entry.name, 'is_dir': is_dir,
-                    'size': None if is_dir else st.st_size,
                     'modified': fmt_date(datetime.fromtimestamp(st.st_mtime)),
                     'created': fmt_date(datetime.fromtimestamp(c)) if (c := created_time(st)) else '',
-                    'icon': 'folder' if is_dir else 'insert_drive_file',
-                })
+                }
+                if not is_dir:
+                    row['size'] = st.st_size
+                rows.append(row)
             except OSError:
                 continue
     rows.sort(key=lambda r: (not r['is_dir'], r['name'].lower()))
@@ -80,8 +84,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
     title = title or ('Choose a folder' if folders_only else 'Choose files and folders')
     places = await run.io_bound(quick_locations)
     initial = Path(start) if start and await run.io_bound(Path(start).exists) else (_last_local_dir or Path.home())
-    state = {'cwd': initial, 'hidden': False}
+    state: dict = {'cwd': initial, 'hidden': False, 'all': []}
     latest = LatestOnly()
+    filtering = LatestOnly()
 
     with ui.dialog().props('maximized-mobile') as dialog, \
             ui.card().classes('rulz-card w-[980px] max-w-[96vw] h-[82vh] p-0 gap-0 column no-wrap'):
@@ -116,6 +121,8 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                     ui.checkbox('Show hidden', value=False, on_change=set_hidden).classes('text-sm')
                     if not folders_only:
                         ui.label('Tip: tick files and/or folders, then press Select.').classes('text-xs rulz-muted')
+                    note = ui.label().classes('text-xs rulz-muted')
+                    note.set_visibility(False)
                 columns = [
                     {'name': 'name', 'label': 'Name', 'field': 'name', 'align': 'left', 'sortable': True},
                     {'name': 'size', 'label': 'Size', 'field': 'size', 'align': 'right', 'sortable': True,
@@ -123,9 +130,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                     {'name': 'created', 'label': 'Created', 'field': 'created', 'align': 'left', 'sortable': True},
                     {'name': 'modified', 'label': 'Modified', 'field': 'modified', 'align': 'left', 'sortable': True},
                 ]
-                table = ui.table(columns=columns, rows=[], row_key='path',
-                                 selection=None if folders_only else 'multiple',
-                                 pagination={'rowsPerPage': 0}) \
+                table = KeySelectTable(columns=columns, rows=[], row_key='path',
+                                       selection=None if folders_only else 'multiple',
+                                       pagination={'rowsPerPage': 0}) \
                     .props('flat dense virtual-scroll binary-state-sort') \
                     .classes('w-full flex-1 rulz-table rz-fill-table')
                 table.bind_filter_from(search, 'value')
@@ -137,7 +144,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                       <div class="row items-center no-wrap q-gutter-x-sm cursor-pointer rulz-name"
                            @click="() => { let p = $parent; while (p && !(p.$attrs && p.$attrs.onEnter)) p = p.$parent;
                                            if (p) p.$emit('enter', props.row); }">
-                        <q-icon :name="props.row.icon" size="20px" :class="props.row.is_dir ? 'rz-ic-dir' : 'rz-ic-file'"/>
+                        <q-icon :name="props.row.is_dir ? 'folder' : 'insert_drive_file'" size="20px" :class="props.row.is_dir ? 'rz-ic-dir' : 'rz-ic-file'"/>
                         <span>{{ props.row.name }}</span>
                       </div>
                     </q-td>''')
@@ -164,13 +171,57 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             status.text = str(state['cwd'])
             return
         n = len(table.selected)
-        size = sum(r['size'] or 0 for r in table.selected if not r['is_dir'])
+        size = sum(r.get('size') or 0 for r in table.selected if not r['is_dir'])
         dirs = sum(1 for r in table.selected if r['is_dir'])
         status.text = (f'{n} selected' + (f' ({dirs} folder(s))' if dirs else '') +
                        (f', {hub.human_size(size)} in files' if size else '')) if n else 'Nothing selected'
         select_btn.set_enabled(bool(n))
 
     table.on_select(lambda _: update_status())
+
+    def visible_rows() -> list[dict]:
+        """What the table gets: a small folder whole (the table filters it in the browser), a big one filtered here by
+        name, cut to ROW_LIMIT, with a note saying so. Rows already ticked stay in, hidden by the browser's filter."""
+        rows = state['all']
+        if len(rows) <= ROW_LIMIT:
+            note.set_visibility(False)
+            return rows
+        text = (search.value or '').strip().lower()
+        # Like the table's own filter, which also matches the dates it shows, not only the name.
+        hits = [r for r in rows if text in r['name'].lower() or text in (r.get('modified') or '').lower()
+                or text in (r.get('created') or '').lower()] if text else rows
+        # The cut follows the table's sort, so sorting by Size or Modified shows the biggest or newest of the whole
+        # folder, not of the first ROW_LIMIT names. Unsorted: folders first, then by name (as _scan left them).
+        pag = table.pagination if isinstance(table.pagination, dict) else {}
+        if (field := pag.get('sortBy')) in ('name', 'size', 'created', 'modified'):
+            def key(r: dict):
+                v = r.get(field)
+                return (v or -1) if field == 'size' else (v or '').lower() if field == 'name' else (v or '')
+            hits = sorted(hits, key=key, reverse=bool(pag.get('descending')))
+        shown = hits[:ROW_LIMIT]
+        if len(hits) > ROW_LIMIT:
+            note.text = (f'Showing {ROW_LIMIT:,} of {len(hits):,} {"matches" if text else "items"}: '
+                         'type in Filter to narrow them')
+        note.set_visibility(len(hits) > ROW_LIMIT)
+        have = {r['path'] for r in shown}
+        ticked = {r['path'] for r in table.selected} - have
+        return shown + ([r for r in rows if r['path'] in ticked] if ticked else [])
+
+    async def refilter(_=None, wait: float = 0.3) -> None:
+        if len(state['all']) <= ROW_LIMIT:
+            return  # a small folder: the table's own filter and sort do it
+        ticket = filtering.start()
+        await asyncio.sleep(wait)  # while typing
+        if not filtering.is_current(ticket) or dialog.is_deleted:
+            return
+        keep = {r['path'] for r in table.selected}
+        rows = visible_rows()
+        table.update_rows(rows)
+        table.selected[:] = [r for r in rows if r['path'] in keep]
+        update_status()
+
+    search.on_value_change(refilter)
+    table.on_pagination_change(lambda _: refilter(wait=0))  # a sort click: cut the whole folder again in that order
 
     async def go(path: Path) -> None:
         global _last_local_dir
@@ -179,17 +230,21 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             path = path.expanduser()
             rows = await run.io_bound(_scan, path, folders_only, state['hidden'])
         except Exception as e:  # noqa: BLE001
-            if latest.is_current(ticket):  # an older folder's late error must not show over the newer one
+            if latest.is_current(ticket) and not dialog.is_deleted:  # not an older folder's late error, not after close
                 notify_error(e if isinstance(e, str) else str(e))
             return
         if not latest.is_current(ticket):  # a newer go() started while this folder was scanned: drop this result
+            return
+        if dialog.is_deleted:  # the picker was closed while the folder was scanned
             return
         state['cwd'] = path
         _last_local_dir = path
         path_input.value = str(path)
         cls = '' if any(r['created'] for r in rows) else 'hidden'  # Linux keeps no creation date
         table.columns[2]['classes'] = table.columns[2]['headerClasses'] = cls
-        table.update_rows(rows)
+        state['all'] = rows
+        filtering.start()  # a filter waiting on the old folder's rows is dropped
+        table.update_rows(visible_rows())
         update_status()
 
     def finish() -> None:
@@ -199,7 +254,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             dialog.submit([r['path'] for r in table.selected]) if table.selected else None
 
     await go(state['cwd'])
-    return await dialog
+    return await await_dialog(dialog)
 
 
 async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Choose destination folder',
@@ -233,6 +288,8 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
             await show(path)
 
     async def show(folder: str) -> None:
+        if dialog.is_deleted:  # a late click or the first timer after the picker was closed
+            return
         state['ticket'] += 1
         ticket = state['ticket']
         state['folder'] = folder
@@ -251,11 +308,11 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
         try:
             folders = [] if folder in state['virtual'] else await run.io_bound(fs.list_folders, folder)
         except Exception as e:  # noqa: BLE001
-            if ticket != state['ticket']:
+            if ticket != state['ticket'] or dialog.is_deleted:
                 return
             folders = []
             notify_error(e)
-        if ticket != state['ticket']:
+        if ticket != state['ticket'] or dialog.is_deleted:  # a newer show(), or the picker was closed meanwhile
             return
         folders += [v for v in state['virtual'] if hub.join(folder, v.rsplit('/', 1)[-1]) == v and v not in folders
                     and v != folder]
@@ -275,7 +332,7 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
         choose.set_text(f'Choose "{folder or "/ (root)"}"')
 
     await show(state['folder'])
-    return await dialog
+    return await await_dialog(dialog)
 
 
 def _name_error(v: str) -> str | None:

@@ -1,19 +1,23 @@
-import { RotateCcw } from 'lucide-react'
+import { RefreshCw, RotateCcw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { MergeCheck, MergeRecipe, UnetDtype } from '@shared/merge'
 import type { ServerCapabilities } from '@shared/types'
 import { cn } from '../../lib/format'
-import { blockValue, formulaText, groupAverage, groupBlockInputs, validOutputName } from '../../lib/merge'
+import { BLOCK_NODE_FIT, PER_BLOCK_UNAVAILABLE_TEXT, blockValue, formulaText, groupAverage, groupBlockInputs, perBlockState, validOutputName } from '../../lib/merge'
+import { useApp } from '../../stores/app'
 import { useMerge } from '../../stores/merge'
 import { Badge, Button, Card, DebouncedInput, Field, Segmented } from '../ui'
 import { ModelSelect, SliderField } from './controls'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 export function SourcesCard({ caps }: { caps: ServerCapabilities }) {
   const recipe = useMerge((s) => s.recipe)
   const setRecipe = useMerge((s) => s.setRecipe)
+  const refreshCapabilities = useApp((s) => s.refreshCapabilities)
+  const capsError = useApp((s) => s.capabilitiesError)
+  const [refreshing, setRefreshing] = useState(false)
   const list = recipe.kind === 'diffusion' ? caps.diffusionModels : caps.checkpoints
   const bake = recipe.mode === 'bake'
   const loaderMissing = caps.nodes[recipe.kind === 'diffusion' ? 'UNETLoader' : 'CheckpointLoaderSimple'] === false
@@ -21,6 +25,19 @@ export function SourcesCard({ caps }: { caps: ServerCapabilities }) {
   return (
     <Card
       title="Sources"
+      actions={
+        <Button
+          size="sm"
+          disabled={refreshing}
+          onClick={() => {
+            setRefreshing(true)
+            void refreshCapabilities().finally(() => setRefreshing(false))
+          }}
+        >
+          <RefreshCw size={14} className={refreshing ? 'animate-spin' : undefined} />
+          Refresh models
+        </Button>
+      }
       description={
         bake
           ? "The model the LoRAs are baked into. The file comes from the server's model folders."
@@ -59,6 +76,7 @@ export function SourcesCard({ caps }: { caps: ServerCapabilities }) {
             ? 'A diffusion model is the image network alone (models/diffusion_models).'
             : 'A full checkpoint holds the image network, the text encoder and the VAE (models/checkpoints).'}
         </p>
+        {capsError && <p className="text-[13px] break-words text-danger-text">The models could not be refreshed: {capsError}</p>}
         {loaderMissing && <p className="text-[13px] text-danger-text">This server has no loader node for this type of file, so it cannot be merged here.</p>}
         <div className={cn('grid gap-4', bake ? 'lg:grid-cols-1' : recipe.mode === 'addDifference' ? 'lg:grid-cols-3' : 'lg:grid-cols-2')}>
           <Field label={bake ? 'A (model to bake into)' : 'A (base)'}>
@@ -104,16 +122,16 @@ function BlockControls({ check, recipe }: { check: MergeCheck | null; recipe: Me
   const nodes = check?.blockNodes ?? []
   const node = nodes.find((n) => n.node === recipe.blockNode) ?? null
   const groups = useMemo(() => (node ? groupBlockInputs(node.activeInputs) : []), [node])
-  const fits = nodes.filter((n) => n.match !== null && n.match >= 0.9)
+  const state = perBlockState(check)
 
   if (!check) return <p className="text-[13px] text-muted">Choose A and B to see the blocks of this model.</p>
-  if (check.a && !check.a.readable && nodes.length === 0) {
+  if (state === 'unreadable') {
     return <p className="text-[13px] text-muted">Per block needs to read the header of A, which this server does not allow. Use Weighted instead.</p>
   }
-  if (nodes.length === 0 || (check.a?.readable && fits.length === 0)) {
+  if (state === 'unavailable') {
     return (
       <div className="rounded-lg border border-warn/25 bg-warn/10 px-3 py-2 text-[13px] text-warn-text">
-        Per block is not available for this model: no block node on the server fits it well enough. Use Weighted instead.
+        {PER_BLOCK_UNAVAILABLE_TEXT}
       </div>
     )
   }
@@ -139,7 +157,7 @@ function BlockControls({ check, recipe }: { check: MergeCheck | null; recipe: Me
       {node && (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={node.match !== null && node.match >= 0.9 ? 'ok' : 'warn'}>
+            <Badge tone={node.match !== null && node.match >= BLOCK_NODE_FIT ? 'ok' : 'warn'}>
               {node.match === null ? 'Fit with A unknown' : `Fits A: ${Math.round(node.match * 100)}%`}
             </Badge>
             <span className="text-xs text-faint">{node.activeInputs.length} blocks in this model. A block you do not touch uses the share of A below.</span>
