@@ -480,7 +480,8 @@ class MainWindow(QMainWindow):
                 self._notes.append(inc.problem)
             else:
                 self._adding.append([inc, list(inc.paths), 0])
-        self._bring_forward()
+        if not all(inc.background for inc in batch):  # all sent by apps an agent is testing: stay behind
+            self._bring_forward()
         if self._adding:
             self._add_timer.start()
         else:
