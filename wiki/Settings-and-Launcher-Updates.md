@@ -185,6 +185,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.51.0 | Groundwork for **workflows**, which will run several apps one after the other, such as collecting pictures, captioning them and training on them. This version adds the program that will run the steps in the background, also while the launcher is closed. **There is nothing new to see or use yet**: no app has workflow steps so far, and the screens come in a later version. |
 | 1.50.0 | RulZ Workflow to Bucket Helper 0.2.0 runs on Windows instead of inside WSL: setup makes its Python environment in the app folder and needs Python 3.10 or newer, and the Maintenance check looks at that environment instead of asking WSL. See [Workflow to Bucket](Workflow-to-Bucket). |
 | 1.49.0 | **RulZ Studio is now RulZ Render**, and its phone app RulZ Render for Android. Update it like any other app: its shortcuts and the entry in Windows' installed apps get the new name, and your settings and pictures stay. An older launcher does not offer RulZ Render 0.15.0: update the launcher first. |
 | 1.48.1 | Testing without interrupting you, for Send to as well: a send from an app a coding agent is testing is passed on as such, and the app that gets it starts minimized, without taking the focus. Image Preparer and Training Captioner then add what arrived without coming in front of your work. The launcher still asks before every send. A launcher started that way and saved as maximized is maximized again when you first bring it back. |

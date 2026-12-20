@@ -32,7 +32,13 @@ const shared = { '@shared': resolve(__dirname, 'src/shared') }
 
 export default defineConfig({
   main: {
-    resolve: { alias: shared }
+    resolve: { alias: shared },
+    build: {
+      rollupOptions: {
+        // The workflow runner is a program of its own beside the launcher (docs/workflow-runner.md).
+        input: { index: resolve(__dirname, 'src/main/index.ts'), runner: resolve(__dirname, 'src/runner/main.ts') }
+      }
+    }
   },
   preload: {
     resolve: { alias: shared }
