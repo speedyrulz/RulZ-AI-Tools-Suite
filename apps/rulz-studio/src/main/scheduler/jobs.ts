@@ -97,7 +97,7 @@ function readJobsFile(file: string): string | null {
       if (attempt >= 2) {
         throw new Error(
           `jobs.json (${file}) could not be read: ${e instanceof Error ? e.message : String(e)}. ` +
-            'It was left as it is; close whatever holds it and start RulZ Studio again.'
+            'It was left as it is; close whatever holds it and start RulZ Render again.'
         )
       }
       // a short busy wait: this runs once at start, before anything else needs the main process
@@ -126,7 +126,7 @@ function setAside(file: string): void {
   } catch (e) {
     throw new Error(
       `jobs.json (${file}) is damaged and could not be moved aside: ${e instanceof Error ? e.message : String(e)}. ` +
-        'It was left as it is; start RulZ Studio again once it can be moved.'
+        'It was left as it is; start RulZ Render again once it can be moved.'
     )
   }
 }

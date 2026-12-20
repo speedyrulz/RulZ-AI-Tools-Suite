@@ -821,7 +821,7 @@ export function makeFakeWorkflows(): FakeWorkflowEntry[] {
         ok: false,
         reason: 'key',
         problems: [
-          'The node "OpenRouter Vision" has a key typed into its api_key field. Studio never sends or stores a key. Take it out in ComfyUI, save the workflow again and press Refresh.'
+          'The node "OpenRouter Vision" has a key typed into its api_key field. RulZ Render never sends or stores a key. Take it out in ComfyUI, save the workflow again and press Refresh.'
         ]
       }
     }

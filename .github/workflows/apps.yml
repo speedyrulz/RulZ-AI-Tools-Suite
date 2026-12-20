@@ -585,10 +585,10 @@ jobs:
             'trainer-optimizer'  = @{ dir = 'RulZ-AI-Trainer-Optimizer'; name = 'RulZ AI Trainer Optimizer'; kind = 'source' }
             'comfyui-launcher'   = @{ dir = 'RulZ-ComfyUI-Launcher'; name = 'RulZ ComfyUI Launcher'; kind = 'python' }
             'model-merger'       = @{ dir = 'rulz-model-merger'; name = 'RulZ Model Merger'; kind = 'electron' }
-            'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Studio'; kind = 'electron' }
+            'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Render'; kind = 'electron' }
             'coding-agent-android' = @{ dir = 'rulz-coding-agent-android'; name = 'RulZ Coding Agent for Android'; kind = 'android' }
             'writer-android'     = @{ dir = 'rulz-writer-android'; name = 'RulZ Writer for Android'; kind = 'android' }
-            'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Studio for Android'; kind = 'android' }
+            'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Render for Android'; kind = 'android' }
             'workflow-to-bucket' = @{ dir = 'RulZ-Workflow-to-Bucket-Helper'; name = 'RulZ Workflow to Bucket Helper'; kind = 'source' }
             'quantization-optimizer' = @{ dir = 'RulZ-Model-Quantization-Optimizer'; name = 'RulZ Model Quantization Optimizer'; kind = 'source' }
             'comfyui-android-remote' = @{ dir = 'rulz-comfyui-android-remote'; name = 'RulZ ComfyUI Android Remote'; kind = 'gradle-android' }
@@ -701,7 +701,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run android:apk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $apk = switch ($env:APP) { 'writer-android' { 'RulZ-Writer' } 'studio-android' { 'RulZ-Studio' } default { 'RulZ-Agent' } }
+          $apk = switch ($env:APP) { 'writer-android' { 'RulZ-Writer' } 'studio-android' { 'RulZ-Render' } default { 'RulZ-Agent' } }
           New-Item -ItemType Directory -Force ../../out | Out-Null
           Copy-Item android/app/build/outputs/apk/debug/app-debug.apk "../../out/$apk-$env:VERSION.apk"
 

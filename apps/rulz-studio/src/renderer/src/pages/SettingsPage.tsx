@@ -29,7 +29,7 @@ function ServersCard() {
   return (
     <Card
       title="Servers"
-      description="Studio never starts or stops a server. Use RulZ ComfyUI Launcher for that."
+      description="RulZ Render never starts or stops a server. Use RulZ ComfyUI Launcher for that."
       actions={
         <Button size="sm" onClick={() => void refresh()}>
           <RefreshCw size={14} />
@@ -158,7 +158,7 @@ function MemoryCard() {
     <Card title="Memory safety">
       <Field
         label="RAM margin (GiB)"
-        hint="Studio only sends a job that makes a server load a model when this much WSL memory stays free after the load."
+        hint="RulZ Render only sends a job that makes a server load a model when this much WSL memory stays free after the load."
       >
         <NumberInput ariaLabel="RAM margin in GiB" className="w-28" value={margin} min={0} max={256} step={1} onCommit={(v) => void patch({ ramMarginGiB: v })} />
       </Field>
@@ -297,7 +297,7 @@ export function SettingsPage() {
       <PromptHelperCard />
       <PhoneAccessSection />
       <DefaultsCard />
-      <p className="text-xs text-faint tabular-nums">RulZ Studio {version}</p>
+      <p className="text-xs text-faint tabular-nums">RulZ Render {version}</p>
     </div>
   )
 }

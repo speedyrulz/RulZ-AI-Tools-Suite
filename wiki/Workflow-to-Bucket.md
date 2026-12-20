@@ -13,7 +13,7 @@ It runs on Windows and you use it in your browser. A ComfyUI inside WSL works to
 
 ## Recent versions
 
-- **0.2.0** (launcher 1.49.0): runs on Windows instead of inside WSL. Setup makes a Python environment in the app
+- **0.2.0** (launcher 1.50.0): runs on Windows instead of inside WSL. Setup makes a Python environment in the app
   folder, the ComfyUI folder is `C:\ai\ComfyUI` by default, and **Find** lists the ComfyUI folders on this PC,
   including the RulZ ComfyUI Launcher's folders inside WSL. When a coding agent starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself.

@@ -524,6 +524,7 @@ const rulzStudio: AppSpec = {
       id: 'settings',
       label: 'Settings',
       format: 'json',
+      // The data folder keeps the name the app had before it became RulZ Render (0.15.0), so that updates find it.
       place: { base: 'appData', rel: 'RulZ Studio/settings.json' },
       // A missing file means the first start: Studio then adds its default servers, which a created file would skip.
       missing: 'startOnce',
@@ -534,7 +535,7 @@ const rulzStudio: AppSpec = {
         auto('promptHelper.url', { t: 'url', max: 300 }, 'Prompt helper address'),
         auto('promptHelper.model', text(300), 'Prompt helper model', { emptyOk: true }),
         ask('phoneEnabled', BOOL, 'Phone access',
-          'Opens Studio to your phone, and to any device that has the pairing code, on your private network.'),
+          'Opens RulZ Render to your phone, and to any device that has the pairing code, on your private network.'),
         ask('phonePort', int(1024, 65535), 'Port for phone access', WARN_PORT)
       ],
       collections: [studioServers],

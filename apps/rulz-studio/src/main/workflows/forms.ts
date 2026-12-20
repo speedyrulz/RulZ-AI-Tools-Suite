@@ -56,7 +56,7 @@ export function cleanLayout(v: unknown, fields: WorkflowField[] | undefined): Wo
   for (const [id, label] of isRecord(v.labels) ? Object.entries(v.labels).slice(0, FIELDS_MAX) : []) {
     if (!known(id) || typeof label !== 'string') continue
     const text = label.replace(/\s+/g, ' ').trim().slice(0, WORKFLOW_LABEL_MAX).trim()
-    if (looksLikeKey(label)) throw new Error('One of the names looks like an API key. Studio never stores keys: remove it.')
+    if (looksLikeKey(label)) throw new Error('One of the names looks like an API key. RulZ Render never stores keys: remove it.')
     if (text) labels.set(id, text)
   }
   layout.labels = Object.fromEntries(labels)

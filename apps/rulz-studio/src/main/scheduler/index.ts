@@ -202,7 +202,7 @@ const MAX_RESENDS = 3
 const LORA_FALLBACK_GIB = 2
 /** Where the inputs go in a server's input folder (inputUploadName() names them 'rulz-studio/<sha>.png'). */
 const UPLOAD_SUBFOLDER = 'rulz-studio'
-const INPUT_GONE = "The picture to edit is gone from Studio's input folder"
+const INPUT_GONE = "The picture to edit is gone from RulZ Render's input folder"
 const WORKFLOW_LOST = 'This job has lost its workflow. Run it again from the Workflows page.'
 const WORKFLOW_ONLY_FORM = 'A workflow can only be run from its own form on the Workflows page.'
 const ON_OWN_CARD = 'You can run it again on your own card.'
@@ -391,7 +391,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       return true
     } catch (e) {
       lastSaveError = errMsg(e)
-      console.warn(`RulZ Studio: could not save jobs.json: ${lastSaveError}`)
+      console.warn(`RulZ Render: could not save jobs.json: ${lastSaveError}`)
       return false
     }
   }
@@ -402,7 +402,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     try {
       deps.rental?.jobsChanged()
     } catch (e) {
-      console.warn(`RulZ Studio: telling the rental about the jobs failed: ${errMsg(e)}`)
+      console.warn(`RulZ Render: telling the rental about the jobs failed: ${errMsg(e)}`)
     }
   }
 
@@ -1639,7 +1639,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const silent = own?.serverId !== undefined && !answers(own.serverId) ? `, on ${serverInfo(own.serverId).name}, which does not answer: cancel that job to go on` : ''
       return `${name}: a workflow that must run alone is on this machine${silent}`
     }
-    if (alone && (others.length > 0 || stopping.length > 0)) return `${name}: other Studio jobs are on this machine, and this workflow must run alone (${alone})`
+    if (alone && (others.length > 0 || stopping.length > 0)) return `${name}: other RulZ Render jobs are on this machine, and this workflow must run alone (${alone})`
     return undefined
   }
 
@@ -1923,7 +1923,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       // a poll that began during the upload has a snapshot from before the POST: it must not count a miss
       queuedSeq.set(job.id, ++dispatchSeq)
       await post(job, rt, built, plan)
-    })().catch((e) => console.warn(`RulZ Studio: sending ${job.id} failed: ${errMsg(e)}`))
+    })().catch((e) => console.warn(`RulZ Render: sending ${job.id} failed: ${errMsg(e)}`))
     running.add(p) // stop() waits for it (bounded)
     void p.finally(() => running.delete(p))
   }
@@ -2056,7 +2056,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       if (uploaded.get(serverId)?.has(sha)) continue
       const store = deps.inputs
       if (!store) {
-        finish(job, 'failed', "Studio's input folder is not available, so the picture to edit cannot be sent")
+        finish(job, 'failed', "RulZ Render's input folder is not available, so the picture to edit cannot be sent")
         return false
       }
       let bytes: Uint8Array | null
@@ -2146,7 +2146,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       try {
         await tryDispatch(job, servers)
       } catch (e) {
-        console.warn(`RulZ Studio: dispatch of ${job.id} failed: ${errMsg(e)}`)
+        console.warn(`RulZ Render: dispatch of ${job.id} failed: ${errMsg(e)}`)
       }
     }
   }
@@ -2203,7 +2203,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (!plan) return // the dispatch fails the job with its own message
     const refs = plan.refs() // also refuses a missing picture or mask
     if (refs.length === 0) return
-    if (!deps.inputs) throw new Error("Studio's input folder is not available, so the picture to edit cannot be sent")
+    if (!deps.inputs) throw new Error("RulZ Render's input folder is not available, so the picture to edit cannot be sent")
     for (const ref of refs) if (!deps.inputs.info(ref)) throw new Error(INPUT_GONE)
   }
 
@@ -2301,7 +2301,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       saveNow()
       syncServers()
     } catch (e) {
-      console.warn(`RulZ Studio: after queueing a test: ${errMsg(e)}`)
+      console.warn(`RulZ Render: after queueing a test: ${errMsg(e)}`)
     }
     void dispatch().catch(() => undefined)
     return { batchId, jobIds }
@@ -2362,7 +2362,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       try {
         await deps.library.rebuild()
       } catch (e) {
-        console.warn(`RulZ Studio: library rebuild at start failed: ${errMsg(e)}`)
+        console.warn(`RulZ Render: library rebuild at start failed: ${errMsg(e)}`)
       }
     }
     jobs = saved.jobs
