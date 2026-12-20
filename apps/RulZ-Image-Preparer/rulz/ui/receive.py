@@ -57,7 +57,8 @@ def incoming_from(arrival: rulz_sendto.Arrival, list_folder: Callable[[Path], li
         folder = Path(request.paths[0])
         found = sorted(list_folder(folder))
         if not found and _unreadable(folder):  # the listing says "nothing" for a folder it could not open, too
-            return Incoming(who, problem=f"The folder {who} sent could not be read: {folder}")
+            return Incoming(who, problem=f"The folder {who} sent could not be read: {folder}",
+                            background=request.background)
         return Incoming(who, found, {}, arrival.missing, None, True, request.background)
     paths: list[Path] = []
     unopenable: dict[str, int] = {}

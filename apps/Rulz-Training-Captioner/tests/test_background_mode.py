@@ -21,15 +21,18 @@ def test_unset_is_off(monkeypatch):
     assert background_mode() is False
 
 
-def test_bring_forward_does_nothing_in_background_mode(monkeypatch):
+def test_bring_forward_is_decided_by_the_hand_over_not_by_this_copys_setting(monkeypatch):
+    # A copy the launcher started for an agent's test has RULZ_BACKGROUND; a send of the user's own (no `background` in
+    # the hand-over) must still bring it forward. Hand-overs that say `background` never call this.
     from types import SimpleNamespace
 
+    from captioner import main_window
     from captioner.main_window import MainWindow
 
-    def boom(*a, **k):
-        raise AssertionError("the window must not be raised or shown")
-
-    fake = SimpleNamespace(isMinimized=boom, show=boom, raise_=boom, activateWindow=boom, windowState=boom,
-                           setWindowState=boom)
+    done = []
+    fake = SimpleNamespace(isMinimized=lambda: False, show=lambda: done.append("show"),
+                           raise_=lambda: done.append("raise"), activateWindow=lambda: done.append("activate"))
     monkeypatch.setenv("RULZ_BACKGROUND", "1")
+    monkeypatch.setattr(main_window.QApplication, "alert", lambda *a: None)
     MainWindow._bring_forward(fake)
+    assert done == ["show", "raise", "activate"]

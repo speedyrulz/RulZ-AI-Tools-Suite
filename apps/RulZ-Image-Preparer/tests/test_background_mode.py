@@ -23,17 +23,29 @@ class BackgroundModeTests(unittest.TestCase):
             os.environ.pop("RULZ_BACKGROUND", None)
             self.assertIs(background_mode(), False)
 
-    def test_bring_forward_does_nothing_in_background_mode(self):
+    def test_bring_forward_is_decided_by_the_hand_over_not_by_this_copys_setting(self):
+        # A copy the launcher started for an agent's test has RULZ_BACKGROUND; a send of the user's own (no `background`
+        # in the hand-over) must still bring it forward. Hand-overs that say `background` never call this.
         from rulz.ui.main_window import MainWindow
 
-        def boom(*a, **k):
-            raise AssertionError("the window must not be raised or shown")
-
-        fake = SimpleNamespace(isMinimized=boom, show=boom, raise_=boom, activateWindow=boom, windowState=boom,
-                               setWindowState=boom)
-        with mock.patch.dict(os.environ, {"RULZ_BACKGROUND": "1"}):
+        done = []
+        fake = SimpleNamespace(isMinimized=lambda: False, show=lambda: done.append("show"),
+                               raise_=lambda: done.append("raise"), activateWindow=lambda: done.append("activate"))
+        with mock.patch.dict(os.environ, {"RULZ_BACKGROUND": "1"}), \
+                mock.patch("PySide6.QtWidgets.QApplication.alert", lambda *a: None):
             MainWindow._bring_forward(fake)
+        self.assertEqual(done, ["show", "raise", "activate"])
 
+
+    def test_a_background_folder_that_cannot_be_read_keeps_the_flag(self):
+        from rulz import rulz_sendto
+        from rulz.ui import receive
+
+        request = rulz_sendto.Request("image-organizer", "image-preparer", "folder", ("F:\\no\\such\\folder",), 1,
+                                      None, True)
+        inc = receive.incoming_from(rulz_sendto.Arrival("image-organizer", request), lambda folder: [])
+        self.assertTrue(inc.problem)
+        self.assertIs(inc.background, True)  # the problem is shown without the window coming forward
 
 if __name__ == "__main__":
     unittest.main()
