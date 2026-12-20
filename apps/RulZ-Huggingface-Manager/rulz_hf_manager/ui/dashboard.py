@@ -5,11 +5,13 @@ from __future__ import annotations
 from nicegui import run, ui
 
 from .. import config, hub, vast
-from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_ago, fmt_date, frame, notify_error, replace_rows
+from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_ago, fmt_date, frame, notify_error, on_switch, \
+    replace_rows
 from .repo_actions import create_dialog, delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
 
 _last_namespace: str | None = None
+_carry: dict = {}  # the type and the filter, kept over the reload that switches the look (once)
 
 
 @ui.page('/')
@@ -17,9 +19,10 @@ async def dashboard_page() -> None:
     settings = config.get()
     state: dict = {'rows': [], 'namespaces': [], 'ident': None}
 
-    with frame('hub'):
+    with frame('hub') as look:
+        new = look.new
         welcome = ui.column().classes('w-full')
-        with ui.card().classes('rulz-card w-full p-4 gap-3'):
+        with ui.card().classes('rulz-card w-full p-4 gap-3') as hub_card:
             with ui.row().classes('w-full items-center gap-3'):
                 ns_select = ui.select([], label='Namespace', with_input=True, new_value_mode='add-unique') \
                     .props('outlined dense').classes('w-64')
@@ -30,7 +33,7 @@ async def dashboard_page() -> None:
                 with search.add_slot('prepend'):
                     ui.icon('filter_list')
                 ui.space()
-                ui.button(icon='refresh', on_click=lambda: load()).props('flat round').tooltip('Refresh')
+                refresh_btn = ui.button(icon='refresh', on_click=lambda: load()).props('flat round').tooltip('Refresh')
                 with ui.button('To vast.ai', icon='cloud_upload').props('flat no-caps') as vast_btn:
                     with ui.menu().props('auto-close'):
                         ui.menu_item('Send the ticked repos to my vast.ai instance...',
@@ -43,6 +46,28 @@ async def dashboard_page() -> None:
             stats = ui.row().classes('w-full gap-3')
 
         shortcuts = ui.row().classes('w-full gap-2 items-center')
+        if new:  # the new look: a page header with the namespace, the totals and the actions; the types as chips
+            head, head_line, totals, actions = look.frame.head_parts('My Hub')
+            head.move(target_index=0)
+            ns_select.move(head_line, target_index=0)
+            ns_select.props(remove='dense')  # a dense select you can type in crowds its label at 48px
+            vast_btn.move(actions)
+            new_btn.move(actions)
+            with actions:
+                with ui.button(color=None).props('flat aria-label="More"').classes('rz-icon-btn'):
+                    ui.icon('more_horiz')
+                    ui.tooltip('More')
+                    with ui.menu().props('auto-close'):
+                        ui.menu_item('Refresh', on_click=lambda: load())
+            refresh_btn.delete()
+            filter_row = ui.element('div').classes('rz-filter-row')
+            filter_row.move(target_index=1)
+            kind_toggle.move(filter_row)
+            kind_toggle.classes('rz-type-chips').props(remove='rounded unelevated')
+            search.move(filter_row)
+            welcome.move(target_index=1)
+            hub_card.delete()
+            shortcuts.classes('rz-phone-only')
 
         columns = [
             {'name': 'name', 'label': 'Name', 'field': 'id', 'align': 'left', 'sortable': True},
@@ -145,6 +170,9 @@ async def dashboard_page() -> None:
         rows = [to_row(r) for r in state['rows'] if kind == 'all' or r.kind == kind]
         replace_rows(table, rows, keep_selection=keep_selection)  # a favorite toggled must not untick the repos
         update_vast_btn()
+        if new:
+            show_counts()
+            return
         stats.clear()
         with stats:
             for k in hub.KINDS:
@@ -160,6 +188,22 @@ async def dashboard_page() -> None:
                         ui.label(hub.human_size(total) if total else '-').classes('rz-stat-sub')
 
     kind_toggle.on_value_change(apply_filter)
+
+    def show_counts() -> None:
+        """The new look: the totals under the title and a count on each type chip."""
+        counts = {k: sum(1 for r in state['rows'] if r.kind == k) for k in hub.KINDS}
+        size = sum(r.size or 0 for r in state['rows'])
+        bits = [f'{n} {hub.KIND_LABEL[k].lower()}{"s" if n != 1 else ""}' for k, n in counts.items() if n]
+        totals.set_text(' · '.join(bits + ([hub.human_size(size)] if size else [])) if bits else 'Nothing here yet')
+        totals.set_visibility(True)
+        options = {'all': f'All {len(state["rows"])}'}
+        options.update({k: f'{hub.KIND_LABEL[k]}s {counts[k]}' for k in hub.KINDS})
+        kind_toggle.set_options(options, value=kind_toggle.value)
+
+    def keep_view() -> None:
+        _carry.clear()
+        _carry.update(kind=kind_toggle.value, filter=search.value or '')
+    on_switch(keep_view)
 
     def render_shortcuts() -> None:
         shortcuts.clear()
@@ -239,6 +283,12 @@ async def dashboard_page() -> None:
 
     async def init() -> None:
         render_shortcuts()
+        if _carry:  # the page was reloaded to switch the look: the same type and filter
+            kept = dict(_carry)
+            _carry.clear()
+            if kept.get('kind') in kind_toggle.options:
+                kind_toggle.set_value(kept['kind'])
+            search.set_value(kept.get('filter') or None)
         try:
             ident = await run.io_bound(hub.whoami)
         except Exception as e:  # noqa: BLE001
@@ -257,7 +307,8 @@ async def dashboard_page() -> None:
                         ui.label('Welcome to RulZ Huggingface Manager').classes('rz-page-title')
                     ui.label('Add your Hugging Face access token to see and manage your own models, datasets, '
                              'spaces and buckets. Without a token you can still browse public repos: type a '
-                             'username in "Namespace" or paste any repo link in the search box at the top.')
+                             'username in "Namespace" or paste any repo link in '
+                             + ('"Open a repo or URL" in the rail.' if new else 'the search box at the top.'))
                     with ui.row().classes('gap-2 mt-2'):
                         ui.button('Add my token', icon='key', on_click=lambda: ui.navigate.to('/settings'))
                         ui.button('Get a token on huggingface.co', icon='open_in_new',

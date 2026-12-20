@@ -324,9 +324,14 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
     def current_url(folder: str | None = None) -> str:
         return browse_url(kind, repo_id, state['folder'] if folder is None else folder, fs.revision)
 
-    with frame('browse'):
+    with frame('browse', repo=(kind, repo_id)) as look:
+        new = look.new
+        if new:  # the new look: the way back to My Hub above the page's header
+            with ui.link(target='/').classes('rz-back').props('aria-label="Back to My Hub"'):
+                ui.icon('arrow_back')
+                ui.label('My Hub')
         # ---------------------------------------------------------------- header card
-        with ui.card().classes('rulz-card w-full p-4 gap-2'):
+        with ui.card().classes('rulz-card w-full p-4 gap-2' + (' rz-repo-head' if new else '')):
             # Wrapping row: on narrow windows the action buttons drop below the title instead of overlapping it.
             with ui.row().classes('w-full items-center gap-3'):
                 with ui.row().classes('items-center gap-3 no-wrap min-w-0 flex-1').style('flex-basis: 320px'):
@@ -436,6 +441,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                         delete_btn = ui.button('Delete', icon='delete_outline',
                                                on_click=lambda: once.run('delete', delete_selected)) \
                             .props('flat no-caps color=negative')
+                        sel_count = None
+                        if new:  # the new look: the actions on ticked files show only while files are ticked
+                            with ui.element('div').classes('rz-sel-group') as sel_group:
+                                sel_count = ui.label('').classes('rz-sel-count')
+                            for b in (rename_btn, move_btn, copy_btn, copy_to_btn, delete_btn):
+                                b.move(sel_group)
+                            sel_group.set_visibility(False)
                         ui.space()
                         search = ui.input(placeholder='Filter...').props('dense outlined clearable').classes('w-48')
                         with search.add_slot('prepend'):
@@ -531,6 +543,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         for b in (move_btn, copy_btn, copy_to_btn, delete_btn):
             b.set_enabled(n > 0)
         rename_btn.set_enabled(n == 1)
+        if sel_count is not None:
+            sel_group.set_visibility(n > 0)
+            sel_count.set_text(f'{n} ticked')
         dl_btn.set_text(f'Download ({n})' if n else 'Download all here')
         total = sum(r.get('size') or 0 for r in table.rows if not r['is_dir'])
         sel_size = sum(r.get('size') or 0 for r in table.selected if not r['is_dir'])
