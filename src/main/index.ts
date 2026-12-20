@@ -23,7 +23,7 @@ import type { SendQuestion } from '@shared/sendTo'
 import { SETTINGS_SPEC } from '@shared/settingsSpec'
 import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
-import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
+import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { createKeyStores } from './keys'
@@ -123,17 +123,8 @@ function createWindow(theme: ThemeName, start: StartBounds): BrowserWindow {
       sandbox: true
     }
   })
-  win.once('ready-to-show', () => {
-    // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
-    if (isBackgroundMode()) {
-      win.minimize()
-      return
-    }
-    if (start.maximized) win.maximize()
-    win.show()
-    // The user types to search right after start.
-    win.focus()
-  })
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => showAtStart(win, { background: isBackgroundMode(), maximized: start.maximized }))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
