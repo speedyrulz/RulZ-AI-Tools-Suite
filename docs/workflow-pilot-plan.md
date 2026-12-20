@@ -229,9 +229,8 @@ start the runner checks free disk space.
 ## Each step
 
 **Collect** (`crawl`, in `crawler_app`). Starts the Crawler's own server hidden, on free ports and on the chosen card only,
-drives it through the web API it has today, exports the result and ends what it started. To settle first in stage 2:
-whether a second copy may share the Crawler's data folder when the app is already open. If not, the step waits for it
-to be closed. Uses the sign-in only if the user ticked it.
+drives it through the web API it has today, exports the result and ends what it started. Settled in stage 2: no second server
+is needed, the Crawler's own classes run inside the command (`workflow-steps.md`), also while the app is open. Uses the sign-in only if the user ticked it.
 Whether `robots.txt` is followed is shown in the step's card, with the Crawler's own setting as it is. A run that pauses
 because the model server is gone is restarted once, then fails.
 
@@ -253,6 +252,8 @@ fewer than 15 pictures is `stop`; more than 5% flagged captions is `look`.
 **Train** (`train`, in `rulztrainer`). Takes the saved config, replaces only the dataset folder, the job name and the
 trigger word, and has the Trainer validate it before anything else starts, at the workflow's start and not hours later.
 
+- **Changed in stage 2**: on this PC the command starts the training itself; why and how is in `workflow-steps.md`. The two points
+  that follow are the first idea, kept for the record.
 - On this PC: the run goes through the Trainer's own queue, so it is in **Runs** like any other. The order matters: first
   start the WebUI hidden if it is not running and wait until it is up, then add the run. The other way round the WebUI
   pauses the queue.

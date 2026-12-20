@@ -48,7 +48,7 @@ the prefix `@rulz-job `. Everything else goes to the log.
 
 | Event | Fields | Meaning |
 | --- | --- | --- |
-| `options` | `lists`: name -> list of `{ "name", "value" }` | `value` is the whole content, not a reference to it |
+| `options` | `lists`: name -> list of `{ "name", "value" }` | `value` is the whole content, not a reference to it. May be printed several times: lists with the same name are joined |
 | `check` | `contract`, `version`, `problems` (list of `{ "code", "message" }`), `needs` `{ "vramMb", "diskMb" }` | No problems: the step can run. `needs` may be 0, never missing |
 | `progress` | `text`, optional `done` and `total`, optional `secondsLeft` | What it is doing now |
 | `item` | `id`, `state` (`done` or `left-out`), `file` when done, `reason` when left out | One picture, save or test picture is ready |
@@ -117,7 +117,7 @@ UTF-8 JSON, at most 8 MB, written by the runner.
 
 | Kind | Settings |
 | --- | --- |
-| `crawl` | `source`: `{ "website": "https://..." }` or `{ "folder": "D:\\..." }`; `keep` (own words, empty for all); `most` 1 to 5000; `signIn` true or false |
+| `crawl` | `source`: `{ "website": "https://..." }` or `{ "folder": "D:\\..." }`; `keep` (own words, empty for all); `most` 1 to 5000, the pictures that are *kept*; `signIn` true or false |
 | `prepare` | `cropAround` (empty for the whole picture); `notFound`: `leave-out` or `keep-whole`; `cleanUp`: `none`, `light` or `strong` |
 | `caption` | `prompt` (from `options`); `trigger` |
 | `dataset-check` | `fewest` 1 to 5000; `flaggedPercent` 0 to 100; `trigger` |
@@ -143,9 +143,11 @@ pictures, other corrections or other settings need a new folder. Only `where` ma
 | `job.lock` | command | Held open and locked while it runs. A second command waits 60 seconds for it, then ends with `busy` |
 | `result.json` | command | Written last, right before `done` |
 | `STOP` | runner | Asks for an end |
+| `.work` | command | A private folder for half-done work that Resume needs. Gone once the step is finished |
 
 - Every file is written as `<name>.part` beside its place and then renamed. `items.jsonl` is the exception: lines are
-  added, and a last line that is cut off is ignored.
+  added, and a last line that is cut off is ignored. Of two lines with the same id the last one counts (a caption that was
+  written again).
 - Files are copies, never links: a later program that changes one must not change the input too.
 - Results are only written here. What an app keeps for its own jobs today (the Trainer's run folder, the Crawler's
   history, logs, caches) stays where it is.
@@ -175,7 +177,7 @@ picture it was made from, or `null`.
 - **Every item of the input appears**, done or left out with a reason. Nothing disappears silently. Items in `leaveOut`
   have the reason `left out by you`.
 - `summary` per kind: `dataset-check` has `verdict` (`ok`, `look` or `stop`) and `reasons`. `train` has `best`, the id of the
-  best save, or `null`. `lora-test` has `best` with `save`, `strength` and `score`, or `null` without reference photos, and its
+  best save, or `null`, and `config`, the `file` and `sha256` of the settings it was trained with, for the test. `lora-test` has `best` with `save`, `strength` and `score`, or `null` without reference photos, and its
   items have `save`, `strength` (0 for "without") and `prompt`. `rental-end` has `rentals`, each with `key`, `state` and `missing`,
   the files that are only on the machine. The
   other kinds have `{}`.
@@ -222,7 +224,7 @@ only news and may have been missed.
 ```
 
 1. **Before** anything is started, the command writes `job.json` with a new random start key (`rulz-flow-` and 16 hex
-   digits) and the state `asked`. The key becomes part of the job itself, such as the queue entry of the Trainer. A rental
+   digits) and the state `asked`. The key becomes part of the job itself, such as a file in the folder of the training run. A rental
    keeps the label format of its app, which the app's own rules depend on; `job.json` ties that label to the key, also before
    the rent.
 2. When the job is seen it becomes `started`, at its end `ended`. `asked` and `started` are an **open** job.
