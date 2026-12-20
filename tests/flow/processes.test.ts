@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { JobFile } from '@shared/flow/contract'
 import type { ActItem } from '@shared/running'
-import { endTree, familyOf, findRoot, parseList, planEnd, type Proc, type Root } from '../../src/runner/processes'
+import { aliveOf, endTree, familyOf, findRoot, parseList, planEnd, remainsOf, type Proc, type Root } from '../../src/runner/processes'
 
 const T0 = Date.parse('2026-12-20T10:00:00.000Z')
 /** A program that started `s` seconds after T0. */
@@ -83,6 +83,45 @@ describe('which programs of a command are ended', () => {
     expect(findRoot(all, root(starter, { startedAt: T0 + 1900, startedBy: T0 + 1950 }))).toBe(starter)
   })
 
+  it('is unsure about one whose start time in job.json is a little off, and ends nothing then', () => {
+    const off = (ms: number): JobFile['programs'] => [{ pid: 12, startedAt: T0 + 2000 + ms, exe: 'x.exe' }]
+    for (const ms of [1500, -1500, 59_000]) {
+      const plan = planEnd(all, [root(starter)], off(ms))
+      expect([plan.unsure, plan.end.some((p) => p.pid === 12)], String(ms)).toEqual([true, false])
+    }
+    expect(planEnd(all, [root(starter)], off(900)).unsure).toBe(false)
+    expect(ended(all, [root(starter)], off(61_000))).toContain(12)
+    // (the same id elsewhere on the PC is no doubt about this command)
+    expect(planEnd([...all, proc(40, 1, 9)], [root(starter)], [{ pid: 40, startedAt: T0 + 12_000, exe: 'x.exe' }])).toMatchObject({ unsure: false })
+  })
+
+  it('believes a saved command only with its command line and a short start', () => {
+    const pids = (list: Proc[], ...saved: Root[]): number[] => aliveOf(list, saved).map((r) => r.pid)
+    expect(pids(all, root(starter))).toEqual([10, 11, 12, 13])
+    const strange = all.map((p) => ({ ...p, marked: false }))
+    expect(pids(strange, root(starter))).toEqual([])
+    expect(pids(all, root(starter, { startedAt: T0 - 60_000 }))).toEqual([])
+    expect(pids(all, root(starter, { startedBy: T0 }))).toEqual([])
+    // a helper has no command line to know it by: only when it hangs from the command
+    expect(pids([helper, deeper], root(starter, { endedAt: T0 + 9000 }), root(helper, { own: false }))).toEqual([])
+    // the real Python alone still is the command
+    expect(pids([python, helper], root(starter), root(python))).toEqual([11, 12])
+  })
+
+  it('tells what may still run of a saved command, and when nothing does', () => {
+    const saved = [root(starter, { endedAt: T0 + 9000 }), root(helper, { own: false, endedAt: T0 + 9000 })]
+    expect(remainsOf([other, helper], saved, [])).toEqual({ over: false, names: ['p12.exe, process 12'] })
+    expect(remainsOf([other, helper], saved, job(helper))).toEqual({ over: true, names: [] })
+    expect(remainsOf([other], saved, [])).toEqual({ over: true, names: [] })
+    // after a restart of the PC the ids are others'
+    expect(remainsOf([proc(10, 1, 90_000), proc(12, 1, 90_000)], saved, [])).toEqual({ over: true, names: [] })
+    // not the command's command line, so not the command, whatever the file says
+    expect(remainsOf([{ ...starter, marked: false }], [root(starter)], [])).toEqual({ over: true, names: [] })
+    expect(remainsOf([{ ...starter, marked: false, path: '' }], [root(starter)], []).over).toBe(false)
+    // the command line of this step, though nobody wrote it down
+    expect(remainsOf([proc(70, 1, 5, { marked: true })], saved, [])).toEqual({ over: false, names: ['p70.exe, process 70'] })
+  })
+
   it('remembers the family of a command', () => {
     expect(familyOf(all, root(starter)).map((r) => [r.pid, r.own])).toEqual([[11, true], [12, false], [13, false]])
   })
@@ -110,21 +149,23 @@ describe('ending them', () => {
     let all = [starter, child]
     // the child starts one more just before it ends
     const t = pc(() => all, () => (all = all.includes(child) ? [proc(12, 11, 30)] : []))
-    expect(await endTree([root(starter)], [], () => 'none', t)).toBe(true)
+    const { clean, known } = await endTree([root(starter)], [], () => 'none', t)
+    expect(clean).toBe(true)
+    expect(known.map((r) => [r.pid, r.own, r.endedAt])).toEqual([[10, true, T0 + 60_000], [11, false, T0 + 60_000], [12, false, T0 + 60_000]])
     expect(t.asked[0]).toEqual([starter, child].map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode: 'kill' })))
     expect(t.asked[1].map((i) => i.pid)).toEqual([12])
   })
 
   it('ends nothing without a listing or with an unreadable job.json', async () => {
     const blind = pc(() => null)
-    expect(await endTree([root(starter)], [], () => 'none', blind)).toBe(false)
+    expect(await endTree([root(starter)], [], () => 'none', blind)).toMatchObject({ clean: false })
     const damaged = pc(() => [starter, child])
-    expect(await endTree([root(starter)], [], () => 'damaged', damaged)).toBe(false)
+    expect(await endTree([root(starter)], [], () => 'damaged', damaged)).toMatchObject({ clean: false })
     expect([blind.asked, damaged.asked]).toEqual([[], []])
   })
 
   it('says so when one does not end', async () => {
-    expect(await endTree([root(starter)], [], () => 'none', pc(() => [starter]))).toBe(false)
+    expect(await endTree([root(starter)], [], () => 'none', pc(() => [starter]))).toMatchObject({ clean: false, known: [{ pid: 10 }] })
   })
 })
 

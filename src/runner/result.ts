@@ -64,6 +64,8 @@ export async function checkResult(q: ResultQuestion): Promise<JobResult | string
     const lost = before.items.filter((i) => i.state === 'done' && !seen.has(i.id)).length
     if (lost) return `The step says nothing about ${lost} of the pictures it was given.`
     if (result.items.some((i) => !known.has(i.from ?? ''))) return 'The result names a picture that the step was not given.'
+    const given = new Set(before.items.filter((i) => i.state === 'done').map((i) => i.id))
+    if (done.some((i) => !given.has(i.from ?? ''))) return 'The step used a picture that the step before had left out.'
     const unticked = new Set(q.leaveOut)
     if (done.some((i) => unticked.has(i.from ?? ''))) return 'The step used a picture that you left out.'
   }

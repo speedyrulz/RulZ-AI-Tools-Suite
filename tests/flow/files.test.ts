@@ -41,6 +41,13 @@ describe('files', () => {
     expect(readJson(join(dir, 'state.json'))).toEqual({ old: 1 })
   })
 
+  it('a log that cannot be written stops nothing', () => {
+    mkdirSync(join(dir, 'x.log'))
+    expect(() => logFile(join(dir, 'x.log'))('line')).not.toThrow()
+    expect(() => logFile(join(dir, 'none', 'x.log'))('line')).not.toThrow()
+    expect(() => logFile('\0')('line')).not.toThrow()
+  })
+
   it('a log that is full keeps its newest lines', () => {
     const file = join(dir, 'x.log')
     let log = logFile(file, 1000)
@@ -93,6 +100,8 @@ describe('the result of a step', () => {
     expect(await ask([item('1', { from: '1' })])).toMatch(/says nothing about 1 of the pictures/)
     expect(await ask([item('1', { from: '1' }), item('2', { from: '2' }), item('9', { from: '9' })])).toMatch(/was not given/)
     expect(await ask([item('1', { from: '1' }), item('2', { from: '2' })], ['2'])).toMatch(/you left out/)
+    expect(await ask([item('1', { from: '1' }), item('2', { from: '2' }), { id: '3', state: 'left-out', from: '3', reason: 'x' }])).toMatchObject({ kind: 'prepare' })
+    expect(await ask([item('1', { from: '1' }), item('2', { from: '2' }), item('3', { from: '3' })])).toMatch(/the step before had left out/)
   })
 
   it('never reads a file outside the folder: not by its name, and not through a link', async () => {

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -78,10 +79,14 @@ describe.runIf(win)('a real command', () => {
   })
 
   it('has ended when its program has, also while something it left holds its output open', async () => {
-    const { c } = start(...runArgs({ crash: 'start', child: true }))
+    const { c, said, events } = start(...runArgs({ crash: 'start', child: true }))
     const end = await Promise.race([c.ended, sleep(15_000)])
     expect(end).toMatchObject({ code: 1 })
     expect(alive(lines('started.jsonl')[0].pid as number)).toBe(true)
+    // it goes on printing, but speaks for the command no more
+    const [told, printed] = [events.length, said.length]
+    await until(() => said.length > printed + 2)
+    expect(events).toHaveLength(told)
   }, 20_000)
 
   it('says when it cannot be started', async () => {
@@ -100,7 +105,7 @@ describe.runIf(win)('a real command', () => {
     const { listAll } = await import('../../src/runner/processes')
     const job = { contract: 1 as const, key: 'rulz-flow-9f3a51c27be04d18', state: 'started' as const, programs: [JSON.parse(readFileSync(join(dir, 'long.pid'), 'utf8'))], rentals: [] }
     const root = { pid: c.pid!, startedAt: c.startedAt, startedBy: c.startedBy, program: process.execPath, endedAt: null, own: true }
-    expect(await endTree([root], marks, () => job, { list: listAll, act: actOnProcesses, sleep, now: Date.now })).toBe(true)
+    expect(await endTree([root], marks, () => job, { list: listAll, act: actOnProcesses, sleep, now: Date.now })).toMatchObject({ clean: true })
     await until(() => end !== null)
     const starter = lines('started.jsonl').find((p) => (p.args as string[])[0] === 'starter')!.pid as number
     expect([pidIn('command.pid'), pidIn('helper.pid'), c.pid!].map(alive)).toEqual([false, false, false])
@@ -145,6 +150,15 @@ describe('the program file of the runner', () => {
     expect(modules.filter((m) => /vast|rental|keys|electron|main\/(index|apps|ipc|store)/i.test(m))).toEqual([])
     const code = chunks.filter((c) => found.has(c.fileName)).map((c) => c.code).join('\n')
     expect(code).not.toMatch(/require\(["'`]electron|console\.vast\.ai|cloud\.vast\.ai|https:\/\//)
+  })
+
+  it('writes an error that nothing caught into its log', () => {
+    const folder = mkdtempSync(join(dir, 'flow-'))
+    const trap = join(dir, 'trap.cjs')
+    writeFileSync(trap, "process.nextTick(() => { throw new Error('out of the blue') })")
+    const args = ['--require', trap, join(out, 'runner.js'), '--data', dir, '--folder', folder]
+    expect(spawnSync(process.execPath, args, { windowsHide: true, timeout: 20_000 }).status).toBe(EXIT.error)
+    expect(readFileSync(join(folder, 'runner.log'), 'utf8')).toMatch(/uncaughtException\): Error: out of the blue/)
   })
 
   // ---------- The launcher's side, the runner and the job commands, all of them real ----------

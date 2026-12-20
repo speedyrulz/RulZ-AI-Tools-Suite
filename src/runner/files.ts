@@ -85,10 +85,11 @@ export const LOG_MAX = 20 * 1024 * 1024
 
 /** A log that keeps its newest part: full, it goes on with its last half, since the reason of a crash comes last. */
 export function logFile(file: string, max = LOG_MAX): (line: string) => void {
-  let size = existsSync(file) ? statSync(file).size : 0
+  let size = -1
   return (line) => {
     const text = `${line}\n`
     try {
+      if (size < 0) size = existsSync(file) ? statSync(file).size : 0
       if (size + Buffer.byteLength(text) > max) {
         const keep = Buffer.alloc(Math.min(size, Math.floor(max / 2)))
         const fd = openSync(file, 'r')

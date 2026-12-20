@@ -6,7 +6,11 @@ export interface PretendPlan {
   error?: string
   retry?: boolean
   exit?: number
-  stop?: 'error'
+  /** With STOP: it says that it cannot end its long job, or ends with 3 though that still runs. */
+  stop?: 'error' | 'lie'
+  /** Ends with 3 by itself, or says it is done, while its long job still runs. */
+  quit?: boolean
+  early?: boolean
   rubbish?: boolean
   deaf?: boolean
   badJob?: boolean

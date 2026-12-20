@@ -67,6 +67,16 @@ describe('state.json', () => {
     expect(readState(s, w)).toBe('damaged')
   })
 
+  it('keeps what is known of a command that may still run, and only when it is whole', () => {
+    const w = flow()
+    const root = { pid: 4, startedAt: 1, startedBy: 2, program: 'x.exe', endedAt: null, own: true }
+    const command = { pid: 4, startedAt: 1, startedBy: 2, program: 'x.exe' }
+    const read = (left: unknown): unknown => readState({ ...newState(w), command: { ...command, left } }, w)
+    expect(read([root, { ...root, endedAt: 5, own: false }])).toMatchObject({ command: { left: [{ own: true }, { endedAt: 5 }] } })
+    for (const bad of [{}, [null], [{ ...root, pid: 'x' }], [{ ...root, own: 1 }], [{ ...root, endedAt: 'x' }], [command]]) expect(read(bad), JSON.stringify(bad)).toBe('damaged')
+    expect(readState({ ...newState(w), anyway: 1 }, w)).toBe('damaged')
+  })
+
   it('tells a newer one from a damaged one', () => {
     const w = flow()
     expect(readState({ ...newState(w), version: 2 }, w)).toBe('newer')
@@ -119,7 +129,10 @@ describe('requests', () => {
     expect(requestName(5, 'ffffffff')).toBe('0000000000005-ffffffff.json')
     expect(readRequest({ request: 'start', more: 1 })).toEqual({ request: 'start' })
     expect(readRequest({ request: 'continue', step: 'a', attempt: 1, leaveOut: ['x'], captions: { y: 'z' }, goOn: true })).toMatchObject({ goOn: true })
+    expect(readRequest({ request: 'close', anyway: true })).toEqual({ request: 'close', anyway: true })
+    expect(readRequest({ request: 'stop', anyway: true })).toEqual({ request: 'stop' })
     const bad: unknown[] = [
+      { request: 'close', anyway: 'yes' }, { request: 'close', anyway: false },
       null, 'start', {}, { request: 'dance' }, { request: 'continue', step: 'a' }, { request: 'rerun', step: 'a' },
       { request: 'continue', step: 'a', attempt: 1, leaveOut: ['../x'], captions: {} },
       { request: 'continue', step: 'a', attempt: 1.5, leaveOut: [], captions: {} },

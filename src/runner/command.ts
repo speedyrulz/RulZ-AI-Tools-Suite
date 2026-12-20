@@ -98,8 +98,11 @@ export function startCommand(spec: CommandSpec): Running {
     return failed(e instanceof Error ? e.message : String(e))
   }
   const startedBy = Date.now()
+  /** Its end was told: what it left running may go on printing, but speaks for it no more. */
+  let over = false
   const out = cappedLines((line, whole) => {
     spec.onLine(line)
+    if (over) return
     const e = whole ? readLine(line) : null
     if (!e || !knownEvent(e.event)) return
     last = e
@@ -112,12 +115,12 @@ export function startCommand(spec: CommandSpec): Running {
   for (const s of [child.stdin, child.stdout, child.stderr]) s?.on('error', () => undefined)
 
   const ended = new Promise<CommandEnd>((resolve) => {
-    let settled = false
     const settle = (end: Omit<CommandEnd, 'last' | 'endedAt'>, endedAt: number): void => {
-      if (settled) return
-      settled = true
+      if (over) return
+      // (a last line without its end still counts)
       out.end()
       err.end()
+      over = true
       resolve({ ...end, last, endedAt })
     }
     // (an error after the start, such as a failed kill, ends nothing)

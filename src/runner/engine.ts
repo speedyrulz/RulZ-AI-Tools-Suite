@@ -10,7 +10,7 @@ import type { JobApp } from './apps'
 import type { CommandEnd, CommandSpec, Running } from './command'
 import { logFile, namesIn, readJson, type Disk } from './files'
 import { cardAnswer, gb, type Card } from './gpu'
-import { endTree, familyOf, findRoot, type Proc, type Root } from './processes'
+import { aliveOf, endTree, familyOf, remainsOf, type Proc, type Root } from './processes'
 import { checkResult, mayHaveJob, readJob, readResult } from './result'
 
 // Runs the steps of one workflow (docs/workflow-runner.md). One thing at a time: every wait passes through `idle`, which
@@ -77,6 +77,8 @@ export class Engine {
   private live = false
   /** What the user was told already: a new version of an app, and what a step waits for. */
   private told = new Set<string>()
+  /** What the last look at a command that may still run found, for the user. */
+  private mayRun: string[] = []
 
   constructor(
     private readonly folder: string,
@@ -199,8 +201,11 @@ export class Engine {
             })
           : { no: 'A request could not be read, so nothing was done.' }
         if ('state' in answer) {
-          if (this.live) this.state.wanted = answer.state.wanted
-          else this.s = answer.state
+          if (this.live) {
+            this.state.wanted = answer.state.wanted
+            if (answer.state.anyway) this.state.anyway = true
+          } else this.s = answer.state
+          if (this.state.wanted !== 'close') delete this.state.anyway
           go ||= answer.go
         } else this.event(answer.no, 'warning')
         if (this.s) {
@@ -240,6 +245,7 @@ export class Engine {
     const s = this.state
     s.status = status
     if (s.wanted === 'pause') s.wanted = null
+    if (!s.wanted) delete s.anyway
     await this.save()
     return false
   }
@@ -387,8 +393,8 @@ export class Engine {
       let end: CommandEnd | null = null
       await this.idle(CHECK_MS, wanted, c.ended.then((e) => (end = e)))
       if (!end) {
-        const gone = await endTree([{ ...this.idOf(c, app), endedAt: null, own: true }], [file], () => 'none', this.d)
-        if (!gone) c.kill()
+        const { clean } = await endTree([{ ...this.idOf(c, app), endedAt: null, own: true }], [file], () => 'none', this.d)
+        if (!clean) c.kill()
         if (wanted()) return 'wanted'
         return { problems: [{ code: 'failed', message: `${app.name} did not answer in time when it was asked about this step.` }] }
       }
@@ -436,13 +442,15 @@ export class Engine {
     s.status = 'working'
     s.step = step.id
     if (s.command && !(await this.leftover(LEFTOVER_MS))) {
-      return this.fail(step, { code: 'failed', message: 'It is not certain that the last try of this step has ended. Resume looks again.' })
+      return this.fail(step, { code: 'failed', message: `It is not certain that the last try of this step has ended.${this.still(step)} Resume looks again.` })
     }
     if (this.ending()) return true
     const app = this.usable(step)
     if ('code' in app) return this.fail(step, app)
 
     const at = this.at(step)
+    // (a check that said no is made again, as its result was seen already)
+    let again = at.out !== null && at.verdict === null
     if (at.out === null) {
       const attempt = at.attempt + 1
       Object.assign(at, { attempt, out: `steps/${attemptName(step.id, attempt)}`, startedAt: this.d.now(), progress: null, verdict: null, crashedAt: null })
@@ -462,6 +470,14 @@ export class Engine {
       if (job === 'damaged') {
         return this.fail(step, { code: 'failed', message: 'It cannot be read whether a long job of this step still runs, so it was not started again.' })
       }
+      if (again && !mayHaveJob(job) && existsSync(join(out, 'result.json'))) {
+        // The last runner may have ended while it looked at the result of a command that was through.
+        at.state = 'checking'
+        await this.save()
+        const made = await this.resultOf(step, out, request.leaveOut)
+        if (typeof made === 'object') return this.finish(step, made, null)
+      }
+      again = false
       let before: Card | null = null
       // (an open job is what uses the card and the disk: its command only has to find it again)
       if (!mayHaveJob(job)) {
@@ -498,10 +514,24 @@ export class Engine {
       const result = code === 0 && last?.event === 'done' ? await this.resultOf(step, out, request.leaveOut) : null
       const means = ending('run', code ?? -1, last?.event ?? null, typeof result === 'object' && result !== null)
 
+      // Its word that all is over counts only when job.json says the same.
+      const open = this.openJob(step)
+      if (means === 'done' && open) {
+        s.command = null
+        return this.fail(step, { code: 'failed', message: `${app.name} says this step is done, but its long job may still run. Resume looks again.` })
+      }
       if (means === 'done') return this.finish(step, result as JobResult, before)
       if (ran.asked) {
         if (means === 'stopped') return this.stopped(step)
         return (await this.cleanUp(out, file, ran)) ? this.halt() : this.unsure(step)
+      }
+      if (means === 'stopped' && open) {
+        // Stopped in the app, but not all of it: the rest is stopped as if the user had asked here.
+        s.command = null
+        this.event('This step was stopped in the app, and its long job may still run.', 'warning', step)
+        if (!this.ending()) s.wanted = 'stop'
+        await this.save()
+        return this.halt()
       }
       if (means === 'stopped') {
         s.command = null
@@ -707,8 +737,10 @@ export class Engine {
         if (now - askedAt < limit || got()) continue
         this.event('It did not stop by itself in time, so it is ended.', 'warning', step)
         const roots: Root[] = [{ ...id, endedAt: null, own: true }, ...family]
-        if (await endTree(roots, marks, () => readJob(out), this.d)) await this.idle(10_000, undefined, c.ended)
-        return { end: got(), asked: true, roots }
+        const { clean, known } = await endTree(roots, marks, () => readJob(out), this.d)
+        if (clean) await this.idle(10_000, undefined, c.ended)
+        if (!got()) this.keep(known)
+        return { end: got(), asked: true, roots: known }
       }
       const { endedAt } = got()!
       // (only its own programs are known to have ended with it)
@@ -727,39 +759,64 @@ export class Engine {
 
   /** After a command that ended in any other way than agreed: ends what it left, besides its long job. */
   private async cleanUp(out: string, file: string, ran: Ran): Promise<boolean> {
-    const clean = await endTree(ran.roots, [file, out, '--watch-stdin'], () => readJob(out), this.d)
-    this.state.command = null
+    const { clean, known } = await endTree(ran.roots, [file, out, '--watch-stdin'], () => readJob(out), this.d)
+    if (clean) this.state.command = null
+    else this.keep(known)
     return clean
   }
 
-  /** The command of a runner that is gone gets a moment to end by itself, then its tree is ended. True when nothing is left. */
+  /** It is not certain that the command and all it started have ended, so they stay in the state until a look finds nothing. */
+  private keep(roots: Root[]): void {
+    if (this.state.command) this.state.command.left = roots
+    this.mayRun = []
+  }
+
+  /**
+   * The command of a runner that is gone, or one that would not end for certain, gets a moment to end by itself, then its
+   * tree is ended. True when nothing is left.
+   */
   private async leftover(ms: number): Promise<boolean> {
     const s = this.state
     const id = s.command!
     const step = this.w.steps.find((x) => x.id === s.step)!
-    const out = this.outDir(step)!
-    const marks = [this.requestFile(step), out, '--watch-stdin']
-    const from = this.d.now()
-    let seen: Root[] = []
-    for (;;) {
-      const all = await this.d.list(marks)
-      const late = this.d.now() - from >= ms
-      if (!all && late) return false
-      if (all) {
-        const here = findRoot(all, id) !== null
-        // Gone, and nobody saw when: its id may be another's by now, so nothing is taken for its child.
-        if (!here && !seen.length) break
-        if (here) seen = [{ ...id, endedAt: null, own: true }, ...familyOf(all, id)]
-        if (!here || late) {
-          const endedAt = here ? null : this.d.now()
-          const roots = seen.map((r) => (r.own ? { ...r, endedAt } : r))
-          if (!(await endTree(roots, marks, () => readJob(out), this.d))) return false
-          const after = await this.d.list(marks)
-          if (!after || findRoot(after, id)) return false
-          break
-        }
+    const out = this.outDir(step)
+    if (out) {
+      const marks = [this.requestFile(step), out, '--watch-stdin']
+      const saved: Root[] = id.left ?? [{ pid: id.pid, startedAt: id.startedAt, startedBy: id.startedBy, program: id.program, endedAt: null, own: true }]
+      const rest = (all: Proc[], roots: Root[]): ReturnType<typeof remainsOf> => {
+        const job = readJob(out)
+        return remainsOf(all, roots, typeof job === 'object' ? job.programs : [])
       }
-      await this.idle(5000)
+      const from = this.d.now()
+      /** The command and its family, as this runner saw them run. Only these are ended. */
+      let seen: Root[] = []
+      for (;;) {
+        const all = await this.d.list(marks)
+        const now = this.d.now()
+        const alive = all ? aliveOf(all, saved) : []
+        const gone = seen.filter((r) => !alive.some((a) => a.pid === r.pid))
+        if (!all) {
+          this.mayRun = []
+          if (now - from >= ms) return false
+        } else if (alive.length ? now - from >= ms : gone.length) {
+          const roots = [...alive, ...gone.map((r) => (r.own ? { ...r, endedAt: now } : r))]
+          const { known } = await endTree(roots, marks, () => readJob(out), this.d)
+          const kept = [...saved.filter((r) => !known.some((k) => k.pid === r.pid)), ...known]
+          const after = await this.d.list(marks)
+          const left = after && rest(after, kept)
+          if (left?.over) break
+          this.keep(kept)
+          this.mayRun = left?.names ?? []
+          return false
+        } else if (!alive.length) {
+          const left = rest(all, saved)
+          if (left.over) break
+          this.mayRun = left.names
+          if (now - from >= LEFTOVER_MS) return false
+        }
+        seen = [...alive, ...gone]
+        await this.idle(5000)
+      }
     }
     s.command = null
     await this.save()
@@ -772,7 +829,14 @@ export class Engine {
   private async halt(): Promise<boolean> {
     const s = this.state
     const step = nextStep(this.w, s)
-    if (!step || step.type === 'review') return this.nothingRan(step)
+    if (!step) {
+      // (the last step was done before the stop came)
+      const { wanted } = s
+      s.wanted = null
+      this.event(wanted === 'close' ? 'The workflow was closed. Its files stay.' : 'The workflow is done.')
+      return this.rest(wanted === 'close' ? 'closed' : 'done')
+    }
+    if (step.type === 'review') return this.nothingRan(step)
     const out = this.outDir(step)
     if (!out || !(s.command || this.at(step).state === 'running' || this.openJob(step))) return this.nothingRan(step)
 
@@ -781,7 +845,11 @@ export class Engine {
     this.event('The step is being stopped.', 'info', step)
     await this.save()
     this.askToStop(out)
-    if (s.command && !(await this.leftover(this.openJob(step) ? STOP_JOB_MS : STOP_MS))) return this.unsure(step)
+    if (s.command) {
+      if (!(await this.leftover(this.openJob(step) ? STOP_JOB_MS : STOP_MS))) return this.unsure(step)
+      // Nothing of it runs, and it left no long job: there is nothing to start the app for.
+      if (!this.openJob(step)) return this.stopped(step)
+    }
     const app = this.usable(step)
     const file = this.requestFile(step)
     // Without STOP in its place the command would begin to work.
@@ -795,11 +863,12 @@ export class Engine {
     return this.unsure(step)
   }
 
-  /** The command ended as asked, with 3: nothing of the step runs any more. */
+  /** The command ended as asked, with 3: nothing of the step runs any more. Unless its job.json says otherwise. */
   private async stopped(step: JobStep): Promise<boolean> {
     const s = this.state
     const { wanted } = s
     s.command = null
+    if (this.openJob(step)) return this.unsure(step)
     Object.assign(this.at(step), { state: 'stopped', waitingFor: null, endedAt: this.d.now() })
     if (!wanted) return true
     s.wanted = null
@@ -807,7 +876,7 @@ export class Engine {
     return this.rest(wanted === 'pause' ? 'paused' : wanted === 'close' ? 'closed' : 'stopped')
   }
 
-  private nothingRan(step: Step | null): Promise<false> {
+  private nothingRan(step: Step): Promise<false> {
     const s = this.state
     const { wanted } = s
     s.wanted = null
@@ -822,13 +891,26 @@ export class Engine {
     return this.rest(failed ? 'failed' : 'stopped')
   }
 
+  /** What of the step may still run, as a sentence. */
+  private still(step: JobStep): string {
+    const job = readJob(this.outDir(step)!)
+    const names = typeof job === 'object' ? job.programs.map((p) => `${p.exe}, process ${p.pid}`).join('; ') : ''
+    const parts = [
+      ...(this.state.command ? [this.mayRun.length ? this.mayRun.join('; ') : 'its command'] : []),
+      ...(mayHaveJob(job) ? [`its long job${names ? ` (${names})` : ''}`] : [])
+    ]
+    return parts.length ? ` This may still run: ${parts.join(' and ')}.` : ''
+  }
+
+  /** Never shown as stopped. Only a close that was asked for anyway still ends the workflow, with what may still run. */
   private unsure(step: JobStep): Promise<false> {
     const s = this.state
-    const job = readJob(this.outDir(step)!)
-    const still = [...(s.command ? ['its command'] : []), ...(mayHaveJob(job) ? ['its long job'] : [])]
-    const names = typeof job === 'object' && job.state !== 'ended' ? job.programs.map((p) => `${p.exe}, process ${p.pid}`) : []
+    const anyway = s.wanted === 'close' && s.anyway === true
     s.wanted = null
-    const what = still.length ? ` This may still run: ${still.join(' and ')}${names.length ? ` (${names.join('; ')})` : ''}.` : ''
-    return this.fail(step, { code: 'failed', message: UNSURE + what })
+    const error = { code: 'failed', message: UNSURE + this.still(step) }
+    if (!anyway) return this.fail(step, error)
+    Object.assign(this.at(step), { state: 'failed', error, problems: [], waitingFor: null, endedAt: this.d.now() })
+    this.event(`The workflow was closed anyway. ${error.message}`, 'error', step)
+    return this.rest('closed')
   }
 }

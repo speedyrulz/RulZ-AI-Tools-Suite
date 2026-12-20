@@ -39,6 +39,8 @@ const START_MS = 15_000
 /** So long after the runner answered the workflow still counts as one that is being started: it may just give its pipe back. */
 export const SETTLE_MS = 2000
 
+const otherRuns = (r: RunnerInfo): string => `Another workflow is running in ${r.folder}. Stop or close it first.`
+
 const same = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase()
 
 /** The JSON value in a file; undefined when it is not there or cannot be read. */
@@ -86,10 +88,21 @@ export class Flow {
     return this.o.ask ? this.o.ask() : askRunner(this.pipe)
   }
 
+  /** One thing after the other: a second request sees what the first one did. */
+  private inTurn<T>(act: () => Promise<T>): Promise<T> {
+    const turn = this.chain.then(act)
+    this.chain = turn.catch(() => undefined)
+    return turn
+  }
+
   // ---------- Run folders ----------
 
   /** Makes the folder of a new workflow in `parent` and answers its path. Throws with a sentence when it cannot. */
-  async create(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string> {
+  create(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string> {
+    return this.inTurn(() => this.createNow(parent, workflow))
+  }
+
+  private async createNow(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string> {
     const w = readWorkflow({ version: 1, name: workflow.name, steps: workflow.steps })
     if (!w) throw new Error('This workflow has a step that does not fit the others.')
     const folder = join(parent, w.name)
@@ -176,9 +189,7 @@ export class Flow {
 
   /** Hands a request to the runner of a folder, and starts one if none is alive. Null when it was taken, else why not. */
   send(folder: string, request: FlowRequest): Promise<string | null> {
-    const turn = this.chain.then(() => this.sendNow(folder, request))
-    this.chain = turn.catch(() => undefined)
-    return turn
+    return this.inTurn(() => this.sendNow(folder, request))
   }
 
   private async sendNow(folder: string, request: FlowRequest): Promise<string | null> {
@@ -190,28 +201,29 @@ export class Flow {
     const mark = { name: run.workflow.name, apps }
     this.starting.add(mark)
     let settle = 0
+    let file: string | null = null
     try {
       if (this.held) return 'The launcher is being updated. Try again after that.'
       const changing = apps.filter((id) => this.o.isBusy(id))
       if (changing.length) return `Wait until ${changing.map((id) => this.nameOf(id)).join(' and ')} is installed, updated or removed, then try again.`
       const before = await this.alive()
       if (before === 'unknown') return 'A workflow is running that does not answer. Try again in a moment.'
-      if (before && !same(before.folder, folder)) return `Another workflow is running in ${before.folder}. Stop or close it first.`
+      if (before && !same(before.folder, folder)) return otherRuns(before)
       if (!before) {
         // (an interrupted one can always be stopped or closed, also when there are two of them)
         const other = request.request === 'stop' || request.request === 'close' ? null : await this.unsettled(folder)
         if (other) return other
       }
-      const file = join(folder, 'requests', requestName(this.now(), randomBytes(4).toString('hex')))
       realDisk.mkdir(join(folder, 'requests'))
-      await this.writeApps(apps)
+      file = join(folder, 'requests', requestName(this.now(), randomBytes(4).toString('hex')))
       realDisk.writeJson(file, request)
       // Asked after the request is there: a runner that ends now looks for requests once more when its pipe is free.
-      const problem = (await this.alive()) ? null : await this.startRunner(folder)
+      const problem = await this.handOver(folder, file, apps)
       if (problem) await rm(file, { force: true }).catch(() => undefined)
       else settle = SETTLE_MS
       return problem
     } catch (e) {
+      if (file) await rm(file, { force: true }).catch(() => undefined)
       return `The workflow could not be reached: ${e instanceof Error ? e.message : String(e)}`
     } finally {
       if (settle) setTimeout(() => this.starting.delete(mark), settle).unref()
@@ -219,19 +231,27 @@ export class Flow {
     }
   }
 
-  private async startRunner(folder: string): Promise<string | null> {
+  /** Sees to it that a runner works on this folder and finds the request. Null when one does, else why not. */
+  private async handOver(folder: string, file: string, apps: string[]): Promise<string | null> {
     let code: number | null | undefined
-    void this.start(['--data', this.o.userData, '--folder', folder]).exited.then((c) => (code = c))
+    let started = false
     for (const from = Date.now(); Date.now() - from < START_MS; ) {
+      const runner = await this.alive()
+      if (runner && runner !== 'unknown') return same(runner.folder, folder) ? null : otherRuns(runner)
       // Ended already: there was little to do.
       if (code === 0) return null
       if (code === 3) return 'The files of this workflow are damaged, or from a newer version of the launcher.'
-      if (code === 4) return 'Another workflow is still running.'
+      // (it did not get the pipe: the one that had it may have been at work here, and have taken the request)
+      if (code === 4) return existsSync(file) ? 'Another workflow is still running.' : null
       if (code !== undefined) return 'The workflow could not be started. The file runner.log in its folder may say why.'
-      if (await this.alive()) return null
+      if (!runner && !started) {
+        started = true
+        await this.writeApps(apps)
+        void this.start(['--data', this.o.userData, '--folder', folder]).exited.then((c) => (code = c))
+      }
       await new Promise((r) => setTimeout(r, 50))
     }
-    return 'The workflow did not start in time. Try again.'
+    return existsSync(file) ? 'The workflow did not start in time. Try again.' : null
   }
 
   private start(args: string[]): Started {

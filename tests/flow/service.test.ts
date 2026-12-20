@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { createServer, type Server } from 'node:net'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,16 +8,18 @@ import { requestName } from '@shared/flow/run'
 import type { EngineDeps } from '../../src/runner/engine'
 import { realDisk } from '../../src/runner/files'
 import * as lock from '../../src/runner/lock'
-import { EXIT, readArgs, serve } from '../../src/runner/service'
+import { EXIT, logLastError, readArgs, serve } from '../../src/runner/service'
 import { only } from './world'
 
 /** Called right before the pipe is given back. */
 let beforeRelease: (() => void) | null = null
+let noPipe = false
 vi.mock('../../src/runner/lock', async (original) => {
   const real = await original<typeof lock>()
   return {
     ...real,
     takeLock: async (...a: Parameters<typeof real.takeLock>) => {
+      if (noPipe) throw new Error('no pipes today')
       const l = await real.takeLock(...a)
       return l && { release: () => (beforeRelease?.(), l.release()) }
     }
@@ -33,6 +36,7 @@ beforeEach(() => {
   mkdirSync(join(folder, 'requests'), { recursive: true })
   writeFileSync(join(folder, 'workflow.json'), JSON.stringify(only('1-collect')))
   beforeRelease = null
+  noPipe = false
 })
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))))
@@ -95,6 +99,19 @@ describe('the runner from its start to its end', () => {
     }
     rmSync(join(folder, 'workflow.json'))
     expect(await run()).toBe(EXIT.unreadable)
+  })
+
+  it('never ends without a word in its log', async () => {
+    noPipe = true
+    ask('start')
+    expect(await serve({ userData: dir, folder, version: '1', lockMs: 0, deps })).toBe(EXIT.error)
+    expect(readFileSync(join(folder, 'runner.log'), 'utf8')).toMatch(/Ended by an error: Error: no pipes today/)
+    const from = new EventEmitter()
+    const said: unknown[] = []
+    logLastError(from, (line) => said.push(line), (code) => said.push(code))
+    from.emit('uncaughtException', new Error('one'))
+    from.emit('unhandledRejection', 'two')
+    expect(said).toEqual([expect.stringMatching(/Error: one/), EXIT.error, 'Ended by an error (unhandledRejection): two', EXIT.error])
   })
 
   it('takes only whole paths', () => {

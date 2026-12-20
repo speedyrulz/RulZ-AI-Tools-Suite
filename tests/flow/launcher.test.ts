@@ -69,6 +69,12 @@ describe('a new workflow', () => {
     expect(existsSync('relative')).toBe(false)
   })
 
+  it('is never lost from the list when two are made at once', async () => {
+    const f = flow()
+    const made = await Promise.all(['a', 'b', 'c', 'd'].map((name) => f.create(dir, { ...WORK, name })))
+    expect(await f.runs()).toEqual(made)
+  })
+
   it('keeps a damaged list beside the new one', async () => {
     mkdirSync(join(dir, 'data', 'flow'), { recursive: true })
     writeFileSync(join(dir, 'data', 'flow', 'runs.json'), '{"version":1,"fol')
@@ -130,6 +136,59 @@ describe('a request', () => {
     expect(await f.send(folder, { request: 'close' })).toBeNull()
   })
 
+  it('never takes the runner of another folder for its own', async () => {
+    const other = { pid: 1, version: '1', folder: 'D:\\other', apps: [] }
+    // it comes between the first look and the second, or wins the pipe while this one starts
+    for (const late of [1, 3]) {
+      let asked = 0
+      const f = flow({ ask: () => Promise.resolve(asked++ < late ? null : other), start: () => ({ exited: new Promise(() => undefined) }) })
+      const folder = await f.create(join(dir, String(late)), WORK)
+      expect(await f.send(folder, { request: 'start' })).toBe('Another workflow is running in D:\\other. Stop or close it first.')
+      expect(waiting(folder)).toEqual([])
+      expect(await f.running()).not.toBe('mira')
+    }
+  })
+
+  it('is taken back when anything goes wrong after it was written', async () => {
+    const f = flow({
+      start: () => {
+        throw new Error('no such program')
+      }
+    })
+    const folder = await f.create(dir, WORK)
+    expect(await f.send(folder, { request: 'start' })).toBe('The workflow could not be reached: no such program')
+    expect(waiting(folder)).toEqual([])
+  })
+
+  it('leaves the list of apps alone while its runner reads it', async () => {
+    const f = flow()
+    const folder = await f.create(dir, WORK)
+    expect(await f.send(folder, { request: 'start' })).toBeNull()
+    const file = join(dir, 'data', 'flow', 'apps.json')
+    writeFileSync(file, 'as it was')
+    expect(await f.send(folder, { request: 'pause' })).toBeNull()
+    expect(readFileSync(file, 'utf8')).toBe('as it was')
+  })
+
+  it('has arrived when the started runner found the pipe taken by one at work here, or the request gone', async () => {
+    const make = async (name: string, taken: boolean, here: boolean): Promise<string | null> => {
+      let asked = 0
+      let folder = ''
+      const f = flow({
+        ask: () => Promise.resolve(here && asked++ > 1 ? { pid: 1, version: '1', folder, apps: [] } : null),
+        start: () => {
+          if (taken) for (const n of waiting(folder)) rmSync(join(folder, 'requests', n))
+          return { exited: Promise.resolve(4) }
+        }
+      })
+      folder = await f.create(join(dir, name), WORK)
+      return f.send(folder, { request: 'start' })
+    }
+    expect(await make('a', false, true)).toBeNull()
+    expect(await make('b', true, false)).toBeNull()
+    expect(await make('c', false, false)).toBe('Another workflow is still running.')
+  })
+
   it('waits for an interrupted workflow to be settled, which is always possible', async () => {
     const f = flow()
     const first = await f.create(join(dir, 'a'), { ...WORK, name: 'first' })
@@ -158,6 +217,12 @@ describe('a request', () => {
       expect(await f.send(second, { request: 'start' })).toMatch(/^The workflow first may still have something running/)
     }
     writeFileSync(join(first, 'steps', '1-collect', 'job.json'), JSON.stringify({ ...job, state: 'ended' }))
+    expect(await f.send(second, { request: 'start' })).toBeNull()
+    // one that was closed anyway is in nobody's way
+    runner = null
+    writeFileSync(join(first, 'steps', '1-collect', 'job.json'), '{')
+    const closed = json(first, 'state.json') as RunState
+    writeFileSync(join(first, 'state.json'), JSON.stringify({ ...closed, status: 'closed' }))
     expect(await f.send(second, { request: 'start' })).toBeNull()
   })
 

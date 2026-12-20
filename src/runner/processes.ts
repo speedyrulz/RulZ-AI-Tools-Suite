@@ -1,7 +1,7 @@
 import { sameFile, type ActItem, type ActOutcome } from '@shared/running'
-import type { CommandId } from '@shared/flow/run'
+import type { CommandId, Left } from '@shared/flow/run'
 import type { JobFile } from '@shared/flow/contract'
-import { actOnProcesses, powershell } from '../main/process'
+import { powershell } from '../main/process'
 
 // Ending what a job command left running. `taskkill /t` would take a long job along, which must live on: it is listed in
 // the step's job.json. So the tree is worked out here, and each program is ended by its id, start time and file together.
@@ -51,23 +51,23 @@ export async function listAll(marks: string[]): Promise<Proc[] | null> {
 }
 
 /** A program whose tree is to be ended. */
-export interface Root extends CommandId {
-  /** When it was seen to have ended. Only with this do programs count that it left behind: its id may be another's by now. */
-  endedAt: number | null
-  /** It is the command itself, not something the command started. */
-  own: boolean
-}
+export type Root = Left
 
 /** How far the clock of the launcher's program and the start time Windows keeps may be apart. */
 const CLOCK_MS = 1000
 /** The same for a start time in job.json: Python and Windows round differently. */
 const JOB_MS = 1000
+/** A start time in job.json that is this far off may be one an app took a little late, so the program may be the one it means. */
+const JOB_DOUBT_MS = 60_000
+/** The call that starts a program is over long before this. A saved command with more between its two times is not believed. */
+const START_MS = 10_000
 
 const at = (p: Proc): number => Date.parse(p.created)
+const rootOf = (p: Proc, own: boolean): Root => ({ pid: p.pid, startedAt: at(p), startedBy: at(p), program: p.path, endedAt: null, own })
 const after = (child: Proc, parent: Proc): boolean => child.created >= parent.created
 
 /** The program a root names, when it still runs. */
-export function findRoot(all: Proc[], r: CommandId): Proc | null {
+export function findRoot(all: Proc[], r: Omit<CommandId, 'left'>): Proc | null {
   const p = all.find((x) => x.pid === r.pid)
   if (!p || !p.created || at(p) < r.startedAt - CLOCK_MS || at(p) > r.startedBy + CLOCK_MS) return null
   return p.path === '' || sameFile(p.path, r.program) ? p : null
@@ -76,9 +76,36 @@ export function findRoot(all: Proc[], r: CommandId): Proc | null {
 /** The own programs of a command that runs, and what it started: to be found again once it is gone. */
 export function familyOf(all: Proc[], command: CommandId): Root[] {
   const { members, own } = membersOf(all, [{ ...command, endedAt: null, own: true }])
-  return [...members.values()]
-    .filter((p) => p.pid !== command.pid)
-    .map((p) => ({ pid: p.pid, startedAt: at(p), startedBy: at(p), program: p.path, endedAt: null, own: own.has(p.pid) }))
+  return [...members.values()].filter((p) => p.pid !== command.pid).map((p) => rootOf(p, own.has(p.pid)))
+}
+
+/**
+ * The programs of a saved command that run now, with all they started. The run folder may come from elsewhere, so its
+ * word is not enough to end a program: it must have the command line of this very step, or hang from one that has.
+ */
+export function aliveOf(all: Proc[], saved: Root[]): Root[] {
+  const found = saved.flatMap((r) => {
+    const p = r.own && r.startedBy >= r.startedAt && r.startedBy - r.startedAt <= START_MS ? findRoot(all, r) : null
+    return p?.marked ? [rootOf(p, true)] : []
+  })
+  const { members, own } = membersOf(all, found)
+  return [...members.values()].map((p) => rootOf(p, own.has(p.pid)))
+}
+
+/**
+ * What may still run of a saved command, whether or not it can be ended: `over` when there is nothing. A program that
+ * the command started has no command line to know it by, so without the command it is only reported, never ended.
+ */
+export function remainsOf(all: Proc[], saved: Root[], programs: JobFile['programs']): { over: boolean; names: string[] } {
+  // (Windows tells its command line, and that is not the command's: another program)
+  const told = saved.filter((r) => {
+    const p = r.own ? findRoot(all, r) : null
+    return !p || p.marked || p.path === ''
+  })
+  const { end, unsure } = planEnd(all, told, programs)
+  const more = all.filter((p) => p.marked && !end.includes(p) && !programs.some((j) => j.pid === p.pid))
+  const names = [...end, ...more].map((p) => `${p.path.split(/[\\/]/).pop() || 'a program'}, process ${p.pid}`)
+  return { over: !unsure && !names.length, names }
 }
 
 function membersOf(all: Proc[], roots: Root[]): { members: Map<number, Proc>; own: Set<number>; unsure: boolean } {
@@ -161,8 +188,10 @@ export function planEnd(all: Proc[], roots: Root[], programs: JobFile['programs'
     }
   }
   // (conhost.exe goes by itself with the last program of its console, and would take such programs along)
-  const end = [...members.values()].filter((p) => !spared.has(p.pid) && !/\\conhost\.exe$/i.test(p.path))
-  return { end, unsure: unsure || end.some((p) => !p.path || !p.created) }
+  const mine = [...members.values()].filter((p) => !spared.has(p.pid) && !/\\conhost\.exe$/i.test(p.path))
+  const doubt = (p: Proc): boolean => programs.some((j) => j.pid === p.pid && Math.abs(at(p) - j.startedAt) < JOB_DOUBT_MS)
+  const end = mine.filter((p) => !doubt(p))
+  return { end, unsure: unsure || end.length < mine.length || end.some((p) => !p.path || !p.created) }
 }
 
 export interface EndTools {
@@ -172,30 +201,31 @@ export interface EndTools {
   now(): number
 }
 
-export const realEndTools = { list: listAll, act: actOnProcesses }
-
 const ROUNDS = 10
 
 /**
- * Ends what is left of a command. True when nothing of it runs any more, besides what is spared. False when that is not
- * certain: the programs cannot be listed, job.json cannot be read (then nothing is ended), or one would not end.
+ * Ends what is left of a command. `clean` when nothing of it runs any more, besides what is spared. Not when that is not
+ * certain: the programs cannot be listed, job.json cannot be read (then nothing is ended), or one would not end. `known`:
+ * the roots and what was found of them, to look again later.
  */
-export async function endTree(roots: Root[], marks: string[], job: () => JobFile | 'none' | 'damaged', t: EndTools): Promise<boolean> {
-  const known = [...roots]
+export async function endTree(
+  roots: Root[], marks: string[], job: () => JobFile | 'none' | 'damaged', t: EndTools
+): Promise<{ clean: boolean; known: Root[] }> {
+  const known = roots.map((r) => ({ ...r }))
   for (let round = 0; round < ROUNDS; round++) {
     if (round) await t.sleep(500)
     const all = await t.list(marks)
     if (!all) continue
     const j = job()
-    if (j === 'damaged') return false
+    if (j === 'damaged') return { clean: false, known }
     const { end, unsure } = planEnd(all, known, j === 'none' ? [] : j.programs)
     // (a program that is just ending has no file for a moment)
     if (unsure) continue
-    if (!end.length) return true
+    if (!end.length) return { clean: true, known }
     await t.act(end.map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode: 'kill' })))
     // What one of them starts before it ends is found through it in the next round.
-    for (const p of end) if (!known.some((r) => r.pid === p.pid)) known.push({ pid: p.pid, startedAt: at(p), startedBy: at(p), program: p.path, endedAt: null, own: false })
+    for (const p of end) if (!known.some((r) => r.pid === p.pid)) known.push(rootOf(p, false))
     for (const r of known) if (end.some((p) => p.pid === r.pid)) r.endedAt = t.now()
   }
-  return false
+  return { clean: false, known }
 }

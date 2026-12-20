@@ -58,10 +58,36 @@ export interface ServeOptions {
   log?: (line: string) => void
 }
 
+/** The runner's own log. */
+export function runnerLog(folder: string): (line: string) => void {
+  const write = logFile(join(folder, 'runner.log'), 1024 * 1024)
+  return (line) => write(`${new Date().toISOString()} ${line}`)
+}
+
+const whole = (e: unknown): string => (e instanceof Error ? (e.stack ?? e.message) : String(e))
+
+/** An error that nothing caught ends the runner, but never without a word. */
+export function logLastError(from: { on(event: string, then: (e: unknown) => void): unknown }, log: (line: string) => void, exit: (code: number) => void): void {
+  for (const event of ['uncaughtException', 'unhandledRejection']) {
+    from.on(event, (e) => {
+      log(`Ended by an error (${event}): ${whole(e)}`)
+      exit(EXIT.error)
+    })
+  }
+}
+
 /** Works on one run folder until nothing is left to do there. Answers the exit code. */
 export async function serve(o: ServeOptions): Promise<number> {
-  const write = logFile(join(o.folder, 'runner.log'), 1024 * 1024)
-  const log = o.log ?? ((line: string): void => write(`${new Date().toISOString()} ${line}`))
+  const log = o.log ?? runnerLog(o.folder)
+  try {
+    return await work(o, log)
+  } catch (e) {
+    log(e instanceof SaveError ? e.message : `Ended by an error: ${whole(e)}`)
+    return e instanceof SaveError ? EXIT.notSaved : EXIT.error
+  }
+}
+
+async function work(o: ServeOptions, log: (line: string) => void): Promise<number> {
   const deps = o.deps ?? realDeps(o.userData, log)
   const dealt = new Set<string>()
   for (;;) {
@@ -85,9 +111,6 @@ export async function serve(o: ServeOptions): Promise<number> {
         return EXIT.unreadable
       }
       await new Engine(o.folder, now.workflow, now.state, deps, dealt).run()
-    } catch (e) {
-      log(e instanceof SaveError ? e.message : `Ended by an error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`)
-      return e instanceof SaveError ? EXIT.notSaved : EXIT.error
     } finally {
       await lock.release()
     }

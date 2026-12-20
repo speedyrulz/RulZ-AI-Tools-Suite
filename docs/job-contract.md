@@ -235,7 +235,11 @@ only news and may have been missed.
 **Programs.** What has to outlive the command (the Trainer's WebUI) is started detached, outside its process tree, and
 listed in `programs`. At `done` and at Stop the command ends the ones it started itself, unless they now do something else
 too, such as another run in the queue. A program counts as the same one only when process id, start time and exe all
-match. Programs that were already running are never ended.
+match. Programs that were already running are never ended. `startedAt` is the start time Windows reports for the program, not
+the time the app wrote it down: more than a second off, and the runner cannot tell for certain which program is meant.
+
+`job.json` says `ended`, or does not exist, before a `done` and before a 3. The one exception is a job that is let go because
+the runner is gone.
 
 Every other program a command starts (a model server, a browser) must end with the command, also when the command is ended by
 force: it is put into a Windows job object with "kill on close", or it is listed in `programs`. Otherwise it would keep the GPU
@@ -313,7 +317,8 @@ vast.ai's own list, and takes the higher one.
 
 1. `rulz-jobs.json`, then `check`. Problems are shown with their step; nothing starts.
 2. Free GPU memory on the card against `needs.vramMb`, free disk space against `needs.diskMb`.
-3. Exit code and last line, then `result.json`, then every file.
+3. Exit code and last line, then `result.json`, then every file. `result.json` is written last and whole, so the runner may accept
+   it even when it never saw the `done`. A finished item comes from one that was finished in the input, not left out there.
 4. After a GPU step, that the memory is free again.
 
 ## What this changes in the Trainer's own rules

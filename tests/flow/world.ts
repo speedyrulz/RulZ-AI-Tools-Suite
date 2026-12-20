@@ -80,11 +80,15 @@ export class World {
   cards: Card[] | null = [{ uuid: CARD, name: 'RTX 5090', total: 32_000, free: 30_000 }]
   diskFree: number | null = 1_000_000
   listing = true
+  /** A program that has this in its path or command line cannot be ended. */
+  stubborn: string | null = null
   /** state.json cannot be written. */
   full = false
   missing: Record<string, string> = {}
   /** What the last engine did, one entry for each point where it could be ended: `state`, `start` or something else. */
   points: string[] = []
+  /** Ends the engine before the first point that this says yes to. */
+  dieAt: ((what: string) => boolean) | null = null
   /** Called by the clock's owner whenever time is about to pass. */
   onTime: (() => void) | null = null
   ended: string[] = []
@@ -131,8 +135,11 @@ export class World {
     return s
   }
 
-  fresh(): RunState {
-    return newState(this.workflow)
+  /** Writes another state, as a run folder from elsewhere may hold. */
+  change(act: (s: RunState) => void): void {
+    const s = this.state() ?? newState(this.workflow)
+    act(s)
+    this.saved = JSON.stringify(s)
   }
 
   events(): string[] {
@@ -206,7 +213,8 @@ export class World {
     const point = <T>(what: string, act: () => T): T => {
       if (dead) throw new Dead()
       points.push(what)
-      if (killAt !== points.length) return act()
+      if (killAt !== points.length && !this.dieAt?.(what)) return act()
+      this.dieAt = null
       die()
       throw new Dead()
     }
@@ -259,6 +267,7 @@ export class World {
             const row = this.rows.find((r) => r.alive && r.pid === i.pid)
             if (!row) return { pid: i.pid, status: 'gone' as const }
             if (row.path !== i.path || row.created !== i.created) return { pid: i.pid, status: 'mismatch' as const }
+            if (this.stubborn !== null && `${row.path} ${row.cmd}`.includes(this.stubborn)) return { pid: i.pid, status: 'error' as const }
             this.ended.push(row.cmd || row.path)
             this.end(row)
             return { pid: i.pid, status: 'done' as const }
@@ -266,7 +275,7 @@ export class World {
         ),
       cards: () => (dead ? never() : Promise.resolve(this.cards?.map((c) => ({ ...c })) ?? null)),
       freeDisk: () => (dead ? never() : Promise.resolve(this.diskFree)),
-      hash: (file) => (dead ? never() : Promise.resolve(createHash('sha256').update(readFileSync(file)).digest('hex'))),
+      hash: (file) => later('hash', () => createHash('sha256').update(readFileSync(file)).digest('hex')),
       log: () => undefined
     }
     let how: Ended['how'] | null = null

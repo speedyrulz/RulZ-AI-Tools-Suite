@@ -87,7 +87,8 @@ those of the contract. The runner knows no workflow by heart: these eight steps 
 | `step` | The step it is at |
 | `steps` | For each step: `state`, `attempt`, `out`, `settings` (only when changed by a rerun), `startedAt`, `endedAt`, `progress`, `waitingFor`, `problems`, `error`, `verdict` |
 | `corrections` | For a job step whose result the user looked at: `leaveOut` and `captions` |
-| `command` | The command that runs now: process id, start time, program. Saved right after its start, `null` after its end |
+| `command` | The command that runs now: process id, start time, program. Saved right after its start, `null` only when it is certain that nothing of it runs any more. Until then `left` lists its known programs |
+| `anyway` | A `close` that ends the workflow also when that is not certain |
 | `handled` | The last 50 requests carried out, so that none is carried out twice |
 
 Step states: `waiting`, `checking`, `waiting-for-gpu`, `waiting-for-app`, `running`, `waiting-for-you`, `done`, `failed`,
@@ -108,13 +109,14 @@ Every change of a step or of `wanted` is saved **before** it is acted on. Progre
 | `stop` | Stops the step, its long job too | Always, also when a let-go job is all there is |
 | `continue` `{ step, attempt, leaveOut, captions }` | Takes the corrections and goes on | That step waits for the user. For a `dataset-check` it also needs `"goOn": true` or `false`: go on with the dataset as it is, or make it again with the corrections |
 | `rerun` `{ step, settings }` | Makes this step and all after it again, in new folders. Corrections of those steps are forgotten | Nothing runs, the workflow is not interrupted, and no `job.json` of these steps has an open job |
-| `close` | Stops, then ends the workflow for good. Files stay | Always |
+| `close` | Stops, then ends the workflow for good. Files stay. Not certain that all has ended: `failed`, as for a stop | Always |
+| `close` `{ anyway: true }` | The same, but the workflow becomes `closed` also when it is not certain, and names what may still run. Nothing more is ended than by a plain close | Always. The window offers it only after a plain one that was not certain |
 
 A request that does not fit is dropped with a line in `events.jsonl`. `step` and `attempt` are there so that a second click on
 **Continue** never answers the next question. Corrections add up: a picture left out once stays out.
 
 **Pause** with an open long job takes effect after the step. **Stop** while the workflow waits for the user keeps the question
-open, and on a failed step with nothing running it stays `failed`. A runner that is started without a request does nothing,
+open, on a failed step with nothing running it stays `failed`, and after the last step it stays `done`. A runner that is started without a request does nothing,
 except to finish a stop or close that was saved.
 
 ## When the runner ends in the middle
@@ -130,13 +132,17 @@ tie its helpers to itself.
 
 ## What happens at a step
 
-0. **A command left over from a runner that is gone.** If `command` in the state still runs (id, start time and program fit),
-   it gets 60 seconds to end by itself, since its input has closed. Then its tree is ended, as under Stop. Without this it would
-   keep `job.lock` and every Resume would wait for it.
+0. **A command left over from a runner that is gone.** If `command` in the state still runs, it gets 60 seconds to end by itself,
+   since its input has closed. Then its tree is ended, as under Stop. Without this it would keep `job.lock` and every Resume
+   would wait for it. **The state alone is no reason to end a program**, since a run folder may come from elsewhere: id, start
+   time and program must fit, and its command line must hold this step's request, its result folder and `--watch-stdin`. What the command started is
+   ended only when it hangs from that program, or this runner saw it run. Anything else is named as possibly still running, and
+   the step waits until it is gone.
 1. **Attempt.** The state is saved, then `jobs/<step>.json` is written from the result folder of `input`, its corrections, and the
    settings. On Resume the same file is used again, so `--out` always belongs to one input and one set of settings.
 2. **An open job comes first.** If `job.json` names an open job, steps 3 and 4 are skipped: the job is what uses the card, and
-   the command only has to find it again.
+   the command only has to find it again. Without one, a `result.json` that is there already is looked at first: the last runner
+   may have ended while it checked the result. If it is whole, the step is done. (A dataset check that said `stop` is made again.)
 3. **`check`** with the real folder. 90 seconds at most. Problems: `failed`, with the app's sentences.
 4. **GPU.** `needs.vramMb` against the free memory of the card with that UUID, every 30 seconds, for as long as it takes. A
    card that is gone or too small for it is `failed`, already at the start. If `nvidia-smi` gives no answer, the step waits. Free disk space is checked too.
@@ -145,7 +151,8 @@ tie its helpers to itself.
    stdin and cannot be used.) `ELECTRON_RUN_AS_NODE` is taken out of its environment.
 6. **The end** is read as the contract says. `done` counts only when `result.json` is valid, every file has its SHA-256 and lies
    inside `--out` (links followed) and every finished item of the input is accounted for. Every kind but `rental-end` also needs
-   at least one item that is done.
+   at least one item that is done. `done` and 3 count only when `job.json` names no open job: after `done` the step fails, after a 3
+   the rest is stopped as for a Stop.
 7. **After a GPU step** the memory should be back. If not, a warning says by how much.
 
 | The command ended | Then |
@@ -169,7 +176,7 @@ added up. Any problem: `failed` at that step, and nothing has run.
    one, and ends with 3. It gets the same time again.
 5. Not ended with 3: `failed`, "could not be stopped for certain", with what may still run. Never shown as stopped.
 
-A stop that finds no running command but an open job starts at 4. `check` is ended at once: it changes nothing.
+A stop that finds no running command but an open job starts at 4. When neither is left the step is stopped, and no app is started. `check` is ended at once: it changes nothing.
 
 **Ending a tree** (Stop, crash and leftover alike). The programs named in `job.json` are spared, with everything they started and
 every program **between** them and the command. They belong to the long job, and another run of the user may use them too. The
@@ -191,6 +198,8 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 - **One workflow at a time.** The launcher keeps the list of run folders in `<userData>/flow/runs.json`. It starts no workflow
   while another one is alive or interrupted, and names it: resume, stop or close that one first. So a Stop always finds the
   runner free.
+- A request counts as taken only when the runner that answers works on that very folder. Otherwise it is removed again, and the
+  user is told why.
 - A setup program run by hand stops the runner, since it is the same program. The run then shows as interrupted.
 
 ## Not in stage 1
@@ -207,5 +216,5 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 `tests/flow/`: a pretend job command (a small Node script) that succeeds, fails, hangs, crashes, prints rubbish, ignores `STOP`,
 leaves a child running, or starts a long job that outlives it. It watches its stdin as the contract says, else these tests would
 not test the runner's end. The engine is ended at every save and every start of a command,
-then started again: no finished item is made twice, no second long job starts, and the run ends the same. A command that crashes with an open job leaves that job running. The process and
+then started again, also while it checks a result: no finished item is made twice, no second long job starts, and the run ends the same. A command that crashes with an open job leaves that job running. The process and
 lock tests use real processes on Windows.

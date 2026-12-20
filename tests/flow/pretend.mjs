@@ -63,6 +63,7 @@ export async function pretend(argv, host) {
   try {
     if (stopped()) {
       if (plan.stop === 'error') return error('failed', 'The training run could not be ended.')
+      if (plan.stop === 'lie') return 3
       if (open()) {
         host.long.stop(job().key)
         saveJob({ ...job(), state: 'ended' })
@@ -114,10 +115,13 @@ export async function pretend(argv, host) {
       }
       if (plan.badJob) writeFileSync(jobFile, '{')
       if (plan.crash === 'long') return 1
+      if (plan.quit) return 3
       for (let n = 0; host.long.state(j.key) !== 'done'; n++) {
         if (!host.long.state(j.key)) return error('job-lost', 'The training run is gone.')
         if (plan.busyLong) return error('busy', 'The app is busy.', true)
+        if (plan.early) break
         if (!plan.deaf && stopped()) {
+          if (plan.stop === 'lie') return 3
           await host.sleep(plan.slowStop ?? 0)
           host.long.stop(j.key)
           saveJob({ ...j, state: 'ended' })
@@ -165,7 +169,7 @@ export async function pretend(argv, host) {
     if (plan.result) items = plan.result(items, out)
     if (plan.noResult) return (say('done'), 0)
     writeFile(out, 'result.json', JSON.stringify({ contract: 1, kind, version: '1.0.0', items, summary }))
-    if (kind === 'train') saveJob({ ...job(), state: 'ended' })
+    if (kind === 'train' && !plan.early) saveJob({ ...job(), state: 'ended' })
     say('done')
     return 0
   } finally {
@@ -215,7 +219,7 @@ function realHost() {
     },
     made: (out, id) => appendFileSync('made.txt', `${out} ${id}\n`),
     // (detached: else Windows would end it with this program)
-    child: () => startOwn(['sleep'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }),
+    child: () => startOwn(['talk'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }),
     lock(out) {
       const file = join(out, 'job.lock')
       if (existsSync(file) && alive(Number(readFileSync(file, 'utf8')))) return false
@@ -241,13 +245,18 @@ function realHost() {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(self)) {
   const argv = process.argv.slice(2)
-  if (argv[0] === 'sleep') setTimeout(() => undefined, 60_000)
+  if (argv[0] === 'talk') {
+    // Left behind, and goes on printing as if it were the command.
+    setInterval(() => process.stdout.write('@rulz-job {"event":"progress","text":"Left behind"}\n'), 100)
+    setTimeout(() => process.exit(0), 60_000)
+  }
   else if (argv[0] === 'starter') {
     // As the python.exe of a Python environment: the real program behind it ends with it.
     const real = spawn(process.execPath, [self, ...argv.slice(1)], { stdio: 'inherit', windowsHide: true })
     real.on('exit', (code) => process.exit(code ?? 1))
   } else if (argv[0] === 'named') {
-    writeFileSync(argv[1], JSON.stringify({ pid: process.pid, startedAt: Date.now(), exe: 'node.exe' }))
+    // (the time Windows has, not the time when this line is reached)
+    writeFileSync(argv[1], JSON.stringify({ pid: process.pid, startedAt: Math.round(Date.now() - process.uptime() * 1000), exe: 'node.exe' }))
     setTimeout(() => undefined, 60_000)
   } else if (argv[0] === 'tree') {
     // A command that started a helper, and behind a starter its long job.

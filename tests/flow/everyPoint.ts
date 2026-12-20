@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { World } from './world'
 
 // The engine is ended before every single thing it does (each file it writes or removes, each command it starts, each look
-// at the programs), and then started again by a user who clicks what the window offers. In several test files, so that
+// at the programs, each result it hashes), and then started again by a user who clicks what the window offers. In several test files, so that
 // they run beside each other: each takes its share of the points.
 
 /** Clicks through the eight steps until the workflow is done. The first engine is ended at `killAt`. */
@@ -49,10 +49,12 @@ export function everyPoint(part: number): void {
     const whole = await clickThrough()
     const want = results(whole.w)
     const made = whole.w.made.length
+    const runsOf = (w: World): number => w.starts.filter((a) => a[0] === 'run').length
     whole.w.remove()
     expect(whole.points.filter((p) => p === 'state').length).toBeGreaterThan(50)
     // each of the six job steps: checked at the beginning, checked again, and run
     expect(whole.points.filter((p) => p === 'start').length).toBe(18)
+    expect(whole.points).toContain('hash')
     for (let at = part; at <= whole.points.length; at += PARTS) {
       const what = whole.points[at - 1]
       // Its command ends with it; at the points that count also one that lives on, seen at once or when it has ended long ago.
@@ -66,6 +68,8 @@ export function everyPoint(part: number): void {
         expect(new Set(w.made).size, where).toBe(w.made.length)
         expect(w.made.length, where).toBe(made)
         expect(w.longStarted.length, where).toBe(1)
+        // what was through is not even started again: its result was there
+        if (what === 'hash') expect(runsOf(w), where).toBe(6)
         expect(results(w), where).toEqual(want)
         expect(w.running('jobs'), where).toEqual([])
         w.remove()

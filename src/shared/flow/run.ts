@@ -114,12 +114,28 @@ export interface CommandId {
   /** The latest it can have started: the time right after the call that started it. */
   startedBy: number
   program: string
+  /** Set when it was not certain that all of it had ended: what was known of it then, the command among them. */
+  left?: Left[]
+}
+
+/** A program of a command that may still run, or may have left something running. */
+export interface Left {
+  pid: number
+  startedAt: number
+  startedBy: number
+  program: string
+  /** When it was seen to have ended. Only with this do programs count that it left behind: its id may be another's by now. */
+  endedAt: number | null
+  /** It is the command itself, not something the command started. */
+  own: boolean
 }
 
 export interface RunState {
   version: 1
   status: Status
   wanted: Wanted | null
+  /** With `close`: it is closed also when it is not certain that nothing of it runs any more. */
+  anyway?: true
   step: string
   steps: Record<string, StepState>
   corrections: Record<string, Corrections>
@@ -154,6 +170,9 @@ export function correctionsOk(v: unknown): v is Corrections {
   )
 }
 
+const program = (c: unknown): boolean => obj(c) && Number.isInteger(c.pid) && time(c.startedAt) && time(c.startedBy) && text(c.program)
+const left = (v: unknown): boolean => Array.isArray(v) && v.every((r) => program(r) && orNull((r as Obj).endedAt, time) && typeof (r as Obj).own === 'boolean')
+
 function stepOk(v: unknown): boolean {
   return (
     obj(v) && (STEP_STATES as readonly unknown[]).includes(v.state) && Number.isInteger(v.attempt) && (v.attempt as number) >= 0 &&
@@ -175,7 +194,8 @@ export function readState(x: unknown, w: Workflow): RunState | 'newer' | 'damage
     w.steps.some((s) => s.id === x.step) && obj(steps) && Object.keys(steps).length === w.steps.length &&
     w.steps.every((s) => Object.hasOwn(steps, s.id) && stepOk(steps[s.id])) && obj(corrections) &&
     Object.entries(corrections).every(([k, c]) => w.steps.some((s) => s.id === k && s.type === 'job') && correctionsOk(c)) &&
-    orNull(x.command, (c) => obj(c) && Number.isInteger(c.pid) && time(c.startedAt) && time(c.startedBy) && text(c.program)) && texts(x.handled)
+    orNull(x.command, (c) => program(c) && ((c as Obj).left === undefined || left((c as Obj).left))) && texts(x.handled) &&
+    (x.anyway === undefined || x.anyway === true)
   return ok ? (x as unknown as RunState) : 'damaged'
 }
 
@@ -212,7 +232,8 @@ export function jobRequest(w: Workflow, s: RunState, step: JobStep, folder: stri
 // ---------- requests ----------
 
 export type FlowRequest =
-  | { request: 'start' | 'resume' | 'pause' | 'stop' | 'close' }
+  | { request: 'start' | 'resume' | 'pause' | 'stop' }
+  | { request: 'close'; anyway?: true }
   | ({ request: 'continue'; step: string; attempt: number; goOn?: boolean } & Corrections)
   | { request: 'rerun'; step: string; settings: Obj | null }
 
@@ -229,8 +250,10 @@ export function readRequest(x: unknown): FlowRequest | null {
     case 'resume':
     case 'pause':
     case 'stop':
-    case 'close':
       return { request: x.request }
+    case 'close':
+      if (x.anyway !== undefined && x.anyway !== true) return null
+      return { request: 'close', ...(x.anyway ? { anyway: true } : {}) }
     case 'continue': {
       const fix = { leaveOut: x.leaveOut, captions: x.captions }
       if (!text(x.step) || !Number.isInteger(x.attempt) || !correctionsOk(fix) || !(x.goOn === undefined || typeof x.goOn === 'boolean')) return null
@@ -290,7 +313,7 @@ export function answerRequest(w: Workflow, old: RunState | null, r: FlowRequest,
       if (over || !old) return { no: 'Nothing is running, so there is nothing to stop.' }
       return { state: { ...s, wanted: s.wanted === 'close' ? 'close' : 'stop' }, go: true }
     case 'close':
-      return s.status === 'closed' ? { no: ENDED } : { state: { ...s, wanted: 'close' }, go: true }
+      return s.status === 'closed' ? { no: ENDED } : { state: { ...s, wanted: 'close', ...(r.anyway ? { anyway: true } : {}) }, go: true }
     case 'continue': {
       const step = here && here.id === r.step ? here : null
       const at = step ? s.steps[step.id] : null
