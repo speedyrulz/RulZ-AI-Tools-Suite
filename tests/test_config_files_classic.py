@@ -66,7 +66,7 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # 400 before keel_lookahead_step_up and keel_lookahead_holdout_band; 402 before holdout_percent;
     # 403 before 4.127.0's nvfp4_stabilizer_rank, nvfp4_fused_lora and three high_noise_ settings; 408 before 4.141.0's
     # step_up_holdout; 409 before 4.149.0's own unit for each interval (six new, the example names two, every_unit gone);
-    # 413 before 4.154.0 removed Automagic 4's four settings
+    # 413 before 4.155.0 removed Automagic 4's four settings
     assert ". 409 newer options use their defaults: preset, experiment," in s["status"]
     assert s["status"].endswith(" and 397 more")
 

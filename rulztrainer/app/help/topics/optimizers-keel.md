@@ -42,7 +42,7 @@ dropped:
   reason: kept only as mentions of the probes' face and body weights
 summary: 'Keel is Automagic with extra machinery for character LoRAs: gauge preconditioner, noise bands, consensus gate, lookahead and face gain. None of it is proven better than adamw8bit yet.'
 ---
-`keel5` is Keel on [Automagic 5](topic:optimizers-automagic) for character LoRAs: Automagic 5's step and rate, plus the extras below (details in `docs/keel-optimizer.md`). Use it for a person's likeness and race it against `adamw8bit`. It has never run on a real model. The first Keel, on Automagic 4, was measured on one set with two seeds against `adamw8bit`: it showed a repeated face gain (about 5 to 9 FaceNet points) and no repeated body gain. RulZ AI Trainer removed it with Automagic 4 in 4.154.0; a config naming `keel` or `keel_fb` loads as `keel5` or `keel5_fb`.
+`keel5` is Keel on [Automagic 5](topic:optimizers-automagic) for character LoRAs: Automagic 5's step and rate, plus the extras below (details in `docs/keel-optimizer.md`). Use it for a person's likeness and race it against `adamw8bit`. It has never run on a real model. The first Keel, on Automagic 4, was measured on one set with two seeds against `adamw8bit`: it showed a repeated face gain (about 5 to 9 FaceNet points) and no repeated body gain. RulZ AI Trainer removed it with Automagic 4 in 4.155.0; a config naming `keel` or `keel_fb` loads as `keel5` or `keel5_fb`.
 
 ## The family
 

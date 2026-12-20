@@ -41,7 +41,7 @@ ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "fl
 OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel5_fb", "keel3",
               "keel3_fb", "hull", "muon", "normuon", "came", "prodigyplus")
 # Optimizers removed from RulZ AI Trainer, and what a saved config naming one loads as (TrainConfig.upgrade): Automagic
-# 4 and the first Keel on it went in 4.154.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
+# 4 and the first Keel on it went in 4.155.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
 # when he published Automagic 5); Automagic 5 and Keel 5 on it replace them.
 REMOVED_OPTIMIZERS = {"automagic4": "automagic5", "keel": "keel5", "keel_fb": "keel5_fb"}
 # Settings that only Automagic 4 read: a saved config that has them loads without them (TrainConfig.upgrade).
@@ -991,15 +991,17 @@ ARCH_TRAINING_ADAPTER["zimage"] = {"repo": "ShootTheSound/Fizgig-Z-Image-Turbo-T
                                    "file": "fizgig_z_image_turbo_training_adapter.safetensors", "finetune": True}
 ZIMAGE_OSTRIS_ADAPTER = {"repo": "ostris/zimage_turbo_training_adapter",
                          "file": "zimage_turbo_training_adapter_v2.safetensors"}
-# Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default (Fizgig 9.9.5, 2026-12-10: rank 16 on attention +
-# feed-forward of the 34 layers, kohya names, 85 MB, used at 1.0 on every Fizgig preset; its card states no licence).
-# Fizgig's A/B (Fast preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin
-# detail kept (~0.95 of the base render against ~0.7), the two meeting by epoch 70. Not compared in RulZ AI Trainer.
+# Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default. Since 4.154.0 its v2, as Fizgig since 2026-12-10:
+# rank 4 (alpha 4) on attention + feed-forward of the 34 layers, kohya names, the same 170 modules as v1, 21 MB, used at
+# 1.0 (v1, Fizgig 9.9.5: rank 16, alpha 16, 85 MB, still in the repo and settable by path). Fizgig's v1 A/B (Fast
+# preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin detail kept (~0.95
+# of the base render against ~0.7), the two meeting by epoch 70. His v1 against v2: v1 a little ahead on likeness, v2
+# keeping more skin texture and following the prompt's lighting better. Not compared in RulZ AI Trainer.
 # As in Fizgig it stays on in a full fine-tune too ("finetune": True, as on Z-Image Turbo): frozen over the
 # layers the fine-tune trains, off for samples and probes, never in the saved deltas or the LoRA extracted from them.
 # ostris' adapter (IDEOGRAM46_OSTRIS_ADAPTER) can still be set by path. Ideogram 4 (the older model) has none.
 ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                                       "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
+                                       "file": "fizgig_ideogram_4.6_training_adapter_v2.safetensors", "finetune": True}
 
 
 def training_adapter_in_finetune(family: str, cfg=None) -> bool:
@@ -3770,7 +3772,7 @@ class TrainConfig:
     def upgrade(data: dict) -> dict:
         """`data` with the keys of an older version put into this one's: every_unit (until 4.145.0 one unit for the four
         intervals) becomes each interval's own unit, where the data does not give that one already; a removed optimizer
-        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.154.0) becomes its replacement, and the settings only it
+        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.155.0) becomes its replacement, and the settings only it
         read (REMOVED_KEYS) go. A copy when anything changes."""
         if not isinstance(data, dict):
             return data
