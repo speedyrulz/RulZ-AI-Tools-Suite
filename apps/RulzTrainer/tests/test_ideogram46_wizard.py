@@ -143,7 +143,7 @@ def test_the_wizard_setup_keeps_fizgigs_training_adapter(goal):
     assert cfg.training_adapter == "auto" and not cfg.finetune
     plan = {f: (repo, file) for f, repo, file in planned_downloads(cfg)}
     assert plan["training_adapter"] == ("ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                                        "fizgig_ideogram_4.6_training_adapter.safetensors")
+                                        "fizgig_ideogram_4.6_training_adapter_v2.safetensors")
 
 
 def test_ideogram4_recommendations_are_unchanged():

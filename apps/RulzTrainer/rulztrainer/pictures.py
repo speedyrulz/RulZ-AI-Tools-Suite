@@ -19,6 +19,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageCms
 
+# AVIF pictures (since 4.154.0, after Fizgig 2026-12): read as any other picture where the installed Pillow decodes
+# them (Pillow 11.3 and later ship the codec; the Trainer asks for 13 on Python 3.11+). An older Pillow leaves them
+# out, as before, rather than failing on them halfway through a run.
+AVIF_EXTS = frozenset({".avif"}) if ".avif" in Image.registered_extensions() else frozenset()
+
 log = logging.getLogger("rulztrainer")
 
 ALPHA_MODES = ("RGBA", "LA", "PA", "RGBa", "La")

@@ -53,7 +53,7 @@ from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hol
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import to_rgb
+from rulztrainer.pictures import AVIF_EXTS, to_rgb
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
@@ -6306,7 +6306,7 @@ def path_input(f: Form, key: str, label: str, kind: str, value: str = "", width:
     return f.w[key]
 
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 PAGE_SIZE = 24
 THUMB_SIZE = 512
 LOOK_SHOWN = 48  # look filter results shown before Show all
@@ -24410,7 +24410,8 @@ def build_page(local: bool = True):
                         f.rules.sync_prodigyplus()
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
-                        hint("End a line with --seed 77 to render that prompt on seed 77 every time")
+                        hint("End a line with --seed 77 to render that prompt on seed 77 every time; {trigger} is filled in with "
+                             "the run's trigger word")
                         w["sample_start_images"] = ui.textarea(
                             "Sample start pictures (one path per line, matching sample prompts)").classes("w-full") \
                             .tooltip("Wan 2.2 I2V-A14B: the start picture for each sample prompt, by line; empty uses "
@@ -28620,10 +28621,12 @@ exists).
 unconditional model, and the negative prompt is not used at CFG 1.
 
 **Training adapter**: on by default since 4.83.0. *auto* downloads Fizgig's
-`fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and
-keeps it on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file. Fizgig's test
-(24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture
-instead of going smooth; the two met by epoch 70. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
+`fizgig_ideogram_4.6_training_adapter_v2.safetensors` (rank 4, 21 MB; since 4.154.0, as Fizgig) from
+ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and keeps it on at strength 1 while your LoRA trains, off for samples
+and probes, never in your saved file. Fizgig's test of the first version (24 photos of one person): close-up likeness at
+epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture instead of going smooth; the two met by epoch 70.
+Against v1 (rank 16, 85 MB, in the same repo: download it and set it by path), v2 kept more skin texture and followed
+the lighting better, v1 was a little ahead on likeness. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
 as Fizgig trains it: never in the fine-tune's saved changes or the LoRA extracted from them. To train without one, set *Training adapter* to *none*. ostris' adapter (ai-toolkit trains with it) can be tried
 instead: download `ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training
 adapter* to *file* and pick it.
