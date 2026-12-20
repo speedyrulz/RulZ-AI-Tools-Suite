@@ -1,4 +1,4 @@
-"""Config files in whatever an editor saved them as (4.155.0, after Fizgig's fix for --sample_prompts files): UTF-8
+"""Config files in whatever an editor saved them as (4.156.0, after Fizgig's fix for --sample_prompts files): UTF-8
 with or without a byte-order mark, UTF-16 (Notepad's "Unicode", PowerShell's > and Set-Content) and the ANSI code page
 all load; adding the options a newer version has keeps the file in its own encoding."""
 import sys

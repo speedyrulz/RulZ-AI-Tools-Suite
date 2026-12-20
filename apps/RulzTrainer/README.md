@@ -625,7 +625,7 @@ and datasets can be uploaded on the Dataset tab.
 python -m rulztrainer.train --config configs/example.yaml --set steps=1000 --set job_name=cat_lora
 ```
 
-A config file can be saved in any encoding an editor uses (since 4.155.0, as Fizgig reads its prompt files): UTF-8
+A config file can be saved in any encoding an editor uses (since 4.156.0, as Fizgig reads its prompt files): UTF-8
 with or without a byte-order mark, UTF-16 (Notepad's "Unicode", PowerShell's `>` and `Set-Content`) or the Windows
 ANSI code page. Before, the last two stopped with a `UnicodeDecodeError` when the file held a letter outside ASCII
 (`café`). When a newer version adds the missing options to an older file, the file keeps its own encoding.
@@ -2733,7 +2733,9 @@ are ignored. Saves, samples, probes, maps and sweeps all use the averaged weight
 the resume state keeps those. Its options go in `prodigyplus_args` (space-separated `key=value`); the default is
 Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with weight decay from the Weight decay field. Bias correction
 is left out on purpose: Fizgig found it held the rate at its 1e-5 start through a whole 312-step Krea 2 run;
-`use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
+`use_bias_correction=True` puts it back. `orthograd_per_row=True` (4.155.0, opt-in) applies OrthoGrad to each row of a
+weight matrix on its own instead of to the whole tensor (adv_optm's per-row mode; 1D tensors stay whole), untested on a
+real run here. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
 full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled rates, weight noise, the reward
 stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0), vendored from Fizgig into
 `rulztrainer/optimizers/prodigy_plus.py`. The Wizard never picks it, and **it has not run on a real model here yet**.
