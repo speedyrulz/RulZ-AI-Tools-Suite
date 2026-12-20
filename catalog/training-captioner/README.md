@@ -92,6 +92,38 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   **Delete…** change that tag or word in every caption that has it: each lists before and after first, and is
   one undo step.
 
+## The new look (preview)
+
+2.4.0 brings a preview of the new RulZ look. Click **Try the new UI** at the right end of the toolbar to switch,
+and **Settings > Back to the old UI** to go back. The switch is live: your list, the selection, the filter, the
+prompt, a caption you are typing, a running job and the servers all stay. Nothing else changes: the same captions,
+prompts and settings.
+
+![The caption grid in the new look](docs/screenshots/06-new-look.png)
+
+- **One screen with a rail** on the left: the running ring at the top, then **Tags and words**, **Log**, **Help**,
+  light or dark, and **Settings** at its foot. Each opens a side panel over the right of the window; Esc closes it.
+- **No menu bar.** Its commands are in the header (**Add**, **Export**, **vast.ai**), the **Edit** menu at the end
+  of the command bar (Find and replace, Add text, Remove banned words, Folder settings, Compare prompts, Clear list)
+  and the selection bar. Every shortcut works as before.
+- **Caption all** is the one red button. Its arrow has **Caption selected** and **Re-caption flagged**. While a job
+  runs it becomes **Stop** (Esc).
+- **The filter is chips with counts**: All, Missing, Captioned, Review, Failed. The totals sit under the title.
+- **A selection bar** shows while images are selected: Caption selected, Compare prompts, Export selected, Mark as
+  checked, Clear captions, Remove. The right-click menu is still there.
+- **The prompt panel** is fixed on the left and folds to a strip. **Save as** and **Delete** are in its **⋯** menu,
+  and **Skip captioned images** is a switch.
+- **Activity** (click the ring): the job's progress, the latest message, failures and warnings, Stop; the local
+  servers with Start and Stop; and open vast.ai runs. The ring shows a dot while servers are loaded, and the Log
+  button a dot when a job has written to the log.
+- **Settings** is a side panel: the six tabs as sections with **Apply**, then **Look** (Light mode, **Page size**
+  75 to 110 %, 90 % at first, and Back to the old UI), applied at once. Ctrl+, opens it.
+- **Preview** gets a header with the file name, "7 of 12", a **Needs review** badge and **Previous**, **Next** and
+  **Save and next** buttons. The keys are the same.
+- **F6** moves between the prompt panel, the command bar and the grid.
+
+The new look's icons are from [Lucide](https://lucide.dev) (ISC license, see `THIRD_PARTY_NOTICES.md`).
+
 ## Run
 
 Double-click `run.bat` (creates a venv and installs PySide6 + requests on first run). It needs Python 3.10+ on

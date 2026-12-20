@@ -39,14 +39,35 @@ class PathRow(QWidget):
             self.edit.setText(os.path.normpath(p))
 
 
-class SettingsDialog(QDialog):
-    def __init__(self, s, parent=None):
+class _Sections(QWidget):
+    """The tabs as sections down one column (the new look's Settings side panel): each tab's name, then its page."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("sideBody")
+        self._col = QVBoxLayout(self)
+        self._col.setContentsMargins(0, 0, 0, 0)
+        self._col.setSpacing(12)
+
+    def addTab(self, page, name):  # noqa: N802 (QTabWidget's name)
+        title = QLabel(name)
+        title.setObjectName("cardTitle")
+        if self._col.count():
+            self._col.addSpacing(16)
+        self._col.addWidget(title)
+        page.setObjectName("sideBody")
+        self._col.addWidget(page)
+
+
+class SettingsForm(QWidget):
+    """Every setting of the Settings dialog. ``sections``: the tabs as sections down one column."""
+
+    def __init__(self, s, sections=False, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Settings")
-        self.resize(640, 560)
         self.s = dict(s)
+        self.sections = sections
         self.gpus = detect_gpus()
-        tabs = QTabWidget()
+        tabs = _Sections() if sections else QTabWidget()
 
         # ---- backend
         w = QWidget()
@@ -55,7 +76,7 @@ class SettingsDialog(QDialog):
         self.r_external = QRadioButton("External OpenAI-compatible server(s) (LM Studio, Ollama, vLLM, running llama-server…)")
         self.r_managed.setChecked(s["backend"] == "managed")
         self.r_external.setChecked(s["backend"] != "managed")
-        f.addRow(self.r_managed)
+        self._add_choice(f, self.r_managed)
         self.server = PathRow(s["llama_server"] or find_llama_server(), "llama-server (llama-server.exe);;All files (*)")
         self.model = PathRow(s["model"], "GGUF models (*.gguf);;All files (*)")
         self.mmproj = PathRow(s["mmproj"], "GGUF projector (*.gguf);;All files (*)")
@@ -71,7 +92,7 @@ class SettingsDialog(QDialog):
         f.addRow("First port", self.port)
         f.addRow("Extra llama-server args", self.extra)
         f.addRow(QLabel(""))
-        f.addRow(self.r_external)
+        self._add_choice(f, self.r_external)
         self.urls = QPlainTextEdit(s["external_urls"]); self.urls.setFixedHeight(70)
         self.urls.setPlaceholderText("One base URL per line, e.g. http://127.0.0.1:1234/v1\nList several to caption in parallel.")
         self.ext_model = QLineEdit(s["external_model"]); self.ext_model.setPlaceholderText("model name (required by LM Studio/Ollama)")
@@ -108,8 +129,8 @@ class SettingsDialog(QDialog):
         self.m_parallel.setChecked(s["gpu_mode"] != "split")
         self.m_split.setChecked(s["gpu_mode"] == "split")
         v.addSpacing(8)
-        v.addWidget(self.m_parallel)
-        v.addWidget(self.m_split)
+        self._add_choice(v, self.m_parallel)
+        self._add_choice(v, self.m_split)
         self.tsplit = QLineEdit(s["tensor_split"])
         self.tsplit.setPlaceholderText("blank = automatic; or ratios per GPU, e.g. 16,16 or 3,2")
         f2 = QFormLayout()
@@ -135,7 +156,7 @@ class SettingsDialog(QDialog):
         f.addRow(self.single)
         self.nothink = QCheckBox("Disable thinking / reasoning (recommended; thinking models are much slower)")
         self.nothink.setChecked(s["disable_thinking"])
-        f.addRow(self.nothink)
+        self._add_choice(f, self.nothink)
         self.budget = QSpinBox()
         self.budget.setRange(-1, 32768)
         self.budget.setSingleStep(256)
@@ -198,7 +219,7 @@ class SettingsDialog(QDialog):
             c = QCheckBox(label)
             c.setChecked(code not in off)
             self.review_checks.append((code, c))
-            v.addWidget(c)
+            self._add_choice(v, c)
         f3 = QFormLayout()
         self.flag_words = QLineEdit(s["flag_words"])
         self.flag_words.setPlaceholderText("comma separated, e.g. ohwx, blonde hair, watermark")
@@ -226,13 +247,35 @@ class SettingsDialog(QDialog):
         # ---- favorite and ignored vast.ai machines (the lists are shared by all RulZ apps; Un-ignore applies at once)
         self.ignored = IgnoredList()
         tabs.addTab(self.ignored, "vast.ai machines")
-
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(tabs)
-        lay.addWidget(bb)
+        if sections:  # a narrow panel: labels above their fields
+            for form in self.findChildren(QFormLayout):
+                form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+            for lbl in self.findChildren(QLabel):
+                lbl.setWordWrap(True)
+
+    def _add_choice(self, layout, button):
+        """A radio button or tick box. In the side panel a long text is cut where its explanation starts (at a
+        dash, a colon or a bracket) and the rest is a wrapped hint under it: the panel is too narrow for it."""
+        text = button.text()
+        hint = ""
+        if self.sections and len(text) > 40:
+            for mark in (" — ", ": ", " ("):
+                head, sep, rest = text.partition(mark)
+                if sep and head:
+                    hint = (rest[:-1] if mark == " (" and rest.endswith(")") else rest)
+                    button.setText(head)
+                    break
+        add = layout.addRow if isinstance(layout, QFormLayout) else layout.addWidget
+        add(button)
+        if hint:
+            lbl = QLabel(hint[:1].upper() + hint[1:])
+            lbl.setObjectName("hint")
+            lbl.setWordWrap(True)
+            lbl.setContentsMargins(36, 0, 0, 0)
+            add(lbl)
 
     def _gpu_note_update(self, *_):
         self.gpu_note.setVisible(bool(self.gpu_checks) and not any(c.isChecked() for _, c in self.gpu_checks))
@@ -260,3 +303,28 @@ class SettingsDialog(QDialog):
             review_skip=",".join(code for code, c in self.review_checks if not c.isChecked()),
         )
         return s
+
+
+class SettingsDialog(QDialog):
+    """The old look's Settings: the form in tabs, with OK and Cancel."""
+
+    def __init__(self, s, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Settings")
+        self.resize(640, 560)
+        self.form = SettingsForm(s, parent=self)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.form)
+        lay.addWidget(bb)
+
+    def __getattr__(self, name):  # the form's fields, as the dialog had them
+        form = self.__dict__.get("form")
+        if form is None:
+            raise AttributeError(name)
+        return getattr(form, name)
+
+    def result_settings(self):
+        return self.form.result_settings()

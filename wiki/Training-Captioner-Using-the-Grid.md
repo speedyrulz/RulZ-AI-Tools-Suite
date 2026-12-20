@@ -261,9 +261,38 @@ menu names the step and how many captions it holds.
 | `Ctrl+Z` / `Ctrl+Y` | Undo / redo a caption change |
 | `Ctrl+H` | Find and replace in captions |
 | `Ctrl+,` | Settings |
+| `F6` | New look: move between the prompt panel, the command bar and the grid |
 
 ## Themes
 
-**View ▸ Light mode** switches between the dark (black and red) and light theme immediately.
+**View ▸ Light mode** switches between the dark (black and red) and light theme immediately. In the new look,
+the sun or moon button on the rail does the same.
+
+## The new look (2.4.0, preview)
+
+Click **Try the new UI** at the right end of the toolbar. **Settings > Back to the old UI** goes back. Both
+switches are live: the list, the selection, the filter, the prompt, a caption being typed, a running job and the
+servers stay.
+
+![The caption grid in the new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/06-new-look.png)
+
+| Old look | New look |
+| --- | --- |
+| **File** menu | **Add** (images, folder, folder with subfolders) and **Export** (Export dataset, Send folder to RulZ AI Trainer) in the header; Remove in the selection bar, Clear list in the **Edit** menu |
+| **Edit** menu | The **Edit** menu at the end of the command bar; Undo and Redo are buttons in the header |
+| **Captions** menu | **Caption all** in the header; its arrow has Caption selected and Re-caption flagged; Stop replaces it while a job runs |
+| **Server** menu | **vast.ai** in the header; Start and Stop servers in **Activity** (click the ring at the top of the rail); Settings on the rail |
+| **View** menu | Tags and words, Log and light or dark on the rail; Preview with Space |
+| Show: (filter) | Chips with counts under the title: All, Missing, Captioned, Review, Failed |
+| Status bar | The totals under the title "Captions"; messages next to it and in Activity |
+| Settings dialog | The Settings side panel: the same tabs as sections, **Apply**, then **Look** (Light mode, Page size, Back to the old UI) |
+
+- The prompt panel folds to a strip with the button at its top right. **Save as** and **Delete** are in its **⋯** menu.
+- Select images and a bar shows **Caption selected**, **Compare prompts**, **Export selected**, **Mark as
+  checked** (when one is flagged), **Clear captions** and **Remove**.
+- The Log button gets a red dot when a job writes to the log.
+- **Esc** closes a side panel when the focus is in it; otherwise it stops a running job, as before.
+- **F6** moves between the prompt panel, the command bar and the grid.
+- **Page size** (Settings > Look) is 75 to 110 %, 90 % at first.
 
 ![Caption grid, light theme](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/Rulz-Training-Captioner/docs/screenshots/02-main-light.png)
