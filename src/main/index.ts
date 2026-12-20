@@ -515,7 +515,7 @@ async function main(): Promise<void> {
     receiveProblem: (id, kind) => apps.receiveProblem(id, kind),
     isRunning: (id) => apps.runsNow(id),
     ownStart: (id) => apps.ownStart(id),
-    start: (id) => apps.launch(id),
+    start: (id, background) => apps.launch(id, false, background),
     log
   })
   // At every start, also one without a window: the apps offer Send to only when the shortcut is there.

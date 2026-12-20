@@ -39,6 +39,7 @@ A Windows desktop app for captioning image datasets (LoRA / fine-tune training d
 
 | Version | What changed |
 | --- | --- |
+| 2.4.0 | Testing without interrupting you, for Send to as well: a folder sent by an app a coding agent is testing is added without the window coming in front of your work. A send of your own brings the window forward as before. |
 | 2.3.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
 | 2.2.0 | **Send to.** Takes a folder sent by the Image Preparer, and hands a dataset folder to RulZ AI Trainer: after **Export dataset**, or with **File > Send folder to RulZ AI Trainer...**. It asks first when the folder holds images that are not in the list or images without a caption. Needs launcher 1.44.0 or newer. See [Send to](Settings-and-Launcher-Updates#send-to). Adding a folder no longer goes round when a junction (folder link) inside it leads back to a parent folder. |
 | 2.1.0 | **The launcher tells you when a captioning job ends** (launcher 1.43.0 or newer), here or on vast.ai, with how many captions were saved and how many failed. A job you stopped is not reported. See [Job notifications](Settings-and-Launcher-Updates#job-notifications). |

@@ -46,6 +46,7 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 
 | Version | What changed |
 | --- | --- |
+| 1.16.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to Image Preparer says so, and the Preparer adds the pictures without coming in front of your work. |
 | 1.16.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
 | 1.15.1 | **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself. |
 | 1.15.0 | **Send to Image Preparer** on a finished search opens its kept pictures in RulZ Image Preparer. Needs launcher 1.44.0 or newer, which asks first; nothing is moved or copied. At most 20,000 pictures at once. See [Send to](Settings-and-Launcher-Updates#send-to) |

@@ -58,6 +58,7 @@ class Folder(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"RULZ_SEND_DIR": str(self.root)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        os.environ.pop("RULZ_BACKGROUND", None)  # an agent's shell sets it; these tests check what a normal send writes
 
     def requests(self):
         return sorted((self.root / "requests").iterdir())
@@ -263,6 +264,38 @@ class Sending(Folder):
             rs.send("rulz-image-crawler", "image-preparer", "pictures", ["F:\\a.jpg"])
         self.assertNotIsInstance(e.exception, Exception)
         self.assertIn("explorer.exe", str(e.exception))
+
+
+class Background(Folder):
+    """RULZ_BACKGROUND (a coding agent is testing the sender): the request says so, and so does what the receiver gets."""
+
+    def test_background_mode_values(self):
+        for value in ("1", "true", " Yes ", "ON"):
+            self.assertIs(rs.background_mode({"RULZ_BACKGROUND": value}), True, value)
+        for value in ("", "0", "false", "off", "2"):
+            self.assertIs(rs.background_mode({"RULZ_BACKGROUND": value}), False, value)
+        self.assertIs(rs.background_mode({}), False)
+
+    def test_a_send_says_so_only_in_background_mode(self):
+        rs.send("image-preparer", "training-captioner", "folder", ["F:\\cats\\out"], start=lambda link: None)
+        with mock.patch.dict(os.environ, {"RULZ_BACKGROUND": "1"}):
+            rs.send("image-preparer", "training-captioner", "folder", ["F:\\cats\\out"], start=lambda link: None)
+        sent = [json.loads(p.read_bytes().decode("utf-8")) for p in self.requests()]
+        self.assertEqual(sorted(str(d.get("background")) for d in sent), ["None", "True"])
+
+    def test_it_counts_only_when_it_is_exactly_true(self):
+        self.assertIs(rs.parse_request({**GOOD, "background": True}).background, True)
+        for value in (None, False, "true", 1):
+            self.assertIs(rs.parse_request({**GOOD, "background": value}).background, False, value)
+        self.assertIs(rs.parse_request(GOOD).background, False)
+
+    def test_poll_hands_it_on(self):
+        pic = self.tmp / "a.jpg"
+        pic.write_bytes(b"x")
+        self.handover(self.good([str(pic)], background=True), token="0a1b2c3d")
+        self.handover(self.good([str(pic)]), token="0a1b2c3e")
+        got = rs.poll("image-preparer")
+        self.assertEqual([a.request.background for a in got], [True, False])
 
 
 class Receiving(Folder):

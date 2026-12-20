@@ -539,7 +539,8 @@ class MainWindow(QMainWindow):
         if not self._arrived or self._recv_busy():
             return
         batch, self._arrived = self._arrived, []
-        self._bring_forward()
+        if not all(inc.background for inc in batch):  # all sent by apps an agent is testing: stay behind
+            self._bring_forward()
         adds = 0
         for inc in batch:
             if inc.problem or not inc.folder:

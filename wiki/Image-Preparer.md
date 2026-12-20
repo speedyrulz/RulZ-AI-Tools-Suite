@@ -61,6 +61,7 @@ uploaded.
 
 | Version | Highlights |
 | --- | --- |
+| **0.11.1** | Testing without interrupting you, for Send to as well: pictures sent by an app a coding agent is testing are added without the window coming in front of your work, and Send to Training Captioner from such a test says so too. A send of your own brings the window forward as before. |
 | **0.11.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
 | **0.10.0** | **Send to.** Takes pictures sent by the Image Crawler, the Image Organizer and the Image Tournament, and after **Save all** a **Send to Training Captioner** button hands on the output folder. Needs launcher 1.44.0 or newer, which asks first. See [Send to](Settings-and-Launcher-Updates#send-to). Adding a folder no longer goes round when a junction (folder link) inside it leads back to a parent folder. |
 | **0.9.3** | Best quality's model loads faster: the step before the first cleaned picture took up to about 11 seconds on a busy PC and now takes under half a second. The results are exactly the same. Best quality and Auto crop were also tested with the real models on a graphics card and in the app's window. |
