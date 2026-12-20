@@ -313,7 +313,10 @@ export function answerRequest(w: Workflow, old: RunState | null, r: FlowRequest,
       if (over || !old) return { no: 'Nothing is running, so there is nothing to stop.' }
       return { state: { ...s, wanted: s.wanted === 'close' ? 'close' : 'stop' }, go: true }
     case 'close':
-      return s.status === 'closed' ? { no: ENDED } : { state: { ...s, wanted: 'close', ...(r.anyway ? { anyway: true } : {}) }, go: true }
+      if (s.status === 'closed') return { no: ENDED }
+      // (one that a runner did not get to finish is asked again, so the new answer counts)
+      if (!a.live) delete s.anyway
+      return { state: { ...s, wanted: 'close', ...(r.anyway ? { anyway: true } : {}) }, go: true }
     case 'continue': {
       const step = here && here.id === r.step ? here : null
       const at = step ? s.steps[step.id] : null

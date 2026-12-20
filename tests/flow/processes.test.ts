@@ -118,6 +118,8 @@ describe('which programs of a command are ended', () => {
     // not the command's command line, so not the command, whatever the file says
     expect(remainsOf([{ ...starter, marked: false }], [root(starter)], [])).toEqual({ over: true, names: [] })
     expect(remainsOf([{ ...starter, marked: false, path: '' }], [root(starter)], []).over).toBe(false)
+    // Windows does not say its command line: it may be the command
+    expect(remainsOf([{ ...starter, marked: false, silent: true }], [root(starter)], [])).toEqual({ over: false, names: ['p10.exe, process 10'] })
     // the command line of this step, though nobody wrote it down
     expect(remainsOf([proc(70, 1, 5, { marked: true })], saved, [])).toEqual({ over: false, names: ['p70.exe, process 70'] })
   })
@@ -173,6 +175,7 @@ describe('the listing', () => {
   it('reads what the script prints, and nothing when a line is broken or there is none', () => {
     const line = '{"p":10,"q":1,"x":"C:\\\\a b\\\\p.exe","m":1,"d":"2026-12-20T10:00:00.0000000Z"}'
     expect(parseList(`\r\n${line}\r\n`)).toEqual([{ pid: 10, ppid: 1, path: 'C:\\a b\\p.exe', created: '2026-12-20T10:00:00.0000000Z', marked: true }])
+    expect(parseList(line.replace('"m":1', '"m":-1'))).toMatchObject([{ marked: false, silent: true }])
     expect(parseList(`${line}\n{"p":`)).toBeNull()
     expect(parseList('')).toBeNull()
     expect(parseList(null)).toBeNull()

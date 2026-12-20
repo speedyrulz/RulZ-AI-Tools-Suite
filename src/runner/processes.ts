@@ -15,6 +15,8 @@ export interface Proc {
   created: string
   /** Its command line holds all the marks that were asked for. */
   marked: boolean
+  /** Windows does not say its command line, so it cannot be told whether it holds the marks. */
+  silent?: boolean
 }
 
 /** Every program of this PC. The marks come as JSON in RULZ_MARKS, never in the script's text. */
@@ -23,7 +25,7 @@ const LIST_SCRIPT =
   '$marks = @(($env:RULZ_MARKS | ConvertFrom-Json).marks); ' +
   "$rows = @(Get-CimInstance -ErrorAction Stop -Query 'SELECT ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate FROM Win32_Process'); " +
   'foreach ($r in $rows) { $c = [string]$r.CommandLine; $m = [int]($marks.Count -gt 0); ' +
-  'foreach ($k in $marks) { if ($c.IndexOf([string]$k, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $m = 0 } }; ' +
+  'foreach ($k in $marks) { if ($c.IndexOf([string]$k, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $m = 0 } }; if (-not $c) { $m = -1 }; ' +
   'ConvertTo-Json -Compress @{ p = [int64]$r.ProcessId; q = [int64]$r.ParentProcessId; x = [string]$r.ExecutablePath; m = $m; ' +
   "d = $(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } }" +
   ' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
@@ -35,7 +37,7 @@ export function parseList(out: string | null): Proc[] | null {
     try {
       const o = JSON.parse(line) as Record<string, unknown>
       if (typeof o.p !== 'number' || typeof o.q !== 'number') return null
-      list.push({ pid: o.p, ppid: o.q, path: String(o.x ?? ''), created: String(o.d ?? ''), marked: o.m === 1 })
+      list.push({ pid: o.p, ppid: o.q, path: String(o.x ?? ''), created: String(o.d ?? ''), marked: o.m === 1, ...(o.m === -1 ? { silent: true } : {}) })
     } catch {
       return null
     }
@@ -100,7 +102,7 @@ export function remainsOf(all: Proc[], saved: Root[], programs: JobFile['program
   // (Windows tells its command line, and that is not the command's: another program)
   const told = saved.filter((r) => {
     const p = r.own ? findRoot(all, r) : null
-    return !p || p.marked || p.path === ''
+    return !p || p.marked || p.silent || p.path === ''
   })
   const { end, unsure } = planEnd(all, told, programs)
   const more = all.filter((p) => p.marked && !end.includes(p) && !programs.some((j) => j.pid === p.pid))

@@ -192,6 +192,9 @@ describe('requests', () => {
     expect(go(at('3-prepare', 'failed', 'failed'), { request: 'pause' })).toMatch(/nothing to pause/)
     const s = { ...at('3-prepare', 'running', 'working'), wanted: 'close' as const }
     expect(go(s, { request: 'stop' }, { live: true })).toMatchObject({ wanted: 'close' })
+    // a plain close after one that a lost runner did not finish is plain again; one during the other changes nothing
+    expect(go({ ...s, wanted: 'close', anyway: true }, { request: 'close' })).not.toHaveProperty('anyway')
+    expect(go({ ...s, wanted: 'close', anyway: true }, { request: 'close' }, { live: true })).toMatchObject({ anyway: true })
     expect(go(s, { request: 'pause' }, { live: true })).toMatch(/being stopped/)
   })
 
