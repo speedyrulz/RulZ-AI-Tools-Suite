@@ -99,6 +99,49 @@ def test_git_info_reads_its_own_repo(comfy):
     assert N.git_info(str(pack))["remote"] == "https://github.com/me/ComfyUI-GitPack"
 
 
+def git(*args, cwd):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                   capture_output=True)
+
+
+def test_read_git_files_gives_what_git_gives(comfy):
+    pack = comfy / "custom_nodes" / "ComfyUI-GitPack"
+    git("remote", "add", "origin", "git@github.com:me/ComfyUI-GitPack.git", cwd=pack)
+    git("commit", "-q", "--allow-empty", "-m", "one", cwd=pack)
+    want = N.git_info(str(pack))
+    assert want["remote"] == "https://github.com/me/ComfyUI-GitPack" and len(want["head"]) == 40
+    assert N.read_git_files(str(pack)) == want                       # loose ref: .git/refs/heads/<branch>
+    git("pack-refs", "--all", "--prune", cwd=pack)
+    assert N.read_git_files(str(pack)) == want                       # packed-refs
+    git("checkout", "-q", "--detach", cwd=pack)
+    assert N.read_git_files(str(pack)) == want                       # detached HEAD: the sha itself
+    assert N.read_git_files(str(comfy / "custom_nodes" / "LonelyPack")) == {"remote": None, "head": None}
+
+
+def test_read_git_files_refuses_refs_outside_git(tmp_path):
+    g = tmp_path / "pack" / ".git"
+    g.mkdir(parents=True)
+    (tmp_path / "secret").write_text("a" * 40)
+    (g / "config").write_text('[remote "origin"]\n\turl = https://github.com/me/p.git\n')
+    for ref in ["../../secret", str(tmp_path / "secret"), "refs/../../../secret"]:
+        (g / "HEAD").write_text(f"ref: {ref}\n")
+        assert N.read_git_files(str(tmp_path / "pack")) == {"remote": "https://github.com/me/p", "head": None}, ref
+
+
+def test_git_info_reads_the_files_when_git_cannot(comfy, monkeypatch):
+    # no Git installed, or Git refusing a pack inside WSL as "dubious ownership": the .git folder is read as text
+    pack = comfy / "custom_nodes" / "ComfyUI-GitPack"
+    git("remote", "add", "origin", "https://github.com/me/ComfyUI-GitPack", cwd=pack)
+    git("commit", "-q", "--allow-empty", "-m", "one", cwd=pack)
+    want = N.git_info(str(pack))
+
+    def no_git(*a, **k):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(N.subprocess, "run", no_git)
+    assert N.git_info(str(pack)) == want
+    assert N.git_info(str(comfy / "custom_nodes" / "LonelyPack")) == {"remote": None, "head": None}
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths")
 def test_git_info_matches_a_windows_path_in_any_case_and_slash(comfy):
     # git answers C:/Users/..., the pack folder may be typed as c:\USERS\...: the same folder either way

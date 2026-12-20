@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from wf2bucket import __main__ as cli
 from wf2bucket import config as cfg
+from .conftest import LOCAL
 
 
 def make_comfy(path):
@@ -121,9 +122,9 @@ def test_api_config_and_comfy_folders(monkeypatch):
     from wf2bucket import app as appmod
     monkeypatch.setattr(appmod, "comfy_dir", lambda: "C:\\ai\\ComfyUI")
     monkeypatch.setattr(appmod, "detect_folders", lambda: [{"path": "X", "source": "this PC"}])
-    client = TestClient(appmod.app)
+    client = TestClient(appmod.app, base_url=LOCAL)
     assert client.get("/api/config").json() == {"comfy_dir": "C:\\ai\\ComfyUI", "version": __version__}
-    assert client.get("/api/comfy-folders").json() == {"folders": [{"path": "X", "source": "this PC"}]}
+    assert client.post("/api/comfy-folders", json={}).json() == {"folders": [{"path": "X", "source": "this PC"}]}
 
 
 def test_serve_uses_the_port_setting(monkeypatch):

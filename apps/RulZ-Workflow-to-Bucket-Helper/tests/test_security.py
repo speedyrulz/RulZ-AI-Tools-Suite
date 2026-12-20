@@ -1,3 +1,4 @@
+import json
 import os
 import threading
 import time
@@ -9,7 +10,7 @@ from wf2bucket import nodes as N
 from wf2bucket.models import CandidateFinder, LocalModels
 from wf2bucket.parser import extract_models, parse_nodes, resolve_dir, safe_rel
 from wf2bucket.plan import analyze, ack_key, build_plan, default_selection, hf_source_uri, pack_files
-from .conftest import ui_workflow
+from .conftest import LOCAL, ui_workflow
 from .test_bucket_app import FakeBucketApi, plan_for, wait
 
 
@@ -264,8 +265,31 @@ def test_api_errors_redacted(monkeypatch):
     def boom(token):
         raise RuntimeError(f"nope {token}")
     monkeypatch.setattr(bucket, "whoami", boom)
-    r = TestClient(appmod.app).get("/api/whoami", headers={"X-HF-Token": "my-secret-token"})
+    r = TestClient(appmod.app, base_url=LOCAL).get("/api/whoami", headers={"X-HF-Token": "my-secret-token"})
     assert r.status_code == 401 and "my-secret-token" not in r.text
+
+
+# ---- 7b. only the app's own page may use the API ----
+def test_api_refuses_other_hosts_origins_and_non_json(monkeypatch):
+    from fastapi.testclient import TestClient
+    from wf2bucket import app as appmod
+    called = []
+    monkeypatch.setattr(appmod, "detect_folders", lambda: called.append(1) or [])
+    own = TestClient(appmod.app, base_url=LOCAL)
+    assert own.get("/api/config").status_code == 200
+    assert own.post("/api/comfy-folders", json={}, headers={"Origin": LOCAL}).status_code == 200
+    assert TestClient(appmod.app, base_url="http://localhost:7865").post("/api/comfy-folders", json={}).status_code == 200
+    # DNS rebinding: another site's name pointed at 127.0.0.1
+    assert TestClient(appmod.app, base_url="http://evil.example:7865").get("/api/config").status_code == 403
+    # another site (or another app on this PC, or a sandboxed frame) calling in
+    for origin in ["http://evil.example", "http://127.0.0.1:9999", "null", "https://127.0.0.1:7865"]:
+        assert own.post("/api/comfy-folders", json={}, headers={"Origin": origin}).status_code == 403, origin
+    # a form or text/plain POST needs no permission from the browser: refused before it runs
+    analyze = {"workflow_text": "{}", "comfy_dir": "\\\\evil-host\\share"}
+    assert own.post("/api/analyze", content=json.dumps(analyze), headers={"Content-Type": "text/plain"}).status_code == 415
+    assert own.post("/api/comfy-folders", data={"x": "1"}).status_code == 415
+    assert own.get("/api/comfy-folders").status_code == 405    # a picture or link cannot start WSL
+    assert len(called) == 2
 
 
 # ---- 8. directory normalisation ----

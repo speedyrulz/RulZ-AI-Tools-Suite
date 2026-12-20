@@ -58,9 +58,10 @@ Up to 0.1.0 the app ran inside WSL. Now it runs on Windows, so:
   `.venv\Scripts\hf.exe auth login` in the app folder once (any Hugging Face login on Windows works, and so does the
   `HF_TOKEN` environment variable). A token pasted into the page is sent in an `X-HF-Token` header per request, kept
   only in the browser (localStorage, if "remember" is ticked) and never written to disk or logged by the backend.
-- **Custom node versions**: read with Git from each pack's folder, so install [Git for Windows](https://git-scm.com/)
-  for the pin. Without Git, packs are still found through the workflow, the Comfy registry and ComfyUI-Manager's
-  list, and pinned only when the workflow names the commit.
+- **Custom node versions**: read from each pack's `.git` folder, with Git when it is installed and as plain text
+  when it is not (or when Git refuses a folder inside WSL as "dubious ownership"; that check is never turned off).
+- **Only its own page**: the app answers only its own page at <http://localhost:7865> (or 127.0.0.1). Other web pages
+  cannot use it, so they cannot make it read a folder or build a bucket with your Hugging Face login.
 
 ## How it works
 

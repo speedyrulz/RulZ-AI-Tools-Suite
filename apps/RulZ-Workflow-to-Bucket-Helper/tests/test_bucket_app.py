@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from wf2bucket import app as appmod
 from wf2bucket import bucket
 from wf2bucket import nodes as N
-from .conftest import ui_workflow
+from .conftest import LOCAL, ui_workflow
 
 
 class FakeBucketApi:
@@ -93,7 +93,7 @@ def test_api_endpoints(monkeypatch, comfy):
     monkeypatch.setattr(bucket, "bucket_exists", lambda api, bid: bid == "alice/exists")
     monkeypatch.setattr(N, "fetch_json", lambda *a, **k: None)
     monkeypatch.setattr(N.Resolver, "__init__", lambda self, comfy, **k: _init(self, comfy))
-    c = TestClient(appmod.app)
+    c = TestClient(appmod.app, base_url=LOCAL)
     assert "RulZ Workflow to Bucket Helper" in c.get("/").text
     assert c.get("/icon.png").headers["content-type"] == "image/png"
     assert c.get("/api/config").json()["comfy_dir"] == str(comfy)

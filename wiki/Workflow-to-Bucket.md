@@ -47,7 +47,8 @@ It needs Python 3.10 or newer.
 - **Hugging Face login**: the token from `hf auth login` on Windows is used by default: run
   `.venv\Scripts\hf.exe auth login` in the app folder once, or set `HF_TOKEN`. A token pasted into the page stays
   in the browser and is never written to disk or logged by the app.
-- **Custom node versions** are read with Git from each pack's folder, so install Git for Windows for the pin.
+- **Custom node versions** are read from each pack's `.git` folder, with Git or, without it, as plain text.
+- Only the app's own page can use it: other web pages cannot make it read a folder or build a bucket.
 
 ## How it works
 

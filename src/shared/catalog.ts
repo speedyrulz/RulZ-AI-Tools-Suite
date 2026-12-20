@@ -958,7 +958,7 @@ export const CATALOG: CatalogApp[] = [
     launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
     requirements: [
       { id: 'python', note: 'Python 3.10 or newer' },
-      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull, and reads the versions of your custom nodes' }
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Workflow to Bucket Helper',
     notes: [
