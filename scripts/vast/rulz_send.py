@@ -920,8 +920,8 @@ class SendManager:
                 self.market.start(int(instance))
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
-                    if off_added:  # (one that an earlier send asked for stays)
-                        self._drop_off(int(instance))
+                    if off_added:  # (one that another send asked for stays)
+                        self._drop_off(int(instance), sid)
                     self._drop(sid)
                     raise
                 # no clear answer: the start may have been made, so the send stays and boot's deadline stops it
@@ -1400,8 +1400,11 @@ class SendManager:
                 "from": since, "contact": None, "seen": False, "phase": "", "stopping": False}
 
     def _rental_timer(self, iid) -> dict | None:
-        return self._timer_record(next((r for r in self.market.rentals() if r["id"] == int(iid)
-                                        and not r.get("destroyed")), None), self.now())
+        try:
+            rental = next((r for r in self.market.rentals() if r["id"] == int(iid) and not r.get("destroyed")), None)
+        except MarketError:  # the file cannot be read just now: there may be one, the first contact says so
+            rental = {"boot_timer": {"minutes": None, "state": "unknown"}}
+        return self._timer_record(rental, self.now())
 
     @staticmethod
     def _timer_anew(timer: dict, since: float) -> None:
@@ -1525,7 +1528,8 @@ class SendManager:
             known = [x for x in data["timer_offs"] if x["instance"] == s["instance"]]
             data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != s["instance"]]
             data["timer_offs"].append({
-                "instance": s["instance"], "send": s["id"], "since": known[0]["since"] if known else now, "next": now,
+                "instance": s["instance"], "send": s["id"], "next": now,
+                "since": known[0]["since"] if known and known[0]["send"] == s["id"] else now,  # (when it was chosen)
                 "timer": self._timer_there(s) or any(x["timer"] for x in known),
                 "armed": bool(s["watch"].get("armed")) or any(x["armed"] for x in known)})
 
@@ -1533,9 +1537,11 @@ class SendManager:
         with self._locked():
             return copy.deepcopy(self._read()["timer_offs"])
 
-    def _drop_off(self, iid) -> None:
+    def _drop_off(self, iid, send: str | None = None) -> None:
+        """`send`: only when that send asked for it last."""
         with self._edit() as data:
-            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != int(iid)]
+            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != int(iid)
+                                  or (send is not None and x["send"] != send)]
 
     def _pending_offs(self) -> None:
         """The machines to be left running that could not be told yet: told as soon as they answer, also after a stop and

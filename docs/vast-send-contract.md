@@ -667,8 +667,9 @@ A second copy of the program ends at once (a lock). The program reads nothing of
 - **Start and send** of a stopped instance: its confirm says `covered_text` when its rental is `set`, else `NO_TIMER_TEXT`.
   The start command of an instance cannot be changed without making the instance anew, so nothing is added there.
 - **It stopped itself before the watchdog took over** (vast.ai shows it stopped on request, no stop of ours, and either the
-  whole wait went by since the start or the last contact before it was first seen at rest, or it said `stopping` in the
-  last 5 minutes: a machine whose stop is accepted may answer once more, as `waiting`, before it goes down): the
+  whole wait went by since the start or the last contact before it was first seen at rest, or it said `stopping` at the
+  last contact or in the 5 minutes before it: a machine whose stop is accepted may answer once more, as `waiting`, before
+  it goes down): the
   send fails with that reason and what to do (start it on the Rent GPUs tab and press Retry, or destroy it), not with "did
   not start within 25 minutes" or "interrupted". One that somebody stopped earlier stays "interrupted", however long ago.
 
