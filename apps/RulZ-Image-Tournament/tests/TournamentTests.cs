@@ -685,6 +685,44 @@ static class TournamentTests
                     "first with the flag, then once without it (" + string.Join(",", lengths) + ")");
         }
 
+        // As 1.8.0 refusing, or a copy that took the paths and whose answer was lost: it reads the whole message and
+        // hangs up without an answer. Never sent again (the paths could be taken twice, or the window come forward).
+        string name3 = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name3, name3))
+        {
+            int messages = 0;
+            var server = new System.Threading.Thread(() =>
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    using (var pipe = new System.IO.Pipes.NamedPipeServerStream(name3, System.IO.Pipes.PipeDirection.InOut, 1))
+                    {
+                        pipe.WaitForConnection();
+                        var size = new byte[4];
+                        int got = 0;
+                        while (got < 4) { int n = pipe.Read(size, got, 4 - got); if (n <= 0) break; got += n; }
+                        int length = BitConverter.ToInt32(size, 0) & ~(1 << 30);
+                        var data = new byte[length];
+                        got = 0;
+                        while (got < length) { int n = pipe.Read(data, got, length - got); if (n <= 0) break; got += n; }
+                        System.Threading.Interlocked.Increment(ref messages);
+                    }
+                }
+            }) { IsBackground = true };
+            server.Start();
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            bool taken;
+            try
+            {
+                Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                using (var later = new SingleInstance(@"Local\" + name3, name3))
+                    taken = later.SendToFirst(new[] { "c" });
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            System.Threading.Thread.Sleep(500); // a second message, if one were sent, would have arrived by now
+            Check(!taken && messages == 1, "silence after the paths were read is not sent again (" + messages + ")");
+        }
+
         string name2 = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
         using (var first = new SingleInstance(@"Local\" + name2, name2))
         {

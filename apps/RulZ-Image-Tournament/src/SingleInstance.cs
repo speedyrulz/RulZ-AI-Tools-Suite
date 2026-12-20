@@ -120,14 +120,16 @@ namespace RulZ.ImageTournament
             var paths = args.Select(Absolute).Where(p => p != null).ToArray();
             bool background = BackgroundMode.IsOn();
             Answer answer = Send(paths, background, background);
-            // No answer at all to a background launch: a copy from before the background bit turned the message away
-            // (copies since then say Declined). Once more without the bit. The running copy still gets no right to the
-            // foreground, so at most its taskbar button flashes.
-            if (background && answer == Answer.None) answer = Send(paths, false, true);
+            // A copy from before the background bit hangs up on a flagged length before it reads any path, so nothing
+            // has been taken: once more without the bit. The running copy still gets no right to the foreground, so at
+            // most its taskbar button flashes. Silence after the paths were read (a refusal by 1.8.0, an answer that was
+            // lost) is never sent again: the paths could be taken twice, or a busy copy could come forward.
+            if (background && answer == Answer.RefusedLength) answer = Send(paths, false, true);
             return answer == Answer.Accepted;
         }
 
-        enum Answer { Accepted, Declined, None, TimedOut }
+        // RefusedLength: the running copy read the length and hung up before reading the paths.
+        enum Answer { Accepted, Declined, None, TimedOut, RefusedLength }
 
         // One try. flagged: the length carries BackgroundBit. quiet: the running copy is not allowed to take the
         // foreground (AllowSetForegroundWindow is not called).
@@ -150,13 +152,25 @@ namespace RulZ.ImageTournament
                         }
                     }
                     if (!quiet) AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
-                    byte[] data = Encoding.UTF8.GetBytes(string.Join("\n", paths));
-                    var message = new byte[4 + data.Length];
-                    BitConverter.GetBytes(flagged ? data.Length | BackgroundBit : data.Length).CopyTo(message, 0);
-                    data.CopyTo(message, 4);
-                    // The pipe has no buffer: the write waits until the running copy reads it, which a frozen copy
+                    // A launch without paths sends one newline (read as no paths by every copy): the paths are then
+                    // never empty, and their write below tells an old copy's hang-up apart.
+                    byte[] data = Encoding.UTF8.GetBytes(paths.Length == 0 ? "\n" : string.Join("\n", paths));
+                    byte[] length = BitConverter.GetBytes(flagged ? data.Length | BackgroundBit : data.Length);
+                    // The pipe has no buffer: a write waits until the running copy reads it, which a frozen copy
                     // never does. Without a time limit this launch hung, invisibly, for good.
-                    if (!pipe.WriteAsync(message, 0, message.Length).Wait(AnswerTimeoutMs)) return Answer.TimedOut;
+                    if (!pipe.WriteAsync(length, 0, 4).Wait(AnswerTimeoutMs)) return Answer.TimedOut;
+                    // In a write of its own: a copy that hangs up after the length (one from before the background
+                    // bit, refusing a flagged length) makes this write fail, before any path was read.
+                    try
+                    {
+                        if (!pipe.WriteAsync(data, 0, data.Length).Wait(AnswerTimeoutMs)) return Answer.TimedOut;
+                    }
+                    catch (AggregateException e)
+                    {
+                        if (e.InnerException is IOException) return Answer.RefusedLength;
+                        throw;
+                    }
+                    catch (IOException) { return Answer.RefusedLength; }
                     var answer = new byte[1];
                     var read = pipe.ReadAsync(answer, 0, 1);
                     if (!read.Wait(AnswerTimeoutMs)) return Answer.TimedOut;
