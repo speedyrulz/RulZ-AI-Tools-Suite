@@ -76,8 +76,8 @@ export interface SnapshotStore {
   bringFrom(oldLibraryDir: string): void
 }
 
-const MISSING = "The form of this workflow is gone from Studio's library folder (Workflows)."
-const DAMAGED = "The form of this workflow in Studio's library folder (Workflows) is damaged, so it cannot be used."
+const MISSING = "The form of this workflow is gone from RulZ Render's library folder (Workflows)."
+const DAMAGED = "The form of this workflow in RulZ Render's library folder (Workflows) is damaged, so it cannot be used."
 const CACHE_MAX = 32
 
 export function createSnapshotStore(deps: { libraryDir: () => string }): SnapshotStore {
@@ -104,12 +104,12 @@ export function createSnapshotStore(deps: { libraryDir: () => string }): Snapsho
       text = readFileSync(file, 'utf8')
     } catch (e) {
       if ((e as { code?: string }).code === 'ENOENT') throw new Error(MISSING)
-      throw new Error("The form of this workflow could not be read from Studio's library folder.")
+      throw new Error("The form of this workflow could not be read from RulZ Render's library folder.")
     }
     if (sha256(text) !== id) throw new Error(DAMAGED)
     // the sha was right, so this is a file Studio wrote; only its version can be unknown
     const s = JSON.parse(text) as Snapshot
-    if (s.version !== 1) throw new Error('The form of this workflow was made by a newer RulZ Studio.')
+    if (s.version !== 1) throw new Error('The form of this workflow was made by a newer RulZ Render.')
     remember(file, s)
     return s
   }
@@ -140,7 +140,7 @@ export function createSnapshotStore(deps: { libraryDir: () => string }): Snapsho
         } catch (e) {
           rmSync(tmp, { force: true })
           // Windows can refuse a rename for a moment while a virus scanner holds the file
-          if (attempt >= 2) throw new Error(`The form could not be saved in Studio's library folder (${(e as { code?: string }).code ?? 'write error'}).`)
+          if (attempt >= 2) throw new Error(`The form could not be saved in RulZ Render's library folder (${(e as { code?: string }).code ?? 'write error'}).`)
         }
       }
       return id

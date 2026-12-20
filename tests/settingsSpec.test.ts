@@ -544,16 +544,18 @@ describe('the field table: every name is in the source of its app', () => {
     }
     // the Electron apps use their product name for the userData folder
     const products: [string, string, string][] = [
-      ['rulz-studio', 'rulz-studio/package.json', 'RulZ Studio'],
+      ['rulz-studio', 'rulz-studio/package.json', 'RulZ Render'],
       ['model-merger', 'rulz-model-merger/package.json', 'RulZ Model Merger'],
       ['llm-suite', 'rulz-llm-suite/package.json', 'RulZ LLM Suite'],
       ['coding-agent', 'rulz-coding-agent/package.json', 'RulZ Coding Agent']
     ]
+    // RulZ Render (called RulZ Studio up to 0.14.0) keeps its data folder under the old name, so that updates find it.
+    const dataFolder: Record<string, string> = { 'rulz-studio': 'RulZ Studio' }
     for (const [appId, rel, product] of products) {
       const pkg = JSON.parse(readFileSync(join(ROOT, 'apps', rel), 'utf8')) as { build?: { productName?: string }; productName?: string }
       expect(pkg.productName ?? pkg.build?.productName, appId).toBe(product)
       const app = SETTINGS_SPEC.find((a) => a.appId === appId)!
-      for (const s of app.stores) expect(s.place!.rel.startsWith(`${product}/`), `${appId}/${s.id}`).toBe(true)
+      for (const s of app.stores) expect(s.place!.rel.startsWith(`${dataFolder[appId] ?? product}/`), `${appId}/${s.id}`).toBe(true)
     }
   })
 })

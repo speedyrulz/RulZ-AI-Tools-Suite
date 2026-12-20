@@ -21,11 +21,11 @@ export function quitQuestion(info: NonNullable<ReturnType<RentalService['quitInf
   const limit =
     info.stopsAt !== null && info.selfStopArmed
       ? `It stops itself on ${timeOf(info.stopsAt)} at the latest, and sooner when nothing has run on it for 30 minutes.`
-      : 'It has not confirmed that it can stop itself, so without Studio it may go on costing money until you end it.'
+      : 'It has not confirmed that it can stop itself, so without RulZ Render it may go on costing money until you end it.'
   return {
     message: `Your rental is still running and costs $${info.dollarsPerHour.toFixed(2)} per hour.`,
     detail: [
-      `Leave it running: ${limit}${jobs > 0 ? ' Pictures it finishes meanwhile are fetched when you open Studio again, as long as it still runs then.' : ''}`,
+      `Leave it running: ${limit}${jobs > 0 ? ' Pictures it finishes meanwhile are fetched when you open RulZ Render again, as long as it still runs then.' : ''}`,
       `Stop it: ${jobs > 0 ? `${jobs === 1 ? 'the job that is' : `the ${jobs} jobs that are`} still open on it will fail, and ` : ''}its disk goes on costing a little until you destroy it.`,
       'Destroy it: it costs nothing any more. This is refused while jobs are open or results are missing.'
     ].join('\n\n'),

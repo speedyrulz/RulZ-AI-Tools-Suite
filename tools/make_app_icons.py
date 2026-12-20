@@ -110,7 +110,7 @@ APPS = {
         rect(5, 2, 14, 20, 2, W),
         # a small pen-line centred in the phone: red pen body, white writing line
         p("M13.5 7.5a1.5 1.5 0 0 1 2.12 2.12L10.5 14.75l-2.5.5.5-2.5Z", R), p("M12 16.5h3.5", W)], (0, 0)),
-    "studio-android": ("RulZ Studio for Android", "smartphone", [
+    "studio-android": ("RulZ Render for Android", "smartphone", [
         rect(5, 2, 14, 20, 2, W)] + tf([
         # RulZ Studio's palette, small and centred in the phone: white board, red paint spots
         p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
@@ -167,7 +167,7 @@ APPS = {
     "model-library": ("RulZ Model Library", "library", [
         p("M4 4v16", W), p("M8 8v12", W), p("M12 6v14", W), p("m16 6 4 14", R)], (0, 0)),
     # Lucide palette: white board, red paint spots (drawn a little larger than Lucide's so they read).
-    "rulz-studio": ("RulZ Studio", "palette", [
+    "rulz-studio": ("RulZ Render", "palette", [
         p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
           "a1.75 1.75 0 0 1-1.4 2.8z", W),
         circ(13.5, 6.5, 1, R, True), circ(17.5, 10.5, 1, R, True), circ(6.5, 12.5, 1, R, True),

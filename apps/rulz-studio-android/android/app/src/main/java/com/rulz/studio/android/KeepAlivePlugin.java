@@ -124,7 +124,7 @@ public class KeepAlivePlugin extends Plugin {
     /** Why a notification on this channel wouldn't show, in plain words, or null. */
     private String notificationProblem(String channelId) {
         if (!NotificationManagerCompat.from(getContext()).areNotificationsEnabled()) {
-            return "Notifications are turned off for RulZ Studio in Android's settings.";
+            return "Notifications are turned off for RulZ Render in Android's settings.";
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = getContext().getSystemService(NotificationManager.class).getNotificationChannel(channelId);

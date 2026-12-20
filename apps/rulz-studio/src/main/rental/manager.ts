@@ -702,7 +702,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       const value = typeof key === 'string' ? key.trim() : ''
       const rec = this.rec
       const bound = rec !== null && !rec.gone
-      if (bound && !value) throw new Error('Studio needs the key to stop the rental. Destroy the rental first, then remove the key.')
+      if (bound && !value) throw new Error('RulZ Render needs the key to stop the rental. Destroy the rental first, then remove the key.')
       const old = bound ? await this.deps.secrets.vastKey() : null
       this.tryingKey = bound
       try {
@@ -737,7 +737,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (rec.instanceId === null) {
       // The search would go on in the other account, find nothing there, and the rental would bill on unseen.
       await this.putKeyBack(old)
-      throw new Error('Studio still looks for a rent that was made with the old key, so the old key was kept. Change the key when the search has ended or was dismissed.')
+      throw new Error('RulZ Render still looks for a rent that was made with the old key, so the old key was kept. Change the key when the search has ended or was dismissed.')
     }
     // Another account does not show the rental, and "not there" would be taken for "gone" while it goes on billing.
     let inst: VastInstanceDetail | null = null
@@ -841,10 +841,10 @@ export class RentalManager implements RentalService, RentalDirectory {
     const limits = cleanLimits(req.limits)
     const { choices, files } = this.selection(req.choices, 1)
     const filter = { ...cleanOfferFilter(req.filter), diskGb: rentalDiskGb(files) }
-    if (!this.begun || this.disposed) throw new Error(`Studio is still starting. Try again in a moment. ${nothing}`)
+    if (!this.begun || this.disposed) throw new Error(`RulZ Render is still starting. Try again in a moment. ${nothing}`)
     // There may be one that Studio lost sight of.
     if (this.lost) await this.findLost()
-    if (this.rec && !this.rec.gone) throw new Error(`There is a rental already. Studio keeps one at a time: destroy it before renting another. ${nothing}`)
+    if (this.rec && !this.rec.gone) throw new Error(`There is a rental already. RulZ Render keeps one at a time: destroy it before renting another. ${nothing}`)
 
     const { api, secrets } = this.deps
     if (!(await secrets.vastKey())) throw new Error('Add your vast.ai API key first.')
@@ -862,7 +862,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       throw this.error(e, nothing)
     })
     const seen = this.offers.get(offerId)
-    if (!seen) throw new Error(`Studio has not listed this offer since it was started. Search again. ${nothing}`)
+    if (!seen) throw new Error(`RulZ Render has not listed this offer since it was started. Search again. ${nothing}`)
     let offer: RentalOffer | null
     try {
       offer = await api.findOffer(offerId, filter)
@@ -910,7 +910,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       await this.saveNow()
     } catch (e) {
       this.rec = before
-      throw this.error(e, `Studio could not write down the rent. ${nothing}`)
+      throw this.error(e, `RulZ Render could not write down the rent. ${nothing}`)
     }
     this.emit()
     let contractId: number
@@ -929,7 +929,7 @@ export class RentalManager implements RentalService, RentalDirectory {
         throw new Error(`${this.say(e)} ${nothing}`)
       }
       // Never sent again: the account is searched for the label instead.
-      this.settle(rec, 'The rent request got no clear answer. It may have been rented: Studio looks for it on your vast.ai account.')
+      this.settle(rec, 'The rent request got no clear answer. It may have been rented: RulZ Render looks for it on your vast.ai account.')
       await this.saveNow().catch(() => this.save())
       this.emit()
       return this.snapshot()
@@ -1062,7 +1062,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       await this.jobs.get('settle')
       const rec = this.rec
       if (!rec) return this.snapshot()
-      if (!rec.gone && rec.phase !== 'unresolved') throw new Error('Studio still looks for this rent. It can be dismissed once the search has ended.')
+      if (!rec.gone && rec.phase !== 'unresolved') throw new Error('RulZ Render still looks for this rent. It can be dismissed once the search has ended.')
       await this.clear()
       return this.snapshot()
     })
@@ -1088,7 +1088,7 @@ export class RentalManager implements RentalService, RentalDirectory {
 
   /** Looks for a rental on the account. Throws a sentence while it is not certain whether there is one. */
   private async findLost(): Promise<void> {
-    const start = 'Studio could not read its notes about a rental (rental.json).'
+    const start = 'RulZ Render could not read its notes about a rental (rental.json).'
     this.nextLostAt = this.now() + LOST_EVERY_MS
     const unsure = (text: string): Error => {
       this.notice = `${start} ${text}`
@@ -1104,7 +1104,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     }
     if (!this.lost) return
     if (hits.length > 1) {
-      throw unsure(`There are ${hits.length} rentals of Studio on your vast.ai account (${hits.map((h) => h.label).join(', ')}), and it does not know which is the right one. Destroy the ones you do not need on vast.ai's site.`)
+      throw unsure(`There are ${hits.length} rentals of RulZ Render on your vast.ai account (${hits.map((h) => h.label).join(', ')}), and it does not know which is the right one. Destroy the ones you do not need on vast.ai's site.`)
     }
     this.lost = false
     if (!hits.length) {
@@ -1182,7 +1182,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     this.bill(rec, 'none')
     this.drop()
     Object.assign(rec, { gone: true, phase: 'stopped', endAction: null, ask: null, armed: false, pending: null, failedAt: null, hostKeyChanged: false, problems: {} } satisfies Partial<RentalRecord>)
-    this.problem(rec, 'gone', 'vast.ai no longer has this rental, and Studio did not destroy it. It costs nothing any more, and what was on it is lost.')
+    this.problem(rec, 'gone', 'vast.ai no longer has this rental, and RulZ Render did not destroy it. It costs nothing any more, and what was on it is lost.')
   }
 
   private apply(rec: RentalRecord, inst: VastInstanceDetail): void {
@@ -1220,7 +1220,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     } else if (this.live(rec)) {
       if (isUp(inst.status)) rec.seenRunning = true
       else if (isDown(inst.status) && rec.seenRunning) this.isStopped(rec, this.whyStopped(rec))
-      else if (inst.status === 'offline') this.problem(rec, 'ssh', 'vast.ai says that the machine of this rental is offline. Studio keeps trying.')
+      else if (inst.status === 'offline') this.problem(rec, 'ssh', 'vast.ai says that the machine of this rental is offline. RulZ Render keeps trying.')
     }
     if (was !== key()) this.save()
   }
@@ -1229,10 +1229,10 @@ export class RentalManager implements RentalService, RentalDirectory {
     const now = this.now()
     const cap = now >= (rec.held?.stopsAt ?? Number.POSITIVE_INFINITY) - MINUTE
     const idle = now >= rec.lastSeenAt + IDLE_MINUTES * MINUTE
-    if (idle && cap) return `It stopped itself while Studio was not connected: nothing ran for ${IDLE_MINUTES} minutes, or it reached its limit.`
+    if (idle && cap) return `It stopped itself while RulZ Render was not connected: nothing ran for ${IDLE_MINUTES} minutes, or it reached its limit.`
     if (cap) return 'It reached its limit and stopped itself.'
-    if (idle) return `It stopped itself: Studio was not connected for ${IDLE_MINUTES} minutes and nothing ran.`
-    return 'It was stopped, and not by Studio: on vast.ai, or by the host of the machine.'
+    if (idle) return `It stopped itself: RulZ Render was not connected for ${IDLE_MINUTES} minutes and nothing ran.`
+    return 'It was stopped, and not by RulZ Render: on vast.ai, or by the host of the machine.'
   }
 
   private isStopped(rec: RentalRecord, why: string): void {
@@ -1262,7 +1262,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   private startedElsewhere(rec: RentalRecord): void {
     const now = this.now()
     const flap = rec.stoppedAt !== null && now - rec.stoppedAt < FLAP_MS
-    this.addNote('It runs again, and was not started by Studio.')
+    this.addNote('It runs again, and was not started by RulZ Render.')
     this.beginRun(rec)
     rec.seenRunning = true
     // A status that flapped must not bring new hours. A real start gets the old limits from now.
@@ -1321,9 +1321,9 @@ export class RentalManager implements RentalService, RentalDirectory {
     if (this.rec !== rec) throw new Error('This rental is not there any more.')
     if (!inst) {
       this.nextPollAt = 0
-      throw new Error('vast.ai does not show this rental just now, so nothing was changed. Studio looks again in a moment.')
+      throw new Error('vast.ai does not show this rental just now, so nothing was changed. RulZ Render looks again in a moment.')
     }
-    if (inst.label !== rec.label) throw new Error('The name of this rental on vast.ai is not the one Studio gave it, so nothing was changed.')
+    if (inst.label !== rec.label) throw new Error('The name of this rental on vast.ai is not the one RulZ Render gave it, so nothing was changed.')
     return { id, inst }
   }
 
@@ -1375,7 +1375,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     const { endAction: action, instanceId: id } = rec
     if (id === null || action === null) return
     if (inst.label !== rec.label) {
-      this.problem(rec, 'end', `The name of this rental on vast.ai is not the one Studio gave it any more, so it is not ${action === 'stop' ? 'stopped' : 'destroyed'} again. Look on vast.ai's site: it may still cost money.`)
+      this.problem(rec, 'end', `The name of this rental on vast.ai is not the one RulZ Render gave it any more, so it is not ${action === 'stop' ? 'stopped' : 'destroyed'} again. Look on vast.ai's site: it may still cost money.`)
       return
     }
     rec.endSentAt = this.now()
@@ -1496,7 +1496,7 @@ export class RentalManager implements RentalService, RentalDirectory {
     const link = this.link
     // One that is on its way with the old limits sees the new ones when it is back, and goes again.
     if (link.root !== null && this.canSsh(rec)) await this.job('arm', () => this.arm(rec, link))
-    if (rec.pending === set) this.problem(rec, 'arm', 'The rental has not confirmed the new limits yet. Until it does, the earlier end counts. Studio keeps trying.')
+    if (rec.pending === set) this.problem(rec, 'arm', 'The rental has not confirmed the new limits yet. Until it does, the earlier end counts. RulZ Render keeps trying.')
     this.emit()
   }
 
@@ -1555,14 +1555,14 @@ export class RentalManager implements RentalService, RentalDirectory {
           try {
             await this.end(rec, 'stop', 'It reached its limit and was stopped.', due)
           } catch (e) {
-            this.problem(rec, 'end', `It reached its limit, but could not be stopped: ${this.say(e)} Studio tries again every half minute.`)
+            this.problem(rec, 'end', `It reached its limit, but could not be stopped: ${this.say(e)} RulZ Render tries again every half minute.`)
             this.emit()
           }
         })
       )
     }
     if (!rec.armed && rec.pending === null && link.sshSince !== null && now - link.sshSince >= ARM_LIMIT_MS) {
-      this.problem(rec, 'arm', `The rental cannot stop itself (${link.armWhy || 'it did not confirm its limits'}). Studio stops it at the limit instead, but only while Studio runs.`)
+      this.problem(rec, 'arm', `The rental cannot stop itself (${link.armWhy || 'it did not confirm its limits'}). RulZ Render stops it at the limit instead, but only while the app runs.`)
     }
   }
 
@@ -1824,7 +1824,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   private async comfy(rec: RentalRecord, link: Link): Promise<void> {
     const failed = (why: string): void => {
       if (rec.phase !== 'ready') this.setupFailed(rec, why)
-      else this.problem(rec, 'comfy', `ComfyUI on the rental does not answer. ${why} Studio keeps trying.`)
+      else this.problem(rec, 'comfy', `ComfyUI on the rental does not answer. ${why} RulZ Render keeps trying.`)
     }
     if (!link.comfyUp && this.now() >= link.nextComfyAt) {
       link.comfySince ??= this.now()
@@ -2001,7 +2001,7 @@ export class RentalManager implements RentalService, RentalDirectory {
   unavailable(serverId: string): { state: 'wait' | 'gone'; reason: string } | null {
     if (!isRentalServerId(serverId)) return null
     // Nothing may fail before it is certain that the rental is gone.
-    if (!this.begun || this.lost) return { state: 'wait', reason: 'Studio is looking for the rental.' }
+    if (!this.begun || this.lost) return { state: 'wait', reason: 'RulZ Render is looking for the rental.' }
     const rec = this.rec
     if (!rec || rec.gone || serverId !== RENTAL_SERVER_PREFIX + rec.label) return { state: 'gone', reason: 'This rental is gone.' }
     switch (rec.phase) {
@@ -2090,7 +2090,7 @@ export class RentalManager implements RentalService, RentalDirectory {
         try {
           await this.end(rec, action, `${failed ? 'The setup had failed' : 'The work was done'} and nobody answered for ${RENTAL_ASK_MINUTES} minutes, so the rental was ${what}.`, still)
         } catch (e) {
-          this.problem(rec, 'end', `The rental could not be ${what}: ${this.say(e)} Studio tries again every half minute.`)
+          this.problem(rec, 'end', `The rental could not be ${what}: ${this.say(e)} RulZ Render tries again every half minute.`)
           this.emit()
         }
       })
@@ -2117,7 +2117,7 @@ export class RentalManager implements RentalService, RentalDirectory {
       this.lastTickAt = now
       if (loaded.state === 'damaged') {
         this.lost = true
-        this.notice = 'Studio could not read its notes about a rental (rental.json) and looks on your vast.ai account.'
+        this.notice = 'RulZ Render could not read its notes about a rental (rental.json) and looks on your vast.ai account.'
         this.addNote(this.notice)
       } else if (loaded.rental?.gone) {
         // That was said once.
@@ -2126,7 +2126,7 @@ export class RentalManager implements RentalService, RentalDirectory {
         const rec = loaded.rental
         this.rec = rec
         if (rec.phase === 'renting' || rec.phase === 'settling') {
-          this.settle(rec, 'Studio was closed while the rent request was open. It may have been rented: Studio looks for it on your vast.ai account.')
+          this.settle(rec, 'RulZ Render was closed while the rent request was open. It may have been rented: the app looks for it on your vast.ai account.')
           await this.saveNow().catch(() => this.save())
         }
         this.renewAsk(rec)
@@ -2183,8 +2183,8 @@ export class RentalManager implements RentalService, RentalDirectory {
           up !== null
             ? up < BOOT_LIMIT_MS
               ? null
-              : 'The rental could not be reached for 10 minutes. Destroy it so that it costs nothing more, and ignore this machine so that it is not offered again. Studio keeps trying.'
-            : 'vast.ai has been starting this machine for 10 minutes. Some are only slow, and Studio goes on waiting; or destroy it, so that it costs nothing more, and rent another one.'
+              : 'The rental could not be reached for 10 minutes. Destroy it so that it costs nothing more, and ignore this machine so that it is not offered again. RulZ Render keeps trying.'
+            : 'vast.ai has been starting this machine for 10 minutes. Some are only slow, and RulZ Render goes on waiting; or destroy it, so that it costs nothing more, and rent another one.'
         )
       }
       const link = this.link

@@ -44,7 +44,7 @@ public class ConnectionService extends Service {
         // 0.2.0 showed a silent "connection" channel at the lowest importance, which can't be raised.
         nm.deleteNotificationChannel("connection");
         NotificationChannel connection = new NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW);
-        connection.setDescription("What RulZ Studio is doing, while it stays connected in the background");
+        connection.setDescription("What RulZ Render is doing, while it stays connected in the background");
         connection.setShowBadge(false);
         nm.createNotificationChannel(connection);
         // Same ids as earlier versions used, so the owner's choices for them are kept.

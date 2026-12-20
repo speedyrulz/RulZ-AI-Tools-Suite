@@ -239,7 +239,7 @@
     },
     {
       "id": "studio-android",
-      "name": "RulZ Studio for Android",
+      "name": "RulZ Render for Android",
       "paths": ["apps/rulz-studio-android/**"],
       "version": {
         "source": "files",
@@ -250,8 +250,8 @@
           { "path": "apps/rulz-studio-android/android/app/build.gradle", "regex": "versionName\\s+\"([^\"]+)\"" }
         ]
       },
-      "release": { "expectAssets": ["RulZ-Studio-*.apk", "SHA256SUMS"] },
-      "wiki": { "pages": ["Studio-Android-App.md", "RulZ-Studio.md"] }
+      "release": { "expectAssets": ["RulZ-Render-*.apk", "SHA256SUMS"] },
+      "wiki": { "pages": ["Render-Android-App.md", "RulZ-Render.md"] }
     },
     {
       "id": "clip-extractor",
@@ -380,7 +380,7 @@
     },
     {
       "id": "rulz-studio",
-      "name": "RulZ Studio",
+      "name": "RulZ Render",
       "paths": ["apps/rulz-studio/**"],
       "version": {
         "source": "files",
@@ -390,8 +390,8 @@
           { "path": "apps/rulz-studio/package-lock.json", "json": ["packages", "", "version"] }
         ]
       },
-      "release": { "expectAssets": ["RulZ-Studio-Setup-*.exe", "RulZ-Studio-Setup-*.exe.blockmap", "SHA256SUMS"] },
-      "wiki": { "pages": ["RulZ-Studio*.md"] },
+      "release": { "expectAssets": ["RulZ-Render-Setup-*.exe", "RulZ-Render-Setup-*.exe.blockmap", "SHA256SUMS"] },
+      "wiki": { "pages": ["RulZ-Render*.md"] },
       "notes": "In the launcher catalog since M5 (catalog.ts entry, catalog/rulz-studio, README row): re-run tools/sync_catalog.py rulz-studio after a README change, which makes it a launcher change too. Tags rulz-studio-v<version> release it through apps.yml."
     },
     {

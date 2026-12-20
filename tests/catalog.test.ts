@@ -56,7 +56,7 @@ describe('catalog', () => {
     const spec = app.install
     if (spec.kind !== 'source') {
       // A file name built from the pattern ("[\\d.]+" -> "1.2.3") must match it; a lost backslash breaks this.
-      const sample = spec.asset.replace('[\\d.]+', '1.2.3').replace(/\\./g, '.').replace(/^\^|\$$/g, '')
+      const sample = spec.asset.replace('[\\d.]+', '1.2.3').replace(/\(\?:([^|)]+)[^)]*\)/g, '$1').replace(/\\./g, '.').replace(/^\^|\$$/g, '')
       expect(new RegExp(spec.asset, 'i').test(sample), sample).toBe(true)
     }
     for (const c of app.components ?? []) for (const p of c.assets) expect(() => new RegExp(p)).not.toThrow()
