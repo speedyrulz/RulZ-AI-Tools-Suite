@@ -99,6 +99,16 @@ def test_a_template_the_timer_does_not_fit_is_rented_as_before_and_the_record_sa
     assert SECRET not in json.dumps(market.rentals())
 
 
+def test_a_template_without_the_field_for_its_start_command_keeps_what_vast_has(market):
+    """The timer's command would replace it, and whatever the template does at its start would be lost."""
+    template = a_template(market, "echo")
+    del market.vast.templates[0]["onstart"]
+    assert "could not be read" in market.boot_timer_problem(template)
+    shown(market)
+    rental = rent_it(market, template=template, disk=150, boot_minutes=60)
+    assert "onstart" not in body_of(market) and rental["boot_timer"]["state"] == "uncovered"
+
+
 def test_a_template_that_is_not_in_the_list_is_a_problem_and_its_rent_goes_on_uncovered(market):
     market.vast.templates = []
     gone = {"hash_id": "gone", "image": "i", "tag": "t"}
@@ -169,6 +179,15 @@ def test_a_machine_whose_owner_left_it_running_is_not_said_to_have_a_timer(marke
     assert market.boot_timer_of(555) == {"minutes": 45, "state": "off", "why": ""}
     market.boot_timer_switched(555, False)
     assert market.boot_timer_of(555) == {"minutes": 45, "state": "set", "why": ""}
+
+
+def test_a_rentals_file_that_cannot_be_read_does_not_stop_the_note_about_the_timer(market):
+    shown(market)
+    rent_it(market, boot_minutes=45)
+    (market.home / "rentals.json").write_text("{", encoding="utf-8")
+    with pytest.raises(mk.MarketError):
+        market.rentals()
+    market.boot_timer_switched(555, True)  # a send's look goes on: the next one notes it
 
 
 def test_an_intent_and_a_rental_of_an_older_version_have_no_timer(market):
@@ -588,6 +607,31 @@ def test_keep_running_clicked_while_the_guards_are_being_switched_on_wins(w, wha
     assert w.m.box.state["phase"] == "off" and w.m.watch_pid is None
 
 
+@pytest.mark.parametrize("how", ["keep", "cancel", "leave from the start"])
+def test_a_send_that_wants_the_machine_kept_does_not_take_the_guards_another_send_needs(w, how):
+    first = w.rent()
+    w.until(lambda: w.view(first)["run"])
+    other = w.create(job="t2", instance=500, after="leave" if how == "leave from the start" else "stop", config=None)["id"]
+    if how == "keep":
+        w.mgr.keep(other)
+    elif how == "cancel":
+        w.mgr.cancel(other, "keep")
+    assert not (w.m.box.folder / "off").exists() and w.m.watch_pid is not None  # (at once: this PC may go off now)
+    w.ticks(4)
+    assert w.m.box.state["phase"] == "standby" and w.m.watch_pid is not None
+
+
+def test_the_guards_go_when_the_last_send_that_needed_them_is_over(w):
+    first = w.rent()
+    w.until(lambda: w.view(first)["run"])
+    other = w.create(job="t2", instance=500, after="stop")["id"]
+    w.mgr.keep(other)
+    w.ticks(2)
+    w.mgr.keep(first)
+    w.ticks(4)
+    assert w.m.box.state["phase"] == "off" and w.m.watch_pid is None and w.mgr._read()["timer_offs"] == []
+
+
 def test_keep_running_before_a_lost_rent_is_found(w):
     w.market.lose_answer = True
     try:
@@ -644,18 +688,63 @@ def test_stop_chosen_again_before_the_machine_was_told_drops_the_pending_off(w):
     assert not (w.m.box.folder / "off").exists() and w.m.box.state["phase"] == "waiting"
 
 
-@pytest.mark.parametrize("how", ["gone", "stopped"])
-def test_a_pending_off_ends_with_the_machine(w, how):
+def test_a_pending_off_ends_with_the_machine(w):
     sid = w.rent()
     w.m.installed = w.m.ssh_ok = False
     w.until(lambda: w.step(sid) == "reach")
     w.mgr.cancel(sid, "keep")
-    if how == "gone":
-        del w.market.rows[500]
-    else:
-        w.market.at_rest(500)
+    del w.market.rows[500]
     w.ticks(6)
     assert w.mgr._read()["timer_offs"] == []
+
+
+def test_a_pending_off_outlasts_a_stop_and_start_as_one_that_got_through_does(w):
+    """Its host stops and starts the machine before this PC could tell it that it is to be left running."""
+    sid = w.rent()
+    w.m.installed = w.m.ssh_ok = False
+    w.until(lambda: w.step(sid) == "reach")
+    w.mgr.cancel(sid, "keep")
+    w.market.at_rest(500)
+    w.ticks(20)
+    w.boot(500)
+    w.m.ssh_ok = True
+    w.ticks(3)
+    assert (w.m.box.folder / "off").exists() and w.mgr._read()["timer_offs"] == []
+    w.pass_time(5 * 60 * MINUTE)
+    assert w.m.box.asked == [] and w.market.rows[500]["billing"] is True
+
+
+@pytest.mark.parametrize("what", ["disarm", boot.OFF_LINE], ids=["agent", "line"])
+def test_keep_running_is_on_disk_before_the_machine_is_asked(w, what):
+    """ssh can take a minute to give up, and this app may be closed in that minute."""
+    sid = w.rent()
+    w.until(lambda: w.m.watch_pid is not None)
+    kept = []
+    w.m.during = lambda now: kept.append([x["instance"] for x in w.mgr._read()["timer_offs"]]) if now == what else None
+    w.mgr.keep(sid)
+    assert kept and kept[0] == [500] and w.mgr._read()["timer_offs"] == []
+
+
+@pytest.mark.parametrize("after", ["stop", "leave"])
+def test_a_start_that_vast_refuses_leaves_an_older_pending_off_alone(w, after):
+    sid = w.rent()
+    w.m.installed = w.m.ssh_ok = False
+    w.until(lambda: w.step(sid) == "reach")
+    w.mgr.cancel(sid, "keep")
+    w.market.at_rest(500)
+    w.ticks(2)
+
+    def refused(*args, **kwargs):
+        raise mk.MarketError("no", "refused", True)
+    w.market.start, works = refused, w.market.start
+    with pytest.raises(mk.MarketError):
+        w.create(job="t2", instance=500, after=after, start=True)
+    w.market.start = works
+    assert [x["instance"] for x in w.mgr._read()["timer_offs"]] == [500]
+    w.boot(500)
+    w.m.ssh_ok = True
+    w.ticks(3)
+    assert (w.m.box.folder / "off").exists()
 
 
 def test_a_later_send_that_wants_the_stop_drops_an_older_pending_off(w):
@@ -727,6 +816,69 @@ def test_a_machine_stopped_by_hand_during_the_send_never_turns_into_one_that_sto
     assert w.view(sid)["state"] == "interrupted"
     w.hours(3)
     assert w.view(sid)["state"] == "interrupted" and "stopped itself" not in json.dumps(w.view(sid))
+
+
+def test_a_machine_that_answers_once_more_after_its_stop_was_taken_still_stopped_itself(w):
+    sid = w.rent(idle=30)
+    w.m.installed = False
+    w.until(lambda: w.step(sid) == "setup")
+    w.m.box.on_stop = lambda: None  # vast.ai took the stop; the container is still up for a moment
+    w.pass_time(35 * MINUTE)
+    assert len(w.m.box.asked) == 1 and w.m.box.state["phase"] == "stopping"
+    w.ticks(2)  # this PC is back: the machine sees it and waits again, but the stop is on its way
+    assert w.m.box.state["phase"] == "waiting" and w.view(sid)["state"] != "failed"
+    w.market.at_rest(500)
+    w.ticks(2)
+    assert w.view(sid)["state"] == "failed" and "The machine stopped itself" in w.view(sid)["error"]
+
+
+def test_a_stop_that_failed_for_a_moment_is_no_lasting_warning(w):
+    """The network was away when the machine wanted to stop; this PC comes back, and the watchdog can stop it."""
+    sid = w.rent()
+    w.m.installed = False
+    w.until(lambda: w.step(sid) == "setup")
+    w.m.box.answers = ["Stop failed: URLError"]
+    w.pass_time(62 * MINUTE)
+    assert len(w.m.box.asked) >= 1 and w.m.box.state["phase"] == "stopping"
+    w.mgr.set_after(sid, "stop")
+    w.m.box.contact()
+    w.m.box.look()
+    assert w.m.box.state["phase"] == "waiting" and w.m.box.state["last"] == "Stop failed: URLError"
+    if w.view(sid)["state"] == "failed":
+        w.mgr.retry(sid)
+    w.m.installed = True
+    w.until(lambda: w.view(sid)["run"])
+    w.ticks(4)
+    assert w.m.box.state["phase"] == "standby" and "cannot stop itself" not in warnings(w, sid)
+
+
+def test_a_key_that_is_not_accepted_stays_a_warning_while_the_watchdog_guards(w):
+    sid = w.rent()
+    w.m.installed = False
+    w.until(lambda: w.step(sid) == "setup")
+    w.m.box.answers = ["Stop failed: 401"]
+    w.pass_time(62 * MINUTE)
+    w.m.box.contact()
+    w.m.box.look()
+    if w.view(sid)["state"] == "failed":
+        w.mgr.retry(sid)
+    w.m.installed = True
+    w.until(lambda: w.view(sid)["run"])
+    w.ticks(4)
+    assert w.m.box.state["phase"] == "standby" and "cannot stop itself" in warnings(w, sid)
+
+
+def test_a_watchdog_that_dies_while_no_snapshot_comes_is_not_believed_for_ever(w):
+    sid = w.rent()
+    w.until(lambda: w.view(sid)["run"])
+    w.ticks(2)
+    assert w.mgr._raw(sid)["timer"]["phase"] == "standby"
+    w.m.installed = False  # the agent does not answer any more; plain ssh does
+    w.m.box.kill(w.m.watch_pid)
+    w.m.box.kill(w.m.run_pid)
+    for _ in range(3 * 60 * 2):
+        w.tick()
+    assert w.m.box.asked == [] and w.m.box.state["phase"] == "waiting"  # this PC is here the whole time
 
 
 def test_a_stop_the_machine_could_not_make_is_shown(w):

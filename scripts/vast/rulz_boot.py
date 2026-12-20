@@ -68,6 +68,7 @@ FOLDER = "/root/.rulz-boot"  # on the container's disk: it survives a stop and s
 MARK = ".rulz-boot"  # in every start command of ours, and in the command line of the running program
 ONSTART_LIMIT = 4048  # what vast.ai takes as a start command, the template's own included
 STOP_FAILED = "Stop failed"  # how the program's `last` begins when a stop it asked for was not accepted
+_STOP_NEVER = re.compile(STOP_FAILED + r": (?:no |refused|4(?!08|29)\d\d)")  # no key, or one that is not accepted
 PHASES = ("off", "standby", "waiting", "stopping")
 
 # Packed into the start command (packed_source below), so every byte counts. Comments on lines of their own, no
@@ -331,12 +332,15 @@ def parse_answer(stdout) -> dict | None:
 
 def timer_state(raw) -> dict | None:
     """A machine's state.json (with `alive` and, from the agent, `off`) as the manager uses it: {"alive", "phase", "off",
-    "minutes", "stop_failed"}. The phase is "" unless the program lives: what a dead one wrote says nothing about now."""
+    "minutes", "stop_failed"}. The phase is "" unless the program lives: what a dead one wrote says nothing about now.
+    stop_failed: this machine cannot stop itself. The program keeps the reason of its last try, so one that passes (the
+    network, a busy vast.ai) only counts while it is still trying."""
     if not isinstance(raw, dict):
         return None
     alive = bool(raw.get("alive"))
     phase = raw.get("phase") if alive and raw.get("phase") in PHASES else ""
-    minutes = raw.get("minutes")
+    minutes, last = raw.get("minutes"), str(raw.get("last") or "")
+    failed = bool(_STOP_NEVER.match(last)) or (phase == "stopping" and last.startswith(STOP_FAILED))
     return {"alive": alive, "phase": phase, "off": bool(raw.get("off")),
             "minutes": minutes if isinstance(minutes, int) and minutes > 0 else None,
-            "stop_failed": alive and str(raw.get("last") or "").startswith(STOP_FAILED)}
+            "stop_failed": alive and failed}

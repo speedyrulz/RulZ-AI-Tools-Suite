@@ -876,9 +876,10 @@ none. Renting, starting and destroying work only in a browser on the computer th
 its own start-up: when this computer does not connect within the idle minutes chosen in the dialog (never less than 30),
 because it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once
 the trainer is installed there the watchdog above takes over. The same timer runs again each time such a machine is
-started later, so one that is started and then left alone stops too; **Keep running** switches it off for good. It never
-stops a machine that is training or testing, and it never destroys one: the disk of a stopped machine still bills until
-you destroy it. *Leave it running* and a rent from the Rent GPUs tab without a run have no timer, and the dialogs say so.
+started later, for as long as this computer does not connect; **Keep running** switches it off for good. While the
+Trainer is open and sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing
+until you stop it. The timer never stops a machine that is training or testing, and it never destroys one: the disk of a
+stopped machine still bills until you destroy it. *Leave it running* and a rent from the Rent GPUs tab without a run have no timer, and the dialogs say so.
 They also say when the timer cannot be added to your own vast.ai template (its start command is too long, or is not a
 shell script), and when a stopped machine you start has none.
 
