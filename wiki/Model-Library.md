@@ -368,6 +368,29 @@ settings). A copy elsewhere, for example in ComfyUI's `loras` folder, is linked 
 hashed. The LoRA files themselves do not carry the run or the trigger word: the Trainer leaves those out of the file
 on purpose.
 
+## The new look (preview, since 0.12.0)
+
+0.12.0 adds a preview of the new look of the RulZ AI Tools Suite. Click **Try the new UI** in the top bar to open it;
+**Settings > Appearance > Back to the old UI** goes back. The choice is kept for every browser tab and the next
+start. Switching draws the page again but keeps the page you were on, your search, the Library's filters and the
+selected file; scans, hashing and file actions carry on.
+
+![The new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Model-Library/docs/screenshots/07-new-look.png)
+
+- **The left rail** has five places: **Library**, **Inbox** (while the Downloads inbox is on), **Clean up** (the
+  Duplicates, Problems and Runs views, with counts), **Space** and **Holding**. Its foot has **Help**, the theme and
+  **Settings**. On a window under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a
+  bar at the bottom.
+- **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
+  **Cancel**, and under it the free space of each drive that holds a folder you scan.
+- **Search** is in the rail; **Ctrl+K** jumps to it.
+- The Library has **Rescan** and **Hash all** at the top, and **Check a workflow** and **Export CSV** in its **...**
+  menu. The selected file's panel stays beside the table; on a narrower window it slides in from the right.
+- **Settings** is a page with a tile for each section. **Appearance** has the **page size** (75% to 110%, 90% by
+  default), kept for this browser only.
+
+Everything the app does is the same in both looks.
+
 ## Settings and data
 
 - Settings, the index and the logs are kept in `%APPDATA%\RulZ-Model-Library` (`settings.json`, `index.sqlite`,
@@ -428,6 +451,7 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.12.0:** **A preview of the new look**: **Try the new UI** in the top bar opens it (see [The new look](#the-new-look-preview-since-0120)); **Back to the old UI** in Settings goes back. Nothing else changes.
 - **0.11.1:** **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself.
 - **0.11.0:** The launcher (1.39.0 or newer) can stop this app: **Stop** on its page in the launcher asks the tray icon to quit. If a job is running, or the app does not say whether one is, the tray asks first on its own Yes/No box (**No** keeps it running). **Quit** on the tray icon now also asks when it cannot tell whether a job is running.
 - **0.10.0:** **Downloads inbox**: point the app at your Downloads folder and the new **Inbox** tab lists finished model downloads with a suggested ComfyUI folder; **Move ticked** moves them in one checked batch. Only files whose format proves them complete are offered; pickles and `.onnx` stay unticked and offer only Delete.
