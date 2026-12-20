@@ -165,7 +165,7 @@ $('btnFind').onclick = async () => {
   const sel = $('comfyFound');
   $('btnFind').disabled = true; $('comfyMsg').className = 'dim'; $('comfyMsg').textContent = 'looking (WSL can take a few seconds to start)...';
   try {
-    const r = await api('/api/comfy-folders');
+    const r = await api('/api/comfy-folders', {});
     sel.innerHTML = ''; sel.classList.toggle('hidden', !r.folders.length);
     for (const f of r.folders) sel.append(el('option', { value: f.path, textContent: `${f.path}  (${f.source})` }));
     const cur = $('comfy').value.trim().toLowerCase();
