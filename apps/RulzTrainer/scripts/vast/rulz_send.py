@@ -73,6 +73,8 @@ OPTIONAL_STEPS = ("cache",)
 CACHE_LIMIT = 60 * 60.0  # the most the cache step may keep the after-run action waiting (from the step's start)
 CACHE_TRIES = 2  # tries per dataset when the instance drops out of reach while its cache is saved
 RESTORE_LIMIT = 20 * 60.0  # the most putting a saved cache back (fetch, unzip, place) may hold up the datasets step
+STANDBY_HOLDS = 600.0  # seconds: how long "the watchdog guards" is believed without another look that says so
+STOPPING_HOLDS = 300.0  # seconds: a machine that said it was about to stop may answer once more before it goes down
 CANNOT_STOP = "The instance cannot stop itself: keep this PC on until the run is done."
 UPLOADS = "cache_uploads"  # in the state folder: the packs pulled here while they go up to Hugging Face
 
@@ -909,14 +911,17 @@ class SendManager:
             data["sends"].append(send)  # saved before anything bills
         if instance and start:
             self.clear_stop(instance)  # a stop asked for earlier must not stop this start again
+        off_added = False
         if instance and after == "leave" and self._timer_there(send):  # "nothing stops this machine by itself"
+            off_added = not any(x["instance"] == int(instance) for x in self._offs())
             self._add_off(send)
         if instance and start:
             try:
                 self.market.start(int(instance))
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
-                    self._drop_off(int(instance))
+                    if off_added:  # (one that an earlier send asked for stays)
+                        self._drop_off(int(instance))
                     self._drop(sid)
                     raise
                 # no clear answer: the start may have been made, so the send stays and boot's deadline stops it
@@ -1368,13 +1373,17 @@ class SendManager:
         if not s or s.get("instance") is None:
             return
         armed = bool(s["watch"].get("armed"))
+        if armed or self._timer_there(s):  # kept before the machine is asked: this app may be closed while ssh tries
+            self._mut(s["id"], lambda x: x["watch"].update(need_disarm=True))
+            self._add_off(s)
+        if any(x["instance"] == s["instance"] and x["id"] != s["id"] and x["state"] in LIVE and x["after"] != "leave"
+               for x in self._all()):  # another send still needs the guards: this one's turn comes when that is over
+            return
         if self._switch_off(s["instance"], self._timer_there(s), armed):
             self._mut(s["id"], lambda x: x["watch"].update(armed=False, need_disarm=False))
             self._drop_off(s["instance"])
             return
         self._mut(s["id"], lambda x: x["watch"].update(need_disarm=True))
-        if armed or self._timer_there(s):
-            self._add_off(s)
 
     # ---- the boot timer in the machine's own start command (contract section 14)
 
@@ -1382,8 +1391,8 @@ class SendManager:
     def _timer_record(rental: dict | None, since: float) -> dict | None:
         """A send's `timer` from its instance's rental record: {"minutes", "state", "why"} of the record, "from" (the
         start of the machine or this PC's last contact, whichever is later, as far as this PC knows), "contact" (the last
-        contact since that start), "seen" (the machine itself answered), "phase" (what it said last), "stopping" (it was
-        about to stop at the last contact)."""
+        contact since that start), "seen" (the machine itself answered), "phase" (what it said last), "stopping" (when it
+        said that it was about to stop, at the last contact or just before it)."""
         timer = (rental or {}).get("boot_timer")
         if not isinstance(timer, dict):
             return None
@@ -1422,13 +1431,15 @@ class SendManager:
 
     def _timer_look(self, s: dict, snap: dict) -> bool:
         """At each look while the choice is stop or destroy: the snapshot told the timer about this PC and carries its
-        state; while no install answers one (or one from before the boot timer does), the shell line does, until the
-        machine itself says the watchdog guards. True: an `off` is there that has to go."""
+        state; while no install answers one (or one from before the boot timer does), the shell line does, unless the
+        machine itself said a short time ago that the watchdog guards. True: an `off` is there that has to go."""
         if snap.get("ok") and "boot_timer" in snap:
             state = rulz_boot.timer_state(snap["boot_timer"])
             self._timer_said(s["id"], state)
             return bool(state and state["off"])
-        if self._timer_there(s) and s["timer"].get("phase") != "standby":
+        timer = s.get("timer") or {}
+        guarded = timer.get("phase") == "standby" and self.now() - (timer.get("contact") or 0) < STANDBY_HOLDS
+        if self._timer_there(s) and not guarded:
             answered, state = self._timer_line(s["instance"], rulz_boot.CONTACT_LINE)
             if answered:
                 self._timer_said(s["id"], state)
@@ -1455,12 +1466,15 @@ class SendManager:
             else:
                 if not timer:  # a timer this PC has no record of
                     timer = x["timer"] = {"minutes": state["minutes"], "state": "found", "why": ""}
-                now = self.now()
+                now, said = self.now(), timer.get("stopping")
                 timer.update({"from": now, "contact": now, "seen": True, "phase": state["phase"],
-                              "stopping": state["phase"] == "stopping"})
+                              "stopping": now if state["phase"] == "stopping" else
+                              said if said and now - said < STOPPING_HOLDS else False})
                 text = "" if state["alive"] else rulz_boot.NO_TIMER_TEXT
                 if state["stop_failed"]:
                     x["warnings"]["can_stop"] = CANNOT_STOP
+                elif x["watch"].get("can_stop") is not False:  # (that one is the watchdog's own answer)
+                    x["warnings"].pop("can_stop", None)
             if text and not x["watch"].get("armed"):
                 x["warnings"]["boot_timer"] = clean(text)
             else:
@@ -1515,17 +1529,20 @@ class SendManager:
                 "timer": self._timer_there(s) or any(x["timer"] for x in known),
                 "armed": bool(s["watch"].get("armed")) or any(x["armed"] for x in known)})
 
+    def _offs(self) -> list[dict]:
+        with self._locked():
+            return copy.deepcopy(self._read()["timer_offs"])
+
     def _drop_off(self, iid) -> None:
         with self._edit() as data:
             data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != int(iid)]
 
     def _pending_offs(self) -> None:
-        """The machines to be left running that could not be told yet: told as soon as they answer. Over when the
-        instance is gone or stopped, or when it is to stop after all (the choice changed back, or a later send)."""
+        """The machines to be left running that could not be told yet: told as soon as they answer, also after a stop and
+        start (an `off` that got through outlasts those too). Over when the instance is gone, or when it is to stop after
+        all (the choice changed back, or a later send)."""
         now = self.now()
-        with self._locked():
-            pending = copy.deepcopy(self._read()["timer_offs"])
-        for p in pending:
+        for p in self._offs():
             if now < p["next"]:
                 continue
             iid = p["instance"]
@@ -1538,12 +1555,7 @@ class SendManager:
                 if self._confirmed_gone(iid):
                     self._drop_off(iid)
                 continue
-            if row["status"] != "running":
-                # at rest on request, and not only because the list is older than a start just made
-                if not row["billing"] and row.get("intended_status") != "running" and now - p["since"] >= 2 * LIST_EVERY:
-                    self._drop_off(iid)
-                continue
-            if wants:
+            if row["status"] != "running" or wants:
                 continue  # an earlier send still uses its guards; this one's turn comes when that is over
             if self._switch_off(iid, p["timer"], p["armed"]):
                 self._drop_off(iid)

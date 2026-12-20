@@ -630,16 +630,19 @@ A second copy of the program ends at once (a lock). The program reads nothing of
 - **Contact** is every look of the PC: the agent's `snapshot` touches `contact` (only when the folder is there) and
   returns `boot_timer` (the state, or None). While there is no install yet (the snapshot fails), the manager sends a
   shell line that needs none: it touches `contact`, removes `off`, and prints the state and whether the program lives. It
-  is sent at `reach`, and at every look without a snapshot until the machine itself says `standby`. What the PC believes
-  about the watchdog does not count, only what the machine says.
+  is sent at `reach`, and at every look without a snapshot, unless the machine itself said `standby` in the last 10
+  minutes. What the PC believes about the watchdog does not count, only what the machine says.
 - `watchdog arm` (it succeeded) removes `off`; `watchdog disarm` writes it.
 - **Keep running**, after-run changed to leave, and a cancel that keeps the instance write `off`: through the agent and, as
   that needs an install, through a shell line too (it makes the folder when ssh answers before the start command ran).
-  When the machine cannot be reached then, this is kept in `sends.json` (`timer_offs`, also for a send that has ended) and
-  tried again at each look until it worked or the instance stopped or left vast.ai.
+  It is kept in `sends.json` first (`timer_offs`, also for a send that has ended), because ssh can take a minute to give up
+  and the app may be closed in that minute. Then it is tried at each look until it worked or the instance left vast.ai;
+  a stop and start in between does not end it. While another live send on the machine wants it stopped or destroyed, its
+  guards stay on, and this waits until that send is over.
 - A cancel with **stop** whose stop request fails switches nothing off: the machine's own guards are then what stops it.
 - **Started again later**: the same rules from the beginning of that start. A machine rented with stop or destroy that is
-  started again therefore stops itself when this PC does not connect and nothing runs on it, for the same wait. That is
+  started again therefore stops itself when this PC does not connect and nothing runs on it, for the same wait. Every look
+  of the Fleet is a contact, so this is for a PC that is off or the app that is closed: see "What it cannot do". That is
   what the armed watchdog always did after a restart; a watchdog that had fired (section 6: spent) did not, and left a
   machine that was started again unguarded.
 
@@ -651,7 +654,8 @@ A second copy of the program ends at once (a lock). The program reads nothing of
   request overrides the template's (vast.ai's rule for single values). The list could not be read: refused before the PUT,
   nothing rented.
 - `Market.boot_timer_problem(template) -> str`: "" when the timer can be added, else one sentence why not (its start
-  command is too long, is not a shell script, the template does not use one, or it is not in the account's list). Both
+  command is too long, is not a shell script or was not in vast.ai's answer, the template does not use one, or it is not
+  in the account's list). Both
   dialogs show `rulz_boot.covered_text(minutes)` or `rulz_boot.uncovered_text(problem)` before the rent. Such a template is
   still rented. A refusal of vast.ai that repeats any of the template's start command is shown without vast.ai's reason.
 - The rental's record (and the intent, so that a lost answer keeps it) has `boot_timer: {"minutes", "state", "why"}` or
@@ -663,12 +667,24 @@ A second copy of the program ends at once (a lock). The program reads nothing of
 - **Start and send** of a stopped instance: its confirm says `covered_text` when its rental is `set`, else `NO_TIMER_TEXT`.
   The start command of an instance cannot be changed without making the instance anew, so nothing is added there.
 - **It stopped itself before the watchdog took over** (vast.ai shows it stopped on request, no stop of ours, and either the
-  whole wait went by since the start or the last contact before it was first seen at rest, or it last said `stopping`): the
+  whole wait went by since the start or the last contact before it was first seen at rest, or it said `stopping` in the
+  last 5 minutes: a machine whose stop is accepted may answer once more, as `waiting`, before it goes down): the
   send fails with that reason and what to do (start it on the Rent GPUs tab and press Retry, or destroy it), not with "did
   not start within 25 minutes" or "interrupted". One that somebody stopped earlier stays "interrupted", however long ago.
 
 ### What it cannot do
 
 - Without a working CONTAINER_API_KEY nothing on the machine can end the billing. The timer keeps asking; at contact the
-  send warns "cannot stop itself: keep this PC on", and a PC that comes back stops the machine by its own deadlines.
+  send warns "cannot stop itself: keep this PC on", and a PC that comes back stops the machine by its own deadlines. The
+  warning stays for a reason that stays (no key or id, refused, a 4xx but 408 and 429); one that passes (the network, a
+  busy vast.ai) counts only while the timer is still trying.
 - A stopped machine still bills its disk.
+- While the app is open and the Fleet looks at a machine, the timer does not stop it: the PC is there. A machine that was
+  started by hand and has no send keeps billing then, as it always did, until it is stopped or the app is closed for the
+  whole wait.
+- An image without python3, base64 or gunzip has no timer, though the record says `set`. The first contact says so; the
+  trainer could not be installed there either.
+- A contact in the very second in which vast.ai accepts the stop does not take it back. The send then says that the machine
+  stopped itself.
+- A disk that takes no writes keeps `contact` and `off` from getting through too: the timer then stops a machine on which
+  nothing runs, though the PC is there.

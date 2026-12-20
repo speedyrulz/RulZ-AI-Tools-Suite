@@ -1182,6 +1182,8 @@ TEMPLATE_GONE = "This template is not in your vast.ai account's list, so its sta
 
 def _timer_problem(raw: dict) -> str:
     """Why the boot timer cannot be added to this template ("" when it can)."""
+    if not isinstance(raw.get("onstart", 0), (str, type(None))):  # not there: ours would replace one nobody has seen
+        return "This template's start command could not be read, so the start-up timer cannot be added."
     return rulz_boot.own_problem(raw.get("onstart"), raw.get("runtype"))
 
 
@@ -1436,14 +1438,17 @@ class Market:
         def stale(r: dict) -> bool:
             return r.get("id") == iid and isinstance(r.get("boot_timer"), dict) and \
                 bool(r["boot_timer"].get("off")) != bool(off)
-        if not any(stale(r) for r in self.rentals()):
-            return
-        with self.lock:
-            data = self._load()
-            for r in data["rentals"]:
-                if stale(r):
-                    r["boot_timer"]["off"] = bool(off)
-            self._save(data)
+        try:
+            if not any(stale(r) for r in self.rentals()):
+                return
+            with self.lock:
+                data = self._load()
+                for r in data["rentals"]:
+                    if stale(r):
+                        r["boot_timer"]["off"] = bool(off)
+                self._save(data)
+        except MarketError:
+            pass  # the file cannot be read or written just now: a note for a dialog must not hold a send up
 
     def _boot_start(self, template: dict | None, minutes) -> tuple[str | None, dict, str]:
         """(the start command for the rent's body or None, the record's boot_timer, the template's own text) for a

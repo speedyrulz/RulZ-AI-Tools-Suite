@@ -927,6 +927,19 @@ def test_a_phase_counts_only_while_the_program_lives():
     assert boot.timer_state(dict(raw, alive=True)) == {"alive": True, "phase": "standby", "off": False, "minutes": 45,
                                                        "stop_failed": True}
     assert boot.timer_state(dict(raw, alive=True, phase="other"))["phase"] == ""
+
+
+@pytest.mark.parametrize("why, ever", [("no CONTAINER_ID or CONTAINER_API_KEY", True), ("refused", True), ("401", True),
+                                       ("403", True), ("404", True), ("429", False), ("408", False), ("500", False),
+                                       ("503", False), ("URLError", False), ("TimeoutError", False)])
+def test_a_stop_that_failed_for_a_reason_that_passes_counts_only_while_it_is_tried(why, ever):
+    raw = {"alive": True, "last": f"Stop failed: {why}", "minutes": 45}
+    assert boot.timer_state(dict(raw, phase="stopping"))["stop_failed"] is True
+    for phase in ("waiting", "standby", "off"):
+        assert boot.timer_state(dict(raw, phase=phase))["stop_failed"] is ever
+
+
+def test_no_state_is_no_timer():
     assert boot.timer_state(None) is None
 
 
