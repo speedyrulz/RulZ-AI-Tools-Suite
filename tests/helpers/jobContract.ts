@@ -1,0 +1,178 @@
+// The job contract (docs/job-contract.md) as checks, so that tests/fixtures/job-contract.json is known to be right
+// before any app is built against it. The runner takes this over when it is written.
+import { sendPathOk } from '../../src/shared/sendTo'
+
+type Obj = Record<string, unknown>
+const PREFIX = '@rulz-job '
+const LINE_MAX = 64 * 1024
+export const KINDS = ['crawl', 'prepare', 'caption', 'dataset-check', 'train', 'lora-test', 'rental-end'] as const
+const ON_VAST = ['caption', 'train', 'lora-test']
+const NO_INPUT = ['crawl', 'rental-end']
+const ERRORS = ['bad-request', 'missing', 'nothing-left', 'busy', 'no-offer', 'over-limit', 'rental-unclear', 'rental-left', 'job-lost', 'failed']
+const RENTAL_STATES = ['asked', 'unclear', 'starting', 'running', 'stopped', 'deleted']
+
+const obj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+const text = (v: unknown, max = 2000): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= max
+const num = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
+const int = (v: unknown, lo: number, hi: number): v is number => num(v, lo, hi) && Number.isInteger(v)
+const above0 = (v: unknown, hi: number): v is number => num(v, 0, hi) && v > 0
+const one = (v: unknown, of: readonly string[]): v is string => typeof v === 'string' && of.includes(v)
+const list = (v: unknown, lo: number, hi: number, each: (x: unknown) => boolean): v is unknown[] =>
+  Array.isArray(v) && v.length >= lo && v.length <= hi && v.every(each)
+const only = (v: Obj, fields: string[]): boolean => {
+  const keys = Object.keys(v)
+  return keys.length === fields.length && fields.every((f) => keys.includes(f))
+}
+const hasControl = (s: string): boolean => [...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+const name = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v)
+const id = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
+const key = (v: unknown): v is string => typeof v === 'string' && /^rulz-flow-[0-9a-f]{16}$/.test(v)
+const sha = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+const folder = (v: unknown): v is string => typeof v === 'string' && sendPathOk('folder', v)
+const trigger = (v: unknown): boolean => text(v, 100) && !hasControl(v)
+const saved = (v: unknown): boolean => obj(v) && only(v, ['name', 'value']) && text(v.name, 200) && v.value !== null
+
+/** A name inside `--out`: the path rule applied to it as if it lay in a plain folder. */
+export function outNameOk(v: unknown): boolean {
+  return typeof v === 'string' && !v.includes('\\') && sendPathOk('folder', 'D:\\out\\' + v.split('/').join('\\'))
+}
+
+function website(v: unknown): boolean {
+  if (!text(v)) return false
+  try {
+    const u = new URL(v)
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.username === '' && u.password === ''
+  } catch {
+    return false
+  }
+}
+
+const SETTINGS: Record<string, [string[], (s: Obj) => boolean]> = {
+  crawl: [
+    ['source', 'keep', 'most', 'signIn'],
+    (s) =>
+      obj(s.source) &&
+      ((only(s.source, ['website']) && website(s.source.website)) || (only(s.source, ['folder']) && folder(s.source.folder))) &&
+      typeof s.keep === 'string' && int(s.most, 1, 5000) && typeof s.signIn === 'boolean'
+  ],
+  prepare: [
+    ['cropAround', 'notFound', 'cleanUp'],
+    (s) => typeof s.cropAround === 'string' && one(s.notFound, ['leave-out', 'keep-whole']) && one(s.cleanUp, ['none', 'light', 'strong'])
+  ],
+  caption: [['prompt', 'trigger'], (s) => saved(s.prompt) && trigger(s.trigger)],
+  'dataset-check': [['fewest', 'flaggedPercent', 'trigger'], (s) => int(s.fewest, 1, 5000) && num(s.flaggedPercent, 0, 100) && trigger(s.trigger)],
+  train: [['config', 'name', 'trigger'], (s) => saved(s.config) && name(s.name) && trigger(s.trigger)],
+  'lora-test': [
+    ['prompts', 'strengths', 'references', 'trigger'],
+    (s) => saved(s.prompts) && list(s.strengths, 1, 10, (x) => above0(x, 2)) && list(s.references, 0, 100, folder) && trigger(s.trigger)
+  ],
+  'rental-end': [['keys', 'then'], (s) => list(s.keys, 1, 20, key) && one(s.then, ['delete', 'stop'])]
+}
+
+function whereOk(kind: string, w: unknown): boolean {
+  if (!obj(w)) return false
+  if (w.place === 'this-pc') {
+    return only(w, ['place', 'gpu']) && (w.gpu === null || (typeof w.gpu === 'string' && /^GPU-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(w.gpu)))
+  }
+  const r = w.rental
+  return (
+    w.place === 'vast' && ON_VAST.includes(kind) && only(w, ['place', 'rental']) && obj(r) &&
+    only(r, ['gpus', 'pricePerHour', 'hours', 'diskGb', 'lookHours', 'mostCost', 'then', 'use']) &&
+    list(r.gpus, 1, 20, (g) => text(g, 60)) && above0(r.pricePerHour, 100) && above0(r.hours, 168) && int(r.diskGb, 1, 10000) &&
+    num(r.lookHours, 0, 168) && num(r.mostCost, 0, 100000) && one(r.then, kind === 'train' ? ['delete', 'stop', 'hold'] : ['delete', 'stop']) &&
+    (r.use === null || key(r.use))
+  )
+}
+
+function inputOk(verb: string, kind: string, i: unknown): boolean {
+  if (NO_INPUT.includes(kind)) return i === null
+  if (i === 'later') return verb === 'check'
+  return (
+    obj(i) && only(i, ['folder', 'leaveOut', 'captions']) && folder(i.folder) && list(i.leaveOut, 0, 100000, id) &&
+    obj(i.captions) && Object.entries(i.captions).every(([k, v]) => id(k) && typeof v === 'string')
+  )
+}
+
+export function requestOk(verb: string, r: unknown): boolean {
+  if (!obj(r) || !only(r, ['contract', 'kind', 'workflow', 'input', 'where', 'settings'])) return false
+  if (r.contract !== 1 || !one(r.kind, KINDS) || !name(r.workflow) || !obj(r.settings)) return false
+  const [fields, ok] = SETTINGS[r.kind]
+  return only(r.settings, fields) && ok(r.settings) && inputOk(verb, r.kind, r.input) && whereOk(r.kind, r.where)
+}
+
+const maybe = (v: unknown, ok: (x: unknown) => boolean): boolean => v === undefined || ok(v)
+const count = (v: unknown): boolean => int(v, 0, 1e9)
+const EVENTS: Record<string, (e: Obj) => boolean> = {
+  options: (e) => obj(e.lists) && Object.values(e.lists).every((l) => list(l, 0, 10000, saved)),
+  check: (e) =>
+    e.contract === 1 && text(e.version, 50) && list(e.problems, 0, 100, (p) => obj(p) && one(p.code, ERRORS) && text(p.message)) &&
+    obj(e.needs) && count(e.needs.vramMb) && count(e.needs.diskMb),
+  progress: (e) =>
+    text(e.text) && maybe(e.done, count) && maybe(e.total, count) && maybe(e.secondsLeft, count) &&
+    (e.total === undefined || (e.done !== undefined && (e.done as number) <= (e.total as number))),
+  item: (e) => id(e.id) && ((e.state === 'done' && outNameOk(e.file)) || (e.state === 'left-out' && text(e.reason))),
+  rental: (e) => rentalOk(e),
+  note: (e) => one(e.level, ['info', 'warning', 'waiting']) && text(e.message),
+  error: (e) => one(e.code, ERRORS) && text(e.message) && typeof e.retry === 'boolean',
+  done: () => true
+}
+
+function rentalOk(r: Obj): boolean {
+  const exists = !one(r.state, ['asked', 'unclear'])
+  return (
+    key(r.key) && one(r.state, RENTAL_STATES) && (exists ? int(r.instance, 1, 1e15) : r.instance === null) && text(r.gpu, 60) &&
+    above0(r.pricePerHour, 100) && num(r.diskPerDay, 0, 1000) &&
+    (r.timerEndsAt === null ? r.state !== 'running' : int(r.timerEndsAt, 1e12, 1e14))
+  )
+}
+
+/** The event in a line; null for a line of the log or one that is not valid. */
+export function readLine(line: string): Obj | null {
+  if (!line.startsWith(PREFIX) || Buffer.byteLength(line, 'utf8') > LINE_MAX) return null
+  try {
+    const e: unknown = JSON.parse(line.slice(PREFIX.length))
+    if (!obj(e) || typeof e.event !== 'string') return null
+    const ok = Object.hasOwn(EVENTS, e.event) ? EVENTS[e.event] : undefined
+    return ok === undefined || ok(e) ? e : null
+  } catch {
+    return null
+  }
+}
+
+const NO_SOURCE = ['crawl', 'train', 'lora-test']
+export function resultOk(r: unknown): boolean {
+  if (!obj(r) || r.contract !== 1 || !one(r.kind, KINDS) || !text(r.version, 50) || !Array.isArray(r.items) || !obj(r.summary)) return false
+  const kind = r.kind
+  const items: unknown[] = r.items
+  const ids = new Set<string>()
+  for (const i of items) {
+    if (!obj(i) || !id(i.id) || ids.has(i.id)) return false
+    ids.add(i.id)
+    if (NO_SOURCE.includes(kind) ? i.from !== null : !id(i.from)) return false
+    if (i.state === 'left-out') {
+      if (!text(i.reason)) return false
+      continue
+    }
+    if (i.state !== 'done' || !outNameOk(i.file) || !sha(i.sha256)) return false
+    const c = i.caption
+    if (kind === 'caption' || kind === 'dataset-check') {
+      if (!obj(c) || !outNameOk(c.file) || !sha(c.sha256) || !list(c.problems, 0, 20, (p) => text(p, 200))) return false
+    }
+    if (kind === 'lora-test' && !(id(i.save) && num(i.strength, 0, 2) && text(i.prompt))) return false
+  }
+  const s = r.summary
+  const done = new Set(items.filter((i): i is Obj => obj(i) && i.state === 'done').map((i) => i.id))
+  if (kind === 'dataset-check') return one(s.verdict, ['ok', 'look', 'stop']) && list(s.reasons, 0, 100, (x) => text(x)) && (s.verdict === 'ok' || (s.reasons as unknown[]).length > 0)
+  if (kind === 'train') return s.best === null || done.has(s.best as string)
+  if (kind === 'lora-test') return s.best === null || (obj(s.best) && id(s.best.save) && above0(s.best.strength, 2) && num(s.best.score, 0, 100))
+  if (kind === 'rental-end') return items.length === 0 && list(s.rentals, 1, 20, (x) => obj(x) && key(x.key) && one(x.state, RENTAL_STATES))
+  return Object.keys(s).length === 0
+}
+
+/** What an ended command means: its exit code, its last valid line, and for `run` whether the result was accepted. */
+export function ending(verb: string, code: number, last: string | null, result: boolean): 'done' | 'failed' | 'stopped' | 'crashed' {
+  if (code === 0 && last === 'done' && (verb !== 'run' || result)) return 'done'
+  if (code === 2 && last === 'error') return 'failed'
+  if (code === 3) return 'stopped'
+  return 'crashed'
+}
