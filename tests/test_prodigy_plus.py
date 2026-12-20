@@ -375,3 +375,81 @@ def test_the_config_field_round_trips():
     again = TrainConfig.from_dict(cfg.to_dict())
     assert dataclasses.asdict(again) == dataclasses.asdict(cfg)
     again.validate()
+
+
+# ------------------------------------------------------------------------------------------------ per-row OrthoGrad
+def _opt_for(p, **kw):
+    return ProdigyPlusScheduleFree([p], use_orthograd=True, **kw)
+
+
+def _per_row_reference(p, grad):
+    """adv_optm 2.6.7's per_row_ortho_project, copied: what orthograd_per_row_ has to match."""
+    import math
+    g2, p2 = grad.view(grad.shape[0], -1).float().clone(), p.view(p.shape[0], -1).float()
+    lb = 1 / math.sqrt(g2.shape[1])
+    target = g2.norm(p=2, dim=1, keepdim=True).clamp_min_(lb)
+    proj = torch.sum(p2 * g2, dim=1, keepdim=True) / torch.sum(p2 * p2, dim=1, keepdim=True).add_(1e-30)
+    g2.addcmul_(proj, p2, value=-1.0)
+    g2.mul_(target / g2.norm(p=2, dim=1, keepdim=True).clamp_min_(lb))
+    return g2.view(grad.shape)
+
+
+def test_per_row_orthograd_makes_every_row_orthogonal_and_keeps_its_length():
+    g = torch.Generator().manual_seed(1)
+    w = torch.randn(6, 5, 3, generator=g)  # (3D, like a conv: rows are the first dimension)
+    w[0] *= 100  # one big row: the whole-tensor version lets it set the projection for all
+    grad = torch.randn(6, 5, 3, generator=g) + w * 0.3
+    opt = _opt_for(torch.nn.Parameter(w.clone()))
+    want = _per_row_reference(w, grad)
+    out = opt.orthograd_(w, grad.clone(), per_row=True)
+    assert out.shape == grad.shape and torch.allclose(out, want, atol=1e-6)
+    rows_w, rows_o, rows_g = w.view(6, -1), out.view(6, -1), grad.view(6, -1)
+    cos = (rows_w * rows_o).sum(1) / (rows_w.norm(dim=1) * rows_o.norm(dim=1))
+    assert cos.abs().max() < 1e-5
+    assert torch.allclose(rows_o.norm(dim=1), rows_g.norm(dim=1), rtol=1e-5)
+    whole = opt.orthograd_(w, grad.clone())  # the whole-tensor version leaves the small rows' components in
+    whole_cos = (rows_w * whole.view(6, -1)).sum(1) / (rows_w.norm(dim=1) * whole.view(6, -1).norm(dim=1))
+    assert whole_cos[1:].abs().max() > 1e-2
+
+
+def test_orthograd_leaves_a_zero_weight_alone_without_the_early_return():
+    """A LoRA up matrix starts at zero: both versions must hand its update back as it was (the old per-tensor
+    `p.norm() <= 1e-30` check, which synced the GPU every step, is gone)."""
+    zero, grad = torch.zeros(48, 8), torch.randn(48, 8)
+    opt = _opt_for(torch.nn.Parameter(zero.clone()))
+    assert torch.allclose(opt.orthograd_(zero, grad.clone()), grad)
+    assert torch.allclose(opt.orthograd_(zero, grad.clone(), per_row=True), grad)
+
+
+def test_per_row_falls_back_to_the_whole_tensor_for_a_vector():
+    g = torch.Generator().manual_seed(2)
+    w, grad = torch.randn(10, generator=g), torch.randn(10, generator=g)
+    opt = _opt_for(torch.nn.Parameter(w.clone()))
+    assert torch.equal(opt.orthograd_(w, grad.clone(), per_row=True), opt.orthograd_(w, grad.clone()))
+
+
+def test_orthograd_per_row_is_an_arg_and_trains():
+    assert parse_prodigyplus_args(FAST + " orthograd_per_row=True")["orthograd_per_row"] is True
+    assert not T.build_optimizer(cfg_of(), [torch.nn.Parameter(torch.randn(4, 4))]).param_groups[0]["orthograd_per_row"]
+    t = toy()
+    opt = build(t, FAST + " orthograd_per_row=True")
+    assert opt.param_groups[0]["orthograd_per_row"] is True
+    before = loss_of(*t).item()
+    run(opt, t, 40)
+    opt.eval()
+    after = loss_of(*t).item()
+    assert after < before and torch.isfinite(torch.tensor(after))
+
+
+def test_an_old_optimizer_state_without_the_key_still_steps():
+    """A resume state saved before 4.155.0 has no orthograd_per_row in its group: the step reads it with a default."""
+    t = toy()
+    opt = build(t)
+    run(opt, t, 2)
+    sd = opt.state_dict()
+    for grp in sd["param_groups"]:
+        grp.pop("orthograd_per_row", None)
+    opt2 = build(t)
+    opt2.load_state_dict(sd)
+    opt2.param_groups[0].pop("orthograd_per_row", None)
+    run(opt2, t, 2)
