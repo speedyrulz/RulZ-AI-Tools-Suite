@@ -30,9 +30,9 @@ const PHONE_META: Record<PhoneAppId, { name: string; buttonLabel: string; descri
     description: "Write in RulZ LLM Suite's Writing mode from your phone."
   },
   'studio-android': {
-    name: 'RulZ Studio for Android',
-    buttonLabel: 'Studio for Android',
-    description: 'Start renders and browse your gallery in RulZ Studio from your phone.'
+    name: 'RulZ Render for Android',
+    buttonLabel: 'Render for Android',
+    description: 'Start renders and browse your gallery in RulZ Render from your phone.'
   },
   'comfyui-android-remote': {
     name: 'RulZ ComfyUI Android Remote',

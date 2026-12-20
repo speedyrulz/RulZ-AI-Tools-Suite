@@ -1,10 +1,10 @@
 @echo off
 setlocal
-title RulZ Studio - Install
+title RulZ Render - Install
 cd /d "%~dp0"
 
 echo ============================================
-echo   RulZ Studio - installer
+echo   RulZ Render - installer
 echo ============================================
 echo.
 

@@ -128,7 +128,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
       unsaved.delete(r.testId)
     } catch (e) {
       unsaved.add(r.testId)
-      console.error('RulZ Studio: a likeness record could not be saved:', e instanceof Error ? e.message : e)
+      console.error('RulZ Render: a likeness record could not be saved:', e instanceof Error ? e.message : e)
     }
   }
 
@@ -155,7 +155,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
     try {
       d.refresh()
     } catch (e) {
-      console.error('RulZ Studio: the tests could not be refreshed:', e instanceof Error ? e.message : e)
+      console.error('RulZ Render: the tests could not be refreshed:', e instanceof Error ? e.message : e)
     }
   }
 
@@ -195,7 +195,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
     try {
       store.remove(testId)
     } catch (e) {
-      console.error('RulZ Studio: a likeness record could not be deleted:', e instanceof Error ? e.message : e)
+      console.error('RulZ Render: a likeness record could not be deleted:', e instanceof Error ? e.message : e)
     }
   }
 
@@ -262,7 +262,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
     const act: Active = { testId: next.testId, canceled: false, finished: Promise.resolve() }
     current = act
     act.finished = scoreOne(act).catch((e) => {
-      console.error('RulZ Studio: scoring failed unexpectedly:', e instanceof Error ? e.message : e)
+      console.error('RulZ Render: scoring failed unexpectedly:', e instanceof Error ? e.message : e)
       if (!act.canceled && !stopping) fail(act.testId, 'The scoring failed unexpectedly.')
     }).finally(() => {
       if (current === act) current = undefined
@@ -335,8 +335,8 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
       try {
         result = mapResult(JSON.parse(readFileSync(outFile, 'utf8')) as unknown, status.run, sent, now())
       } catch (e) {
-        console.error('RulZ Studio: the scoring result was refused:', e instanceof BadResult ? e.message : e instanceof Error ? e.message : e)
-        return fail(id, 'The scoring result could not be used. Update RulZ AI Trainer and Studio from the launcher, then score again.')
+        console.error('RulZ Render: the scoring result was refused:', e instanceof BadResult ? e.message : e instanceof Error ? e.message : e)
+        return fail(id, 'The scoring result could not be used. Update RulZ AI Trainer and RulZ Render from the launcher, then score again.')
       }
       const cur = records.get(id)
       if (!cur) return
@@ -348,7 +348,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
         try {
           rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
         } catch (e) {
-          console.warn('RulZ Studio: a temporary scoring folder could not be removed:', e instanceof Error ? e.message : e)
+          console.warn('RulZ Render: a temporary scoring folder could not be removed:', e instanceof Error ? e.message : e)
         }
       }
     }
@@ -359,7 +359,7 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
   async function readState(): Promise<ScorerState> {
     const found = findTrainer({ appData: d.appData, env: d.env, packaged: d.packaged, exists, readText: d.readText })
     if (!found.ok) return { state: 'unavailable', reason: found.reason }
-    if (stopping) return { state: 'unavailable', reason: 'RulZ Studio is closing.' }
+    if (stopping) return { state: 'unavailable', reason: 'RulZ Render is closing.' }
     const run = runCli(
       { spawn: d.spawn, timers: d.timers, env: d.env, killTree: d.killTree },
       { trainer: found.trainer, args: ['check'], idleMs: CHECK_MS, timeoutMessage: DOES_NOT_START }
@@ -367,12 +367,12 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
     checkRun = run
     const outcome = await run.done
     if (checkRun === run) checkRun = undefined
-    if (outcome.kind === 'canceled') return { state: 'unavailable', reason: 'RulZ Studio is closing.' }
+    if (outcome.kind === 'canceled') return { state: 'unavailable', reason: 'RulZ Render is closing.' }
     if (outcome.kind === 'error' && outcome.code) return { state: 'unavailable', reason: outcome.message ?? DOES_NOT_START }
     const ev = outcome.events.find((e) => e.event === 'check')
     if (outcome.kind !== 'ok' || !ev) return { state: 'unavailable', reason: DOES_NOT_START }
     if (ev.contract !== SCORE_CONTRACT) {
-      return { state: 'unavailable', reason: 'RulZ AI Trainer and RulZ Studio do not use the same scoring version. Update both from the RulZ AI Tools Suite launcher.' }
+      return { state: 'unavailable', reason: 'RulZ AI Trainer and RulZ Render do not use the same scoring version. Update both from the RulZ AI Tools Suite launcher.' }
     }
     const models = ev.models as Record<string, { present?: unknown; mb?: unknown } | undefined> | undefined
     const m = (k: string): { present: boolean; mb: number } => {
@@ -450,12 +450,12 @@ export function createLikenessService(d: LikenessDeps): LikenessService {
     const own = new Set([...(before?.photos ?? []), ...(before?.bodyPhotos ?? [])].map((x) => normalize(x)))
     for (const path of [...photos, ...bodyPhotos]) {
       if (!pathOk(path)) throw new Error('A photo path is not valid.')
-      if (!picked.has(normalize(path)) && !own.has(normalize(path))) throw new Error(`Studio only uses photos you choose with its own buttons: ${path}. Choose it again.`)
+      if (!picked.has(normalize(path)) && !own.has(normalize(path))) throw new Error(`RulZ Render only uses photos you choose with its own buttons: ${path}. Choose it again.`)
       if (!exists(path)) throw new Error(`A photo or folder is not there: ${path}`)
     }
     const person: Person = { id: before ? before.id : randomUUID(), name, photos, bodyPhotos }
     const next = before ? people.list().map((x) => (x.id === person.id ? person : x)) : [...people.list(), person]
-    if (next.length > MAX_PEOPLE) throw new Error(`Studio keeps up to ${MAX_PEOPLE} people. Remove one first.`)
+    if (next.length > MAX_PEOPLE) throw new Error(`RulZ Render keeps up to ${MAX_PEOPLE} people. Remove one first.`)
     people.set(next)
     return peopleList()
   }

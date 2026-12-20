@@ -896,10 +896,10 @@ export const CATALOG: CatalogApp[] = [
   },
   {
     id: 'rulz-studio',
-    name: 'RulZ Studio',
+    name: 'RulZ Render',
     tagline: 'Renders pictures and clips on your ComfyUI servers without workflows',
     description:
-      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and Studio queues ' +
+      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and RulZ Render queues ' +
       'the work over your ComfyUI servers, shows live previews and files every result in a gallery that remembers ' +
       'exactly how it was made. It also edits pictures (image to image, inpaint, upscale), makes video clips, tests ' +
       'LoRAs in labelled grids, and can expand, rewrite or vary a prompt with a model in RulZ LLM Suite. It reads the ' +
@@ -911,30 +911,35 @@ export const CATALOG: CatalogApp[] = [
     branch: 'main',
     install: {
       kind: 'installer',
-      asset: '^RulZ-Studio-Setup-[\\d.]+\\.exe$',
-      uninstallName: 'RulZ Studio',
-      shortcutName: 'RulZ Studio'
+      // Version 0.15.0 renamed the app: its setup file, installed-apps entry and shortcuts say RulZ Render now, while the
+      // program file (launch.target below) and the data folder kept the old name so that updates keep working. The
+      // older setup files stay installable from "Other versions".
+      asset: '^RulZ-(?:Render|Studio)-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ Render',
+      shortcutName: 'RulZ Render',
+      formerNames: ['RulZ Studio']
     },
     launch: { target: 'RulZ Studio.exe' },
     requirements: [
       { id: 'nvidia', optional: true, note: 'The ComfyUI servers it sends work to need a graphics card; the video recipes need an RTX 50 card' }
     ],
-    folderName: 'RulZ Studio',
+    // Only new installs use this folder; an install made before 0.15.0 stays where it is.
+    folderName: 'RulZ Render',
     receives: { file: 'resources\\rulz-receive.json', kinds: ['lora'] },
     notes: [
-      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. Studio never starts or stops a server; use RulZ ComfyUI Launcher for that.',
-      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio. Pictures are kept in the library folder you choose (by default RulZ Studio in your Pictures folder), each with a settings file.',
+      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. RulZ Render never starts or stops a server; use RulZ ComfyUI Launcher for that.',
+      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio (the app was called RulZ Studio up to version 0.14.0). Pictures are kept in the library folder you choose (new libraries are called RulZ Render in your Pictures folder by default; an existing one keeps its name), each with a settings file.',
       'The prompt helper talks to RulZ LLM Suite on this PC (http://127.0.0.1:1234 by default). Start its server and share a model in its Developer tab.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.',
-      'The phone app (RulZ Studio for Android) needs Tailscale on this computer and the phone (same account), and phone access turned on under Settings ▸ Phone access.'
+      'The phone app (RulZ Render for Android) needs Tailscale on this computer and the phone (same account), and phone access turned on under Settings ▸ Phone access.'
     ],
     phoneApp: 'studio-android',
     worksWith: [
-      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that Studio sends its pictures to.' },
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that RulZ Render sends its pictures to.' },
       { id: 'llm-suite', why: 'Its local server writes the prompts for Expand, Rewrite and Variations.' }
     ],
     highlights: ['Recipes instead of workflows', 'Batches over several servers', 'Edits, video and LoRA test grids', 'Prompt helper'],
-    keywords: ['studio', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
+    keywords: ['studio', 'render', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
   },
   {
     id: 'workflow-to-bucket',

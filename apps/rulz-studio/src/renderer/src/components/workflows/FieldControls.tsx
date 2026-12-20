@@ -182,7 +182,7 @@ function ImageControl({ field, label }: { field: WorkflowField; label: string })
             {String(value) && <div className="text-xs text-faint">From ComfyUI&apos;s input folder</div>}
           </div>
         )}
-        {gone && <Hint tone="warn">This picture is not in Studio&apos;s copies any more. Choose it again.</Hint>}
+        {gone && <Hint tone="warn">This picture is not in RulZ Render&apos;s copies any more. Choose it again.</Hint>}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={busy} onClick={() => void use(() => api().inputs.pickFile())}>
             <FolderOpen size={14} />
@@ -366,7 +366,7 @@ export function FieldRow({ field, caption }: { field: WorkflowField; caption?: s
       )
     case 'readonly':
       return (
-        <Field label={title} hint="Studio cannot change this one">
+        <Field label={title} hint="RulZ Render cannot change this one">
           <div className="flex items-start gap-2 rounded-lg border border-border bg-panel-2 px-3 py-2 text-[13px] break-words text-muted">
             <Lock size={14} className="mt-0.5 shrink-0" />
             <span>{String(value) || 'Empty'}</span>

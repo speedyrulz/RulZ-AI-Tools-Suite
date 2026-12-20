@@ -21,7 +21,7 @@ export function Computers() {
       <div className="mx-auto max-w-lg space-y-6 px-4 py-8">
         <div className="text-center">
           <LogoWordmark className="mx-auto h-12" />
-          <p className="mt-3 text-[15px] text-muted">Start pictures and videos in RulZ Studio on your computer, and look through its Gallery, from here.</p>
+          <p className="mt-3 text-[15px] text-muted">Start pictures and videos in RulZ Render on your computer, and look through its Gallery, from here.</p>
         </div>
 
         {computers.length > 0 && (
@@ -74,7 +74,7 @@ export function Computers() {
           </>
         }
       >
-        <p className="px-4 pb-4 text-[15px] text-muted">To connect again later, scan the QR code in RulZ Studio's Settings, Phone access, on the computer.</p>
+        <p className="px-4 pb-4 text-[15px] text-muted">To connect again later, scan the QR code in RulZ Render's Settings, Phone access, on the computer.</p>
       </Sheet>
     </div>
   )
@@ -115,7 +115,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
       <ol className="list-decimal space-y-1.5 pl-5 text-[15px] text-muted">
         <li>Make sure Tailscale is on, on this phone and on the computer.</li>
         <li>
-          On the computer, open RulZ Studio, then <b className="text-text">Settings</b>, <b className="text-text">Phone access</b>, and turn it on.
+          On the computer, open RulZ Render, then <b className="text-text">Settings</b>, <b className="text-text">Phone access</b>, and turn it on.
         </li>
         <li>Scan the QR code it shows with this phone's camera and tap the link.</li>
       </ol>

@@ -779,7 +779,7 @@ describe('running a form', () => {
       [{ [id('text')]: 'x'.repeat(WORKFLOW_TEXT_MAX + 1) }, /too long/],
       [{ [id('sampler_name')]: 'not-there' }, /no longer offers/],
       [{ [id('image')]: 'not-there.png' }, /no longer offers/],
-      [{ [id('image')]: `input:${'c'.repeat(64)}` }, /gone from Studio's input folder/],
+      [{ [id('image')]: `input:${'c'.repeat(64)}` }, /gone from RulZ Render's input folder/],
       [{ 'x|y|z|WIDGET': 1 }, /form has changed/]
     ]
     for (const [values, says] of bad) await expect(go(values)).rejects.toThrow(says)

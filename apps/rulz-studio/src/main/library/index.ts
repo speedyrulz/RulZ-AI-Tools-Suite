@@ -90,7 +90,7 @@ function readSidecar(file: string): { item: LibraryItem } | { reason: string; un
     it.settings !== null &&
     typeof it.settings.recipeId === 'string' &&
     typeof it.settings.values === 'object'
-  if (!ok) return { reason: 'Not a RulZ Studio settings file' }
+  if (!ok) return { reason: 'Not a RulZ Render settings file' }
   // ids name thumbnail files, so only the form the scheduler makes is accepted
   if (!isItemId(it.id, it.jobId)) return { reason: `Not a valid picture id: ${String(it.id).slice(0, 80)}` }
   const item = it as LibraryItem
@@ -255,7 +255,7 @@ export function createLibrary(opts: LibraryOptions): Library {
       try {
         names = await readdir(thumbsDir)
       } catch (e) {
-        if ((e as { code?: string }).code !== 'ENOENT') console.warn(`RulZ Studio: could not list the thumbnails: ${msg(e)}`)
+        if ((e as { code?: string }).code !== 'ENOENT') console.warn(`RulZ Render: could not list the thumbnails: ${msg(e)}`)
         return
       }
       for (const name of names) {
@@ -268,7 +268,7 @@ export function createLibrary(opts: LibraryOptions): Library {
           // checked again here: a thumbnail made meanwhile for an item added since the listing is kept
           if (!index.get(m[1])) await rm(file, { force: true })
         } catch (e) {
-          console.warn(`RulZ Studio: could not remove the thumbnail ${name}: ${msg(e)}`)
+          console.warn(`RulZ Render: could not remove the thumbnail ${name}: ${msg(e)}`)
         }
       }
     })()
@@ -286,12 +286,12 @@ export function createLibrary(opts: LibraryOptions): Library {
           index.replaceAll(found)
           index.markScanned()
           pruneThumbs()
-        } else console.warn(`RulZ Studio: the library folder ${libDir()} went away during the scan; the index will be rebuilt at the next start`)
+        } else console.warn(`RulZ Render: the library folder ${libDir()} went away during the scan; the index will be rebuilt at the next start`)
       } else if (existsSync(libDir())) {
-        console.warn(`RulZ Studio: the library folder ${libDir()} cannot be read; the index will be rebuilt at the next start`)
+        console.warn(`RulZ Render: the library folder ${libDir()} cannot be read; the index will be rebuilt at the next start`)
       }
     } catch (e) {
-      console.warn(`RulZ Studio: library scan failed: ${msg(e)}`)
+      console.warn(`RulZ Render: library scan failed: ${msg(e)}`)
     }
   }
   /** Set by close(): add() refuses from then on, before writing anything. */
