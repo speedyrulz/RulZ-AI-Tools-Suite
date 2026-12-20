@@ -115,6 +115,18 @@ def rent_mark(khash: str) -> str:
     return f"new UI rent {khash[:12]}"
 
 
+def boot_module():
+    """scripts/vast/rulz_boot.py (the boot timer's texts: the only copies, docs/vast-send-contract.md section 14), or
+    None when it cannot be loaded; the dialogs then say nothing about the timer."""
+    try:
+        V.mk()  # (puts scripts/vast on sys.path)
+        import rulz_boot
+
+        return rulz_boot
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ---------------------------------------------------------------- small stores
 
 
@@ -1327,7 +1339,8 @@ def register(api, ui, *, json_body, no_store: dict, vast: VastHooks | None = Non
                       "template": (chosen.get("hash_id") or "builtin") if chosen else "builtin",
                       "templates_error": terror or None, "intents": intents, "blocked": blocked,
                       "can_rent": not blocked, "local": local,
-                      "billing_note": "It keeps billing until you stop or destroy it."})
+                      "billing_note": "It keeps billing until you stop or destroy it.",
+                      "no_timer_note": getattr(boot_module(), "LEAVE_TEXT", None)})  # (a rent here has no run: no timer)
 
     def find_by_mark(m, khash: str) -> tuple[str, dict] | None:
         mark = rent_mark(khash)

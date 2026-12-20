@@ -296,6 +296,16 @@ made twice never rents a second instance. The Fleet
 tab's *Add* and *Queue again* do the same when the run can go to one instance only. With several instances that
 could take the run, a name taken on one of them is tried on the others as before. Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
 
+**A machine this computer never reaches stops itself** (4.153.0). A machine rented with stop or destroy carries a timer in
+its own start-up: when this computer does not connect within the idle minutes chosen in the dialog (never less than 30),
+because it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once
+the trainer is installed there the watchdog above takes over. The same timer runs again each time such a machine is
+started later, so one that is started and then left alone stops too; **Keep running** switches it off for good. It never
+stops a machine that is training or testing, and it never destroys one: the disk of a stopped machine still bills until
+you destroy it. *Leave it running* and a rent from the Rent GPUs tab without a run have no timer, and the dialogs say so.
+They also say when the timer cannot be added to your own vast.ai template (its start command is too long, or is not a
+shell script), and when a stopped machine you start has none.
+
 ### Save a dataset's cache for the next instance (4.125.0)
 
 A dataset from a Hugging Face zip has a switch, **Save cache for reuse**, on its page (and on its card in the classic

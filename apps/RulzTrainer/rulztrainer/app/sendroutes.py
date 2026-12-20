@@ -62,7 +62,7 @@ from .fleetroutes import scrub
 from .runs import split_id
 from .security import ApiError, is_local_viewer, local_only, register_local_only
 from .testroutes import START_KEY_RE, StartKeys
-from .vastroutes import ANSWERS_KEPT_FOR, INSTANCE_ID_RE, RentKeys, fingerprint, instance_changed, key_hash
+from .vastroutes import ANSWERS_KEPT_FOR, INSTANCE_ID_RE, RentKeys, boot_module, fingerprint, instance_changed, key_hash
 
 BASE = "/sends"
 SEND_KEYS_FILE = "app_send_keys.json"
@@ -92,6 +92,8 @@ AFTER_LABELS = {"stop": "Stop it", "destroy": "Destroy it", "leave": "Leave it r
 ASSUMED_UPLOAD_MBPS = 100.0  # vastui.ASSUMED_UPLOAD_MBPS: this PC's upload speed is not known
 LINK_SOURCE_FIELDS = ("kind", "name", "size", "repo_id", "path", "commit", "version", "file", "model", "base_model")
 ZIP_SOURCE_FIELDS = ("repo_type", "repo_id", "path", "commit", "size")
+TIMER_MARK = 987654321  # the one number covered_text is called with: the page puts the minutes where it stands
+TIMER_UNCHECKED = "The start-up timer of this template could not be checked."
 
 
 @dataclass
@@ -738,6 +740,44 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
                 "run_cost": V.money(run_hours * add) if run_hours and add > 0 else None,
                 "note": "Traffic is not counted; the run's cost is shown only when its step time is known."}
 
+    def timer_view(target) -> dict | None:
+        """What the dialog says about the machine's own start-up timer (docs/vast-send-contract.md section 14; the
+        sentences are rulz_boot's, never copied): {"floor": minutes, "leave": the sentence for "leave it running",
+        "armed": the line for stop / destroy or None}. armed: {"text", "warn", "follows_idle"}: a text with
+        "{minutes}" in it follows the idle minutes (the page puts max(floor, idle minutes) there, as
+        rulz_boot.wait_minutes does); a text without it is final. Only the template's name could ever be a template's;
+        its start command and environment are given to Market.boot_timer_problem and go no further."""
+        boot = boot_module()
+        if boot is None or target is None:
+            return None
+        armed = None
+        try:
+            if target["kind"] == "rent":
+                fn = getattr(market(), "boot_timer_problem", None)
+                try:
+                    problem = fn(target.get("template")) if fn is not None else None
+                    text = None if not isinstance(problem, str) else problem
+                except Exception:  # noqa: BLE001
+                    text = None
+                if text == "":
+                    armed = {"text": boot.covered_text(TIMER_MARK).replace(str(TIMER_MARK), "{minutes}"),
+                             "warn": False, "follows_idle": True}
+                else:
+                    armed = {"text": boot.uncovered_text(V.safe_text(text, 300) if text else TIMER_UNCHECKED),
+                             "warn": True, "follows_idle": False}
+            elif stopped(target["row"]):
+                fn = getattr(market(), "boot_timer_of", None)
+                try:
+                    info = fn(target["row"]["id"]) if fn is not None else None
+                    minutes = int(info["minutes"]) if isinstance(info, dict) and info.get("state") == "set" else None
+                except Exception:  # noqa: BLE001
+                    minutes = None
+                armed = ({"text": boot.covered_text(minutes), "warn": False, "follows_idle": False}
+                         if minutes is not None else {"text": boot.NO_TIMER_TEXT, "warn": True, "follows_idle": False})
+        except Exception:  # noqa: BLE001  (the dialog works without the line)
+            armed = None
+        return {"floor": int(boot.WAIT_FLOOR), "leave": boot.LEAVE_TEXT, "armed": armed}
+
     def after_view(target, local: bool, prefs: dict) -> dict:
         ours = ours_of(target)
         options = []
@@ -754,7 +794,7 @@ def register(api, ui, *, json_body, no_store: dict, send: SendHooks | None = Non
             default = "stop"
         idle = V.num(prefs.get("idle_minutes"))
         return {"options": options, "default": default,
-                "idle_minutes": int(min(1440, max(10, idle))) if idle else 60,
+                "idle_minutes": int(min(1440, max(10, idle))) if idle else 60, "timer": timer_view(target),
                 "note": AFTER_NOTE
                         + ("" if ours or target is None else " This instance was not rented by this app, so it is "
                                                              "left running unless you pick Stop.")}
