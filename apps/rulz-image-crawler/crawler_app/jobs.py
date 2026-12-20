@@ -51,6 +51,9 @@ SEARCH_FACTOR, SEARCH_LIMIT = 20, 10000  # pictures looked at: at most 20 times 
 DISK_MB_PER_PICTURE = 6  # a kept picture lies twice for a while (search folder and result), and others are looked at
 SEED = "_seed"
 NOTHING_FOUND = "No matching images were found."
+JPEG_NAMES = {".jpe": ".jpg", ".jfif": ".jpg"}  # JPEG under names the Training Captioner does not take
+OWN_SENTENCES = ("No pages could be crawled.", "No images found in that folder.")  # runs.py's, said as they are
+SOME_FAILED = "Some pages or pictures could not be read. The log of this step says which."
 
 
 def server_args(model: Path, mmproj: Path, port: int) -> list[str]:
@@ -355,7 +358,8 @@ class Crawl(rj.Step):
     async def _attempt(self, job: rj.Job, search: Path, attempts, kept: int, server) -> tuple[str, dict]:
         from image_detection import DetectionService, ModelError, ModelServerDown, Settings
         from .config import AppSettings
-        from .runs import DISK_FULL_MESSAGE, ENGINE_DOWN_MESSAGE, RunManager, RunOptions, close_quietly
+        from .runs import (DISK_FULL_MESSAGE, ENGINE_DOWN_MESSAGE, RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE, RunManager,
+                           RunOptions, close_quietly)
         from .server import suggest_threshold
         from .urls import normalize_page_url
 
@@ -434,7 +438,12 @@ class Crawl(rj.Step):
             if run.status == "failed":
                 print(f"crawl: the search failed: {run.message}", file=sys.stderr)
                 raise rj.JobError("failed", "The search stopped because of a problem. Its log says more.")
-            return ("" if run.status == "cancelled" else run.message), dict(run.stats)
+            message = "" if run.status == "cancelled" else run.message
+            if message and message not in (RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE, *OWN_SENTENCES):
+                # the search's last error, made from an exception: it may hold an address or a path
+                print(f"crawl: the search said: {message}", file=sys.stderr)
+                message = SOME_FAILED
+            return message, dict(run.stats)
         finally:
             if run is not None and not run.finished:
                 run.cancel()
@@ -557,7 +566,7 @@ class Crawl(rj.Step):
             if p["state"] == "left-out":
                 job.leave_out(p["id"], p["reason"])
             else:
-                name = p["id"] + p["ext"]
+                name = p["id"] + JPEG_NAMES.get(p["ext"], p["ext"])
                 if job.place(name, search / p["attempt"] / p["file"]) != p["sha"]:
                     raise rj.JobError("failed", "A picture the search saved has changed on the disk.")
                 job.done(p["id"], name)
