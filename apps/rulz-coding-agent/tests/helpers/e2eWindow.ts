@@ -27,6 +27,8 @@ export async function firstWindow(app: ElectronApplication): Promise<Page> {
       win = BrowserWindow.getAllWindows()[0]
     }
     if (!win) return 'no window'
+    // Not minimized yet after 15 s: showing it now would be undone by the app's minimize a moment later.
+    if (!win.isMinimized()) return 'the app did not minimize its window within 15 seconds'
     const { width, height } = win.getBounds()
     const away = { x: -30_000, y: -30_000, width, height }
     win.setBounds(away) // the place it comes back to
