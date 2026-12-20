@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from typing import Any
 
@@ -18,6 +19,7 @@ from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
 from .inbox_tab import InboxTab
 from .library_tab import LibraryTab
+from .new.frame import NewFrame
 from .problems_tab import ProblemsTab
 from .runs_tab import RunsTab, register_picture_route
 from .settings_tab import SettingsTab
@@ -74,11 +76,53 @@ class ModelLibraryPage:
         self._search_applied = ''
         self._last_view_version: Any = None
 
-    def build(self) -> None:
+        # 0.12.0: the look (the new one is a preview). The frame of the new look, its running card's Pause button
+        self.frame: NewFrame | None = None
+        self.new_look = False
+        self._ui_seen: str | None = None  # the look in settings.json when this page was drawn
+        self._run_pause_btn: Any = None
+        self._more_btn: Any = None
+
+    def build(self, carry: dict[str, Any] | None = None) -> None:
+        """Draw the page in the look settings.json names (or the one a switch carried over), then put back what the
+        switch carried: the place, the search, the Library's filters and selected file."""
         self.look = PageLook(self.library)
         self._client = ui.context.client
         ui.page_title(APP_NAME)
+        self._ui_seen = self._ui_setting()
+        look = (carry or {}).get('look') or self._ui_seen
+        self.new_look = look == 'new'
+        self._make_tabs()
+        if self.new_look:
+            self.frame = NewFrame(self)
+            self.frame.build()
+        else:
+            self._build_old()
+        self._update_badges()
+        self.holding_tab.refresh()
+        if carry:
+            self._apply_carry(carry)
+        self._last_view_version = self._view_version()  # what is drawn now; the poll redraws when it changes
+        self.poll_status()
+        ui.timer(1.0, self.poll_status)
 
+    def _make_tabs(self) -> None:
+        """The pages' content, the same in both looks (made before either frame: they draw nothing yet)."""
+        self.library_tab = LibraryTab(self.library, actions=self.actions)
+        self.library_tab.clear_search_box = self._clear_search_box
+        self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file, actions=self.actions)
+        self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
+        self.space_tab = SpaceTab(self.library, on_inspect=self._inspect_file, on_goto=self._switch_tab)
+        self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
+        if callable(getattr(self.library, 'runs_view', None)):
+            self.runs_tab = RunsTab(self.library, self.actions)
+        if self._has_inbox():
+            self.inbox_tab = InboxTab(self.library, self.actions, on_goto=self._switch_tab,
+                                      on_count=self._set_inbox_count)
+        self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
+
+    def _build_old(self) -> None:
+        """The old look: top bar, progress strip and tabs, as in 0.11.1, with Try the new UI."""
         # Top bar
         with ui.header().classes('rz-header'):
             with ui.row().classes('rz-header-row items-center gap-3 no-wrap'):
@@ -100,6 +144,10 @@ class ModelLibraryPage:
                 self._search_input = search_input
                 search_input.on_value_change(lambda e: self._on_search(e.value))
                 search_input.on('keydown.enter', lambda _=None: self._search_now())
+
+                try_new = ui.button('Try the new UI', icon='auto_awesome', on_click=lambda: self._switch_look(True),
+                                    color=None).props('flat dense no-caps').classes('rz-try-new')
+                try_new.tooltip('A preview of the new look. Settings, Appearance has the way back.')
 
                 self._rescan_btn = ui.button('Rescan', icon='refresh', on_click=self._on_rescan) \
                     .props('unelevated dense no-caps color=primary')
@@ -160,19 +208,6 @@ class ModelLibraryPage:
                     self._hold_badge.set_visibility(False)
                 ui.tab('settings', label='Settings', icon='settings')
 
-            self.library_tab = LibraryTab(self.library, actions=self.actions)
-            self.library_tab.clear_search_box = self._clear_search_box
-            self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file, actions=self.actions)
-            self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
-            self.space_tab = SpaceTab(self.library, on_inspect=self._inspect_file, on_goto=self._switch_tab)
-            self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
-            if callable(getattr(self.library, 'runs_view', None)):
-                self.runs_tab = RunsTab(self.library, self.actions)
-            if self._has_inbox():
-                self.inbox_tab = InboxTab(self.library, self.actions, on_goto=self._switch_tab,
-                                          on_count=self._set_inbox_count)
-            self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
-
             with ui.tab_panels(tabs, value='library').classes('w-full bg-transparent').props('animated=false'):
                 with ui.tab_panel('library').classes('p-0 pt-2'):
                     self.library_tab.build()
@@ -195,11 +230,75 @@ class ModelLibraryPage:
 
             tabs.on_value_change(lambda e: self._on_tab_change(e.value))
 
-        self._update_badges()
-        self.holding_tab.refresh()
-        self._last_view_version = self._view_version()  # what is drawn now; the poll redraws when it changes
-        self.poll_status()
-        ui.timer(1.0, self.poll_status)
+    # ---- the look (0.12.0): switching saves the choice and draws the page again, keeping where the user was
+
+    def _ui_setting(self) -> str:
+        try:
+            value = str(getattr(self.library.settings(), 'ui', 'old') or 'old')
+        except Exception:
+            return 'old'
+        return value if value in ('old', 'new') else 'old'
+
+    async def _switch_look(self, new: bool) -> None:
+        value = 'new' if new else 'old'
+        try:
+            await run.io_bound(lambda: self.library.update_settings(ui=value))
+        except Exception as exc:  # the settings are locked or could not be written: this tab still switches
+            log.warning('saving the look failed: %s', exc)
+            ui.notify(f'The choice could not be saved ({exc}). It applies to this browser tab only.',
+                      type='warning')
+        else:
+            self._ui_seen = value
+        self._redraw(value)
+
+    def carry_state(self, look: str) -> dict[str, Any]:
+        """What the page shows now, to put back after it is drawn again in `look`."""
+        lib = self.library_tab
+        state: dict[str, Any] = {'look': look, 'place': self.tabs.value if self.tabs is not None else 'library',
+                                 'search': self._search_applied}
+        if lib is not None:
+            state['library'] = {name: getattr(lib, name) for name in CARRIED_FILTERS}
+            state['selected'] = lib.selected_key
+        return state
+
+    def _redraw(self, look: str) -> None:
+        token = secrets.token_urlsafe(12)
+        CARRY[token] = self.carry_state(look)
+        while len(CARRY) > CARRY_KEPT:  # tokens nobody came back for
+            CARRY.pop(next(iter(CARRY)))
+        ui.navigate.to(f'/?carry={token}')
+
+    def _apply_carry(self, carry: dict[str, Any]) -> None:
+        lib = self.library_tab
+        if lib is not None:
+            for name, value in (carry.get('library') or {}).items():
+                if name in CARRIED_FILTERS:
+                    setattr(lib, name, value)
+            if carry.get('selected'):
+                lib.selected_key = str(carry['selected'])
+        text = str(carry.get('search') or '')
+        if text and self._search_input is not None:
+            self._search_input.set_value(text)
+            self._cancel_pending_search()
+        self._apply_search(text)
+        if lib is not None:
+            lib.refresh()
+            lib.refresh_detail()
+        place = str(carry.get('place') or 'library')
+        missing = (place == 'runs' and self.runs_tab is None) or (place == 'inbox' and self.inbox_tab is None)
+        if place != 'library' and not missing:
+            self._switch_tab(place)
+        # the address bar loses the token, so a reload draws the page plainly
+        ui.add_head_html('<script>history.replaceState(null, "", location.pathname)</script>')
+
+    def _follow_look(self) -> None:
+        """Another browser tab switched the look: this one follows, keeping where it is."""
+        now = self._ui_setting()
+        if self._ui_seen is None or now == self._ui_seen:
+            return
+        self._ui_seen = now
+        if (now == 'new') != self.new_look:
+            self._redraw(now)
 
     def _has_inbox(self) -> bool:
         """The Library of this version has the Downloads inbox (0.10.0)."""
@@ -704,6 +803,8 @@ class ModelLibraryPage:
         if self._prob_badge is not None:
             self._prob_badge.set_text(str(prob_count) if prob_count else '')
             self._prob_badge.set_visibility(prob_count > 0)
+        if self.frame is not None:
+            self.frame.set_counts(dup_count, prob_count)
 
     def _view_version(self) -> Any:
         """The Library's change counter (None when it has none: then every poll compares what it would draw)."""
@@ -782,13 +883,19 @@ class ModelLibraryPage:
         if self._hash_btn is not None:
             if hash_running and not hash_paused:
                 self._hash_btn.set_text('Pause')
-                self._hash_btn.props('icon=pause')
+                if not self.new_look:
+                    self._hash_btn.props('icon=pause')
             elif hash_paused:
                 self._hash_btn.set_text('Resume hash')
-                self._hash_btn.props('icon=play_arrow')
+                if not self.new_look:
+                    self._hash_btn.props('icon=play_arrow')
             else:
                 self._hash_btn.set_text('Hash all')
-                self._hash_btn.props('icon=fingerprint')
+                if not self.new_look:
+                    self._hash_btn.props('icon=fingerprint')
+        if self._run_pause_btn is not None:  # the new look's running card pauses and resumes hashing too
+            self._run_pause_btn.set_visibility((hash_running or hash_paused) and not act_running and not scan_running)
+            self._run_pause_btn.set_text('Resume' if hash_paused else 'Pause')
 
         # Update progress strip
         if self._cancel_btn is not None:
@@ -842,6 +949,10 @@ class ModelLibraryPage:
             else:
                 self._progress_card.set_visibility(False)
 
+        if self.frame is not None:
+            self.frame.tick()
+        self._follow_look()
+
         if self.inbox_tab is not None:  # at most every few seconds: the badge, and the open Inbox tab
             self.inbox_tab.tick(self.tabs is not None and self.tabs.value == 'inbox')
 
@@ -879,6 +990,11 @@ class ModelLibraryPage:
                 self.holding_tab.refresh()
         self._last_action_running = act_running
 
+
+CARRY: dict[str, dict[str, Any]] = {}  # switching the look: token -> what the page showed (taken once)
+CARRY_KEPT = 50
+CARRIED_FILTERS = ('root_id', 'kind', 'base_model', 'flag', 'linked_only', 'favourites_only', 'never_used',
+                   'update_only', 'tag')
 
 BATCH_OPS = ('batch', 'inbox-batch')  # ops that move many files: they count files, and Cancel is not an error
 NOT_MOVED_SHOWN = 5  # the result strip names at most this many files that were not moved (0.9.0)
@@ -933,5 +1049,5 @@ def register_pages(library: Any) -> None:
     register_picture_route()
 
     @ui.page('/')
-    def index_page() -> None:
-        ModelLibraryPage(library).build()
+    def index_page(carry: str = '') -> None:
+        ModelLibraryPage(library).build(carry=CARRY.pop(carry, None) if carry else None)
