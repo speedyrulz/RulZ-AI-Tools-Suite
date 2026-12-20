@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { resolveDraft } from '@shared/draft'
@@ -102,7 +103,7 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // A second copy only hands over to the first (second-instance shows its window). It must not run
 // main(): its startup cleanup would kill the first copy's models.
-const isPrimaryInstance = app.requestSingleInstanceLock()
+const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
@@ -167,7 +168,8 @@ function createWindow(theme: Theme): BrowserWindow {
     }
   })
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -1776,7 +1778,10 @@ async function main(): Promise<void> {
   void engine.getInfo().then((info) => { calibrationBuild = info.version })
   if (settings.get().apiServer.autoStart) apiServer.start().catch(() => undefined)
 
-  app.on('second-instance', showMainWindow)
+  // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    if (!sentInBackground(data)) showMainWindow()
+  })
   app.on('window-all-closed', () => app.quit())
   app.on('before-quit', (e) => {
     quitting = true

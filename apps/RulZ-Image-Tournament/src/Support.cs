@@ -657,6 +657,19 @@ namespace RulZ.ImageTournament
         }
     }
 
+    // RULZ_BACKGROUND: set by a coding agent that launches the app to test it, so the window opens minimized on the
+    // taskbar without taking focus. Off unless it is 1, true, yes or on.
+    static class BackgroundMode
+    {
+        public static bool IsOn() { return Parse(Environment.GetEnvironmentVariable("RULZ_BACKGROUND")); }
+
+        public static bool Parse(string value)
+        {
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            return v == "1" || v == "true" || v == "yes" || v == "on";
+        }
+    }
+
     static class NativeMethods
     {
         public const int EM_SETCUEBANNER = 0x1501;

@@ -601,6 +601,9 @@ Notes on the app's own server: GPU numbers, custom node packs, WSL memory, extra
 
 ## Recent versions
 
+- **0.26.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
+  usual way, nothing changes.
 - **0.25.0:** **Add to queue** for merges, bakes, extracts, LoRA merges, quantize runs, mix builds and sweeps, and a Queue
   page that runs the jobs one after another.
 - **0.24.0:** **Compare models** on the Merge page shows block by block where two models differ, and can turn that into

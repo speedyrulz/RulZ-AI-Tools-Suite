@@ -7,7 +7,13 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Preparer"
-APP_VERSION = "0.10.0"
+APP_VERSION = "0.11.0"
+
+
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
 
 THUMB_MAX_SIDE = 400  # the most a grid thumbnail is made (the card at 200%+ screen scaling)
 DEFAULT_STRENGTH = 50

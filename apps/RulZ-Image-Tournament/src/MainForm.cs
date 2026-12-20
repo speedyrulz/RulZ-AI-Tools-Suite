@@ -71,7 +71,7 @@ namespace RulZ.ImageTournament
         static readonly SemaphoreSlim DecodeSlots = new SemaphoreSlim(2);
 
         readonly Settings _settings = Settings.Load();
-        readonly string[] _startupPaths;
+        string[] _startupPaths;
         readonly List<UndoEntry> _history = new List<UndoEntry>();
         readonly Dictionary<string, CacheEntry> _cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
         readonly Random _random = new Random();
@@ -87,6 +87,8 @@ namespace RulZ.ImageTournament
         //   damaged and couldn't be moved aside); null for one kept for later. AddFound shows it before replacing it.
         // _deleteConfirmed: "Delete permanently" was confirmed in this session.
         // _busy: a pick is being carried out (see Choose); _closeWhenDone: the window was closed meanwhile.
+        bool _themeUnchosen;      // a background start with no saved look: the default is used and not saved
+        bool _resumeDeferred;     // a background start: the "Resume?" question waits until the window is first restored
         bool _resuming, _holdState, _deleteConfirmed, _busy, _closeWhenDone;
         string _heldNote;
         // _stateDue: tournament.txt has changes to write (the save timer writes them, and retries a failed write).
@@ -127,7 +129,9 @@ namespace RulZ.ImageTournament
         public MainForm(string[] startupPaths)
         {
             _startupPaths = startupPaths;
-            if (!_settings.Has("theme"))
+            // RULZ_BACKGROUND: no question and nothing saved, so the user is still asked the first time they start the app.
+            _themeUnchosen = !_settings.Has("theme") && BackgroundMode.IsOn();
+            if (!_settings.Has("theme") && !_themeUnchosen)
             {
                 // First launch: ask once, before the main window appears, and remember the answer.
                 _settings.Set("theme", ChooseLookDialog.Ask().IsLight ? "light" : "dark");
@@ -247,6 +251,7 @@ namespace RulZ.ImageTournament
         {
             if (light == Theme.IsLight) { _layout.ShowOptions(); return; }
             Theme.Current = PaletteFor(_newUi, light);
+            _themeUnchosen = false;
             _settings.Set("theme", light ? "light" : "dark");
             SaveSettings();
             ApplyTheme();
@@ -337,15 +342,57 @@ namespace RulZ.ImageTournament
                 StartPosition = FormStartPosition.Manual;
                 Bounds = bounds;
             }
-            if (_settings.GetBool("maximized", false)) WindowState = FormWindowState.Maximized;
+            if (BackgroundMode.IsOn()) WindowState = FormWindowState.Minimized; // on the taskbar, nothing in front of the user's work
+            else if (_settings.GetBool("maximized", false)) WindowState = FormWindowState.Maximized;
         }
+
+        // RULZ_BACKGROUND: the window is shown without taking focus.
+        protected override bool ShowWithoutActivation { get { return BackgroundMode.IsOn(); } }
 
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            _view.Focus();
+            if (!BackgroundMode.IsOn()) _view.Focus();
+            if (BackgroundMode.IsOn() && WindowState == FormWindowState.Minimized)
+            {
+                // RULZ_BACKGROUND: the "Resume your previous tournament?" question would pop up in front of the user's
+                // work. Until the window is first restored it is treated as open: tournament.txt is left alone and
+                // adds wait, exactly as while the question is on screen.
+                _resumeDeferred = _holdState = _resuming = true;
+                SizeChanged += RestoredAfterBackgroundStart;
+                return;
+            }
+            await StartUp(false);
+        }
+
+        void RestoredAfterBackgroundStart(object sender, EventArgs e)
+        {
+            if (WindowState == FormWindowState.Minimized || !_resumeDeferred) return;
+            SizeChanged -= RestoredAfterBackgroundStart;
+            if (IsDisposed || _closing) return;
+            // Posted: the question is modal, and the restore that triggered this must finish first. The flags stay
+            // set until then, so nothing is added or saved over the saved tournament in between.
+            BeginInvoke(new Action(async () =>
+            {
+                _resumeDeferred = _holdState = _resuming = false;
+                if (!IsDisposed && !_closing) await StartUp(true);
+            }));
+        }
+
+        // The resume question, then the paths from the command line. deferred: the window waited minimized, so
+        // paths from later launches are already queued, and OfferResume adds the queued paths itself on several
+        // outcomes: the command-line paths go to the front of the queue first, so they are still scanned first.
+        async Task StartUp(bool deferred)
+        {
+            if (deferred)
+            {
+                _pendingPaths.InsertRange(0, _startupPaths);
+                _startupPaths = new string[0];
+            }
             await OfferResume();
-            if (_startupPaths.Length > 0 && !IsDisposed && !_closing) AddPaths(_startupPaths);
+            if (IsDisposed || _closing) return;
+            if (deferred) AddPendingPaths();
+            else if (_startupPaths.Length > 0) AddPaths(_startupPaths);
         }
 
         // The window is closing, or closes as soon as the pick or undo under way is done: nothing new starts (a
@@ -391,7 +438,9 @@ namespace RulZ.ImageTournament
             _settings.Set("y", b.Y);
             _settings.Set("w", b.Width);
             _settings.Set("h", b.Height);
-            _settings.Set("maximized", WindowState == FormWindowState.Maximized);
+            // RULZ_BACKGROUND opens the window minimized: that isn't the user's choice, so keep the saved one.
+            if (!(BackgroundMode.IsOn() && WindowState == FormWindowState.Minimized))
+                _settings.Set("maximized", WindowState == FormWindowState.Maximized);
             StoreOptions();
             bool settingsSaved = _settings.Save();
             _closing = true;
@@ -461,7 +510,7 @@ namespace RulZ.ImageTournament
             _settings.Set("shuffle", _shuffle);
             _settings.Set("keepZoom", _keepZoom);
             _settings.Set("viewMode", _view.Mode);
-            _settings.Set("theme", Theme.IsLight ? "light" : "dark");
+            if (!_themeUnchosen) _settings.Set("theme", Theme.IsLight ? "light" : "dark");
         }
 
         // Options are saved as soon as they change (not only on a clean close), so after a crash losers still
@@ -514,11 +563,16 @@ namespace RulZ.ImageTournament
         // Another launch of the app (Send to, a second double-click, files dropped on the .exe) handed its
         // paths to this window instead of starting a second copy that would share tournament.txt. False if
         // this window is closing and can't take them (that launch then runs itself).
-        public bool AddFromAnotherLaunch(string[] paths)
+        public bool AddFromAnotherLaunch(string[] paths, bool background)
         {
             if (IsDisposed || _closing || _closeWhenDone) return false;
-            if (WindowState == FormWindowState.Minimized) NativeMethods.Restore(Handle); // back to maximized if it was
-            Activate();
+            // The launch that sent these paths says whether it was started in the background (an agent testing the
+            // app): then the window stays where it is. Any other launch brings it forward, whatever started this copy.
+            if (!background)
+            {
+                if (WindowState == FormWindowState.Minimized) NativeMethods.Restore(Handle); // back to maximized if it was
+                Activate();
+            }
             if (paths.Length > 0) AddPaths(paths);
             return true;
         }
@@ -526,11 +580,11 @@ namespace RulZ.ImageTournament
         // The launches queued before the window was shown, with any a copy that ended early left in launches.txt.
         // The file stays until they are dealt with and saved (LaunchesHandled): taking them here only puts them in
         // memory (in _pendingPaths while the "Resume?" question is open, or in a tournament not yet saved).
-        public bool AddQueuedLaunches(string[] paths)
+        public bool AddQueuedLaunches(string[] paths, bool background)
         {
             // Set before adding: the scan can finish before AddPaths returns.
             _launchesPending = paths.Length > 0;
-            if (!AddFromAnotherLaunch(paths))
+            if (!AddFromAnotherLaunch(paths, background))
             {
                 _launchesPending = false;
                 return false; // closing: the file stays for the next start

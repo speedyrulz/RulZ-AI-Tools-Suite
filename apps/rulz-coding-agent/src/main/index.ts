@@ -6,6 +6,7 @@ import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
 import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
 import { ToolServers } from './mcp/toolServers'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
@@ -45,7 +46,7 @@ const CODING_QUIT_WAIT_MS = 1500
 if (process.env.RULZ_AGENT_USER_DATA) app.setPath('userData', resolve(process.env.RULZ_AGENT_USER_DATA))
 
 // A second copy only quits (the first one gets 'second-instance'): it must not set up its own stores and shells.
-const gotLock = app.requestSingleInstanceLock()
+const gotLock = app.requestSingleInstanceLock(backgroundLockData())
 if (!gotLock) app.quit()
 
 let mainWindow: BrowserWindow | null = null
@@ -74,7 +75,8 @@ function createWindow(theme: Theme): BrowserWindow {
     }
   })
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -871,8 +873,9 @@ async function main(): Promise<void> {
   void connect()
   void phone.start()
 
-  app.on('second-instance', () => {
-    if (!mainWindow) return
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+    if (!mainWindow || sentInBackground(data)) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.focus()
   })

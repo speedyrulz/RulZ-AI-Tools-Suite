@@ -10,6 +10,9 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
+  usual way, nothing changes.
 - **0.2.0**: a preview of the new RulZ look. **Try the new UI** in the top bar switches at once and keeps the input,
   the library, the results and a running analysis. The new look has a rail on the left (Help, the theme, Settings,
   and a ring while a library is analysed), a header with the counts, the engine and **Unload**, a controls bar over

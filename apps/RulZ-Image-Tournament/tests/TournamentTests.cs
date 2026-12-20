@@ -42,6 +42,8 @@ static class TournamentTests
     static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--exe") return CheckExe(args[1]);
+        foreach (var on in new[] { "1", "true", "TRUE", " yes ", "On" }) Check(BackgroundMode.Parse(on), "RULZ_BACKGROUND '" + on + "' is on");
+        foreach (var off in new[] { null, "", "0", "false", "no", "off", "2", "maybe" }) Check(!BackgroundMode.Parse(off), "RULZ_BACKGROUND '" + off + "' is off");
         var t = new Tournament();
         t.Start(Images(10));
         Check(PlayLeft(t) == "1:1v2 1:3v4 1:5v6 1:7v8 1:9v10 2:1v3 2:5v7 3:9v1 4:5v9", "10 images bracket order");
@@ -290,6 +292,8 @@ static class TournamentTests
         LaunchInboxTests();
         BecomeFirstTests();
         LockSecurityTests();
+        LaunchFlagTests();
+        InboxFlagTests();
         SendToTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
@@ -604,6 +608,60 @@ static class TournamentTests
     // A copy running as administrator created the lock with a security that left the normal user out: a normal
     // launch couldn't wait for it and ran a second window when the hand-off failed. The lock now lets the user
     // wait on it and release it, and one this copy can't open at all counts as taken.
+    // A launch started with RULZ_BACKGROUND tells the running copy so (it then doesn't bring its window forward); a
+    // launch without it doesn't, whatever the running copy's own environment says.
+    static void LaunchFlagTests()
+    {
+        string name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name, name))
+        {
+            var seen = new List<string>();
+            first.Listen((paths, background) => { seen.Add(Path.GetFileName(paths[0]) + ":" + background); return true; });
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            try
+            {
+                using (var later = new SingleInstance(@"Local\" + name, name))
+                {
+                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                    Check(later.SendToFirst(new[] { "a" }), "a background launch is taken by the running copy");
+                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null);
+                    Check(later.SendToFirst(new[] { "b" }), "a normal launch is taken by the running copy");
+                }
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            Check(seen.Count == 2 && seen[0] == "a:True" && seen[1] == "b:False", "the running copy hears whether each launch was a background one (" + string.Join(",", seen) + ")");
+        }
+    }
+
+    // Each launch keeps its own background flag through the inbox: queued ones are delivered together and bring the
+    // window forward if any was a normal launch; later ones carry their own.
+    static void InboxFlagTests()
+    {
+        var inbox = new LaunchInbox(1000);
+        inbox.Receive(new[] { "a" }, true);
+        inbox.Receive(new[] { "b" }, true);
+        var got = new List<string>();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => { got.Add("late:" + p[0] + ":" + bg); return true; },
+            (p, bg) => { got.Add("queued:" + string.Join("", p) + ":" + bg); return true; });
+        Check(inbox.Receive(new[] { "c" }, false) && inbox.Receive(new[] { "d" }, true), "launches after ready are taken");
+        Check(string.Join(",", got) == "queued:ab:True,late:c:False,late:d:True", "queued background launches stay quiet, later ones keep their own flag (" + string.Join(",", got) + ")");
+
+        inbox = new LaunchInbox(1000);
+        inbox.Receive(new[] { "a" }, true);
+        inbox.Receive(new[] { "b" }, false);
+        inbox.Receive(new[] { "c" }, true);
+        got.Clear();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => true, (p, bg) => { got.Add(string.Join("", p) + ":" + bg); return true; });
+        Check(string.Join(",", got) == "abc:False", "one normal launch among the queued ones brings the window forward (" + string.Join(",", got) + ")");
+
+        inbox = new LaunchInbox(1000);
+        inbox.Preload(new[] { "x" });
+        inbox.Receive(new[] { "a" }, true);
+        got.Clear();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => true, (p, bg) => { got.Add(string.Join("", p) + ":" + bg); return true; });
+        Check(string.Join(",", got) == "xa:False", "preloaded paths, whose launch is unknown, count as normal (" + string.Join(",", got) + ")");
+    }
+
     static void LockSecurityTests()
     {
         var me = System.Security.Principal.WindowsIdentity.GetCurrent().User;

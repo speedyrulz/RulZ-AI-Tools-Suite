@@ -417,5 +417,23 @@ class ServerTest(unittest.TestCase):
                 sock.bind(("127.0.0.1", self.port))
 
 
+class BackgroundModeTests(unittest.TestCase):
+    """RULZ_BACKGROUND: a coding agent testing the app; no window may pop up in front of the user's work."""
+
+    def test_values(self):
+        for value in ("1", "true", "TRUE", " yes ", "On"):
+            self.assertTrue(server.background_mode({"RULZ_BACKGROUND": value}), value)
+        for value in ("", "0", "false", "no", "off", "enabled"):
+            self.assertFalse(server.background_mode({"RULZ_BACKGROUND": value}), value)
+        self.assertFalse(server.background_mode({}))
+
+    def test_no_window_opens_in_background_mode(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"RULZ_BACKGROUND": "1"}), \
+                mock.patch.object(server, "_edge", side_effect=AssertionError("no window may open")), \
+                mock.patch("webbrowser.open", side_effect=AssertionError("no browser may open")):
+            server.open_app_window("http://127.0.0.1:1/", Path(tempfile.gettempdir()))
+
+
 if __name__ == "__main__":
     unittest.main()

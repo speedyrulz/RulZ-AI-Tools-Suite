@@ -71,3 +71,9 @@ def _restore_cuda_environment(request):
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def _not_background(monkeypatch):
+    """Claude's shell sets RULZ_BACKGROUND=1; the app's window tests expect the normal show/raise."""
+    monkeypatch.delenv("RULZ_BACKGROUND", raising=False)

@@ -307,6 +307,8 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.8.1:** **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself.
 - **0.8.0:** The launcher (1.43.0 or newer) tells you when a training run ends: a Windows notification and a line in its list.
   Runs you stopped are not reported, and the WebUI has to stay open until the run ends. See [Job notifications](Settings-and-Launcher-Updates#job-notifications).

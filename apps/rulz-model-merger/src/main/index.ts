@@ -11,6 +11,7 @@ import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { normalizeServerUrl } from './comfy/parse'
 import { DiffService } from './diffmap/service'
 import { DiffStore } from './diffmap/store'
@@ -41,7 +42,7 @@ import { SettingsStore } from './settings'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
-const isPrimaryInstance = app.requestSingleInstanceLock()
+const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
@@ -385,7 +386,8 @@ function createWindow(): void {
   })
   mainWindow = win
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
   })
@@ -612,8 +614,9 @@ async function main(): Promise<void> {
   // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
   void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
 
-  app.on('second-instance', () => {
-    if (!mainWindow) return
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+    if (!mainWindow || sentInBackground(data)) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
     mainWindow.focus()
