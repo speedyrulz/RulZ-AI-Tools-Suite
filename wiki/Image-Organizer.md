@@ -46,6 +46,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.1.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to Image Preparer says so, and the Preparer adds the photos without coming in front of your work. |
 | 2.1.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
 | 2.0.1 | The export windows and **Copy to folder** open at once when the folder used last is on a network drive that doesn't answer, and pressing Export no longer freezes the app. While a folder is checked you can wait, choose another one or cancel. |
 | 2.0.0 | **Videos**: the videos in your library folders show with your photos and play in the viewer. RulZ finds the people in them; click a face to go to that moment. The search word `videos` finds only videos. Finding people in videos runs after your photos and takes a while the first time; **Find people in videos** on the Library page turns it off. Going back to 1.14.0 takes the videos, and the names given in them, out of the library. See [[Videos|Image-Organizer-Videos]]. |

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { backgroundLockData, isBackgroundMode, sentInBackground } from '../src/main/backgroundMode'
+import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart, type StartWindow } from '../src/main/backgroundMode'
 
 describe('isBackgroundMode (RULZ_BACKGROUND)', () => {
   it('is on for 1, true, yes and on in any case, with spaces around', () => {
@@ -48,5 +48,52 @@ describe('what a second copy hands to the running one', () => {
       if (before === undefined) delete process.env.RULZ_BACKGROUND
       else process.env.RULZ_BACKGROUND = before
     }
+  })
+})
+
+describe('showAtStart', () => {
+  function fake(): StartWindow & { calls: string[]; restore(): void } {
+    const calls: string[] = []
+    let onRestore: (() => void) | null = null
+    return {
+      calls,
+      show: () => void calls.push('show'),
+      focus: () => void calls.push('focus'),
+      minimize: () => void calls.push('minimize'),
+      maximize: () => void calls.push('maximize'),
+      once: (_event, listener) => void (onRestore = listener),
+      restore: () => {
+        calls.push('restore')
+        const l = onRestore
+        onRestore = null
+        l?.()
+      }
+    }
+  }
+
+  it('shows, maximizes as saved and focuses on a normal start', () => {
+    const w = fake()
+    showAtStart(w, { background: false, maximized: true })
+    expect(w.calls).toEqual(['maximize', 'show', 'focus'])
+    const n = fake()
+    showAtStart(n, { background: false, maximized: false })
+    expect(n.calls).toEqual(['show', 'focus'])
+  })
+
+  it('in background mode only minimizes, and maximizes when the user first brings back a window saved as maximized', () => {
+    const w = fake()
+    showAtStart(w, { background: true, maximized: true })
+    expect(w.calls).toEqual(['minimize'])
+    w.restore()
+    expect(w.calls).toEqual(['minimize', 'restore', 'maximize'])
+    w.restore()
+    expect(w.calls).toEqual(['minimize', 'restore', 'maximize', 'restore'])
+  })
+
+  it('in background mode leaves a window saved at its normal size alone when it is brought back', () => {
+    const w = fake()
+    showAtStart(w, { background: true, maximized: false })
+    w.restore()
+    expect(w.calls).toEqual(['minimize', 'restore'])
   })
 })

@@ -28,6 +28,7 @@ class Incoming:
     who: str  # the sender's name
     folder: str | None = None
     problem: str | None = None  # a sentence for the user when the hand-over cannot be used
+    background: bool = False  # sent by an app a coding agent is testing (RULZ_BACKGROUND): do not come forward
 
 
 def incoming_from(arrival: rulz_sendto.Arrival) -> Incoming:
@@ -35,7 +36,7 @@ def incoming_from(arrival: rulz_sendto.Arrival) -> Incoming:
     request = arrival.request
     if request is None or request.kind != "folder" or not request.paths:
         return Incoming(who, problem=arrival.problem or f"{who} sent something that cannot be used.")
-    return Incoming(who, folder=str(Path(request.paths[0])))
+    return Incoming(who, folder=str(Path(request.paths[0])), background=request.background)
 
 
 class Receiver:

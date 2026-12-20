@@ -34,6 +34,7 @@ class Incoming:
     missing: int = 0  # listed pictures that were gone when the hand-over was read
     problem: str | None = None  # a sentence for the user when the hand-over cannot be used
     folder: bool = False  # a folder was handed over, so "no pictures" means an empty folder
+    background: bool = False  # sent by an app a coding agent is testing (RULZ_BACKGROUND): do not come forward
 
 
 def _unreadable(folder: Path) -> bool:
@@ -56,8 +57,9 @@ def incoming_from(arrival: rulz_sendto.Arrival, list_folder: Callable[[Path], li
         folder = Path(request.paths[0])
         found = sorted(list_folder(folder))
         if not found and _unreadable(folder):  # the listing says "nothing" for a folder it could not open, too
-            return Incoming(who, problem=f"The folder {who} sent could not be read: {folder}")
-        return Incoming(who, found, {}, arrival.missing, None, True)
+            return Incoming(who, problem=f"The folder {who} sent could not be read: {folder}",
+                            background=request.background)
+        return Incoming(who, found, {}, arrival.missing, None, True, request.background)
     paths: list[Path] = []
     unopenable: dict[str, int] = {}
     for text in request.paths:
@@ -66,7 +68,7 @@ def incoming_from(arrival: rulz_sendto.Arrival, list_folder: Callable[[Path], li
         else:  # heic, avif, gif, jxl: in the contract's list, but not something this app decodes
             ext = Path(text).suffix.lower()
             unopenable[ext] = unopenable.get(ext, 0) + 1
-    return Incoming(who, paths, unopenable, arrival.missing)
+    return Incoming(who, paths, unopenable, arrival.missing, background=request.background)
 
 
 class Intake(QObject):

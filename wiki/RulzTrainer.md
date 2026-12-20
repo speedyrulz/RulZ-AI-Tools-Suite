@@ -80,6 +80,7 @@ The full reference, with every option and the measurements behind the defaults, 
 
 | Version | What changed |
 | --- | --- |
+| 4.152.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to RulZ Studio says so, and the launcher starts Studio minimized, without taking the focus. |
 | 4.152.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
 | 4.151.0 | **Charts by Time work for a run on vast.ai.** On a vast.ai run's page, switching *Charts by* to **Time** left the Likeness and Loss charts empty with "The loss chart appears when the run starts.", while Steps worked: the run's training time was not passed on from the instance to the page. It is now, so both charts draw by training time. A run that really has no training time recorded now says so, and to switch the charts to Steps, in place of the wrong message. |
 | 4.150.0 | **New UI: the page size goes from 75% to 110%.** **Settings > Display > Page size** now follows the RulZ design guide: a slider from 75% to 110% in steps of 5 (it was 50% to 100%), still 90% until you choose another size. Above 100% the whole page is drawn larger, for a smaller or far-away screen. A size under 75% kept from before now opens at 75%. |

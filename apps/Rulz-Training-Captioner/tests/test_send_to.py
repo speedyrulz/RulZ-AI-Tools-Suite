@@ -148,6 +148,21 @@ def test_a_folder_is_added_with_its_subfolders_and_says_from_whom(win, sendroot,
     assert list((sendroot / "inbox" / "training-captioner").iterdir()) == []
 
 
+def test_a_folder_from_an_app_an_agent_is_testing_is_added_without_coming_forward(win, sendroot, tmp_path, monkeypatch):
+    a = _image(tmp_path / "sent" / "a.png")
+    forward = []
+    monkeypatch.setattr(win, "_bring_forward", lambda: forward.append(1))
+    at = int(time.time() * 1000)
+    _hand_over(sendroot, tmp_path / "sent", data={"version": 1, "from": "image-preparer", "to": "training-captioner",
+                                                   "kind": "folder", "paths": [str(tmp_path / "sent")], "at": at,
+                                                   "background": True})
+    win.start_receiving(interval_ms=50)
+    _wait(lambda: any(it["path"] == a for it in win.model.items))
+    _settle(win)
+    assert "Added 1 image(s) from RulZ Image Preparer" in win.statusBar().currentMessage()
+    assert forward == []  # the user's work stays in front
+
+
 def test_an_empty_folder_is_told_too(win, sendroot, tmp_path):
     (tmp_path / "empty").mkdir()
     _hand_over(sendroot, tmp_path / "empty", sender="image-preparer")

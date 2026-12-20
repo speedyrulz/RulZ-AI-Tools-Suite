@@ -1851,9 +1851,10 @@ export class AppManager {
 
   /**
    * Starts the app. `fromJob` is an install starting the app it has just finished. A start within LAUNCH_REPEAT_MS
-   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click.
+   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click. `background`: a
+   * Send to from an app a coding agent is testing, so the app gets RULZ_BACKGROUND and opens minimized, without focus.
    */
-  async launch(appId: string, fromJob = false): Promise<void> {
+  async launch(appId: string, fromJob = false, background = false): Promise<void> {
     const app = this.app(appId)
     const info = this.o.store.getInstalled(appId)
     if (!info) throw new Error(`${app.name} isn't installed.`)
@@ -1870,7 +1871,9 @@ export class AppManager {
       info.launchPath,
       info.launchArgs,
       info.dir,
-      launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
+      background
+        ? { ...launchEnv(app, this.o.store.getSettings().launchOptions?.[appId]), RULZ_BACKGROUND: '1' }
+        : launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
     )
     // From the check above to here nothing waits, so two starts sent together can't both get through.
     this.startedAt.set(appId, now)
