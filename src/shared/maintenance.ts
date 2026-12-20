@@ -153,14 +153,11 @@ export function hasDistro(list: readonly string[], name = WSL_DISTRO): boolean {
 }
 
 /** The apps that run inside WSL (read from their catalog entries and READMEs). */
-export const WSL_APPS: ReadonlySet<string> = new Set(['comfyui-launcher', 'model-merger', 'workflow-to-bucket'])
-
-/** Source apps whose Python environment lives inside WSL, not in the install folder. */
-const NO_WINDOWS_VENV: ReadonlySet<string> = new Set(['workflow-to-bucket'])
+export const WSL_APPS: ReadonlySet<string> = new Set(['comfyui-launcher', 'model-merger'])
 
 /** The folder names a Python environment is made under (what the apps' setup steps and install.bat files create). */
 export function venvNames(app: CatalogApp): string[] {
-  if (app.install.kind !== 'source' || NO_WINDOWS_VENV.has(app.id)) return []
+  if (app.install.kind !== 'source') return []
   const named: string[] = []
   const steps = app.install.setup.map((s) => s.run.join(' '))
   const launch = [app.launch.target, ...(app.launch.args ?? [])].join(' ')
