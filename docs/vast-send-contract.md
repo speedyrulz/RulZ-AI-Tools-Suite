@@ -194,8 +194,10 @@ All names on the instance are built from digests and a cleaned basename; every p
 
 `watchdog arm --idle-minutes N` (default 60, 10..1440) starts a detached stdlib process from a copy written to
 `output/_watchdog/watch.py` with `output/_watchdog/state.json` (pid, created, minutes). Idle = a run was seen running
-since arming and now nothing runs, nothing waits in the WebUI's queue, no LoRA test runs and no file or dataset is
-arriving, for N minutes on end. Then it stops its own instance with CONTAINER_ID / CONTAINER_API_KEY (as
+since arming and now nothing runs, nothing waits in the WebUI's queue, no LoRA test runs, no file or dataset is
+arriving and no other RulZ trainer on the machine has a live job (amendment 12: a `.webui_*job.json` in a folder beside
+this install or in `/workspace`, or a run its race's `race.json` lists, whose process lives), for N minutes on end.
+Then it stops its own instance with CONTAINER_ID / CONTAINER_API_KEY (as
 `machine.stop_instance`), after marking itself fired so that a restarted instance does not stop again. Arming checks
 with a read of its own instance that the key works and answers `can_stop: false` otherwise. `watchdog disarm`,
 `watchdog status`; `snapshot.watchdog = {armed, idle_since, minutes, fired}`. The SendManager arms it when the run
@@ -291,6 +293,24 @@ one primary button per view, status always a word plus an icon.
     that has not reached that point. A run record "lost" is not final for a send while a look still shows the run.
 11. **Disk.** `check` compares the free disk there with the bytes to come (+ 10%); the rent dialog warns when the
     container size is under models (the family's known download sizes when known, else 60 GB) + uploads + 20 GB.
+12. **Other RulZ trainers on the machine** (2026-12-20, 4.156.0). RulZ Music Trainer can be installed beside RulZ AI
+    Trainer (`/workspace/RulzMusicTrainer`, also as a link) and train there; until then the watchdog, with this app
+    closed, could stop the machine under a paid Music Trainer run. Now a live job of another RulZ trainer counts as in
+    use (`others_busy`, `observe()["others"]`). The watchdog looks in every folder of `/workspace` and of its install's
+    parent folder, once per real path and never in its own install (its own run stays `running`), at each
+    `.webui_*job.json` (training, a race's runner, preparation, encode, ...) and, for a record with a `job_dir`, at the
+    runs of `<folder>/<job_dir>/race.json`. A record counts when it has no final `state` (refused, done, stopped or
+    failed; only a race's runs carry one) and its pid lives and is no zombie, with the recorded `create_time` within 2
+    seconds; a record without `create_time` counts only when its process is a python one and its file was written
+    during this start of the container (when that start time can be read: psutil, else `/proc`). Anything missing, unreadable or of the wrong shape counts as nothing. Such a job holds the watchdog as a
+    LoRA test does (it resets the idle time, and after a stop that did not happen the wait for the next ask), but it is
+    not "a run was seen": `seen_running` and `rebooted` stay as they were. Still not counted: the Music Trainer's
+    install and its uploads before its first job starts (its `models/sent`, `provision_music.sh`), and other work on
+    the machine (section 14, "What it cannot do"). Without psutil the watchdog now reads `/proc/<pid>/stat`: a zombie
+    is not alive, and a recorded create time is compared there too (its own run's included). A machine gets the new
+    program only when the app arms the watchdog again: at a send's first contact, when its minutes change, or when a
+    look finds it gone. With supervisor that arm restarts it (the program text changed); a detached watchdog that is
+    still alive keeps the old program until it is started again.
 
 ## 10. As built so far, and the interface between the manager and the UI
 
@@ -583,7 +603,7 @@ in section 2 is loosened.
 ### On the machine (`scripts/vast/rulz_boot.py`, `BOOT_PROGRAM`)
 
 Folder `/root/.rulz-boot` (the container's disk: it survives a stop and start). vast.ai's `onstart` is limited to 4,048
-characters, the template's own start command included, so this is not the watchdog itself (6,708 characters packed) but a
+characters, the template's own start command included, so this is not the watchdog itself (9,516 characters packed) but a
 small program that guards until the watchdog does, and again whenever the watchdog does not.
 
 The start command is: the template's shebang line when it has one, our part, then the template's own start command
