@@ -265,7 +265,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
         set({ last: { title: 'Test notification', at: Date.now(), error: 'Android didn’t give permission to show notifications.' } })
         return
       }
-      await show({ id: 99, title: 'Notifications work', body: 'This is how RulZ Studio will tell you a batch is done.' })
+      await show({ id: 99, title: 'Notifications work', body: 'This is how RulZ Render will tell you a batch is done.' })
     },
 
     openNotificationSettings: () => void KeepAlive.openNotificationSettings().catch(() => undefined),

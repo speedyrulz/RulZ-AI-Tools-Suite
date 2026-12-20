@@ -136,7 +136,7 @@ Get a Windows notification when a long job ends. The bell in the top bar lists t
 <details>
 <summary>More details</summary>
 
-- Works with RulZ AI Trainer, Music Trainer, LLM Trainer, Training Captioner, RulZ Studio and Model Merger.
+- Works with RulZ AI Trainer, Music Trainer, LLM Trainer, Training Captioner, RulZ Render and Model Merger.
 - The launcher has to be running: keep it in the tray to get notifications with its window closed.
 - Each job shows its result, counts, where it ran and how long it took. Click one to open its app; **Clear** empties the
   list.
@@ -161,7 +161,7 @@ moved, copied or changed.
 | Image Crawler, Image Organizer, Image Tournament | Image Preparer |
 | Image Preparer | Training Captioner |
 | Training Captioner | RulZ AI Trainer |
-| RulZ AI Trainer | RulZ Studio |
+| RulZ AI Trainer | RulZ Render |
 
 The button starts the launcher if it is not running. Both apps need a version with Send to; the launcher says so when the
 receiving one has to be updated.
@@ -291,18 +291,18 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ Coding Agent](apps/rulz-coding-agent) | LLM | Describe an app in plain English and a local model builds it | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent) |
 | [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
 | [RulZ Model Merger](apps/rulz-model-merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger) |
-| [RulZ Studio](apps/rulz-studio) | ComfyUI | Renders pictures and clips on your ComfyUI servers from recipes, edits pictures, tests LoRAs in grids and helps write prompts | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulZ-Studio) |
+| [RulZ Render](apps/rulz-studio) | ComfyUI | Renders pictures and clips on your ComfyUI servers from recipes, edits pictures, tests LoRAs in grids and helps write prompts | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulZ-Render) |
 | [RulZ Workflow to Bucket Helper](apps/RulZ-Workflow-to-Bucket-Helper) | ComfyUI | Packs a ComfyUI workflow, its models and its custom nodes into a Hugging Face bucket you download onto a cloud GPU pod | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflow-to-Bucket) |
 
 Four phone apps go with them. They are not installed by the launcher: press **Coding Agent for Android**,
-**Writer for Android**, **Studio for Android** or **ComfyUI Remote for Android** on its home page and scan the QR
+**Writer for Android**, **Render for Android** or **ComfyUI Remote for Android** on its home page and scan the QR
 code with your phone.
 
 | Phone app | What it does | Guide |
 | --- | --- | --- |
 | [RulZ Coding Agent for Android](apps/rulz-coding-agent-android) | Follow and steer RulZ Coding Agent from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent-Android-App) |
 | [RulZ Writer for Android](apps/rulz-writer-android) | Write in RulZ LLM Suite's Writing mode from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Writer-Android-App) |
-| [RulZ Studio for Android](apps/rulz-studio-android) | Start renders and browse your gallery in RulZ Studio from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Studio-Android-App) |
+| [RulZ Render for Android](apps/rulz-studio-android) | Start renders and browse your gallery in RulZ Render from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Render-Android-App) |
 | [RulZ ComfyUI Android Remote](apps/rulz-comfyui-android-remote) | Run the workflows saved on your ComfyUI server from your phone, with the live preview, over Tailscale | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Android-Remote) |
 
 Every app builds and runs on its own from its folder in [`apps/`](apps).
