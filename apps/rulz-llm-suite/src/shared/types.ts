@@ -761,6 +761,8 @@ export interface ModelEntry {
   files: string[]
   sizeBytes: number
   mmproj?: SidecarFile
+  /** A per-layer embedding (PLE) file in the same folder that the model needs to load (llama-server --ple). */
+  ple?: SidecarFile
   /** The draft used by default: built-in MTP layers, or else the separate draft file. */
   draft?: SidecarFile
   /** A separate draft file in the same folder, even when built-in layers are preferred. */

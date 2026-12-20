@@ -8,6 +8,8 @@ export interface RemotePaths {
   /** First part of the model. */
   main: string
   mmproj?: string
+  /** The model's per-layer embedding (PLE) file. */
+  ple?: string
   /** A separate draft file. */
   draft?: string
   /** In llama-server's adapter id order. */
@@ -75,13 +77,18 @@ export function buildRemoteArgs({ model, config, port, alias, paths, draft, gpus
     if (!paths.mmproj) throw new Error('The vision projector is not on the instance. Set the model up there again.')
     mmproj = { ...model.mmproj, path: paths.mmproj }
   }
+  let ple: SidecarFile | undefined
+  if (model.ple) {
+    if (!paths.ple) throw new Error('The per-layer embedding (PLE) file is not on the instance. Set the model up there again.')
+    ple = { ...model.ple, path: paths.ple }
+  }
   let useDraft: SidecarFile | undefined
   if (cfg.useDraft && draft?.kind) {
     if (draft.builtIn) useDraft = { ...draft, path: paths.main }
     else if (paths.draft) useDraft = { ...draft, path: paths.draft }
     else throw new Error('The draft model is not on the instance. Set the model up there again.')
   }
-  const remoteModel: ModelEntry = { ...model, path: paths.main, files: [paths.main], mmproj, draft: useDraft, draftSidecar: undefined }
+  const remoteModel: ModelEntry = { ...model, path: paths.main, files: [paths.main], mmproj, ple, draft: useDraft, draftSidecar: undefined }
   const args = buildServerArgs({ model: remoteModel, config: cfg, port: 0, alias, adapters: paths.adapters.map((path) => ({ path })), gpus })
 
   const at = args.indexOf('--port')

@@ -42,6 +42,8 @@ export function buildServerArgs({ model, config, port, alias, adapters = [], gpu
   const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [
     '--model', model.path,
+    // A model whose per-layer embedding table ships as a file of its own (Qwen4) fails to load without it.
+    ...(model.ple ? ['--ple', model.ple.path] : []),
     '--host', '127.0.0.1',
     '--port', String(port),
     '--alias', alias,
