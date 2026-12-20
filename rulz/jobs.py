@@ -105,7 +105,8 @@ class Prepare(rj.Step):
             left = (time.monotonic() - started) / made * (total - n) if made else None
             job.progress(f"Preparing picture {n + 1} of {total}" if made or not find else
                          "Loading the crop model and preparing the first picture", n, total, left)
-            name = item.id + Path(item.file).suffix.lower()
+            ext = Path(item.file).suffix.lower()
+            name = item.id + {".jpe": ".jpg", ".jfif": ".jpg"}.get(ext, ext)  # (the Captioner takes JPEG as .jpg)
             tmp = job.work / name
             try:
                 data = np.frombuffer(job.source.read(item), np.uint8)
