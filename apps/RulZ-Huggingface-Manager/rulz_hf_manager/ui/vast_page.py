@@ -18,7 +18,7 @@ from .. import config, hub, vast
 from ..jobs import Job
 from ..remote_agent import COMFY_DIRS
 from .common import (OnceGuard, await_dialog, browse_url, confirm, delete_when_hidden, fmt_date, fmt_duration, frame,
-                     masked_hint, notify_error, notify_ok, prompt, run_job)
+                     masked_hint, notify_error, notify_ok, on_switch_busy, prompt, run_job)
 
 # What the user collected to send together (lives as long as the app runs).
 BASKET: list[vast.Source] = []
@@ -789,14 +789,19 @@ async def vast_page() -> None:
     state: dict = {'instances': [], 'jobs': [], 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
     once = OnceGuard()  # a double click on Connect, Test or Attach must connect (and ask) once
 
-    with frame('vast'):
-        ui.label('vast.ai').classes('rz-page-title')
-        ui.label('Send models and whole repos from Hugging Face straight to your vast.ai instance. The instance '
+    with frame('vast') as look:
+        new = look.new
+        intro = ('Send models and whole repos from Hugging Face straight to your vast.ai instance. The instance '
                  'downloads them itself, at datacenter speed: nothing passes through this computer, and transfers '
-                 'keep going when you close the app.').classes('text-sm rulz-muted -mt-2')
+                 'keep going when you close the app.')
+        if new:  # the new look: a page header; the attached instance goes under its line (below)
+            head_line, _intro, _actions = look.frame.head('vast.ai', intro)
+        else:
+            ui.label('vast.ai').classes('rz-page-title')
+            ui.label(intro).classes('text-sm rulz-muted -mt-2')
 
         # ------------------------------------------------------------------ instance
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as instance_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('dns').classes('rz-sec-icon')
                 ui.label('Instance').classes('rz-title')
@@ -834,7 +839,7 @@ async def vast_page() -> None:
                     .classes('text-xs rulz-muted')
 
         # ------------------------------------------------------------------ command prompt
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as prompt_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('terminal').classes('rz-sec-icon')
                 ui.label('Command prompt').classes('rz-title')
@@ -869,7 +874,7 @@ async def vast_page() -> None:
                                       '{ e.preventDefault(); emit(e.key); } }')
 
         # ------------------------------------------------------------------ pick
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as pick_card:
             with ui.row().classes('items-center gap-3 no-wrap'):
                 ui.icon('playlist_add').classes('rz-sec-icon')
                 ui.label('Pick what to send').classes('rz-title')
@@ -895,7 +900,7 @@ async def vast_page() -> None:
             results = ui.column().classes('w-full gap-0')
 
         # ------------------------------------------------------------------ basket
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as basket_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('shopping_basket').classes('rz-sec-icon')
                 ui.label('Transfer list').classes('rz-title')
@@ -906,7 +911,7 @@ async def vast_page() -> None:
             basket_box = ui.column().classes('w-full gap-1')
 
         # ------------------------------------------------------------------ remote jobs
-        with ui.card().classes('rulz-card w-full p-5 gap-3'):
+        with ui.card().classes('rulz-card w-full p-5 gap-3') as jobs_card:
             with ui.row().classes('w-full items-center gap-3 no-wrap'):
                 ui.icon('downloading').classes('rz-sec-icon')
                 ui.label('Transfers on the instance').classes('rz-title')
@@ -919,6 +924,27 @@ async def vast_page() -> None:
                                   lambda st: cancel(st), lambda st, with_token=None: retry(st, with_token),
                                   lambda st: forget(st))
 
+        if new:  # the new look: the instance in the header, and three view tabs instead of one long page
+            attached_box.move(head_line)
+            attached_box.classes('rz-attached')
+            view = 'send' if vast.attached() else 'connection'
+            counts = look.frame.view_tabs([('send', 'Send'), ('prompt', 'Command prompt'), ('connection', 'Connection')],
+                                          view, lambda k: panels.set_value(k), 'vast.ai')
+            with ui.tab_panels(value=view, animated=False).classes('w-full rz-panels') as panels:
+                for key, page_cards in (('send', (pick_card, basket_card, jobs_card)), ('prompt', (prompt_card,)),
+                                        ('connection', (instance_card,))):
+                    with ui.tab_panel(key).classes('p-0 gap-4') as tab:
+                        pass
+                    for c in page_cards:
+                        c.move(tab)
+
+            def show_count() -> None:
+                n = len(BASKET)
+                counts['send'].set_text(str(n) if n else '')
+                counts['send'].set_visibility(n > 0)
+            show_count()
+            ui.timer(1.0, show_count)
+
     # ======================================================================== instance
     def render_attached(conn: vast.Conn | None, info: dict | None = None, error: str = '',
                         host_key_changed: bool = False) -> None:
@@ -930,7 +956,8 @@ async def vast_page() -> None:
             if not conn:
                 with ui.row().classes('w-full items-center gap-2 rz-banner info no-wrap'):
                     ui.icon('link_off')
-                    ui.label('No instance attached. Pick a running one below.')
+                    ui.label('No instance attached. Pick a running one under Connection.' if new
+                             else 'No instance attached. Pick a running one below.')
                 return
             with ui.row().classes('w-full items-center gap-3 rz-box p-3'):
                 ui.icon('check_circle' if not error else 'error', color='positive' if not error else 'negative',
@@ -1533,6 +1560,8 @@ async def vast_page() -> None:
             threading.Thread(target=proc.stop, daemon=True).start()
 
     ui.context.client.on_delete(page_closed)
+    on_switch_busy(lambda: 'A command is running in the command prompt. Reloading the page stops it.'
+                   if shell['run'] is not None else '')
     ui.timer(0.01, init, once=True)
     ui.timer(5.0, auto_refresh)
     ui.timer(1.0, show_live)
