@@ -608,6 +608,7 @@ jobs:
             'image-organizer'  { (Select-String -Path "$env:DIR/rulz/config.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             { $_ -in 'image-tournament', 'image-grid' } { (Select-String -Path "$env:DIR/src/Program.cs" -Pattern 'AssemblyVersion\("(\d+\.\d+\.\d+)').Matches[0].Groups[1].Value }
             'clip-extractor'   { (Select-String -Path "$env:DIR/simplecut/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
+            'training-captioner' { (Select-String -Path "$env:DIR/captioner/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'image-preparer'   { (Select-String -Path "$env:DIR/rulz/config.py" -Pattern 'APP_VERSION\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'rulz-image-crawler' { (Select-String -Path "$env:DIR/crawler_app/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'hf-manager'       { (Select-String -Path "$env:DIR/rulz_hf_manager/__init__.py" -Pattern "__version__\s*=\s*'([^']+)'").Matches[0].Groups[1].Value }
@@ -807,6 +808,15 @@ jobs:
           python -m pip install --quiet -r requirements.txt pillow
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m unittest discover tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Training Captioner's tests run offscreen with a pretend model server.
+      - if: env.APP == 'training-captioner'
+        name: Run the Training Captioner tests
+        working-directory: ${{ env.DIR }}
+        run: |
+          python -m pip install --quiet -r requirements.txt pytest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q tests
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # Image Crawler installs from source too (its app/ branch); its tests need Chromium but no GPU or model.
       - if: env.APP == 'rulz-image-crawler'

@@ -32,12 +32,22 @@ class Check:                          # what `check` answers
 
 class Step:                           # one kind of one app
     kind: str
+    def needs_card(self, request: dict) -> bool            # these settings need a graphics card (default False)
     def options(self) -> dict[str, list[dict]]             # name -> [{"name", "value"}]
     def check(self, request: dict, source: Source | None) -> Check     # source is None for "later" and for crawl
     def run(self, job: Job) -> dict                        # the summary
     def end(self, job: Job) -> None                        # ends an open long job; only kinds that have one
 
 def main(steps: list[type[Step]], version: str, argv: list[str] | None = None) -> NoReturn
+
+# helpers
+def spawn(args, **kw) -> subprocess.Popen                  # no window, output to the log, ends with the command
+def spawn_detached(args, *, cwd=None, env=None, log=None) -> Program   # outlives the command: list it in job.json
+def program(pid: int) -> Program | None                    # pid, startedAt (ms), exe, command line
+def find_programs(*marks: str) -> list[Program]            # running programs whose command line holds every mark
+def end_program(p: Program | dict, wait: float = 10.0) -> bool   # ends it and its children, after checking who it is
+def free_port() -> int
+def cards() -> dict[str, Card]                             # UUID -> Card(name, total_mb, free_mb), from nvidia-smi
 ```
 
 `main` does everything that is the same for all: the arguments, the private stdout, the request and its check, the card, the
@@ -45,10 +55,12 @@ lock, `STOP`, stdin, `items.jsonl`, `result.json`, the last line and the exit co
 libraries inside its methods, never at the top: `main` sets the card in the environment first.
 
 **What a step works with** (`Job`): `request`, `settings`, `out`, `gpu`, `source`, `finished` (id -> item, only those whose
-source and files are still right), `progress()`, `note()`, `check_stop()`, `stopping` and `let_go`, `place(name, bytes or
-path)` (writes `.part`, flushes, renames, answers the SHA-256), `done(...)`, `leave_out(...)`, `work` (a private folder
-`.work` inside `--out`, deleted after `result.json` was written), and for long jobs `long` (read, new key, save `job.json`,
-programs).
+source and files are still right), `progress()`, `note()`, `check_stop()`, `wait(seconds)`, `stopping` and `let_go`,
+`place(name, bytes or path)` (writes `.part`, flushes, renames, answers the SHA-256), `done(id, file, item, caption=...,
+problems=..., **more)` (`file` written with `place` first), `leave_out(id, reason, item)`, `work` (a private folder
+`.work` inside `--out`, deleted after `result.json` was written), and for long jobs `long`: `open`, `key`, `app`,
+`programs`, `ask(**app)` (new key, state `asked`), `started(*programs)`, `ended()`, `running()` (the programs of
+`job.json` that still run, by id, start time and program file).
 
 **What it reads** (`Source`): the items of the step before that are finished and not unticked, each with its id, its file and
 its caption with the user's correction already applied. `read(item)` gives the bytes after checking the SHA-256; a file
@@ -73,7 +85,7 @@ Rules it enforces, so that no app can forget them:
 **An item may get a second line** in `items.jsonl` (a caption that was written again): the last line of an id counts.
 
 The card comes as a UUID and is put into `CUDA_VISIBLE_DEVICES` as it is, with `CUDA_DEVICE_ORDER=PCI_BUS_ID`. The program then sees
-one card, number 0. `check` asks `nvidia-smi -L` whether the card is there. A kind that needs a card and gets `null` is a
+one card, number 0. `check` asks `nvidia-smi` whether the card is there. A kind that needs a card and gets `null` is a
 problem in `check` and `bad-request` in `run`.
 
 ## Collect: `crawl`

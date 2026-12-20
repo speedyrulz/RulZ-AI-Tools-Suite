@@ -132,7 +132,12 @@
       "id": "training-captioner",
       "name": "Rulz Training Captioner",
       "paths": ["apps/Rulz-Training-Captioner/**"],
-      "version": { "source": "tags" },
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/Rulz-Training-Captioner/captioner/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
       "release": { "expectAssets": [] },
       "wiki": { "pages": ["Training-Captioner*.md"] }
     },
