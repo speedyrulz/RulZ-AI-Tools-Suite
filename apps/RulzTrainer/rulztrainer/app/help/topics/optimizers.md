@@ -76,7 +76,7 @@ The Guided path's Style goal picks `came` on the models it lists under its style
 - It takes no LoRA+, per-image learning rate, likeness lr control, weight noise or reward stage.
 - It keeps a full-precision copy of every weight, about 4.4 bytes a weight of optimizer state.
 
-**Optimizer options (prodigyplus)** (`prodigyplus_args`) takes `key=value` words, with values as in Python (`True`, `1e-5`, `None`, `0.9,0.99`). The default is `d0=1e-5 use_orthograd=True eps=None`: Fizgig's recipe without bias correction. Add `use_bias_correction=True` for its warm-up, which on a run of a few hundred steps kept the rate at its start in Fizgig's test. The Weight decay field sets `weight_decay`.
+**Optimizer options (prodigyplus)** (`prodigyplus_args`) takes `key=value` words, with values as in Python (`True`, `1e-5`, `None`, `0.9,0.99`). The default is `d0=1e-5 use_orthograd=True eps=None`: Fizgig's recipe without bias correction. Add `use_bias_correction=True` for its warm-up, which on a run of a few hundred steps kept the rate at its start in Fizgig's test. Add `orthograd_per_row=True` to apply OrthoGrad to each row of a weight on its own rather than to the whole tensor: adv_optm's per-row mode, which its author suggests for OFT and embeddings (untested in RulZ on a real run). The Weight decay field sets `weight_decay`.
 
 ## Learning rate
 
