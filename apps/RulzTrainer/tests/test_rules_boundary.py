@@ -703,9 +703,8 @@ VISIBILITY_SITES = {
     "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in SCHEDULE_FREE)":
         ('prodigyplus_args',),
     "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in AUTOMAGIC)":
-        ('automagic_clip_threshold', 'automagic_compile_slabs', 'automagic_groups', 'automagic_lr_reset', 'automagic_lr_reset_to',
-         'automagic_max_lr', 'automagic_max_lr_change', 'automagic_min_lr', 'automagic_polarity_history',
-         'automagic_sensitivity_quantile', 'automagic_vote', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
+        ('automagic_clip_threshold', 'automagic_groups', 'automagic_lr_reset', 'automagic_lr_reset_to',
+         'automagic_max_lr', 'automagic_min_lr', 'automagic_polarity_history', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
          'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
          'keel_face_gain_beta', 'keel_face_gain_max', 'keel_gauge', 'keel_gauge_eps', 'keel_lookahead',
          'keel_lookahead_grace', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
@@ -720,8 +719,8 @@ VISIBILITY_SITES = {
         ('keel_lookahead_step_up',),
     "train tab | w[lcm_key].bind_visibility_from(w['sample_sampler'], 'value', lambda x: x == 'lcm')":
         ('sample_lcm_noise', 'sample_lcm_noise_end'),
-    "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in ('automagic4', 'keel', 'keel_fb'))":
-        ('automagic_compile_slabs', 'automagic_max_lr_change', 'automagic_sensitivity_quantile', 'automagic_vote'),
+    "train tab | w[key].bind_visibility_from(w['optimizer'], 'value', lambda x: x not in ON_A5)":
+        ('automagic_clip_threshold', 'automagic_polarity_history'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL)":
         ('keel_cautious', 'keel_gauge', 'keel_gauge_eps'),
     "train tab | fields().bind_visibility_from(w['optimizer'], 'value', lambda x: x in KEEL) #2":

@@ -608,8 +608,8 @@ def test_a_feature_that_never_got_to_act_is_not_a_pass(tmp_path):
     assert res["verdict"] == "fail" and any("is not retried" in n for n in res["notes"])
     # an optimizer the scaled OFT rate does not act on
     entry = entry_of(manifest, "oft_scaled_lr")
-    res = checkrun.evaluate(entry, make_job(jobs, entry, lines=["oft_scaled_lr is ignored with keel (it sets its own"]))
-    assert res["verdict"] == "not exercised" and "keel" in res["notes"][0]
+    res = checkrun.evaluate(entry, make_job(jobs, entry, lines=["oft_scaled_lr is ignored with keel5 (it sets its own"]))
+    assert res["verdict"] == "not exercised" and "keel5" in res["notes"][0]
 
 
 def test_probe_checks_read_the_likeness_records(tmp_path):

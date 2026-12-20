@@ -1,8 +1,8 @@
-"""Keel (rulztrainer.optimizers.keel): Automagic 4 exactly with its switches off, the gauge preconditioner's
+"""Keel5 (rulztrainer.optimizers.keel): Automagic 5 exactly with its switches off, the gauge preconditioner's
 invariance to a LoRA pair's reparameterisation, the cautious mask, the noise bands (observe, the per-band scale,
-the band weight through Automagic 4's update gain, paired sigma in the trainer), the accumulation hook with
+the band weight through Automagic 5's update gain, paired sigma in the trainer), the accumulation hook with
 gather() and the consensus gate, training and state round trips across the Automagic kinds, the config / race /
-WebUI wiring, and the face-and-body version (keel_fb): the magnitude vote, the body token mask and energy, the
+WebUI wiring, and the face-and-body version (keel5_fb): the magnitude vote, the body token mask and energy, the
 two-region gain."""
 import math
 import sys
@@ -19,8 +19,8 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, OPTIMIZERS, TrainConfig, keel_b
                                 keel_band_weights, keel_consensus_mode)
 from rulztrainer.moss.model import MOSSImageTransformer  # noqa: E402
 from rulztrainer.optimizers import keel as keel_mod  # noqa: E402
-from rulztrainer.optimizers.automagic4 import Automagic4  # noqa: E402
-from rulztrainer.optimizers.keel import Keel, Keel3, band_of, consensus_gate, gauge_precondition  # noqa: E402
+from rulztrainer.optimizers.automagic5 import Automagic5  # noqa: E402
+from rulztrainer.optimizers.keel import Keel3, Keel5, band_of, consensus_gate, gauge_precondition  # noqa: E402
 from rulztrainer.trainer import build_optimizer, build_scheduler, current_lr, draw_sigmas, pairs_sigma  # noqa: E402
 
 TINY = dict(dim=64, ffn_dim=128, num_heads=2, num_layers=2, text_dim=32, freq_dim=16, latent_channels=128)
@@ -47,25 +47,31 @@ def _step(model, params, opt, seed: int, sigma: float | None = None):
     if hasattr(opt, "gather"):  # as the trainer does: the micro-batch sums back on p.grad before the clip
         opt.gather()
     torch.nn.utils.clip_grad_norm_(params, 1.0)
+    torch.manual_seed(10_000 + seed)  # Automagic 5 rounds its recent moves stochastically: the same draws for each
     opt.step()
     return loss.item()
 
 
+def _history(cls) -> dict:
+    """Automagic 3's sign-history window for a Keel class (Automagic 5 has none)."""
+    return {"polarity_history": 4} if issubclass(cls, Keel3) else {}
+
+
 def _cfg(**kw):
-    return TrainConfig(**{**dict(optimizer="keel", learning_rate=1e-4, automagic_polarity_history=4, steps=20,
+    return TrainConfig(**{**dict(optimizer="keel5", learning_rate=1e-4, automagic_polarity_history=4, steps=20,
                                  keel_consensus=0.0), **kw})
 
 
-def test_keel_with_its_switches_off_is_automagic4_bitwise():
+def test_keel_with_its_switches_off_is_automagic5_bitwise():
     ma, inja, pa = _model()
     mb, injb, pb = _model()
     mc, injc, pc = _model()
     assert all(torch.equal(a, b) for a, b in zip(pa, pb))
-    oa = build_optimizer(_cfg(optimizer="automagic4"), pa)
+    oa = build_optimizer(_cfg(optimizer="automagic5"), pa)
     ob = build_optimizer(_cfg(keel_gauge=False), pb, pairs=lora_mod.lora_pairs(injb))  # bands on, never observed
     assert len(ob._hook_handles) == len(pb)  # the accumulation hook is on every (fp32) parameter
     oc = build_optimizer(_cfg(keel_gauge=False, keel_bands=1), pc, pairs=lora_mod.lora_pairs(injc))
-    assert isinstance(ob, Keel) and isinstance(oa, Automagic4) and not isinstance(oa, Keel)
+    assert isinstance(ob, Keel5) and isinstance(oa, Automagic5) and not isinstance(oa, Keel5)
     for i in range(6):
         la = _step(ma, pa, oa, i)
         assert la == _step(mb, pb, ob, i) == _step(mc, pc, oc, i, sigma=0.3)  # a single band observes nothing
@@ -77,7 +83,7 @@ def test_keel_with_its_switches_off_is_automagic4_bitwise():
 def test_keel_gauge_and_bands_change_the_step_and_keep_the_rails():
     ma, inja, pa = _model()
     mb, injb, pb = _model()
-    oa = build_optimizer(_cfg(optimizer="automagic4"), pa)
+    oa = build_optimizer(_cfg(optimizer="automagic5"), pa)
     cfg = _cfg(keel_band_weights="identity")
     ob = build_optimizer(cfg, pb, pairs=lora_mod.lora_pairs(injb))
     assert len(ob.pairs) == len(injb) and ob.bands == 8 and len(ob.band_weights) == 8
@@ -143,7 +149,8 @@ def test_cautious_mask_drops_elements_that_point_against_the_gradient():
     def prime():
         down.grad, up.grad, other.grad = raw_down.clone(), raw_up.clone(), torch.randn(3)
 
-    opt = Keel([down, up, other], pairs=[(down, up)], lr=1e-4, fused=False, gauge_eps=1e-6, cautious=True)
+    opt = Keel5([down, up, other], pairs=[(down, up)], lr=1e-4, fused=False, gauge_eps=1e-6, cautious=True)
+    before = [t.detach().clone() for t in (down, up)]  # the step below moves them; the second check needs them back
     prime()
     opt.precondition()
     for new, raw, exp in zip((down.grad, up.grad), (raw_down, raw_up), expected):
@@ -155,8 +162,11 @@ def test_cautious_mask_drops_elements_that_point_against_the_gradient():
     assert share is not None and 0.0 < share < 1.0
     opt.step()  # the flag clears, the state fills
     assert not opt._preconditioned and len(opt.state[down]) > 0
+    with torch.no_grad():
+        for t, b in zip((down, up), before):
+            t.copy_(b)
     # without the mask the preconditioned gradient is used as it is
-    opt2 = Keel([down, up, other], pairs=[(down, up)], lr=1e-4, fused=False, gauge_eps=1e-6, cautious=False)
+    opt2 = Keel5([down, up, other], pairs=[(down, up)], lr=1e-4, fused=False, gauge_eps=1e-6, cautious=False)
     prime()
     opt2.precondition()
     assert torch.allclose(down.grad, expected[0], rtol=1e-4, atol=1e-4)
@@ -227,27 +237,27 @@ def test_keel_options_are_checked():
     up = torch.nn.Parameter(torch.randn(4, 2))
     stranger = torch.nn.Parameter(torch.randn(4, 2))
     with pytest.raises(ValueError, match="not among"):
-        Keel([down, up], pairs=[(down, stranger)], lr=1e-4, fused=False)
+        Keel5([down, up], pairs=[(down, stranger)], lr=1e-4, fused=False)
     with pytest.raises(ValueError, match="down \\[r, in\\]"):
-        Keel([down, up], pairs=[(up, down)], lr=1e-4, fused=False)
+        Keel5([down, up], pairs=[(up, down)], lr=1e-4, fused=False)
     with pytest.raises(ValueError, match="gauge_eps"):
-        Keel([down, up], pairs=[(down, up)], lr=1e-4, fused=False, gauge_eps=0.0)
+        Keel5([down, up], pairs=[(down, up)], lr=1e-4, fused=False, gauge_eps=0.0)
     with pytest.raises(ValueError, match="bands"):
-        Keel([down, up], lr=1e-4, fused=False, bands=0)
+        Keel5([down, up], lr=1e-4, fused=False, bands=0)
     with pytest.raises(ValueError, match="band_weights"):
-        Keel([down, up], lr=1e-4, fused=False, bands=4, band_weights=[1.0, 2.0])
+        Keel5([down, up], lr=1e-4, fused=False, bands=4, band_weights=[1.0, 2.0])
     with pytest.raises(ValueError, match="consensus"):
-        Keel([down, up], lr=1e-4, fused=False, consensus=1.5)
+        Keel5([down, up], lr=1e-4, fused=False, consensus=1.5)
     with pytest.raises(ValueError, match="consensus_power"):
-        Keel([down, up], lr=1e-4, fused=False, consensus_power=0.0)
+        Keel5([down, up], lr=1e-4, fused=False, consensus_power=0.0)
     with pytest.raises(ValueError, match="lookahead_pullback"):
-        Keel([down, up], lr=1e-4, fused=False, lookahead_pullback=1.5)
+        Keel5([down, up], lr=1e-4, fused=False, lookahead_pullback=1.5)
     with pytest.raises(ValueError, match="lookahead_lr_to"):
-        Keel([down, up], lr=1e-4, fused=False, lookahead_lr_to=-1e-5)
+        Keel5([down, up], lr=1e-4, fused=False, lookahead_lr_to=-1e-5)
     with pytest.raises(ValueError, match="lookahead_grace"):
-        Keel([down, up], lr=1e-4, fused=False, lookahead_grace=-1)
+        Keel5([down, up], lr=1e-4, fused=False, lookahead_grace=-1)
     # no pairs (a LoKr / OFT adapter, a fine-tune): the step is Automagic 4's
-    opt = Keel([down, up], lr=1e-4, fused=False)
+    opt = Keel5([down, up], lr=1e-4, fused=False)
     down.grad, up.grad = torch.randn(2, 3), torch.randn(4, 2)
     opt.step()
     assert opt.cautious_share() is None
@@ -290,7 +300,7 @@ def test_bands_equalise_two_noise_levels_of_different_scale():
     w2 = torch.nn.Parameter(torch.randn(6, 5))
     w1 = torch.nn.Parameter(torch.randn(7))
     base = [torch.randn(6, 5), torch.randn(7)]
-    opt = Keel([w2, w1], lr=1e-4, fused=False, bands=8, band_weights=[1, 1, 1, 2.0, 1, 1, 1, 0.5], gauge=False)
+    opt = Keel5([w2, w1], lr=1e-4, fused=False, bands=8, band_weights=[1, 1, 1, 2.0, 1, 1, 1, 0.5], gauge=False)
     quiet, loud, faint = 0.3, 0.9, 0.05  # bands 3, 6 and 1: gradients at 1x, 5x and 0.01x
     scales = {quiet: 1.0, loud: 5.0, faint: 0.01}
     assert band_of(quiet, 8) == 3 and band_of(loud, 8) == 6 and band_of(faint, 8) == 1
@@ -353,7 +363,7 @@ def test_update_gain_scales_the_step_and_not_the_decay():
     runs = {}
     for gain in (None, 0.5):
         p = torch.nn.Parameter(p0.clone())
-        opt = Automagic4([p], lr=1e-3, fused=False, weight_decay=0.0)
+        opt = Automagic5([p], lr=1e-3, fused=False, weight_decay=0.0)
         for _ in range(2):  # the first step only measures
             p.grad = g.clone()
             opt.update_gain = gain
@@ -366,7 +376,7 @@ def test_update_gain_scales_the_step_and_not_the_decay():
 def test_bands_with_a_low_precision_parameter_use_the_accumulated_gradient():
     torch.manual_seed(5)
     p = torch.nn.Parameter(torch.randn(16, 8).to(torch.bfloat16))
-    opt = Keel([p], lr=1e-3, fused=False, bands=4)
+    opt = Keel5([p], lr=1e-3, fused=False, bands=4)
     x = torch.randn(8, 3).to(torch.bfloat16)
     before = p.detach().clone()
     for i in range(10):
@@ -384,7 +394,7 @@ def test_draw_sigmas_pairs_the_steps_micro_batches():
     gen = torch.Generator().manual_seed(0)
     cfg = _cfg()
     assert pairs_sigma(cfg) and not pairs_sigma(_cfg(keel_pair_sigma=False)) \
-        and not pairs_sigma(_cfg(optimizer="automagic4"))
+        and not pairs_sigma(_cfg(optimizer="automagic5"))
     s1, carry = draw_sigmas(cfg, 1, gen, 0.0, 16, None, None)
     s2, carry2 = draw_sigmas(cfg, 3, gen, 0.0, 16, None, carry)
     s3, _ = draw_sigmas(cfg, 2, gen, 0.0, 16, None, carry2)
@@ -396,7 +406,7 @@ def test_draw_sigmas_pairs_the_steps_micro_batches():
     assert c1 is None and c2 is None and u1.shape == (2,) and not torch.equal(u1, u2)
 
 
-def test_keel_trains_round_trips_and_converts_with_automagic4(tmp_path):
+def test_keel_trains_round_trips_and_converts_with_automagic5(tmp_path):
     model, injected, params = _model()
     cfg = _cfg()
     opt = build_optimizer(cfg, params, pairs=lora_mod.lora_pairs(injected))
@@ -420,13 +430,13 @@ def test_keel_trains_round_trips_and_converts_with_automagic4(tmp_path):
     assert torch.equal(st2["band_ms"], st0["band_ms"]) and torch.equal(st2["band_n"], st0["band_n"])  # exact fp32
     _step(model, params, opt2, 11, sigma=0.3)
     assert opt2.state[params[0]]["band_n"][band_of(0.3, 8)] == 11
-    # a changed band count starts the statistics fresh; a Keel state under Automagic 4 and back (the same state)
+    # a changed band count starts the statistics fresh; a Keel5 state under Automagic 4 and back (the same state)
     opt4 = build_optimizer(_cfg(keel_bands=4), params, pairs=lora_mod.lora_pairs(injected))
     opt4.load_state_dict(torch.load(tmp_path / "keel.pt", weights_only=False))
     assert "band_ms" not in opt4.state[params[0]]
     _step(model, params, opt4, 12, sigma=0.3)
     assert opt4.state[params[0]]["band_ms"].shape == (5,)
-    opt3 = build_optimizer(_cfg(optimizer="automagic4"), params)
+    opt3 = build_optimizer(_cfg(optimizer="automagic5"), params)
     opt3.load_state_dict(torch.load(tmp_path / "keel.pt", weights_only=False))
     assert abs(current_lr(opt3, sched) - lr) < 1e-6 * lr
     _step(model, params, opt3, 13)
@@ -446,11 +456,11 @@ def test_lora_pairs_and_the_lokr_case():
     lokr = lora_mod.inject_lora(lokr_model, 4, 4.0, TARGETS, kind="lokr", factor=4)
     assert lora_mod.lora_pairs(lokr) == []
     opt = build_optimizer(_cfg(), list(lora_mod.lora_parameters(lokr)), pairs=lora_mod.lora_pairs(lokr))
-    assert isinstance(opt, Keel) and opt.pairs == []
+    assert isinstance(opt, Keel5) and opt.pairs == []
 
 
 def test_keel_config_race_and_wizard_wiring(tmp_path):
-    assert "keel" in OPTIMIZERS and "keel" in AUTOMAGIC
+    assert "keel5" in OPTIMIZERS and "keel5" in AUTOMAGIC
     _cfg().validate()
     with pytest.raises(ValueError, match="keel_gauge_eps"):
         _cfg(keel_gauge_eps=0).validate()
@@ -476,18 +486,18 @@ def test_keel_config_race_and_wizard_wiring(tmp_path):
         _cfg(keel_consensus_power=0).validate()
     assert keys <= set(R.RACE_KEYS["LR & optimizer"])
     TrainConfig(race=True, probe_every=10, face_refs=["ref.png"], steps=60, race_configs=[
-        {"name": "a"}, {"name": "b", "optimizer": "keel", "keel_gauge_eps": 0.1, "keel_cautious": False},
-        {"name": "c", "optimizer": "keel", "keel_bands": 1, "keel_pair_sigma": False, "keel_band_weights": ""},
-        {"name": "d", "optimizer": "keel", "keel_consensus": 1.0, "keel_consensus_power": 1.0},
-        {"name": "e", "optimizer": "keel", "keel_lookahead": True, "keel_lookahead_grace": 0},
-        {"name": "f", "optimizer": "keel", "keel_face_gain": 0.5, "keel_face_gain_max": 3}]).validate()
-    assert BYTES_PER_PARAM["keel"] == BYTES_PER_PARAM["automagic4"]
+        {"name": "a"}, {"name": "b", "optimizer": "keel5", "keel_gauge_eps": 0.1, "keel_cautious": False},
+        {"name": "c", "optimizer": "keel5", "keel_bands": 1, "keel_pair_sigma": False, "keel_band_weights": ""},
+        {"name": "d", "optimizer": "keel5", "keel_consensus": 1.0, "keel_consensus_power": 1.0},
+        {"name": "e", "optimizer": "keel5", "keel_lookahead": True, "keel_lookahead_grace": 0},
+        {"name": "f", "optimizer": "keel5", "keel_face_gain": 0.5, "keel_face_gain_max": 3}]).validate()
+    assert BYTES_PER_PARAM["keel5"] == BYTES_PER_PARAM["automagic5"]
     import webui
 
     assert keys <= set(webui.RACE_LABELS)
     cfg = TrainConfig.from_dict({**_cfg().to_dict(), "dataset_dir": str(tmp_path), "trigger_word": "x"})
     rec = webui.wizard_recommendations(cfg, "character", [], None)
-    assert "learning_rate" not in rec  # Keel sets its own rate, like Automagic
+    assert "learning_rate" not in rec  # Keel5 sets its own rate, like Automagic
 
 
 # ---------------------------------------------------------------- the accumulation hook and the consensus gate
@@ -507,7 +517,7 @@ def test_hook_accumulates_the_micro_batches_and_gather_hands_the_sum_back():
     torch.manual_seed(6)
     p = torch.nn.Parameter(torch.randn(5, 4))
     q = torch.nn.Parameter(torch.randn(3))
-    opt = Keel([p, q], lr=1e-4, fused=False, bands=1, consensus=0.5)
+    opt = Keel5([p, q], lr=1e-4, fused=False, bands=1, consensus=0.5)
     grads = [torch.randn(5, 4) for _ in range(3)]
     assert not opt._armed  # the hook waits for zero_grad(): a backward outside a step is left alone
     (p * grads[0]).sum().backward()
@@ -541,7 +551,7 @@ def test_a_left_out_step_disarms_and_a_retry_drops_the_face_reports():
     reports of micro-batches an out-of-memory retry runs again (and an inf report never reaches the gain)."""
     torch.manual_seed(8)
     pairs, params = _pairs(4)
-    opt = Keel(params, pairs=pairs, lr=1e-3, fused=False, bands=1, consensus=0.0, gauge=False, cautious=False,
+    opt = Keel5(params, pairs=pairs, lr=1e-3, fused=False, bands=1, consensus=0.0, gauge=False, cautious=False,
                face_gain=1.0, face_gain_max=2.0, face_gain_beta=0.0)
     opt.zero_grad(set_to_none=True)
     up = pairs[0][1]
@@ -571,7 +581,7 @@ def test_more_than_127_votes_do_not_wrap_the_sign_sum():
     """The sign vote's sum starts in int8: past 127 votes (gradient accumulation 128, or 64 with the DOP pass) it
     widens instead of wrapping to -128, which flipped the gate's sign (power 1) or made it NaN."""
     p = torch.nn.Parameter(torch.zeros(3))
-    opt = Keel([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
+    opt = Keel5([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
     opt.zero_grad()
     g = torch.ones(3)
     for _ in range(200):
@@ -584,8 +594,8 @@ def test_more_than_127_votes_do_not_wrap_the_sign_sum():
 def test_two_optimizers_on_the_same_tensors_keep_out_of_each_others_steps():
     torch.manual_seed(7)
     p = torch.nn.Parameter(torch.randn(4, 4))
-    a = Keel([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
-    b = Keel([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
+    a = Keel5([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
+    b = Keel5([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
     _micro_batches(p, [torch.randn(4, 4), torch.randn(4, 4)], b)  # a never zeroed: its hook is not armed
     assert p in b._agree and p not in a._agree and b._votes[p] == 2
     b.step()
@@ -602,7 +612,7 @@ def test_consensus_gate_formula_and_fair_signs():
     # fair random signs over K = 4: E[gate] = floor + (1 - floor) E[a^2] = 0.5 + 0.5 x 0.25
     torch.manual_seed(8)
     p = torch.nn.Parameter(torch.randn(256, 256))
-    opt = Keel([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
+    opt = Keel5([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
     _micro_batches(p, [torch.randn(256, 256).sign() for _ in range(4)], opt)
     gate = opt._element_gain(p)
     assert gate.shape == p.shape and abs(float(gate.mean()) - 0.625) < 0.01
@@ -624,7 +634,7 @@ def test_consensus_gate_scales_the_update_where_the_micro_batches_disagree():
     moved = {}
     for consensus in (0.0, 0.5, 1.0):
         p = torch.nn.Parameter(p0.clone())
-        opt = Keel([p], lr=1e-3, fused=False, bands=1, consensus=consensus, weight_decay=0.0)
+        opt = Keel5([p], lr=1e-3, fused=False, bands=1, consensus=consensus, weight_decay=0.0)
         for _ in range(2):  # the first step only measures
             _micro_batches(p, [g1, g2], opt)
             opt.step()
@@ -642,7 +652,7 @@ def test_consensus_gate_scales_the_update_where_the_micro_batches_disagree():
     moved2 = {}
     for consensus in (0.0, 0.5):
         p = torch.nn.Parameter(p0.clone())
-        opt = Keel([p], lr=1e-3, fused=False, bands=1, consensus=consensus, weight_decay=0.0)
+        opt = Keel5([p], lr=1e-3, fused=False, bands=1, consensus=consensus, weight_decay=0.0)
         for _ in range(2):
             _micro_batches(p, [g1, g1, g1, g3], opt)
             opt.step()
@@ -651,30 +661,11 @@ def test_consensus_gate_scales_the_update_where_the_micro_batches_disagree():
     assert torch.allclose(moved2[0.5][agree_rows], moved2[0.0][agree_rows], rtol=0.03, atol=2e-7)
 
 
-def test_consensus_gate_in_the_bucketed_and_the_slab_update():
-    torch.manual_seed(10)
-    p0 = torch.randn(64, 16)
-    base = torch.rand(64, 16) + 0.5
-    g2 = base.clone()
-    g2[:32] *= -0.5  # the top rows disagree (without cancelling: see the test above)
-    moved = {}
-    for bucket_elems in (4_000_000, 256):  # one bucket, then row slabs (bucket_elems below the tensor's size)
-        p = torch.nn.Parameter(p0.clone())
-        opt = Keel([p], lr=1e-3, fused=False, bands=1, consensus=1.0, weight_decay=0.0, bucket_elems=bucket_elems)
-        for _ in range(2):
-            _micro_batches(p, [base, g2], opt)
-            opt.step()
-        moved[bucket_elems] = (p0 - p.detach()).abs()
-    for m in moved.values():
-        assert torch.equal(m[:32], torch.zeros_like(m[:32])) and (m[32:] > 0).all()
-    assert torch.allclose(moved[256], moved[4_000_000], rtol=1e-4, atol=1e-8)
-
-
 def test_bands_scale_each_micro_batch_by_its_own_band_through_the_hook():
     torch.manual_seed(11)
     p = torch.nn.Parameter(torch.randn(6, 5))
     base = torch.randn(6, 5)
-    opt = Keel([p], lr=1e-4, fused=False, bands=8, consensus=0.0, gauge=False)
+    opt = Keel5([p], lr=1e-4, fused=False, bands=8, consensus=0.0, gauge=False)
     quiet, loud = 0.3, 0.9  # bands 3 and 6; the loud band's gradients are 5x the quiet band's
     scales = {quiet: 1.0, loud: 5.0}
     for i in range(2 * keel_mod.BAND_MIN_OBS):
@@ -709,7 +700,7 @@ def test_bands_scale_each_micro_batch_by_its_own_band_through_the_hook():
 def test_bands_fallback_without_the_hook_is_the_per_step_path():
     torch.manual_seed(12)
     p = torch.nn.Parameter(torch.randn(6, 5))
-    opt = Keel([p], lr=1e-4, fused=False, bands=8, consensus=0.5, gauge=False)
+    opt = Keel5([p], lr=1e-4, fused=False, bands=8, consensus=0.5, gauge=False)
     for i in range(keel_mod.BAND_MIN_OBS + 1):  # the loop sums the micro-batches itself (the parallel race)
         opt.zero_grad()
         opt.observe(0.3)
@@ -735,7 +726,7 @@ def test_replica_gradients_join_scaled_by_the_band_and_vote():
     p = torch.nn.Parameter(torch.randn(6, 5))
     pr = torch.nn.Parameter(p.detach().clone())  # the replica's copy: not the optimizer's parameter
     dp = DataParallelLoRA({"w": _Wrap(down=p)}, [(None, {"w": _Wrap(down=pr)}, "cpu")])
-    opt = Keel([p], lr=1e-4, fused=False, bands=8, consensus=0.5, gauge=False)
+    opt = Keel5([p], lr=1e-4, fused=False, bands=8, consensus=0.5, gauge=False)
     base = torch.randn(6, 5)
     for i in range(2 * keel_mod.BAND_MIN_OBS):  # the band statistics, through the primary's hook
         _micro_batches(p, [base * (1.0, 5.0)[i % 2]], opt, sigma=(0.3, 0.9)[i % 2])
@@ -790,9 +781,9 @@ def test_lookahead_anchors_accepts_holds_and_pulls():
     torch.manual_seed(14)
     p = torch.nn.Parameter(torch.randn(6, 5))
     q = torch.nn.Parameter(torch.randn(3))
-    off = Keel([p, q], lr=1e-4, fused=False, bands=1, consensus=0.0)
+    off = Keel5([p, q], lr=1e-4, fused=False, bands=1, consensus=0.0)
     assert off.on_probe(50.0, 1.0) is None and not off.state  # the lookahead off: nothing, no state
-    opt = Keel([p, q], lr=1e-3, min_lr=1e-5, fused=False, bands=1, consensus=0.0, lookahead=True,
+    opt = Keel5([p, q], lr=1e-3, min_lr=1e-5, fused=False, bands=1, consensus=0.0, lookahead=True,
                lookahead_pullback=0.5, lookahead_lr=0.7, lookahead_grace=2)
     assert opt.anchor_score is None and opt.on_probe(None, 1.0) is None  # no face found: nothing
     assert opt.on_probe(50.0, 1.0) == "anchor" and opt.anchor_score == 50.0
@@ -835,7 +826,7 @@ def test_lookahead_anchors_accepts_holds_and_pulls():
     assert opt.on_probe(46.0, 1.0) == "pull" and float(opt.state[p]["lr"]) == pytest.approx(1e-5)
 
 
-@pytest.mark.parametrize("cls", [Keel, Keel3])
+@pytest.mark.parametrize("cls", [Keel5, Keel3])
 def test_lookahead_lr_to_sets_absolute_lr_in_place(cls):
     torch.manual_seed(140)
     p = torch.nn.Parameter(torch.randn(4, 4))
@@ -894,14 +885,14 @@ def test_lookahead_lr_to_below_floor_warns_in_build_optimizer(caplog):
     assert any("keel_lookahead_lr_to" in r.message and "automagic_min_lr" in r.message for r in caplog.records)
 
 
-@pytest.mark.parametrize("cls", [Keel, Keel3])
+@pytest.mark.parametrize("cls", [Keel5, Keel3])
 def test_lookahead_lock_lowers_max_lr_and_caps_future_steps(cls, caplog):
     torch.manual_seed(141)
     p = torch.nn.Parameter(torch.randn(4, 4))
     q = torch.nn.Parameter(torch.randn(3))
     with caplog.at_level("INFO", logger="rulztrainer"):
         opt = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
-                  polarity_history=4, lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
+                  **_history(cls), lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
                   lookahead_lr_to=5e-5, lookahead_lock=True, lookahead_grace=0)
     assert any("pull lowers Max lr" in r.message for r in caplog.records)
     for _ in range(2):
@@ -944,7 +935,7 @@ def test_lookahead_lock_lowers_max_lr_and_caps_future_steps(cls, caplog):
     assert float(opt.state[r]["lr"]) <= 5e-5 + 1e-12
 
 
-@pytest.mark.parametrize("cls", [Keel, Keel3])
+@pytest.mark.parametrize("cls", [Keel5, Keel3])
 def test_lookahead_lock_with_lr_to_zero_and_lock_off(cls):
     torch.manual_seed(142)
     p = torch.nn.Parameter(torch.randn(4, 4))
@@ -971,12 +962,12 @@ def test_lookahead_lock_with_lr_to_zero_and_lock_off(cls):
     assert all("locked_max_lr" not in opt_off.state[t] for t in (p, q))
 
 
-@pytest.mark.parametrize("cls", [Keel, Keel3])
+@pytest.mark.parametrize("cls", [Keel5, Keel3])
 def test_lookahead_lock_survives_state_dict_round_trip(cls):
     torch.manual_seed(143)
     p1 = torch.nn.Parameter(torch.randn(4, 4))
     q1 = torch.nn.Parameter(torch.randn(3))
-    kw = dict(lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0, polarity_history=4,
+    kw = dict(lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0, **_history(cls),
               lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7, lookahead_lr_to=5e-5,
               lookahead_lock=True, lookahead_grace=0)
     o1 = cls([p1, q1], **kw)
@@ -1013,11 +1004,11 @@ def test_lookahead_lock_survives_state_dict_round_trip(cls):
 
 def test_keel_lookahead_lr_to_config_check_only_applies_to_keel():
     base = dict(datasets=[{"path": "a"}], automagic_min_lr=2e-5, automagic_max_lr=1e-3, keel_lookahead_lr_to=2e-3)
-    for name in ("keel", "keel_fb", "keel3", "keel3_fb"):
+    for name in ("keel5", "keel5_fb", "keel3", "keel3_fb"):
         with pytest.raises(ValueError, match="keel_lookahead_lr_to"):
             TrainConfig(optimizer=name, **base).validate()
-    # Non-Keel optimizers are never refused for keel_lookahead_lr_to >= automagic_max_lr
-    for name in ("adamw8bit", "automagic3", "automagic4"):
+    # Non-Keel5 optimizers are never refused for keel_lookahead_lr_to >= automagic_max_lr
+    for name in ("adamw8bit", "automagic3", "automagic5"):
         TrainConfig(optimizer=name, **base).validate()
 
 
@@ -1027,7 +1018,7 @@ def test_lookahead_follows_the_weight_average():
     avg = _Average([p])
     with torch.no_grad():
         avg.shadow[0].add_(0.25)  # the average lags the raw weights
-    opt = Keel([p], lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True, lookahead_grace=0)
+    opt = Keel5([p], lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True, lookahead_grace=0)
     assert opt.on_probe(60.0, 1.0, avg) == "anchor"
     assert torch.equal(opt.state[p]["anchor"], avg.shadow[0])  # the weights that scored: the average
     assert opt.state[p]["anchor"].data_ptr() != avg.shadow[0].data_ptr()
@@ -1086,7 +1077,7 @@ def test_lookahead_state_round_trips_and_is_dropped_without_it():
     assert all("anchor" not in oc.state[c] and "anchor_score" not in oc.state[c] for c in pc)
     assert oc.anchor_score is None and oc.on_probe(60.0, 1.0) is None
     md, injd, pd = _model(3)
-    od = build_optimizer(_cfg(optimizer="automagic4"), pd)
+    od = build_optimizer(_cfg(optimizer="automagic5"), pd)
     od.load_state_dict(sd)
     _step(md, pd, od, 3)
 
@@ -1098,7 +1089,7 @@ def test_trainer_hands_the_probe_decision_to_keel_and_syncs_the_replicas_after_a
 
     torch.manual_seed(16)
     p = torch.nn.Parameter(torch.randn(4, 4))
-    opt = Keel([p], lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True, lookahead_grace=0)
+    opt = Keel5([p], lr=1e-3, fused=False, bands=1, consensus=0.0, lookahead=True, lookahead_grace=0)
     synced = []
     dp = SimpleNamespace(sync_weights=lambda: synced.append(True))
     me = SimpleNamespace(controller=SimpleNamespace(combined_ema=50.0), cfg=_cfg(likeness_noise_band=2.0), dp=dp,
@@ -1116,7 +1107,7 @@ def test_trainer_hands_the_probe_decision_to_keel_and_syncs_the_replicas_after_a
     assert synced == [True]
     me.controller = None  # no probes: nothing
     Trainer._keel_probe(me, opt, None, True)
-    plain = Automagic4([p], lr=1e-3, fused=False)
+    plain = Automagic5([p], lr=1e-3, fused=False)
     me.controller = SimpleNamespace(combined_ema=60.0)
     Trainer._keel_probe(me, plain, None, True)  # another optimizer: nothing
     assert synced == [True]
@@ -1239,11 +1230,11 @@ def test_face_gain_scales_each_pair_by_its_share_against_the_median():
     ref, rparams = _pairs(22)
     kw = dict(lr=1e-3, fused=False, bands=1, consensus=0.0, gauge=False, cautious=False)
     with pytest.raises(ValueError, match="face_gain_max"):
-        Keel(params, face_gain_max=0.5, **kw)
+        Keel5(params, face_gain_max=0.5, **kw)
     with pytest.raises(ValueError, match="face_gain_beta"):
-        Keel(params, face_gain_beta=1.0, **kw)
-    opt = Keel(params, pairs=pairs, face_gain=1.0, face_gain_max=2.0, face_gain_beta=0.0, **kw)
-    plain = Keel(rparams, pairs=ref, **kw)
+        Keel5(params, face_gain_beta=1.0, **kw)
+    opt = Keel5(params, pairs=pairs, face_gain=1.0, face_gain_max=2.0, face_gain_beta=0.0, **kw)
+    plain = Keel5(rparams, pairs=ref, **kw)
     grads = [torch.randn_like(t) for t in params]
     gains = (1.6, 1.0, 0.5)  # shares 0.8, 0.5, 0.2 against the median 0.5, the last clamped at 1 / 2
     for s in range(3):
@@ -1302,7 +1293,7 @@ def test_face_gain_on_without_a_report_leaves_training_bitwise():
 def test_face_gain_state_round_trips_and_is_dropped_without_it():
     pairs, params = _pairs(23)
     kw = dict(lr=1e-3, fused=False, bands=1, consensus=0.0)
-    opt = Keel(params, pairs=pairs, face_gain=1.0, face_gain_beta=0.0, **kw)
+    opt = Keel5(params, pairs=pairs, face_gain=1.0, face_gain_beta=0.0, **kw)
     grads = [torch.randn_like(t) for t in params]
     for s in range(2):
         opt.zero_grad(set_to_none=True)
@@ -1314,7 +1305,7 @@ def test_face_gain_state_round_trips_and_is_dropped_without_it():
     sd = opt.state_dict()
     for face_gain in (1.0, 0.0):
         pairs2, params2 = _pairs(23)
-        o2 = Keel(params2, pairs=pairs2, face_gain=face_gain, **kw)
+        o2 = Keel5(params2, pairs=pairs2, face_gain=face_gain, **kw)
         o2.load_state_dict(sd)
         for a, b in zip(params, params2):
             if face_gain > 0:
@@ -1323,7 +1314,7 @@ def test_face_gain_state_round_trips_and_is_dropped_without_it():
             else:
                 assert "face_gain" not in o2.state[b]
     _, params3 = _pairs(23)
-    o3 = Automagic4(params3, lr=1e-3, fused=False)
+    o3 = Automagic5(params3, lr=1e-3, fused=False)
     o3.load_state_dict(sd)
     for t, g in zip(params3, grads):
         t.grad = g.clone()
@@ -1351,7 +1342,7 @@ def test_the_trainer_installs_the_layout_taps_for_the_face_gain():
     model3, _, _ = _model(6)  # the face-and-body version the same
     me.race_parallel = False
     me.replicas = [(model3, None, None)]
-    Trainer._setup_alignment(me, _cfg(optimizer="keel_fb", keel_face_gain=1.0), [])
+    Trainer._setup_alignment(me, _cfg(optimizer="keel5_fb", keel_face_gain=1.0), [])
     assert isinstance(model3._rz_taps, A.Taps)
 
 
@@ -1364,13 +1355,13 @@ def test_magnitude_vote_weighs_each_gradient_by_its_size():
     g1 = torch.rand(16, 8) + 0.5
     g2 = torch.where(torch.rand(16, 8) < 0.5, -1.0, 1.0) * 1e-3 * g1  # a micro-batch with little to say: tiny,
     with pytest.raises(ValueError, match="consensus_mode"):  # random signs
-        Keel([p], lr=1e-4, fused=False, bands=1, consensus_mode="votes")
-    sign = Keel([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
+        Keel5([p], lr=1e-4, fused=False, bands=1, consensus_mode="votes")
+    sign = Keel5([p], lr=1e-4, fused=False, bands=1, consensus=0.5)
     _micro_batches(p, [g1, g2], sign)
     sign.gather()
     gs = sign._element_gain(p)
     sign.step()  # disarmed: its hook leaves the next optimizer's step on the same tensor alone
-    mag = Keel([p], lr=1e-4, fused=False, bands=1, consensus=0.5, consensus_mode="magnitude")
+    mag = Keel5([p], lr=1e-4, fused=False, bands=1, consensus=0.5, consensus_mode="magnitude")
     _micro_batches(p, [g1, g2], mag)
     assert torch.equal(mag._mag[p], g1.abs() + g2.abs()) and p not in mag._agree  # the sizes, until gather()
     mag.gather()
@@ -1407,12 +1398,12 @@ def test_magnitude_vote_in_the_replica_path_matches_the_hook():
     grads = [torch.randn(6, 5) for _ in range(3)]
     grads[1][2] = 0.0  # a row the second gradient says nothing about
     kw = dict(lr=1e-4, fused=False, bands=1, consensus=0.5, consensus_mode="magnitude")
-    ref = Keel([p], **kw)
+    ref = Keel5([p], **kw)
     _micro_batches(p, grads, ref)  # all three through the hook
     ref.gather()
     ref_ratio, ref_gate = ref._agree[p].clone(), ref._element_gain(p).clone()
     ref.step()  # disarmed: its hook leaves the next optimizer's step on the same tensor alone
-    opt = Keel([p], **kw)
+    opt = Keel5([p], **kw)
     _micro_batches(p, grads[:1], opt)  # the primary's micro-batch through the hook, the other two as replicas
     for g in grads[1:]:  # as reduce_grads does, before the gather (the step loop's order): the sums stay open
         g = opt.take_replica(p, g)
@@ -1424,7 +1415,7 @@ def test_magnitude_vote_in_the_replica_path_matches_the_hook():
     assert torch.allclose(opt._element_gain(p), ref_gate, rtol=1e-6, atol=1e-7)
     opt.step()
     # a reduce after the gather: the ratio is carried forward (the sum of sizes behind it recovered)
-    late = Keel([p], **kw)
+    late = Keel5([p], **kw)
     _micro_batches(p, grads[:1], late)
     late.gather()
     for g in grads[1:]:
@@ -1434,7 +1425,7 @@ def test_magnitude_vote_in_the_replica_path_matches_the_hook():
     late.step()
     # a replica's gradient for a tensor the primary never touched: one vote, 1 where it has a gradient, no gate
     q = torch.nn.Parameter(torch.randn(3))
-    o2 = Keel([q], **kw)
+    o2 = Keel5([q], **kw)
     o2.zero_grad()
     gq = torch.tensor([1.0, 0.0, -2.0])
     assert torch.equal(o2.take_replica(q, gq), gq) and torch.equal(o2._mag[q], gq.abs())
@@ -1507,8 +1498,8 @@ def test_face_and_body_gain_combines_the_two_shares():
     kw = dict(lr=1e-3, fused=False, bands=1, consensus=0.0, gauge=False, cautious=False, face_gain=1.0,
               face_gain_max=4.0, face_gain_beta=0.0)
     with pytest.raises(ValueError, match="body_weight"):
-        Keel(params, pairs=pairs, body_weight=-1, **kw)
-    opt = Keel(params, pairs=pairs, body_weight=1.0, **kw)
+        Keel5(params, pairs=pairs, body_weight=-1, **kw)
+    opt = Keel5(params, pairs=pairs, body_weight=1.0, **kw)
     grads = [torch.randn_like(t) for t in params]
 
     def step(reports):
@@ -1550,39 +1541,39 @@ def test_keel_fb_is_keel_with_the_body_share_and_the_magnitude_vote():
     from rulztrainer import race as R
     from rulztrainer.finetune import BYTES_PER_PARAM
 
-    assert "keel_fb" in OPTIMIZERS and "keel_fb" in AUTOMAGIC and KEEL == ("keel", "keel_fb", "keel3", "keel3_fb")
-    assert keel_consensus_mode("auto", "keel") == "sign" and keel_consensus_mode("auto", "keel_fb") == "magnitude"
-    assert keel_consensus_mode("sign", "keel_fb") == "sign" and keel_consensus_mode("Magnitude", "keel") == "magnitude"
+    assert "keel5_fb" in OPTIMIZERS and "keel5_fb" in AUTOMAGIC and KEEL == ("keel5", "keel5_fb", "keel3", "keel3_fb")
+    assert keel_consensus_mode("auto", "keel5") == "sign" and keel_consensus_mode("auto", "keel5_fb") == "magnitude"
+    assert keel_consensus_mode("sign", "keel5_fb") == "sign" and keel_consensus_mode("Magnitude", "keel5") == "magnitude"
     with pytest.raises(ValueError, match="keel_consensus_mode"):
         _cfg(keel_consensus_mode="votes").validate()
     with pytest.raises(ValueError, match="keel_body_weight"):
-        _cfg(optimizer="keel_fb", keel_body_weight=-0.5).validate()
-    _cfg(optimizer="keel_fb", keel_band_weights="subject", keel_consensus_mode="magnitude").validate()
+        _cfg(optimizer="keel5_fb", keel_body_weight=-0.5).validate()
+    _cfg(optimizer="keel5_fb", keel_band_weights="subject", keel_consensus_mode="magnitude").validate()
     # the person masks are wanted by keel_fb's gain alone
-    fb = _cfg(optimizer="keel_fb", keel_face_gain=1.0)
+    fb = _cfg(optimizer="keel5_fb", keel_face_gain=1.0)
     assert fb.wants_person_masks() and fb.wants_regions()
-    assert not _cfg(optimizer="keel_fb").wants_person_masks()  # the gain is off
-    assert not _cfg(optimizer="keel_fb", keel_face_gain=1.0, keel_body_weight=0).wants_person_masks()
+    assert not _cfg(optimizer="keel5_fb").wants_person_masks()  # the gain is off
+    assert not _cfg(optimizer="keel5_fb", keel_face_gain=1.0, keel_body_weight=0).wants_person_masks()
     assert _cfg(keel_face_gain=1.0).wants_regions() and not _cfg(keel_face_gain=1.0).wants_person_masks()  # plain
     assert {"keel_consensus_mode", "keel_body_weight"} <= set(R.RACE_KEYS["LR & optimizer"])
-    assert BYTES_PER_PARAM["keel_fb"] == BYTES_PER_PARAM["keel"]
+    assert BYTES_PER_PARAM["keel5_fb"] == BYTES_PER_PARAM["keel5"]
     import webui
 
     assert {"keel_consensus_mode", "keel_body_weight"} <= set(webui.RACE_LABELS)
     TrainConfig(race=True, probe_every=10, face_refs=["ref.png"], steps=60, race_configs=[
-        {"name": "a", "optimizer": "keel"}, {"name": "b", "optimizer": "keel_fb"},
-        {"name": "c", "optimizer": "keel_fb", "keel_consensus_mode": "sign", "keel_body_weight": 0.5}]).validate()
+        {"name": "a", "optimizer": "keel5"}, {"name": "b", "optimizer": "keel5_fb"},
+        {"name": "c", "optimizer": "keel5_fb", "keel_consensus_mode": "sign", "keel_body_weight": 0.5}]).validate()
     # build_optimizer: one class, the vote and the body weight resolved per name
     model, injected, params = _model(34)
     pairs = lora_mod.lora_pairs(injected)
-    fbo = build_optimizer(_cfg(optimizer="keel_fb", keel_face_gain=1.0), params, pairs=pairs)
-    assert isinstance(fbo, Keel) and fbo.consensus_mode == "magnitude" and fbo.body_weight == 1.0
+    fbo = build_optimizer(_cfg(optimizer="keel5_fb", keel_face_gain=1.0), params, pairs=pairs)
+    assert isinstance(fbo, Keel5) and fbo.consensus_mode == "magnitude" and fbo.body_weight == 1.0
     plain = build_optimizer(_cfg(keel_face_gain=1.0, keel_body_weight=2.0), params, pairs=pairs)
     assert plain.consensus_mode == "sign" and plain.body_weight == 0.0  # keel_body_weight is keel_fb's
-    forced = build_optimizer(_cfg(optimizer="keel_fb", keel_consensus_mode="sign", keel_body_weight=0.5), params,
+    forced = build_optimizer(_cfg(optimizer="keel5_fb", keel_consensus_mode="sign", keel_body_weight=0.5), params,
                              pairs=pairs)
     assert forced.consensus_mode == "sign" and forced.body_weight == 0.5
-    assert pairs_sigma(_cfg(optimizer="keel_fb")) and not pairs_sigma(_cfg(optimizer="automagic4"))
+    assert pairs_sigma(_cfg(optimizer="keel5_fb")) and not pairs_sigma(_cfg(optimizer="automagic5"))
     # a trained keel state resumes under keel_fb and back (one class)
     for i in range(3):
         _step(model, params, plain, i, sigma=0.3)
@@ -1594,11 +1585,11 @@ def test_keel_fb_is_keel_with_the_body_share_and_the_magnitude_vote():
     assert all(torch.isfinite(t).all() for t in params)
 
 
-def test_keel_fb_with_its_switches_off_is_automagic4_bitwise():
+def test_keel_fb_with_its_switches_off_is_automagic5_bitwise():
     ma, _, pa = _model(35)
     mb, injb, pb = _model(35)
-    oa = build_optimizer(_cfg(optimizer="automagic4"), pa)
-    ob = build_optimizer(_cfg(optimizer="keel_fb", keel_gauge=False, keel_bands=1), pb,
+    oa = build_optimizer(_cfg(optimizer="automagic5"), pa)
+    ob = build_optimizer(_cfg(optimizer="keel5_fb", keel_gauge=False, keel_bands=1), pb,
                          pairs=lora_mod.lora_pairs(injb))
     assert ob.consensus_mode == "magnitude" and ob.consensus == 0.0 and ob.body_weight == 1.0
     for i in range(4):
@@ -1607,7 +1598,7 @@ def test_keel_fb_with_its_switches_off_is_automagic4_bitwise():
 
 
 
-# ---------------------------------------------------------------- Keel on Automagic 3 (keel3, keel3_fb)
+# ---------------------------------------------------------------- Keel5 on Automagic 3 (keel3, keel3_fb)
 
 
 def test_keel3_with_its_switches_off_is_automagic3_bitwise():
@@ -1622,7 +1613,7 @@ def test_keel3_with_its_switches_off_is_automagic3_bitwise():
     oc = build_optimizer(_cfg(optimizer="keel3_fb", keel_gauge=False, keel_bands=1), pc,
                          pairs=lora_mod.lora_pairs(injc))
     assert isinstance(ob, Keel3) and isinstance(oc, Keel3) and isinstance(oa, Automagic3)
-    assert not isinstance(oa, Keel3) and not isinstance(ob, Keel) and not hasattr(ob, "sensitivity_quantile")
+    assert not isinstance(oa, Keel3) and not isinstance(ob, Keel5) and not hasattr(ob, "sensitivity_quantile")
     assert ob.consensus_mode == "sign" and oc.consensus_mode == "magnitude" and oc.body_weight == 1.0
     assert len(ob._hook_handles) == len(pb)
     for i in range(8):
@@ -1766,8 +1757,8 @@ def test_keel3_lookahead_pulls_and_the_state_round_trips(tmp_path):
         assert torch.equal(ob.state[b]["band_ms"], opt.state[a]["band_ms"])
     _step(mb, pb, ob, 7, sigma=0.3)
     assert all(torch.isfinite(p).all() for p in pb)
-    # a keel3 state resumes under automagic3, automagic4 and keel, and an automagic3 state under keel3
-    for name in ("automagic3", "automagic4", "keel"):
+    # a keel3 state resumes under automagic3, automagic5 and keel5, and an automagic3 state under keel3
+    for name in ("automagic3", "automagic5", "keel5"):
         m, inj, p = _model(42)
         o = build_optimizer(_cfg(optimizer=name), p, pairs=lora_mod.lora_pairs(inj))
         o.load_state_dict(saved)
@@ -1781,15 +1772,21 @@ def test_keel3_lookahead_pulls_and_the_state_round_trips(tmp_path):
     o4.load_state_dict(o3.state_dict())
     assert abs(current_lr(o4, None) - current_lr(o3, None)) < 1e-6 * current_lr(o3, None)
     _step(m3, p3, o4, 9, sigma=0.3)
-    # a keel (Automagic 4) state under keel3 drops its sensitivity reference, which keel3 would never update
+    # a keel5 state under keel3 and back: the shared parts carry over, each base's own state starts fresh
     mk, injk, pk = _model(42)
-    ok = build_optimizer(_cfg(optimizer="keel"), pk, pairs=lora_mod.lora_pairs(injk))
+    ok = build_optimizer(_cfg(optimizer="keel5"), pk, pairs=lora_mod.lora_pairs(injk))
     for s in range(3):
         _step(mk, pk, ok, s, sigma=0.3)
-    assert any("sens_ref" in st for st in ok.state.values())
+    assert any("recent_move" in st for st in ok.state.values())
     o5 = build_optimizer(cfg, pk, pairs=lora_mod.lora_pairs(injk))
     o5.load_state_dict(ok.state_dict())
-    assert not any("sens_ref" in st for st in o5.state.values())
+    assert abs(current_lr(o5, None) - current_lr(ok, None)) < 0.5 * current_lr(ok, None)
+    _step(mk, pk, o5, 4, sigma=0.3)
+    assert all(torch.isfinite(t).all() for t in pk)
+    ok.load_state_dict(o5.state_dict())
+    assert not any("sign_history" in st for st in ok.state.values())
+    _step(mk, pk, ok, 5, sigma=0.3)
+    assert all(torch.isfinite(t).all() for t in pk)
 
 
 def test_keel3_late_joining_parameter_starts_at_the_groups_lr():
@@ -1820,7 +1817,7 @@ def test_keel3_config_and_trainer_wiring():
         assert name in OPTIMIZERS and name in AUTOMAGIC and name in KEEL
         _cfg(optimizer=name).validate()
         assert pairs_sigma(_cfg(optimizer=name))
-        assert optimizer_state_bytes(name, 8, True) == optimizer_state_bytes("keel", 8, True) == 5.0
+        assert optimizer_state_bytes(name, 8, True) == optimizer_state_bytes("keel5", 8, True) == 5.0
     assert keel_consensus_mode("auto", "keel3") == "sign" and keel_consensus_mode("auto", "keel3_fb") == "magnitude"
     assert BYTES_PER_PARAM["keel3"] == BYTES_PER_PARAM["keel3_fb"] == BYTES_PER_PARAM["automagic3"]
     with pytest.raises(ValueError, match="keel_body_weight"):
@@ -1831,18 +1828,17 @@ def test_keel3_config_and_trainer_wiring():
     assert _cfg(optimizer="keel3", keel_face_gain=1.0).wants_regions()
     assert not _cfg(optimizer="keel3", keel_face_gain=1.0).wants_person_masks()
     TrainConfig(race=True, probe_every=10, face_refs=["ref.png"], steps=60, race_configs=[
-        {"name": "a", "optimizer": "keel"}, {"name": "b", "optimizer": "keel3"},
+        {"name": "a", "optimizer": "keel5"}, {"name": "b", "optimizer": "keel3"},
         {"name": "c", "optimizer": "keel3_fb", "keel_consensus_mode": "sign"}]).validate()
     assert "optimizer" in R.RACE_KEYS["LR & optimizer"]
-    # build_optimizer: the class and the settings resolved per name; Automagic 4's settings never reach it
+    # build_optimizer: the class and the settings resolved per name
     model, injected, params = _model(43)
     pairs = lora_mod.lora_pairs(injected)
-    fbo = build_optimizer(_cfg(optimizer="keel3_fb", keel_face_gain=1.0, automagic_vote="extremes",
-                               automagic_max_lr_change=0.2), params, pairs=pairs)
+    fbo = build_optimizer(_cfg(optimizer="keel3_fb", keel_face_gain=1.0), params, pairs=pairs)
     assert isinstance(fbo, Keel3) and fbo.consensus_mode == "magnitude" and fbo.body_weight == 1.0
     plain = build_optimizer(_cfg(optimizer="keel3", keel_face_gain=1.0, keel_body_weight=2.0), params, pairs=pairs)
     assert isinstance(plain, Keel3) and plain.consensus_mode == "sign" and plain.body_weight == 0.0
-    assert not hasattr(plain, "max_vote") and not hasattr(plain, "vote") and not isinstance(plain, Automagic4)
+    assert not hasattr(plain, "max_vote") and not hasattr(plain, "vote") and not isinstance(plain, Automagic5)
     for i in range(3):
         _step(model, params, plain, i, sigma=0.3)
     fbo.load_state_dict(plain.state_dict())
@@ -1853,12 +1849,12 @@ def test_keel3_config_and_trainer_wiring():
 
 
 def _locked_keel(cls, lock=True, seed=151):
-    """A Keel whose lookahead has pulled once with Pull to lr 5e-5 (locked when `lock`), on two parameters."""
+    """A Keel5 whose lookahead has pulled once with Pull to lr 5e-5 (locked when `lock`), on two parameters."""
     torch.manual_seed(seed)
     p = torch.nn.Parameter(torch.randn(4, 4))
     q = torch.nn.Parameter(torch.randn(3))
     opt = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
-              polarity_history=4, lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
+              **_history(cls), lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
               lookahead_lr_to=5e-5, lookahead_lock=lock, lookahead_grace=0)
     for _ in range(2):
         opt.zero_grad()
@@ -1870,7 +1866,7 @@ def _locked_keel(cls, lock=True, seed=151):
     return opt, p, q
 
 
-@pytest.mark.parametrize("cls", [Keel, Keel3])
+@pytest.mark.parametrize("cls", [Keel5, Keel3])
 def test_reset_at_max_leaves_a_locked_group_alone(cls):
     from rulztrainer.trainer import reset_lr_at_ceiling
 
@@ -1882,7 +1878,7 @@ def test_reset_at_max_leaves_a_locked_group_alone(cls):
         assert float(opt.state[t]["lr"]) == pytest.approx(5e-5)
 
 
-@pytest.mark.parametrize("cls", [Keel, Keel3])
+@pytest.mark.parametrize("cls", [Keel5, Keel3])
 def test_a_relay_carries_the_lock_and_drops_a_stale_one(cls):
     from types import SimpleNamespace
 
@@ -1890,7 +1886,7 @@ def test_a_relay_carries_the_lock_and_drops_a_stale_one(cls):
 
     win, p, q = _locked_keel(cls)
     fol = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
-              polarity_history=4, lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
+              **_history(cls), lookahead=True, lookahead_pullback=0.5, lookahead_lr=0.7,
               lookahead_lr_to=5e-5, lookahead_lock=True, lookahead_grace=0)
     w = SimpleNamespace(name="win", weights={}, state={"optimizer": win}, offloaded=[])
     f = SimpleNamespace(name="fol", weights={}, state={"optimizer": fol}, offloaded=[])
@@ -1907,7 +1903,7 @@ def test_a_relay_carries_the_lock_and_drops_a_stale_one(cls):
     w2 = SimpleNamespace(name="win2", weights={}, state={"optimizer": fresh}, offloaded=[])
     fresh_params = fresh.param_groups[0]["params"]
     fol2 = cls(fresh_params, lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
-               polarity_history=4, lookahead=True, lookahead_lr_to=5e-5, lookahead_lock=True, lookahead_grace=0)
+               **_history(cls), lookahead=True, lookahead_lr_to=5e-5, lookahead_lock=True, lookahead_grace=0)
     fol2.param_groups[0]["max_lr"] = 5e-5  # as if the follower had locked in an earlier round
     f2 = SimpleNamespace(name="fol2", weights={}, state={"optimizer": fol2}, offloaded=[])
     follow_leader(w2, f2)
@@ -1915,12 +1911,12 @@ def test_a_relay_carries_the_lock_and_drops_a_stale_one(cls):
     assert not any("locked_max_lr" in st for st in fol2.state.values())
 
 
-@pytest.mark.parametrize("cls", [Keel, Keel3])
+@pytest.mark.parametrize("cls", [Keel5, Keel3])
 def test_a_saved_lock_is_dropped_when_the_lock_is_switched_off_for_the_resume(cls):
     opt, p, q = _locked_keel(cls)
     sd = opt.state_dict()
     off = cls([p, q], lr=5e-4, min_lr=1e-5, max_lr=1e-3, fused=False, bands=1, consensus=0.0,
-              polarity_history=4, lookahead=True, lookahead_lr_to=5e-5, lookahead_lock=False, lookahead_grace=0)
+              **_history(cls), lookahead=True, lookahead_lr_to=5e-5, lookahead_lock=False, lookahead_grace=0)
     off.load_state_dict(sd)
     assert off.param_groups[0]["max_lr"] == pytest.approx(1e-3)
     assert not any("locked_max_lr" in st for st in off.state.values())

@@ -28,16 +28,16 @@ def _params():
 
 
 def test_floor_reaches_every_self_tuning_optimizer():
-    for name in ("automagic3", "automagic4", "keel"):
+    for name in ("automagic3", "automagic5", "keel5"):
         cfg = TrainConfig(optimizer=name, learning_rate=1e-4)
         opt = build_optimizer(cfg, _params())
         assert opt.param_groups[0]["min_lr"] == 2e-5, name
 
 
-def test_automagic4_warns(caplog):
-    with caplog.at_level(logging.WARNING, logger="rulztrainer"):
-        build_optimizer(TrainConfig(optimizer="automagic4"), _params())
-    assert any("automagic4 is unstable" in r.getMessage() for r in caplog.records)
+def test_automagic5_says_it_is_experimental(caplog):
+    with caplog.at_level(logging.INFO, logger="rulztrainer"):
+        build_optimizer(TrainConfig(optimizer="automagic5"), _params())
+    assert any("automagic5 is experimental upstream" in r.getMessage() for r in caplog.records)
 
 
 def test_lr_at_floor():

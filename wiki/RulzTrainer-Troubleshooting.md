@@ -163,10 +163,9 @@ Usually an old text cache or the wrong sampler settings for a turbo LoRA.
   now stops the run with an error.
 - Check that the sample VAE matches the model (MOSS-Image uses the Flux2 "small" VAE).
 - With ai-toolkit's Automagic 4 the learning rate climbs 1.6% a step on a noisy loss (doubling every 44 to 100 steps)
-  and the LoRA turns to noise after a few hundred steps (ai-toolkit issues #1084 and #1091). RulZ AI Trainer's
-  `automagic4` (v2.15.0) has a fixed controller; if you train MiniMax H3 or FLUX Klein in ai-toolkit, copy
-  `rulztrainer/optimizers/automagic4.py` over its `toolkit/optimizers/automagic4.py` (see the README). Capping
-  ai-toolkit's `max_lr` at the start rate stops the noise but under-trains (issue #1084).
+  and the LoRA turns to noise after a few hundred steps (ai-toolkit issues #1084 and #1091). ostris has since taken
+  Automagic 4 out of ai-toolkit's UI, and RulZ AI Trainer removed its own `automagic4` in 4.154.0: a config naming it
+  loads as `automagic5`, ai-toolkit's newer Automagic 5 (experimental, not yet run on a real model here).
 - Look at the Monitor's **Gradient norm** chart (since 2.26.0). A norm that climbs steadily, sits above the dashed clip
   line on most steps, or shows "not finite" means the learning rate is too high for this run; lower it or keep
   **Max grad norm** on.

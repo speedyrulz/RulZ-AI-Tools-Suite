@@ -325,10 +325,10 @@ The quantized layers' backward is a race key too (`nvfp4_backward=fp4`, `int8_ba
 FP4 backward beside the exact bf16 run, plus a bf16 row with its own seed for the seed spread, shows whether FP4 keeps
 the likeness on your photos (it is about 9% faster per step on Krea 2 nvfp4 on an RTX 50 card).
 
-The optimizer and every Keel setting are race keys too (`optimizer=keel`, `optimizer=keel_fb`,
+The optimizer and every Keel setting are race keys too (`optimizer=keel5`, `optimizer=keel5_fb`,
 `keel_band_weights=identity`, `keel_consensus=0`, `keel_consensus_mode=magnitude`, `keel_lookahead=true`,
-`keel_face_gain=1`, `keel_body_weight=1`): Keel against Automagic 4 and AdamW 8-bit, then its switches one at a
-time, then `keel` against `keel_fb`, shows which of them help the likeness on your photos; `docs/keel-optimizer.md`
+`keel_face_gain=1`, `keel_body_weight=1`): Keel against Automagic 5 and AdamW 8-bit, then its switches one at a
+time, then `keel5` against `keel5_fb`, shows which of them help the likeness on your photos; `docs/keel-optimizer.md`
 lists those races.
 
 </details>
@@ -456,13 +456,15 @@ Settings that help the LoRA learn the person rather than the background: more we
   stretches; see [Element boost](RulzTrainer-Training-options#element-boost-4320).
 - **Automatic face and bust crops** add close-ups of every image with a face.
 - **Weight average (`lora_ema`)** makes checkpoints and probes use a smoothed copy of the LoRA.
-- **Keel optimizer** (`optimizer: keel`, v2.22.0) is Automagic 4 with identity mechanisms built in: a LoRA gauge
+- **Keel optimizer** (`optimizer: keel5`, 4.154.0) is Automagic 5 with identity mechanisms built in: a LoRA gauge
   preconditioner, a cautious mask, noise bands, a cross-photo consensus gate, a probe-gated lookahead and a face-token
-  gain; see [Training options](RulzTrainer-Training-options). On one small Krea 2 set it repeated a face gain on two seeds, but not a body gain.
-- **Keel (face + body)** (`optimizer: keel_fb`, v2.23.0) is the same optimizer with the body treated as the face's
+  gain; see [Training options](RulzTrainer-Training-options). It has never run on a real model. The first Keel
+  (`keel`, v2.22.0, on Automagic 4, removed in 4.154.0) repeated a face gain on two seeds of one small Krea 2 set, but
+  not a body gain.
+- **Keel (face + body)** (`optimizer: keel5_fb`; `keel_fb` since v2.23.0) is the same optimizer with the body treated as the face's
   equal: the photos' consensus vote counts each gradient by its size, so a full-body photo outweighs a face close-up
   on the body's weights, and the token gain adds a body share next to the face's (it needs person masks). With the
-  gain off, the default, it differs from Keel by the vote alone. It tied `keel` on one seed of one set.
+  gain off, the default, it differs from Keel by the vote alone. The first version tied `keel` on one seed of one set.
 - **OFT** is the one confirmed likeness gain in RulZ AI Trainer's tests so far: 14 to 15 points over its own base rows on
   two seeds of one small Krea 2 set, on face and body. Check its copy score. **DoRA** showed a small gap on one seed. See
   [Training options](RulzTrainer-Training-options) and the [results](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulzTrainer/docs/experimental-test-results.md).

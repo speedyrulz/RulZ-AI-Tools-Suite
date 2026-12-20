@@ -40,7 +40,7 @@ def test_not_for_finetune_or_other_networks():
         assert alpha_lr_note(c) is None
 
 
-@pytest.mark.parametrize("name", ["automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb"])
+@pytest.mark.parametrize("name", ["automagic3", "automagic5", "keel5", "keel5_fb", "keel3", "keel3_fb"])
 def test_self_setting_optimizers_get_no_number(name):
     c = cfg(optimizer=name, lora_rank=16, lora_alpha=1.0, learning_rate=3e-4)
     assert lr_at_alpha_rank(c) is None
@@ -51,7 +51,7 @@ def test_self_setting_optimizers_get_no_number(name):
 
 
 def test_isolation_swaps_automagic_for_adamw_so_the_number_applies():
-    c = cfg(optimizer="keel", isolation=True, dop_weight=1.0, lora_rank=16, lora_alpha=8.0, learning_rate=1e-4)
+    c = cfg(optimizer="keel5", isolation=True, dop_weight=1.0, lora_rank=16, lora_alpha=8.0, learning_rate=1e-4)
     assert lr_at_alpha_rank(c) == pytest.approx(5e-5)
 
 
@@ -103,14 +103,14 @@ def test_run_report_network_line():
     base = {"network_type": "lora", "lora_rank": 16, "lora_alpha": 1.0, "learning_rate": 3e-4, "optimizer": "adamw8bit"}
     assert runreport._network(base) == "LoRA, rank 16 (alpha 1; acts like lr 1.9e-05 at alpha = rank)"
     assert runreport._network({**base, "lora_alpha": 16.0}) == "LoRA, rank 16 (alpha 16)"
-    assert runreport._network({**base, "optimizer": "keel"}) == "LoRA, rank 16 (alpha 1)"
+    assert runreport._network({**base, "optimizer": "keel5"}) == "LoRA, rank 16 (alpha 1)"
     assert alpha_equivalent_text({**base, "network_type": "lokr"}) == ""
     assert alpha_equivalent_text({}) == ""
 
 
 def test_isolation_uses_adamws_rate():
     # isolation trains a Keel pick with AdamW at 2e-4 when its own lr is not AdamW-sized: the equivalent follows it
-    c = cfg(optimizer="keel", isolation=True, dop_weight=2.0, learning_rate=1e-6, lora_rank=16, lora_alpha=8.0)
+    c = cfg(optimizer="keel5", isolation=True, dop_weight=2.0, learning_rate=1e-6, lora_rank=16, lora_alpha=8.0)
     from rulztrainer.config import lr_at_alpha_rank
 
     assert lr_at_alpha_rank(c) == pytest.approx(1e-4)
@@ -119,7 +119,7 @@ def test_isolation_uses_adamws_rate():
 
 
 def test_saved_config_without_dop_weight_uses_the_default():
-    saved = {"optimizer": "keel", "isolation": True, "lora_rank": 16, "lora_alpha": 8, "learning_rate": 1e-6}
+    saved = {"optimizer": "keel5", "isolation": True, "lora_rank": 16, "lora_alpha": 8, "learning_rate": 1e-6}
     assert alpha_equivalent_text(saved) == "acts like lr 1.0e-04 at alpha = rank"
     assert alpha_equivalent_text({**saved, "dop_weight": 0}) == ""  # no DOP: Keel sets its own rate
 
@@ -154,7 +154,7 @@ def test_scale_also_lowers_the_rate_when_alpha_is_above_rank():
 
 
 @pytest.mark.parametrize("kw", [
-    dict(optimizer="automagic3"), dict(optimizer="automagic4"), dict(optimizer="keel"), dict(optimizer="keel_fb"),
+    dict(optimizer="automagic3"), dict(optimizer="automagic5"), dict(optimizer="keel5"), dict(optimizer="keel5_fb"),
     dict(optimizer="keel3"), dict(optimizer="keel3_fb"), dict(optimizer="hull", hull_rho=2e-4),
     dict(finetune=True), dict(network_type="lokr"), dict(network_type="oft"), dict(lora_alpha=16.0),
 ])
@@ -169,12 +169,12 @@ def test_scale_does_nothing_where_it_does_not_apply(kw):
 
 def test_scale_applies_after_the_isolation_swap_not_before():
     # Keel under isolation trains AdamW at 1e-4; x16 = 1.6e-3 is above effective_optimizer's 1e-3 limit but is kept
-    c = cfg(optimizer="keel", isolation=True, dop_weight=1.0, learning_rate=1e-4, lora_rank=16, lora_alpha=1.0,
+    c = cfg(optimizer="keel5", isolation=True, dop_weight=1.0, learning_rate=1e-4, lora_rank=16, lora_alpha=1.0,
             lr_alpha_scale=True)
     name, lr, wd = trained_optimizer(c)
     assert name == "adamw" and lr == pytest.approx(1.6e-3) and wd == pytest.approx(6.25e-4)
     # an out-of-range pick falls back to 2e-4 first, then scales
-    c2 = cfg(optimizer="keel", isolation=True, dop_weight=1.0, learning_rate=1e-6, lora_rank=16, lora_alpha=1.0,
+    c2 = cfg(optimizer="keel5", isolation=True, dop_weight=1.0, learning_rate=1e-6, lora_rank=16, lora_alpha=1.0,
              lr_alpha_scale=True)
     assert trained_optimizer(c2)[1] == pytest.approx(3.2e-3)
     assert lr_at_alpha_rank(c2) == pytest.approx(2e-4)
@@ -183,7 +183,7 @@ def test_scale_applies_after_the_isolation_swap_not_before():
 def test_scale_reason_texts():
     assert alpha_scale_reason(cfg(lora_rank=16, lora_alpha=1.0)) == ""
     assert "Alpha equals rank" in alpha_scale_reason(cfg(lora_rank=16, lora_alpha=16.0))
-    assert "sets its own rate" in alpha_scale_reason(cfg(optimizer="keel", lora_rank=16, lora_alpha=1.0))
+    assert "sets its own rate" in alpha_scale_reason(cfg(optimizer="keel5", lora_rank=16, lora_alpha=1.0))
     assert "plain LoRA" in alpha_scale_reason(cfg(network_type="oft", lora_rank=16, lora_alpha=1.0))
 
 
@@ -201,7 +201,7 @@ def test_scaled_note_text():
 
 
 def test_note_when_on_but_not_applicable():
-    text, warn = alpha_lr_note(cfg(optimizer="keel", lora_rank=16, lora_alpha=1.0, lr_alpha_scale=True))
+    text, warn = alpha_lr_note(cfg(optimizer="keel5", lora_rank=16, lora_alpha=1.0, lr_alpha_scale=True))
     assert "sets its own rate" in text and "Scale LR to alpha = rank does nothing here" in text and not warn
     text, _ = alpha_lr_note(cfg(lora_rank=16, lora_alpha=16.0, lr_alpha_scale=True))
     assert text == "Scale LR to alpha = rank does nothing: alpha equals rank."
@@ -217,7 +217,7 @@ def test_saved_dicts():
     on = {**base, "lr_alpha_scale": True}
     assert alpha_equivalent_text(on) == "acts like lr 1.0e-04 at alpha = rank"
     assert alpha_trained_text(on) == "trains at 1.6e-03 (scaled x16 to alpha = rank)"
-    assert alpha_trained_text({**on, "optimizer": "keel"}) == ""
+    assert alpha_trained_text({**on, "optimizer": "keel5"}) == ""
     assert runreport._learning_rate(on) == "0.0001; trains at 1.6e-03 (scaled x16 to alpha = rank)"
     assert runreport._learning_rate(base) == "0.0001"
 
@@ -277,7 +277,7 @@ def test_trainer_off_builds_the_entered_rate():
 
 
 def test_trainer_isolation_keel_pick_trains_adamw_at_the_scaled_rate():
-    c = cfg(optimizer="keel", isolation=True, dop_weight=1.0, learning_rate=1e-4, weight_decay=0.01, lora_rank=4,
+    c = cfg(optimizer="keel5", isolation=True, dop_weight=1.0, learning_rate=1e-4, weight_decay=0.01, lora_rank=4,
             lora_alpha=1.0, lr_alpha_scale=True)
     opt, _ = _build(c)
     g, = opt.param_groups

@@ -93,7 +93,7 @@
     "options": {
      "background_kept": ["all"],
      "model_file_quant": ["bf16", "fp8"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["fp8_scaled", "bf16", "fp4_mixed"]
     },
     "snapshot": {
@@ -208,7 +208,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -248,7 +248,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -340,7 +340,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -429,7 +429,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -700,7 +700,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -732,7 +732,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -1652,7 +1652,7 @@
     "options": {
      "background_kept": ["all"],
      "model_file_quant": ["bf16", "fp8"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["fp8_scaled", "bf16", "fp4_mixed"]
     },
     "snapshot": {
@@ -2338,7 +2338,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -2443,7 +2443,7 @@
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_path": "black-forest-labs/FLUX.2-klein-base-4B",
-     "optimizer": "keel"
+     "optimizer": "keel5"
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
     "family_limited": ["mgit_feature_cutoff", "mgit_feature_weight", "mgit_first_step_chance", "mgit_temperature", "mgit_temperature_end", "probe_frames", "sample_frames", "sample_shift", "sample_skip_layer", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks", "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant"],
@@ -2457,14 +2457,14 @@
      "text_encoder_file_quant": null,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
-    "step": "load model_path=black-forest-labs/FLUX.2-klein-base-4B, optimizer=keel"
+    "step": "load model_path=black-forest-labs/FLUX.2-klein-base-4B, optimizer=keel5"
    },
    {
     "cfg": {
      "dataset_dir": "datasets/my_dataset",
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_path": "Tongyi-MAI/Z-Image",
-     "optimizer": "keel",
+     "optimizer": "keel5",
      "text_encoder_file_quant": "bf16"
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
@@ -2566,7 +2566,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_path": "circlestone-labs/Anima",
@@ -2819,7 +2819,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -2845,7 +2845,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -2871,7 +2871,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -2898,7 +2898,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -2927,7 +2927,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -2952,7 +2952,7 @@
     "options": {
      "background_kept": ["all"],
      "model_file_quant": ["bf16", "fp8"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["fp8_scaled", "bf16", "fp4_mixed"]
     },
     "snapshot": {
@@ -2987,7 +2987,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_path": "Lightricks/LTX-2.3",
@@ -3022,7 +3022,7 @@
     "notices": [["warning", "LTX-2.5 reads Hugging Face only: the model source was moved from single files to Hugging Face"]],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -3062,7 +3062,7 @@
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "proj"],
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
-     "optimizer": "keel"
+     "optimizer": "keel5"
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
     "enabled": ["sdxl_prediction", "sdxl_zero_terminal_snr"],
@@ -3076,7 +3076,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -3086,7 +3086,7 @@
      "target_proj": true,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
-    "step": "load finetune=True, keel_face_gain=0.5, model_path=stabilityai/stable-diffusion-xl-base-1.0, optimizer=keel"
+    "step": "load finetune=True, keel_face_gain=0.5, model_path=stabilityai/stable-diffusion-xl-base-1.0, optimizer=keel5"
    },
    {
     "cfg": {
@@ -3094,7 +3094,7 @@
      "datasets": [{"path": "datasets/my_dataset", "repeats": 1, "resolutions": []}],
      "model_file_quant": "fp8_scaled",
      "model_path": "black-forest-labs/FLUX.2-klein-9B",
-     "optimizer": "keel",
+     "optimizer": "keel5",
      "text_encoder_file_quant": "fp8_scaled"
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
@@ -3124,7 +3124,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -3158,7 +3158,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -3226,7 +3226,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -3270,7 +3270,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -3300,7 +3300,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -3342,7 +3342,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "Custom path / repo id",
@@ -3383,7 +3383,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "Custom path / repo id",
@@ -3433,7 +3433,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_path": "my/krea-2-finetune",
@@ -3828,7 +3828,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -3858,7 +3858,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -4377,7 +4377,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4421,7 +4421,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4436,7 +4436,7 @@
     "cfg": {
      "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "proj"],
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
-     "optimizer": "keel",
+     "optimizer": "keel5",
      "sample_steps": 8
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
@@ -4450,7 +4450,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4460,13 +4460,13 @@
      "target_proj": true,
      "wizard_cfg_path": "configs/my_lora.yaml"
     },
-    "step": "optimizer=keel"
+    "step": "optimizer=keel5"
    },
    {
     "cfg": {
      "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "proj"],
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
-     "optimizer": "keel",
+     "optimizer": "keel5",
      "sample_steps": 6
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
@@ -4480,7 +4480,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4496,7 +4496,7 @@
     "cfg": {
      "model_file_quant": "fp8_scaled",
      "model_path": "black-forest-labs/FLUX.2-klein-9B",
-     "optimizer": "keel",
+     "optimizer": "keel5",
      "sample_steps": 6,
      "text_encoder_file_quant": "fp8_scaled"
     },
@@ -4517,7 +4517,7 @@
      "keel_face_gain": 0.5,
      "model_file_quant": "fp8_scaled",
      "model_path": "black-forest-labs/FLUX.2-klein-9B",
-     "optimizer": "keel",
+     "optimizer": "keel5",
      "sample_steps": 6,
      "text_encoder_file_quant": "fp8_scaled"
     },
@@ -4537,7 +4537,7 @@
     "cfg": {
      "lora_targets": ["q", "k", "v", "o", "ffn_up_gate", "ffn_down", "proj"],
      "model_path": "stabilityai/stable-diffusion-xl-base-1.0",
-     "optimizer": "keel",
+     "optimizer": "keel5",
      "sample_steps": 6
     },
     "disabled": ["lr_cycles", "lr_min_factor", "lr_scheduler", "warmup_fraction", "warmup_steps"],
@@ -4552,7 +4552,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4580,7 +4580,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4613,7 +4613,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4728,7 +4728,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -4805,7 +4805,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5183,7 +5183,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5210,7 +5210,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5234,7 +5234,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5257,7 +5257,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5282,7 +5282,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5309,7 +5309,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5335,7 +5335,7 @@
     "options": {
      "background_kept": ["all"],
      "model_file_quant": ["bf16", "fp8"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["fp8_scaled", "bf16", "fp4_mixed"]
     },
     "snapshot": {
@@ -5368,7 +5368,7 @@
     "options": {
      "background_kept": ["all"],
      "model_file_quant": ["bf16", "fp8"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["fp8_scaled", "bf16", "fp4_mixed"]
     },
     "snapshot": {
@@ -5402,7 +5402,7 @@
     "options": {
      "background_kept": ["all"],
      "model_file_quant": ["bf16", "fp8"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["fp8_scaled", "bf16", "fp4_mixed"]
     },
     "snapshot": {
@@ -5436,7 +5436,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -5471,7 +5471,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -5503,7 +5503,7 @@
     "limited_enabled": ["optimizer"],
     "options": {
      "background_kept": ["all"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"]
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"]
     },
     "snapshot": {
      "model_preset": "LTX-2.5",
@@ -5538,7 +5538,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -5568,7 +5568,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -5600,7 +5600,7 @@
      "loss_weighting": ["none", "min_snr"],
      "multi_gpu": ["off", "data_parallel"],
      "network_type": ["lora", "psoft", "hra"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "sample_lora_mode": ["auto", "none"],
      "sample_model_quant": ["auto", "none", "int8", "int8_convrot"],
      "transformer_quant": ["auto", "none", "int8", "int8_convrot"]
@@ -5708,7 +5708,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5749,7 +5749,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5774,7 +5774,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5805,7 +5805,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5837,7 +5837,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5869,7 +5869,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5898,7 +5898,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {
@@ -5967,7 +5967,7 @@
      "compile_model": ["auto", false],
      "model_file_quant": ["bf16", "fp8_scaled"],
      "multi_gpu": ["off"],
-     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel3", "muon", "normuon", "came", "prodigyplus"],
+     "optimizer": ["adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel3", "muon", "normuon", "came", "prodigyplus"],
      "text_encoder_file_quant": ["bf16", "fp8_scaled", "int8_convrot"]
     },
     "snapshot": {

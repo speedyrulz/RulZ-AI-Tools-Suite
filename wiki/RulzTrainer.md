@@ -55,8 +55,8 @@ Experimental: **MiniMax H3**, **P-H3-Image**, **MiniMax-H3-Image**, **SDXL** and
 - **LoRA, LoKr, OFT and DoRA** adapters, the newer opt-in kinds (LoHa, GLoRA, DeLoRA, PSOFT, HRA, the combined kinds
   OFT + LoRA, OFT + LoKr, LoRA + LoKr and OFT + LoRA + LoKr, and an EVA start for LoRA; see [Training options](RulzTrainer-Training-options#adapter)), or a **full fine-tune** that is then
   extracted into a LoRA.
-- **Self-tuning optimizers**: Automagic 3 and 4 (ported from ai-toolkit, with v4's runaway learning rate fixed) and
-  Keel (Automagic 4 tuned for character LoRAs) find the learning rate themselves.
+- **Self-tuning optimizers**: Automagic 3 and 5 (ported from ai-toolkit) and Keel (Automagic 5 or 3 tuned for
+  character LoRAs) find the learning rate themselves.
 - **Likeness probes**: every few steps it renders a headshot and a full-body image and scores them against your
   reference photos, keeps the best checkpoint, can stop early and can steer the learning rate.
 - **Run history**: every run's likeness scores are kept, and any number of runs can be overlaid on the Previous Runs
@@ -80,6 +80,7 @@ The full reference, with every option and the measurements behind the defaults, 
 
 | Version | What changed |
 | --- | --- |
+| 4.154.0 | **Automagic 5 and Keel5 replace Automagic 4 and Keel.** ai-toolkit's new Automagic 5 (`automagic5`) is in: an Adafactor step with each matrix's strongest direction rotated out of the way, and one self-tuned learning rate per pool of layers. **Keel5** (`keel5`, and `keel5_fb` for the face and the body) is Keel on it. Automagic 4, the first Keel and Keel (face + body) on it are removed, as ostris took Automagic 4 out of ai-toolkit as not working right: a config or training state naming `automagic4`, `keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's four settings are dropped. Automagic 5 is experimental in ai-toolkit and none of the new optimizers has run on a real model yet: race them against `adamw8bit`. Keel 3 is unchanged. |
 | 4.153.1 | The button **Send to RulZ Studio** in the Files list is now **Send to RulZ Render**, the new name of that app. It does the same as before. |
 | 4.153.0 | **A rented machine this computer never reaches stops itself.** Until now the safety stop on a vast.ai machine started only after this computer had connected and the trainer was installed there, so a computer that went off right after a rent left the machine billing. Machines rented with stop or destroy after the run now carry a timer from their own start-up. See [Cloud and remote](RulzTrainer-Cloud-and-remote). |
 | 4.152.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to RulZ Render says so, and the launcher starts RulZ Render minimized, without taking the focus. |

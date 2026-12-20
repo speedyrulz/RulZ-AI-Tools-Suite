@@ -666,7 +666,7 @@ def test_a_sampling_model_gets_its_basis_by_mirroring(monkeypatch):
         assert torch.allclose(b(x), a(x), atol=1e-5)
 
 
-@pytest.mark.parametrize("name", ["adamw", "adafactor", "muon", "normuon", "came", "automagic3", "keel", "keel3"])
+@pytest.mark.parametrize("name", ["adamw", "adafactor", "muon", "normuon", "came", "automagic3", "keel5", "keel3"])
 def test_every_optimizer_steps_the_psoft_parameters(name):
     from rulztrainer import trainer as T
 
@@ -689,10 +689,10 @@ def test_every_optimizer_steps_the_psoft_parameters(name):
 
 
 def test_features_that_need_a_lora_pair_are_refused_for_psoft():
-    TrainConfig(network_type="psoft", optimizer="keel", keel_face_gain=0.0).validate()
+    TrainConfig(network_type="psoft", optimizer="keel5", keel_face_gain=0.0).validate()
     TrainConfig(network_type="psoft", optimizer="adamw", keel_face_gain=1.0).validate()  # (no Keel: it is not read)
-    TrainConfig(network_type="lora", optimizer="keel", keel_face_gain=1.0).validate()
-    for optimizer in ("keel", "keel_fb", "keel3", "keel3_fb"):
+    TrainConfig(network_type="lora", optimizer="keel5", keel_face_gain=1.0).validate()
+    for optimizer in ("keel5", "keel5_fb", "keel3", "keel3_fb"):
         with pytest.raises(ValueError, match="PSOFT"):
             TrainConfig(network_type="psoft", optimizer=optimizer, keel_face_gain=1.0).validate()
     with pytest.raises(ValueError, match="PSOFT"):  # Hull's gains and pairs

@@ -85,12 +85,12 @@ def log_line(kept=6, cands=20, per_block=0.45, peak=14.1, shown=16, budget=14.4,
 
 def test_a_finished_run_gives_a_row_with_what_decides_memory():
     cfg = krea(job_name="krea_a", block_swap=8, batch_size=2, resolutions=[0.5, 1.5], network_type="lokr",
-               lokr_factor=4, optimizer="keel", lora_ema=0.0, id_loss_weight=0.1)
+               lokr_factor=4, optimizer="keel5", lora_ema=0.0, id_loss_weight=0.1)
     r = row(cfg, adapter_gb=2.5)
     assert (r["family"], r["transformer_quant"], r["model_source"]) == ("krea2", "auto", "files")
     assert (r["side"], r["megapixels"]) == (1254, 1.5)  # the largest resolution it trained at
     assert (r["batch_size"], r["gradient_checkpointing"], r["block_swap"], r["frames"]) == (2, True, 8, 1)
-    assert (r["network_type"], r["lokr_factor"], r["optimizer"], r["weight_average"]) == ("lokr", 4, "keel", False)
+    assert (r["network_type"], r["lokr_factor"], r["optimizer"], r["weight_average"]) == ("lokr", 4, "keel5", False)
     assert r["extras"]["id_loss"] is True and r["extras"]["isolation"] is False
     assert (r["step_gb"], r["step_from"], r["kept_blocks"], r["kept_block_gb"]) == (11.8, "calibration", 6, 0.45)
     assert (r["peak_gb"], r["peak_mem"], r["card_gb"]) == (14.6, {"cuda:0": 14.6}, 15.93)
