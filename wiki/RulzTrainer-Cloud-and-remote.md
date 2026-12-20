@@ -284,7 +284,9 @@ and on the Fleet tab; it goes on when the dialog is closed, and after a restart 
 A send that fails before its run starts stops the instance it rented or started (it never destroys it), unless *Leave it
 running* was chosen. With stop or destroy a small watchdog on the instance stops it after 60 idle minutes (the dialog's **Stop it after this
 many idle minutes**, 10 to 1440), so a closed computer does not keep the GPU billing; it needs the instance's own API
-key, and the send says when there is none. **Destroy** is offered only for an instance this app rented. When the
+key, and the send says when there is none. The watchdog does not stop a machine while RulZ Music Trainer trains, races,
+prepares, encodes or renders a Try it there (4.156.0), even with this app closed: such a job counts as in use, like a run of its own.
+**Destroy** is offered only for an instance this app rented. When the
 instance runs an older RulZ AI Trainer than this computer, the dialog offers **Update RulZ AI Trainer on the instance
 first**. A send that is refused shows its reason (for example an instance that is not on your account) instead of a
 general message (4.25.1). **A job name that is taken does not fail a send** (4.140.0; until then it did, at the
