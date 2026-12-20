@@ -123,9 +123,26 @@ def test_read_git_files_refuses_refs_outside_git(tmp_path):
     g.mkdir(parents=True)
     (tmp_path / "secret").write_text("a" * 40)
     (g / "config").write_text('[remote "origin"]\n\turl = https://github.com/me/p.git\n')
-    for ref in ["../../secret", str(tmp_path / "secret"), "refs/../../../secret"]:
+    for ref in ["../../secret", str(tmp_path / "secret"), "refs/../../../secret", "refs\\..\\..\\..\\secret",
+                "refs/..\\..\\..\\secret", "refs/./../../../secret", "refs//../../secret", "C:secret", "refs/C:/x"]:
         (g / "HEAD").write_text(f"ref: {ref}\n")
         assert N.read_git_files(str(tmp_path / "pack")) == {"remote": "https://github.com/me/p", "head": None}, ref
+    # a ref inside .git that is a symlink (to anywhere) is not followed either
+    (g / "refs" / "heads").mkdir(parents=True)
+    try:
+        os.symlink(tmp_path / "secret", g / "refs" / "heads" / "main")
+    except OSError:
+        return  # no symlinks without admin rights on Windows: the cases above still ran
+    (g / "HEAD").write_text("ref: refs/heads/main\n")
+    assert N.read_git_files(str(tmp_path / "pack"))["head"] is None
+
+
+def test_loose_ref_inside_git_is_read(tmp_path):
+    g = tmp_path / ".git"
+    (g / "refs" / "heads" / "feature").mkdir(parents=True)
+    (g / "refs" / "heads" / "feature" / "x").write_text("b" * 40 + "\n")
+    assert N._loose_ref(g, "refs/heads/feature/x") == g / "refs" / "heads" / "feature" / "x"
+    assert N._loose_ref(g, "refs/heads/missing") is None
 
 
 def test_git_info_reads_the_files_when_git_cannot(comfy, monkeypatch):
