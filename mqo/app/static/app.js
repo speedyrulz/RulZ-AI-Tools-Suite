@@ -38,6 +38,9 @@ const ICONS = {
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
   wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
   key: '<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  sliders: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
   layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
 };
 const icon = (name, cls = '') => `<svg class="rz-icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -118,9 +121,45 @@ function setPage(page) {
   S.page = page;
   document.querySelectorAll('.nav').forEach((b) => b.setAttribute('aria-current', b.dataset.page === page ? 'page' : 'false'));
   S.logJob = null;
+  showTools(page);
   render();
   $('#page').scrollTop = 0;
 }
+
+// ---- the tools (the dashboard: job builder, mix, verify) ----
+// One frame for all three pages, made the first time and kept, so a loaded report or a half-written job stays.
+const TOOL_PAGES = ['job', 'mix', 'verify'];
+const themeName = () => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+function showTools(page) {
+  const on = TOOL_PAGES.includes(page);
+  $('#page').classList.toggle('tools-mode', on);
+  $('#view').hidden = on;
+  $('#tools-host').hidden = !on;
+  if (!on) return;
+  const f = $('#tools-frame');
+  if (!f) {
+    $('#tools-host').innerHTML = `<iframe id="tools-frame" title="Job builder, mix and verify" src="/tools?page=${page}&theme=${themeName()}"></iframe>`;
+    return;
+  }
+  try { f.contentWindow.mqoTools.show(page); } catch (e) {}
+}
+// The tools once their page has loaded.
+async function tools(page) {
+  setPage(page);
+  for (let i = 0; i < 200; i++) {
+    try {
+      const w = $('#tools-frame').contentWindow;
+      if (w.mqoTools && w.document.readyState === 'complete') return w.mqoTools;
+    } catch (e) {}
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('The tools page did not open.');
+}
+// What the tools page calls.
+window.mqoApp = {
+  token: () => TOKEN,
+  runJob(path) { S.newJobPath = path; setPage('new'); },
+};
 document.querySelectorAll('.nav').forEach((b) => b.addEventListener('click', () => setPage(b.dataset.page)));
 
 function themeButton() {
@@ -134,6 +173,7 @@ $('#theme-btn').addEventListener('click', () => {
   if (light) document.documentElement.dataset.theme = 'light'; else delete document.documentElement.dataset.theme;
   try { localStorage.setItem('rulz-mqo-theme', light ? 'light' : 'dark'); } catch (e) {}
   themeButton();
+  try { $('#tools-frame').contentWindow.mqoTools.setTheme(themeName()); } catch (e) {}
 });
 themeButton();
 
@@ -196,6 +236,7 @@ function railCard() {
 // ---- pages ----
 function render() {
   const v = $('#view');
+  if (TOOL_PAGES.includes(S.page)) return;
   if (S.page === 'jobs') return renderJobs(v);
   if (S.page === 'new') return renderNew(v);
   if (S.page === 'vast') return renderVast(v);
@@ -291,11 +332,19 @@ async function renderDetailNow(el) {
     rbox.hidden = false;
     rbox.innerHTML = `<div class="log-head"><div class="label">Results</div><span class="caption">${esc(res.dir)}</span></div><div class="files">` +
       res.files.map((f) => `<div class="file">${icon('file')}<span class="file__name">${esc(f.name)}</span><span class="caption tabular">${bytes(f.bytes)} · ${when(f.mtime)}</span>
+        ${f.name === 'report.json' ? `<button class="rz-btn rz-btn--sm rz-btn--secondary" data-tool="mix" data-path="${esc(res.dir + '/' + f.name)}">${icon('sliders')}Choose the mix</button>` : ''}
+        ${f.name === 'verify.json' ? `<button class="rz-btn rz-btn--sm rz-btn--secondary" data-tool="verify" data-path="${esc(res.dir + '/' + f.name)}">${icon('image')}Compare images</button>` : ''}
         <button class="rz-btn rz-btn--sm rz-btn--ghost" data-open="${esc(res.dir + '/' + f.name)}">Show</button></div>`).join('') +
       (res.images ? `<div class="file">${icon('layers')}<span class="file__name">${res.images} PNG image${res.images > 1 ? 's' : ''}</span></div>` : '') +
       (res.remote_run ? `<div class="file">${icon('cloud')}<span class="file__name">vast.ai: ${esc(res.remote_run.outcome)}, ${esc(res.remote_run.gpu)}, ${Number(res.remote_run.hours || 0).toFixed(2)} h, ${money(res.remote_run.cost_usd)}</span></div>` : '') +
-      '</div><p class="caption" style="margin:12px 0 0">Open report.json and verify.json in the MQO dashboard to choose a mix and compare images.</p>';
+      '</div>';
     rbox.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => api('/api/open', { path: b.dataset.open }).catch((e) => toast(e.message))));
+    rbox.querySelectorAll('[data-tool]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        const t = await tools(b.dataset.tool);
+        await (b.dataset.tool === 'mix' ? t.openReport(b.dataset.path) : t.openVerify(b.dataset.path));
+      } catch (e) { toast(e.message); }
+    }));
   } else rbox.hidden = true;
 
   const log = $('#d-log', el);
@@ -440,6 +489,12 @@ function renderNew(v) {
       box.innerHTML = `<div class="notice notice--danger">${icon('alert')}<div>${esc(e.message)}</div></div>`;
     }
     extra();
+  }
+
+  if (S.newJobPath) {  // from Run this job in the job builder
+    fileInput.value = S.newJobPath;
+    S.newJobPath = null;
+    summarize();
   }
 
   async function start() {
