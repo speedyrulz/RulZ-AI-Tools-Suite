@@ -2728,7 +2728,9 @@ are ignored. Saves, samples, probes, maps and sweeps all use the averaged weight
 the resume state keeps those. Its options go in `prodigyplus_args` (space-separated `key=value`); the default is
 Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with weight decay from the Weight decay field. Bias correction
 is left out on purpose: Fizgig found it held the rate at its 1e-5 start through a whole 312-step Krea 2 run;
-`use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
+`use_bias_correction=True` puts it back. `orthograd_per_row=True` (4.155.0, opt-in) applies OrthoGrad to each row of a
+weight matrix on its own instead of to the whole tensor (adv_optm's per-row mode; 1D tensors stay whole), untested on a
+real run here. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
 full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled rates, weight noise, the reward
 stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0), vendored from Fizgig into
 `rulztrainer/optimizers/prodigy_plus.py`. The Wizard never picks it, and **it has not run on a real model here yet**.
@@ -2744,7 +2746,7 @@ by_type` gives the text-side, attention, feed-forward and other layers their own
 group's rate follows their pooled extremes-only vote: unanimous sign windows vote up, perfectly alternating ones vote
 down. Its update is clipped to the trust region `automagic_clip_threshold`.
 
-**Automagic 5** (since 4.155.0; ai-toolkit's version 5 of 20 December 2026, which ai-toolkit marks experimental and
+**Automagic 5** (since 4.156.0; ai-toolkit's version 5 of 20 December 2026, which ai-toolkit marks experimental and
 under active development): the step is Adafactor's with each matrix's dominant gradient direction tracked by a power
 iteration and rotated out of the way first (a Householder reflection) and back after, so one strong direction cannot
 swamp the per-element scaling, and every tensor's step is normalised to unit RMS. The rate is one per vote pool: the
@@ -2757,7 +2759,7 @@ Triton the step runs as ai-toolkit's fused kernels; elsewhere, and under Keel's 
 path (the same maths: the port was checked against ai-toolkit's file bit for bit on CPU). **It has never run on a
 real model here**; race it against `automagic3` and `adamw8bit`.
 
-**Automagic 4 is gone** (4.155.0): ostris took it out of ai-toolkit's UI as not working right, and this port's fixed
+**Automagic 4 is gone** (4.156.0): ostris took it out of ai-toolkit's UI as not working right, and this port's fixed
 controller did not rescue it in practice. A config naming `automagic4` loads as `automagic5` (and `keel` / `keel_fb` as
 `keel5` / `keel5_fb`); its settings `automagic_sensitivity_quantile`, `automagic_vote`, `automagic_max_lr_change` and
 `automagic_compile_slabs` are dropped on load. A training state saved by Automagic 4 or the first Keel resumes under
@@ -2804,7 +2806,7 @@ controller's rate multiplier scales the adapted rate.
 ### Keel (`optimizer: keel5`): Automagic 5 for character LoRAs
 
 Keel5 is Automagic 5 with six additions aimed at identity (the design and the race plan that decides them are in
-`docs/keel-optimizer.md`, written for the first Keel on Automagic 4, which 4.155.0 removed), and `keel5_fb` is the
+`docs/keel-optimizer.md`, written for the first Keel on Automagic 4, which 4.156.0 removed), and `keel5_fb` is the
 same optimizer for the face and the body alike (below the list). Every Automagic 5 setting applies; with every switch
 of its own off it is Automagic 5 to the bit (a test asserts it). It has never run on a real model. On Automagic 5 two
 of the additions do less: Automagic 5 divides each tensor's gradient by its own RMS, so the noise bands' scaling only
@@ -6269,7 +6271,7 @@ from diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageMo
 - **Likeness optimization** (Fizgig 9.7.0's MiniMax-H3-Image Standard preset, 12 November 2026; the Train tab's *H3
   Image likeness* button, since 3.15.0). The clean-end share changes by epoch: `clean_share: "16.67,75,33.33,75,50,75"`,
   the even share (1 in 6) in epoch 1, then 75%, 33%, 75%, 50%, 75%, and 75% after epoch 6 (the low share climbs to 50 on
-  the odd epochs, alternating with 75). With it Fizgig trains on Automagic 4 (`automagic5` here: RulZ AI Trainer removed Automagic 4 in 4.155.0) at `learning_rate: 2.5e-4`
+  the odd epochs, alternating with 75). With it Fizgig trains on Automagic 4 (`automagic5` here: RulZ AI Trainer removed Automagic 4 in 4.156.0) at `learning_rate: 2.5e-4`
   with `automagic_max_lr: 2.5e-4` (the rate never climbs above where it starts), at `resolutions: [0.25]`, for 30
   epochs; a run peaked around epoch 15. The button sets all of these except the steps (30 epochs is 30 times the
   pictures in an epoch). Fizgig reports its best likeness on three people's sets with it: the face shape came earliest
