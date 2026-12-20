@@ -43,6 +43,7 @@ class FakeSettings:
     hash_auto: bool = True
     civitai_auto: bool = False
     holding_days: int = 30
+    ui: str = 'old'  # 0.12.0: the look
 
 
 class FakeLibrary:
