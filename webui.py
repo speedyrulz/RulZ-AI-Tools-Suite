@@ -1685,6 +1685,16 @@ def recover_after_oom(job_dir: Path, returncode: int | None = None, killed: bool
     kind = oom_recovery.classify(status.get("error"), oom_recovery.console_tail(job_dir), returncode, killed)
     if kind is None:
         return None
+    if (job_dir / "rulz-flow.key").is_file():  # a workflow's run (rulztrainer/jobs_train.py, KEY_FILE): its card is
+        # in the environment of the workflow's own start only, so a start here could land on another card
+        what = f"{'GPU memory' if kind == 'gpu' else 'system memory'} at step {status.get('step')}"
+        try:
+            with open(job_dir / "train.log", "a", encoding="utf-8") as f:
+                f.write(f"\n[oom recovery] The run ran out of {what}. A workflow runs it, so it is not retried here: "
+                        f"the workflow's step fails and says so.\n")
+        except OSError:
+            pass
+        return f"{job_dir.name}: out of {what}; left alone because a workflow runs it (the workflow's step fails)"
     try:
         cfg = TrainConfig.load(job_dir / "config.yaml")
     except Exception as e:  # noqa: BLE001
