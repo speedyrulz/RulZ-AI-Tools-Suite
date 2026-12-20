@@ -57,7 +57,8 @@ PRODIGYPLUS_DEFAULT_ARGS = "d0=1e-5 use_orthograd=True eps=None"
 PRODIGYPLUS_KEYS = ("betas", "beta3", "weight_decay_by_lr", "d0", "d_coef", "d_limiter", "prodigy_steps",
                     "schedulefree_c", "eps", "split_groups", "split_groups_mean", "factored", "factored_fp32",
                     "use_bias_correction", "use_stableadamw", "use_schedulefree", "use_speed",
-                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "use_focus")
+                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "orthograd_per_row",
+                    "use_focus")
 _PRODIGYPLUS_OWNED = {"lr": "the learning rate field (locked to 1.0)", "weight_decay": "the Weight decay field",
                       "fused_back_pass": "nothing the trainer sets (it steps once per step)"}
 

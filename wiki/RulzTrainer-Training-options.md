@@ -1172,7 +1172,10 @@ multiplier on the rate it finds; the box is locked), and the schedule and warm-u
 maps and sweeps use the averaged weights; training goes on with its own, and the resume state keeps those. Options go in
 `prodigyplus_args` (`key=value` words); the default is Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with
 weight decay from the Weight decay field. Bias correction is left out: in Fizgig it held the rate at its 1e-5 start for
-a whole 312-step Krea 2 run; `use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`),
+a whole 312-step Krea 2 run; `use_bias_correction=True` puts it back. `orthograd_per_row=True` (4.155.0) makes
+OrthoGrad work on each row of a weight matrix on its own instead of on the whole tensor, so one large row no longer
+sets the projection for all of them (adv_optm's per-row mode; its author suggests it for OFT and embeddings; not yet
+tried on a real run here). Refused with it: the weight average (`lora_ema`),
 gradient clipping, races, a full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled
 rates, weight noise, the reward stage and fused backward. The Wizard does not pick it.
 
