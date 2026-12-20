@@ -832,6 +832,54 @@ def test_a_machine_that_answers_once_more_after_its_stop_was_taken_still_stopped
     assert w.view(sid)["state"] == "failed" and "The machine stopped itself" in w.view(sid)["error"]
 
 
+def test_a_refused_start_does_not_take_an_off_that_came_in_meanwhile(w):
+    first = w.rent()
+    w.until(lambda: w.view(first)["run"])
+    w.market.at_rest(500)
+
+    def refused(*args, **kwargs):
+        w.mgr.keep(first)  # clicked on the other send while vast.ai is asked
+        raise mk.MarketError("no", "refused", True)
+    w.market.start = refused
+    with pytest.raises(mk.MarketError):
+        w.create(job="t2", instance=500, after="leave", start=True)
+    assert [(x["instance"], x["send"]) for x in w.mgr._read()["timer_offs"]] == [(500, first)]
+
+
+def test_an_off_counts_from_the_send_that_asked_last(w):
+    """A send made after an older pending off, but before the newest one, is not a later choice than that."""
+    old = w.rent()
+    w.m.installed = w.m.ssh_ok = False
+    w.until(lambda: w.step(old) == "reach")
+    w.mgr.cancel(old, "keep")
+    w.clock.t += 5
+    between = w.create(job="t2", instance=500, after="stop")["id"]
+    w.clock.t += 5
+    last = w.create(job="t3", instance=500, after="stop")["id"]
+    w.mgr.keep(last)
+    w.ticks(2)
+    assert [x["send"] for x in w.mgr._read()["timer_offs"]] == [last]
+    w.mgr.cancel(between, "keep")
+    w.m.ssh_ok = w.m.installed = True
+    w.ticks(4)
+    assert (w.m.box.folder / "off").exists()
+
+
+def test_a_rentals_file_that_cannot_be_read_does_not_refuse_a_send_to_a_machine_that_runs(w):
+    first = w.rent()
+    w.until(lambda: w.view(first)["run"])
+    works = w.market.rentals
+
+    def unreadable():
+        raise mk.MarketError("rentals.json cannot be read", "state", True)
+    w.market.rentals = unreadable
+    other = w.create(job="t2", instance=500, after="stop")["id"]
+    w.market.rentals = works
+    assert w.mgr._raw(other)["timer"]["state"] == "unknown"
+    w.ticks(4)
+    assert w.mgr._raw(other)["timer"]["phase"] == "standby" and "nothing stops it" not in warnings(w, other)
+
+
 def test_a_stop_that_failed_for_a_moment_is_no_lasting_warning(w):
     """The network was away when the machine wanted to stop; this PC comes back, and the watchdog can stop it."""
     sid = w.rent()
