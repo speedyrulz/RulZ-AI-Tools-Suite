@@ -385,6 +385,7 @@ def cmd_snapshot(args) -> int:
     data["tests_running"] = tests_running_count()
     data["watchdog"] = watchdog_block(data["now"])
     data["autostop"] = autostop_block()
+    data["boot_timer"] = boot_timer_contact()
     current = current_job_dir()
     if current is not None:
         status = read_json(current / "status.json", {}) or {}
@@ -1268,6 +1269,11 @@ AUTOSTOP_FILE = OUTPUT / "_autostop.json"  # machine.AutoStop's record
 WATCH_CONF = Path("/etc/supervisor/conf.d/rulz-watch.conf")
 WATCH_PROGRAM_NAME = "rulz-watch"
 WATCH_START_WAIT = 6.0  # seconds arm waits to see the program write its pid
+# the boot timer of the machine's own start command (contract section 14). This program is piped to the instance on its
+# own, so these repeat rulz_boot.py's FOLDER and MARK (a test holds them equal)
+BOOT_DIR = Path("/root/.rulz-boot")
+BOOT_MARK = ".rulz-boot"
+PROC = Path("/proc")
 VAST_API = "https://console.vast.ai/api/v0"
 HASH_BLOCK = 8 * 1024 * 1024
 
@@ -3873,6 +3879,43 @@ def watchdog_block(now: float | None = None) -> dict:
     return block
 
 
+def boot_timer_touch(name: str) -> None:
+    """Touch a file the boot timer reads. Only where the timer is: the folder is never made here."""
+    try:
+        if BOOT_DIR.is_dir():
+            (BOOT_DIR / name).touch()
+            os.utime(BOOT_DIR / name, None)
+    except OSError:
+        pass
+
+
+def boot_timer_contact() -> dict | None:
+    """A look of the PC: tells the boot timer so, then reads its state (in this order: contract section 14) with
+    `alive` (its program runs) and `off` (that file is there). None: no timer on this machine. Never fails the snapshot."""
+    try:
+        if not BOOT_DIR.is_dir():
+            return None
+        boot_timer_touch("contact")
+        state = read_json(BOOT_DIR / "state.json")
+        state = state if isinstance(state, dict) else {}
+        return dict(state, alive=BOOT_MARK in read_text(PROC / str(state.get("pid")) / "cmdline"),
+                    off=(BOOT_DIR / "off").exists())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def boot_timer_off(off: bool) -> None:
+    """`off`: the owner wants this machine left running. Taken away again, the wait begins anew (a contact)."""
+    if off:
+        boot_timer_touch("off")
+        return
+    boot_timer_touch("contact")
+    try:
+        (BOOT_DIR / "off").unlink()
+    except OSError:
+        pass
+
+
 def watch_conf_text(python: str, root: Path) -> str:
     return (f"[program:{WATCH_PROGRAM_NAME}]\n"
             f"command={python} {(root / WATCH_FILE).as_posix()} --root {root.as_posix()} --supervised\n"
@@ -3946,10 +3989,12 @@ def watchdog_arm(minutes: int) -> dict:
         update_watch_state(supervised=False)  # supervisor did not start it: the detached one
         start_watch_process(root)
         time.sleep(1.0)
+    boot_timer_off(False)
     return dict(watchdog_block(), can_stop=True)
 
 
 def watchdog_disarm() -> dict:
+    boot_timer_off(True)  # first: the boot timer takes over whenever the watchdog does not guard
     st = update_watch_state(armed=False, idle_since=None)
     ctl = supervisorctl()
     if ctl is not None and WATCH_CONF.exists():

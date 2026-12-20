@@ -80,6 +80,7 @@ The full reference, with every option and the measurements behind the defaults, 
 
 | Version | What changed |
 | --- | --- |
+| 4.153.0 | **A rented machine this computer never reaches stops itself.** Until now the safety stop on a vast.ai machine started only after this computer had connected and the trainer was installed there, so a computer that went off right after a rent left the machine billing. Machines rented with stop or destroy after the run now carry a timer from their own start-up. See [Cloud and remote](RulzTrainer-Cloud-and-remote). |
 | 4.152.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to RulZ Studio says so, and the launcher starts RulZ Render minimized, without taking the focus. |
 | 4.152.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
 | 4.151.0 | **Charts by Time work for a run on vast.ai.** On a vast.ai run's page, switching *Charts by* to **Time** left the Likeness and Loss charts empty with "The loss chart appears when the run starts.", while Steps worked: the run's training time was not passed on from the instance to the page. It is now, so both charts draw by training time. A run that really has no training time recorded now says so, and to switch the charts to Steps, in place of the wrong message. |

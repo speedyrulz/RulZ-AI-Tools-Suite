@@ -308,7 +308,7 @@ export function RentPanel({ local, intents, onChanged, onRented }: { local: bool
 
 type Done = { tone: 'ok' | 'warn' | 'error'; text: string; final: boolean; stale?: boolean }
 
-function RentDialog({ offer, onClose, onRented, onSearchAgain, onChanged }: { offer: Offer; onChanged: () => void; onClose: () => void; onRented: (message: string) => void; onSearchAgain: () => void }) {
+export function RentDialog({ offer, onClose, onRented, onSearchAgain, onChanged }: { offer: Offer; onChanged: () => void; onClose: () => void; onRented: (message: string) => void; onSearchAgain: () => void }) {
   const [p, setP] = useState<RentPreview | null>(null)
   const [error, setError] = useState('')
   const [bid, setBid] = useState<string>(offer.min_bid != null ? String(offer.min_bid) : '')
@@ -384,6 +384,7 @@ function RentDialog({ offer, onClose, onRented, onSearchAgain, onChanged }: { of
           <>
             <ul className="gp-list">{lines.map((l) => <li key={l}>{l}</li>)}</ul>
             {p.hours_after != null && <p className="gp-small rz-muted">With it, your credit lasts about {hoursText(p.hours_after)}. Credit {usd(p.credit)}.</p>}
+            {p.no_timer_note && <p className="gp-small rz-muted" data-timer="info">{p.no_timer_note}</p>}
             {isBid && (
               <label className="gp-f"><span>Your bid ($ per hour for the GPU; at least {perHour(p.min_bid)})</span>
                 <div className="gp-pair"><input className="rz-input gp-num" inputMode="decimal" value={bid} onChange={(e) => setBid(e.target.value)} />

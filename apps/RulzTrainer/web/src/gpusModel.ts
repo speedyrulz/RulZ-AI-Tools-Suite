@@ -212,6 +212,8 @@ export interface RentPreview {
   can_rent: boolean
   local: boolean
   billing_note: string
+  /** The sentence for a rent that has no run (rulz_boot.LEAVE_TEXT): nothing stops this machine by itself. Absent from an older server. */
+  no_timer_note?: string | null
 }
 
 export interface MachineEntry { machine_id: number; gpu: string; note: string; added: string; app: string; dph: number | null }
