@@ -38,7 +38,7 @@ export const CHOICE_SHOWN_MAX = 100
 export const REFUSED_TITLES: Record<Extract<WorkflowOpenResult, { ok: false }>['reason'], string> = {
   key: 'This workflow holds a key',
   'no-output': 'This workflow saves no picture or video',
-  convert: 'Studio cannot make a form from this workflow'
+  convert: 'RulZ Render cannot make a form from this workflow'
 }
 
 /** 'sampler_name' -> 'Sampler name'. A name the user gave a field is used as typed. */
@@ -499,7 +499,7 @@ export function isWorkflowItem(item: Pick<LibraryItem, 'settings'>): boolean {
 export function valueText(v: WorkflowValue | undefined, kind?: WorkflowFieldKind): string {
   if (v === undefined || v === null) return ''
   if (typeof v === 'boolean') return v ? 'On' : 'Off'
-  if (typeof v === 'string' && isInputRefValue(v)) return "A picture from Studio's own copies"
+  if (typeof v === 'string' && isInputRefValue(v)) return "A picture from RulZ Render's own copies"
   const t = String(v)
   const shown = kind === 'choice' || kind === 'image' ? splitFile(t).name || t : t
   return shown.length > 240 ? `${shown.slice(0, 237)}...` : shown

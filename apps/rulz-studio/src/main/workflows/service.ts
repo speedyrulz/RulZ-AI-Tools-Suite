@@ -228,7 +228,7 @@ export function createWorkflowService(d: WorkflowServiceDeps): WorkflowsApi {
         d.forms.update(formKey(s.origin, s.path), (r) => ({ ...r, last: { values, seedModes, count } }))
       } catch (e) {
         // the pictures are queued: only the form will not remember these values
-        console.warn(`RulZ Studio: the values of a workflow form could not be saved: ${(e as { code?: string }).code ?? 'write error'}`)
+        console.warn(`RulZ Render: the values of a workflow form could not be saved: ${(e as { code?: string }).code ?? 'write error'}`)
       }
       return sent
     }

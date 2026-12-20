@@ -17,6 +17,7 @@ import type {
   ExtraComponent,
   InstalledInfo,
   InstallOptions,
+  InstallSpec,
   JobState,
   LatestInfo,
   ReadmeDoc,
@@ -413,9 +414,14 @@ function errorText(e: unknown): string {
  * The first usable entry in findUninstallEntry's output: one JSON object per line, with the install location (l),
  * uninstall command (u) and version (v). Pure, for tests.
  */
-export function parseUninstallEntries(out: string | null): { location: string; version: string | null } | null {
+export function parseUninstallEntries(
+  out: string | null,
+  /** Display names in order of preference: an entry under an earlier name wins. Without it, the first usable entry does. */
+  names?: string[]
+): { location: string; version: string | null } | null {
+  const found: { name: string; location: string; version: string | null }[] = []
   for (const line of out?.split(/\r?\n/) ?? []) {
-    let e: { l?: unknown; u?: unknown; v?: unknown }
+    let e: { n?: unknown; l?: unknown; u?: unknown; v?: unknown }
     try {
       e = JSON.parse(line) as typeof e
     } catch {
@@ -425,22 +431,49 @@ export function parseUninstallEntries(out: string | null): { location: string; v
     // electron-builder leaves InstallLocation empty here; the uninstaller sits in the install folder.
     const uninstaller = /^"?([^"]+\.exe)/i.exec(text(e.u))?.[1]
     const location = text(e.l) || (uninstaller ? dirname(uninstaller) : null)
-    if (location) return { location, version: text(e.v) || null }
+    if (!location) continue
+    if (!names) return { location, version: text(e.v) || null }
+    found.push({ name: text(e.n).toLowerCase(), location, version: text(e.v) || null })
+  }
+  for (const name of names ?? []) {
+    const hit = found.find((f) => f.name === name.toLowerCase())
+    if (hit) return { location: hit.location, version: hit.version }
   }
   return null
 }
 
+/** The names an installer app can be listed under in Windows' installed apps: the current one first, then the former ones. */
+export function uninstallListNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.uninstallName, ...(spec.formerNames ?? [])]
+}
+
+/** The names the app's setup makes shortcuts under: the current one, and the former ones an older setup uses. */
+export function setupShortcutNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.shortcutName, ...(spec.formerNames ?? [])]
+}
+
+/**
+ * The file name of the app's uninstaller. electron-builder names it after the program file, which is the catalog's
+ * uninstallName for every app except one that was renamed (formerNames): there the program file kept its old name.
+ */
+export function uninstallerFileName(app: CatalogApp): string {
+  const spec = app.install
+  if (spec.kind !== 'installer') throw new Error(`${app.id} isn't installed by a setup program.`)
+  const program = spec.formerNames?.length ? basename(app.launch.target.replace(/\\/g, '/'), '.exe') : spec.uninstallName
+  return `Uninstall ${program}.exe`
+}
+
 /** Finds an app installed by its own setup program in the Windows "Installed apps" list. */
-async function findUninstallEntry(displayName: string): Promise<{ location: string; version: string | null } | null> {
+async function findUninstallEntry(displayNames: string[]): Promise<{ location: string; version: string | null } | null> {
   // One PowerShell call reads both lists, the per-user one first (it wins when both have the app). Its output is
   // UTF-8: reg.exe's would garble an install path under C:\Users\José.
   const out = await powershell(
     "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', " +
       "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | " +
-      `Where-Object { $_.DisplayName -eq ${psString(displayName)} } | ` +
-      'ForEach-Object { ConvertTo-Json -Compress @{ l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
+      `Where-Object { @(${displayNames.map(psString).join(', ')}) -contains $_.DisplayName } | ` +
+      'ForEach-Object { ConvertTo-Json -Compress @{ n = [string]$_.DisplayName; l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
   )
-  return parseUninstallEntries(out)
+  return parseUninstallEntries(out, displayNames)
 }
 
 /** Installs, updates, launches and removes the apps in the catalog. */
@@ -774,7 +807,7 @@ export class AppManager {
           }
         }
         if (!launchPath && registry && app.install.kind === 'installer') {
-          const entry = await findUninstallEntry(app.install.uninstallName)
+          const entry = await findUninstallEntry(uninstallListNames(app.install))
           const exe = entry && join(entry.location, app.launch.target)
           if (exe && existsSync(exe)) {
             launchPath = exe
@@ -1526,7 +1559,7 @@ export class AppManager {
       await waitUntil(() => existsSync(launchPath), 30_000, ctx.signal)
       if (!existsSync(launchPath)) throw new Error(`Setup finished, but ${launchPath} wasn't created.`)
       // The setup program makes its own shortcuts; the launcher's options decide which ones exist.
-      for (const lnk of foreignShortcutPaths(spec.shortcutName)) await removeShortcut(lnk)
+      for (const name of setupShortcutNames(spec)) for (const lnk of foreignShortcutPaths(name)) await removeShortcut(lnk)
       await rm(setup, { force: true })
       method = 'installer'
     } else {
@@ -2059,7 +2092,7 @@ export class AppManager {
       ctx.set({ phase: 'removing', label: 'Removing…' })
       if (info.managed) {
         if (app.install.kind === 'installer') {
-          const uninstaller = join(info.dir, `Uninstall ${app.install.uninstallName}.exe`)
+          const uninstaller = join(info.dir, uninstallerFileName(app))
           if (existsSync(uninstaller)) {
             ctx.set({ label: 'Running the uninstaller…' })
             ctx.log(`> ${basename(uninstaller)} /S /currentuser`)

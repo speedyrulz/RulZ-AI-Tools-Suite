@@ -12,8 +12,12 @@ export interface SetupStep {
 export type InstallSpec =
   /** A portable zip attached to the latest GitHub release. */
   | { kind: 'zip'; asset: string }
-  /** An NSIS setup .exe attached to the latest GitHub release, run silently. */
-  | { kind: 'installer'; asset: string; uninstallName: string; shortcutName: string }
+  /**
+   * An NSIS setup .exe attached to the latest GitHub release, run silently. `formerNames` are the names its setup used
+   * before a rename (for the installed-apps entry and the shortcuts): an older install, or an older version picked in
+   * "Other versions", still carries them.
+   */
+  | { kind: 'installer'; asset: string; uninstallName: string; shortcutName: string; formerNames?: string[] }
   /** The repository itself (git clone, or the source archive without git), then the setup steps. */
   | { kind: 'source'; setup: SetupStep[] }
 

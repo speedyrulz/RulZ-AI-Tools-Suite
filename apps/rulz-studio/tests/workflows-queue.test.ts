@@ -354,7 +354,7 @@ describe('memory', () => {
     a.startNext()
     const [own] = r.run(snapshot({ alone: true }), { gpu: 'manual:1' })
     await waitFor(() => /must run alone/.test(r.job(own).waitReason ?? ''))
-    expect(r.job(own).waitReason).toMatch(/other Studio jobs are on this machine.*"Own" loads a model of its own/)
+    expect(r.job(own).waitReason).toMatch(/other RulZ Render jobs are on this machine.*"Own" loads a model of its own/)
     // these could start at once, but then its turn would never come
     const late = [recipe(r, 'manual:0'), recipe(r, 'manual:1')]
     await waitFor(() => late.every((id) => /kept free for a workflow/.test(r.job(id).waitReason ?? '')))

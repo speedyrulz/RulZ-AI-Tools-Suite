@@ -74,7 +74,7 @@ const APP_NAMES: ReadonlyMap<string, string> = new Map([
   ['image-preparer', 'RulZ Image Preparer'],
   ['training-captioner', 'RulZ Training Captioner'],
   ['rulz-trainer', 'RulZ AI Trainer'],
-  ['rulz-studio', 'RulZ Studio']
+  ['rulz-studio', 'RulZ Render']
 ])
 export const appName = (id: string): string => APP_NAMES.get(id) ?? 'Another RulZ app'
 
