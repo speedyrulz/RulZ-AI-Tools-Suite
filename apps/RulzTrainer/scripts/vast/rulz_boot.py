@@ -124,6 +124,8 @@ class Timer:
         self.folder = folder + "/"
         self.minutes = int(minutes)
         self.root = root + "/"
+        # the jobs of every RulZ trainer on this machine (the Music Trainer may be installed beside this one)
+        self.jobs = os.path.dirname(root) + "/*/.webui_*job.json"
         self.proc = proc
         self.env = env
         # copies of what the files say, for a disk that takes no writes
@@ -140,7 +142,7 @@ class Timer:
         return word in text("%s/%s/cmdline" % (self.proc, pid))
 
     def busy(self):
-        for path in [self.root + ".webui_job.json"] + glob.glob(self.root + "output/_tests/*/status.json"):
+        for path in glob.glob(self.jobs) + glob.glob(self.root + "output/_tests/*/status.json"):
             data = load(path)
             if data.get("state") not in ("refused", "done", "stopped", "failed"):
                 if self.runs(data.get("pid"), "python") and mtime(path) >= self.at:

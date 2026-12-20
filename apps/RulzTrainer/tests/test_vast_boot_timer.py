@@ -469,6 +469,24 @@ def test_a_run_or_a_lora_test_keeps_the_machine_and_the_wait_begins_at_its_end(b
     assert len(box.asked) == 1 and box.asked[0] - at >= HOUR - LOOK
 
 
+@pytest.mark.parametrize("installed", [True, False], ids=["beside this one", "alone"])
+@pytest.mark.parametrize("name", [".webui_job.json", ".webui_race_job.json", ".webui_prep_job.json",
+                                  ".webui_encode_job.json"])
+def test_a_job_of_another_rulz_trainer_on_the_machine_keeps_it_too(box, name, installed):
+    """The Music Trainer may be installed beside this trainer, or on a machine where this one's install never came."""
+    if installed:
+        box.root.mkdir(parents=True, exist_ok=True)
+    other = box.root.parent / "RulzMusicTrainer"
+    pid = box.process("/venv/main/bin/python", "-m", "rulzmusic.train")
+    box.put(other / name, {"pid": pid, "job_dir": "output/song"})
+    box.put(other / ".webui_settings.json", {"pid": box.process("python", "webui.py")})  # no job
+    box.run(10 * HOUR)
+    assert box.asked == []
+    box.kill(pid)
+    box.run(HOUR + 2 * LOOK)
+    assert len(box.asked) == 1
+
+
 def test_a_finished_test_whose_process_lives_is_no_use(box):
     box.start_test(state="done")
     box.run(HOUR + LOOK)
