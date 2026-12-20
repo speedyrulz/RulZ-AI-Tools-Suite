@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, readFile, rename } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { findApp } from '@shared/catalog'
 import { jobOk, obj, type Obj } from '@shared/flow/contract'
@@ -219,15 +219,24 @@ export class Flow {
       realDisk.writeJson(file, request)
       // Asked after the request is there: a runner that ends now looks for requests once more when its pipe is free.
       const problem = await this.handOver(folder, file, apps)
-      if (problem) await rm(file, { force: true }).catch(() => undefined)
+      if (problem) this.withdraw(file)
       else settle = SETTLE_MS
       return problem
     } catch (e) {
-      if (file) await rm(file, { force: true }).catch(() => undefined)
+      if (file) this.withdraw(file)
       return `The workflow could not be reached: ${e instanceof Error ? e.message : String(e)}`
     } finally {
       if (settle) setTimeout(() => this.starting.delete(mark), settle).unref()
       else this.starting.delete(mark)
+    }
+  }
+
+  /** Takes a request back that nobody took, so that no later runner carries it out. */
+  private withdraw(file: string): void {
+    try {
+      realDisk.remove(file)
+    } catch {
+      // It was tried several times.
     }
   }
 

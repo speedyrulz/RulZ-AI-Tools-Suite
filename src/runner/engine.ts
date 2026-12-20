@@ -449,8 +449,8 @@ export class Engine {
     if ('code' in app) return this.fail(step, app)
 
     const at = this.at(step)
-    // (a check that said no is made again, as its result was seen already)
-    let again = at.out !== null && at.verdict === null
+    // Only a runner that was cut off leaves a step like this. After a stop or a failure the app decides what is missing.
+    let again = at.out !== null && (at.state === 'running' || at.state === 'checking')
     if (at.out === null) {
       const attempt = at.attempt + 1
       Object.assign(at, { attempt, out: `steps/${attemptName(step.id, attempt)}`, startedAt: this.d.now(), progress: null, verdict: null, crashedAt: null })

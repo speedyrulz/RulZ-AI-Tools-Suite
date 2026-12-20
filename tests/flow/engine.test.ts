@@ -784,6 +784,14 @@ describe('a step whose command was through when the runner ended', () => {
     expect(w.runs['run dataset-check']).toBe(2)
   })
 
+  it('is started again after a Stop: then only the app knows whether all was made', async () => {
+    world('1-collect')
+    await whileHashing('1-collect')
+    expect(await click('stop')).toMatchObject({ status: 'stopped' })
+    expect(await click('resume')).toMatchObject({ status: 'done' })
+    expect(runs()).toBe(2)
+  })
+
   it('is started again when the result is not whole', async () => {
     world('1-collect')
     await whileHashing('1-collect')

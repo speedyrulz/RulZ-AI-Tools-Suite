@@ -141,8 +141,9 @@ tie its helpers to itself.
 1. **Attempt.** The state is saved, then `jobs/<step>.json` is written from the result folder of `input`, its corrections, and the
    settings. On Resume the same file is used again, so `--out` always belongs to one input and one set of settings.
 2. **An open job comes first.** If `job.json` names an open job, steps 3 and 4 are skipped: the job is what uses the card, and
-   the command only has to find it again. Without one, a `result.json` that is there already is looked at first: the last runner
-   may have ended while it checked the result. If it is whole, the step is done. (A dataset check that said `stop` is made again.)
+   the command only has to find it again. Without one, and when the last runner was cut off here, a `result.json`
+   that is there already is looked at first: that runner may have ended while it checked the result. If it is whole, the step is
+   done. After a stop or a failure the command is always started, and the app decides what is missing.
 3. **`check`** with the real folder. 90 seconds at most. Problems: `failed`, with the app's sentences.
 4. **GPU.** `needs.vramMb` against the free memory of the card with that UUID, every 30 seconds, for as long as it takes. A
    card that is gone or too small for it is `failed`, already at the start. If `nvidia-smi` gives no answer, the step waits. Free disk space is checked too.
