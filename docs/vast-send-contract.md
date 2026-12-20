@@ -606,8 +606,10 @@ Phases, in this order:
 1. `off`: the file `off` is there. Nothing is stopped. `used` is touched, so that a full wait begins when it is taken
    away.
 2. `standby`: the idle watchdog guards: its `state.json` is armed and not fired, and its process lives. `used` is touched.
-3. In use without the PC: a live python process of this start of the container named by `.webui_job.json` (a run) or by an
-   unfinished `output/_tests/*/status.json` (a LoRA test). `used` is touched. Anything unreadable counts as not in use.
+3. In use without the PC: a live python process of this start of the container named by a job file of any RulZ trainer
+   beside this install (`/workspace/*/.webui_*job.json`: a run here, or a run, race, preparation or encode of the Music
+   Trainer on a shared machine) or by an unfinished `output/_tests/*/status.json` (a LoRA test). `used` is touched.
+   Anything unreadable counts as not in use.
 4. `waiting`: less than the wait since the latest of this start, `contact` and `used`. A time in the future (a clock that
    was set back) does not count, and a clock that jumped by more than a minute gives a full new wait.
 5. `stopping`: the wait is over. The phase is written FIRST, then `off` and `contact` are looked at once more (changed:
@@ -683,6 +685,8 @@ A second copy of the program ends at once (a lock). The program reads nothing of
 - While the app is open and the Fleet looks at a machine, the timer does not stop it: the PC is there. A machine that was
   started by hand and has no send keeps billing then, as it always did, until it is stopped or the app is closed for the
   whole wait.
+- Other work on the machine (a terminal, Jupyter, ComfyUI) is not seen, by the timer as little as by the watchdog. With the
+  app closed for the whole wait, the machine stops under it; with the app open it does not.
 - An image without python3, base64 or gunzip has no timer, though the record says `set`. The first contact says so; the
   trainer could not be installed there either.
 - A contact in the very second in which vast.ai accepts the stop does not take it back. The send then says that the machine
