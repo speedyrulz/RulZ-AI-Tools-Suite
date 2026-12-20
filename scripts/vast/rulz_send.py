@@ -1842,6 +1842,8 @@ class SendManager:
         if now - (s.get("install_at") or 0) < LOOK_EVERY:
             return False
         self._mut(sid, lambda x: x.update(install_at=now))
+        if s["after"] != "leave":  # no snapshot answers before the install is done, and it may outlast the timer's wait
+            self._timer_look(s, {})
         script = HERE / music_identity.PROVISION_SCRIPT
         try:
             data = script.read_bytes()
