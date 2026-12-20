@@ -14,7 +14,16 @@ export interface ScannedFile {
   error?: string
 }
 
-export type FileKind = 'model' | 'mmproj' | 'draft' | 'adapter' | 'shard'
+export type FileKind = 'model' | 'mmproj' | 'draft' | 'adapter' | 'shard' | 'ple'
+
+/** The one tensor of a per-layer embedding (PLE) file, shipped apart from models such as Qwen4 that read it (llama-server --ple). */
+export const PLE_TENSOR = 'per_layer_token_embd.weight'
+
+/** A GGUF that holds only a per-layer embedding table: a companion of a model, never a model of its own. */
+export function isPleOnly(info: GgufInfo | null): boolean {
+  const names = info?.tensorSizes ? Object.keys(info.tensorSizes) : []
+  return names.length === 1 && names[0] === PLE_TENSOR
+}
 
 const SHARD_RE = /-(\d{5})-of-(\d{5})\.gguf$/i
 
@@ -25,6 +34,7 @@ export function classifyFile(fileName: string, info: GgufInfo | null): FileKind 
   // A draft head is tiny next to its model; a full model with "MTP" in its name stays a model.
   if (draftKind(fileName) && (/^(mtp|eagle3|dflash|dspark)[-_. ]/i.test(fileName) || info?.architecture?.endsWith('-assistant'))) return 'draft'
   if (info?.type === 'adapter') return 'adapter'
+  if (isPleOnly(info)) return 'ple'
   return 'model'
 }
 
@@ -37,7 +47,7 @@ function toId(root: string, path: string): string {
 }
 
 /** Words that name a file's role or precision rather than the model it belongs to. */
-const NOT_MODEL_WORDS = new Set(['mmproj', 'mtp', 'eagle3', 'dflash', 'dspark', 'draft', 'model', 'i1', 'f16', 'f32', 'bf16', 'fp16', 'fp32', 'fp8'])
+const NOT_MODEL_WORDS = new Set(['mmproj', 'mtp', 'eagle3', 'dflash', 'dspark', 'draft', 'ple', 'model', 'i1', 'f16', 'f32', 'bf16', 'fp16', 'fp32', 'fp8'])
 
 /**
  * The model a file belongs to, as name tokens: "mmproj-gemma-3-12b-it-f16" and
@@ -103,11 +113,19 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
       if (kind === 'draft') out.kind = draftKind(basename(best.f.path))
       return out
     }
+    // A PLE table only goes with a model of its architecture that does not hold the table itself.
+    const pleFor = (model: ScannedFile): SidecarFile | undefined => {
+      if (!model.info || model.info.tensorSizes?.[PLE_TENSOR] !== undefined) return undefined
+      const ple = sidecar('ple', model)
+      const file = ple && dirFiles.find((d) => d.path === ple.path)
+      return file?.info?.architecture === model.info.architecture ? ple : undefined
+    }
 
     for (const { f, kind } of kinds) {
       if (kind !== 'model') continue
       const mmproj = sidecar('mmproj', f)
       const draftFile = sidecar('draft', f)
+      const ple = pleFor(f)
       const name = basename(f.path)
       const shardMatch = name.match(SHARD_RE)
       let shardFiles = [f]
@@ -129,6 +147,7 @@ export function groupModels(root: string, files: ScannedFile[]): ModelEntry[] {
         files: shardFiles.map((s) => s.path),
         sizeBytes: shardFiles.reduce((sum, s) => sum + s.sizeBytes, 0),
         mmproj,
+        ...(ple ? { ple } : {}),
         // Built-in MTP layers were trained with the model, so they win over a separate head.
         draft: f.info?.mtpLayers ? { path: f.path, sizeBytes: 0, kind: 'mtp', builtIn: true } : draftFile,
         draftSidecar: draftFile,

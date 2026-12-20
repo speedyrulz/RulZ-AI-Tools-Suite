@@ -8,7 +8,7 @@ from nicegui import run, ui
 
 from .. import __version__, config, hub
 from ..platform_utils import open_folder, platform_label, to_local_path
-from .common import frame, masked_hint, notify_error, notify_ok
+from .common import frame, masked_hint, notify_error, notify_ok, switch_look
 from .pickers import pick_local
 
 TOKEN_SOURCES = {
@@ -36,7 +36,10 @@ async def settings_page() -> None:
     s = config.get()
 
     with frame('settings') as look:
-        ui.label('Settings').classes('rz-page-title')
+        if look.new:
+            look.frame.head('Settings', 'Your Hugging Face token, the download folder, the look and the server')
+        else:
+            ui.label('Settings').classes('rz-page-title')
 
         # ------------------------------------------------------------------ token
         with ui.card().classes('rulz-card w-full p-5 gap-3'):
@@ -203,7 +206,8 @@ async def settings_page() -> None:
                 look_toggle = ui.toggle({'dark': 'Dark', 'light': 'Light'}, value='light' if look.light else 'dark',
                                         on_change=lambda e: e.value and look.set(e.value == 'light')) \
                     .props('no-caps unelevated toggle-color=primary')
-                ui.label('Also with the sun / moon button at the top right.').classes('text-xs rulz-muted')
+                ui.label('Also with the sun / moon button at the bottom of the rail.' if look.new else
+                         'Also with the sun / moon button at the top right.').classes('text-xs rulz-muted')
             look.on_change(lambda light: look_toggle.set_value('light' if light else 'dark'))
 
             def set_flag(name: str, value) -> None:
@@ -218,6 +222,8 @@ async def settings_page() -> None:
                 ui.select([50, 100, 250, 0], value=s.page_size if s.page_size in (50, 100, 250, 0) else 100,
                           on_change=lambda e: set_flag('page_size', e.value)).props('outlined dense') \
                     .classes('w-28').tooltip('0 = all')
+            if look.new:  # the page size and the way back to the old look
+                look.frame.appearance_extra(switch_look)
 
         # ------------------------------------------------------------------ server
         with ui.card().classes('rulz-card w-full p-5 gap-3'):
