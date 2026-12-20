@@ -469,6 +469,22 @@ def test_stopped_in_the_middle_and_resumed(home):
 
 
 @needs_windows
+def test_resumed_after_a_picture_was_left_out(home):
+    home.plan(slow=1.5, leave=["0001"])
+    p = home.start()
+    home.until(lambda: len(home.told("made.jsonl")) >= 1)
+    (home.out / "STOP").write_bytes(b"")
+    code, _, _ = home.end(p)
+    assert code == 3
+    (home.out / "STOP").unlink()
+    home.plan(leave=["0001"])
+    code, events, _ = home.run(n=1)
+    assert code == 0, events
+    made = home.told("made.jsonl")
+    assert sorted(made) == ["0001", "0002", "0003"]  # the left-out one is not done again
+
+
+@needs_windows
 def test_stop_at_the_start_writes_no_items(home):
     home.out.mkdir()
     (home.out / "STOP").write_bytes(b"")

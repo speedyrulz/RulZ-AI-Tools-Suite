@@ -1131,7 +1131,8 @@ class Job:
         for i in found:
             if self.kind not in _NO_SOURCE and (i["from"] not in inputs or inputs[i["from"]].sha256 != i.get("source")):
                 continue
-            files = [(i["file"], i["sha256"])] + ([(i["caption"]["file"], i["caption"]["sha256"])] if "caption" in i else [])
+            files = ([(i["file"], i["sha256"])] + ([(i["caption"]["file"], i["caption"]["sha256"])] if "caption" in i else [])
+                     if i["state"] == "done" else [])  # a left-out item has no file
             if i["state"] == "done" and any(_hash(self.out.joinpath(*f.split("/"))) != s for f, s in files):
                 continue
             self.finished[i["id"]] = i

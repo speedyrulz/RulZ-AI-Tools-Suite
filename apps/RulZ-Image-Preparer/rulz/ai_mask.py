@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import importlib.util
 import sys
 import threading
 from pathlib import Path
@@ -63,6 +64,32 @@ def libs_installed() -> bool:
 def missing_files() -> list[tuple[str, int, str]]:
     d = model_dir()
     return [f for f in FILES if not ((d / f[0]).is_file() and (d / f[0]).stat().st_size == f[1])]
+
+
+def files_left() -> list[tuple[str, int, str]]:
+    """missing_files() without making the folders: for a check, which writes nothing."""
+    d = config.data_path() / "models" / "sam3.1"
+    return [f for f in FILES if not ((d / f[0]).is_file() and (d / f[0]).stat().st_size == f[1])]
+
+
+def cuda_build() -> bool | None:
+    """Whether the installed PyTorch can use a graphics card, told from its files without importing it (a few
+    seconds); None when that cannot be told."""
+    if sys.platform != "win32":
+        return None
+    try:
+        spec = importlib.util.find_spec("torch")
+    except (ImportError, ValueError):
+        return None
+    folders = list(spec.submodule_search_locations or []) if spec else []
+    return any((Path(f) / "lib" / "torch_cuda.dll").is_file() for f in folders) if folders else None
+
+
+def cuda_ready() -> bool:
+    """True when PyTorch (imported here) finds a card to run on."""
+    import torch
+
+    return bool(torch.cuda.is_available())
 
 
 def status() -> str:

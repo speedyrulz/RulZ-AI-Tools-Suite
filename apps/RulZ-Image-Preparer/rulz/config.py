@@ -25,9 +25,14 @@ def resource_path(*parts: str) -> Path:
     return base.joinpath(*parts)
 
 
-def data_dir() -> Path:
+def data_path() -> Path:
+    """The app's data folder, without making it (what a check that writes nothing may look at)."""
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    path = Path(base) / "RulZ" / "Image Preparer"
+    return Path(base) / "RulZ" / "Image Preparer"
+
+
+def data_dir() -> Path:
+    path = data_path()
     path.mkdir(parents=True, exist_ok=True)
     return path
 
