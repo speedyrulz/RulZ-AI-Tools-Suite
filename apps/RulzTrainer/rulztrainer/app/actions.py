@@ -265,7 +265,7 @@ def clarity(run: Run, hooks: Hooks) -> dict:
 
 def _comfy_row(run: Run, hooks: Hooks, name, how, what: str) -> tuple[Path, list[Path]]:
     """The run's folder and the files of the row `name` names (a file's name or a pair's stem), for Copy to ComfyUI and
-    Send to RulZ Studio, which copy the same files the same way."""
+    Send to RulZ Render, which copy the same files the same way."""
     if hooks.instance is not None and hooks.instance():
         raise state_error("There is no ComfyUI beside a vast.ai instance.")
     if not isinstance(name, str) or not name:
@@ -305,7 +305,7 @@ def comfyui(run: Run, hooks: Hooks, name, how) -> dict:
 
 def _copy_to_comfyui(folder: Path, files: list[Path], hooks: Hooks, how) -> tuple[dict, str]:
     """The copy itself, for the row's `files`: (the answer of comfyui(), the ComfyUI LoRA folder this copy really used).
-    The folder is not a field of the public answer: Send to RulZ Studio names the copy by it, so the name cannot come
+    The folder is not a field of the public answer: Send to RulZ Render names the copy by it, so the name cannot come
     from settings that were read again after the copy."""
     from rulztrainer import comfycopy
 
@@ -363,7 +363,7 @@ def _copy_to_comfyui(folder: Path, files: list[Path], hooks: Hooks, how) -> tupl
 
 
 def studio_service(hooks: Hooks):
-    """The Send to service (rulztrainer.sendto.SendTo) when this server can hand a LoRA to RulZ Studio: on this PC with
+    """The Send to service (rulztrainer.sendto.SendTo) when this server can hand a LoRA to RulZ Render: on this PC with
     the suite launcher set up. 409 `send_to` otherwise."""
     svc = getattr(hooks, "sendto", None)
     if svc is None or not svc.can_send():
@@ -373,14 +373,14 @@ def studio_service(hooks: Hooks):
 
 
 def send_to_studio(run: Run, hooks: Hooks, name, how) -> dict:
-    """Send to RulZ Studio (docs/send-to-contract.md): the same copy as Copy to ComfyUI (the same settings, the same
+    """Send to RulZ Render (docs/send-to-contract.md): the same copy as Copy to ComfyUI (the same settings, the same
     `exists` question and `how` answers), then a request that names the run's own file and the name ComfyUI lists the
     copy by. What ComfyUI cannot load as saved, an expert pair and a file that is not on this PC are refused before
     anything is copied. A failed send after a good copy says so: the file is in ComfyUI either way."""
     svc = studio_service(hooks)
     from rulztrainer.sendto import SendToError  # (only where Send to is on: never imported on a vast.ai instance)
 
-    folder, files = _comfy_row(run, hooks, name, how, "Send to RulZ Studio")
+    folder, files = _comfy_row(run, hooks, name, how, "Send to RulZ Render")
     why = svc.studio_refusal(files, _job_arch(folder))
     if why is None and len(files) == 1:
         why = svc.path_problem(files[0])
@@ -394,7 +394,7 @@ def send_to_studio(run: Run, hooks: Hooks, name, how) -> dict:
         svc.send_lora(src, lora)
     except SendToError as e:
         raise ApiError(409, "send_to", f"{Path(copied['targets'][0]).name} was copied to ComfyUI, but it was not sent "
-                       f"to RulZ Studio. {e.text}") from None
+                       f"to RulZ Render. {e.text}") from None
     return {**copied, "sent": True, "lora": lora, "message": svc.asked_text()}
 
 

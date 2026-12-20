@@ -1,7 +1,7 @@
 # Scoring command contract v1: `python -m rulztrainer.scorecli`
 
-RulZ Studio starts this command to score the pictures of a LoRA test. A change that Studio would notice raises
-`contract` (CONTRACT in `rulztrainer/scorecli.py`, SCORE_CONTRACT in Studio's `src/shared/likeness.ts`).
+RulZ Render starts this command to score the pictures of a LoRA test. A change that RulZ Render would notice raises
+`contract` (CONTRACT in `rulztrainer/scorecli.py`, SCORE_CONTRACT in RulZ Render's `src/shared/likeness.ts`).
 
 Run with cwd = the Trainer's folder, its own venv python. CPU only: the module sets CUDA_VISIBLE_DEVICES=-1 before
 any import that could load torch/onnxruntime, and lowers its own priority (psutil BELOW_NORMAL / nice 10).

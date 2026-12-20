@@ -2256,9 +2256,9 @@ With the RulZ AI Tools Suite launcher on this PC, apps hand things to each other
   your other settings do not change. The first answer counts for every open page, and an unanswered line stays while a
   training runs. Only a page open on this PC shows the folder; a page opened over the network or Tailscale never sees it.
   If the folder is refused (the datasets folder itself, for example) the line stays so you can dismiss it.
-- **A LoRA you send.** In the Files list, **Send to RulZ Studio** (beside Copy to ComfyUI, one LoRA file, on this PC) does
+- **A LoRA you send.** In the Files list, **Send to RulZ Render** (beside Copy to ComfyUI, one LoRA file, on this PC) does
   the same copy as Copy to ComfyUI (same folder, same question when a different file is already there), then asks the
-  launcher to open the copy in RulZ Studio. It says "Asked the launcher to open this in RulZ Studio". It refuses, with what to
+  launcher to open the copy in RulZ Render. It says "Asked the launcher to open this in RulZ Render". It refuses, with what to
   do instead, an expert pair (it needs both files), the families Copy to ComfyUI warns about, a fine-tune delta file (extract
   a LoRA first) and a file that is not a LoRA. Files of a vast.ai run must be downloaded first.
 
@@ -7093,7 +7093,7 @@ ComfyUI's `custom_nodes` and load `workflows/RulzTrainer Likeness Scoring.json`;
 ### Scoring likeness from the command line
 
 `python -m rulztrainer.scorecli` (since 4.117.0) runs the same likeness scoring on the CPU, for another app to start as
-a child process: RulZ Studio uses it to score its pictures. `check` lists which model files are present (the
+a child process: RulZ Render uses it to score its pictures. `check` lists which model files are present (the
 InsightFace pack, the AdaFace second face, the body models) without loading anything, `download` fetches the missing
 ones, and `score --request REQ.json --out RESULT.json` scores the pictures of a JSON request (references, pictures,
 groups, optional base-model pictures that set the 0 of the scale) and writes the result file. `score` never downloads
