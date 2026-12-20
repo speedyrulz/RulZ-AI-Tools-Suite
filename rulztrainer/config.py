@@ -13,6 +13,14 @@ from . import capabilities as _capabilities
 from . import combined as _combined
 from . import promptcheck as _promptcheck
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
+from .caption_text import decode_caption, encode_like, read_caption_text
+
+
+def read_config_text(path: str | Path) -> str:
+    """A config file's text whatever an editor saved it as (since 4.155.0): UTF-8 with or without a byte-order mark,
+    UTF-16 (Notepad's "Unicode", PowerShell's > and Set-Content) or the Windows ANSI code page, read as caption files
+    are (caption_text.decode_caption). Plain UTF-8 stopped on the last two with a UnicodeDecodeError."""
+    return read_caption_text(path)
 
 MODEL_PRESETS = {
     "MOSS-Image-Base": "OpenMOSS-Team/MOSS-Image-Base",
@@ -3799,8 +3807,8 @@ class TrainConfig:
 
     @classmethod
     def load(cls, path: str | Path) -> "TrainConfig":
-        with open(path, "r", encoding="utf-8") as f:
-            return cls.from_dict(yaml.safe_load(f) or {})
+        """A config file, in whatever an editor saved it as (read_config_text)."""
+        return cls.from_dict(yaml.safe_load(read_config_text(path)) or {})
 
     @classmethod
     def load_report(cls, path: str | Path) -> tuple["TrainConfig", list[str], list[str]]:
@@ -3808,8 +3816,7 @@ class TrainConfig:
 
         Returns (config, missing, unknown): `missing` are options added since the file was saved (they take their
         defaults), `unknown` are keys this version no longer has (ignored instead of refusing the file)."""
-        with open(path, "r", encoding="utf-8") as f:
-            return cls.parse_report(f.read(), str(path))
+        return cls.parse_report(read_config_text(path), str(path))
 
     @classmethod
     def parse_report(cls, text: str, source: str = "This file") -> tuple["TrainConfig", list[str], list[str]]:
@@ -3832,11 +3839,19 @@ class TrainConfig:
             return
         values = cfg.to_dict()
         block = yaml.safe_dump({k: values[k] for k in missing}, sort_keys=False, allow_unicode=True)
-        with open(path, "r", encoding="utf-8") as f:
-            text = f.read()
+        raw = Path(path).read_bytes()
+        text = decode_caption(raw)
         sep = "" if not text or text.endswith("\n") else "\n"
-        with open(path, "a", encoding="utf-8", newline="\n") as f:
-            f.write(f"{sep}# Options added in a newer RulZ AI Trainer version (defaults; edit as needed):\n{block}")
+        added = f"{sep}# Options added in a newer RulZ AI Trainer version (defaults; edit as needed):\n{block}"
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # UTF-16 or the ANSI code page (a hand-edited file): the whole text again in the file's own encoding
+            # (appending UTF-8 would mix two encodings), or as UTF-8 when that encoding cannot write the new lines
+            Path(path).write_bytes(encode_like(text + added, raw) or (text + added).encode("utf-8"))
+            return
+        with open(path, "ab") as f:  # UTF-8 (the usual case): appended, the file's own bytes untouched
+            f.write(added.encode("utf-8"))
 
     def to_yaml(self) -> str:
         return yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True)
