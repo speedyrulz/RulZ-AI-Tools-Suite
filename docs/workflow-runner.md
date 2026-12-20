@@ -1,0 +1,192 @@
+# The workflow runner
+
+How stage 1 of `workflow-pilot-plan.md` works: a program without a window that runs the steps of one workflow, one after
+the other. It speaks `job-contract.md` with the apps and files with the window. For whoever builds on it: the window
+(stage 3), the apps' commands (stage 2) and the rentals (stage 5).
+
+```
+launcher (src/main/flow.ts)  --writes requests/, starts-->  runner (src/runner/)  --starts-->  job commands of the apps
+                             <--reads state.json ---------
+```
+
+| Part | Holds |
+| --- | --- |
+| `src/shared/flow/contract.ts` | The job contract as checks, used by the runner and by the contract's tests |
+| `src/shared/flow/run.ts` | The files of a run folder: types, checks, and the pure rules (what comes next, what a request may do, what to show) |
+| `src/runner/` | The runner: `main.ts` (start, lock), `engine.ts` (the steps), `command.ts` (one job command), `processes.ts`, `result.ts`, `gpu.ts`, `files.ts` |
+| `src/main/flow.ts` | The launcher's side: make a run folder, write a request, start the runner, ask whether one is alive |
+
+The runner is built as its own file, `out/main/runner.js`, and imports nothing from Electron. The launcher starts it
+detached with its own program and `ELECTRON_RUN_AS_NODE=1`:
+`<launcher.exe> runner.js --data <userData> --folder <run folder>`. Tried on 2026-12-20: the installed program runs a file that
+lies inside `app.asar`, and the runner lives on when the launcher quits and when it is ended by force.
+
+## One runner at a time
+
+The lock is a **named pipe**, `\\.\pipe\rulz-flow-<hash of userData>`, held for as long as the runner lives. Windows gives
+it to one process only and frees it when that process ends in any way, so there is no stale lock to judge. Tried with the
+installed launcher's program: ten started at once, one held it; after it was ended the next got it at once.
+
+Whoever connects gets one line, `{ "pid", "version", "folder", "apps" }`, and nothing else is ever said over it. It answers one
+question: is a runner alive, and for which workflow. Everything else goes through the run folder.
+
+**No request is lost** when the runner is just ending:
+
+- The launcher writes the request first, then asks the pipe, and starts a runner if none answers.
+- The runner that has nothing left to do gives the pipe back, looks into `requests/` once more, and takes the pipe again if
+  something is there.
+- A runner that does not get the pipe tries for 10 seconds, then ends with exit code 4 ("another workflow is running").
+
+## The run folder
+
+Every file has one writer.
+
+| File | Writer | What |
+| --- | --- | --- |
+| `workflow.json` | launcher, once | The steps as approved. Written last, so a folder without it is not a workflow |
+| `approval.json` | launcher, once | When it was approved, and the version of each app |
+| `requests/<ms>-<8 hex>.json` | launcher | What the user asked. The runner deletes it when it is carried out |
+| `state.json` | runner | Where the run is. The truth |
+| `events.jsonl` | runner | What happened, one plain sentence per line, for the run page |
+| `jobs/<step>.json` | runner | The request a step was started with. Written once for each `--out` folder |
+| `logs/<step>.log` | runner | Everything the command printed, at most 20 MB |
+| `steps/<step>/` | the app's command | `--out`. The runner adds and removes only `STOP` |
+| `runner.log` | runner | Its own errors |
+
+`<step>` is the step's id, with `-2`, `-3` for a later attempt. JSON files are written to a temporary file, flushed to the
+disk and renamed, with a few repeats when another program has the file open. If `state.json` cannot be saved for a minute (disk
+full, drive gone) the runner ends: short work then ends by itself and a long job is let go, as the contract says. A damaged
+or newer `state.json` is never replaced; the runner says so and ends.
+
+The apps' folders and Python programs are **not** in the run folder, which may come from elsewhere. The launcher writes them
+to `<userData>/flow/apps.json` before every start, from its own list of installed apps and each app's `rulz-jobs.json`.
+
+### `workflow.json`
+
+```json
+{
+  "version": 1,
+  "name": "2026-12-20-mira_v1",
+  "steps": [
+    { "id": "1-collect", "type": "job", "app": "rulz-image-crawler", "kind": "crawl", "input": null, "where": {}, "settings": {} },
+    { "id": "2-review", "type": "review", "of": "1-collect" },
+    { "id": "3-prepare", "type": "job", "app": "image-preparer", "kind": "prepare", "input": "1-collect", "where": {}, "settings": {} }
+  ]
+}
+```
+
+`input` and `of` name an earlier job step. A review that is switched off is simply not in the list. `where` and `settings` are
+those of the contract. The runner knows no workflow by heart: these eight steps are only what the window will write.
+
+### `state.json`
+
+| Field | What |
+| --- | --- |
+| `status` | `checking`, `working`, `waiting-for-you`, `paused`, `stopped`, `failed`, `done`, `closed` |
+| `wanted` | `null`, `pause`, `stop` or `close`: asked for and not yet reached |
+| `step` | The step it is at |
+| `steps` | For each step: `state`, `attempt`, `out`, `settings` (only when changed by a rerun), `startedAt`, `endedAt`, `progress`, `waitingFor`, `problems`, `error`, `verdict` |
+| `corrections` | For a job step whose result the user looked at: `leaveOut` and `captions` |
+| `command` | The command that runs now: process id, start time, program. Saved right after its start, `null` after its end |
+| `handled` | The last 50 requests carried out, so that none is carried out twice |
+
+Step states: `waiting`, `checking`, `waiting-for-gpu`, `waiting-for-app`, `running`, `waiting-for-you`, `done`, `failed`,
+`stopped`. **`interrupted` is never written**: it is what the window shows when the status is `checking` or `working` and no
+runner is alive for this folder.
+
+Every change of a step or of `wanted` is saved **before** it is acted on. Progress is saved at most once a second.
+
+## Requests
+
+| Request | Does | Allowed when |
+| --- | --- | --- |
+| `start` | Checks every step, then runs | Nothing has started yet |
+| `resume` | Carries on at the same step with the same `--out` | Not `done` or `closed` |
+| `pause` | Local `crawl`, `prepare`, `caption` and any waiting: stops now. Else after this step | `checking`, `working` |
+| `stop` | Stops the step, its long job too | Always, also when a let-go job is all there is |
+| `continue` `{ step, attempt, leaveOut, captions }` | Takes the corrections and goes on | That step waits for the user. For a `dataset-check` it also needs `"goOn": true` or `false`: go on with the dataset as it is, or make it again with the corrections |
+| `rerun` `{ step, settings }` | Makes this step and all after it again, in new folders. Corrections of those steps are forgotten | Nothing runs, and no `job.json` of these steps has an open job |
+| `close` | Stops, then ends the workflow for good. Files stay | Always |
+
+A request that does not fit is dropped with a line in `events.jsonl`. `step` and `attempt` are there so that a second click on
+**Continue** never answers the next question.
+
+## What happens at a step
+
+0. **A command left over from a runner that is gone.** If `command` in the state still runs (id, start time and program fit),
+   it gets 60 seconds to end by itself, since its input has closed. Then its tree is ended, as under Stop. Without this it would
+   keep `job.lock` and every Resume would wait for it.
+1. **Attempt.** The state is saved, then `jobs/<step>.json` is written from the result folder of `input`, its corrections, and the
+   settings. On Resume the same file is used again, so `--out` always belongs to one input and one set of settings.
+2. **An open job comes first.** If `job.json` names an open job, steps 3 and 4 are skipped: the job is what uses the card, and
+   the command only has to find it again.
+3. **`check`** with the real folder. 90 seconds at most. Problems: `failed`, with the app's sentences.
+4. **GPU.** `needs.vramMb` against the free memory of the card with that UUID, every 30 seconds, for as long as it takes. A
+   card that is gone or too small for it is `failed` at once. Free disk space is checked too.
+5. **`run`.** `STOP` is removed, the command starts, its lines move the progress. Its **stdin is a pipe that the runner holds
+   open and never writes to**: its end is how the command learns that the runner is gone. (`runCommand` in `process.ts` gives no
+   stdin and cannot be used.) `ELECTRON_RUN_AS_NODE` is taken out of its environment.
+6. **The end** is read as the contract says. `done` counts only when `result.json` is valid, every file has its SHA-256 and lies
+   inside `--out` (links followed) and every finished item of the input is accounted for. Every kind but `rental-end` also needs
+   at least one item that is done.
+7. **After a GPU step** the memory should be back. If not, a warning says by how much.
+
+| The command ended | Then |
+| --- | --- |
+| `busy`, with `retry` | `waiting-for-app`, tried again every 30 seconds |
+| Any other error | `failed`. **Resume** tries again |
+| Crashed | What it left running is ended, **but never the programs named in `job.json`** (see Ending a tree). Then it is started once more by itself, which finds finished items and an open job again. Crashed again within 30 minutes: `failed` |
+| 3, not asked by the runner | `stopped` (someone stopped it in the app) |
+| `dataset-check` says `look` | `waiting-for-you`, with the reasons |
+| `dataset-check` says `stop` | `failed`, with the reasons. The user may still correct and go on from there |
+
+At `start` every job step is checked first, with `"later"` for pictures that do not exist yet, and the disk space of all steps is
+added up. Any problem: `failed` at that step, and nothing has run.
+
+## Stop
+
+1. `wanted` is saved, then `STOP` is written into `--out`.
+2. Wait 60 seconds, or 10 minutes with an open job.
+3. Still there: its process tree is ended, without the programs named in `job.json`.
+4. The command is started once more with `STOP` in place, as the contract says: it starts nothing, ends its long job if there is
+   one, and ends with 3. It gets the same time again.
+5. Not ended with 3: `failed`, "could not be stopped for certain", with what may still run. Never shown as stopped.
+
+A stop that finds no running command but an open job starts at 4. `check` is ended at once: it changes nothing.
+
+**Ending a tree** (Stop, crash and leftover alike). The programs named in `job.json` are spared, with everything they started and
+every program **between** them and the command. They belong to the long job, and another run of the user may use them too. The
+ones between count because the `python.exe` of a Python environment is only a starter: ending it ends the real Python behind
+it (tried on 2026-12-20; programs that Python had started lived on, so they must be ended one by one). A `job.json` that is
+there but cannot be read: nothing is ended, "not for certain".
+
+All processes are listed with parent, start time and program. A child counts only when it started after its
+parent, since Windows hands process ids out again. Each is ended by id, start time and program together
+(`actOnProcesses`), and the list is read again until none is left. If it cannot be read, nothing is ended and the stop is
+"not for certain".
+
+## The launcher
+
+- Closing or quitting the launcher does not touch the runner.
+- While a runner is alive the launcher does not update itself, and does not update, repair, change the version of or remove an
+  app the workflow uses. The reason names the workflow. The other way round, no runner is started while one of its apps is
+  being changed.
+- **One workflow at a time.** The launcher keeps the list of run folders in `<userData>/flow/runs.json`. It starts no workflow
+  while another one is alive or interrupted, and names it: resume, stop or close that one first. So a Stop always finds the
+  runner free.
+- A setup program run by hand stops the runner, since it is the same program. The run then shows as interrupted.
+
+## Not in stage 1
+
+- **vast.ai.** A step with `"place": "vast"` is refused at the start. `rental-end`, the spending limit and `spend.jsonl` are
+  stage 5. A test makes sure that nothing in `src/runner/` can rent, stop or delete a machine.
+- **Notices** ("finished", "waits for you") come with the window, in stage 3.
+- **Keeping the PC awake.** Neither the runner nor any app prevents sleep today. Open decision in the plan.
+
+## Tests
+
+`tests/flow/`: a pretend job command (a small Node script) that succeeds, fails, hangs, crashes, prints rubbish, ignores `STOP`,
+leaves a child running, or starts a long job that outlives it. It watches its stdin as the contract says, else these tests would
+not test the runner's end. The engine is ended at every save and every start of a command,
+then started again: no finished item is made twice, no second long job starts, and the run ends the same. A command that crashes with an open job leaves that job running. The process and
+lock tests use real processes on Windows.

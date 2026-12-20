@@ -1,7 +1,7 @@
 # Workflow pilot: plan
 
-Written 2026-12-20. Status: stage 0 (drawings and contract) is written, the drawings wait for the owner's approval.
-No part of the app is built yet.
+Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
+runner, is described in `workflow-runner.md`.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
@@ -72,8 +72,7 @@ app: later modules move into it, and the launcher's own pages follow when they a
 
 The guide has no part yet for five things these screens need: a step path that shows a *running* job, the list of a run's
 steps, the grid of pictures to review, the captions to review, and the grid of test pictures. They were drawn for stage 0
-from the guide's own values. Once the owner approves them they are added to the guide, and the drawings are saved as
-pictures in `docs/workflow-screens/` for stage 3.
+from the guide's own values, approved, and added to the guide. The drawings are in `docs/workflow-screens/` for stage 3.
 
 Every step that is set to vast.ai shows its own box "What may be rented", because captioning and training rent different
 machines. The highest cost in the summary and in the approval is the sum of all of them.
@@ -116,6 +115,7 @@ Open, each with what happens if nobody changes it:
 | 3 | Own window in the new look, while the launcher keeps the old look for now? | Yes |
 | 4 | Which steps may use vast.ai? | Caption, train and test. Collecting and preparing stay on this PC |
 | 5 | May a workflow delete a *stopped* machine that still holds files it could not fetch? | No. It shows the price per day and asks you |
+| 6 | Keep the PC from going to sleep while a workflow works? Nothing does that today, in any app | Yes, from stage 3, with a switch |
 
 ## What this means for the eight native apps
 
@@ -158,8 +158,8 @@ Workflows window  --reads/writes-->  run folder  <--reads/writes--  runner  --st
 - **The run folder is the truth.** Window and runner never talk directly: the window writes a request file, the runner
   acts and writes state. Either one can be closed or crash without the other noticing.
 - **The runner** is TypeScript in the launcher's source, built as its own file and started detached from the launcher's
-  program in Node mode. It reuses `process.ts`, `vastApi.ts`, `keys.ts` and the job notes. One runner per Windows user,
-  held by a lock file that names its process id and start time; a stale lock is taken over.
+  program in Node mode. It reuses `process.ts`, and from stage 5 `vastApi.ts` and `keys.ts`. One runner per Windows user,
+  held by a named pipe, which Windows frees by itself when the runner ends.
 - **The runner ends itself when there is nothing to run**: when the workflow is finished, or waits for you. **Continue** or
   **Resume** starts it again. So a workflow that waits for a week blocks nothing.
 - **Updates.** Only while the runner is alive does the launcher refuse to update itself (`selfUpdate.ts`; `busyReason`

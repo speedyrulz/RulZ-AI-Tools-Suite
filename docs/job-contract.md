@@ -194,7 +194,7 @@ picture it was made from, or `null`.
 - **`STOP` is already there at the start**: start nothing. End the long job if `job.json` names one, then exit 3. So a
   long job that was let go can still be stopped.
 - **The runner waits** for an end: 60 seconds, or 10 minutes when `job.json` has an open job. Then it ends that process
-  tree, starts the command once more with `STOP` still there, and tells the user if that does not end with 3.
+  tree, but never a program named in `job.json`, starts the command once more with `STOP` still there, and tells the user if that does not end with 3.
 - **What a Stop may leave behind.** Exit 3 after a Stop means that nothing runs any more. A rental is deleted when every file it
   made is on this PC, else stopped: both are a 3, and the `rental` line says which. A rental or a training run that may still
   be running is never a 3, but `rental-left` or `failed`, with a sentence that says what it is.
