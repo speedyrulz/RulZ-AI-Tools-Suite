@@ -130,6 +130,21 @@ def same_dir(a: str, b: str) -> bool:
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
+def _loose_ref(git: Path, ref: str) -> Path | None:
+    """The file of a loose ref (refs/heads/main) inside .git, or None for anything that could lead out of it: a
+    backslash or drive (Windows reads refs\\..\\x as a path), an empty, . or .. part, a symlink on the way."""
+    parts = ref.split("/")
+    if "\\" in ref or ":" in ref or parts[0] != "refs" or any(p in ("", ".", "..") for p in parts):
+        return None
+    p = git.joinpath(*parts)
+    try:
+        if p.is_symlink() or not p.resolve().is_relative_to(git.resolve()):
+            return None
+    except (OSError, ValueError):
+        return None
+    return p if p.is_file() else None
+
+
 def read_git_files(pack_dir: str) -> dict:
     """{'remote', 'head'} read as text from pack_dir/.git (config and HEAD, refs and packed-refs), running nothing.
 
@@ -155,11 +170,10 @@ def read_git_files(pack_dir: str) -> dict:
         head = (git / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
         if head.startswith("ref:"):
             ref = head[4:].strip()
-            if not ref.startswith("refs/") or ".." in ref.split("/"):
-                head = None
-            elif (git / ref).is_file():
-                head = (git / ref).read_text(encoding="utf-8", errors="replace").strip()
-            else:
+            loose = _loose_ref(git, ref)
+            if loose is not None:
+                head = loose.read_text(encoding="utf-8", errors="replace").strip()
+            else:  # packed-refs is only compared by name, nothing is opened through the ref
                 packed = git / "packed-refs"
                 text = packed.read_text(encoding="utf-8", errors="replace") if packed.is_file() else ""
                 head = next((ln.split(" ", 1)[0] for ln in text.splitlines() if ln.endswith(" " + ref)), None)
