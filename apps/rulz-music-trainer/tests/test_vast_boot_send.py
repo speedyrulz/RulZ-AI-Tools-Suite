@@ -1069,6 +1069,52 @@ def test_the_watchdog_takes_a_race_over_without_a_gap(w):
     assert w.m.box.asked == []
 
 
+# ---------------------------------------------------------------- MT: the install a send makes itself
+
+
+def rented_before(w, minutes):
+    """Instance 2: this app rented it with the timer, but vast.ai no longer shows this app's marks on it (its label
+    changed by hand) and nothing is installed there, so a send installs it. A rental with its marks is set up by its
+    template and never gets this install step."""
+    w.market.rows[2] = ts.mrow(2, ours=True, is_rulz=False)
+    w.market.rented.append({"id": 2, "label": "rulz-music-2", "created": w.clock.t, "send": "earlier",
+                            "boot_timer": {"minutes": minutes, "state": "set", "why": ""}})
+    w.new_machine(2, minutes)
+    m = w.machines["2"]
+    m.installed = m.provisioned = False
+    return m
+
+
+def test_a_long_install_on_a_machine_of_this_app_is_not_stopped_by_its_own_timer(w):
+    m = rented_before(w, 30)
+    sid = w.create(job="a", instance=2, install=True, after="stop")["id"]
+    w.until(lambda: m.install_runs)
+    for _ in range(84):
+        w.tick(30)  # 42 minutes of installing (its deadline is 45), longer than the timer waits
+    assert m.box.asked == [] and w.view(sid)["step"] == "setup" and w.market.rows[2]["billing"]
+    m.installing, m.installed, m.provisioned = False, True, True
+    assert w.run_to_end(sid)["state"] == "done" and m.box.asked == []
+
+
+def test_a_pc_that_goes_off_during_that_install_costs_one_wait(w):
+    m = rented_before(w, 30)
+    sid = w.create(job="a", instance=2, install=True, after="stop")["id"]
+    w.until(lambda: m.install_runs)
+    w.ticks(20)
+    w.pass_time(32 * MINUTE)
+    assert len(m.box.asked) == 1 and w.market.rows[2]["billing"] is False
+    w.tick()
+    assert w.view(sid)["state"] == "interrupted"  # (a machine this send neither rented nor started)
+
+
+def test_an_install_for_a_machine_that_is_left_running_does_not_switch_its_timer_on(w):
+    m = rented_before(w, 30)
+    w.create(job="a", instance=2, install=True, after="leave")
+    w.until(lambda: m.install_runs)
+    w.ticks(80)
+    assert m.box.asked == [] and m.box.state["phase"] == "off"
+
+
 # ---------------------------------------------------------------- MT: an instance RulZ AI Trainer rented
 
 
