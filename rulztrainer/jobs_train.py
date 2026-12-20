@@ -342,8 +342,17 @@ class Train:
     def ended(self, run_dir: Path) -> None:
         """job.json `ended`: nothing of it runs. The key file goes with it, so the user's own OOM recovery works again
         when the folder is resumed in the Trainer (webui.recover_after_oom leaves a workflow's run alone)."""
+        key = Path(run_dir) / KEY_FILE
+        for n in range(10):  # first, so a key that cannot go (held open for a moment) is tried again
+            try:
+                key.unlink(missing_ok=True)
+                break
+            except OSError as e:
+                if n == 9:
+                    print(f"train: {KEY_FILE} could not be removed: {e}", file=sys.stderr)
+                else:
+                    time.sleep(0.2)
         self.job.long.ended()
-        (Path(run_dir) / KEY_FILE).unlink(missing_ok=True)
 
     # -- the run
     def run(self) -> dict:
@@ -535,7 +544,9 @@ class Train:
             return False
         at = stop_seen(run_dir)
         step = marker.get("step")
-        return at is not None and at >= (step if isinstance(step, int) and not isinstance(step, bool) else 0)
+        if not isinstance(step, int) or isinstance(step, bool):  # a marker without its step proves nothing
+            return False
+        return at is not None and at >= step
 
     def collect(self, run_dir: Path, st: dict) -> dict:
         """The run has finished: its saves into --out, then done."""
