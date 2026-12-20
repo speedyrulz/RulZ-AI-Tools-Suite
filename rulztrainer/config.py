@@ -17,7 +17,7 @@ from .caption_text import decode_caption, encode_like, read_caption_text
 
 
 def read_config_text(path: str | Path) -> str:
-    """A config file's text whatever an editor saved it as (since 4.155.0): UTF-8 with or without a byte-order mark,
+    """A config file's text whatever an editor saved it as (since 4.156.0): UTF-8 with or without a byte-order mark,
     UTF-16 (Notepad's "Unicode", PowerShell's > and Set-Content) or the Windows ANSI code page, read as caption files
     are (caption_text.decode_caption). Plain UTF-8 stopped on the last two with a UnicodeDecodeError."""
     return read_caption_text(path)
@@ -65,7 +65,8 @@ PRODIGYPLUS_DEFAULT_ARGS = "d0=1e-5 use_orthograd=True eps=None"
 PRODIGYPLUS_KEYS = ("betas", "beta3", "weight_decay_by_lr", "d0", "d_coef", "d_limiter", "prodigy_steps",
                     "schedulefree_c", "eps", "split_groups", "split_groups_mean", "factored", "factored_fp32",
                     "use_bias_correction", "use_stableadamw", "use_schedulefree", "use_speed",
-                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "use_focus")
+                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "orthograd_per_row",
+                    "use_focus")
 _PRODIGYPLUS_OWNED = {"lr": "the learning rate field (locked to 1.0)", "weight_decay": "the Weight decay field",
                       "fused_back_pass": "nothing the trainer sets (it steps once per step)"}
 
