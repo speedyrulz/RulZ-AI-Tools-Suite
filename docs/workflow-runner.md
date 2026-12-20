@@ -13,7 +13,7 @@ launcher (src/main/flow.ts)  --writes requests/, starts-->  runner (src/runner/)
 | --- | --- |
 | `src/shared/flow/contract.ts` | The job contract as checks, used by the runner and by the contract's tests |
 | `src/shared/flow/run.ts` | The files of a run folder: types, checks, and the pure rules (what comes next, what a request may do, what to show) |
-| `src/runner/` | The runner: `main.ts` (start, lock), `engine.ts` (the steps), `command.ts` (one job command), `processes.ts`, `result.ts`, `gpu.ts`, `files.ts` |
+| `src/runner/` | The runner: `main.ts` (start, lock), `service.ts` (lock, load, end), `engine.ts` (the steps), `command.ts` (one job command), `processes.ts`, `result.ts`, `gpu.ts`, `files.ts` |
 | `src/main/flow.ts` | The launcher's side: make a run folder, write a request, start the runner, ask whether one is alive |
 
 The runner is built as its own file, `out/main/runner.js`, and imports nothing from Electron. The launcher starts it
@@ -49,7 +49,7 @@ Every file has one writer.
 | `state.json` | runner | Where the run is. The truth |
 | `events.jsonl` | runner | What happened, one plain sentence per line, for the run page |
 | `jobs/<step>.json` | runner | The request a step was started with. Written once for each `--out` folder |
-| `logs/<step>.log` | runner | Everything the command printed, at most 20 MB |
+| `logs/<step>.log` | runner | What the command printed, the newest 20 MB |
 | `steps/<step>/` | the app's command | `--out`. The runner adds and removes only `STOP` |
 | `runner.log` | runner | Its own errors |
 
@@ -94,6 +94,8 @@ Step states: `waiting`, `checking`, `waiting-for-gpu`, `waiting-for-app`, `runni
 `stopped`. **`interrupted` is never written**: it is what the window shows when the status is `checking` or `working` and no
 runner is alive for this folder.
 
+A step id that would look like another step's later attempt (`a-2` beside `a`) is refused.
+
 Every change of a step or of `wanted` is saved **before** it is acted on. Progress is saved at most once a second.
 
 ## Requests
@@ -105,11 +107,26 @@ Every change of a step or of `wanted` is saved **before** it is acted on. Progre
 | `pause` | Local `crawl`, `prepare`, `caption` and any waiting: stops now. Else after this step | `checking`, `working` |
 | `stop` | Stops the step, its long job too | Always, also when a let-go job is all there is |
 | `continue` `{ step, attempt, leaveOut, captions }` | Takes the corrections and goes on | That step waits for the user. For a `dataset-check` it also needs `"goOn": true` or `false`: go on with the dataset as it is, or make it again with the corrections |
-| `rerun` `{ step, settings }` | Makes this step and all after it again, in new folders. Corrections of those steps are forgotten | Nothing runs, and no `job.json` of these steps has an open job |
+| `rerun` `{ step, settings }` | Makes this step and all after it again, in new folders. Corrections of those steps are forgotten | Nothing runs, the workflow is not interrupted, and no `job.json` of these steps has an open job |
 | `close` | Stops, then ends the workflow for good. Files stay | Always |
 
 A request that does not fit is dropped with a line in `events.jsonl`. `step` and `attempt` are there so that a second click on
-**Continue** never answers the next question.
+**Continue** never answers the next question. Corrections add up: a picture left out once stays out.
+
+**Pause** with an open long job takes effect after the step. **Stop** while the workflow waits for the user keeps the question
+open, and on a failed step with nothing running it stays `failed`. A runner that is started without a request does nothing,
+except to finish a stop or close that was saved.
+
+## When the runner ends in the middle
+
+| How | The command |
+| --- | --- |
+| It ends by itself (the state cannot be saved) | Its stdin closes, it has up to 60 seconds to end neatly |
+| It is ended by force, or the PC goes off | Windows ends the command too, at once, since Node ties it to the runner. Half-written files are `.part` files, so the item in hand is made again and nothing else |
+
+In both cases a long job that was started detached goes on and is found again. What a command started *without* naming it in
+`job.json` may be left behind after a forced end, and the next runner cannot know it. So the job contract asks every command to
+tie its helpers to itself.
 
 ## What happens at a step
 
@@ -122,7 +139,7 @@ A request that does not fit is dropped with a line in `events.jsonl`. `step` and
    the command only has to find it again.
 3. **`check`** with the real folder. 90 seconds at most. Problems: `failed`, with the app's sentences.
 4. **GPU.** `needs.vramMb` against the free memory of the card with that UUID, every 30 seconds, for as long as it takes. A
-   card that is gone or too small for it is `failed` at once. Free disk space is checked too.
+   card that is gone or too small for it is `failed`, already at the start. If `nvidia-smi` gives no answer, the step waits. Free disk space is checked too.
 5. **`run`.** `STOP` is removed, the command starts, its lines move the progress. Its **stdin is a pipe that the runner holds
    open and never writes to**: its end is how the command learns that the runner is gone. (`runCommand` in `process.ts` gives no
    stdin and cannot be used.) `ELECTRON_RUN_AS_NODE` is taken out of its environment.
@@ -180,6 +197,8 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 
 - **vast.ai.** A step with `"place": "vast"` is refused at the start. `rental-end`, the spending limit and `spend.jsonl` are
   stage 5. A test makes sure that nothing in `src/runner/` can rent, stop or delete a machine.
+- **The launcher's Clean up, its restore of settings and its Stop button** do not know a running workflow yet. They only matter
+  once an app has a job command: stage 2 adds that.
 - **Notices** ("finished", "waits for you") come with the window, in stage 3.
 - **Keeping the PC awake.** Neither the runner nor any app prevents sleep today. Open decision in the plan.
 

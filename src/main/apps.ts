@@ -341,6 +341,8 @@ export interface AppManagerOptions {
   emitLog: (lines: LogLine[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
   usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
+  /** Why a running workflow keeps this app from being changed, or null (flow.ts). Left out, nothing does. */
+  workflowBlocks?: (appId: string) => Promise<string | null>
   /** How programs are looked at, closed and asked (tests only). */
   procs?: ProcessTools
 }
@@ -1249,6 +1251,7 @@ export class AppManager {
       if (info.held) {
         throw new Error(`${app.name} is held at ${info.versionLabel ?? info.version ?? 'its version'}. Release the hold first to update or reinstall it.`)
       }
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'update')
       this.unchanged(app, info)
       // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
@@ -1364,6 +1367,7 @@ export class AppManager {
       if (app.install.kind === 'source' && (!picked.srcTag || !picked.srcSha)) {
         throw new Error(`${offer.version} can't be installed: it has no source tag.`)
       }
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'install another version')
       this.unchanged(app, info)
       if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and')
@@ -1406,6 +1410,7 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher.`)
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'repair')
       this.unchanged(app, info)
       this.startJob(appId, 'repair', async (ctx) => {
@@ -1441,6 +1446,15 @@ export class AppManager {
     if (programs.length) {
       throw new Error(`${app.name} is still running (${programs.join(', ')} from its folder). Close it first, then ${then}.`)
     }
+  }
+
+  /**
+   * Refuses to change an app that a running workflow uses. Asked after reserve(): a workflow that starts meanwhile looks
+   * at isBusy, so the two can't both go ahead.
+   */
+  private async assertNoWorkflow(appId: string): Promise<void> {
+    const reason = await this.o.workflowBlocks?.(appId)
+    if (reason) throw new Error(reason)
   }
 
   /** Installs missing prerequisites with winget; stops the job if any are still missing. */
@@ -2028,6 +2042,7 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info) throw new Error(`${app.name} isn't installed.`)
+      await this.assertNoWorkflow(appId)
       if (info.managed) await this.assertNotRunning(app, info, 'uninstall it')
       this.unchanged(app, info)
       // Checked last, after the waiting: an app may have been located inside the folder meanwhile.

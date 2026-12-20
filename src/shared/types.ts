@@ -118,6 +118,11 @@ export interface CatalogApp {
    * receive, and lists the kinds that version takes; `kinds` is what the suite sends it.
    */
   receives?: { file: string; kinds: SendKind[] }
+  /**
+   * The app can do steps of a workflow without its window (docs/job-contract.md): `python` (relative to the install
+   * folder) runs `-m <module>`. `file` is there in the versions that can, and lists the kinds that version takes.
+   */
+  jobs?: { file: string; module: string; python: string; kinds: string[] }
 }
 
 // ---------- Runtime state ----------

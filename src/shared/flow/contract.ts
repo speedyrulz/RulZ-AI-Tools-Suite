@@ -1,17 +1,20 @@
-// The job contract (docs/job-contract.md) as checks, so that tests/fixtures/job-contract.json is known to be right
-// before any app is built against it. The runner takes this over when it is written.
-import { sendPathOk } from '../../src/shared/sendTo'
+// The job contract (docs/job-contract.md) as checks: what the runner asks an app's job command, and what it accepts from
+// it. tests/fixtures/job-contract.json has the good and bad cases every app runs too.
+import { sendPathOk } from '../sendTo'
 
-type Obj = Record<string, unknown>
+export type Obj = Record<string, unknown>
 const PREFIX = '@rulz-job '
-const LINE_MAX = 64 * 1024
+/** The longest line of a command that counts, in bytes. */
+export const LINE_MAX = 64 * 1024
+/** The longest request, in bytes. */
+export const REQUEST_MAX = 8 * 1024 * 1024
 export const KINDS = ['crawl', 'prepare', 'caption', 'dataset-check', 'train', 'lora-test', 'rental-end'] as const
 const ON_VAST = ['caption', 'train', 'lora-test']
 const NO_INPUT = ['crawl', 'rental-end']
 const ERRORS = ['bad-request', 'missing', 'nothing-left', 'busy', 'no-offer', 'over-limit', 'rental-unclear', 'rental-left', 'files-missing', 'job-lost', 'failed']
 const RENTAL_STATES = ['asked', 'unclear', 'none', 'starting', 'running', 'stopped', 'deleted']
 
-const obj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+export const obj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown, max = 2000): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= max
 const num = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 const int = (v: unknown, lo: number, hi: number): v is number => num(v, lo, hi) && Number.isInteger(v)
@@ -24,13 +27,65 @@ const only = (v: Obj, fields: string[]): boolean => {
   return keys.length === fields.length && fields.every((f) => keys.includes(f))
 }
 const hasControl = (s: string): boolean => [...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
-const name = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v)
-const id = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
+/** The contract's rule for the name of a workflow and of a LoRA. */
+export const name = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v)
+/** The contract's rule for the id of an item. */
+export const id = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
 const key = (v: unknown): v is string => typeof v === 'string' && /^rulz-flow-[0-9a-f]{16}$/.test(v)
 const sha = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const folder = (v: unknown): v is string => typeof v === 'string' && sendPathOk('folder', v)
 const trigger = (v: unknown): boolean => text(v, 100) && !hasControl(v)
 const saved = (v: unknown): boolean => obj(v) && only(v, ['name', 'value']) && text(v.name, 200) && v.value !== null
+
+/** Why a job cannot be done, as an app says it. */
+export interface Problem {
+  code: string
+  message: string
+}
+
+/** What the user changed in the result of the step before. */
+export interface Corrections {
+  leaveOut: string[]
+  captions: Record<string, string>
+}
+
+export interface JobRequest {
+  contract: 1
+  kind: string
+  workflow: string
+  input: ({ folder: string } & Corrections) | 'later' | null
+  where: Obj
+  settings: Obj
+}
+
+export interface JobItem {
+  id: string
+  state: 'done' | 'left-out'
+  file: string
+  sha256: string
+  from: string | null
+  reason?: string
+  caption?: { file: string; sha256: string }
+}
+
+/** A `result.json` that resultOk accepted. */
+export interface JobResult {
+  kind: string
+  items: JobItem[]
+  summary: Obj
+}
+
+/** A `job.json` that jobOk accepted. */
+export interface JobFile {
+  key: string
+  state: 'asked' | 'started' | 'ended'
+  programs: { pid: number; startedAt: number; exe: string }[]
+}
+
+export type JobEvent = Obj & { event: string }
+
+/** The kind reads the result of an earlier step. */
+export const takesInput = (kind: string): boolean => !NO_INPUT.includes(kind)
 
 /** A name inside `--out`: the path rule applied to it as if it lay in a plain folder. */
 export function outNameOk(v: unknown): boolean {
@@ -132,20 +187,25 @@ function rentalOk(r: Obj): boolean {
   )
 }
 
+/** An event this version knows; others are valid and ignored. */
+export const knownEvent = (event: string): boolean => Object.hasOwn(EVENTS, event)
+
 /** The event in a line; null for a line of the log or one that is not valid. */
-export function readLine(line: string): Obj | null {
-  if (!line.startsWith(PREFIX) || Buffer.byteLength(line, 'utf8') > LINE_MAX) return null
+export function readLine(line: string): JobEvent | null {
+  if (!line.startsWith(PREFIX) || line.length > LINE_MAX || new TextEncoder().encode(line).length > LINE_MAX) return null
   try {
     const e: unknown = JSON.parse(line.slice(PREFIX.length))
     if (!obj(e) || typeof e.event !== 'string') return null
-    const ok = Object.hasOwn(EVENTS, e.event) ? EVENTS[e.event] : undefined
-    return ok === undefined || ok(e) ? e : null
+    return !knownEvent(e.event) || EVENTS[e.event](e) ? (e as JobEvent) : null
   } catch {
     return null
   }
 }
 
 const NO_SOURCE = ['crawl', 'train', 'lora-test']
+/** The kind makes its items from the items of its input, one by one. */
+export const itemsFromInput = (kind: string): boolean => takesInput(kind) && !NO_SOURCE.includes(kind)
+
 function itemOk(kind: string, i: Obj): boolean {
   if (NO_SOURCE.includes(kind) ? i.from !== null : !id(i.from)) return false
   if (i.state === 'left-out') return text(i.reason)

@@ -237,6 +237,10 @@ listed in `programs`. At `done` and at Stop the command ends the ones it started
 too, such as another run in the queue. A program counts as the same one only when process id, start time and exe all
 match. Programs that were already running are never ended.
 
+Every other program a command starts (a model server, a browser) must end with the command, also when the command is ended by
+force: it is put into a Windows job object with "kill on close", or it is listed in `programs`. Otherwise it would keep the GPU
+with nobody knowing of it.
+
 ## Rentals
 
 The app that rents also stops and deletes. The runner never does; it reads, adds up and tells. `where` carries what the

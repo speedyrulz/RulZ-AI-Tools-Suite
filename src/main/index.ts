@@ -25,6 +25,7 @@ import type { Settings, ThemeName } from '@shared/types'
 import { AppManager } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
+import { Flow } from './flow'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { createKeyStores } from './keys'
 import { broadcast, handle } from './ipc'
@@ -189,9 +190,18 @@ async function main(): Promise<void> {
     jumpList?.schedule()
     trayIcon?.schedule()
   }
+  // The workflow runner (docs/workflow-runner.md) is started with this program. Its window comes later.
+  const flow: Flow = new Flow({
+    userData,
+    program: process.execPath,
+    runner: join(__dirname, 'runner.js'),
+    installed: (id) => store.getInstalled(id),
+    isBusy: (id) => apps.isBusy(id)
+  })
   const apps = new AppManager({
     store,
     usage,
+    workflowBlocks: (id) => flow.blocks(id),
     catalogDir,
     // Not in a dev run (unless RULZ_CATALOG_CACHE=1): a fetched copy would hide edits made to catalog/ here.
     catalogCacheDir: app.isPackaged || process.env.RULZ_CATALOG_CACHE === '1' ? join(userData, 'catalog-cache') : undefined,
@@ -778,12 +788,15 @@ async function main(): Promise<void> {
       // Installs the update this process found on GitHub; the window only says which one.
       const known = offeredUpdate(u.tag)
       if (!known) throw new Error('Check for updates again, then update.')
+      // No workflow is started from here on: the setup would end it.
+      flow.hold(true)
       await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => {
         // (asked before the download and again before the updater starts: it ends in a quit)
         if (rentals.destroyRunning()) throw new Error('A vast.ai instance is still being destroyed. Update the launcher when that is done.')
         return apps.activeJobNames()
-      })
+      }, () => flow.running())
     } catch (e) {
+      flow.hold(false)
       broadcast('self:progress', -1)
       throw e
     }
