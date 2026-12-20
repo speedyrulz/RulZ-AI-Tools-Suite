@@ -8,8 +8,8 @@ const LINE_MAX = 64 * 1024
 export const KINDS = ['crawl', 'prepare', 'caption', 'dataset-check', 'train', 'lora-test', 'rental-end'] as const
 const ON_VAST = ['caption', 'train', 'lora-test']
 const NO_INPUT = ['crawl', 'rental-end']
-const ERRORS = ['bad-request', 'missing', 'nothing-left', 'busy', 'no-offer', 'over-limit', 'rental-unclear', 'rental-left', 'job-lost', 'failed']
-const RENTAL_STATES = ['asked', 'unclear', 'starting', 'running', 'stopped', 'deleted']
+const ERRORS = ['bad-request', 'missing', 'nothing-left', 'busy', 'no-offer', 'over-limit', 'rental-unclear', 'rental-left', 'files-missing', 'job-lost', 'failed']
+const RENTAL_STATES = ['asked', 'unclear', 'none', 'starting', 'running', 'stopped', 'deleted']
 
 const obj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown, max = 2000): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= max
@@ -66,7 +66,12 @@ const SETTINGS: Record<string, [string[], (s: Obj) => boolean]> = {
     ['prompts', 'strengths', 'references', 'trigger'],
     (s) => saved(s.prompts) && list(s.strengths, 1, 10, (x) => above0(x, 2)) && list(s.references, 0, 100, folder) && trigger(s.trigger)
   ],
-  'rental-end': [['keys', 'then'], (s) => list(s.keys, 1, 20, key) && one(s.then, ['delete', 'stop'])]
+  'rental-end': [
+    ['rentals', 'then'],
+    (s) =>
+      list(s.rentals, 1, 20, (x) => obj(x) && only(x, ['key', 'steps']) && key(x.key) && list(x.steps, 1, 20, folder)) &&
+      one(s.then, ['stop', 'delete', 'delete-anyway', 'dismiss'])
+  ]
 }
 
 function whereOk(kind: string, w: unknown): boolean {
@@ -75,12 +80,13 @@ function whereOk(kind: string, w: unknown): boolean {
     return only(w, ['place', 'gpu']) && (w.gpu === null || (typeof w.gpu === 'string' && /^GPU-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(w.gpu)))
   }
   const r = w.rental
+  if (w.place !== 'vast' || !ON_VAST.includes(kind) || !only(w, ['place', 'rental']) || !obj(r)) return false
+  // (a machine an earlier step held: only the Trainer's test follows its training)
+  if ('use' in r) return kind === 'lora-test' && only(r, ['use', 'then']) && key(r.use) && one(r.then, ['delete', 'stop'])
   return (
-    w.place === 'vast' && ON_VAST.includes(kind) && only(w, ['place', 'rental']) && obj(r) &&
-    only(r, ['gpus', 'pricePerHour', 'hours', 'diskGb', 'lookHours', 'mostCost', 'then', 'use']) &&
+    only(r, ['gpus', 'pricePerHour', 'hours', 'diskGb', 'lookHours', 'mostCost', 'then']) &&
     list(r.gpus, 1, 20, (g) => text(g, 60)) && above0(r.pricePerHour, 100) && above0(r.hours, 168) && int(r.diskGb, 1, 10000) &&
-    num(r.lookHours, 0, 168) && num(r.mostCost, 0, 100000) && one(r.then, kind === 'train' ? ['delete', 'stop', 'hold'] : ['delete', 'stop']) &&
-    (r.use === null || key(r.use))
+    num(r.lookHours, 0, 168) && num(r.mostCost, 0, 100000) && one(r.then, kind === 'train' ? ['delete', 'stop', 'hold'] : ['delete', 'stop'])
   )
 }
 
@@ -118,9 +124,9 @@ const EVENTS: Record<string, (e: Obj) => boolean> = {
 }
 
 function rentalOk(r: Obj): boolean {
-  const exists = !one(r.state, ['asked', 'unclear'])
+  const exists = !one(r.state, ['asked', 'unclear', 'none'])
   return (
-    key(r.key) && one(r.state, RENTAL_STATES) && (exists ? int(r.instance, 1, 1e15) : r.instance === null) && text(r.gpu, 60) &&
+    key(r.key) && text(r.label, 100) && one(r.state, RENTAL_STATES) && (exists ? int(r.instance, 1, 1e15) : r.instance === null) && text(r.gpu, 60) &&
     above0(r.pricePerHour, 100) && num(r.diskPerDay, 0, 1000) &&
     (r.timerEndsAt === null ? r.state !== 'running' : int(r.timerEndsAt, 1e12, 1e14))
   )
@@ -140,33 +146,67 @@ export function readLine(line: string): Obj | null {
 }
 
 const NO_SOURCE = ['crawl', 'train', 'lora-test']
+function itemOk(kind: string, i: Obj): boolean {
+  if (NO_SOURCE.includes(kind) ? i.from !== null : !id(i.from)) return false
+  if (i.state === 'left-out') return text(i.reason)
+  if (i.state !== 'done' || !outNameOk(i.file) || !sha(i.sha256)) return false
+  const c = i.caption
+  if (kind === 'caption' || kind === 'dataset-check') {
+    if (!obj(c) || !outNameOk(c.file) || !sha(c.sha256) || !list(c.problems, 0, 20, (p) => text(p, 200))) return false
+  }
+  if (kind === 'lora-test' && !(id(i.save) && num(i.strength, 0, 2) && text(i.prompt))) return false
+  return true
+}
+
 export function resultOk(r: unknown): boolean {
   if (!obj(r) || r.contract !== 1 || !one(r.kind, KINDS) || !text(r.version, 50) || !Array.isArray(r.items) || !obj(r.summary)) return false
   const kind = r.kind
   const items: unknown[] = r.items
   const ids = new Set<string>()
   for (const i of items) {
-    if (!obj(i) || !id(i.id) || ids.has(i.id)) return false
+    if (!obj(i) || !id(i.id) || ids.has(i.id) || !itemOk(kind, i)) return false
     ids.add(i.id)
-    if (NO_SOURCE.includes(kind) ? i.from !== null : !id(i.from)) return false
-    if (i.state === 'left-out') {
-      if (!text(i.reason)) return false
-      continue
-    }
-    if (i.state !== 'done' || !outNameOk(i.file) || !sha(i.sha256)) return false
-    const c = i.caption
-    if (kind === 'caption' || kind === 'dataset-check') {
-      if (!obj(c) || !outNameOk(c.file) || !sha(c.sha256) || !list(c.problems, 0, 20, (p) => text(p, 200))) return false
-    }
-    if (kind === 'lora-test' && !(id(i.save) && num(i.strength, 0, 2) && text(i.prompt))) return false
   }
   const s = r.summary
   const done = new Set(items.filter((i): i is Obj => obj(i) && i.state === 'done').map((i) => i.id))
   if (kind === 'dataset-check') return one(s.verdict, ['ok', 'look', 'stop']) && list(s.reasons, 0, 100, (x) => text(x)) && (s.verdict === 'ok' || (s.reasons as unknown[]).length > 0)
   if (kind === 'train') return s.best === null || done.has(s.best as string)
   if (kind === 'lora-test') return s.best === null || (obj(s.best) && id(s.best.save) && above0(s.best.strength, 2) && num(s.best.score, 0, 100))
-  if (kind === 'rental-end') return items.length === 0 && list(s.rentals, 1, 20, (x) => obj(x) && key(x.key) && one(x.state, RENTAL_STATES))
+  if (kind === 'rental-end') return items.length === 0 && list(s.rentals, 1, 20, (x) => obj(x) && key(x.key) && one(x.state, RENTAL_STATES) && list(x.missing, 0, 100000, (m) => text(m)))
   return Object.keys(s).length === 0
+}
+
+/** `job.json`: the truth about a long job and its rentals. */
+export function jobOk(j: unknown): boolean {
+  return (
+    obj(j) && j.contract === 1 && key(j.key) && one(j.state, ['asked', 'started', 'ended']) &&
+    list(j.programs, 0, 20, (p) => obj(p) && int(p.pid, 1, 2 ** 32) && int(p.startedAt, 1e12, 1e14) && outNameOk(p.exe)) &&
+    list(j.rentals, 0, 20, (r) => obj(r) && rentalOk(r)) &&
+    // (an ended job leaves nothing that may still be running or is not settled)
+    (j.state !== 'ended' || (j.rentals as Obj[]).every((r) => one(r.state, ['stopped', 'deleted', 'none'])))
+  )
+}
+
+/** The finished items in `items.jsonl`; null when the file belongs to other work or is damaged. */
+export function finishedItems(kind: string, work: string, lines: string[]): string[] | null {
+  const read = (line: string): unknown => {
+    try {
+      return JSON.parse(line)
+    } catch {
+      return null
+    }
+  }
+  const first = read(lines[0] ?? '')
+  if (!obj(first) || first.contract !== 1 || first.work !== work) return null
+  const found: string[] = []
+  for (const [n, line] of lines.slice(1).entries()) {
+    const i = read(line)
+    const ok = obj(i) && id(i.id) && itemOk(kind, i) && (i.source === null || sha(i.source))
+    // (only the last line may be cut off: the command was ended while it wrote)
+    if (!ok && n < lines.length - 2) return null
+    if (ok) found.push((i as Obj).id as string)
+  }
+  return found
 }
 
 /** What an ended command means: its exit code, its last valid line, and for `run` whether the result was accepted. */

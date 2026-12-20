@@ -52,7 +52,7 @@ the prefix `@rulz-job `. Everything else goes to the log.
 | `check` | `contract`, `version`, `problems` (list of `{ "code", "message" }`), `needs` `{ "vramMb", "diskMb" }` | No problems: the step can run. `needs` may be 0, never missing |
 | `progress` | `text`, optional `done` and `total`, optional `secondsLeft` | What it is doing now |
 | `item` | `id`, `state` (`done` or `left-out`), `file` when done, `reason` when left out | One picture, save or test picture is ready |
-| `rental` | `key`, `state`, `instance`, `gpu`, `pricePerHour`, `diskPerDay`, `timerEndsAt` | A rental changed, see Rentals |
+| `rental` | `key`, `label`, `state`, `instance`, `gpu`, `pricePerHour`, `diskPerDay`, `timerEndsAt` | A rental changed, see Rentals |
 | `note` | `level` (`info`, `warning` or `waiting`), `message` | For the run page. `waiting` says what it waits for; the next `progress` ends it |
 | `error` | `code`, `message`, `retry` | Always the last line, exit code 2 |
 | `done` | none | Always the last line, exit code 0 |
@@ -76,7 +76,8 @@ The runner ignores events and fields it does not know. A line with the prefix th
 | `no-offer` | No machine fitted the approval for as long as it was allowed to look |
 | `over-limit` | The machine or the work would go past the approval |
 | `rental-unclear` | It is not known whether vast.ai rented the machine |
-| `rental-left` | The step is over, but a machine could not be stopped or deleted |
+| `rental-left` | A machine may still be running: it could not be stopped or deleted, or vast.ai did not confirm it |
+| `files-missing` | Not every result could be fetched. The machine is stopped and costs its disk |
 | `job-lost` | The long job it followed is gone |
 | `failed` | Anything else |
 
@@ -122,19 +123,22 @@ UTF-8 JSON, at most 8 MB, written by the runner.
 | `dataset-check` | `fewest` 1 to 5000; `flaggedPercent` 0 to 100; `trigger` |
 | `train` | `config` (from `options`); `name`; `trigger` |
 | `lora-test` | `prompts` (from `options`); `strengths` 1 to 10 numbers above 0, up to 2; `references`: folders, may be empty; `trigger` |
-| `rental-end` | `keys`: 1 to 20 start keys; `then`: `delete` or `stop` |
+| `rental-end` | `rentals`: 1 to 20 times `{ "key", "steps" }`, where `steps` are the `--out` folders of every step that used the machine; `then`: `stop`, `delete`, `delete-anyway` or `dismiss` |
 
 A corrected caption or an unticked picture changes no earlier folder. `dataset-check` writes the dataset as it will be
-trained, pictures and corrected captions together, and checks exactly that. `train` reads only this.
+trained, pictures and corrected captions together, and checks exactly that. `train` reads only this. When its verdict is
+`look`, the user either goes on with it as it is, or corrects more: then `dataset-check` is run again with the new
+`leaveOut` and `captions`.
 
 ## The `--out` folder
 
-Only the command writes here, except for `STOP`. A folder belongs to one step with one set of settings.
+Only the command writes here, except for `STOP`. A folder belongs to one step with **one `input` and one `settings`**: other
+pictures, other corrections or other settings need a new folder. Only `where` may differ from one start to the next.
 
 | File | Written by | What |
 | --- | --- | --- |
 | the result files | command | Pictures, captions, saves |
-| `items.jsonl` | command | One line for every finished item, for Resume |
+| `items.jsonl` | command | What is finished, for Resume |
 | `job.json` | command | The long job and everything it started, see below |
 | `job.lock` | command | Held open and locked while it runs. A second command waits 60 seconds for it, then ends with `busy` |
 | `result.json` | command | Written last, right before `done` |
@@ -147,6 +151,10 @@ Only the command writes here, except for `STOP`. A folder belongs to one step wi
   history, logs, caches) stays where it is.
 - Names inside the folder are relative, with `/`, without `..`, a drive, or a character the path rule forbids. The runner
   opens no file by any other name.
+
+The first line of `items.jsonl` is `{ "contract": 1, "work": "<SHA-256 of input and settings>" }`. A command that finds another
+`work` there ends with `bad-request`. Every further line is an item as in `result.json`, plus `source`: the SHA-256 of the
+picture it was made from, or `null`.
 
 ```json
 {
@@ -168,7 +176,8 @@ Only the command writes here, except for `STOP`. A folder belongs to one step wi
   have the reason `left out by you`.
 - `summary` per kind: `dataset-check` has `verdict` (`ok`, `look` or `stop`) and `reasons`. `train` has `best`, the id of the
   best save, or `null`. `lora-test` has `best` with `save`, `strength` and `score`, or `null` without reference photos, and its
-  items have `save`, `strength` (0 for "without") and `prompt`. `rental-end` has `rentals`, each with `key` and `state`. The
+  items have `save`, `strength` (0 for "without") and `prompt`. `rental-end` has `rentals`, each with `key`, `state` and `missing`,
+  the files that are only on the machine. The
   other kinds have `{}`.
 - The runner accepts a step only when every file in the list exists with its SHA-256.
 
@@ -176,7 +185,7 @@ Only the command writes here, except for `STOP`. A folder belongs to one step wi
 
 | What happens | What the runner does | What the command does |
 | --- | --- | --- |
-| **Stop** | Writes `STOP` into `--out` | Finishes the item in hand, ends its long job and everything it started, frees the GPU, ends its rental as the approval says, exit 3 |
+| **Stop** | Writes `STOP` into `--out` | Finishes the item in hand, ends its long job and everything it started, frees the GPU, deletes or stops its rental, exit 3 |
 | **The runner is gone** | Nothing: its end of stdin closes | Short work ends as for Stop. A **long job is let go**: it carries on. Exit 3 |
 | **Resume** | Removes `STOP`, then starts the same command with the same `--out` | Keeps finished items, finds its long job again, carries on |
 | **Run again** | Starts the command with a **new** `--out` (`steps/6-train-2`). Only when `job.json` of the old one has no open job | Begins from nothing |
@@ -186,13 +195,13 @@ Only the command writes here, except for `STOP`. A folder belongs to one step wi
   long job that was let go can still be stopped.
 - **The runner waits** for an end: 60 seconds, or 10 minutes when `job.json` has an open job. Then it ends that process
   tree, starts the command once more with `STOP` still there, and tells the user if that does not end with 3.
-- **Stop that did not fully work is not a 3.** If a rental or a training run could not be ended, it is `rental-left` or
-  `failed`, with a sentence that says what is still running.
+- **What a Stop may leave behind.** Exit 3 means nothing runs any more. After a Stop a rental is deleted when every file it
+  made is on this PC, else stopped: both are a 3, and the `rental` line says which. A rental or a training run that may still
+  be running is never a 3, but `rental-left` or `failed`, with a sentence that says what it is.
 - `--watch-stdin`: a daemon thread notices that stdin closed. On Windows it polls the pipe and never waits in a read, as
   `apps/RulzTrainer/docs/score-contract.md` explains.
-- **An item counts as finished** when its line in `items.jsonl` has the same source SHA-256 and the same hash of
-  `settings` as now, and its file has the SHA-256 in that line. `where` does not count: the same picture is not captioned
-  twice because it is now done elsewhere.
+- **An item counts as finished** when its line in `items.jsonl` has the `source` the picture has now, and its file has the
+  SHA-256 in that line. `where` does not count: a picture is not captioned twice because it is now done elsewhere.
 
 ## Long jobs
 
@@ -205,17 +214,21 @@ only news and may have been missed.
   "key": "rulz-flow-9f3a51c27be04d18",
   "state": "asked",
   "programs": [{ "pid": 1234, "startedAt": 1797780000000, "exe": "python.exe" }],
-  "rentals": []
+  "rentals": [
+    { "key": "rulz-flow-9f3a51c27be04d18", "label": "rulz-trainer-1a2b3c4d", "state": "asked", "instance": null,
+      "gpu": "RTX 4090", "pricePerHour": 0.71, "diskPerDay": 0.5, "timerEndsAt": null }
+  ]
 }
 ```
 
 1. **Before** anything is started, the command writes `job.json` with a new random start key (`rulz-flow-` and 16 hex
-   digits) and the state `asked`. The key becomes part of the job itself: the queue entry of the Trainer, the label of the
-   rental.
+   digits) and the state `asked`. The key becomes part of the job itself, such as the queue entry of the Trainer. A rental
+   keeps the label format of its app, which the app's own rules depend on; `job.json` ties that label to the key, also before
+   the rent.
 2. When the job is seen it becomes `started`, at its end `ended`. `asked` and `started` are an **open** job.
 3. A command that finds an open job looks for the key and follows that job. It never starts a second one beside it.
 4. `asked` and the key is not found: a queue on this PC can be read for certain, so the job is started with the same key.
-   A **rent is never sent again**: it ends with `rental-unclear`.
+   A **rent is never sent again**, see "Not known whether it was rented".
 5. After a Stop the job is `ended`. Resume then starts a new one with a new key, from the last saved state where the app
    can, and says in a `note` which it is.
 
@@ -239,34 +252,55 @@ user approved:
     "diskGb": 100,
     "lookHours": 6,
     "mostCost": 8,
-    "then": "hold",
-    "use": null
+    "then": "hold"
   }
 }
 ```
 
-- `pricePerHour` and `hours` are the approved maximum. `mostCost` is what is **still free** of the user's limit, worked out by
-  the runner right before the step. `then`: `delete`, `stop` or `hold`. `use`: the start key of a machine an earlier step
-  held, or `null` for a new one.
+- `pricePerHour` and `hours` are the approved maximum; `hours` counts all the time one rental runs, also after a second
+  start. `mostCost` is what is **still free** of the user's limit. The runner works it out right before the step: the limit,
+  less what was spent, less the worst case of every other rental up to its timer. `then`: `delete`, `stop` or, for `train`
+  only, `hold`.
+- **On a machine an earlier step held** the whole approval is `"rental": { "use": "<start key>", "then": "delete" }`. Nothing new is
+  rented and the limit is not asked again: this machine was counted in full, up to its timer, when it was rented. The
+  timer is never moved or started anew. Work that does not fit the time left is `over-limit`, before it starts.
 - **The command picks the offer** right before the rent: within the approval, never from the ignored list, a favorite first
   when it costs at most 15% more. Price x hours + disk for that time must fit into `mostCost`. Nothing fits: look again, for
   `lookHours` at most, then `no-offer`.
 - **The machine ends its own GPU time.** A timer of at most `hours` starts with the machine itself, not at the first
   contact. If it is not running at the first contact, the command ends the rental: `failed`.
-- **`delete` only when every file is on this PC** and its SHA-256 fits. Otherwise the machine is stopped, with the error
-  `rental-left` naming what is missing and the price per day.
+- **`delete` only when every file is on this PC** and its SHA-256 fits: every result of every step that used the machine, by
+  the app's own list of what it made there. Otherwise the machine is stopped, with the error `files-missing` naming what is
+  missing and the price per day.
+- **A stopped machine is started again only to fetch such files**, on Resume of the step that made them, and only within
+  `hours` and `mostCost`. Otherwise the app asks the user.
 - **`hold`** is for `train` before `lora-test`: the machine and its timer stay as they are. The runner must then start either
-  the test with `use`, or `rental-end`. It starts `rental-end` for every key that is not `deleted` when the workflow ends in any
-  way, is stopped or closed. `rental-end` fetches nothing: with files missing on this PC it stops the machine and says so.
+  the test with `use`, or `rental-end`. When a workflow ends in any way, is stopped or is closed, it starts `rental-end` for
+  every rental that is not `deleted` or `none`.
 - A `rental` line is printed at every change, the first one **before** the rent is sent.
 
 | Rental state | Means | `instance` |
 | --- | --- | --- |
 | `asked` | The rent is about to be sent | `null` |
 | `unclear` | Sent, but no answer, and no machine with the label was found | `null` |
+| `none` | The user confirmed that there is no such machine | `null` |
 | `starting`, `running` | It exists and costs its full price | number |
 | `stopped` | It costs its disk only | number |
 | `deleted` | vast.ai no longer lists it | number |
+
+**`rental-end`** fetches nothing. What it does depends on `then`:
+
+| `then` | Does | Who may ask for it |
+| --- | --- | --- |
+| `stop` | Stops the machine | The runner |
+| `delete` | Deletes it when every file is on this PC, else stops it and lists what is missing | The runner |
+| `delete-anyway` | Deletes it with the files on it, for good | **Only the user**, in a question that names the machine and the missing files |
+| `dismiss` | Closes a rental that is `asked` or `unclear` and was not found once more: state `none` | **Only the user**, after looking at vast.ai |
+
+**Not known whether it was rented.** The command searches vast.ai's list for the label, for up to 10 minutes. Found: it is
+this rental, and the step goes on. Not found: `rental-unclear`. Until that is settled no step rents anything. Every Resume
+searches again, and so does `rental-end`, which ends a machine it finds. Only `dismiss` ends the search, and the job is then
+`ended`.
 
 `rentals` in `job.json` holds the same fields for every rental of the step. The runner adds up the cost from them and from
 vast.ai's own list, and takes the higher one.
@@ -277,3 +311,15 @@ vast.ai's own list, and takes the higher one.
 2. Free GPU memory on the card against `needs.vramMb`, free disk space against `needs.diskMb`.
 3. Exit code and last line, then `result.json`, then every file.
 4. After a GPU step, that the memory is free again.
+
+## What this changes in the Trainer's own rules
+
+`apps/RulzTrainer/docs/vast-send-contract.md` stays in force. These points are added to it in stage 5, with its tests:
+
+| Its rule | Added |
+| --- | --- |
+| 1, a click for `rent`, `start` and `destroy` | The approval of a workflow is that click, within its limits. `delete-anyway` and `dismiss` are clicks of their own |
+| 2, the label `rulz-trainer-<8 hex>` and one open intent at a time | Unchanged. `job.json` holds the label beside the start key |
+| 6, the after-run action belongs to the `SendManager` | Still so. The job command hands it the choice, with `hold` as a new one that does nothing and keeps the timer. `rental-end` asks the same code |
+| 6, a LoRA test on the machine turns `destroy` into `stop` | Not for a workflow whose test files are on this PC |
+| 7, the watchdog stops an idle machine | A second timer for `hours`, started by the machine itself |

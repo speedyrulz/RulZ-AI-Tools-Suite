@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ending, KINDS, readLine, requestOk, resultOk } from './helpers/jobContract'
+import { ending, finishedItems, jobOk, KINDS, readLine, requestOk, resultOk } from './helpers/jobContract'
 
 interface Cases {
   requests: { verb: string; ok: boolean; why: string; request: unknown }[]
   lines: { ok: boolean; why: string; line: string }[]
   results: { ok: boolean; why: string; result: unknown }[]
+  jobs: { ok: boolean; why: string; job: unknown }[]
+  items: { kind: string; work: string; lines: string[]; finished: string[] | null; why: string }[]
   endings: { verb: string; exit: number; last: string | null; result: boolean; means: string; why: string }[]
 }
 const cases = JSON.parse(readFileSync(resolve(__dirname, 'fixtures/job-contract.json'), 'utf8')) as Cases
@@ -17,6 +19,8 @@ describe('job contract', () => {
   it.each(cases.requests)('request, $verb, $ok: $why', (c) => expect(requestOk(c.verb, c.request)).toBe(c.ok))
   it.each(cases.lines)('line, $ok: $why', (c) => expect(readLine(c.line) !== null).toBe(c.ok))
   it.each(cases.results)('result, $ok: $why', (c) => expect(resultOk(c.result)).toBe(c.ok))
+  it.each(cases.jobs)('job, $ok: $why', (c) => expect(jobOk(c.job)).toBe(c.ok))
+  it.each(cases.items)('items: $why', (c) => expect(finishedItems(c.kind, c.work, c.lines)).toEqual(c.finished))
   it.each(cases.endings)('ending, $means: $why', (c) => expect(ending(c.verb, c.exit, c.last, c.result)).toBe(c.means))
 
   it('has a good request and a good result for every kind', () => {
@@ -36,6 +40,7 @@ describe('job contract', () => {
     const request = examples.find((e) => 'settings' in e)
     expect(requestOk('run', request)).toBe(true)
     expect(resultOk(examples.find((e) => 'items' in e))).toBe(true)
+    expect(jobOk(examples.find((e) => 'programs' in e))).toBe(true)
     const rented = examples.find((e) => e.place === 'vast')
     const train = cases.requests.find((c) => c.ok && (c.request as { kind: string }).kind === 'train')
     expect(requestOk('run', { ...(train?.request as object), where: rented })).toBe(true)
