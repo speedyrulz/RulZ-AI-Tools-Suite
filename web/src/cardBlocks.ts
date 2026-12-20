@@ -93,7 +93,7 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
   ],
   'memory-and-speed': [
     main(['gradient_checkpointing', 'block_swap', 'transformer_quant', 'text_encoder_quant', 'attention_backend', 'compile_model']),
-    b('checkpointing-and-swap', 'Checkpointing and swap', ['checkpoint_keep_blocks', 'block_swap_compile', 'activation_offload', 'checkpoint_save_attention']),
+    b('checkpointing-and-swap', 'Checkpointing and swap', ['checkpoint_keep_blocks', 'block_swap_compile', 'activation_offload', 'checkpoint_save_attention', 'ffn_chunk_rows']),
     b('int8-layers', 'int8 layers', ['int8_matmul', 'int8_backward', 'fused_lora']),
     b('nvfp4-layers', 'nvfp4 layers', ['nvfp4_matmul', 'nvfp4_backward', 'nvfp4_backward_cache', 'nvfp4_stabilizer_rank', 'nvfp4_fused_lora']),
     b('compile-and-retries', 'Compile cache and retries', ['compile_cache', 'oom_retries'])

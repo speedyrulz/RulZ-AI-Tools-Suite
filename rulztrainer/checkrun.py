@@ -374,6 +374,26 @@ CASES: tuple[Case, ...] = (
               ".txt of the same name holding the exact words, 0.3 to 15 s), alone or beside pictures. The check "
               "only sees the dataset log's recordings line, that the run finished and that a sample was rendered: "
               "listen to the sample's .mp4 beside the .webp."),
+    Case("h3_ffn_chunk_rows", "MiniMax H3 feed-forward in token chunks (ffn_chunk_rows, 4.155.0): each block's "
+                              "feed-forward run 2048 tokens at a time and recomputed piece by piece in the backward",
+         overrides={"ffn_chunk_rows": 2048, "gradient_checkpointing": True},
+         families=("minimax_h3", "p_h3_image", "minimax_h3_image"),
+         expect={"log": [r"ffn_chunk_rows is experimental: the feed-forward of [1-9]\d* main blocks runs 2048 tokens"]},
+         compare="baseline",
+         note="Experimental, not measured on a GPU before. It should lower the peak VRAM against the baseline for a "
+              "little more step time (both are in the notes); the loss should match the baseline's. A picture of "
+              "fewer than 2048 tokens (below about 2 MP) is not chunked at all, and block-swapped or compiled "
+              "blocks never are."),
+    Case("h3_audio_preservation", "MiniMax H3 audio preservation (audio_preservation_weight, 4.155.0): after each "
+                                  "batch without sound, the LoRA's sound on made-up audio held to the model's own",
+         overrides={"audio_preservation_weight": 0.1, "audio_preservation_every": 1},
+         families=("minimax_h3",),
+         expect={"log": [r"\| audio keep [\d.]+"]},
+         compare="baseline",
+         note="Experimental: not run on the real weights before. Needs pictures or silent clips in the dataset (a "
+              "batch with sound or a recording skips the pass). The audio keep value starts at 0 (a fresh LoRA "
+              "changes nothing) and should stay small; the step time beside the baseline's is its cost. Listen to a "
+              "clip sample (sample_frames 56) against one without it: the check cannot hear it."),
     Case("run_report", "The run report written when a training ends (run_report, 3.5.0); needs matplotlib",
          overrides={"run_report": True},
          expect={"log": [r"Run report: .*_report\.(png|pdf)"]}),
