@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
+import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { fakeToolConfig } from '../helpers/fakeTools'
@@ -68,7 +69,7 @@ beforeAll(async () => {
   const electronPath = (await import('electron')).default as unknown as string
   app = await electron.launch({
     executablePath: electronPath,
-    args: [appRoot],
+    args: [...windowArgs(), appRoot],
     env: {
       ...process.env,
       RULZ_AGENT_USER_DATA: userData,
@@ -78,7 +79,7 @@ beforeAll(async () => {
       ELECTRON_RENDERER_URL: ''
     }
   })
-  page = await app.firstWindow()
+  page = await firstWindow(app)
 })
 
 afterAll(async () => {

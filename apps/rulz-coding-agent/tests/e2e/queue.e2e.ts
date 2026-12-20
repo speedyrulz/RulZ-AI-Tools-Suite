@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
+import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startMockRulz, type MockRequest, type MockTurn } from '../helpers/mockRulz'
 
@@ -40,10 +41,10 @@ beforeAll(async () => {
   const electronPath = (await import('electron')).default as unknown as string
   app = await electron.launch({
     executablePath: electronPath,
-    args: [appRoot],
+    args: [...windowArgs(), appRoot],
     env: { ...process.env, RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, ELECTRON_RENDERER_URL: '' }
   })
-  page = await app.firstWindow()
+  page = await firstWindow(app)
 })
 
 afterAll(async () => {

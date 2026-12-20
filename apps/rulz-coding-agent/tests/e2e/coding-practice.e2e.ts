@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
+import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { CodingState, ProjectInfo, ProjectState } from '@shared/types'
 import { startMockRulz } from '../helpers/mockRulz'
@@ -42,10 +43,10 @@ beforeAll(async () => {
   const electronPath = (await import('electron')).default as unknown as string
   app = await electron.launch({
     executablePath: electronPath,
-    args: [appRoot],
+    args: [...windowArgs(), appRoot],
     env: { ...process.env, RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, ELECTRON_RENDERER_URL: '' }
   })
-  page = await app.firstWindow()
+  page = await firstWindow(app)
 })
 
 afterAll(async () => {
@@ -106,10 +107,10 @@ describe('coding practice', () => {
     const electronPath = (await import('electron')).default as unknown as string
     app = await electron.launch({
       executablePath: electronPath,
-      args: [appRoot],
+      args: [...windowArgs(), appRoot],
       env: { ...process.env, RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, ELECTRON_RENDERER_URL: '' }
     })
-    page = await app.firstWindow()
+    page = await firstWindow(app)
     await page.getByText('What should I build in “Owner App”?').waitFor()
     expect((await rulz<ProjectState | null>('projects:current'))?.project.path).toBe(owner)
     expect(existsSync(join(userData, 'coding-return.json'))).toBe(false)
