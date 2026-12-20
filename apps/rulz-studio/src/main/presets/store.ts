@@ -67,7 +67,7 @@ function createNamedStore<T extends { id: string; name: string }, In extends { i
             writeJsonFile(file, { version: 1, [spec.key]: kept })
           } catch (e) {
             // the original stays in place, and so does its copy; the entries that are fine work from memory
-            console.warn(`RulZ Studio: the good ${spec.what} could not be written back at once: ${e instanceof Error ? e.message : String(e)}`)
+            console.warn(`RulZ Render: the good ${spec.what} could not be written back at once: ${e instanceof Error ? e.message : String(e)}`)
           }
         } else unsafe = true
       }
@@ -137,7 +137,7 @@ export function createLooksStore(appDataDir: string, opts: { now?: () => number;
       }
     },
     max: MAX_LOOKS,
-    maxMessage: `Studio keeps up to ${MAX_LOOKS} looks. Remove one first.`,
+    maxMessage: `RulZ Render keeps up to ${MAX_LOOKS} looks. Remove one first.`,
     what: 'look',
     prefix: 'look',
     ...opts
@@ -168,7 +168,7 @@ export function createWildcardStore(
       return { id, name, lines: cleanLines(input.lines) }
     },
     max: MAX_WILDCARD_LISTS,
-    maxMessage: `Studio keeps up to ${MAX_WILDCARD_LISTS} wildcard lists. Remove one first.`,
+    maxMessage: `RulZ Render keeps up to ${MAX_WILDCARD_LISTS} wildcard lists. Remove one first.`,
     what: 'wildcard list',
     prefix: 'wc',
     ...opts

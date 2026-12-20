@@ -106,7 +106,7 @@ export function parseJobSettings(v: unknown): JobSettings {
   for (const [k, val] of Object.entries(v.values)) {
     if (!PARAM_KEYS.includes(k as ParamKey)) throw new Error(`Unknown setting "${k}".`)
     if ((k === 'image' || k === 'mask') && !(val === '' || (typeof val === 'string' && INPUT_REF_RE.test(val)))) {
-      throw new Error(`The ${k} must be a picture stored by Studio.`)
+      throw new Error(`The ${k} must be a picture stored by RulZ Render.`)
     }
     if (typeof val === 'string') values[k as ParamKey] = text(val, k, MAX_TEXT, true)
     else if (typeof val === 'number' && Number.isFinite(val)) values[k as ParamKey] = val
