@@ -12,7 +12,9 @@ program continues where it was (every step that was going starts again; all of t
 
 Money (contract section 2): only `create()` rents or starts, from a click. `tick()` can only stop (a failed setup, the
 after-run action) and destroy (the after-run action, an instance this app rented). Nothing here keeps a token, an
-address or an environment value; what is shown is scrubbed (rulz_files.scrub).
+address or an environment value; what is shown is scrubbed (rulz_files.scrub). A rental with after-run stop or destroy
+also has a timer in its own start command (rulz_boot, contract section 14): it stops the machine when this PC does not
+connect, until the watchdog guards it. A send keeps what it knows of it in `timer`.
 
 State: sends.json (+ .lock) in the state folder, send.lock (the one process that runs the sends). Standard library only.
 
@@ -49,6 +51,7 @@ for _path in (str(HERE),):  # MT: the copies beside this file (no rulztrainer pa
 
 import music_identity  # noqa: E402  # MT
 import music_plan as rulz_plan  # noqa: E402  # MT: MT's plan_send / apply, called where RT calls rulz_plan
+import rulz_boot  # noqa: E402
 import rulz_files  # noqa: E402
 import rulz_fleet  # noqa: E402
 import rulz_market  # noqa: E402
@@ -79,6 +82,9 @@ IDLE_STEP_CAP = 120.0  # the most one tick adds to the queue deadline (a long ga
 STOP_EVERY = rulz_market.STOP_EVERY
 STOP_LIMIT = rulz_market.STOP_LIMIT
 RENT_GRACE = 120.0  # a rent call in flight is waited for this long before no intent and no rental means failure
+STANDBY_HOLDS = 600.0  # seconds: how long "the watchdog guards" is believed without another look that says so
+STOPPING_HOLDS = 300.0  # seconds: a machine that said it was about to stop may answer once more before it goes down
+CANNOT_STOP = "The instance cannot stop itself: keep this PC on until the run is done."
 RACES_REASON = ("A race is sent with its race settings (the Train page's race group), not as race keys in the "
                 "config.")  # MT
 SPLIT_REASON = "A split race goes through the Fleet tab (Add a run, Split over the instances)."  # MT 0.9.0
@@ -399,7 +405,7 @@ class SendManager:
                 pass
             data = good
         data = data or {}
-        for name in ("sends", "stops", "pending_stops", "alerted"):
+        for name in ("sends", "stops", "pending_stops", "alerted", "timer_offs"):
             if not isinstance(data.get(name), list):
                 data[name] = []
         return data
@@ -872,6 +878,7 @@ class SendManager:
                 "countdown_at": None, "action": None, "result": "", "joined": None, "queue_idle": 0.0,
                 "queue_tick": None, "renting_since": now if rent else None, "watch": {}, "failed_step": None,
                 "started_event": False, "tree": None, "after_at": None,
+                "timer": self._rental_timer(instance) if instance else None,
                 "folder": str(folder), "install": bool(install), "installed": None,  # MT
                 "rt": bool(row and row.get("is_rt")), "relabelled": None,  # MT: RulZ AI Trainer's; our label given
                 "race": copy.deepcopy(race) if spec else None,  # MT 0.9.0: the whole race (plain data)
@@ -886,10 +893,17 @@ class SendManager:
             data["sends"].append(send)  # saved before anything bills
         if instance and start:
             self.clear_stop(instance)  # a stop asked for earlier must not stop this start again
+        off_added = False
+        if instance and after == "leave" and self._timer_there(send):  # "nothing stops this machine by itself"
+            off_added = not any(x["instance"] == int(instance) for x in self._offs())
+            self._add_off(send)
+        if instance and start:
             try:
                 self.market.start(int(instance))
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
+                    if off_added:  # (one that another send asked for stays)
+                        self._drop_off(int(instance), sid)
                     self._drop(sid)
                     raise
                 # no clear answer: the start may have been made, so the send stays and boot's deadline stops it
@@ -901,7 +915,8 @@ class SendManager:
         if rent:
             try:
                 rental = self.market.rent(rent.get("offer"), rent.get("filters"), rent.get("template"),
-                                          rent.get("disk"), f"send {job}", rent.get("bid"), sid)
+                                          rent.get("disk"), f"send {job}", rent.get("bid"), sid,
+                                          boot_minutes=None if after == "leave" else rulz_boot.wait_minutes(idle))
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
                     self._drop(sid)
@@ -1008,7 +1023,13 @@ class SendManager:
             s["per_hour"] = rental.get("real_price") or rental.get("price")
             if rental.get("price_over") and rental.get("note"):
                 s["warnings"]["price"] = clean(rental["note"])
+            s["timer"] = self._timer_record(rental, s["created"])
+            text = rulz_boot.record_text(s["timer"]) if s["timer"] and s["after"] != "leave" else ""
+            if text:
+                s["warnings"]["boot_timer"] = clean(text)
         s = self._mut(sid, change)
+        if s is not None and s["after"] == "leave" and self._timer_there(s):  # changed while the rent was unsettled
+            self._add_off(s)
         if s is not None and s.get("folder"):  # MT: remote.json names the rented instance and its label now
             try:
                 self._write_mark(s)
@@ -1094,7 +1115,9 @@ class SendManager:
         if instance_action == "stop" and not s.get("rt") and (s.get("rented") or s.get("started")) and not any(
                 o["instance"] == s["instance"] and o["state"] not in FINAL for o in self._all()):
             stopped = self._request_stop(s["instance"], [sid], after_run=False) != "failed"
-        if not stopped:
+        # (a stop that was asked for and did not get through leaves the machine's own guards on; MT: RulZ AI Trainer's
+        # instance is never stopped from here, so there is no stop to wait for)
+        if not stopped and (instance_action == "keep" or s.get("rt") or not (s.get("rented") or s.get("started"))):
             self._disarm(s)
         self._mut(sid, lambda x: x.update(result="Cancelled; the instance was stopped." if stopped else
                                           "Cancelled; the instance keeps running."))
@@ -1130,6 +1153,7 @@ class SendManager:
         elif rec is not None and step in ("queue", "run"):
             step = "run"
         fresh_queue = rec is None and not in_queue
+        failed_at = (s["steps"].get(s.get("failed_step") or s["step"]) or {}).get("ended") or 0
 
         def change(x):
             now = self.now()
@@ -1140,6 +1164,13 @@ class SendManager:
             x["steps"][step].update(state="going", started=now)
             x["queue_idle"], x["queue_tick"], x["failed_step"] = 0.0, None, None
             x["warnings"].pop("interrupted", None)
+            # the machine may have been started again since: what was known of its guards is from before
+            x.pop("stop_asked", None)
+            if x["after"] != "leave":
+                x["watch"] = {}
+            if x.get("timer"):
+                started = x["timer"].get("from") or 0  # (by clear_stop: the Start button)
+                self._timer_anew(x["timer"], started if started > failed_at else now)
             if fresh_queue and STEP_KEYS.index(step) <= STEP_KEYS.index("queue"):
                 x["queued"] = x["queueing"] = None  # nothing of it is queued or running: it queues once more
                 x["entry"] = None
@@ -1167,9 +1198,14 @@ class SendManager:
             x["after"], x["countdown_at"], x["action"] = after, None, None
             if after == "leave":
                 x["watch"]["need_disarm"] = bool(x["watch"].get("armed"))
+                x["warnings"].pop("boot_timer", None)
+            elif x.get("timer"):
+                x["timer"]["phase"] = ""  # an `off` that is there has to go: the next look tells the machine
         self._mut(sid, change)
         if after == "leave":
             self._disarm(self._raw(sid))
+        elif s["instance"] is not None:
+            self._drop_off(s["instance"])
         return self.get(sid)
 
     def dismiss(self, sid: str) -> None:
@@ -1189,6 +1225,11 @@ class SendManager:
         with self._edit() as data:
             data["stops"] = [x for x in data["stops"] if x["instance"] != int(instance_id)]
             data["pending_stops"] = [x for x in data["pending_stops"] if x["instance"] != int(instance_id)]
+            for x in data["sends"]:
+                if x["instance"] == int(instance_id):
+                    x.pop("stop_asked", None)
+                    if x.get("timer"):
+                        self._timer_anew(x["timer"], self.now())
 
     def _stale_stop(self, stop: dict, row: dict | None) -> bool:
         """A stop asked for before the instance was started again: for a newer send, from the Start button, or with a
@@ -1207,6 +1248,7 @@ class SendManager:
         still-running instance after ten minutes is a loud alert (amendment 6)."""
         now = self.now()
         with self._edit() as data:
+            self._mark_stop(data, int(instance_id))
             if not any(x["instance"] == int(instance_id) for x in data["stops"]):
                 data["stops"].append({"instance": int(instance_id), "requested": now, "next": now + STOP_EVERY,
                                       "alerted": False, "after_run": False, "sends": []})
@@ -1239,7 +1281,7 @@ class SendManager:
                         self._warn(s["id"], "internal", f"Internal error: {type(e).__name__}")
                     except SendError:
                         pass
-            for part in (self._after_runs, self._pending_stops, self._follow_stops):
+            for part in (self._after_runs, self._pending_stops, self._pending_offs, self._follow_stops):
                 try:
                     part()
                 except Exception as e:  # noqa: BLE001
@@ -1324,6 +1366,11 @@ class SendManager:
                 return True
             return False
         running = row["status"] == "running" or row["billing"]
+        # (one already seen at rest before the wait was over was stopped by somebody: more time does not change that)
+        itself = "" if running or s["state"] == "interrupted" else self._stopped_itself(s, row)
+        if itself:
+            self._fail(s["id"], itself, stop=False)
+            return True
         if s["state"] == "interrupted":
             if not running:
                 return True
@@ -1364,6 +1411,8 @@ class SendManager:
             if watch.get("armed") or watch.get("need_disarm"):
                 self._disarm(s)
             return
+        if self._timer_look(s, snap):
+            watch = dict(watch, armed=False)  # an `off` nobody wants any more: arming takes it away
         if snap.get("ok") and snap.get("autostop", {}).get("armed"):
             self._warn(s["id"], "autostop", "AutoStop is armed on the instance and may stop it before the last "
                                             "download.")
@@ -1392,19 +1441,217 @@ class SendManager:
         self._mut(s["id"], lambda x: x["watch"].update(armed=True, minutes=s["idle_minutes"], can_stop=can,
                                                        need_disarm=False))
         if not can:
-            self._warn(s["id"], "can_stop", "The instance cannot stop itself: keep this PC on until the run is done.")
+            self._warn(s["id"], "can_stop", CANNOT_STOP)
         else:
             self._warn(s["id"], "can_stop", None)
+            self._warn(s["id"], "boot_timer", None)  # the watchdog guards now, whatever became of the boot timer
+            self._still_wanted(s["id"])
 
     def _disarm(self, s: dict | None) -> None:
+        """Nothing on the machine is to stop it any more: the watchdog off, and the boot timer (the agent's disarm
+        writes its `off` too). What does not get through now is tried again at each look (_pending_offs), also after the
+        send ended."""
         if not s or s.get("instance") is None:
             return
-        try:
-            self.fleet.remote_for(self._fleet_inst(s["instance"])).agent("watchdog", "disarm")
-        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError, ValueError):
+        armed = bool(s["watch"].get("armed"))
+        if armed or self._timer_there(s):  # kept before the machine is asked: this app may be closed while ssh tries
             self._mut(s["id"], lambda x: x["watch"].update(need_disarm=True))
+            self._add_off(s)
+        if any(x["instance"] == s["instance"] and x["id"] != s["id"] and x["state"] in LIVE and x["after"] != "leave"
+               for x in self._all()):  # another send still needs the guards: this one's turn comes when that is over
             return
-        self._mut(s["id"], lambda x: x["watch"].update(armed=False, need_disarm=False))
+        if self._switch_off(s["instance"], self._timer_there(s), armed):
+            self._mut(s["id"], lambda x: x["watch"].update(armed=False, need_disarm=False))
+            self._drop_off(s["instance"])
+            return
+        self._mut(s["id"], lambda x: x["watch"].update(need_disarm=True))
+
+    # ---- the boot timer in the machine's own start command (contract section 14)
+
+    @staticmethod
+    def _timer_record(rental: dict | None, since: float) -> dict | None:
+        """A send's `timer` from its instance's rental record: {"minutes", "state", "why"} of the record, "from" (the
+        start of the machine or this PC's last contact, whichever is later, as far as this PC knows), "contact" (the last
+        contact since that start), "seen" (the machine itself answered), "phase" (what it said last), "stopping" (when it
+        said that it was about to stop, at the last contact or just before it)."""
+        timer = (rental or {}).get("boot_timer")
+        if not isinstance(timer, dict):
+            return None
+        return {"minutes": timer.get("minutes"), "state": timer.get("state"), "why": timer.get("why") or "",
+                "from": since, "contact": None, "seen": False, "phase": "", "stopping": False}
+
+    def _rental_timer(self, iid) -> dict | None:
+        try:
+            rental = next((r for r in self.market.rentals() if r["id"] == int(iid) and not r.get("destroyed")), None)
+        except MarketError:  # the file cannot be read just now: there may be one, the first contact says so
+            rental = {"boot_timer": {"minutes": None, "state": "unknown"}}
+        return self._timer_record(rental, self.now())
+
+    @staticmethod
+    def _timer_anew(timer: dict, since: float) -> None:
+        """The machine is started again: what it said before says nothing about this start."""
+        timer.update({"from": since, "contact": None, "phase": "", "stopping": False})
+
+    @staticmethod
+    def _timer_there(s: dict) -> bool:
+        """Whether the send's machine has, or may have, a boot timer."""
+        timer = s.get("timer")
+        return bool(timer) and (bool(timer.get("seen")) or timer.get("state") != "uncovered")
+
+    def _mark_stop(self, data: dict, iid: int) -> None:
+        """A stop of ours, kept on the sends: the entry in `stops` goes as soon as vast.ai shows the machine at rest, and
+        it must not read as a machine that stopped itself then."""
+        for x in data["sends"]:
+            if x["instance"] == iid and x["state"] not in FINAL:
+                x["stop_asked"] = self.now()
+
+    def _timer_line(self, iid, line: str) -> tuple[bool, dict | None]:
+        """One of rulz_boot's shell lines, which need no install there: (ssh answered, what the timer answered)."""
+        try:
+            done = self.fleet.remote_for(self._fleet_inst(iid)).run(line, in_folder=False, timeout=30)
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError):
+            return False, None
+        return done.returncode == 0, rulz_boot.parse_answer(done.stdout) if done.returncode == 0 else None
+
+    def _timer_look(self, s: dict, snap: dict) -> bool:
+        """At each look while the choice is stop or destroy: the snapshot told the timer about this PC and carries its
+        state; while no install answers one (or one from before the boot timer does), the shell line does, unless the
+        machine itself said a short time ago that the watchdog guards. True: an `off` is there that has to go."""
+        if snap.get("ok") and "boot_timer" in snap:
+            state = rulz_boot.timer_state(snap["boot_timer"])
+            self._timer_said(s["id"], state)
+            return bool(state and state["off"])
+        timer = s.get("timer") or {}
+        guarded = timer.get("phase") == "standby" and self.now() - (timer.get("contact") or 0) < STANDBY_HOLDS
+        if self._timer_there(s) and not guarded:
+            answered, state = self._timer_line(s["instance"], rulz_boot.CONTACT_LINE)
+            if answered:
+                self._timer_said(s["id"], state)
+                self._still_wanted(s["id"])
+        return False
+
+    def _still_wanted(self, sid: str) -> None:
+        """After something that switches the machine's guards on: a Keep running (or a cancel that keeps the machine)
+        clicked while that was under way wins, so they are switched off again."""
+        s = self._raw(sid)
+        if s is not None and (s["after"] == "leave" or (s["state"] == "cancelled" and s.get("keep_ok"))):
+            self._add_off(s)
+
+    def _timer_said(self, sid: str, state: dict | None) -> None:
+        """What the machine said about its timer at a contact (None: it has none): kept on the send, and its warning
+        says what is true now."""
+        def change(x):
+            timer, text = x.get("timer"), ""
+            if state is None:
+                if not timer:
+                    return
+                timer["phase"], timer["stopping"] = "", False
+                text = rulz_boot.NO_TIMER_TEXT if timer.get("state") != "uncovered" else x["warnings"].get("boot_timer")
+            else:
+                if not timer:  # a timer this PC has no record of
+                    timer = x["timer"] = {"minutes": state["minutes"], "state": "found", "why": ""}
+                now, said = self.now(), timer.get("stopping")
+                timer.update({"from": now, "contact": now, "seen": True, "phase": state["phase"],
+                              "stopping": now if state["phase"] == "stopping" else
+                              said if said and now - said < STOPPING_HOLDS else False})
+                text = "" if state["alive"] else rulz_boot.NO_TIMER_TEXT
+                if state["stop_failed"]:
+                    x["warnings"]["can_stop"] = CANNOT_STOP
+                elif x["watch"].get("can_stop") is not False:  # (that one is the watchdog's own answer)
+                    x["warnings"].pop("can_stop", None)
+            if text and not x["watch"].get("armed"):
+                x["warnings"]["boot_timer"] = clean(text)
+            else:
+                x["warnings"].pop("boot_timer", None)
+        s = self._mut(sid, change)
+        if s is not None and state is not None:
+            self.market.boot_timer_switched(s["instance"], state["off"])
+
+    def _stopped_itself(self, s: dict, row: dict) -> str:
+        """The failure text when the machine's own timer stopped it before the watchdog ever guarded it, else "" (then an
+        instance at rest is what it always was: interrupted, or late). vast.ai does not say who stopped an instance, so
+        everything has to fit: a timer that was there and in charge, a stop on request that is none of ours, before
+        any run was queued, and no contact for as long as the timer waits (or the timer said it was about to stop)."""
+        timer, iid = s.get("timer") or {}, s["instance"]
+        if not (s.get("rented") or s.get("started")) or s.get("queued") or s.get("stop_asked") or self._stopping(iid):
+            return ""
+        if not (timer.get("seen") or timer.get("state") in ("set", "unknown")):
+            return ""
+        if s["watch"].get("armed") or timer.get("phase") in ("standby", "off"):
+            return ""
+        if row["billing"] or row["status"] not in rulz_market.STOPPED_STATUSES or row.get("intended_status") != "stopped":
+            return ""
+        minutes = int(timer.get("minutes") or rulz_boot.wait_minutes(s["idle_minutes"]))
+        if not timer.get("stopping") and self.now() - (timer.get("from") or s["created"]) < (minutes - 1) * 60:
+            return ""
+        return rulz_boot.stopped_itself_text(minutes, contacted=bool(timer.get("contact")))
+
+    def _switch_off(self, iid, timer: bool, armed: bool) -> bool:
+        """Watchdog and boot timer off on the machine; False when that did not get through. The shell line writes the
+        timer's `off` besides the agent: without an install there the agent cannot run (enough then, unless a watchdog
+        was armed), and an install from before the boot timer does not know it."""
+        try:
+            code = self.fleet.remote_for(self._fleet_inst(iid)).agent("watchdog", "disarm").returncode
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError, ValueError):
+            return False
+        if not timer or code in (remote.SSH_FAILED, remote.TIMED_OUT):
+            return code == 0
+        _, state = self._timer_line(iid, rulz_boot.OFF_LINE)
+        done = bool(state and state["done"])
+        if done:
+            self.market.boot_timer_switched(iid, True)
+        return done and (code == 0 or not armed)
+
+    def _add_off(self, s: dict) -> None:
+        """Remember that this machine is to be left running, apart from the send: that may end and be dismissed first."""
+        now = self.now()
+        with self._edit() as data:
+            known = [x for x in data["timer_offs"] if x["instance"] == s["instance"]]
+            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != s["instance"]]
+            data["timer_offs"].append({
+                "instance": s["instance"], "send": s["id"], "next": now,
+                "since": known[0]["since"] if known and known[0]["send"] == s["id"] else now,  # (when it was chosen)
+                "timer": self._timer_there(s) or any(x["timer"] for x in known),
+                "armed": bool(s["watch"].get("armed")) or any(x["armed"] for x in known)})
+
+    def _offs(self) -> list[dict]:
+        with self._locked():
+            return copy.deepcopy(self._read()["timer_offs"])
+
+    def _drop_off(self, iid, send: str | None = None) -> None:
+        """`send`: only when that send asked for it last."""
+        with self._edit() as data:
+            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != int(iid)
+                                  or (send is not None and x["send"] != send)]
+
+    def _pending_offs(self) -> None:
+        """The machines to be left running that could not be told yet: told as soon as they answer, also after a stop and
+        start (an `off` that got through outlasts those too). Over when the instance is gone, or when it is to stop after
+        all (the choice changed back, or a later send)."""
+        now = self.now()
+        for p in self._offs():
+            if now < p["next"]:
+                continue
+            iid = p["instance"]
+            wants = [x for x in self._all() if x["instance"] == iid and x["state"] in LIVE and x["after"] != "leave"]
+            if any(x["id"] == p["send"] or x["created"] > p["since"] for x in wants):
+                self._drop_off(iid)
+                continue
+            row = self._rows().get(iid)
+            if row is None:
+                if self._confirmed_gone(iid):
+                    self._drop_off(iid)
+                continue
+            if row["status"] != "running" or wants:
+                continue  # an earlier send still uses its guards; this one's turn comes when that is over
+            if self._switch_off(iid, p["timer"], p["armed"]):
+                self._drop_off(iid)
+                self._mut(p["send"], lambda x: x["watch"].update(armed=False, need_disarm=False))
+                continue
+            with self._edit() as data:
+                for x in data["timer_offs"]:
+                    if x["instance"] == iid:
+                        x["next"] = now + LOOK_EVERY
 
     # ---- rent, boot, reach, setup
 
@@ -1435,6 +1682,10 @@ class SendManager:
             self._mut(sid, lambda x: x.update(per_hour=row["per_hour"] or x["per_hour"]))
             self._advance(sid, "boot", "vast.ai says it is running")
             return
+        itself = self._stopped_itself(s, row) if row else ""
+        if itself:  # (before the deadline: this PC may have been off since the rent)
+            self._fail(sid, itself, stop=False, step="boot")
+            return
         text = f"vast.ai says: {row['status']}" if row else "waiting for vast.ai to list it"
         if self._late(s, "boot"):
             self._fail(sid, "The instance did not start within 25 minutes.", step="boot")
@@ -1447,17 +1698,26 @@ class SendManager:
 
     def _do_reach(self, s: dict) -> None:
         sid, iid = s["id"], s["instance"]
-        error = ""
+        error, state = "", None
         try:
             target = self.fleet.remote_for(self._fleet_inst(iid))
-            done = target.run("true", in_folder=False, timeout=30)
+            # the first contact: it also tells the boot timer that this PC is here (a plain answer where there is none).
+            # MT: for "leave running" only RulZ AI Trainer's timer, on that app's instance; this app's own stays off
+            line = rulz_boot.RT_CONTACT_LINE if s["after"] == "leave" else rulz_boot.CONTACT_LINE
+            done = target.run(line, in_folder=False, timeout=30)
             if done.returncode != 0:
                 error = (done.stderr or b"").decode("utf-8", "replace").strip() or "ssh did not answer"
+            elif s["after"] != "leave":
+                state = rulz_boot.parse_answer(done.stdout)
         except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError) as e:
             error = str(e) or "ssh did not answer"
         if not error:
             if not (s.get("install") and not s.get("installed")):  # MT: an instance to install joins after the install
                 self._join(s)
+            if s["after"] != "leave":
+                self._timer_said(sid, state)
+                if state is not None:
+                    self._still_wanted(sid)
             self._advance(sid, "reach", "ssh answers")
             return
         if self._late(s, "reach"):
@@ -1557,13 +1817,15 @@ class SendManager:
         (RULZMUSIC_REPO / _BRANCH / _SUBDIR; the PC's RULZMUSIC_INSTALL_BRANCH / _SUBDIR override them). It writes its
         own log (REMOTE_DIR/provision.log) and REMOTE_DIR/.provisioned last. Said once: "installed" when the mark is
         there, "running" while an install runs (it is never started twice), else "launched" (launch=False: "gone",
-        nothing started: an install this send began has ended without its mark)."""
+        nothing started: an install this send began has ended without its mark). First it touches RulZ AI Trainer's
+        boot timer where there is one: until the install is done no snapshot does, and that app may be closed."""
         src = music_identity.install_source()
         env = " ".join(f"{music_identity.ENV_PREFIX}{k.upper()}={shlex.quote(v)}"
                        for k, v in (("repo", src["repo"]), ("branch", src["branch"]), ("subdir", src["subdir"])))
         # a pid file, not pgrep: this very command line names the script, so a pattern would find itself
         script, pid = f"{INSTALL_DIR}/{music_identity.PROVISION_SCRIPT}", f"{INSTALL_DIR}/install.pid"
-        return (f"if [ -f {shlex.quote(PROVISIONED)} ]; then cat > /dev/null; echo installed; "
+        return (f"{rulz_boot.RT_CONTACT}; "
+                f"if [ -f {shlex.quote(PROVISIONED)} ]; then cat > /dev/null; echo installed; "
                 f"elif [ -f {shlex.quote(pid)} ] && kill -0 \"$(cat {shlex.quote(pid)})\" 2>/dev/null; then "
                 f"cat > /dev/null; echo running; "
                 + (f"else mkdir -p {shlex.quote(INSTALL_DIR)} && cat > {shlex.quote(script)} && "
@@ -2107,7 +2369,7 @@ class SendManager:
 
     def _disarm_group(self, group: list[dict]) -> None:
         for s in group:
-            if s["watch"].get("armed") or s["watch"].get("need_disarm"):
+            if s["watch"].get("armed") or s["watch"].get("need_disarm") or self._timer_there(s):
                 self._disarm(s)
 
     def _after_facts(self, iid: int, group: list[dict], others: list[dict], action: str, need: float = 0.0) -> dict:
@@ -2252,6 +2514,7 @@ class SendManager:
 
         def keep(failed: bool, alerted: bool) -> None:
             with self._edit() as data:
+                self._mark_stop(data, iid)
                 known = next((x for x in data["stops"] if x["instance"] == iid), None)
                 if known is None:
                     data["stops"].append({"instance": iid, "requested": now, "next": now + STOP_EVERY,

@@ -435,6 +435,18 @@ that account (the app offers to add this PC's key). Set
   pinned so they stay as on this PC), what happens after the run (stop the instance, destroy it, or leave it running)
   and what it costs. An optional safety stop on the instance itself stops it after a number of idle minutes in case
   this PC is off. After-run stop or destroy waits until every result is downloaded.
+- **A machine this PC never reaches stops itself** (0.23.0). A machine rented with stop or destroy carries a timer in
+  its own start-up: when this PC does not connect within the idle minutes of the dialog (never less than 30), because
+  it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once the Music
+  Trainer is installed there, the safety stop above takes over. The timer runs again each time such a machine is started
+  later, for as long as this PC does not connect; **Keep running** switches it off for good. While the app is open and
+  sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing until you stop
+  it. The timer never stops a machine on which a RulZ trainer is working (a run, a race, dataset preparation, Try it), and it
+  never destroys one: the disk of a stopped machine still bills until you destroy it. Other work of yours there (a
+  terminal, Jupyter) it cannot see: leave the app open while you do that. *Leave it running* and a rent from the Rent
+  GPUs page without a run have no timer, and the dialogs say so. They also say when the timer cannot be added to your own
+  vast.ai template, and when a stopped machine you start has none. On a machine RulZ AI Trainer rented, this app
+  switches nothing on or off: that app's own timer stays, and knows that this PC is there while this app works on it.
 - **Install:** an instance without the Music Trainer gets it installed first (about 10 minutes, after a confirm), into
   `/workspace/RulzMusicTrainer` with its own Python environment. Rentals from this app use the RulZ Music Trainer
   template, which installs it on first boot.
