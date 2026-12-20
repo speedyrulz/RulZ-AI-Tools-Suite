@@ -1,4 +1,4 @@
-"""`python -m rulztrainer.scorecli`: score pictures for likeness to a person on the CPU, for another app (RulZ Studio)
+"""`python -m rulztrainer.scorecli`: score pictures for likeness to a person on the CPU, for another app (RulZ Render)
 that starts this as a child process and reads its events from stdout.
 
     python -m rulztrainer.scorecli check

@@ -2377,7 +2377,7 @@ def job_cpu_percent(now: float | None = None) -> float | None:
 VAST_INSTANCE = machine.vast_instance()  # None unless this is a vast.ai instance
 # Send to (docs/send-to-contract.md): the rulztrainer.sendto.SendTo of this WebUI process, made by the __main__ block on a
 # Windows PC (never on a vast.ai instance or Linux, where nothing of it is imported), else None. Folders other RulZ apps
-# hand over wait in its inbox; a LoRA goes to RulZ Studio through it. Tests set it to a service of their own.
+# hand over wait in its inbox; a LoRA goes to RulZ Render through it. Tests set it to a service of their own.
 SENDTO = None
 _page_local = False  # the page being built is open on this PC (set by build_page: Send to is offered to such a page only)
 
@@ -6867,11 +6867,11 @@ class JobFiles:
                 self.comfy_gear = ui.button(icon="settings", on_click=self.open_comfy_settings, color=None) \
                     .props("flat dense round").tooltip("ComfyUI LoRA folder")
             self.studio = None
-            if SENDTO is not None and _page_local:  # Send to RulZ Studio: a page on this PC only, and a launcher to ask
-                self.studio = ui.button("Send to RulZ Studio", icon="send", on_click=self.send_to_studio, color=None) \
+            if SENDTO is not None and _page_local:  # Send to RulZ Render: a page on this PC only, and a launcher to ask
+                self.studio = ui.button("Send to RulZ Render", icon="send", on_click=self.send_to_studio, color=None) \
                     .props("flat no-caps").classes("rz-file-btn") \
                     .tooltip("Copy the picked LoRA into ComfyUI as Copy to ComfyUI does, then ask the launcher to open "
-                             "it in RulZ Studio")
+                             "it in RulZ Render")
                 self.studio.visible = SENDTO.can_send()
             self.all = ui.button("All LoRAs (.zip)", icon="folder_zip", on_click=lambda: self.download_zip("loras"),
                                  color=None).props("flat no-caps").classes("rz-file-btn") \
@@ -6955,9 +6955,9 @@ class JobFiles:
             return ""
 
     async def copy_to_comfy(self, after=None, files=None, arch=None):
-        """Copy the picked LoRA into ComfyUI. `after(target, folder)`, when given (Send to RulZ Studio), is awaited once
+        """Copy the picked LoRA into ComfyUI. `after(target, folder)`, when given (Send to RulZ Render), is awaited once
         the copy is there (copied, or already there as the same file) with the ComfyUI folder this copy used. Send to
-        RulZ Studio also gives the `files` and the model family it checked at the click, so a pick that changed since
+        RulZ Render also gives the `files` and the model family it checked at the click, so a pick that changed since
         cannot make the copy a different file than the one the request names; Copy to ComfyUI reads the pick itself."""
         from rulztrainer import comfycopy
 
@@ -7127,17 +7127,17 @@ class JobFiles:
         if after is not None:
             await after(target, folder)
 
-    # ---- Send to RulZ Studio (docs/send-to-contract.md): the copy above, then a request for the launcher
+    # ---- Send to RulZ Render (docs/send-to-contract.md): the copy above, then a request for the launcher
 
     def studio_problem(self, files: list[Path], arch: str) -> str | None:
-        """Why the picked LoRA cannot go to RulZ Studio (what ComfyUI cannot load as saved, an expert pair, a folder the
+        """Why the picked LoRA cannot go to RulZ Render (what ComfyUI cannot load as saved, an expert pair, a folder the
         contract cannot name), with what to do instead; None when it can. `arch`: the run's model family, read at the
         click. Reads the file's header: off the event loop."""
         why = SENDTO.studio_refusal(files, arch)
         return why if why is not None or len(files) != 1 else SENDTO.path_problem(files[0])
 
     async def send_to_studio(self):
-        """Send to RulZ Studio: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
+        """Send to RulZ Render: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
         notices), and when the copy is there ask the launcher to open it in Studio."""
         files, job_dir = self.picked_files(), self.job_dir  # (what the click names: the check, the copy and the request use these)
         if SENDTO is None or job_dir is None or not files:
@@ -7159,7 +7159,7 @@ class JobFiles:
         await self.copy_to_comfy(after=send, files=files, arch=arch)
 
     async def send_copied(self, src: Path, target: Path, folder: str) -> None:
-        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Studio, by the name ComfyUI lists.
+        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Render, by the name ComfyUI lists.
         `folder` is the ComfyUI folder the copy really went into (the settings may have changed since)."""
         from rulztrainer.sendto import SendToError
 
@@ -7167,7 +7167,7 @@ class JobFiles:
             lora = SENDTO.lora_name(folder, target)
             await run.io_bound(SENDTO.send_lora, src, lora)
         except SendToError as e:
-            ui.notify(f"{target.name} was copied to ComfyUI, but it was not sent to RulZ Studio. {e.text}",
+            ui.notify(f"{target.name} was copied to ComfyUI, but it was not sent to RulZ Render. {e.text}",
                       type="negative", multi_line=True)
             return
         ui.notify(SENDTO.asked_text(), type="positive")
@@ -22156,7 +22156,7 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
 def build_page(local: bool = True):
     global _native_dialogs, _page_local
     _native_dialogs = HAS_DISPLAY and local  # read while the widgets are built below
-    _page_local = local  # (the same: JobFiles offers Send to RulZ Studio to a page on this PC only)
+    _page_local = local  # (the same: JobFiles offers Send to RulZ Render to a page on this PC only)
     d = TrainConfig()
     gpus = _gpus()
     f = Form()

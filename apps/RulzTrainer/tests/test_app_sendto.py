@@ -3,7 +3,7 @@
 (scripts/demo_runs.py, a temporary folder) with a send folder of the test's own.
 
 Checked: a page that is not on this PC sees no path and cannot act; the first answer counts (two tabs at once add the folder
-once); the app's own refusal keeps the entry; nothing in the draft changes by itself; Send to RulZ Studio runs the same copy as
+once); the app's own refusal keeps the entry; nothing in the draft changes by itself; Send to RulZ Render runs the same copy as
 Copy to ComfyUI and then names the run's own file and the name ComfyUI lists the copy by; what ComfyUI cannot load as saved is
 refused before anything is copied. The launcher is never started: the send's `start` is a function of the test's, and
 tests/conftest.py makes explorer.exe impossible to start. No GPU, no network."""
@@ -237,7 +237,7 @@ def test_a_hand_over_through_the_poller_reaches_the_page_and_a_running_training_
     assert list((world.send / "inbox" / "rulz-trainer").iterdir()) == []
 
 
-# ---------------------------------------------------------------- Send to RulZ Studio
+# ---------------------------------------------------------------- Send to RulZ Render
 
 
 def lora_file(world, name=NAME) -> Path:
@@ -372,7 +372,7 @@ def test_a_family_comfyui_cannot_load_as_saved_is_refused_with_the_existing_note
         monkeypatch.setattr(actions, "_job_arch", lambda f, arch=arch: arch)
         r = send(world)
         assert r.status_code == 409 and r.json()["error"] == "refused"
-        assert comfycopy.family_note(arch) in r.json()["message"] and r.json()["message"].startswith("Not sent to RulZ Studio.")
+        assert comfycopy.family_note(arch) in r.json()["message"] and r.json()["message"].startswith("Not sent to RulZ Render.")
     assert list(folder.iterdir()) == [] and requests(world) == []
     # Copy to ComfyUI itself still copies them (and says the note), as before
     assert post(world, f"/runs/{world.info['runs']['finished']['id']}/comfyui", {"name": NAME}).json()["note"]
@@ -397,7 +397,7 @@ def test_a_send_that_fails_after_the_copy_says_the_file_is_in_comfyui(world, tmp
     world.svc._start = broken
     r = send(world)
     assert r.status_code == 409 and r.json()["error"] == "send_to"
-    assert r.json()["message"].startswith(f"{NAME} was copied to ComfyUI, but it was not sent to RulZ Studio.")
+    assert r.json()["message"].startswith(f"{NAME} was copied to ComfyUI, but it was not sent to RulZ Render.")
     assert "Could not open the launcher" in r.json()["message"]
     assert (folder / NAME).is_file() and requests(world) == []  # the request does not stay behind
 

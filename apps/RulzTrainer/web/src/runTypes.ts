@@ -415,7 +415,7 @@ export interface SavedAnswer {
   states: { name: string; size: number }[]
   zips: { loras: string | null; logs: string | null; probes: string | null; samples: string | null }
   comfyui: boolean
-  /** Send to RulZ Studio is offered: this page is on this PC, and the launcher is set up (docs/send-to-contract.md). */
+  /** Send to RulZ Render is offered: this page is on this PC, and the launcher is set up (docs/send-to-contract.md). */
   send_studio?: boolean
   /** The files are on a vast.ai instance (a fleet run). */
   remote?: boolean
