@@ -18,6 +18,7 @@ def main():
     app.setWindowIcon(theme.icon())
     backend.allow_large_images()
     s = config.load_settings()
+    theme.set_look(s["ui"] == "new", s["page_size"])  # the new look (2.4.0 preview) when it was chosen
     if s.get("theme") in (theme.DARK, theme.LIGHT):
         theme.apply(app, s["theme"])
     else:  # first launch: ask once, remember the answer

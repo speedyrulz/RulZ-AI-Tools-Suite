@@ -5,8 +5,8 @@ import threading
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPen, QPixmap, QTextCursor
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy,
+                               QSplitter, QVBoxLayout, QWidget)
 
 from . import backend, video
 from .config import DEFAULT_SETTINGS
@@ -186,8 +186,43 @@ class PreviewWindow(QDialog):
         self.splitter.setStretchFactor(0, 65)
         self.splitter.setStretchFactor(1, 35)
         self.splitter.setChildrenCollapsible(False)
+        # the new look's header: the file name, where it is in the list, and the buttons the keys also do
+        self.head = QWidget()
+        head = QHBoxLayout(self.head)
+        head.setContentsMargins(4, 0, 4, 8)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        self.head_title = QLabel()
+        self.head_title.setObjectName("cardTitle")
+        self.head_sub = QLabel()
+        self.head_sub.setObjectName("pageSub")
+        titles.addWidget(self.head_title)
+        titles.addWidget(self.head_sub)
+        head.addLayout(titles)
+        self.head_badge = QLabel("Needs review")
+        self.head_badge.setObjectName("badge")
+        self.head_badge.setVisible(False)
+        head.addWidget(self.head_badge, 0, Qt.AlignVCenter)
+        head.addStretch(1)
+        self.head_prev = QPushButton("Previous")
+        self.head_next = QPushButton("Next")
+        self.head_save_next = QPushButton("Save and next")
+        self.head_save_next.setObjectName("primary")
+        self.head_save_next.setToolTip("Ctrl+Enter")
+        self.head_prev.setToolTip("Page Up")
+        self.head_next.setToolTip("Page Down")
+        for b in (self.head_prev, self.head_next, self.head_save_next):
+            b.setAutoDefault(False)
+            b.setFocusPolicy(Qt.NoFocus)  # the keys keep working on the image and the caption box
+            head.addWidget(b)
+        self.head_prev.clicked.connect(lambda: self.step(-1))
+        self.head_next.clicked.connect(lambda: self.step(1))
+        self.head_save_next.clicked.connect(self.save_and_next)
+        self.head.setVisible(False)
+        self.head.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         lay = QVBoxLayout(self)
-        lay.addWidget(self.splitter)
+        lay.addWidget(self.head)
+        lay.addWidget(self.splitter, 1)
         self.setTabOrder(self.view, self.edit)
 
         self.setMinimumSize(900, 600)
@@ -235,6 +270,24 @@ class PreviewWindow(QDialog):
         self.setWindowTitle(f"Preview: {name} ({row + 1} of {n})" if row >= 0 else f"Preview: {name}")
         self.prev_btn.setEnabled(row > 0)
         self.next_btn.setEnabled(0 <= row < n - 1)
+        self.head_title.setText(name)
+        self.head_sub.setText(f"{row + 1} of {n}" if row >= 0 else "Not in the list the grid shows")
+        self.head_prev.setEnabled(row > 0)
+        self.head_next.setEnabled(0 <= row < n - 1)
+        self.head_save_next.setEnabled(row >= 0)
+        src = self._model_row()
+        issues = self.model.items[src].get("issues") if src is not None else None
+        self.head_badge.setVisible(bool(issues) and not self.head.isHidden())
+        self.head_badge.setToolTip("\n".join(m for _, m in issues) if issues else "")
+
+    def set_look(self, new):
+        """The new look shows the header with Previous, Next and Save and next; the old one the buttons below."""
+        self.head.setVisible(new)
+        self.name.setVisible(not new)  # the header shows the file name
+        self.prev_btn.setVisible(not new)
+        self.next_btn.setVisible(not new)
+        if self.path is not None:
+            self._title()
 
     # -- showing an image
     def _show_row(self, prow):
