@@ -20,7 +20,7 @@ from .dsjobs import Jobs
 from .security import ApiError, is_local_viewer
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
-               ".bmp": "image/bmp"}
+               ".bmp": "image/bmp", ".avif": "image/avif"}
 FILE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"}
 
 

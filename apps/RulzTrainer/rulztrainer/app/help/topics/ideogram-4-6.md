@@ -48,9 +48,11 @@ Previews render 12 steps at CFG 1, how Ideogram samples 4.6 (its V4_6_TURBO_12 p
 
 ## Training adapter
 
-On by default since 4.83.0. *auto* downloads Fizgig's `fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter. It stays on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file.
+On by default since 4.83.0. *auto* downloads Fizgig's `fizgig_ideogram_4.6_training_adapter_v2.safetensors` (rank 4, 21 MB; v2 since 4.154.0, as in Fizgig) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter. It stays on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file.
 
-Fizgig's test (24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture instead of going smooth. The two met by epoch 70. Not compared in RulZ AI Trainer yet.
+Fizgig's test (24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture instead of going smooth. The two met by epoch 70. That test used v1; against v1, v2 kept more skin texture and followed the lighting better, and v1 was a little ahead on likeness. Not compared in RulZ AI Trainer yet.
+
+- v1 (`fizgig_ideogram_4.6_training_adapter.safetensors`, rank 16, 85 MB) is still in the same repo: download it and set *Training adapter* to the file to use it.
 
 - A full fine-tune keeps it on too, as Fizgig trains it: never in the fine-tune's saved changes or the LoRA extracted from them.
 - To train without one, set *Training adapter* to *none*.
