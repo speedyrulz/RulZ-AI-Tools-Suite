@@ -423,6 +423,18 @@ it).
   Pick **vast.ai** in the **This PC** / **vast.ai** switch first: that turns **Start training** into **Send to vast.ai**. A Stable Audio 3 send carries
   your licence acceptance, and the instance downloads the weights with the `HF_TOKEN` from your vast.ai account's
   environment variables.
+- **A machine this PC never reaches stops itself** (0.23.0). A machine rented with stop or destroy carries a timer in
+  its own start-up: when this PC does not connect within the idle minutes of the dialog (never less than 30), because
+  it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once the Music
+  Trainer is installed there, the safety stop above takes over. The timer runs again each time such a machine is started
+  later, for as long as this PC does not connect; **Keep running** switches it off for good. While the app is open and
+  sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing until you stop
+  it. The timer never stops a machine on which a RulZ trainer is working (a run, a race, dataset preparation, Try it), and it
+  never destroys one: the disk of a stopped machine still bills until you destroy it. Other work of yours there (a
+  terminal, Jupyter) it cannot see: leave the app open while you do that. *Leave it running* and a rent from the Rent
+  GPUs page without a run have no timer, and the dialogs say so. They also say when the timer cannot be added to your own
+  vast.ai template, and when a stopped machine you start has none. On a machine RulZ AI Trainer rented, this app
+  switches nothing on or off: that app's own timer stays, and knows that this PC is there while this app works on it.
 - **Install:** an instance without the Music Trainer gets it after a confirm (into `/workspace/RulzMusicTrainer`, with
   its own Python environment, about 10 minutes).
 - **Results:** the run shows on the Monitor and Compare pages while it trains; logs, samples and the exported LoRA
@@ -599,6 +611,10 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.23.0:** **A rented machine this PC never reaches stops itself.** Until now the safety stop on a vast.ai machine
+  started only after this PC had connected and the app was installed there, so a PC that went off right after a rent left
+  the machine billing. Machines rented with stop or destroy after the run now carry a timer from their own start-up (see
+  [Training on vast.ai](#training-on-vastai)).
 - **0.22.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.21.2:** The module copied from RulZ AI Trainer for out-of-memory recovery follows its current version again (save intervals with their own steps or epochs unit). Training, saved settings and existing runs work as before.
