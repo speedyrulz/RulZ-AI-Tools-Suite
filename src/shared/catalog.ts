@@ -958,17 +958,19 @@ export const CATALOG: CatalogApp[] = [
     branch: 'app/workflow-to-bucket',
     install: {
       kind: 'source',
-      setup: [{ label: 'Installing the Python environment inside WSL', run: ['setup.bat'] }]
+      setup: [{ label: 'Installing the Python environment', run: ['setup.bat'] }]
     },
     launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
-    requirements: [{ id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }],
+    requirements: [
+      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
     folderName: 'RulZ Workflow to Bucket Helper',
     notes: [
-      'Needs Windows 10 or 11 with WSL 2. The app runs inside your default WSL distro, next to ComfyUI, with its own python3 (on Ubuntu: sudo apt install python3-venv). The launcher does not install WSL.',
-      'Setup creates a Python environment in ~/.venvs/comfy-wf2bucket inside WSL and installs FastAPI and huggingface_hub.',
+      'Runs on Windows. Setup creates a Python environment in the app folder (.venv) and installs FastAPI and huggingface_hub (about 60 MB).',
       'Launch opens a console window that runs the app and opens http://localhost:7865 in your browser. Close the window to stop it.',
-      'It uses the Hugging Face login of hf auth login inside WSL, or a token you paste into the page, which stays in your browser.',
-      'Your ComfyUI folder (~/ComfyUI in WSL by default) is only read, never changed. Buckets it builds are public.'
+      'It uses the Hugging Face login of hf auth login on Windows, or a token you paste into the page, which stays in your browser.',
+      'Your ComfyUI folder (C:\\ai\\ComfyUI by default) is only read, never changed. Find on the page also lists the ComfyUI folders of the RulZ ComfyUI Launcher, inside WSL. Buckets it builds are public.'
     ],
     worksWith: [
       { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers whose workflows you pack into a bucket here.' },

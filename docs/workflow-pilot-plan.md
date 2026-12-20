@@ -1,7 +1,7 @@
 # Workflow pilot: plan
 
 Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
-runner, is built (launcher 1.50.0) and described in `workflow-runner.md`. Only pretend steps have run on it so far.
+runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Only pretend steps have run on it so far.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
