@@ -186,7 +186,9 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   // A projector kept on the CPU (--no-mmproj-offload) costs RAM, not VRAM.
   const mmprojGpuBytes = cfg.mmprojOnCpu ? 0 : mmprojBytes
   const draftBytes = cfg.useDraft && model.draft?.kind ? model.draft.sizeBytes : 0
-  const weightsBytes = model.sizeBytes + mmprojBytes + draftBytes
+  // A per-layer embedding table is an input layer: llama.cpp keeps it in RAM whatever the split, so it costs no VRAM.
+  const pleBytes = model.ple?.sizeBytes ?? 0
+  const weightsBytes = model.sizeBytes + mmprojBytes + draftBytes + pleBytes
   // Inkling loop models get their split converted (shared/loopSplit.ts). Passing a tensor split turns llama.cpp's --fit
   // off, so an unset context then means the model's full trained context, for the KV cache and the scratch buffer alike.
   const plan = planLoopSplit(model.info, cfg, free.gpus)
@@ -300,8 +302,8 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (freeVramBytes !== null) {
     const fits = perGpu.length ? perGpu.every((g) => g.bytes <= g.freeBytes * 0.95) : gpuBytes <= freeVramBytes * 0.95
-    // CPU-held experts and override tensors must fit in RAM too (mmap can page them from disk, but slowly).
-    const ramOk = ramHeldBytes <= free.ramBytes * 0.8
+    // CPU-held experts, override tensors and a PLE table must fit in RAM too (mmap can page them from disk, but slowly).
+    const ramOk = ramHeldBytes + pleBytes <= free.ramBytes * 0.8
     if (!ramOk) verdict = 'tight'
     else if (fits) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= freeVramBytes + free.ramBytes * 0.8) verdict = 'partial'

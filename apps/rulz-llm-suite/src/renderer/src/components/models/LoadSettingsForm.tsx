@@ -314,6 +314,11 @@ export function LoadSettingsForm({
           <Switch checked={config.useMmproj} onCheckedChange={(v) => set('useMmproj', v)} />
         </Field>
       )}
+      {model?.ple && (
+        <Field inline label="Per-layer embeddings" hint={`${fileName(model.ple.path)}: always loaded with the model`}>
+          <span className="text-xs text-muted">{formatBytes(model.ple.sizeBytes)} in RAM</span>
+        </Field>
+      )}
       {(model === null || model.mmproj) && config.useMmproj && (
         <Field
           inline
