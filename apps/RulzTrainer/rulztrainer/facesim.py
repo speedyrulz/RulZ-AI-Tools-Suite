@@ -23,8 +23,10 @@ from pathlib import Path
 
 import numpy as np
 
+from .pictures import AVIF_EXTS
+
 log = logging.getLogger("rulztrainer")
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 
 def image_size(path) -> tuple[int, int]:
