@@ -17,6 +17,8 @@ What changed in every version is in the [release history](Settings-and-Launcher-
 - **1.45.0** adds **Settings backup** to the Maintenance page. One file holds the settings of your installed apps, never a
   key. A restore shows what changes, asks for a tick where a setting belongs to one PC or opens something, and can be
   undone. See [Settings backup](Settings-and-Launcher-Updates#settings-backup).
+- **1.47.0**: [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) 0.3.0 has the **Job builder**, **Mix**
+  and **Verify** pages: write a job, choose the mix from its measurement and compare the result, all in the app.
 - **1.46.0** adds [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) to the **Models** category: it
   measures which layers of a model can go to nvfp4, builds the mix and checks it, as jobs on your GPU or on vast.ai.
 - **1.44.0** adds **Send to**: seven apps can hand their work to the next app, from found pictures up to a trained LoRA.

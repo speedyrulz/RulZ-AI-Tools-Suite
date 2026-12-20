@@ -3,12 +3,17 @@
 Finds, layer by layer, which parts of a ComfyUI image or video model can go to **nvfp4** (smallest, and fastest on
 RTX 50 cards) and which should stay at **int8** or bf16. It then builds one mixed `.safetensors` file that ComfyUI's own
 loader opens, and checks it against the original on your own workflow (SSIM and LPIPS). The app starts these jobs on
-this PC or on a rented vast.ai GPU and follows each one live.
+this PC or on a rented vast.ai GPU and follows each one live. It also has the pages to write a job, choose the mix
+from a measurement and compare the result with the original.
 
 ## Recent versions
 
-- **0.3.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+- **0.4.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no window by itself. Started the usual way, nothing changes.
+- **0.3.0** (launcher 1.47.0): **Job builder**, **Mix** and **Verify** pages, the tools of the old dashboard in the
+  app. Jobs and recipes are saved where you choose, a saved job can be run at once, and a job's results open on Mix
+  and Verify with one click.
+
 - **0.2.0**: first release in the suite (launcher 1.46.0), in the **Models** category, installed from source. The app:
   New job, Jobs, vast.ai and Settings pages, in the RulZ look with dark and light themes.
 
@@ -37,6 +42,17 @@ renting says so when a model needs a token the rental would not get.
 
 ## Pages
 
+- **Job builder**: fill in a job: name, this PC or vast.ai, the model (a file, `hf:`, `civitai:`), the ComfyUI workflow
+  saved in API format, the extra files it needs, the calibration prompts and seeds, what to measure and verify, and the
+  vast.ai limits. **Save job.json** saves it where you choose; **Run this job** then opens it in **New job**. The job
+  builder remembers the last job you were writing.
+- **Mix**: open a measurement's `report.json` (**Open report.json**, or **Choose the mix** on the job). Choose the mix
+  by an error budget or a target size; the summary shows the size, the speed and the expected change in the output.
+  **Layers** lists every layer, where you can pin one to a format. **Save recipe.json** saves the mix (next to the
+  report unless you choose another place); a job with that recipe builds and verifies it.
+- **Verify**: open a `verify.json` (**Open verify.json**, or **Compare images** on the job). The app finds its images
+  from it. It shows the scores of the mix, the all-int8 version and the original with other seeds, and a swipe to
+  compare each image with the original.
 - **New job**: choose a job file (the examples and the ones used before are listed, or **Browse**), then what to do:
   **Run** (measure; build and verify too when the job has a recipe), **Dry run** (the plan, and for vast.ai the offer and
   the estimated cost, without renting), **Verify**, **Build** or any other `mqo` command.
