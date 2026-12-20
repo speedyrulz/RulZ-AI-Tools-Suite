@@ -305,6 +305,10 @@ class Crawl(rj.Step):
         work = job.work
         plan = _read(work / "ids.json")
         if not (isinstance(plan, dict) and plan.get("version") == 1):
+            if job.finished:
+                # .work goes only after result.json was written: this step was through and was cut off right before
+                # it said so. Its finished pictures are the whole result; a new search would give them other ids.
+                return {}
             plan = self._search(job)
         self._copy(job, plan)
         return {}

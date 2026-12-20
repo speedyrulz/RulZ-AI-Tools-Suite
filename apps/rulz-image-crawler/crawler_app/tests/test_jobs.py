@@ -417,6 +417,24 @@ def test_a_folder_keeps_pictures_and_leaves_out_types_the_preparer_cannot_read(b
     assert not (c.tmp / "fake" / "calls.log").exists()
 
 
+def test_a_start_cut_off_after_its_result_keeps_that_result_and_searches_nothing_again(tmp_path):
+    folder = make_folder(tmp_path / "p", 3, 2, False)
+    req = request({"folder": str(folder)})
+    first = Cmd("run", req, tmp_path / "out", make_env(tmp_path / "a"), tmp_path / "a", "first")
+    first.code, first.out, first.tmp = first.wait(), tmp_path / "out", tmp_path / "a"
+    finished_ok(first)
+    before = result(first.out)["items"]
+    # cut off between removing .work and saying done: the runner removes result.json and starts it again
+    (first.out / "result.json").unlink()
+    for f in folder.iterdir():  # a new search would find other pictures now
+        f.unlink()
+    boxes(folder / "other.png", (0, 200, 0), 99)
+    again = Cmd("run", req, tmp_path / "out", make_env(tmp_path / "b"), tmp_path / "b", "again")
+    again.code, again.out, again.tmp = again.wait(), tmp_path / "out", tmp_path / "b"
+    finished_ok(again)
+    assert result(again.out)["items"] == before
+
+
 def test_nothing_found_ends_with_nothing_left_and_the_crawlers_own_sentence(batch):
     c = batch["none"]
     assert c.code == 2
