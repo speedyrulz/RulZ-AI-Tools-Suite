@@ -294,6 +294,7 @@ static class TournamentTests
         LockSecurityTests();
         LaunchFlagTests();
         InboxFlagTests();
+        OldCopyTests();
         SendToTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
@@ -630,6 +631,75 @@ static class TournamentTests
             }
             finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
             Check(seen.Count == 2 && seen[0] == "a:True" && seen[1] == "b:False", "the running copy hears whether each launch was a background one (" + string.Join(",", seen) + ")");
+        }
+    }
+
+    // A running copy from before the background bit (1.7 and older) hangs up on a flagged message. The background launch
+    // then sends once more without the flag, so the old copy takes the paths instead of the launch waiting for it to end
+    // and saying it isn't responding. A copy that understands the flag and turns the launch away says so (Declined), and
+    // is not asked again.
+    static void OldCopyTests()
+    {
+        string name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name, name))
+        {
+            var lengths = new List<int>();
+            // As 1.7's Serve: a length over 16 MB is turned away without an answer; otherwise the paths are taken.
+            var server = new System.Threading.Thread(() =>
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    using (var pipe = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1))
+                    {
+                        pipe.WaitForConnection();
+                        var size = new byte[4];
+                        int got = 0;
+                        while (got < 4) { int n = pipe.Read(size, got, 4 - got); if (n <= 0) break; got += n; }
+                        int length = BitConverter.ToInt32(size, 0);
+                        lock (lengths) lengths.Add(length);
+                        if (length < 0 || length > (1 << 24)) continue;
+                        var data = new byte[length];
+                        got = 0;
+                        while (got < length) { int n = pipe.Read(data, got, length - got); if (n <= 0) break; got += n; }
+                        pipe.WriteByte(1);
+                        pipe.Flush();
+                        pipe.WaitForPipeDrain();
+                        return;
+                    }
+                }
+            }) { IsBackground = true };
+            server.Start();
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            bool taken;
+            try
+            {
+                Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                using (var later = new SingleInstance(@"Local\" + name, name))
+                    taken = later.SendToFirst(new[] { "a" });
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            server.Join(5000);
+            Check(taken, "an old running copy takes a background launch after all");
+            lock (lengths)
+                Check(lengths.Count == 2 && (lengths[0] & (1 << 30)) != 0 && (lengths[1] & (1 << 30)) == 0,
+                    "first with the flag, then once without it (" + string.Join(",", lengths) + ")");
+        }
+
+        string name2 = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name2, name2))
+        {
+            int asked = 0;
+            first.Listen((paths, background) => { System.Threading.Interlocked.Increment(ref asked); return false; });
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            bool taken;
+            try
+            {
+                Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                using (var later = new SingleInstance(@"Local\" + name2, name2))
+                    taken = later.SendToFirst(new[] { "b" });
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            Check(!taken && asked == 1, "a copy that turns a background launch away is asked once (" + asked + ")");
         }
     }
 
