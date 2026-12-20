@@ -706,7 +706,7 @@ from the file's own header (`ss_steps` and the score the trainer wrote there; nu
 `likeness_of` says which score that is (null: the probe likeness, else `"face"`, `"body"` or `"held-out"`). `url` downloads the
 file (`files`, as an attachment); each `zips` entry is the URL of that ZIP (`/api/v1/runs/{id}/zip/<kind>`) or null when
 there is nothing to put in it; `comfyui` says whether Copy to ComfyUI works here (not on a vast.ai instance).
-`send_studio` (bool, since the Send to release) says whether Send to RulZ Studio is offered: `comfyui` is true, the page is
+`send_studio` (bool, since the Send to release) says whether Send to RulZ Render is offered: `comfyui` is true, the page is
 on this PC (`security.is_local_viewer`), and the launcher's shortcut is there (see "Send to" at the end).
 
 ### `GET /api/v1/runs/{id}/config`
@@ -3969,7 +3969,7 @@ or a race configuration (sub-run id). 404 for an unknown run. Measures pictures 
   "Recommendations are for:". A run's Settings view titles the summary group "Job and output folder".
 - **Phone:** the GPU bar wraps with short GPU names; the Datasets folder path wraps.
 
-## Send to (docs/send-to-contract.md): folders from other RulZ apps, and a LoRA to RulZ Studio
+## Send to (docs/send-to-contract.md): folders from other RulZ apps, and a LoRA to RulZ Render
 
 The suite's launcher hands things between apps through files (`docs/send-to-contract.md`). This app **receives** a
 `folder` (`rulz-receive.json` at the app root: `{"version": 1, "kinds": ["folder"]}`) and **sends** a `lora` to
@@ -4005,7 +4005,7 @@ instance, so nothing of Send to is imported anywhere else.
   the same copy as `POST /runs/{id}/comfyui` (same settings, same 409 `exists` / `comfyui_folder`), then the request to
   the launcher. Answer: the copy's `{"result", "targets", "copied", "note"}` plus `"sent": true`, `"lora"` (the path of the
   copy relative to the folder called `loras` in the configured ComfyUI folder, with `/`; the configured folder when none is
-  called loras; "Keep both" sends the new name) and `"message": "Asked the launcher to open this in RulZ Studio"`. The
+  called loras; "Keep both" sends the new name) and `"message": "Asked the launcher to open this in RulZ Render"`. The
   request's `paths` is the run's own file (an absolute local path), not the copy. 409 `refused` (nothing was copied) for
   more or fewer than one file or one file of an expert pair ("needs both files"), the families `comfycopy.family_note` names
   (fibo2, pan2) with what to do instead, a fine-tune delta file (suffix `_finetune`, metadata `rulztrainer_finetune` =
@@ -4013,13 +4013,13 @@ instance, so nothing of Send to is imported anywhere else.
   layers, a file that cannot be read (also one shorter than its header's largest data offset says: a half-written copy; only
   the header is read), and a folder the contract cannot name. The name in `lora` comes from the ComfyUI folder this copy
   really used (not from settings read again afterwards); the public `/comfyui` answer has no field for it. 409 `send_to` when the launcher is not set up, or when the
-  request failed **after** the copy ("<name> was copied to ComfyUI, but it was not sent to RulZ Studio. ..."). A page that is
+  request failed **after** the copy ("<name> was copied to ComfyUI, but it was not sent to RulZ Render. ..."). A page that is
   not on this PC gets 403 `local_only`; the route is in `LOCAL_ONLY_ROUTES`. Files of a vast.ai run must be downloaded first.
 - **Pages.** The shell shows each entry on every page of the app: "Folder sent from <app>: <path>" with the secondary
   "Use as dataset" and the ghost "Dismiss" (no primary button); an entry with a `problem` shows that text and Dismiss. The
   inbox is read every 2 s while the page is in view (an answer that lands after a newer read's answer is dropped; a server
   that says `receiving: false` is asked again only when the page comes back into view). The Files list shows "Send to RulZ
-  Studio" (secondary) beside Copy to ComfyUI when `saved.send_studio` is true; on a file of an expert pair (a group of the
+  Render" (secondary) beside Copy to ComfyUI when `saved.send_studio` is true; on a file of an expert pair (a group of the
   server's own with several files, not the page's merged "LoRA files" list) it is disabled with the reason. After Replace
   or Keep both, a 409 `send_to` (the copy is there, only the request failed) closes the question and shows the error. The
   classic page does the same from `webui.py` (`build_sent_folders`, `JobFiles.send_to_studio`; the file, the model family

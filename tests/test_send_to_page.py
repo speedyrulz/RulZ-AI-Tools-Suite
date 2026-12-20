@@ -1,6 +1,6 @@
 """Send to on the real classic page (tests/golden/send_to_page.py, run in a process of its own like test_visibility_live):
 the line for a folder another RulZ app sent, Use as dataset and Dismiss, the page that is not on this PC, a page without the
-service, and the Files box's Send to RulZ Studio with its refusals. The send folder is a temporary one, the launcher is
+service, and the Files box's Send to RulZ Render with its refusals. The send folder is a temporary one, the launcher is
 never started (the page's `start` records), and explorer.exe is made impossible to start. No GPU."""
 import json
 import os
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tests" / "golden" / "send_to_page.py"
 
 EXPECTED = [
-    "no service: no line", "no service: no Send to RulZ Studio button",
+    "no service: no line", "no service: no Send to RulZ Render button",
     "remote page: no line", "remote page: no button", "remote page: the entry still waits",
     "local page: the line shows", "local page: Use as dataset and Dismiss",
     "Use as dataset: the folder is added to the ticked ones", "Use as dataset: no other setting changed",
