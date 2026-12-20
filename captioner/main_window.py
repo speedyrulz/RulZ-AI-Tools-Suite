@@ -555,9 +555,9 @@ class MainWindow(QMainWindow):
             self._recv_notes = []
 
     def _bring_forward(self):
-        """Raise the window; Windows may only flash its taskbar button instead of taking the focus."""
-        if config.background_mode():
-            return   # an agent is testing the app (RULZ_BACKGROUND): never take the user's focus
+        """Raise the window; Windows may only flash its taskbar button instead of taking the focus. Whether to is decided by
+        the hand-over (`background`), not by this copy's own RULZ_BACKGROUND: a copy the launcher started for an agent's
+        test still comes forward for a send of the user's own."""
         if self.isMinimized():
             self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
         self.show()
