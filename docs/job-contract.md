@@ -318,7 +318,7 @@ vast.ai's own list, and takes the higher one.
 1. `rulz-jobs.json`, then `check`. Problems are shown with their step; nothing starts.
 2. Free GPU memory on the card against `needs.vramMb`, free disk space against `needs.diskMb`.
 3. Exit code and last line, then `result.json`, then every file. `result.json` is written last and whole, so the runner may accept
-   it when it was cut off before it saw the `done`. A finished item comes from one that was finished in the input, not left out there.
+   it when it was cut off before it saw the `done`. It removes an old one before it starts the command. A finished item comes from one that was finished in the input, not left out there.
 4. After a GPU step, that the memory is free again.
 
 ## What this changes in the Trainer's own rules

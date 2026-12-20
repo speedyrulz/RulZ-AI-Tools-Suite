@@ -450,7 +450,7 @@ export class Engine {
 
     const at = this.at(step)
     // Only a runner that was cut off leaves a step like this. After a stop or a failure the app decides what is missing.
-    let again = at.out !== null && (at.state === 'running' || at.state === 'checking')
+    let again = at.out !== null && at.state === 'running'
     if (at.out === null) {
       const attempt = at.attempt + 1
       Object.assign(at, { attempt, out: `steps/${attemptName(step.id, attempt)}`, startedAt: this.d.now(), progress: null, verdict: null, crashedAt: null })
@@ -472,8 +472,6 @@ export class Engine {
       }
       if (again && !mayHaveJob(job) && existsSync(join(out, 'result.json'))) {
         // The last runner may have ended while it looked at the result of a command that was through.
-        at.state = 'checking'
-        await this.save()
         const made = await this.resultOf(step, out, request.leaveOut)
         if (typeof made === 'object') return this.finish(step, made, null)
       }
@@ -503,6 +501,8 @@ export class Engine {
       try {
         this.d.disk.mkdir(out)
         this.d.disk.remove(join(out, 'STOP'))
+        // So a result that is there later is the one of this start, not of one that was stopped.
+        this.d.disk.remove(join(out, 'result.json'))
       } catch (e) {
         this.d.log(String(e))
         return this.fail(step, { code: 'failed', message: 'The folder of this step cannot be written to.' })

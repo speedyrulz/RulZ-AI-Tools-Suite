@@ -792,6 +792,18 @@ describe('a step whose command was through when the runner ended', () => {
     expect(runs()).toBe(2)
   })
 
+  it.each(['checking', 'running'] as const)('is started again after a Stop, also when the runner is cut off once more while the step is %s', async (state) => {
+    world('1-collect')
+    await whileHashing('1-collect')
+    expect(await click('stop')).toMatchObject({ status: 'stopped' })
+    w.ask({ request: 'resume' })
+    w.dieAt = () => at('1-collect').state === state
+    expect((await w.engine()).how).toBe('killed')
+    const before = runs()
+    expect(await click('resume')).toMatchObject({ status: 'done' })
+    expect(runs()).toBe(before + 1)
+  })
+
   it('is started again when the result is not whole', async () => {
     world('1-collect')
     await whileHashing('1-collect')
