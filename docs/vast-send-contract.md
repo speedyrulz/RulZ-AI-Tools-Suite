@@ -603,16 +603,22 @@ that a crash could lose or a restart of the program could reset):
 | `state.json` | the program | `{"v", "pid", "minutes", "phase", "since", "last", "asked"}` for the PC |
 
 Phases, in this order:
-1. `off`: the file `off` is there. Nothing is stopped.
+1. `off`: the file `off` is there. Nothing is stopped. `used` is touched, so that a full wait begins when it is taken
+   away.
 2. `standby`: the idle watchdog guards: its `state.json` is armed and not fired, and its process lives. `used` is touched.
 3. In use without the PC: a live python process of this start of the container named by `.webui_job.json` (a run) or by an
    unfinished `output/_tests/*/status.json` (a LoRA test). `used` is touched. Anything unreadable counts as not in use.
 4. `waiting`: less than the wait since the latest of this start, `contact` and `used`. A time in the future (a clock that
-   was set back) does not count.
+   was set back) does not count, and a clock that jumped by more than a minute gives a full new wait.
 5. `stopping`: the wait is over. The phase is written FIRST, then `off` and `contact` are looked at once more (changed:
    back to waiting), then the stop is asked for as the watchdog does it (`{"state": "stopped"}` with CONTAINER_API_KEY in
-   a header). Not accepted, or no key or id here: asked again every 60 seconds, for ever; `last` says why, never with the
-   key or an address. Accepted but still running: asked again after 10 minutes while still nobody is in contact.
+   a header). Only `success: true` is accepted. Anything else, or no key or id here: asked again every 60 seconds, for ever;
+   `last` says why, never with the key or an address. Accepted but still running: asked again after 10 minutes while still
+   nobody is in contact.
+
+Trouble on the disk: a file that is missing is missing, but a `contact` or `off` that is there and cannot be looked at stops
+nothing at that look. A disk that takes no writes does not keep the timer from stopping (the process has its own copy of
+every time); the PC may then not read `stopping`.
 
 The PC writes `contact` or `off` first and reads `state.json` after. So either the timer sees the PC, or the PC sees
 `stopping`; they cannot both miss.
@@ -624,12 +630,14 @@ A second copy of the program ends at once (a lock). The program reads nothing of
 - **Contact** is every look of the PC: the agent's `snapshot` touches `contact` (only when the folder is there) and
   returns `boot_timer` (the state, or None). While there is no install yet (the snapshot fails), the manager sends a
   shell line that needs none: it touches `contact`, removes `off`, and prints the state and whether the program lives. It
-  is sent at `reach`, and at every look until the machine itself says `standby` or `off`, or has no timer. What the PC
-  believes about the watchdog does not count, only what the machine says.
+  is sent at `reach`, and at every look without a snapshot until the machine itself says `standby`. What the PC believes
+  about the watchdog does not count, only what the machine says.
 - `watchdog arm` (it succeeded) removes `off`; `watchdog disarm` writes it.
-- **Keep running**, after-run changed to leave, and a cancel that keeps the instance write `off`. When the machine cannot
-  be reached then, this is kept in `sends.json` (also for a send that has ended) and tried again at each look until it
-  worked or the instance stopped or left vast.ai.
+- **Keep running**, after-run changed to leave, and a cancel that keeps the instance write `off`: through the agent and, as
+  that needs an install, through a shell line too (it makes the folder when ssh answers before the start command ran).
+  When the machine cannot be reached then, this is kept in `sends.json` (`timer_offs`, also for a send that has ended) and
+  tried again at each look until it worked or the instance stopped or left vast.ai.
+- A cancel with **stop** whose stop request fails switches nothing off: the machine's own guards are then what stops it.
 - **Started again later**: the same rules from the beginning of that start. A machine rented with stop or destroy that is
   started again therefore stops itself when this PC does not connect and nothing runs on it, for the same wait. That is
   what the armed watchdog always did after a restart; a watchdog that had fired (section 6: spent) did not, and left a
@@ -643,17 +651,21 @@ A second copy of the program ends at once (a lock). The program reads nothing of
   request overrides the template's (vast.ai's rule for single values). The list could not be read: refused before the PUT,
   nothing rented.
 - `Market.boot_timer_problem(template) -> str`: "" when the timer can be added, else one sentence why not (its start
-  command is too long, is not a shell script, or the template does not use one). Both dialogs show
-  `rulz_boot.covered_text(minutes)` or `rulz_boot.uncovered_text(problem)` before the rent. Such a template is still rented.
+  command is too long, is not a shell script, the template does not use one, or it is not in the account's list). Both
+  dialogs show `rulz_boot.covered_text(minutes)` or `rulz_boot.uncovered_text(problem)` before the rent. Such a template is
+  still rented. A refusal of vast.ai that repeats any of the template's start command is shown without vast.ai's reason.
 - The rental's record (and the intent, so that a lost answer keeps it) has `boot_timer: {"minutes", "state", "why"}` or
   None: `set` (the instance vast.ai shows carries our start command), `missing` (it shows another one), `unknown` (it shows
   none), `uncovered` (`why`: the problem). `Market.boot_timer_of(instance_id)` returns it. Anything but `set` is a warning
   on the send at once; the first contact replaces it with what the machine says.
+- An `off` outlasts a stop and start (a host reboot must not end a Keep running), so the rental remembers what the machine
+  said last (`boot_timer.off`) and `boot_timer_of` then answers the state `off`, until a contact or an arm took it away.
 - **Start and send** of a stopped instance: its confirm says `covered_text` when its rental is `set`, else `NO_TIMER_TEXT`.
   The start command of an instance cannot be changed without making the instance anew, so nothing is added there.
-- **It stopped itself before anybody reached it** (vast.ai shows it stopped on request, no stop of ours, the watchdog never
-  took over): the send fails with that reason and what to do (start it on the Rent GPUs tab and press Retry, or destroy
-  it), not with "did not start within 25 minutes" or "interrupted".
+- **It stopped itself before the watchdog took over** (vast.ai shows it stopped on request, no stop of ours, and either the
+  whole wait went by since the start or the last contact before it was first seen at rest, or it last said `stopping`): the
+  send fails with that reason and what to do (start it on the Rent GPUs tab and press Retry, or destroy it), not with "did
+  not start within 25 minutes" or "interrupted". One that somebody stopped earlier stays "interrupted", however long ago.
 
 ### What it cannot do
 

@@ -43,6 +43,7 @@ for _path in (str(HERE), str(HERE.parents[1])):
         sys.path.insert(0, _path)
 
 from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library only)
+import rulz_boot  # noqa: E402  the machine's own timer, in its start command (contract section 14)
 import rulz_machines  # noqa: E402  ignored and favorite machines (shared by all RulZ apps)
 
 STATE = Path(os.environ.get("RULZ_VAST_HOME") or Path.home() / ".rulz_vast")
@@ -61,6 +62,7 @@ CHECK_OFFSETS = (5, 15, 30, 60, 120, 180, 240, 300, 360, 420, 480, 540, 600)
 STOP_EVERY = 120.0  # seconds between looks at an instance that was told to stop
 STOP_LIMIT = 600.0  # and the time after which it still running is a loud alert
 TEMPLATE_BRANCH = "app/rulz-trainer"  # the suite's branch whose provision.sh a current template runs
+TIMER_CACHE = 60.0  # seconds the dialogs' answer about a template's start command is kept (a rent reads it anew)
 SSH_KEY_NAMES = ("id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub")
 AFTER_RUN = ("leave", "stop", "destroy")
 STOPPED_STATUSES = ("exited", "stopped", "offline", "inactive")  # what vast.ai reports for a resting instance
@@ -451,11 +453,14 @@ class Api:
     def add_ssh_key(self, public_key: str) -> None:
         self.call("POST", "/api/v0/ssh/", {"ssh_key": public_key.strip()})
 
-    def templates_raw(self, creator_id: int) -> list[dict]:
-        """The account's own templates, raw: `env` holds secrets, so templates() reads it and drops it at once."""
+    def templates_raw(self, creator_id: int, strict: bool = False) -> list[dict]:
+        """The account's own templates, raw: `env` and `onstart` hold secrets, so they are read and dropped at once.
+        strict: an answer that is not a list of templates raises instead of reading as no templates."""
         flt = urllib.parse.quote(json.dumps({"creator_id": {"eq": creator_id}}, separators=(",", ":")), safe="")
         data = self.get(f"/api/v0/template/?select_filters={flt}")
         rows = data.get("templates") if isinstance(data, dict) else data
+        if strict and not isinstance(rows, list):
+            raise MarketError("vast.ai sent a template list the app could not read.", "unreadable", False)
         return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
@@ -1171,10 +1176,38 @@ def account(api: Api, now=time.time) -> dict:
 # ---------------------------------------------------------------- templates
 
 
-def templates(api: Api) -> list[dict]:
+TEMPLATE_GONE = "This template is not in your vast.ai account's list, so its start command is not known and the " \
+                "start-up timer cannot be added."
+
+
+def _timer_problem(raw: dict) -> str:
+    """Why the boot timer cannot be added to this template ("" when it can)."""
+    return rulz_boot.own_problem(raw.get("onstart"), raw.get("runtype"))
+
+
+def _timer_shown(raw) -> str:
+    """Whether the instance vast.ai shows carries our start command: "set", "missing" (it shows another one) or
+    "unknown" (it shows none). The text itself is read here and nowhere kept: it may hold a template's secrets."""
+    text = raw.get("onstart") if isinstance(raw, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return "unknown"
+    return "set" if rulz_boot.MARK in text else "missing"
+
+
+def _without_own(e: MarketError, own: str) -> MarketError:
+    """A refusal of a rent that carried a template's start command, without vast.ai's reason when that repeats any of
+    it."""
+    if not any(len(w) >= 6 and w in e.message for w in re.split(r"[\s'\"=;,:/]+", own)):
+        return e
+    return MarketError("vast.ai refused the rent (its reason is not shown: it repeats the template's start command).",
+                       e.kind, e.definite, e.status)
+
+
+def templates(api: Api, problems: dict | None = None) -> list[dict]:
     """The account's own templates that set RulZ Trainer up, newest first, one per hash_id:
     {id, hash_id, name, image, tag, disk, created, current, cuda}. Nothing of `env` is kept: its values are
-    read for the verdicts and dropped. `current` = its provisioning script is the suite's app/rulz-trainer branch."""
+    read for the verdicts and dropped. `current` = its provisioning script is the suite's app/rulz-trainer branch.
+    problems, when given, gets {hash_id: why the boot timer cannot be added, or ""}."""
     uid = _pos_int(api.current_user().get("id"))
     if uid is None:
         return []
@@ -1190,6 +1223,8 @@ def templates(api: Api) -> list[dict]:
         if not hash_id or hash_id in seen:
             continue
         seen.add(hash_id)
+        if problems is not None:
+            problems[hash_id] = _timer_problem(raw)
         tag = _text(raw.get("tag"), 120)
         found.append({"id": _pos_int(raw.get("id")), "hash_id": hash_id, "name": _text(raw.get("name"), 120),
                       "image": image, "tag": tag, "disk": num(raw.get("recommended_disk_space")),
@@ -1277,6 +1312,8 @@ class Market:
         self.prefs_lock = QueueLock(self.home / "market.json.lock")
         self._sending: set[str] = set()  # labels of rents this process is sending right now
         self._busy = threading.Lock()
+        self._timer_problems: tuple[float, dict] = (-1e18, {})  # (when, {template hash_id: sentence or ""})
+        self._uid: tuple | None = None  # (API key, the account's id)
 
     # -- files
 
@@ -1349,7 +1386,83 @@ class Market:
                 i["machine_id"] = saved.get(i["id"])
 
     def templates(self) -> list[dict]:
-        return templates(self.api)
+        problems: dict = {}
+        found = templates(self.api, problems)
+        if problems:  # the send dialog asks boot_timer_problem() right after this list: no second read for it
+            self._timer_problems = (self.now(), problems)
+        return found
+
+    # -- the boot timer (contract section 14)
+
+    def _templates_raw(self) -> list[dict]:
+        key = self.api.key
+        if self._uid is None or self._uid[0] != key:
+            uid = _pos_int(self.api.current_user().get("id"))
+            if uid is None:
+                raise MarketError("vast.ai did not say which account this is, so its templates could not be read.",
+                                  "unreadable", False)
+            self._uid = (key, uid)
+        return self.api.templates_raw(self._uid[1], strict=True)
+
+    def boot_timer_problem(self, template: dict | None) -> str:
+        """Why a rent from this template cannot get the boot timer, in one sentence ("" when it can; the built-in
+        template always can). For a dialog that opens: the answer is kept for TIMER_CACHE seconds. Raises MarketError
+        when the template list cannot be read."""
+        hash_id = (template or {}).get("hash_id")
+        if not hash_id:
+            return ""
+        at, problems = self._timer_problems
+        if hash_id not in problems or not 0 <= self.now() - at < TIMER_CACHE:
+            problems = {_text(raw.get("hash_id"), 80): _timer_problem(raw) for raw in self._templates_raw()}
+            self._timer_problems = (self.now(), problems)
+        return problems.get(hash_id, TEMPLATE_GONE)
+
+    def boot_timer_of(self, instance_id) -> dict | None:
+        """{"minutes", "state" (set, missing, unknown, uncovered, off), "why"} of an instance this app rented with a
+        timer; None for every other. "off": its owner chose to leave it running, which outlasts a stop and start."""
+        iid = _pos_int(instance_id)
+        rec = next((r for r in self.rentals() if r.get("id") == iid and not r.get("destroyed")), None)
+        timer = (rec or {}).get("boot_timer")
+        if not isinstance(timer, dict):
+            return None
+        return {"minutes": timer.get("minutes"), "state": "off" if timer.get("off") else timer.get("state"),
+                "why": timer.get("why") or ""}
+
+    def boot_timer_switched(self, instance_id, off: bool) -> None:
+        """The machine itself said that its timer is switched off (or on again): kept on the rental, for the dialog of
+        a later Start and send."""
+        iid = _pos_int(instance_id)
+
+        def stale(r: dict) -> bool:
+            return r.get("id") == iid and isinstance(r.get("boot_timer"), dict) and \
+                bool(r["boot_timer"].get("off")) != bool(off)
+        if not any(stale(r) for r in self.rentals()):
+            return
+        with self.lock:
+            data = self._load()
+            for r in data["rentals"]:
+                if stale(r):
+                    r["boot_timer"]["off"] = bool(off)
+            self._save(data)
+
+    def _boot_start(self, template: dict | None, minutes) -> tuple[str | None, dict, str]:
+        """(the start command for the rent's body or None, the record's boot_timer, the template's own text) for a
+        rent with the timer. Raises (definite: nothing was rented) when the template's start command cannot be read:
+        ours would replace it."""
+        timer = {"minutes": int(minutes), "state": "unknown", "why": ""}
+        hash_id = (template or {}).get("hash_id")
+        if not hash_id:
+            return rulz_boot.start_command(minutes, BUILTIN_ONSTART), timer, ""
+        try:
+            raw = next((r for r in self._templates_raw() if r.get("hash_id") == hash_id), None)
+        except MarketError as e:
+            raise MarketError(f"Your vast.ai templates could not be read, so nothing was rented. {e.message}", e.kind,
+                              True, e.status) from None
+        problem = TEMPLATE_GONE if raw is None else _timer_problem(raw)
+        if problem:
+            return None, dict(timer, state="uncovered", why=problem), ""
+        own = raw.get("onstart") if isinstance(raw.get("onstart"), str) else ""
+        return rulz_boot.start_command(minutes, own), timer, own
 
     def instances(self) -> list[dict]:
         """The parsed v1 list with a fresh `is_rulz`, `status`, `per_hour` and `ours` (rented by this app)."""
@@ -1401,14 +1514,18 @@ class Market:
     # -- renting
 
     def rent(self, offer, filters=None, template: dict | None = None, disk: int | None = None,
-             label_note: str = "", bid: float | None = None, send_id: str | None = None) -> dict:
+             label_note: str = "", bid: float | None = None, send_id: str | None = None,
+             boot_minutes: int | None = None) -> dict:
         """Rent an offer, once. Returns the rental record. Raises MarketError: `definite` True = nothing was
         rented; kind `pending` (definite False) = the answer was lost, an intent is checking the account for the
         label (see settle(), check_intent()), and no other rent is allowed until it is settled.
 
         The offer is looked up again right before the PUT (by ask_contract_id, with the same allocated_storage):
         gone -> refused; its price more than 0.5% above the one shown -> refused with the new price; for an
-        interruptible rent the bid must reach the fresh min_bid."""
+        interruptible rent the bid must reach the fresh min_bid.
+
+        boot_minutes: the machine stops itself when this PC does not connect for that long (rulz_boot, contract section
+        14); the record's `boot_timer` says what became of it. None: no timer, and the body is the plain one."""
         o = offer if isinstance(offer, Offer) else parse_offer(offer, clean_filters(filters)["type"])
         if o is None:
             raise MarketError("That offer is not valid.", "bad", True)
@@ -1433,18 +1550,22 @@ class Market:
             if held is None:
                 raise MarketError("Another rent is being sent (by another window of this app). Wait for it to "
                                   "finish.", "busy", True)
-            return self._rent_locked(o, kind, f, template, disk, label_note, bid, send_id, shown)
+            return self._rent_locked(o, kind, f, template, disk, label_note, bid, send_id, shown, boot_minutes)
         finally:
             if held is not None:
                 held.close()
             self._busy.release()
 
-    def _rent_locked(self, o: Offer, kind: str, f: dict, template, disk: int, note: str, bid, send_id, shown) -> dict:
+    def _rent_locked(self, o: Offer, kind: str, f: dict, template, disk: int, note: str, bid, send_id, shown,
+                     boot_minutes=None) -> dict:
         with self.lock:
             if self._load()["intents"]:
                 raise MarketError("Another rent is still open. Wait until it is settled (or dismiss it once you have "
                                   "checked vast.ai) before renting again.", "busy", True)
         self.reachable_before_rent()
+        start, timer, own = None, None, ""  # (read before the offer is looked up: nothing comes between that and the PUT)
+        if boot_minutes is not None:
+            start, timer, own = self._boot_start(template, boot_minutes)
         base = {"limit": 10, "type": kind, "allocated_storage": disk, "external": {"eq": False},
                 "order": [["dph_total", "asc"]]}
         fresh_raw = self.api.find_offer(o.id, base)
@@ -1477,11 +1598,13 @@ class Market:
                 body["price"] = bid
         else:
             body = _builtin_body(disk, label, bid)
+        if start is not None:
+            body["onstart"] = start  # with a template_hash_id it overrides the template's, which it contains
         intent = {"label": label, "offer": o.id, "price": shown, "send": send_id, "created": self.now(),
                   "disk": disk, "bid": bid, "note": _text(note, 200), "gpu_name": o.gpu_name, "num_gpus": o.num_gpus,
                   "machine_id": fresh.machine_id or o.machine_id or None, "host_id": fresh.host_id or o.host_id or None,
                   "template": (template or {}).get("hash_id"), "type": kind, "state": "sending", "done": 0,
-                  "since": None, "message": ""}
+                  "since": None, "message": "", "boot_timer": timer}
         with self.lock:
             data = self._load()
             if data["intents"]:
@@ -1495,7 +1618,7 @@ class Market:
             self._sending.discard(label)
             if e.definite:
                 self._drop_intent(label)
-                raise
+                raise _without_own(e, own) from None
             self._set_intent(label, state="checking", since=self.now(), done=0,
                              message="The rent request got no clear answer. It may have been rented: the app is "
                                      "checking your vast.ai instances for it. Do not rent again yet.")
@@ -1521,12 +1644,16 @@ class Market:
 
     def _adopt(self, intent: dict, contract_id: int, found: dict | None) -> dict:
         """The rental exists: read back its real price, record it, close the intent."""
-        real = found
+        real, timer_shown = found, (found or {}).get("timer_shown", "unknown")
         if real is None:
             try:
-                real = parse_instance(self.api.show_instance(contract_id))
+                raw = self.api.show_instance(contract_id)
+                real, timer_shown = parse_instance(raw), _timer_shown(raw)
             except MarketError:
                 real = None
+        timer = intent.get("boot_timer")
+        if timer and timer.get("state") != "uncovered":
+            timer = dict(timer, state=timer_shown)
         real_price = real["dph_total"] if real and real["dph_total"] > 0 else None
         shown = intent["price"]
         rental = {"id": contract_id, "label": intent["label"], "offer": intent["offer"], "price": shown,
@@ -1535,7 +1662,7 @@ class Market:
                   "gpu_name": intent.get("gpu_name", ""), "num_gpus": intent.get("num_gpus", 1),
                   "machine_id": intent.get("machine_id"), "host_id": intent.get("host_id"),
                   "template": intent.get("template"), "send": intent.get("send"), "note": intent.get("note", ""),
-                  "created": intent["created"], "adopted": self.now(), "destroyed": None}
+                  "created": intent["created"], "adopted": self.now(), "destroyed": None, "boot_timer": timer}
         if rental["price_over"]:
             rental["note"] = (rental["note"] + " " if rental["note"] else "") + \
                 f"The contract costs ${real_price:.3f} per hour, more than the ${shown:.3f} shown."
@@ -1592,7 +1719,8 @@ class Market:
     def _find_label(self, label: str) -> dict | None:
         for raw in self.api.instances_raw():
             if isinstance(raw, dict) and raw.get("label") == label:
-                return parse_instance(raw)
+                inst = parse_instance(raw)
+                return inst and dict(inst, timer_shown=_timer_shown(raw))
         return None
 
     def check_intent(self, label: str) -> dict:
