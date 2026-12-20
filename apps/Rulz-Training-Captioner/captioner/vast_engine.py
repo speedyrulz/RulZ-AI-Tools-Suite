@@ -550,7 +550,8 @@ class VastEngine(QObject):
                         "settings": {k: s[k] for k in ("temperature", "max_tokens", "disable_thinking",
                                                        "thinking_budget")}}
             table, seen = s.get("folder_settings"), {}
-            if (placeholders.has_placeholder(job["system"]) or placeholders.has_placeholder(job["user"])
+            if (s.get("revise_from") or placeholders.has_placeholder(job["system"])
+                    or placeholders.has_placeholder(job["user"])
                     or any(folder_settings.for_image(run["ids"][i]["path"], table, seen) for i in manifest_ids)):
                 # each image's own text, by id (the folder's prompts and trigger word included, exactly as
                 # the local engine builds them): the runner falls back to the global system and user

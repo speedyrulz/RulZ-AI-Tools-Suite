@@ -54,6 +54,7 @@ DEFAULT_SETTINGS = {
     "video_system": VIDEO_SYSTEM,  # a clip uses these two instead of the main prompt and any folder's own
     "video_user": VIDEO_USER,
     "skip_existing": True,
+    "revise_existing": False,  # the model corrects each image's caption instead of writing a new one (2.6.0)
     "prefix": "",
     "suffix": "",
     "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
