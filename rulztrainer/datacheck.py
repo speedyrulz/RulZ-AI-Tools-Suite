@@ -35,6 +35,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from .pictures import AVIF_EXTS
+
 log = logging.getLogger("rulztrainer")
 
 VERSION = 1
@@ -42,7 +44,7 @@ CACHE_DIR = ".rulz_cache"
 SSCD_FILE = "sscd.npz"
 ITEMS_FILE = "datacheck_items.json"
 REPORT_FILE = "check.json"
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 
 # ---- thresholds (starting values; see the module note)
 COPY_MAX = 0.5  # the copy limit before the set's own baseline raises it (copycheck.copy_limit): the literature's
