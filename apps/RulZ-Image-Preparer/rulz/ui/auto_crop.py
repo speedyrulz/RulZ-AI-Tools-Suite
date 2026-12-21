@@ -9,7 +9,6 @@ import json
 import math
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -22,9 +21,10 @@ from PySide6.QtWidgets import (
     QSpinBox, QVBoxLayout, QWidget,
 )
 
-from .. import ai_jpeg, ai_mask, config, imageio
+from .. import ai_jpeg, ai_mask, batch, config, imageio
+from ..batch import FindSettings, Found  # noqa: F401 - also imported from here
 from ..crop import ASPECT_LIMITS, CropSettings, crop_box
-from ..filters import ADJUSTMENTS, BEST, is_noop, process_crop
+from ..filters import ADJUSTMENTS, BEST, is_noop
 from . import theme
 from .ai_setup import ensure_ready
 from .theme import C
@@ -38,32 +38,6 @@ OVERLAY_MAX_SIDE = 512
 ICON_SIDE = 96
 ICON_TICK_SECONDS = 0.02  # most one pass of the timer spends on strip icons
 REFERENCES = {"crop": "The final crop", "mask": "The found area", "image": "The whole picture"}
-
-
-@dataclass(frozen=True)
-class FindSettings:
-    prompt: str
-    confidence: float = 0.5
-    mask_threshold: float = 0.5
-    best_only: bool = False
-
-
-@dataclass
-class Found:
-    bits: np.ndarray  # the mask (at most ai_mask.MASK_MAX_SIDE), packed 8 pixels to a byte
-    shape: tuple[int, int]  # the mask's (height, width)
-    scores: list[float]
-    size: tuple[int, int]  # full picture (height, width)
-
-    @classmethod
-    def of(cls, mask: np.ndarray, scores: list[float], size: tuple[int, int]) -> "Found":
-        return cls(np.packbits(mask.astype(bool), axis=None), mask.shape[:2], scores, size)
-
-    @property
-    def mask(self) -> np.ndarray:
-        """The bool mask."""
-        h, w = self.shape
-        return np.unpackbits(self.bits, count=h * w).reshape(h, w).view(bool)
 
 
 def _display(img: np.ndarray) -> QImage:
@@ -161,22 +135,11 @@ class CropAll(QThread):
             self.progress.emit(i, it.path.name)
             try:
                 data = imageio.read(it.path)  # once, for the picture, its color profile and camera details
-                img = imageio.decode(data, it.path.name)
-                mask = found.mask if found is not None else ai_mask.find(
-                    img, self.find.prompt, self.find.confidence, self.find.mask_threshold, self.find.best_only)[0]
-                box = crop_box(mask, self.crop, *img.shape[:2])
-                if box is None:
-                    empty.append(it.path.name)
-                    continue
-                if cleanup is not None:  # only the crop (plus a margin) when that gives the same picture
-                    out = process_crop(img, box, cleanup, self.mode, shadow=it.shadow_edit(),
-                                       cancel=lambda: self._cancel)
+                if batch.crop_one(data, it.path.name, dst, self.find, self.crop, self.mode, cleanup,
+                                  it.shadow_edit(), found, lambda: self._cancel):
+                    saved += 1
                 else:
-                    x0, y0, x1, y1 = box
-                    out = np.ascontiguousarray(img[y0:y1, x0:x1])
-                del img
-                imageio.save(dst, out, imageio.icc_profile(data), imageio.camera_exif(data))
-                saved += 1
+                    empty.append(it.path.name)
             except ai_jpeg.Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
                 break
             except Exception as e:  # noqa: BLE001

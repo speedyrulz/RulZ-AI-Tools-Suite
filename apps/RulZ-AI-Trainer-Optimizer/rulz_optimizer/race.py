@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass, field, replace
 
 from .knowledge import RACE_REFUSED, Knowledge, RaceSide
+from .diagnose import REMOVED_OPTIMIZERS
 from .race_keys import ALLOWED, NAME_PATTERN
 from .recommend import Recommendation, recommend
 from .trainer_keys import DEFAULTS
@@ -32,7 +33,7 @@ RACE_SETTINGS = {'race': True, 'race_drop_lowest': False, 'race_warmup_probes': 
 
 # The trainer's self-tuning optimizers (rulztrainer/config.py AUTOMAGIC): with isolation on (and dop_weight > 0) it
 # trains them as AdamW (config.effective_optimizer), unless isolation_keep_optimizer is on
-SELF_TUNING = ('automagic3', 'automagic4', 'keel', 'keel_fb', 'keel3', 'keel3_fb')
+SELF_TUNING = ('automagic3', 'automagic5', 'keel5', 'keel5_fb', 'keel3', 'keel3_fb')
 
 AHEAD, BEHIND, CLOSE = 'ahead', 'behind', 'too close to call'
 NOT_ENOUGH = 'not enough probes yet'
@@ -64,7 +65,7 @@ def _swapped_optimizer(cfg: dict, row: dict) -> str | None:
     a self-tuning optimizer trains it as AdamW, so the row would not test what it names."""
     optimizer = str(row.get('optimizer', _effective(cfg, 'optimizer'))).lower()
     dop = row.get('dop_weight', _effective(cfg, 'dop_weight'))
-    if optimizer in SELF_TUNING and _effective(cfg, 'isolation') and float(dop or 0) > 0 \
+    if REMOVED_OPTIMIZERS.get(optimizer, optimizer) in SELF_TUNING and _effective(cfg, 'isolation') and float(dop or 0) > 0 \
             and not _effective(cfg, 'isolation_keep_optimizer'):
         return (f"With LoRA Isolation on, the trainer trains {optimizer} as AdamW, so row {row.get('name')} would "
                 f"not test {optimizer}: turn isolation off for the race (every row shares it), or race it as a "

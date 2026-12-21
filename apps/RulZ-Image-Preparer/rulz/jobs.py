@@ -1,0 +1,145 @@
+"""The workflow command of RulZ Image Preparer: `python -m rulz.jobs options|check|run --kind prepare ...`
+(docs/job-contract.md, docs/workflow-steps.md). It crops and cleans the pictures of the step before without the
+window, with the same code as Save all and Crop all (batch.py), and reads none of the window's saved settings.
+Heavy libraries are imported inside the methods: rulz_job.main() puts the graphics card into the environment first."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from . import rulz_job as rj
+from .config import APP_VERSION as __version__
+
+SAM_VRAM_MB = 3000  # SAM 3.1 takes about 2 GB; the rest is room for the picture
+WORDS_MAX = 200
+CLEAN_UP = {"none": None, "light": {"color": 20, "jpeg": 20, "detail": 0},
+            "strong": {"color": 50, "jpeg": 50, "detail": 25}}
+NO_CLEAN_UP = {"color": 0, "jpeg": 0, "detail": 0}
+NEEDS_SETUP = "Open Auto crop in RulZ Image Preparer once to set it up."
+
+
+def _words(request: dict) -> str:
+    return " ".join(request["settings"]["cropAround"].split())
+
+
+def _bad_words(words: str) -> bool:
+    return len(words) > WORDS_MAX or any(ord(c) < 32 or ord(c) == 127 for c in words)
+
+
+def _crop_problems() -> list[tuple[str, str]]:
+    """What stops SAM from running, without importing it or writing anything."""
+    from . import ai_mask
+
+    if not ai_mask.torch_installed():
+        return [("missing", f"Cropping around words needs PyTorch, which is not set up yet. {NEEDS_SETUP}")]
+    if not ai_mask.libs_installed():
+        return [("missing", f"Cropping around words needs libraries that are not set up yet. {NEEDS_SETUP}")]
+    if ai_mask.files_left():
+        return [("missing", f"The SAM 3.1 model that finds the words is not downloaded yet. {NEEDS_SETUP}")]
+    if ai_mask.cuda_build() is False:
+        return [("missing", "The PyTorch of RulZ Image Preparer cannot use a graphics card, and cropping on the "
+                            "processor would take hours. Set it up again with a version for graphics cards.")]
+    return []
+
+
+class Prepare(rj.Step):
+    kind = "prepare"
+
+    def needs_card(self, request):
+        return _words(request) != ""
+
+    def options(self):
+        return {}  # nothing is picked from the app: the clean-up and the crop come with the request
+
+    def check(self, request, source):
+        words = _words(request)
+        problems = []
+        if _bad_words(words):
+            problems.append(("bad-request", "The words to crop around must be one short line of plain text."))
+        elif words:
+            problems += _crop_problems()
+        disk = 0
+        if source is not None:  # the pictures are written again: about twice their size is room enough
+            size = 0
+            for item in source.items:
+                try:
+                    size += (source.folder / Path(*item.file.split("/"))).stat().st_size
+                except OSError:
+                    pass
+            disk = -(-2 * size // 2 ** 20)
+        return rj.Check(problems, vram_mb=SAM_VRAM_MB if words else 0, disk_mb=disk)
+
+    def run(self, job):
+        import cv2
+        import numpy as np
+
+        from . import ai_mask, batch
+        from .crop import CropSettings
+        from .filters import BALANCED
+
+        s = job.settings
+        words = _words(job.request)
+        if _bad_words(words):
+            raise rj.JobError("bad-request", "The words to crop around must be one short line of plain text.")
+        find = None
+        if words:
+            problems = _crop_problems()
+            if problems:
+                raise rj.JobError(*problems[0])
+            job.progress("Looking at the graphics card")
+            if not ai_mask.cuda_ready():  # (CUDA_VISIBLE_DEVICES holds the chosen card alone)
+                raise rj.JobError("missing", "The crop model cannot run on the graphics card chosen for this step: "
+                                             "the PyTorch of RulZ Image Preparer cannot use it.")
+            find = batch.FindSettings(words)
+        crop, cleanup = CropSettings(), CLEAN_UP[s["cleanUp"]]
+        for old in job.work.iterdir():  # what a start that was ended by force left half written
+            if old.is_file():
+                old.unlink()
+
+        items = job.source.items
+        total, started, made = len(items), time.monotonic(), 0
+        for n, item in enumerate(items):
+            job.check_stop()
+            if item.id in job.finished:
+                continue
+            left = (time.monotonic() - started) / made * (total - n) if made else None
+            job.progress(f"Preparing picture {n + 1} of {total}" if made or not find else
+                         "Loading the crop model and preparing the first picture", n, total, left)
+            ext = Path(item.file).suffix.lower()
+            name = item.id + {".jpe": ".jpg", ".jfif": ".jpg"}.get(ext, ext)  # (the Captioner takes JPEG as .jpg)
+            tmp = job.work / name
+            try:
+                data = np.frombuffer(job.source.read(item), np.uint8)
+                found = True
+                if find is not None:
+                    found = batch.crop_one(data, item.file, tmp, find, crop, BALANCED, cleanup)
+                    if not found and s["notFound"] == "leave-out":
+                        job.leave_out(item.id, f"No {words} was found in it.", item)
+                        made += 1
+                        continue
+                if not found or find is None:  # the whole picture, cleaned up (copied as it is when that changes nothing)
+                    batch.save_one(data, item.file, tmp, cleanup or NO_CLEAN_UP, None, BALANCED)
+                del data
+                job.place(name, tmp)
+            except (ValueError, cv2.error, MemoryError) as e:
+                job.leave_out(item.id, _reason(e), item)
+            else:
+                job.done(item.id, name, item)
+            finally:
+                tmp.unlink(missing_ok=True)
+            made += 1
+        job.progress("All pictures are prepared", total, total)
+        return {}
+
+
+def _reason(e: BaseException) -> str:
+    text = str(e)
+    if isinstance(e, MemoryError):
+        return "This picture is too big for the memory of this PC."
+    if text.startswith("Can't encode"):
+        return "This picture could not be saved in its own type."
+    return "This picture cannot be read."
+
+
+if __name__ == "__main__":
+    rj.main([Prepare], __version__)

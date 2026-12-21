@@ -289,6 +289,17 @@ def save_prompts(p):
     return _save(PROMPTS_FILE, p)
 
 
+def find_llama_server(base=None):
+    """llama-server.exe in a llama.cpp folder next to the app or beside its folder, else on PATH; "" when it is
+    nowhere. `base` is the app's folder (where main.py is). No widgets: Settings and the job command both use it."""
+    base = os.path.abspath(base or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for d in (os.path.join(os.path.dirname(base), "llama.cpp"), os.path.join(base, "llama.cpp")):
+        p = os.path.join(d, "llama-server.exe")
+        if os.path.isfile(p):
+            return p
+    return shutil.which("llama-server") or ""
+
+
 _gpus = None
 
 

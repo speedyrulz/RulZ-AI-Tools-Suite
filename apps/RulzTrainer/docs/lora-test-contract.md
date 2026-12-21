@@ -56,6 +56,9 @@ keys as below; unknown keys are kept and ignored.
 - `scoring`: `face_refs` / `body_refs` lists override; `null` takes them from `from_contestant`'s config
   (`face_refs`, `body_refs`). No references at all: the test still renders and the scores are `null`.
 - `devices`: the GPUs to render on (`cuda:N`); two or more use `renderpool.RenderPool`.
+- `without_once` (optional, `true`): strength 0 is the base model without any LoRA, the same picture for every
+  contestant, so only the first contestant renders it (the cell count and `status.json`'s `total` drop to match). A
+  workflow's `lora-test` step writes it (`rulztrainer/jobs_test.py`); the tab does not.
 
 **Refusals before any GPU work** (the run writes `status.json` with `state: "refused"` and a `reason`, exit status 1):
 a missing LoRA or config file (named); contestants whose configs differ in base model (`model_type` / `arch`,
@@ -92,6 +95,12 @@ a missing LoRA or config file (named); contestants whose configs differ in base 
   decimals (`s1.00`).
 - Stop: a file named `STOP` in `<test_dir>`; the run finishes the picture in hand, scores what it has, writes
   `results.json` with `"complete": false` and ends `state: "stopped"`.
+- `run <test_dir> --keep-done` (a workflow's Resume): every picture is also listed in `<test_dir>/done_cells.json`
+  (`{"version", "cells": [{"contestant", "strength", "prompt", "seed", "image", "sha256"}]}`, `sha256` the contestant's
+  file) as soon as it is made, and a second run of the same folder renders only what is missing: a picture of an earlier
+  run counts when it is listed there or in `results.json`, its image is still there and its contestant's file has the
+  same SHA-256. Every picture is scored again. Nothing left to render: no model is loaded. A leftover `STOP` must be
+  removed before the second run. Without the flag a run renders everything, as before.
 - Other commands: `python -m rulztrainer.loratest new --spec <file>` (validates, creates the folder, prints the
   `test_id`; `spec.json`'s `test_id` is filled when missing) and `python -m rulztrainer.loratest list` (one JSON line per
   test folder: id, name, state, created).

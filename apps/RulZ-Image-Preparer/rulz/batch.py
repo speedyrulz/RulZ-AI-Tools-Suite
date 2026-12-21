@@ -1,0 +1,115 @@
+"""The work on one picture of a batch, with no window and no thread: what Save all and Auto crop's Crop all do for
+each picture, and what the app's workflow command does for each as well, so all make the same files.
+
+The pictures come in as bytes (imageio.read), so a caller that has checked or fixed them first can pass them on.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from . import ai_mask, imageio
+from .crop import CropSettings, crop_box
+from .filters import ADJUSTMENTS, is_gray, process, process_crop
+from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
+
+COPY_CHECK_SIDE = 64  # a picture copied as it is is decoded this small, just to check that it reads
+
+
+@dataclass(frozen=True)
+class FindSettings:
+    prompt: str
+    confidence: float = 0.5
+    mask_threshold: float = 0.5
+    best_only: bool = False
+
+
+@dataclass
+class Found:
+    bits: np.ndarray  # the mask (at most ai_mask.MASK_MAX_SIDE), packed 8 pixels to a byte
+    shape: tuple[int, int]  # the mask's (height, width)
+    scores: list[float]
+    size: tuple[int, int]  # full picture (height, width)
+
+    @classmethod
+    def of(cls, mask: np.ndarray, scores: list[float], size: tuple[int, int]) -> "Found":
+        return cls(np.packbits(mask.astype(bool), axis=None), mask.shape[:2], scores, size)
+
+    @property
+    def mask(self) -> np.ndarray:
+        """The bool mask."""
+        h, w = self.shape
+        return np.unpackbits(self.bits, count=h * w).reshape(h, w).view(bool)
+
+
+def plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None, render=None):
+    """(copy, img, shadow) for one picture of Save all: whether its file can be copied as it is, the decoded
+    picture (at COPY_CHECK_SIDE when it is only being checked for a copy), and the shadow areas to use.
+    `render` is the function that draws a shadow mask (render_mask when not given).
+
+    A copy is right when nothing would change: no slider up (color noise removal doesn't count on a grayscale
+    picture, which has none), and no painted area left (one fully erased again doesn't count). Re-encoding
+    would only add loss and size."""
+    render = render or render_mask
+    can = imageio.can_copy_unchanged(data)
+    others = any(settings.get(k, 0) > 0 for k in ADJUSTMENTS if k != "color")
+    color = settings.get("color", 0) > 0
+    painted = shadow is not None and shadow.active
+    copy = can and not others
+    # Only a picture that would be copied is decoded small. With color noise removal on, its grayscale
+    # decides, so a non-JPEG (which has no small decode) is decoded in full and used for the processing too.
+    small = COPY_CHECK_SIDE if copy and not (color and data[:2].tobytes() != b"\xff\xd8") else None
+    img = imageio.decode(data, name, small)
+    if copy and color and not is_gray(img):
+        copy = False
+    if painted:
+        h, w = imageio._full_size(data, img) or img.shape[:2]
+        f = min(1.0, MASK_MAX_SIDE / max(h, w))  # a mask of the picture's shape, small: not a full-size one
+        if not render(shadow, max(1, round(h * f)), max(1, round(w * f)), feather=False).any():
+            shadow = None
+        elif copy:
+            copy = False
+    if small and not copy:
+        img = imageio.decode(data, name)
+    return copy, img, shadow
+
+
+def save_one(data: np.ndarray, name: str, dst: Path, settings: dict, shadow: ShadowEdit | None, mode: str,
+             cancel=None, plan=plan_save) -> bool:
+    """Clean one picture up and write it to `dst` (what Save all does for each). `data` is the source file's
+    bytes (imageio.read) and `name` its file name, for messages. True when the file was copied as it is.
+    A picture that can't be read raises ValueError; `cancel` (returns True to stop) ends a Best quality
+    picture mid-way with ai_jpeg.Cancelled, and nothing is written."""
+    # Decoded also when it's copied, so a file that can't be read is reported, not copied; for that check a
+    # big JPEG is decoded at 1/8 size, several times faster.
+    copy, img, shadow = plan(data, name, settings, shadow)
+    if copy:
+        imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
+    else:  # with the color profile and the camera details (no GPS location, thumbnails...)
+        imageio.save(dst, process(img, settings, mode, shadow=shadow, cancel=cancel),
+                     imageio.icc_profile(data), imageio.camera_exif(data))
+    return copy
+
+
+def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: CropSettings, mode: str,
+             cleanup: dict | None = None, shadow: ShadowEdit | None = None, found: Found | None = None,
+             cancel=None) -> bool:
+    """Crop one picture to what `find` finds in it (or to `found`, when that was done already) and write it to
+    `dst`, cleaned up first when `cleanup` is given (what Crop all does for each). False when nothing was found:
+    nothing is written then. Errors and ai_jpeg.Cancelled are raised as in save_one."""
+    img = imageio.decode(data, name)
+    mask = found.mask if found is not None else ai_mask.find(
+        img, find.prompt, find.confidence, find.mask_threshold, find.best_only)[0]
+    box = crop_box(mask, crop, *img.shape[:2])
+    if box is None:
+        return False
+    if cleanup is not None:  # only the crop (plus a margin) when that gives the same picture
+        out = process_crop(img, box, cleanup, mode, shadow=shadow, cancel=cancel)
+    else:
+        x0, y0, x1, y1 = box
+        out = np.ascontiguousarray(img[y0:y1, x0:x1])
+    del img
+    imageio.save(dst, out, imageio.icc_profile(data), imageio.camera_exif(data))
+    return True

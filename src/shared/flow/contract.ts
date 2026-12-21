@@ -230,7 +230,11 @@ export function resultOk(r: unknown): boolean {
   const s = r.summary
   const done = new Set(items.filter((i): i is Obj => obj(i) && i.state === 'done').map((i) => i.id))
   if (kind === 'dataset-check') return one(s.verdict, ['ok', 'look', 'stop']) && list(s.reasons, 0, 100, (x) => text(x)) && (s.verdict === 'ok' || (s.reasons as unknown[]).length > 0)
-  if (kind === 'train') return s.best === null || done.has(s.best as string)
+  if (kind === 'train') {
+    // (`config` came with the commands of the apps: a runner of launcher 1.51.0 did not ask for it)
+    const c = s.config
+    return (s.best === null || done.has(s.best as string)) && (c === undefined || (obj(c) && outNameOk(c.file) && sha(c.sha256)))
+  }
   if (kind === 'lora-test') return s.best === null || (obj(s.best) && id(s.best.save) && above0(s.best.strength, 2) && num(s.best.score, 0, 100))
   if (kind === 'rental-end') return items.length === 0 && list(s.rentals, 1, 20, (x) => obj(x) && key(x.key) && one(x.state, RENTAL_STATES) && list(x.missing, 0, 100000, (m) => text(m)))
   return Object.keys(s).length === 0
@@ -247,8 +251,11 @@ export function jobOk(j: unknown): boolean {
   )
 }
 
-/** The finished items in `items.jsonl`; null when the file belongs to other work or is damaged. */
-export function finishedItems(kind: string, work: string, lines: string[]): string[] | null {
+/**
+ * The finished items in `items.jsonl`, each id once, in the order they first appear; of two lines with the same id the
+ * last one counts. Null when the file belongs to other work or is damaged.
+ */
+export function finishedItems(kind: string, work: string, lines: string[]): Obj[] | null {
   const read = (line: string): unknown => {
     try {
       return JSON.parse(line)
@@ -258,15 +265,15 @@ export function finishedItems(kind: string, work: string, lines: string[]): stri
   }
   const first = read(lines[0] ?? '')
   if (!obj(first) || first.contract !== 1 || first.work !== work) return null
-  const found: string[] = []
+  const found = new Map<string, Obj>()
   for (const [n, line] of lines.slice(1).entries()) {
     const i = read(line)
     const ok = obj(i) && id(i.id) && itemOk(kind, i) && (i.source === null || sha(i.source))
     // (only the last line may be cut off: the command was ended while it wrote)
     if (!ok && n < lines.length - 2) return null
-    if (ok) found.push((i as Obj).id as string)
+    if (ok) found.set((i as Obj).id as string, i as Obj)
   }
-  return found
+  return [...found.values()]
 }
 
 /** What an ended command means: its exit code, its last valid line, and for `run` whether the result was accepted. */

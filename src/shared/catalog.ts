@@ -68,6 +68,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'RulzTrainer',
     receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    jobs: { file: 'rulz-jobs.json', module: 'rulztrainer.jobs', python: 'venv\\Scripts\\python.exe', kinds: ['dataset-check', 'train', 'lora-test'] },
     webui: { port: 7870, trayName: 'RulZ AI Trainer' },
     gpuHeavy: true,
     needsTorch: true,
@@ -484,6 +485,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'Rulz Training Captioner',
     receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    jobs: { file: 'rulz-jobs.json', module: 'captioner.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['caption'] },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -587,6 +589,7 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'RulZ Image Crawler',
+    jobs: { file: 'rulz-jobs.json', module: 'crawler_app.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['crawl'] },
     webui: { port: 8000, trayName: 'RulZ Image Crawler' },
     gpuHeavy: true,
     longJob: true,
@@ -635,6 +638,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'RulZ Image Preparer',
     receives: { file: 'rulz-receive.json', kinds: ['folder', 'pictures'] },
+    jobs: { file: 'rulz-jobs.json', module: 'rulz.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['prepare'] },
     notes: [
       'Setup installs the app’s Python packages (about 250 MB).',
       'Best quality JPEG mode is optional: the first time you pick it, the app offers to install CUDA PyTorch ' +

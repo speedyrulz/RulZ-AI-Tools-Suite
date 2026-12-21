@@ -317,6 +317,12 @@ def strength_name(s: float) -> str:
     return f"{s:.2f}"
 
 
+def without_once(spec: dict, strengths) -> bool:
+    """The spec's `without_once` (true: strength 0, the base model without any LoRA, is the same picture for every
+    contestant, so only the first renders it) and a strength 0 in the test."""
+    return spec.get("without_once") is True and any(strength_name(float(s)) == strength_name(0.0) for s in strengths)
+
+
 def image_rel(cid: str, strength: float, pi: int, seed: int) -> str:
     """images/<contestant_id>/s<strength>_p<prompt_index>_seed<seed>.png, strength with two decimals."""
     return f"images/{cid}/s{strength_name(strength)}_p{pi}_seed{seed}.png"
@@ -512,6 +518,8 @@ def validate(spec: dict, base: Path | None = None, folder_name: str | None = Non
                 raise SpecError(f"devices: {f['lora']} is a kohya file, which two or more GPUs cannot load; use one device")
 
     total = (len(files) + len(soups)) * len(strengths) * len(prompts) * len(seeds)
+    if without_once(spec, strengths):  # strength 0 is the base model alone: rendered for the first contestant only
+        total -= (len(files) + len(soups) - 1) * len(prompts) * len(seeds)
     if total > MAX_CELLS:
         raise SpecError(f"{total} pictures is more than the {MAX_CELLS} a test may render")
 
@@ -1164,9 +1172,42 @@ def tail_of(text: str, lines: int = 12) -> str:
     return "\n".join(text.strip().splitlines()[-lines:])
 
 
-def run(test_dir, base: Path | None = None, hooks: Hooks | None = None) -> int:
+DONE_CELLS = "done_cells.json"  # keep: the pictures rendered so far, written after each one
+
+
+def kept_cells(test_dir: Path, contestants: list[dict]) -> dict[tuple, dict]:
+    """keep: the pictures of an earlier run of this test that still count, by (contestant, strength, prompt, seed): in
+    its results.json or done_cells.json, the picture still there, made from the same file (its SHA-256)."""
+    sha = {c["id"]: c["sha256"] for c in contestants}
+    found: list[dict] = []
+    for name in ("results.json", DONE_CELLS):
+        try:
+            data = read_json(test_dir / name)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("cells"), list):
+            continue
+        made = {c.get("id"): c.get("sha256") for c in data.get("contestants") or [] if isinstance(c, dict)}
+        for c in data["cells"]:
+            if isinstance(c, dict):
+                found.append({**c, "sha256": c.get("sha256") or made.get(c.get("contestant"))})
+    out = {}
+    for c in found:
+        try:
+            cid, s, pi, seed = c["contestant"], float(c["strength"]), int(c["prompt"]), int(c["seed"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        rel = image_rel(cid, s, pi, seed)
+        if cid in sha and c.get("sha256") == sha[cid] and c.get("image") == rel and (test_dir / rel).is_file():
+            out[(cid, strength_name(s), pi, seed)] = {"contestant": cid, "strength": s, "prompt": pi, "seed": seed,
+                                                       "image": rel}
+    return out
+
+
+def run(test_dir, base: Path | None = None, hooks: Hooks | None = None, keep: bool = False) -> int:
     """Run one test to its end: refusals, soups, render, score, results.json. Returns the exit status (0 done or
-    stopped; 1 refused or failed). The state is in status.json throughout."""
+    stopped; 1 refused or failed). The state is in status.json throughout. keep: the pictures an earlier run of this
+    test finished (kept_cells) are not rendered again, and each new one is listed in done_cells.json as it is made."""
     test_dir = Path(test_dir)
     base = Path(base or INSTALL_DIR)
     h = (hooks or Hooks()).filled()
@@ -1185,7 +1226,7 @@ def run(test_dir, base: Path | None = None, hooks: Hooks | None = None) -> int:
     status.start()
     started = time.time()
     try:
-        return _run(test_dir, plan, h, status, started)
+        return _run(test_dir, plan, h, status, started, keep)
     except SpecError as e:  # found after the soups were cooked, still before any GPU work
         status.finish("refused", reason=str(e))
         return 1
@@ -1221,7 +1262,7 @@ def pool_layer_check(plan: Plan, paths: dict[str, Path]) -> None:
                             "(use one device)")
 
 
-def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: float) -> int:
+def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: float, keep: bool = False) -> int:
     order = [c["id"] for c in plan.contestants]
     paths: dict[str, Path] = {f["id"]: f["lora_path"] for f in plan.files}
 
@@ -1249,10 +1290,24 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
     settings = render_settings(plan)
     if (plan.spec.get("render") or {}).get("negative") is not None:
         cfg["sample_negative"] = settings["negative"]
-    status.update(state="loading", current="caching the prompts' text")
-    h.prepare_prompts(cfg, plan.prompts, plan.devices[0])
-    status.update(state="loading", current="loading the model")
-    runner = h.make_runner(cfg, plan.devices, test_dir)
+    once = without_once(plan.spec, plan.strengths)
+    kept = kept_cells(test_dir, out_contestants) if keep else {}
+    shas = {c["id"]: c["sha256"] for c in out_contestants}
+    pairs = [(pi, seed) for pi in range(len(plan.prompts)) for seed in plan.seeds]
+
+    def wanted(cid: str, strength: float) -> bool:
+        return not (once and strength_name(strength) == strength_name(0.0) and cid != order[0])
+
+    def todo(cid: str) -> bool:
+        return any((cid, strength_name(s), pi, seed) not in kept
+                   for s in plan.strengths if wanted(cid, s) for pi, seed in pairs)
+
+    runner = None
+    if any(todo(cid) for cid in order):  # (every picture kept: no model is loaded)
+        status.update(state="loading", current="caching the prompts' text")
+        h.prepare_prompts(cfg, plan.prompts, plan.devices[0])
+        status.update(state="loading", current="loading the model")
+        runner = h.make_runner(cfg, plan.devices, test_dir)
     stopped = False
     render_seconds = 0.0
     cells: list[dict] = []
@@ -1261,17 +1316,27 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
         for cid in order:
             if stopped:
                 break
-            runner.use(paths[cid], plan.cfg_of(cid))
+            if todo(cid):
+                runner.use(paths[cid], plan.cfg_of(cid))
             for strength in plan.strengths:
                 if stopped:
                     break
-                pairs = [(pi, seed) for pi in range(len(plan.prompts)) for seed in plan.seeds]
+                if not wanted(cid, strength):
+                    continue
                 # the pool renders a whole column per round; one GPU renders picture by picture
                 batches = [pairs] if len(plan.devices) > 1 else [[p] for p in pairs]
                 for batch in batches:
                     if (test_dir / "STOP").exists():
                         stopped = True
                         break
+                    for pi, seed in batch:
+                        k = (cid, strength_name(strength), pi, seed)
+                        if k in kept:
+                            cells.append({**kept[k], "strength": strength})
+                            status.update(done=status.data["done"] + 1)
+                    batch = [(pi, seed) for pi, seed in batch if (cid, strength_name(strength), pi, seed) not in kept]
+                    if not batch:
+                        continue
                     jobs = []
                     for pi, seed in batch:
                         rel = image_rel(cid, strength, pi, seed)
@@ -1291,12 +1356,16 @@ def _run(test_dir: Path, plan: Plan, h: Hooks, status: StatusWriter, started: fl
                                       "image": image_rel(cid, strength, pi, seed)})
                         status.picture_done(took / len(batch),
                                             f"{cid} at {strength_name(strength)}, prompt {pi}, seed {seed}")
+                    if keep:
+                        write_json(test_dir / DONE_CELLS, {"version": RESULTS_VERSION, "cells": [
+                            {**c, "sha256": shas[c["contestant"]]} for c in cells]})
                     if (test_dir / "STOP").exists():  # one that came while this batch was in hand, the last included
                         stopped = True
                         break
         gpus = list(getattr(runner, "gpus", []))
     finally:
-        runner.close()
+        if runner is not None:
+            runner.close()
         h.release_gpu()
 
     # score what exists
@@ -1393,6 +1462,7 @@ def main(argv=None) -> int:
     p.add_argument("--spec", required=True, help="the spec JSON file ('-' reads stdin)")
     p = sub.add_parser("run", help="run a test folder")
     p.add_argument("test_dir")
+    p.add_argument("--keep-done", action="store_true", help="keep the pictures an earlier run of this test finished")
     sub.add_parser("list", help="one JSON line per test")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
@@ -1408,7 +1478,7 @@ def main(argv=None) -> int:
         for t in list_tests():
             print(json.dumps(t, ensure_ascii=False))
         return 0
-    return run(args.test_dir)
+    return run(args.test_dir, keep=args.keep_done)
 
 
 if __name__ == "__main__":

@@ -82,6 +82,7 @@ It runs on your own computer and listens only to your own computer by default.
 
 | Version | Highlights |
 | --- | --- |
+| **0.36.1** | Follows RulZ AI Trainer 4.159.0, which replaced Automagic 4 and Keel with Automagic 5 and Keel5: the run analysis and the race check know the new names, and an older run or config that names `automagic4`, `keel` or `keel_fb` is read as the Trainer now trains it (`automagic5`, `keel5`, `keel5_fb`). The MiniMax-H3-Image race against the Fizgig preset now runs Automagic 5, as the Trainer's Fizgig button does; the Trainer refuses Automagic 4 in a race. |
 | **0.36.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
 | **0.34.1** | **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself. |
 | **0.34.0** | **Ostris MGIT.** The knowledge base has a recipe for the Trainer's new experimental model (Trainer 4.122.0), with the memory and speed measured in our own runs. The app also knows the Trainer's newer settings, such as module dropout and the Keel timestep switches. |

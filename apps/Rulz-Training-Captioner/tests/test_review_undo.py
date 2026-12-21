@@ -412,6 +412,10 @@ def test_a_file_touched_but_not_changed_is_still_undone(tmp_path):
     assert m.undo() == ("edit", 1, 0) and _file(tmp_path, 0) == "old"
     m.redo()
     (tmp_path / "0.txt").write_text("NEW", encoding="utf-8")  # same size, other text
+    # ... written later: an edit within the same clock tick as the app's own write has its time too, and can't be
+    # told by time and size (the known limit, see model._stamp); on Windows that made this test fail now and then
+    t = os.stat(tmp_path / "0.txt").st_mtime + 2
+    os.utime(tmp_path / "0.txt", (t, t))
     assert m.undo() == ("edit", 0, 1) and _file(tmp_path, 0) == "NEW"
 
 
