@@ -1,13 +1,12 @@
-// Checks before the own server starts: is WSL / ComfyUI / python there, is a port free, is the chosen GPU busy.
+// Checks before the own server starts: are ComfyUI and its Python there, is a port free, is the chosen GPU there and
+// free, is there enough memory.
+import { promises as fs } from 'node:fs'
+import { win32 } from 'node:path'
 import type { GpuInfo, OwnServerSettings, PreflightCode, PreflightIssue, PreflightReport, RunningServer } from '@shared/types'
+import { freeMemoryBytes, totalMemoryBytes } from '../win/system'
+import { isFullWindowsPath, isInsideOrSame, isWslPath } from '../win/paths'
+import { baseDirOf, comfyDirOf, pythonOf, USER_COMFY_PORT } from './launch'
 import { scanForFreePort } from './ports'
-import { buildProbeScript } from './scripts'
-import type { WslRunner } from './wsl'
-
-/**
- * Codes this module uses that are not in the shared PreflightCode union yet. The union needs these four added:
- * 'ports-unreadable' | 'managed-arg' | 'path-not-absolute' | 'gpu-unknown'.
- */
 
 export interface PreflightFacts {
   settings: OwnServerSettings
@@ -16,12 +15,9 @@ export interface PreflightFacts {
   freeRamGiB: number | null
   totalRamGiB: number | null
   port: number | null
-  wslFound: boolean
   comfyFound: boolean
   pythonFound: boolean
   ownRunning: boolean
-  /** True when WSL could not be asked which ports are in use. */
-  portCheckFailed?: boolean
 }
 
 const GIB = 1024 ** 3
@@ -55,21 +51,10 @@ export function findManagedFlags(extraArgs: string): string[] {
   return [...found]
 }
 
-export function isAbsoluteWslPath(p: string): boolean {
+/** A folder setting the own server can use: a full Windows path (drive or share), not `~`, not a path into WSL. */
+export function isUsableFolderPath(p: string): boolean {
   const t = p.trim()
-  return t.startsWith('/') || t.startsWith('~/')
-}
-
-/** Parses `free -b`: the "Mem:" row, total and "available" (falls back to free when the column is missing). */
-export function parseFree(text: string): { totalGiB: number | null; availableGiB: number | null } {
-  for (const line of text.split(/\r?\n/)) {
-    if (!/^\s*Mem:/i.test(line)) continue
-    const n = line.trim().split(/\s+/).slice(1).map(Number)
-    if (n.length < 1 || !Number.isFinite(n[0])) break
-    const available = n.length >= 6 ? n[5] : n[2]
-    return { totalGiB: n[0] / GIB, availableGiB: Number.isFinite(available) ? available / GIB : null }
-  }
-  return { totalGiB: null, availableGiB: null }
+  return isFullWindowsPath(t) && !isWslPath(t)
 }
 
 const fmt = (n: number): string => n.toFixed(1)
@@ -82,30 +67,29 @@ export function buildIssues(f: PreflightFacts): PreflightIssue[] {
   const s = f.settings
 
   const badPaths: string[] = []
-  if (!isAbsoluteWslPath(s.baseDir)) badPaths.push(`the base folder "${s.baseDir}"`)
-  if (!isAbsoluteWslPath(s.comfyDir)) badPaths.push(`the ComfyUI folder "${s.comfyDir}"`)
-  if (s.modelsDir.trim() && !isAbsoluteWslPath(s.modelsDir)) badPaths.push(`the models folder "${s.modelsDir}"`)
+  if (!isUsableFolderPath(s.baseDir)) badPaths.push(`the base folder "${s.baseDir}"`)
+  if (!isUsableFolderPath(s.comfyDir)) badPaths.push(`the ComfyUI folder "${s.comfyDir}"`)
+  if (s.modelsDir.trim() && !isUsableFolderPath(s.modelsDir)) badPaths.push(`the models folder "${s.modelsDir}"`)
+  if (isWslPath(s.python)) badPaths.push(`the Python "${s.python}"`)
   if (badPaths.length) {
-    add('path-not-absolute', 'block', `${badPaths.join(', ')} must be a full path that starts with / or ~/ . Change it in the settings.`)
+    add('path-not-absolute', 'block', `${badPaths.join(', ')} must be a full Windows path, such as C:\\ai\\ComfyUI. Change it in the settings.`)
+  } else if (isInsideOrSame(baseDirOf(s), comfyDirOf(s))) {
+    add('base-in-comfy', 'block', `The base folder "${s.baseDir}" is inside the ComfyUI folder. Choose a base folder outside it, so the app's server never writes into your ComfyUI.`)
   }
   const managed = findManagedFlags(s.extraArgs)
   if (managed.length) {
     add('managed-arg', 'block', `The extra options contain ${managed.join(', ')}, which this app sets itself. Remove ${managed.length > 1 ? 'them' : 'it'} from the extra options.`)
   }
 
-  if (!f.wslFound) {
-    add('wsl-missing', 'block', `WSL or the "${s.distro}" distro could not be started, so the app cannot run its own ComfyUI. Install it or pick another distro in the settings.`)
-  } else {
+  if (!badPaths.length) {
     if (!f.comfyFound) {
-      add('comfy-missing', 'block', `There is no ComfyUI in ${s.comfyDir} inside ${s.distro}. Set the right folder in the settings.`)
+      add('comfy-missing', 'block', `There is no ComfyUI (main.py) in ${s.comfyDir}. Set the right folder in the settings.`)
     } else if (!f.pythonFound) {
       add('python-missing', 'block', `The Python "${s.python}" was not found for the ComfyUI in ${s.comfyDir}. Set the right Python in the settings.`)
     }
-    if (f.portCheckFailed && !f.ownRunning) {
-      add('ports-unreadable', 'block', 'Could not check which ports are in use in WSL; try again.')
-    } else if (f.port === null && !f.ownRunning) {
-      add('no-free-port', 'block', `No port is free from ${s.portStart} upwards, so the server cannot start. Choose another starting port in the settings.`)
-    }
+  }
+  if (f.port === null && !f.ownRunning) {
+    add('no-free-port', 'block', `No port is free from ${s.portStart} upwards, so the server cannot start. Choose another starting port in the settings.`)
   }
   if (f.ownRunning) add('already-running', 'block', "The app's own ComfyUI server is already running. Stop it first if you want to start it again.")
 
@@ -114,6 +98,8 @@ export function buildIssues(f: PreflightFacts): PreflightIssue[] {
     const gpu = f.gpus.find((g) => g.index === dev.index)
     if (!gpu) {
       add('gpu-unknown', 'confirm', `The GPU you chose (${dev.name}) was not found in the list from nvidia-smi, so you cannot see whether other ComfyUI servers are using it. Start anyway only if you know it is free.`)
+    } else if (gpu.name.trim().toLowerCase() !== dev.name.trim().toLowerCase()) {
+      add('gpu-changed', 'block', `GPU ${dev.index} is now ${gpu.name}, not the ${dev.name} you chose. Pick the GPU again on the Server page.`)
     } else {
       for (const srv of f.runningServers) {
         if (!srv.own && srv.gpuIndexes.includes(dev.index)) {
@@ -125,26 +111,29 @@ export function buildIssues(f: PreflightFacts): PreflightIssue[] {
     }
   }
   if (f.freeRamGiB !== null && f.freeRamGiB < s.minFreeRamGiB) {
-    add('low-ram', 'confirm', `Only ${fmt(f.freeRamGiB)} GiB of memory is free in WSL and you asked for at least ${fmt(s.minFreeRamGiB)} GiB. Merging large models may make WSL swap or stop.`)
+    add('low-ram', 'confirm', `Only ${fmt(f.freeRamGiB)} GiB of memory is free and you asked for at least ${fmt(s.minFreeRamGiB)} GiB. Merging large models may make Windows swap or fail.`)
   }
   return issues
 }
 
 export interface PreflightDeps {
-  wsl: WslRunner
   settings: OwnServerSettings
   listGpus: () => Promise<GpuInfo[]>
   probe: (url: string) => Promise<RunningServer | null>
   ownRunning: boolean
   ownPort: number | null
+  /** Test hooks. */
+  isFile?: (p: string) => Promise<boolean>
+  memory?: () => { free: number; total: number }
+  scanPorts?: (start: number) => Promise<{ port: number | null; listening: Set<number> }>
 }
 
 const MAX_PROBED_PORTS = 40
 
-/** Ports to look at for other ComfyUI servers: the usual ones, then every port WSL listens on (1024 and up). */
+/** Ports to look at for other ComfyUI servers: the usual ones, then the ports seen in use (1024 and up). */
 export function portsToProbe(portStart: number, listening: Set<number>, ownPort: number | null): number[] {
   const first: number[] = []
-  for (let p = 8188; p <= 8199; p++) first.push(p)
+  for (let p = USER_COMFY_PORT; p <= USER_COMFY_PORT + 11; p++) first.push(p)
   for (let p = portStart; p <= portStart + 11; p++) if (p >= 1 && p <= 65535) first.push(p)
   const rest = [...listening].filter((p) => p >= 1024).sort((a, b) => a - b)
   const all: number[] = []
@@ -158,27 +147,31 @@ export function portsToProbe(portStart: number, listening: Set<number>, ownPort:
   return all.sort((a, b) => a - b)
 }
 
+async function isFileOnDisk(p: string): Promise<boolean> {
+  try {
+    return (await fs.stat(p)).isFile()
+  } catch {
+    return false
+  }
+}
+
 export async function runPreflight(d: PreflightDeps): Promise<PreflightReport> {
   const s = d.settings
-  const [probeRes, gpus] = await Promise.all([d.wsl.run(s.distro, buildProbeScript(s), { timeoutMs: 20000 }), d.listGpus().catch(() => [] as GpuInfo[])])
-  const out = probeRes.stdout
-  const wslFound = probeRes.code === 0 && out.includes('RULZ_OK')
-  const comfyFound = wslFound && out.includes('RULZ_COMFY')
-  const pythonFound = comfyFound && out.includes('RULZ_PYTHON')
-  const ram = wslFound ? parseFree(out) : { totalGiB: null, availableGiB: null }
+  const isFile = d.isFile ?? isFileOnDisk
+  const pathsOk = isUsableFolderPath(s.comfyDir) && !isWslPath(s.python)
+  const [comfyFound, pythonFound, gpus] = await Promise.all([
+    pathsOk ? isFile(win32.join(comfyDirOf(s), 'main.py')) : Promise.resolve(false),
+    pathsOk ? isFile(pythonOf(s)) : Promise.resolve(false),
+    d.listGpus().catch(() => [] as GpuInfo[])
+  ])
+  const mem = (d.memory ?? (() => ({ free: freeMemoryBytes(), total: totalMemoryBytes() })))()
+  const freeRamGiB = Number.isFinite(mem.free) && mem.total > 0 ? mem.free / GIB : null
+  const totalRamGiB = Number.isFinite(mem.total) && mem.total > 0 ? mem.total / GIB : null
 
-  let port: number | null = null
-  let portCheckFailed = false
-  let listening = new Set<number>()
-  if (wslFound) {
-    const scan = await scanForFreePort(s.portStart, d.wsl, s.distro)
-    listening = scan.listening
-    portCheckFailed = scan.reason === 'ss-failed'
-    port = scan.port
-  }
-  if (d.ownRunning) port = d.ownPort
+  const scan = await (d.scanPorts ?? ((start: number) => scanForFreePort(start)))(s.portStart)
+  const port = d.ownRunning ? d.ownPort : scan.port
 
-  const probePorts = portsToProbe(s.portStart, listening, d.ownPort)
+  const probePorts = portsToProbe(s.portStart, scan.listening, d.ownPort)
   const found = await Promise.all(probePorts.map((p) => d.probe(`http://127.0.0.1:${p}`).catch(() => null)))
   const runningServers = found.filter((x): x is RunningServer => x !== null)
 
@@ -186,14 +179,12 @@ export async function runPreflight(d: PreflightDeps): Promise<PreflightReport> {
     settings: s,
     gpus,
     runningServers,
-    freeRamGiB: ram.availableGiB,
-    totalRamGiB: ram.totalGiB,
+    freeRamGiB,
+    totalRamGiB,
     port,
-    wslFound,
     comfyFound,
     pythonFound,
-    ownRunning: d.ownRunning,
-    portCheckFailed
+    ownRunning: d.ownRunning
   }
-  return { freeRamGiB: ram.availableGiB, totalRamGiB: ram.totalGiB, gpus, runningServers, port, issues: buildIssues(facts) }
+  return { freeRamGiB, totalRamGiB, gpus, runningServers, port, issues: buildIssues(facts) }
 }

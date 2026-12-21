@@ -3,6 +3,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HISTORY_MAX_ENTRIES, type HistoryFile } from '@shared/history'
+import { renameWithRetry } from '../win/retry'
 
 export type StoredEntry = HistoryFile['entries'][number]
 
@@ -102,7 +103,8 @@ export class HistoryStore {
     const tmp = `${this.file}.${process.pid}.tmp`
     try {
       await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
-      await rename(tmp, this.file)
+      // A reader holding history.json for a moment (a virus scanner) must not make the write fail.
+      await renameWithRetry(tmp, this.file)
     } catch (e) {
       await rm(tmp, { force: true }).catch(() => undefined)
       throw e

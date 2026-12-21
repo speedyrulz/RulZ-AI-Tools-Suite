@@ -1,9 +1,11 @@
 """Extract a LoRA: what model B changed from model A, saved as a LoRA file. CPU only.
 
-Started by RulZ Model Merger in WSL with the ComfyUI Python: extract_lora.py <job.json> <ComfyUI folder>.
+Started by RulZ Model Merger on Windows with the ComfyUI Python: extract_lora.py <job.json> <ComfyUI folder>.
 The contract (math,
 key names) is in src/shared/extract.ts. Prints RULZ_PROGRESS=<done>/<total>, then RULZ_RESULT=<json>, or RULZ_ERR=<sentence>.
 The finished file is written to job["out"] (through job["out"] + ".partial"); nothing else is written anywhere.
+Runs on Windows only as far as the file handling goes: the final rename waits for a virus scanner or indexer that still
+holds the file, and the memory limit of the process host (a job object) shows up as a MemoryError.
 """
 import os
 import sys
@@ -17,6 +19,10 @@ import hashlib
 import json
 import shutil
 import signal
+import time
+
+# The app is gone when stdout is a closed pipe: BrokenPipeError, or on Windows EINVAL (22) or a sharing violation (32).
+GONE_ERRNOS = (22, 32)
 
 PREFIX = "diffusion_model."
 OVERSAMPLE = 16
@@ -36,8 +42,42 @@ class Stop(Exception):
     """Ends the run with a sentence for the user."""
 
 
+def app_is_gone(e):
+    """An error from writing to stdout that means the app (the reader of the pipe) is gone."""
+    return isinstance(e, BrokenPipeError) or getattr(e, "errno", None) in GONE_ERRNOS
+
+
 def say(key, value):
-    print("RULZ_{}={}".format(key, " ".join(str(value).split())), flush=True)
+    try:
+        print("RULZ_{}={}".format(key, " ".join(str(value).split())), flush=True)
+    except OSError as e:
+        if app_is_gone(e):
+            os._exit(4)
+        raise
+
+
+def is_out_of_memory(e):
+    """A MemoryError, the RuntimeError torch raises when an allocation fails ("allocate memory" on Linux, "not enough
+    memory" in torch's allocator on Windows), or the OSError of a library that cannot be loaded because the commit limit
+    of the job is reached (WinError 1455: the paging file is too small; 8: not enough memory)."""
+    if isinstance(e, MemoryError):
+        return True
+    if isinstance(e, OSError):
+        return getattr(e, "winerror", None) in (8, 1455) or getattr(e, "errno", None) == 12
+    text = str(e).lower()
+    return isinstance(e, RuntimeError) and ("allocate memory" in text or "not enough memory" in text)
+
+
+def replace_file(source, target):
+    """os.replace, trying again while Windows says the file is in use (a virus scanner, the search indexer)."""
+    for attempt in range(10):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.3)
 
 
 def last_part(name):
@@ -292,21 +332,25 @@ def extract(a, b, rank, progress=lambda done, total: None, room=None):
 
 def save(tensors, metadata, out):
     """Writes <out>.partial, reads it back and compares every value, then renames it."""
+    import gc
     import torch
     from safetensors import safe_open
     from safetensors.torch import save_file
 
     partial = out + ".partial"
     save_file(tensors, partial, metadata=metadata)
-    with open(partial, "rb") as f:
+    # fsync needs a handle that was opened for writing (Windows refuses it on a read-only one); r+b changes nothing.
+    with open(partial, "r+b") as f:
+        f.flush()
         os.fsync(f.fileno())
+    same = False
     with safe_open(partial, "pt") as f:
-        if set(f.keys()) != set(tensors) or any(not torch.equal(f.get_tensor(k), t) for k, t in tensors.items()):
-            raise Stop("The saved LoRA did not read back the same, so it was not kept. Check the disk and try again.")
-    mask = os.umask(0)
-    os.umask(mask)
-    os.chmod(partial, 0o666 & ~mask)
-    os.rename(partial, out)
+        same = set(f.keys()) == set(tensors) and all(torch.equal(f.get_tensor(k), t) for k, t in tensors.items())
+    if not same:
+        raise Stop("The saved LoRA did not read back the same, so it was not kept. Check the disk and try again.")
+    # Every handle and every mapped view of the file is closed before the rename (Windows will not rename a mapped file).
+    gc.collect()
+    replace_file(partial, out)
     return os.path.getsize(out)
 
 
@@ -318,7 +362,7 @@ def open_models(job, root):
     comfy.options.enable_args_parsing()
     import torch
 
-    threads = max(1, len(os.sched_getaffinity(0)) * 2 // 3)
+    threads = max(1, (os.cpu_count() or 1) * 2 // 3)
     torch.set_num_threads(threads)
     torch.set_grad_enabled(False)
     loads = record_loads(torch)
@@ -337,9 +381,9 @@ def open_models(job, root):
             else:
                 patcher = comfy.sd.load_diffusion_model(path)
             load = loads[id(patcher.model.diffusion_model)]
-        except MemoryError:
-            raise
         except Exception as e:
+            if is_out_of_memory(e):
+                raise
             raise Stop("ComfyUI could not open model {}: {}".format(label, first_line(e)))
         found.append((patcher, Model(label, patcher.model.diffusion_model, load, comfy.quant_ops.QuantizedTensor)))
     kinds = [type(p.model).__name__ for p, _ in found]
@@ -362,7 +406,7 @@ def run(job, root):
 
 
 def main(path, root):
-    # The app stops this process with SIGINT and removes its files itself; end at once, also inside a long calculation.
+    # The app stops this process with Ctrl+C and removes its files itself; end at once, also inside a long calculation.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     with open(path, encoding="utf-8") as f:
         job = json.load(f)
@@ -372,16 +416,24 @@ def main(path, root):
         say("ERR", e)
         sys.exit(3)
     except (MemoryError, RuntimeError) as e:
-        if isinstance(e, RuntimeError) and "allocate memory" not in str(e):
+        if not is_out_of_memory(e):
             raise
         say("ERR", "There was not enough memory. Close other programs or use a lower rank. Nothing was saved.")
         sys.exit(3)
     except OSError as e:
         if isinstance(e, BrokenPipeError):
             os._exit(4)  # the app is gone
+        if is_out_of_memory(e):
+            say("ERR", "There was not enough memory. Close other programs or use a lower rank. Nothing was saved.")
+            sys.exit(3)
         say("ERR", "The LoRA could not be written or read: {}.".format(e.strerror or first_line(e)))
         sys.exit(3)
-    sys.stdout.flush()
+    try:
+        sys.stdout.flush()
+    except OSError as e:
+        if not app_is_gone(e):
+            raise
+        os._exit(4)
     os._exit(0)  # the file is written; skip taking two large models apart
 
 

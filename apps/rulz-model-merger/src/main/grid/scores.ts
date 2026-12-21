@@ -1,14 +1,14 @@
 // Similarity scores of a sweep. One job at a time: (for Model A alone) render one reference image per page on the
-// connected ComfyUI server, then score every cell on the CPU in WSL with score_images.py (ComfyUI's Python, its own
-// process, nothing downloaded). Results go to scores.json in the grid's folder (scoreStore.ts); grid.json is never written.
+// connected ComfyUI server, then score every cell on the CPU with score_images.py (ComfyUI's Python on Windows, its own
+// process inside a job object). Results go to scores.json in the grid's folder (scoreStore.ts); grid.json is never written.
 //
 // The reference render has its own small loop, state, cancel and event. It does not use GridService's run(): that one
 // writes grid.json and is listed as a grid. Busy rules are shared with GridService through its deps (externalBusy,
 // deleteBlocked) and this class's checks.
 import { EventEmitter } from 'node:events'
-import { mkdir, readdir, rename, rmdir, stat, unlink, writeFile, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { StringDecoder } from 'node:string_decoder'
+import { statSync } from 'node:fs'
+import { mkdir, readdir, rmdir, stat, unlink, writeFile, readFile } from 'node:fs/promises'
+import { join, win32 } from 'node:path'
 import { gridCellPrompt, gridCellSeed, gridPageCount, gridRowOf, type GridJob, type GridTemplateInfo } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
 import {
@@ -26,13 +26,13 @@ import {
 import type { OwnServerSettings } from '@shared/types'
 import { parseCapabilities } from '../comfy/parse'
 import { resolveStagingDir } from '../loras/files'
+import { lpipsInstalledIn } from '../lpips/lpips'
 import type { MergeConnection } from '../merge/runner'
-import { toUncPath } from '../merge/wslFiles'
-import { LineSplitter } from '../quant/logic'
-import { buildQuantStopScript } from '../quant/scripts'
-import { toWslPath, type WslRunner } from '../server/wsl'
+import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
+import { pythonOf } from '../server/launch'
+import { renameWithRetry } from '../win/retry'
 import { openOutcomeSocket, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
-import { buildScoreScript, parseScoreLine, type ScoreSummary } from './scoreScripts'
+import { buildScoreSpec, parseScoreLine, type ScoreSummary } from './scoreScripts'
 import pythonScript from './score_images.py?raw'
 import { NEWER_TEXT, ScoreStore } from './scoreStore'
 import { buildGridPrompt, checkTemplateForRecipe, inspectTemplate } from './template'
@@ -50,15 +50,18 @@ export interface ScoreGrids {
 }
 
 export interface ScoreServiceDeps {
-  wsl: WslRunner
   settings: () => OwnServerSettings
   appVersion: string
   gridsDir: string
   grids: ScoreGrids
   client: (url: string) => GridClient
   getConnection: () => Promise<MergeConnection>
-  /** The installed engine folder in WSL (the one that holds `mqo/`) of this distro. */
-  engineDir: (distro: string) => Promise<string>
+  /** The app's own engine folder (the one that holds `mqo/`): put on sys.path of the script as it is, never copied. */
+  engineDir: () => string
+  /** The folder with winhost.py and ctrlc.py (engine/win), which start and stop the script. */
+  helpersDir: string
+  /** The folder the app installs lpips into (<app data>\python-libs\lpips); it is used when it holds the package. */
+  lpipsDir: string
   now?: () => number
   newId?: () => string
   template?: {
@@ -73,16 +76,12 @@ export interface ScoreServiceDeps {
   progressMs?: number
   /** Test hooks. */
   stagingDir?: () => Promise<string>
-  toUnc?: (distro: string, absWslPath: string) => string
-  toWsl?: (winPath: string) => string
-}
-
-interface Proc {
-  pid: number | null
-  start: string | null
-  exited: boolean
-  stopping: boolean
-  giveUp: () => void
+  /** Starts the program (default: through the process host). */
+  start?: ChildContext['start']
+  pythonExists?: (path: string) => boolean
+  lpipsInstalled?: (dir: string) => boolean
+  /** The environment the script inherits (default: this process's). */
+  baseEnv?: NodeJS.ProcessEnv
 }
 
 interface Run {
@@ -90,7 +89,7 @@ interface Run {
   state: ScoreJobState
   rerender: boolean
   own: boolean
-  /** The settings of this run, taken once at its start: the distro never changes under a running job. */
+  /** The settings of this run, taken once at its start: they never change under a running job. */
   s: OwnServerSettings
   /** Reference render only. */
   render: RenderState | null
@@ -109,7 +108,7 @@ const quietly = async (fn: () => Promise<unknown>): Promise<void> => {
 
 class StopUnconfirmed extends Error {
   constructor() {
-    super('The scoring was cancelled, but WSL did not confirm that its process ended. It may go on using the processor for a while; nothing was saved.')
+    super('The scoring was cancelled, but Windows did not confirm that its process ended. It may go on using the processor for a while; nothing was saved.')
   }
 }
 
@@ -134,9 +133,6 @@ export class ScoreService extends EventEmitter {
 
   private now(): number {
     return (this.d.now ?? Date.now)()
-  }
-  private unc(s: OwnServerSettings, p: string): string {
-    return (this.d.toUnc ?? toUncPath)(s.distro, p)
   }
   private tpl(): NonNullable<ScoreServiceDeps['template']> {
     return this.d.template ?? { inspectTemplate, buildGridPrompt, checkTemplateForRecipe }
@@ -168,12 +164,22 @@ export class ScoreService extends EventEmitter {
 
   // ---------------------------------------------------------------- reading
 
-  /** Why scoring cannot run at all (no WSL setup of the app's own), or null. */
+  /** Why scoring cannot run at all (ComfyUI's Python is not there), or null. */
   setupProblem(s: OwnServerSettings = this.d.settings()): string | null {
-    if (!s.distro.trim() || !s.comfyDir.trim() || !s.python.trim()) {
-      return 'Scoring runs in the app’s own WSL set-up with ComfyUI’s Python. Set the WSL distro, the ComfyUI folder and Python on the Server page first.'
+    const python = pythonOf(s)
+    if (!s.comfyDir.trim() || !s.python.trim() || !this.pythonExists(python)) {
+      return `Scoring runs ComfyUI’s Python, which was not found at ${python}. Set the ComfyUI folder and Python on the Server page first.`
     }
     return null
+  }
+
+  private pythonExists(path: string): boolean {
+    if (this.d.pythonExists) return this.d.pythonExists(path)
+    try {
+      return statSync(path).isFile()
+    } catch {
+      return false
+    }
   }
 
   async scores(gridId: string): Promise<GridScores> {
@@ -435,7 +441,7 @@ export class ScoreService extends EventEmitter {
       })
       try {
         for (const name of await readdir(dir)) if (PURE_A_NAME.test(name)) await unlink(join(dir, name))
-        for (let page = 0; page < pages; page++) await rename(join(dir, temps[page]), join(dir, files[page]))
+        for (let page = 0; page < pages; page++) await renameWithRetry(join(dir, temps[page]), join(dir, files[page]))
       } catch (e) {
         for (const name of await readdir(dir).catch(() => [] as string[])) if (PURE_A_NAME.test(name)) await quietly(() => unlink(join(dir, name)))
         throw new Error(`The new reference images could not be put in place, so Model A alone has no reference now: ${(e as Error).message}`)
@@ -477,8 +483,7 @@ export class ScoreService extends EventEmitter {
 
   private async score(run: Run, render: PureARender | null): Promise<ScoreSummary | null> {
     const { job, s } = run
-    const toWsl = this.d.toWsl ?? toWslPath
-    const imagePath = (file: string): string => toWsl(join(this.d.gridsDir, job.id, file))
+    const imagePath = (file: string): string => win32.join(this.d.gridsDir, job.id, file)
     const byCell = new Map(job.cells.map((c) => [`${c.col}/${c.row}`, c]))
     const pairs = job.cells.map((c) => {
       if (c.status !== 'done' || !c.file) return null
@@ -491,115 +496,58 @@ export class ScoreService extends EventEmitter {
       return { a: imagePath(refFile), b: imagePath(c.file) }
     })
     if (run.cancelled) return null
-    const engine = await this.d.engineDir(s.distro)
-    const staging = await (this.d.stagingDir ?? (() => resolveStagingDir(this.d.wsl, s.distro, s.baseDir)))()
+    const engine = this.d.engineDir()
+    const staging = await (this.d.stagingDir ?? (() => resolveStagingDir(s.baseDir)))()
     if (this.disposed || run.cancelled) return null
     const id = (this.d.newId ?? (() => `score-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
-    const jobDir = `${staging}/${id}`
-    const scriptPath = `${jobDir}/score_images.py`
-    const jobPath = `${jobDir}/job.json`
+    const jobDir = win32.join(staging, id)
+    const scriptPath = win32.join(jobDir, 'score_images.py')
+    const jobPath = win32.join(jobDir, 'job.json')
     let ownsDir = false
     const remove = async (): Promise<void> => {
       if (!ownsDir) return
-      for (const p of [scriptPath, jobPath]) await quietly(() => unlink(this.unc(s, p)))
-      await quietly(() => rmdir(this.unc(s, jobDir)))
+      for (const p of [scriptPath, jobPath]) await quietly(() => unlink(p))
+      await quietly(() => rmdir(jobDir))
     }
+    // The app's own LPIPS folder, when it is there: its package may be imported, and its weights may be downloaded.
+    const lpipsDir = (this.d.lpipsInstalled ?? lpipsInstalledIn)(this.d.lpipsDir) ? this.d.lpipsDir : null
     this.progress(run, 'scoring', 0, pairs.length, true)
     try {
-      await mkdir(this.unc(s, jobDir))
+      await mkdir(jobDir)
       ownsDir = true
-      // A Windows checkout bundles the script with CRLF.
-      await writeFile(this.unc(s, scriptPath), pythonScript.replace(/\r\n/g, '\n'), 'utf8')
-      await writeFile(this.unc(s, jobPath), `${JSON.stringify({ engine, pairs })}\n`, 'utf8')
+      // A Windows checkout bundles the script with CRLF; it is written with LF as the repository has it.
+      await writeFile(scriptPath, pythonScript.replace(/\r\n/g, '\n'), 'utf8')
+      await writeFile(jobPath, `${JSON.stringify({ engine, pairs, allowDownload: lpipsDir !== null })}\n`, 'utf8')
       if (this.disposed || run.cancelled) return null
-      return await this.compute(run, s, buildScoreScript(s, { jobDir, scriptPath, jobPath }), pairs.length)
+      return await this.compute(run, buildScoreSpec(s, { jobDir, scriptPath, jobPath, lpipsDir }, this.d.baseEnv), pairs.length)
     } finally {
       await remove()
     }
   }
 
+  private ctx(): ChildContext {
+    return { helpersDir: this.d.helpersDir, killMs: this.d.killMs ?? 5000, start: this.d.start }
+  }
+
   /** Runs the Python process to its end. Resolves with its result, or null when it was cancelled. */
-  private async compute(run: Run, s: OwnServerSettings, script: string, expected: number): Promise<ScoreSummary | null> {
+  private async compute(run: Run, spec: ChildSpec, expected: number): Promise<ScoreSummary | null> {
     let error: string | null = null
     let result: { summary: ScoreSummary | null } | null = null
-    let lastErrLine = ''
-    let lost = false
-    const code = await new Promise<number | null>((resolve, reject) => {
-      const child = this.d.wsl.spawn(s.distro, script)
-      const proc: Proc = { pid: null, start: null, exited: false, stopping: false, giveUp: () => undefined }
-      run.proc = proc
-      // Cancelled while the process was starting: it is named by its first lines, or given up on after a while.
-      if (run.cancelled) void this.stopProc(run, s)
-      const onOut = (line: string): void => {
-        const l = parseScoreLine(line, expected)
-        if (l?.type === 'pid') proc.pid = l.pid
-        else if (l?.type === 'start') {
-          proc.start = l.start
-          // Cancelled before the process could be named.
-          if (run.cancelled) void this.stopProc(run, s)
-        } else if (l?.type === 'error') error = l.message
-        else if (l?.type === 'result') result = l
-        else if (l?.type === 'progress' && !run.cancelled) this.progress(run, 'scoring', l.done, expected)
-      }
-      const onErr = (line: string): void => {
-        if (line.trim()) lastErrLine = line.trim()
-      }
-      const streams = [
-        { from: child.stdout, dec: new StringDecoder('utf8'), split: new LineSplitter(), handle: onOut },
-        { from: child.stderr, dec: new StringDecoder('utf8'), split: new LineSplitter(), handle: onErr }
-      ]
-      for (const st of streams) {
-        st.from?.on('data', (c: Buffer | string) => {
-          for (const l of st.split.push(typeof c === 'string' ? c : st.dec.write(c))) st.handle(l.replace(/\0/g, ''))
-        })
-      }
-      const finish = (exit: number | null): void => {
-        if (proc.exited) return
-        for (const st of streams) for (const l of [...st.split.push(st.dec.end()), ...st.split.flush()]) st.handle(l.replace(/\0/g, ''))
-        proc.exited = true
-        run.proc = null
-        resolve(exit)
-      }
-      proc.giveUp = () => {
-        lost = true
-        child.kill()
-        finish(null)
-      }
-      child.on('error', (e) => {
-        proc.exited = true
-        run.proc = null
-        reject(new Error(`WSL could not be started: ${e.message}`))
-      })
-      child.on('close', finish)
-    })
+    const onOut = (line: string): void => {
+      const l = parseScoreLine(line, expected)
+      if (l?.type === 'error') error = l.message
+      else if (l?.type === 'result') result = l
+      else if (l?.type === 'progress' && !run.cancelled) this.progress(run, 'scoring', l.done, expected)
+    }
+    const { code, lost, lastErrLine } = await runChild(run, this.ctx(), spec, onOut)
     if (lost) throw new StopUnconfirmed()
     if (run.cancelled) return null
     if (error) throw new Error(error)
     const summary = (result as { summary: ScoreSummary | null } | null)?.summary
     if (code === 0 && summary) return summary
     if (code === 0) throw new Error('The scoring ended without a usable result. Nothing was saved.')
+    if (ranOutOfMemory(code, lastErrLine)) throw new Error('The scoring was stopped because it ran out of memory. Close other programs.')
     throw new Error(`The scoring stopped unexpectedly${code === null ? '' : ` (code ${code})`}${lastErrLine ? `: ${lastErrLine.slice(0, 300)}` : '.'}`)
-  }
-
-  /** SIGINT to this job's process, SIGKILL when it is still there after killMs; then stop waiting for it. */
-  private async stopProc(run: Run, s: OwnServerSettings): Promise<void> {
-    const p = run.proc
-    if (!p || p.exited || p.stopping) return
-    const named = p.pid !== null && p.start !== null
-    const wait = (): Promise<void> => new Promise((r) => setTimeout(r, this.d.killMs ?? 5000))
-    if (!named) {
-      await wait()
-      if (!p.exited && !p.stopping) p.giveUp()
-      return
-    }
-    p.stopping = true
-    for (const signal of ['INT', 'KILL'] as const) {
-      await this.d.wsl.run(s.distro, buildQuantStopScript(p.pid as number, signal, p.start as string), { timeoutMs: 15000 }).catch(() => undefined)
-      if (p.exited) return
-      await wait()
-      if (p.exited) return
-    }
-    p.giveUp()
   }
 
   // ---------------------------------------------------------------- cancel
@@ -639,10 +587,10 @@ export class ScoreService extends EventEmitter {
       await st.cancelling
       // The render may have moved on to scoring while the cancel was on its way: that process is stopped too.
       const now = run.state as ScoreJobState
-      if (now.status === 'running' && now.phase === 'scoring') void this.stopProc(run, run.s)
+      if (now.status === 'running' && now.phase === 'scoring') void stopChild(run, this.ctx())
     } else {
       run.cancelled = true
-      void this.stopProc(run, run.s)
+      void stopChild(run, this.ctx())
     }
     await run.finished
     return { ...run.state }

@@ -1,5 +1,8 @@
 // Runs bash scripts inside WSL. Quoting a script through `wsl.exe ... bash -lc "..."` breaks, so every script goes
 // through a temp file (LF endings) that bash reads by its /mnt path.
+//
+// WSL is no longer installed on the owner's PC: the app wires createUnavailableWslRunner() (below), which refuses every
+// script. createWslRunner() stays for the services that are ported to Windows step by step (and its tests).
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readdirSync, statSync, unlink, writeFileSync } from 'node:fs'
@@ -155,6 +158,25 @@ export function createWslRunner(): WslRunner {
       child.once('close', cleanup)
       child.once('error', cleanup)
       return child
+    }
+  }
+}
+
+/** What the services that still need WSL say on Windows until they are ported. */
+export const WSL_UNAVAILABLE_MESSAGE = 'This is not available on Windows yet: it needs WSL, which is no longer installed.'
+
+/** What Quantize (and its queue jobs) say on Windows until it is ported. */
+export const QUANTIZE_UNAVAILABLE_MESSAGE = 'Quantize is not available on Windows yet (it needs WSL, which is no longer installed).'
+
+/**
+ * A WslRunner for a PC without WSL: run() resolves at once with exit code 1 and the message as stderr (never code
+ * null, which callers read as "timed out"), spawn() throws the message. Nothing is started.
+ */
+export function createUnavailableWslRunner(message: string = WSL_UNAVAILABLE_MESSAGE): WslRunner {
+  return {
+    run: async () => ({ code: 1, stdout: '', stderr: message }),
+    spawn: () => {
+      throw new Error(message)
     }
   }
 }

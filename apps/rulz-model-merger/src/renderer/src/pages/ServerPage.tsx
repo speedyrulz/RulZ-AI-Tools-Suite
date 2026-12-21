@@ -172,7 +172,7 @@ export function ServerPage() {
           />
           <p className="mt-3 text-[13px] text-muted">
             {mode === 'own'
-              ? 'The app starts its own ComfyUI in WSL, so your other ComfyUI servers and their queues are not touched.'
+              ? 'The app starts its own ComfyUI, so your other ComfyUI servers and their queues are not touched.'
               : 'Send jobs to a ComfyUI that is already running. Jobs share its queue with your other renders.'}
           </p>
         </Card>

@@ -563,12 +563,12 @@ const modelMerger: AppSpec = {
         auto('connection.url', URL1, 'ComfyUI address', { emptyOk: true }),
         auto('ownServer.minFreeRamGiB', num(0, 1024), 'Memory to keep free, in gigabytes'),
         auto('ownServer.stopTimeoutSec', int(1, 600), 'Seconds to wait when stopping the server'),
-        ask('ownServer.distro', text(100), 'Linux (WSL) distribution'),
-        ask('ownServer.comfyDir', text(300), 'ComfyUI folder in Linux (WSL)', WARN_PROGRAM_FOLDER),
-        ask('ownServer.python', text(300), 'Python program in Linux (WSL)',
-          'This program is started in Linux (WSL) every time you start the server.'),
-        ask('ownServer.baseDir', text(300), 'Working folder in Linux (WSL)'),
-        ask('ownServer.modelsDir', text(300), 'Models folder in Linux (WSL)', undefined, { emptyOk: true }),
+        // Since 0.27.0 the app runs on Windows: these are Windows folders, and the old WSL distro field is gone.
+        ask('ownServer.comfyDir', text(300), 'ComfyUI folder', WARN_PROGRAM_FOLDER),
+        ask('ownServer.python', text(300), 'Python program',
+          'This program is started every time you start the server.'),
+        ask('ownServer.baseDir', text(300), 'Working folder'),
+        ask('ownServer.modelsDir', text(300), 'Models folder', undefined, { emptyOk: true }),
         ask('ownServer.portStart', int(1024, 65535), 'First port for the server', WARN_PORT),
         // The graphics card is one object in the file, so its three parts are one row.
         ask('ownServer.device.kind', pick('cpu', 'gpu'), 'Run on the graphics card or the processor', undefined, { group: 'Graphics card or processor' }),

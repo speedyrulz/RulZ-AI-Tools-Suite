@@ -42,7 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   if (savedEnv === undefined) delete process.env.RULZ_VAST_MACHINES_FILE
   else process.env.RULZ_VAST_MACHINES_FILE = savedEnv
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 describe('ignored vast.ai machines: file', () => {

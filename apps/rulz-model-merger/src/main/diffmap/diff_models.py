@@ -1,6 +1,6 @@
 """Compare models: how much model B differs from model A, layer by layer. CPU only, read only.
 
-Started by RulZ Model Merger in WSL with the ComfyUI Python: diff_models.py <job.json> <ComfyUI folder>.
+Started by RulZ Model Merger on Windows with the ComfyUI Python: diff_models.py <job.json> <ComfyUI folder>.
 extract_lora.py must sit next to this file (the app writes both into the job folder); its model loading is used as it is.
 The contract is in src/shared/diffmap.ts. Prints, one per line:
   RULZ_LAYER=<json {n, s, d2, a2, b2, ab, f2}>   per weight both models have
@@ -201,7 +201,7 @@ def run(job, root):
 
 
 def main(path, root):
-    # The app stops this process with SIGINT; end at once, also inside a long calculation.
+    # The app stops this process with Ctrl+C; end at once, also inside a long calculation.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     with open(path, encoding="utf-8") as f:
         job = json.load(f)
@@ -211,16 +211,24 @@ def main(path, root):
         x.say("ERR", plain(e))
         sys.exit(3)
     except (MemoryError, RuntimeError) as e:
-        if isinstance(e, RuntimeError) and "allocate memory" not in str(e):
+        if not x.is_out_of_memory(e):
             raise
         x.say("ERR", "There was not enough memory. Close other programs.")
         sys.exit(3)
     except OSError as e:
         if isinstance(e, BrokenPipeError):
             os._exit(4)  # the app is gone
+        if x.is_out_of_memory(e):
+            x.say("ERR", "There was not enough memory. Close other programs.")
+            sys.exit(3)
         x.say("ERR", "A model file could not be read: {}.".format(e.strerror or x.first_line(e)))
         sys.exit(3)
-    sys.stdout.flush()
+    try:
+        sys.stdout.flush()
+    except OSError as e:
+        if not x.app_is_gone(e):
+            raise
+        os._exit(4)
     os._exit(0)  # skip taking two large models apart
 
 
