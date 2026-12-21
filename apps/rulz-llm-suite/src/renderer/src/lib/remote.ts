@@ -13,6 +13,7 @@ import {
   type AutoStop,
   type BatchHost,
   type BatchTarget,
+  type NinferStats,
   type OfferFilter,
   type OfferSort,
   type RemoteModelDef,
@@ -709,4 +710,14 @@ export function cleanRemoteSource(src: RemoteModelSource): RemoteModelSource {
 export function sourceSummary(src: RemoteModelSource): string {
   if (src.kind === 'local') return `From this PC: ${src.modelId}`
   return `${src.bucket ? 'Bucket' : 'Hugging Face'} ${src.repo}${src.revision && src.revision !== 'main' ? ` @ ${src.revision}` : ''}: ${src.file}${src.mmproj ? ` + ${src.mmproj}` : ''}`
+}
+
+/** A NInfer model's own draft and prompt cache, for its row on the rental card; null before it has answered anything. */
+export function ninferStatsLine(s: NinferStats | null): string | null {
+  if (!s || (s.promptTokens === 0 && s.draftTokens === 0)) return null
+  const pct = (part: number, whole: number): string => `${Math.round((part / whole) * 100)}%`
+  const parts: string[] = []
+  parts.push(s.draftTokens > 0 ? `Draft: ${pct(s.draftAccepted, s.draftTokens)} of ${s.draftTokens.toLocaleString('en-US')} drafted tokens accepted` : 'Draft: nothing drafted yet')
+  if (s.promptTokens > 0) parts.push(`prompt cache: ${pct(s.cachedPromptTokens, s.promptTokens)} of ${s.promptTokens.toLocaleString('en-US')} prompt tokens reused`)
+  return `${parts.join(' · ')} (since it loaded)`
 }
