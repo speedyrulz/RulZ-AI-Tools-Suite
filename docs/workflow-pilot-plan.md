@@ -93,7 +93,7 @@ Each stage is shipped by itself and useful by itself.
 | 0. Drawings and contract | Pictures of every screen; the written rules the apps follow | Approve the drawings |
 | 1. Runner | A background program that runs steps, survives a closed window and resumes. Tested with pretend steps | Nothing |
 | 2. The apps' new commands | Crawler, Preparer, Captioner and Trainer can each do their step without a window, on this PC only. **Done 2026-12-20**: tested with pretend models, also all six steps through the runner | Nothing |
-| 3. The window | All screens, in the new look | A look at it |
+| 3. The window | All screens, in the new look. **Built 2026-12-21** (launcher 1.53.0, behind the setting Workflows (preview)): tested with a pretend `window.flow` and pretend steps; not yet seen in the real launcher | A look at it |
 | 4. First real run on this PC | A small set from start to finish | **A yes to use the GPU**: which card, how long |
 | 5. vast.ai | Everything that rents, stops or deletes a machine; then captioning, training and testing on a rental | **A yes to rent**, with a limit |
 | 6. Release | Wiki, release, and a list of what the Workflow Creator needs | Nothing |

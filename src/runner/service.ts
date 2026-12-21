@@ -3,6 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { appsOf, readState, readWorkflow, REQUEST_NAME, type RunState, type Workflow } from '@shared/flow/run'
 import { actOnProcesses } from '../main/process'
 import { findJobApp } from './apps'
+import { readKeepAwake, startHelper, Waker } from './awake'
 import { startCommand } from './command'
 import { Engine, SaveError, type EngineDeps } from './engine'
 import { hashFile, logFile, namesIn, readJson, realDisk } from './files'
@@ -17,9 +18,10 @@ export const EXIT = { ok: 0, error: 1, usage: 2, unreadable: 3, otherRunner: 4, 
 export const LOCK_MS = 10_000
 
 export function realDeps(userData: string, log: (line: string) => void): EngineDeps {
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
   return {
     now: Date.now,
-    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    sleep,
     disk: realDisk,
     app: (id) => findJobApp(userData, id),
     start: startCommand,
@@ -31,7 +33,16 @@ export function realDeps(userData: string, log: (line: string) => void): EngineD
       return s && Math.floor((s.bavail * s.bsize) / (1024 * 1024))
     },
     hash: hashFile,
-    log
+    log,
+    // (its folder is the launcher's data, never the install folder, which it would keep from being replaced)
+    awake: new Waker({
+      setting: () => readKeepAwake(userData),
+      start: () => startHelper(join(userData, 'flow')),
+      list: listAll,
+      act: actOnProcesses,
+      sleep,
+      log
+    })
   }
 }
 
@@ -79,16 +90,20 @@ export function logLastError(from: { on(event: string, then: (e: unknown) => voi
 /** Works on one run folder until nothing is left to do there. Answers the exit code. */
 export async function serve(o: ServeOptions): Promise<number> {
   const log = o.log ?? runnerLog(o.folder)
+  let deps: EngineDeps | null = null
   try {
-    return await work(o, log)
+    deps = o.deps ?? realDeps(o.userData, log)
+    return await work(o, deps, log)
   } catch (e) {
     log(e instanceof SaveError ? e.message : `Ended by an error: ${whole(e)}`)
     return e instanceof SaveError ? EXIT.notSaved : EXIT.error
+  } finally {
+    // The PC may sleep again once the runner is gone: its helper is waited for, or ended.
+    await deps?.awake?.close().catch(() => undefined)
   }
 }
 
-async function work(o: ServeOptions, log: (line: string) => void): Promise<number> {
-  const deps = o.deps ?? realDeps(o.userData, log)
+async function work(o: ServeOptions, deps: EngineDeps, log: (line: string) => void): Promise<number> {
   const dealt = new Set<string>()
   for (;;) {
     // (before the lock: who asks the pipe is told which apps the workflow uses)

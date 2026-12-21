@@ -1,6 +1,7 @@
 // The files of a run folder (docs/workflow-runner.md) and the rules that need nothing but them: what is a valid file,
 // which step comes next, what a request may do, and what to show. Pure: the runner and the launcher read the same.
 import { id as itemId, KINDS, name as nameOk, obj, takesInput, type Corrections, type JobRequest, type Obj, type Problem } from './contract'
+import type { Unsure } from './window'
 
 // ---------- workflow.json ----------
 
@@ -105,6 +106,8 @@ export interface StepState {
   verdict: { verdict: string; reasons: string[] } | null
   /** When its command last crashed and was started again by itself. */
   crashedAt: number | null
+  /** What may still run after a stop or close that was not certain. Only then, from launcher 1.53.0 on. */
+  unsure?: Unsure
 }
 
 /** The command that runs now. It started between the two times. */
@@ -173,13 +176,24 @@ export function correctionsOk(v: unknown): v is Corrections {
 const program = (c: unknown): boolean => obj(c) && Number.isInteger(c.pid) && time(c.startedAt) && time(c.startedBy) && text(c.program)
 const left = (v: unknown): boolean => Array.isArray(v) && v.every((r) => program(r) && orNull((r as Obj).endedAt, time) && typeof (r as Obj).own === 'boolean')
 
+/** At most this many programs are kept in `unsure`. */
+export const UNSURE_MAX = 100
+
+const still = (p: unknown): boolean =>
+  obj(p) && Number.isInteger(p.pid) && (p.pid as number) > 0 && text(p.program) && orNull(p.startedAt, time) && typeof p.longJob === 'boolean'
+
+export function unsureOk(v: unknown): v is Unsure {
+  return obj(v) && (v.after === 'stop' || v.after === 'close') && time(v.at) && Array.isArray(v.programs) && v.programs.length <= UNSURE_MAX && v.programs.every(still)
+}
+
 function stepOk(v: unknown): boolean {
   return (
     obj(v) && (STEP_STATES as readonly unknown[]).includes(v.state) && Number.isInteger(v.attempt) && (v.attempt as number) >= 0 &&
     orNull(v.out, (o) => text(o) && /^steps\/[a-z0-9-]+$/.test(o)) && (v.settings === undefined || obj(v.settings)) &&
     orNull(v.startedAt, time) && orNull(v.endedAt, time) && orNull(v.progress, (p) => obj(p) && text(p.text)) && orNull(v.waitingFor, text) &&
     Array.isArray(v.problems) && v.problems.every(problem) && orNull(v.error, problem) &&
-    orNull(v.verdict, (d) => obj(d) && text(d.verdict) && texts(d.reasons)) && orNull(v.crashedAt, time)
+    orNull(v.verdict, (d) => obj(d) && text(d.verdict) && texts(d.reasons)) && orNull(v.crashedAt, time) &&
+    (v.unsure === undefined || unsureOk(v.unsure))
   )
 }
 

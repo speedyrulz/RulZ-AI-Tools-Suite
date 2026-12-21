@@ -2059,6 +2059,14 @@ export class AppManager {
     this.held = new Set(appIds ?? [])
   }
 
+  /**
+   * Clean up or a settings restore is at work, for this app or for all, or a Stop of this app is under way: no workflow may
+   * start meanwhile (flow.ts). (A Stop is marked before it asks whether a workflow uses the app: one of the two sees the other.)
+   */
+  holdsWorkflows(appId: string): boolean {
+    return this.locked !== null || this.held.has(appId) || this.stopRuns.has(appId)
+  }
+
   /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */
   isBusy(appId: string): boolean {
     return this.busy(appId)
@@ -2538,6 +2546,8 @@ export class AppManager {
   /** What the Stop question needs: what runs, and for a browser app its tray and whether a job runs. */
   async stopInfo(appId: string): Promise<StopInfo> {
     const app = this.app(appId)
+    // (said at once: the stop itself is refused below as well)
+    await this.assertNoWorkflow(appId)
     if (stopKind(app) === 'browser') return this.askBrowser(appId, await this.describeBrowser(app))
     return this.askWindow(appId, await this.describeWindow(app))
   }
@@ -2561,7 +2571,10 @@ export class AppManager {
     const app = this.app(appId)
     if (stopKind(app) === 'window') this.stopTarget(app)
     const earlier = this.stopRuns.get(appId)
-    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(() => this.stopNow(app, force, confirmId))
+    // A workflow's step runs the app's own programs: they are never stopped from here. Asked right before the stop.
+    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve())
+      .then(() => this.assertNoWorkflow(appId))
+      .then(() => this.stopNow(app, force, confirmId))
     const tail = run.catch(() => undefined).finally(() => {
       if (this.stopRuns.get(appId) === tail) this.stopRuns.delete(appId)
     })

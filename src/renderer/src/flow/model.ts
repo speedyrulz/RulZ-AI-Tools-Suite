@@ -1,0 +1,517 @@
+// What the screens say about a run, worked out from its files alone. Pure: no React, no window, so the tests can check the
+// words. The rules for which buttons a run offers are not here: they are `offersOf` in src/shared/flow/view.ts.
+import { nextStep, type JobStep, type Progress, type ReviewStep, type Step, type Workflow } from '@shared/flow/run'
+import { unsureStep } from '@shared/flow/view'
+import type { ItemView, RunRow, RunView, Shown, StepStateV } from '@shared/flow/window'
+import { appName } from './workflow'
+
+export type Tone = 'neutral' | 'ok' | 'warn' | 'danger'
+export type IconKey = 'globe' | 'eye' | 'wand' | 'captions' | 'shield' | 'dumbbell' | 'flask' | 'flag'
+export type TintKey = 'neutral' | 'blue' | 'amber' | 'orange' | 'violet' | 'teal' | 'pink'
+
+// ---------- times ----------
+
+const two = (n: number): string => String(n).padStart(2, '0')
+
+/** "13:41" in this PC's time. */
+export function clock(ms: number): string {
+  const d = new Date(ms)
+  return `${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+/** "Started 12:04", "Started yesterday 18:20", "Started 18 December". */
+export function startedText(ms: number | null, now: number): string {
+  if (ms === null) return 'Not started'
+  const d = new Date(ms)
+  const n = new Date(now)
+  const day = (x: Date): number => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const diff = Math.round((day(n) - day(d)) / 86_400_000)
+  if (diff === 0) return `Started ${clock(ms)}`
+  if (diff === 1) return `Started yesterday ${clock(ms)}`
+  return `Started ${d.getDate()} ${MONTHS[d.getMonth()]}`
+}
+
+/** "1 h 12 min", "9 min", "40 s". */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  return `${h} h ${two(m % 60)} min`
+}
+
+/** How long a run has worked: from its first step's start to the end of its last, or to `now` while it works. */
+export function elapsedMs(view: RunView, now: number): number | null {
+  const steps = Object.values(view.state.steps)
+  const starts = steps.map((s) => s.startedAt).filter((x): x is number => x !== null)
+  if (starts.length === 0) return null
+  const start = Math.min(...starts)
+  const ends = steps.map((s) => s.endedAt).filter((x): x is number => x !== null)
+  const end = view.alive || ends.length === 0 ? now : Math.max(...ends)
+  return Math.max(0, end - start)
+}
+
+// ---------- steps ----------
+
+const KIND_NAME: Record<string, string> = { crawl: 'Collect', prepare: 'Prepare', caption: 'Caption', 'dataset-check': 'Check', train: 'Train', 'lora-test': 'Test' }
+
+/** Pictures or captions: what the user looks at in a review step. */
+export function reviewKind(w: Workflow, s: ReviewStep): 'pictures' | 'captions' {
+  const of = w.steps.find((x) => x.id === s.of)
+  return of && of.type === 'job' && (of.kind === 'crawl' || of.kind === 'prepare') ? 'pictures' : 'captions'
+}
+
+/** The short name of a step: Collect, Review, Prepare, Caption, Check, Train, Test. */
+export function stepName(w: Workflow, s: Step, long = false): string {
+  if (s.type === 'review') return long ? `Review the ${reviewKind(w, s)}` : 'Review'
+  return KIND_NAME[s.kind] ?? s.id
+}
+
+/** The name of a step known only by its id (the Runs list has no workflow): "look-pictures" is Review. */
+export function stepIdName(id: string): string {
+  if (id.startsWith('look-')) return 'Review'
+  const kind = Object.entries({ collect: 'crawl', prepare: 'prepare', caption: 'caption', check: 'dataset-check', train: 'train', test: 'lora-test' }).find(([k]) => k === id)?.[1]
+  if (kind) return KIND_NAME[kind]
+  const t = id.replace(/-/g, ' ')
+  return t.charAt(0).toUpperCase() + t.slice(1)
+}
+
+export function stepLook(s: Step | 'finish'): { icon: IconKey; tint: TintKey } {
+  if (s === 'finish') return { icon: 'flag', tint: 'neutral' }
+  if (s.type === 'review') return { icon: 'eye', tint: 'neutral' }
+  switch (s.kind) {
+    case 'crawl': return { icon: 'globe', tint: 'blue' }
+    case 'prepare': return { icon: 'wand', tint: 'violet' }
+    case 'caption': return { icon: 'captions', tint: 'amber' }
+    case 'dataset-check': return { icon: 'shield', tint: 'teal' }
+    case 'train': return { icon: 'dumbbell', tint: 'orange' }
+    default: return { icon: 'flask', tint: 'pink' }
+  }
+}
+
+/** The route of the screen that answers a step that waits: reviewing pictures, or reviewing captions. */
+export function answerRoute(w: Workflow, stepId: string): 'review' | 'captions' {
+  const s = w.steps.find((x) => x.id === stepId)
+  return s && s.type === 'review' && reviewKind(w, s) === 'pictures' ? 'review' : 'captions'
+}
+
+/** The step the run is at: the first that is not done; the last one when all are. */
+export function currentStep(view: RunView): Step {
+  return nextStep(view.workflow, view.state) ?? view.workflow.steps[view.workflow.steps.length - 1]
+}
+
+/** 0 to 1, or `busy` when a step works without a number, or null without progress. */
+export function fracOf(p: Progress | null | undefined): number | 'busy' | null {
+  if (!p) return null
+  if (typeof p.total === 'number' && p.total > 0 && typeof p.done === 'number') return Math.min(1, Math.max(0, p.done / p.total))
+  return 'busy'
+}
+
+const num = (n: number): string => n.toLocaleString('en-US')
+
+// ---------- what a run shows ----------
+
+export interface Badge {
+  tone: Tone
+  label: string
+  dot?: boolean
+  icon?: 'check' | 'clock' | 'warn' | 'stop'
+}
+
+/** The badge of a whole run. `start`: made but never begun. `unsure`: a close that did not end everything. */
+export function runBadge(shown: Shown, start: boolean, unsure: boolean): Badge {
+  if (unsure) return { tone: 'warn', label: 'Not stopped for certain', icon: 'warn' }
+  if (start) return { tone: 'neutral', label: 'Not started', icon: 'clock' }
+  switch (shown) {
+    case 'checking': return { tone: 'ok', label: 'Checking', dot: true }
+    case 'working': return { tone: 'ok', label: 'Running', dot: true }
+    case 'waiting-for-you': return { tone: 'warn', label: 'Waiting for you', icon: 'warn' }
+    case 'paused': return { tone: 'neutral', label: 'Paused', icon: 'clock' }
+    case 'interrupted': return { tone: 'warn', label: 'Interrupted', icon: 'warn' }
+    case 'failed': return { tone: 'warn', label: 'Failed', icon: 'warn' }
+    case 'stopped': return { tone: 'neutral', label: 'Stopped', icon: 'stop' }
+    case 'done': return { tone: 'neutral', label: 'Finished', icon: 'check' }
+    case 'closed': return { tone: 'neutral', label: 'Closed', icon: 'stop' }
+  }
+}
+
+/** The badge of one step. */
+export function stepBadge(st: StepStateV): Badge {
+  if (st.unsure) return { tone: 'warn', label: 'Not stopped for certain', icon: 'warn' }
+  switch (st.state) {
+    case 'done': return { tone: 'ok', label: 'Done', icon: 'check' }
+    case 'running': return { tone: 'ok', label: 'Running', dot: true }
+    case 'checking': return { tone: 'ok', label: 'Checking', dot: true }
+    case 'waiting-for-you': return { tone: 'warn', label: 'Waiting for you', icon: 'warn' }
+    case 'waiting-for-gpu': return { tone: 'warn', label: 'Waiting for the card', icon: 'clock' }
+    case 'waiting-for-app': return { tone: 'warn', label: 'Waiting for the app', icon: 'clock' }
+    case 'failed': return { tone: 'danger', label: 'Failed', icon: 'warn' }
+    case 'stopped': return { tone: 'neutral', label: 'Stopped', icon: 'stop' }
+    default: return st.attempt === 0 ? { tone: 'neutral', label: 'Waiting', icon: 'clock' } : { tone: 'neutral', label: 'Not started', icon: 'clock' }
+  }
+}
+
+const left = (view: RunView, review: ReviewStep): number => view.state.corrections[review.of]?.leaveOut.length ?? 0
+
+/** Under a node of the run path: how far the step is. */
+export function stepValue(view: RunView, s: Step, index: number): string {
+  const st = view.state.steps[s.id]
+  const res = view.results[s.id] ?? null
+  const gpu = s.type === 'job' && typeof s.where.gpu === 'string' ? view.gpus[s.where.gpu] ?? null : null
+  if (st.unsure) return 'Not stopped'
+  switch (st.state) {
+    case 'done':
+      if (s.type === 'review') return `${num(Math.max(0, (view.results[s.of]?.done ?? 0) - left(view, s)))} kept`
+      if (s.kind === 'crawl') return `${num(res?.done ?? 0)} found`
+      if (s.kind === 'prepare') return `${num(res?.done ?? 0)} ready`
+      if (s.kind === 'caption') return `${num(res?.done ?? 0)} written`
+      if (s.kind === 'dataset-check') return 'Passed'
+      return 'Done'
+    case 'running':
+    case 'checking':
+      return st.progress?.total ? `${num(st.progress.done ?? 0)} of ${num(st.progress.total)}` : st.state === 'checking' ? 'Checking' : 'Running'
+    case 'waiting-for-you': return 'Your turn'
+    case 'waiting-for-gpu': return gpu ? `Waiting for GPU ${gpu.index}` : 'Waiting for the card'
+    case 'waiting-for-app': return 'Waiting for the app'
+    case 'failed': return 'Failed'
+    case 'stopped': return 'Stopped'
+    default: return index > 0 && st.attempt === 0 ? 'Waiting' : 'Not started'
+  }
+}
+
+const gpuText = (view: RunView, s: JobStep): string => {
+  const g = typeof s.where.gpu === 'string' ? view.gpus[s.where.gpu] ?? null : null
+  return g ? `on this PC, GPU ${g.index}` : 'on this PC'
+}
+
+/** The line under a step's name in the list of steps. */
+export function stepMeta(view: RunView, s: Step): string {
+  const st = view.state.steps[s.id]
+  const res = view.results[s.id] ?? null
+  const took = st.startedAt !== null && st.endedAt !== null ? ` · ${duration(st.endedAt - st.startedAt)}` : ''
+  if (st.unsure) return `Closed with ${st.unsure.programs.length} program${st.unsure.programs.length === 1 ? '' : 's'} that may still run`
+  if (st.state === 'failed') return st.error?.message ?? st.problems[0]?.message ?? 'It did not finish.'
+  if (st.state === 'running' || st.state === 'checking') {
+    const p = st.progress
+    return p ? p.text : st.state === 'checking' ? 'Checking that everything is ready' : 'Working'
+  }
+  if (st.state === 'waiting-for-you') {
+    if (s.type === 'review') return `You look at the ${reviewKind(view.workflow, s)} now`
+    return st.verdict?.reasons[0] ?? 'The check wants you to look at the dataset'
+  }
+  if (st.state === 'waiting-for-gpu' || st.state === 'waiting-for-app') return st.waitingFor ?? (st.state === 'waiting-for-gpu' ? 'Another program uses the graphics card' : 'The app is busy')
+  if (st.state === 'done') {
+    if (s.type === 'review') {
+      const k = reviewKind(view.workflow, s)
+      const fixes = view.state.corrections[s.of]
+      if (k === 'pictures') return fixes && fixes.leaveOut.length ? `You left out ${num(fixes.leaveOut.length)} picture${fixes.leaveOut.length === 1 ? '' : 's'}` : 'You kept every picture'
+      const n = fixes ? Object.keys(fixes.captions).length : 0
+      return n ? `You looked at the captions and corrected ${num(n)}` : 'You looked at the captions'
+    }
+    const out = res && res.leftOut > 0 ? `, ${num(res.leftOut)} left out` : ''
+    switch (s.kind) {
+      case 'crawl': return `${num(res?.done ?? 0)} pictures${out}${took}`
+      case 'prepare': return `${num(res?.done ?? 0)} saved${out}${took}`
+      case 'caption': return `${num(res?.done ?? 0)} captions${out}${took}`
+      case 'dataset-check': return 'The dataset passed'
+      case 'train': return `Trained ${gpuText(view, s)}${took}`
+      default: return `Tested ${gpuText(view, s)}${took}`
+    }
+  }
+  if (st.state === 'stopped') return 'Stopped before it finished'
+  if (s.type === 'review') return `You look at the ${reviewKind(view.workflow, s)} first`
+  switch (s.kind) {
+    case 'crawl': return 'Collects the pictures'
+    case 'prepare': return 'Crops and cleans them'
+    case 'caption': return `Writes a caption for each, ${gpuText(view, s)}`
+    case 'dataset-check': return 'Checks that the dataset is good enough'
+    case 'train': return `Trains the LoRA, ${gpuText(view, s)}`
+    default: return `Tests the saves at several strengths, ${gpuText(view, s)}`
+  }
+}
+
+/** The step to send the user to, when the run waits for an answer. */
+export function waitingStep(view: RunView): Step | null {
+  return nextStep(view.workflow, view.state)
+}
+
+// ---------- Close anyway ----------
+
+export interface CloseRow {
+  key: string
+  title: string
+  detail: string
+}
+
+/** One row for each program that may still run: what it is, and what to look for in Task Manager. */
+export function closeRows(view: RunView): CloseRow[] {
+  const u = unsureStep(view.workflow, view.state)
+  if (!u?.unsure) return []
+  const index = view.workflow.steps.findIndex((s) => view.state.steps[s.id] === u)
+  const step = view.workflow.steps[index]
+  if (!step) return []
+  const gpu = step.type === 'job' && typeof step.where.gpu === 'string' ? view.gpus[step.where.gpu] ?? null : null
+  return u.unsure.programs.map((p) => {
+    const title =
+      p.longJob && step.type === 'job' && step.kind === 'train' ? `The training of ${view.workflow.name}` :
+      p.longJob && step.type === 'job' && step.kind === 'lora-test' ? 'The LoRA test' :
+      `A program of step ${index + 1}, ${stepName(view.workflow, step)}`
+    const bits = [
+      [step.type === 'job' ? appName(step.app) : '', `${p.program}, process ${p.pid}`].filter(Boolean).join(' · '),
+      gpu ? `GPU ${gpu.index}` : '',
+      p.startedAt !== null ? `since ${clock(p.startedAt)}` : ''
+    ].filter(Boolean)
+    return { key: `${p.pid}`, title, detail: bits.join(' · ') }
+  })
+}
+
+// ---------- the Runs list ----------
+
+/** The two lines of a run's progress column in the Runs list. */
+export function runProgressText(r: RunRow): { head: string; sub: string } {
+  const head = r.shown === 'done' ? 'All steps done' : `Step ${r.stepNumber} of ${r.steps}, ${stepIdName(r.step)}`
+  const p = r.progress
+  const sub =
+    p && p.total ? `${num(p.done ?? 0)} of ${num(p.total)}` :
+    p ? p.text :
+    r.shown === 'waiting-for-you' ? 'Needs your answer' :
+    r.shown === 'interrupted' ? 'Resume it to carry on' :
+    r.shown === 'paused' ? 'Paused' :
+    r.shown === 'stopped' ? 'Stopped' :
+    r.shown === 'closed' ? 'Closed' :
+    r.shown === 'failed' ? 'It did not finish' :
+    r.shown === 'done' ? 'Open the result' : ''
+  return { head, sub }
+}
+
+export interface SearchEntry {
+  key: string
+  title: string
+  sub: string
+  /** `setup`, `runs`, or a run id. */
+  to: { page: 'setup' } | { page: 'runs' } | { page: 'run'; id: string }
+}
+
+/** The places and the runs whose name holds every word of the query. */
+export function searchEntries(runs: RunRow[], query: string): SearchEntry[] {
+  const all: SearchEntry[] = [
+    { key: 'place-workflows', title: 'Workflows', sub: 'Set up a new workflow', to: { page: 'setup' } },
+    { key: 'place-runs', title: 'Runs', sub: 'Every workflow you started', to: { page: 'runs' } },
+    ...runs.map((r): SearchEntry => ({ key: `run-${r.id}`, title: r.name, sub: `Run · ${runBadge(r.shown, false, false).label}`, to: { page: 'run', id: r.id } }))
+  ]
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  return all.filter((e) => words.every((w) => `${e.title} ${e.sub}`.toLowerCase().includes(w)))
+}
+
+// ---------- reviews ----------
+
+/** The match the crawler gave a picture, 0 to 100; null when it gave none. */
+export function matchOf(item: ItemView): number | null {
+  const m = item.more.match
+  if (typeof m !== 'number' || !Number.isFinite(m)) return null
+  return Math.round(m <= 1 ? m * 100 : m)
+}
+
+/** The problems a check found in a caption (short phrases); empty when none. */
+export function problemsOfItem(item: ItemView): string[] {
+  return item.problems
+}
+
+/** What the user changed: the ids left out and the captions that differ from the original. */
+export function corrections(items: ItemView[], leftOut: ReadonlySet<string>, typed: Readonly<Record<string, string>>): { leaveOut: string[]; captions: Record<string, string> } {
+  const leaveOut = items.filter((i) => leftOut.has(i.id)).map((i) => i.id)
+  const captions: Record<string, string> = {}
+  for (const i of items) {
+    if (leftOut.has(i.id)) continue
+    const t = typed[i.id]
+    if (t !== undefined && t !== (i.caption ?? '')) captions[i.id] = t
+  }
+  return { leaveOut, captions }
+}
+
+// ---------- the result ----------
+
+export const saveLabel = (save: string): string => {
+  if (save === 'final') return 'Final'
+  const m = /(\d+)\s*$/.exec(save)
+  return m ? `Step ${num(Number(m[1]))}` : save
+}
+
+export const strengthLabel = (n: number): string => (n === 0 ? 'Without' : Number.isInteger(n * 10) ? n.toFixed(1) : String(Number(n.toFixed(2))))
+
+export const scoreText = (n: number | null): string => (n === null ? '–' : n.toFixed(1))
+
+const asNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const asStr = (v: unknown): string | null => (typeof v === 'string' ? v : null)
+
+/** The prompt of a test picture: a text, or an object that has one. */
+export function promptText(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (typeof v === 'object' && v !== null && typeof (v as { text?: unknown }).text === 'string') return (v as { text: string }).text
+  return ''
+}
+
+export interface TestCell {
+  item: ItemView
+  save: string
+  strength: number
+  prompt: string
+  face: number | null
+  body: number | null
+  combined: number | null
+}
+
+/** The test's pictures that are done, read as cells. */
+export function testCells(items: ItemView[]): TestCell[] {
+  const out: TestCell[] = []
+  for (const item of items) {
+    const save = asStr(item.more.save)
+    const strength = asNum(item.more.strength)
+    if (item.state !== 'done' || save === null || strength === null) continue
+    out.push({ item, save, strength, prompt: promptText(item.more.prompt), face: asNum(item.more.face), body: asNum(item.more.body), combined: asNum(item.more.combined) })
+  }
+  return out
+}
+
+const byName = (a: string, b: string): number => a.localeCompare(b, 'en', { numeric: true })
+
+/** The saves that were tested, in order. */
+export const testSaves = (cells: TestCell[]): string[] => [...new Set(cells.map((c) => c.save))].sort(byName)
+
+export interface Best {
+  save: string
+  strength: number
+  score: number
+}
+
+/** `summary.best` of the test step, when it is one. */
+export function bestOf(summary: Record<string, unknown> | undefined): Best | null {
+  const b = summary?.best
+  if (typeof b !== 'object' || b === null) return null
+  const o = b as Record<string, unknown>
+  const score = asNum(o.score)
+  const strength = asNum(o.strength)
+  return typeof o.save === 'string' && score !== null && strength !== null ? { save: o.save, strength, score } : null
+}
+
+export interface GridRow {
+  strength: number
+  label: string
+  cells: (ItemView | null)[]
+}
+
+/** The grid of one save: a row for each strength (without first), a column for each prompt. */
+export function testGrid(cells: TestCell[], save: string, bestStrength: number | null): { prompts: string[]; rows: (GridRow & { best: boolean })[] } {
+  const mine = cells.filter((c) => c.save === save)
+  const prompts = [...new Set(mine.map((c) => c.prompt))]
+  const strengths = [...new Set(mine.map((c) => c.strength))].sort((a, b) => a - b)
+  const rows = strengths.map((strength) => ({
+    strength,
+    label: strengthLabel(strength),
+    best: bestStrength !== null && strength === bestStrength,
+    cells: prompts.map((p) => mine.find((c) => c.strength === strength && c.prompt === p)?.item ?? null)
+  }))
+  return { prompts, rows }
+}
+
+const mean = (xs: (number | null)[]): number | null => {
+  const v = xs.filter((x): x is number => x !== null)
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null
+}
+
+export interface Compared {
+  save: string
+  label: string
+  strength: number
+  face: number | null
+  body: number | null
+  combined: number
+}
+
+/** Each save with the strength at which it scored best (the mean over its prompts), best save first. Empty without scores. */
+export function savesCompared(cells: TestCell[]): Compared[] {
+  const out: Compared[] = []
+  for (const save of testSaves(cells)) {
+    let top: Compared | null = null
+    for (const strength of new Set(cells.filter((c) => c.save === save && c.strength > 0).map((c) => c.strength))) {
+      const here = cells.filter((c) => c.save === save && c.strength === strength)
+      const combined = mean(here.map((c) => c.combined))
+      if (combined === null) continue
+      if (!top || combined > top.combined) top = { save, label: saveLabel(save), strength, face: mean(here.map((c) => c.face)), body: mean(here.map((c) => c.body)), combined }
+    }
+    if (top) out.push(top)
+  }
+  return out.sort((a, b) => b.combined - a.combined)
+}
+
+/** How many saves-at-a-strength were scored. */
+export function triesCount(cells: TestCell[]): number {
+  return new Set(cells.filter((c) => c.strength > 0 && c.combined !== null).map((c) => `${c.save}|${c.strength}`)).size
+}
+
+/** The face and body scores of the best save at the best strength. */
+export function bestScores(cells: TestCell[], best: Best): { face: number | null; body: number | null } {
+  const here = cells.filter((c) => c.save === best.save && c.strength === best.strength)
+  return { face: mean(here.map((c) => c.face)), body: mean(here.map((c) => c.body)) }
+}
+
+/** The "How it went" rows of a finished run. */
+export function howItWent(view: RunView, saves: number): { label: string; text: string }[] {
+  const rows: { label: string; text: string }[] = []
+  const found = view.results.collect?.done
+  const trained = (view.results.check ?? view.results.caption)?.done
+  if (typeof trained === 'number') rows.push({ label: 'Pictures', text: typeof found === 'number' ? `${num(trained)} trained on, of ${num(found)} found` : `${num(trained)} trained on` })
+  const train = view.workflow.steps.find((s): s is JobStep => s.type === 'job' && s.kind === 'train')
+  const config = train && typeof train.settings.config === 'object' && train.settings.config !== null ? (train.settings.config as { name?: unknown }).name : null
+  if (typeof config === 'string') rows.push({ label: 'Training', text: `Config ${config}${gpuText(view, train!).replace(/^on this PC/, ', on this PC')}` })
+  if (saves > 0) rows.push({ label: 'Tested', text: `${num(saves)} save${saves === 1 ? '' : 's'}` })
+  const ms = elapsedMs(view, Date.now())
+  if (ms !== null) rows.push({ label: 'Total time', text: duration(ms) })
+  return rows
+}
+
+// ---------- what the user did on a review screen, kept until they press the button ----------
+
+/** The identity of one review: a new run, step or attempt is a new review with a fresh selection. */
+export const reviewKey = (run: string, step: string, attempt: number): string => `fl-review:${run}:${step}:${attempt}`
+
+/** The part of `Storage` the drafts need (a test gives it a map). */
+export interface DraftStore {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
+
+export interface Draft {
+  /** The ids left out; null when the user has not touched the selection yet. */
+  out: string[] | null
+  typed: Record<string, string>
+}
+
+export function readDraft(store: DraftStore | null, key: string): Draft {
+  const none: Draft = { out: null, typed: {} }
+  try {
+    const v: unknown = JSON.parse(store?.getItem(key) ?? 'null')
+    if (typeof v !== 'object' || v === null) return none
+    const o = v as { out?: unknown; typed?: unknown }
+    const out = Array.isArray(o.out) && o.out.every((x) => typeof x === 'string') ? (o.out as string[]) : null
+    const typed: Record<string, string> = {}
+    if (typeof o.typed === 'object' && o.typed !== null) for (const [k, t] of Object.entries(o.typed)) if (typeof t === 'string') typed[k] = t
+    return { out, typed }
+  } catch {
+    return none
+  }
+}
+
+export function writeDraft(store: DraftStore | null, key: string, d: Draft): void {
+  try {
+    store?.setItem(key, JSON.stringify(d))
+  } catch {
+    /* no storage: the draft lives in memory only */
+  }
+}
+
+/** Whether the selection must be started again: only when the review itself is another one, never on a refresh of the same. */
+export const shouldReset = (shownKey: string | null, key: string): boolean => shownKey !== key
