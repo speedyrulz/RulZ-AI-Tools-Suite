@@ -8,7 +8,7 @@ import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, GRID_PROMPT_MAX, typ
 import type { LoraMergeDtype, LoraMergeMode, LoraMergeRecipe } from '@shared/loraMerge'
 import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
 import { MAX_LORAS, type ClipChoice, type LoraEntry, type MergeMode, type MergeRecipe, type MergeSourceKind, type UnetDtype, type VaeChoice } from '@shared/merge'
-import { QUICK_QUANT_FORMATS, type QuantMixBuildRequest, type QuickQuantRecipe } from '@shared/quant'
+import { QUANT_VAST_UNAVAILABLE, QUICK_QUANT_FORMATS, type QuantMixBuildRequest, type QuickQuantRecipe } from '@shared/quant'
 import type { QueuePlace, QueueTarget } from '@shared/queue'
 
 const NAME_MAX = 2_000
@@ -141,8 +141,14 @@ export function validateCombineRecipe(v: unknown): CombineRecipe {
   }
 }
 
+/** Quantize jobs in the queue run on this PC. A recipe that asks for a vast.ai rental (target "vast") is refused with the plain text. */
+function noVast(r: Record<string, unknown>): void {
+  if (r.target === 'vast') fail(QUANT_VAST_UNAVAILABLE)
+}
+
 export function validateQuickQuantRecipe(v: unknown): QuickQuantRecipe {
   const r = obj(v, 'The quantize recipe')
+  noVast(r)
   return {
     source: text(r.source, 'The source file'),
     format: oneOf(r.format, QUICK_QUANT_FORMATS, 'The format'),
@@ -152,6 +158,7 @@ export function validateQuickQuantRecipe(v: unknown): QuickQuantRecipe {
 
 export function validateMixBuildRequest(v: unknown): QuantMixBuildRequest {
   const r = obj(v, 'The mix build')
+  noVast(r)
   return { reportId: text(r.reportId, 'The report'), mixId: text(r.mixId, 'The mix'), outputName: text(r.outputName, 'The output name') }
 }
 

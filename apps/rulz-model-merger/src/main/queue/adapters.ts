@@ -47,8 +47,6 @@ export interface AdapterServices {
   /** The own server's absolute base folder (null when it never ran). */
   ownRecord: () => { baseDir: string } | null
   readFile?: (path: string) => Promise<string>
-  /** When set, Quantize and mix-build jobs refuse with this text (Quantize is not ported to Windows yet). */
-  quantUnavailable?: string | null
   /** Test hook: free bytes on the drive of a Windows folder. */
   freeSpace?: (dir: string) => Promise<number | null>
 }
@@ -260,11 +258,10 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
     title: (r) => `Quantize: ${(r as QuickQuantRecipe).outputName}`,
     stamp: async () => null,
     async precheck(r): Promise<PrecheckResult> {
-      if (s.quantUnavailable) return { problems: [s.quantUnavailable], memory: null }
       const info = await s.quant.inspect((r as QuickQuantRecipe).source)
       return { problems: [...info.problems], memory: null }
     },
-    start: (r) => (s.quantUnavailable ? Promise.reject(new Error(s.quantUnavailable)) : s.quant.start(r as QuickQuantRecipe).then(view)),
+    start: (r) => s.quant.start(r as QuickQuantRecipe).then(view),
     find: (id) => {
       const j = s.quant.jobs().find((x) => x.id === id)
       return j ? view(j) : null
@@ -292,13 +289,12 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
     title: (r) => `Build mix: ${(r as QuantMixBuildRequest).outputName}`,
     stamp: (r) => mixStamp(r as QuantMixBuildRequest),
     async precheck(r): Promise<PrecheckResult> {
-      if (s.quantUnavailable) return { problems: [s.quantUnavailable], memory: null }
       const { meta } = await s.quant.report((r as QuantMixBuildRequest).reportId)
       if (!meta.source) return { problems: ['Pick the model file this report was measured on first.'], memory: null }
       const info = await s.quant.inspect(meta.source)
       return { problems: [...info.problems], memory: null }
     },
-    start: (r) => (s.quantUnavailable ? Promise.reject(new Error(s.quantUnavailable)) : s.quant.buildMix(r as QuantMixBuildRequest).then(view)),
+    start: (r) => s.quant.buildMix(r as QuantMixBuildRequest).then(view),
     find: (id) => {
       const j = s.quant.jobs().find((x) => x.id === id)
       return j ? view(j) : null

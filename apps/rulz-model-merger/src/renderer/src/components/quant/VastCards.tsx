@@ -10,6 +10,7 @@ import {
   defaultSizeTag,
   formatHours,
   formatUsd,
+  VAST_OFF_TEXT,
   remoteSourceError,
   rentalEndNotice,
   spendSoFarText,
@@ -41,18 +42,22 @@ export function WhereCard() {
       description={
         target === 'vast'
           ? 'Rents a GPU on vast.ai, runs the measurement there, and destroys the machine when the run ends. Traffic is billed apart from the spend cap.'
-          : 'The measurement runs on this PC, in WSL.'
+          : 'The measurement runs on this PC.'
       }
     >
-      <Segmented
-        label="Where"
-        value={target}
-        onChange={(v) => patchForm({ target: v })}
-        options={[
-          { value: 'local', label: 'This PC' },
-          { value: 'vast', label: 'Rented GPU (vast.ai)' }
-        ]}
-      />
+      <div className="space-y-2">
+        <Segmented
+          label="Where"
+          value={target}
+          // Rentals are off on Windows: the choice is shown, not selectable.
+          onChange={(v) => patchForm({ target: v })}
+          options={[
+            { value: 'local', label: 'This PC' },
+            { value: 'vast', label: 'Rented GPU (vast.ai)', disabled: true, title: VAST_OFF_TEXT }
+          ]}
+        />
+        <p className="text-xs text-faint">{VAST_OFF_TEXT}</p>
+      </div>
     </Card>
   )
 }
@@ -387,7 +392,9 @@ export function RentalCard() {
   }, [form.buildOn, form.vast.sendTokens])
   return (
     <Card title="Rental" description="The cap is the binding limit. The machine that is actually rented can differ from the price check, because the search runs again.">
-      <div className="space-y-5">
+      <p className="mb-3 text-[13px] text-warn-text">{VAST_OFF_TEXT}</p>
+      {/* Every control in it is off while rentals are not available on Windows. */}
+      <fieldset disabled aria-label="Rental options" className="min-w-0 space-y-5 border-0 p-0 opacity-60">
         <SourceChoice />
         <ExtraFilesChoice />
         <div className="space-y-4 border-t border-border pt-4">
@@ -442,7 +449,7 @@ export function RentalCard() {
           <BuildEditor />
         </div>
         <PriceBlock />
-      </div>
+      </fieldset>
     </Card>
   )
 }
@@ -478,7 +485,7 @@ export function VastRunDetails({ job, active }: { job: QuantMeasureJob; active: 
             <a className="text-[13px] text-danger-text underline" href="https://cloud.vast.ai/instances/" target="_blank" rel="noreferrer">vast.ai console</a>
           )}
           {notice.recheck && (
-            <Button size="sm" variant="ghost" disabled={checking} onClick={() => void checkRental(job.id)}>
+            <Button size="sm" variant="ghost" disabled title={VAST_OFF_TEXT} onClick={() => void checkRental(job.id)}>
               {checking ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
               Check again
             </Button>

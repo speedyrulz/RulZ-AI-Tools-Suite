@@ -17,6 +17,7 @@ import {
   measureJobIsActive,
   measureRequestSummary,
   measureStageText,
+  MEMORY_CAP_HINT,
   OPTIONAL_NUMBER_HINT,
   numbersError,
   optionalNumberError,
@@ -266,7 +267,6 @@ export function DeviceCardView({
   description: string
   pickHint: string
 }) {
-  const systemd = useQuant((s) => s.probe?.systemdRun ?? null)
   // No card is marked until the user clicks one (index -1 matches nothing).
   const picked: ServerDevice = form.device ? (form.device.kind === 'cpu' ? { kind: 'cpu' } : { kind: 'gpu', index: form.device.index, name: '' }) : { kind: 'gpu', index: -1, name: '' }
   return (
@@ -298,10 +298,7 @@ export function DeviceCardView({
           <Field label="Keep this much RAM free (GB)" hint="Optional. The RAM guard of the engine.">
             <OptionalNumber label="Minimum free RAM in GB" value={form.minFreeRamGb} onCommit={(v) => patchForm({ minFreeRamGb: v })} />
           </Field>
-          <Field
-            label="Memory cap (GiB)"
-            hint={systemd === false ? 'Not available: systemd-run does not work in your WSL, so no cap is set.' : 'Kernel limit for the run. Empty means no cap.'}
-          >
+          <Field label="Memory cap (GiB)" hint={MEMORY_CAP_HINT}>
             <OptionalNumber label="Memory cap in GiB" value={form.memCapGb} onCommit={(v) => patchForm({ memCapGb: v })} />
           </Field>
         </div>
@@ -532,7 +529,7 @@ function MeasureCurrent({ now }: { now: number }) {
         }
       >
         <p className="text-[13px] text-muted">
-          The recorded layer inputs ({formatBytes(job.captureBytes)}) are removed from the WSL run folder. The report stays; you can still build mixes from it. To measure again you
+          The recorded layer inputs ({formatBytes(job.captureBytes)}) are removed from the run folder. The report stays; you can still build mixes from it. To measure again you
           need a new calibration.
         </p>
       </Dialog>

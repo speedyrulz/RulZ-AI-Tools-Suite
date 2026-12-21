@@ -1,12 +1,13 @@
 // The LPIPS install (lpips/lpips.ts) with a fake runner: nothing is installed and no Python is started. Also what the
 // scoring script gets to see of the lpips folder (PYTHONPATH, at the end) and the bundled engine folder.
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { buildScoreSpec } from '../src/main/grid/scoreScripts'
-import { LpipsService, lpipsDirOf, lpipsInstalledIn, lpipsStagingOf, withLpipsPath, withoutPipSettings, type LpipsRunner, type RunResult } from '../src/main/lpips/lpips'
+import { LpipsService, PIP_TIMEOUT_MS, hostedRunner, lpipsDirOf, lpipsInstalledIn, lpipsStagingOf, withLpipsPath, withoutPipSettings, type LpipsRunner, type RunResult } from '../src/main/lpips/lpips'
 
 let root: string
 let dir: string
@@ -342,5 +343,100 @@ describe('review fixes: stopping an install when the app quits', () => {
     const quit = src.slice(src.indexOf("app.on('before-quit'"))
     const all = quit.slice(quit.indexOf('Promise.all(['), quit.indexOf(']', quit.indexOf('Promise.all([')))
     for (const s of ['ownServer', 'quant', 'loraMerge', 'extract', 'combine', 'diff', 'scores', 'lpips']) expect(all).toContain(`${s}.dispose()`)
+  })
+})
+
+describe('pip is stopped when it takes too long', () => {
+  /** A hosted process that never ends by itself: it ends when it is stopped, as a real one does. */
+  function stuckHost(): { start: Parameters<typeof hostedRunner>[1]; stops: Array<{ ctrlCTimeoutMs?: number }>; spec: () => { target: string[] } | null } {
+    const stops: Array<{ ctrlCTimeoutMs?: number }> = []
+    let spec: { target: string[] } | null = null
+    const start = ((s: { target: string[] }) => {
+      spec = s
+      let finish!: (e: { code: number | null }) => void
+      const done = new Promise<{ code: number | null }>((r) => (finish = r))
+      return Object.assign(new EventEmitter(), {
+        started: Promise.resolve({}),
+        done,
+        stop: async (o: { ctrlCTimeoutMs?: number } = {}) => {
+          stops.push(o)
+          finish({ code: null })
+        }
+      })
+    }) as unknown as Parameters<typeof hostedRunner>[1]
+    return { start, stops, spec: () => spec }
+  }
+
+  afterEach(() => vi.useRealTimers())
+
+  it('the limit is 900 seconds', () => {
+    expect(PIP_TIMEOUT_MS).toBe(900_000)
+  })
+
+  it('the real runner stops the process after the limit, and not before, and says it timed out', async () => {
+    vi.useFakeTimers()
+    const h = stuckHost()
+    const run = hostedRunner('C:\\h', h.start)
+    const result = run(PYTHON, ['-m', 'pip', 'install', 'lpips'], {}, PIP_TIMEOUT_MS)
+    await vi.advanceTimersByTimeAsync(PIP_TIMEOUT_MS - 1)
+    expect(h.stops).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.stops).toHaveLength(1)
+    expect(await result).toEqual({ code: null, output: '', timedOut: true })
+    expect(h.spec()?.target).toEqual([PYTHON, '-m', 'pip', 'install', 'lpips'])
+  })
+
+  it('a process that ends in time is not marked as timed out', async () => {
+    vi.useFakeTimers()
+    const ended = (() => Object.assign(new EventEmitter(), { started: Promise.resolve({}), done: Promise.resolve({ code: 0 }), stop: async () => undefined })) as unknown as Parameters<typeof hostedRunner>[1]
+    const result = await hostedRunner('C:\\h', ended)(PYTHON, ['-c', 'pass'], {}, 1000)
+    expect(result).toEqual({ code: 0, output: '' })
+  })
+
+  it('an install whose pip ran out of time fails with a clear message, installs nothing and leaves no staging folder', async () => {
+    const calls: string[][] = []
+    const inner = fake()
+    const run: LpipsRunner = async (python, args, env, ms, sig) => {
+      calls.push(args)
+      if (args[0] === '-m') {
+        const target = args[args.indexOf('--target') + 1]
+        mkdirSync(join(target, 'lpips'), { recursive: true })
+        writeFileSync(join(target, 'lpips', '__init__.py'), '')
+        expect(ms).toBe(PIP_TIMEOUT_MS)
+        return { code: null, output: 'Collecting lpips\n', timedOut: true }
+      }
+      return inner.run(python, args, env, ms, sig)
+    }
+    const svc = service(run)
+    const r = await svc.install()
+    expect(r.ok).toBe(false)
+    expect(r.message).toBe('pip could not install LPIPS: pip was stopped after 15 minutes because it had not finished. Nothing was installed. Check the network connection and press the button again.')
+    expect(calls.map((c) => c[0])).toEqual(['-c', '-m'])
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+    expect(existsSync(dir)).toBe(false)
+    expect(svc.status()).toEqual({ installed: false, busy: false })
+  })
+})
+
+describe('the refusal names what is busy', () => {
+  it('scores, a Quantize verification, or the general text when the app does not say', async () => {
+    const f = fake()
+    const scores = await service(f.run, { isBusy: () => true, busyWhat: () => 'Scores are being made' }).install()
+    expect(scores.message).toBe('Scores are being made. Wait for it to finish first.')
+    const verify = await service(f.run, { isBusy: () => true, busyWhat: () => 'A Quantize verification is running' }).install()
+    expect(verify.message).toBe('A Quantize verification is running. Wait for it to finish first.')
+    const general = await service(f.run, { isBusy: () => true }).install()
+    expect(general.message).toBe('Scores are being made or a Quantize verification is running. Wait for it to finish first.')
+    expect(f.calls).toEqual([])
+    expect(existsSync(dir)).toBe(false)
+  })
+
+  it('index.ts gives it the scores and the Quantize verification, and not the whole quantizer (its own install would refuse itself)', () => {
+    const src = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    const at = src.indexOf('lpips = new LpipsService(')
+    const block = src.slice(at, src.indexOf('})', at))
+    expect(block).toContain('isBusy: () => scores.isBusy() || quant.usesLpipsFolder()')
+    expect(block).toContain('A Quantize verification is running')
+    expect(block).not.toContain('quant.isBusy()')
   })
 })

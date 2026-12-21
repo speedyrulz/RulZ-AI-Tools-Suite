@@ -51,7 +51,7 @@ function LpipsInstall() {
           <span className="min-w-0 flex-1 text-xs text-faint">
             {busy && !installing
               ? 'A quantize, measure or verify run is going. Install lpips when it ends.'
-              : 'Adds the lpips package to your ComfyUI Python so verify can score LPIPS. Needs the internet once.'}
+              : 'Adds the lpips package to a folder of this app so verify can score LPIPS. Needs the internet once.'}
           </span>
         </div>
       )}
@@ -84,8 +84,8 @@ function LpipsInstall() {
         }
       >
         <div className="space-y-2 text-[13px] text-muted">
-          <p>This runs the command below in the ComfyUI folder in WSL. It downloads lpips and its dependencies from the Python package index, so it needs the internet.</p>
-          <code className="block rounded-md border border-border bg-panel px-2 py-1 font-mono text-xs break-all select-text">&lt;python&gt; -m pip install lpips</code>
+          <p>This runs the command below on this PC. It downloads lpips from the Python package index, so it needs the internet. It is put in a folder of this app, never into ComfyUI’s folder.</p>
+          <code className="block rounded-md border border-border bg-panel px-2 py-1 font-mono text-xs break-all select-text">&lt;python&gt; -m pip install --target &lt;app folder&gt; --no-deps lpips</code>
           <p>
             &lt;python&gt; is the Python of your ComfyUI environment{python ? ` (Python ${python})` : ''}. Nothing else is installed or changed.
           </p>
@@ -95,7 +95,7 @@ function LpipsInstall() {
   )
 }
 
-/** Result of the engine check in WSL. */
+/** Result of the engine check on this PC. */
 export function EngineCard({ compact = false }: { compact?: boolean }) {
   const probe = useQuant((s) => s.probe)
   const probing = useQuant((s) => s.probing)
@@ -115,7 +115,7 @@ export function EngineCard({ compact = false }: { compact?: boolean }) {
   return (
     <Card
       title="Engine"
-      description={compact ? undefined : 'Quantizing runs in WSL with your ComfyUI Python, on the CPU. The first check copies the bundled engine in.'}
+      description={compact ? undefined : 'Quantizing runs on this PC with your ComfyUI Python. The first check looks at the bundled engine.'}
       actions={
         <Button size="sm" disabled={probing} onClick={() => void runProbe()}>
           <RefreshCw size={14} className={probing ? 'animate-spin' : undefined} />

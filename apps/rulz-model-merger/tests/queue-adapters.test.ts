@@ -5,6 +5,7 @@ import { combineMemoryProblem, DEFAULT_COMBINE_RECIPE } from '@shared/combine'
 import { DEFAULT_RECIPE } from '@shared/merge'
 import { memoryProblem } from '../src/main/extract/check'
 import { buildAdapters, type AdapterServices } from '../src/main/queue/adapters'
+import { BusyError } from '../src/main/queue/busy'
 import { heavyBusyWhat } from '../src/main/queue/busy-what'
 import { makeLoraEnv } from './lora-env'
 
@@ -28,7 +29,6 @@ function make(
     outputFree?: number | null
     record?: boolean
     readFile?: (p: string) => Promise<string>
-    quantUnavailable?: string
     settings?: AdapterServices['settings']
   } = {}
 ) {
@@ -46,7 +46,6 @@ function make(
       calls.freeAsked.push(dir)
       return opts.freeFor ? opts.freeFor(dir) : (opts.outputFree ?? null)
     },
-    quantUnavailable: opts.quantUnavailable,
     readFile: opts.readFile
   }
   return { adapters: buildAdapters(services as unknown as AdapterServices), calls, services }
@@ -256,32 +255,40 @@ describe('what counts as busy', () => {
 })
 
 describe('Quantize on Windows', () => {
-  const MSG = 'Quantize is not available on Windows yet (it needs WSL, which is no longer installed).'
-  it('quantize and mix-build jobs refuse with the message, before anything is asked of the quantizer', async () => {
-    let asked = 0
+  // Old: Quantize was off, so every quantize and mix-build job refused with "Quantize is not available on Windows yet"
+  // before the quantizer was asked anything. Now both kinds go to the service like the other kinds do.
+  it('quantize and mix-build jobs are checked and started through the service', async () => {
+    const asked: string[] = []
     const quant = {
-      inspect: async () => {
-        asked++
-        return { problems: [] }
+      inspect: async (name: string) => {
+        asked.push(`inspect ${name}`)
+        return { problems: ['Not enough room.'] }
       },
       report: async () => {
-        asked++
+        asked.push('report')
         return { meta: { source: 'x.safetensors' }, mixes: [] }
       },
-      start: async () => {
-        asked++
-        return { id: 'q', status: 'running', error: null }
+      start: async (r: unknown) => {
+        asked.push(`start ${(r as { source: string }).source}`)
+        return { id: 'q1', status: 'running', error: null }
       },
-      buildMix: async () => {
-        asked++
-        return { id: 'q', status: 'running', error: null }
+      buildMix: async (r: unknown) => {
+        asked.push(`buildMix ${(r as { mixId: string }).mixId}`)
+        return { id: 'q2', status: 'running', error: null }
       }
     }
-    const { adapters } = make({ quant }, { quantUnavailable: MSG })
-    expect(await adapters.quantize.precheck({ source: 'x.safetensors' })).toEqual({ problems: [MSG], memory: null })
-    expect(await adapters.quantMix.precheck({ reportId: 'r', mixId: 'm', outputName: 'o' })).toEqual({ problems: [MSG], memory: null })
-    await expect(adapters.quantize.start({ source: 'x.safetensors' })).rejects.toThrow(MSG)
-    await expect(adapters.quantMix.start({ reportId: 'r', mixId: 'm', outputName: 'o' })).rejects.toThrow(MSG)
-    expect(asked).toBe(0)
+    const { adapters } = make({ quant })
+    expect(await adapters.quantize.precheck({ source: 'x.safetensors' })).toEqual({ problems: ['Not enough room.'], memory: null })
+    expect(await adapters.quantMix.precheck({ reportId: 'r', mixId: 'm', outputName: 'o' })).toEqual({ problems: ['Not enough room.'], memory: null })
+    expect(await adapters.quantize.start({ source: 'x.safetensors' })).toMatchObject({ id: 'q1', status: 'running' })
+    expect(await adapters.quantMix.start({ reportId: 'r', mixId: 'm', outputName: 'o' })).toMatchObject({ id: 'q2', status: 'running' })
+    expect(asked).toEqual(['inspect x.safetensors', 'report', 'inspect x.safetensors', 'start x.safetensors', 'buildMix m'])
+  })
+
+  it('a busy quantizer is passed on as the service\'s own BusyError, so the queue waits', async () => {
+    const busy = new BusyError('A quantize run is going.')
+    const { adapters } = make({ quant: { start: async () => Promise.reject(busy), buildMix: async () => Promise.reject(busy) } })
+    await expect(adapters.quantize.start({ source: 'x.safetensors' })).rejects.toBe(busy)
+    await expect(adapters.quantMix.start({ reportId: 'r', mixId: 'm', outputName: 'o' })).rejects.toBe(busy)
   })
 })

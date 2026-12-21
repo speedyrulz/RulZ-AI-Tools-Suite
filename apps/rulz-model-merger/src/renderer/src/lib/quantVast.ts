@@ -1,9 +1,18 @@
 // Pure helpers for a vast.ai measurement (no React, no IPC). Mirrors the source grammar in
 // engine/mqo/sources.py and the bucket grammar in engine/mqo/upload.py.
-import type { QuantKeysStatus, QuantRemoteBuild, QuantRemoteBuildTarget, QuantRentalState, QuantVastOptions } from '@shared/quant'
+import { QUANT_VAST_UNAVAILABLE, type QuantKeysStatus, type QuantRemoteBuild, type QuantRemoteBuildTarget, type QuantRentalState, type QuantVastOptions } from '@shared/quant'
 
 export const UPLOAD_WARN_BYTES = 2 * 1024 ** 3
 export const VAST_CANCEL_TEXT = 'Stops the run and destroys the rented machine.'
+/** vast.ai rentals are off in this release (the main process refuses them too); the rental controls stay in the code, disabled. */
+export const VAST_RENTALS_ON = false
+/** What every disabled rental control says (the main process refuses with the same text). */
+export const VAST_OFF_TEXT: string = QUANT_VAST_UNAVAILABLE
+
+/** Why a Measure start is off because of the rental switch, or null: only a measurement set to rent a GPU (an older request opened again) is held. */
+export function vastOffReason(target: MeasureTarget): string | null {
+  return target === 'vast' ? VAST_OFF_TEXT : null
+}
 const BUILD_TAG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const BAD_CHARS = /[\\\0?#]|[\u0000-\u001f]/
 
