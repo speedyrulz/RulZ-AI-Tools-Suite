@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: proposal, nothing built. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -213,14 +213,31 @@ is; check that the Anthropic and Responses paths report usage the app reads.
 
 Multi-part artifacts and the 3.7 items come after.
 
-## 5. Decisions for the owner
+## 5. Decisions (owner, 2026-12-21)
 
-1. Go ahead with Phase 0 (one rented RTX 5090 for a few hours)?
-2. Which models matter: Inkling-2-Mini and Qwen4-35B-A3B first, or others?
-3. Engine install: CI-built tarball (A, recommended), build on the instance (B) or a docker image (C)?
-4. Who moves the NInfer pin, and how often? NInfer is young and changes fast (it is on its third artifact format),
-   so a pin that is only moved on purpose, with the Phase 0 script run again, is safer than "latest".
-5. Only RTX 5090 offers, or also try other Blackwell `sm_120` cards?
+1. Phase 0: run, and go (section 2.1).
+2. Models: **Qwen4-35B-A3B first** (2× decode, 5 to 14× prefill). Inkling-2-Mini later, if at all (1.2× decode).
+3. Engine install: A, a tarball built by this repo's CI (`ninfer-engine.yml`). Not answered by the owner; the plan's
+   recommendation stands until they say otherwise.
+4. The pin (`apps/rulz-llm-suite/resources/ninfer-engine.json`) moves only on purpose, with Phase 0 run again. Same
+   status as 3.
+5. RTX 5090 offers only. Same status as 3.
+
+### 5.1 Step 1 as built
+
+- `resources/ninfer-engine.json` pins the full NInfer commit and target. A change to it, to the workflow or to
+  `.github/scripts/pack_ninfer.sh` runs `ninfer-engine.yml`.
+- The build runs in `nvidia/cuda:13.1.2-devel-ubuntu24.04` against CUDA's stub driver library, so no GPU is needed.
+- `pack_ninfer.sh` packs `bin/` (ninfer, ninfer-serve, ninfer-perplexity), NInfer's own libraries and every shared library
+  they need except glibc's and the NVIDIA driver's, then writes `manifest.json` (commit, target, the newest glibc symbol
+  version needed, sha256 of every file) and the tarball's `.sha256`.
+- A second job unpacks it on a plain `ubuntu:24.04` and runs each program's `--help` with only the package's libraries
+  (and the stub driver, which the package never carries).
+- On main, the release `ninfer-engine-<first 12 of the commit>` is published once per commit as a prerelease (never
+  latest), with the tarball and its `.sha256`. It is not tied to an LLM Suite version.
+- **For step 3:** the build needs Ubuntu 24.04's glibc (2.39). The app's default rental image,
+  `vastai/base-image:@vastai-automatic-tag`, may be older; the install step must compare `ldd --version` with
+  `glibc_min` and either refuse with a sentence or rent NInfer models with a 24.04 image.
 
 ## 6. Risks
 
