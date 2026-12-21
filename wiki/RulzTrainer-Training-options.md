@@ -1231,7 +1231,8 @@ weights part of the way back toward the anchor and cuts the rate; and a *face-to
 weights that serve the face's tokens more than the background's (it needs face detection). With every switch off it is
 Automagic 5 to the bit, and a Keel state resumes under Automagic 5 and the other way round. On Automagic 5 two of
 these do less: it evens each tensor's gradient out first, so the noise bands only matter between the micro-batches of
-one step, and its rotated step can flip a sign after the cautious mask. Every Keel setting is a race key. It has never
+one step, and its rotated step can flip a sign after the cautious mask, so since 4.160.0 the mask runs again on that
+final step and no element steps against its gradient. Every Keel setting is a race key. It has never
 run on a real model, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
 same on Automagic 4; it was removed with Automagic 4 in 4.159.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
 section and `docs/keel-optimizer.md`.

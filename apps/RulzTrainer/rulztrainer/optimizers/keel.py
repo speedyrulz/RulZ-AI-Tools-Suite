@@ -14,8 +14,11 @@ On Automagic 5 two of the mechanisms do less than on Automagic 3. Automagic 5 di
 own RMS before anything else, so the band normalisation's per-step scale cancels there; what remains is the scale
 between the micro-batches of one step that span bands, and the band weights, which act on the step size. And
 Automagic 5's step is not sign-preserving (it rotates the gradient's dominant direction before Adafactor's scaling
-and back), so the cautious mask, which compares the preconditioned gradient with the raw one, no longer guarantees
-the final update's sign.
+and back), so since 4.160.0 Keel 5's cautious mask runs twice: on the preconditioned gradient against the raw one,
+as on Automagic 3, and again on Automagic 5's final update direction against the step's gradient (before its
+unit-RMS scaling, so the kept elements carry the step), which restores the guarantee that no element steps against
+its gradient. A lookahead pull also shrinks Automagic 5's recent moves by the pull and drops its bf16 rounding
+remainder.
 
 Gauge preconditioner (keel_gauge)
 ---------------------------------
@@ -1104,6 +1107,13 @@ class _KeelMixin:
                     continue
                 if weights:
                     p.copy_(torch.lerp(p.detach().to(torch.float32), a, pull))
+                    # Automagic 5's step memory (since 4.160.0): its recent moves describe the path the pull just
+                    # took back, so they shrink with it (cleared by a full pull), and the bf16 rounding remainder
+                    # belonged to the weights before the pull (it is transient: the next step starts a new one)
+                    ms = st.get("move_scale")
+                    if isinstance(ms, torch.Tensor):
+                        ms.mul_(1.0 - pull)
+                    st.pop("kahan_rem", None)
                     s = shadow.get(p)
                     if s is not None:
                         s.lerp_(a.to(s.device), pull)  # (the average may be in system memory: LoraEMA ema_on_cpu)
@@ -1451,6 +1461,40 @@ class Keel5(_KeelMixin, Automagic5):
             self.state[p]["lr"] = cur.detach().to(p.device, torch.float32, copy=True).clamp_(min=group["min_lr"],
                                                                                             max=group["max_lr"])
 
+    def _sign_mask(self, p: torch.Tensor) -> bool:
+        # The cautious mask (since 4.160.0) also on Automagic 5's final update: its Householder rotation can flip an
+        # element's sign after the gauge-level mask, so the mask is applied again where the direction is final
+        return self.cautious
+
+    def _note_sign_mask(self, kept: torch.Tensor, seen: torch.Tensor) -> None:
+        if self._final_kept is None:
+            self._final_kept, self._final_seen = kept.to(torch.float32), seen.to(torch.float32)
+        else:
+            self._final_kept += kept.to(self._final_kept.device, torch.float32)
+            self._final_seen += seen.to(self._final_seen.device, torch.float32)
+
+    def final_mask_share(self) -> Optional[float]:
+        """The share of the elements with a gradient that the final-update cautious mask kept on the last step
+        (None: the mask is off or nothing had a gradient). Reads the counts back from the GPU."""
+        kept, seen = getattr(self, "_final_kept", None), getattr(self, "_final_seen", None)
+        if kept is None or seen is None:
+            return None
+        seen_f = float(seen)
+        return float(kept) / seen_f if seen_f > 0 else None
+
+    def _log_periodic(self) -> None:
+        if self.cautious:
+            share = self.final_mask_share()
+            if share is not None:
+                self._final_sum = getattr(self, "_final_sum", 0.0) + share
+                self._final_steps = getattr(self, "_final_steps", 0) + 1
+            if self._steps % LOG_EVERY == 0 and getattr(self, "_final_steps", 0):
+                log.info("Keel: the cautious mask kept %.1f%% of Automagic 5's final update elements over the last "
+                         "%d steps", 100.0 * self._final_sum / self._final_steps, self._final_steps)
+                self._final_sum, self._final_steps = 0.0, 0
+        super()._log_periodic()
+
     def step(self, closure=None):
         self._refresh_group_lrs()  # the mirrors may have been replaced since the last step (a race relay)
+        self._final_kept = self._final_seen = None  # this step's final-update mask counts
         return super().step(closure)

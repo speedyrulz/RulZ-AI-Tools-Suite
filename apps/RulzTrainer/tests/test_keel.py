@@ -68,9 +68,10 @@ def test_keel_with_its_switches_off_is_automagic5_bitwise():
     mc, injc, pc = _model()
     assert all(torch.equal(a, b) for a, b in zip(pa, pb))
     oa = build_optimizer(_cfg(optimizer="automagic5"), pa)
-    ob = build_optimizer(_cfg(keel_gauge=False), pb, pairs=lora_mod.lora_pairs(injb))  # bands on, never observed
+    # (keel_cautious off too: since 4.160.0 the mask also acts on Automagic 5's final update, gauge or not)
+    ob = build_optimizer(_cfg(keel_gauge=False, keel_cautious=False), pb, pairs=lora_mod.lora_pairs(injb))  # bands on, never observed
     assert len(ob._hook_handles) == len(pb)  # the accumulation hook is on every (fp32) parameter
-    oc = build_optimizer(_cfg(keel_gauge=False, keel_bands=1), pc, pairs=lora_mod.lora_pairs(injc))
+    oc = build_optimizer(_cfg(keel_gauge=False, keel_cautious=False, keel_bands=1), pc, pairs=lora_mod.lora_pairs(injc))
     assert isinstance(ob, Keel5) and isinstance(oa, Automagic5) and not isinstance(oa, Keel5)
     for i in range(6):
         la = _step(ma, pa, oa, i)
@@ -802,7 +803,8 @@ def test_lookahead_anchors_accepts_holds_and_pulls():
     anchor = moved.clone()
     lr0 = opt.state[p]["lr"].clone()
     kept = {k: v.clone() for k, v in opt.state[p].items()
-            if torch.is_tensor(v) and k not in ("anchor", "anchor_score", "lr")}
+            if torch.is_tensor(v) and k not in ("anchor", "anchor_score", "lr", "move_scale")}
+    scale0 = opt.state[p]["move_scale"].clone() if "move_scale" in opt.state[p] else None
     # two misses hold, a rise since the previous probe holds too (any rise), the next miss pulls
     assert opt.on_probe(51.0, 1.0) == "hold"
     assert opt.on_probe(50.0, 1.0) == "hold"
@@ -816,6 +818,8 @@ def test_lookahead_anchors_accepts_holds_and_pulls():
     assert opt.anchor_score == 52.0 and torch.equal(opt.state[p]["anchor"], anchor)  # the anchor stays
     for k, v in kept.items():
         assert torch.equal(opt.state[p][k], v), k  # the second moments and the sign history stay
+    if scale0 is not None:  # Automagic 5's recent moves shrink with the pull (4.160.0)
+        assert torch.allclose(opt.state[p]["move_scale"], scale0 * 0.5)
     assert opt.on_probe(49.0, 1.0) == "hold"  # the grace count started over
     assert opt.on_probe(48.0, 1.0) == "hold"
     assert opt.on_probe(47.0, 1.0) == "pull"
@@ -1589,7 +1593,7 @@ def test_keel_fb_with_its_switches_off_is_automagic5_bitwise():
     ma, _, pa = _model(35)
     mb, injb, pb = _model(35)
     oa = build_optimizer(_cfg(optimizer="automagic5"), pa)
-    ob = build_optimizer(_cfg(optimizer="keel5_fb", keel_gauge=False, keel_bands=1), pb,
+    ob = build_optimizer(_cfg(optimizer="keel5_fb", keel_gauge=False, keel_cautious=False, keel_bands=1), pb,
                          pairs=lora_mod.lora_pairs(injb))
     assert ob.consensus_mode == "magnitude" and ob.consensus == 0.0 and ob.body_weight == 1.0
     for i in range(4):

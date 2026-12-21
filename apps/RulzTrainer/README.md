@@ -2762,7 +2762,10 @@ transient Kahan remainder, so small steps are not lost to rounding. Its state is
 second moments; `automagic_polarity_history` and `automagic_clip_threshold` do not apply to it. On a CUDA GPU with
 Triton the step runs as ai-toolkit's fused kernels; elsewhere, and under Keel's per-element gains, it runs the eager
 path (the same maths: the port was checked against ai-toolkit's file bit for bit on CPU). **It has never run on a
-real model here**; race it against `automagic3` and `adamw8bit`.
+real model here**; race it against `automagic3` and `adamw8bit`. Since 4.160.0 its stochastic rounding draws
+from a random stream of its own, seeded from the run's `seed`, so an Automagic 5 run leaves the trainer's own random
+draws (timesteps, noise) where a run with any other optimizer and the same seed has them: optimizer races compare like
+with like.
 
 **Automagic 4 is gone** (4.159.0): ostris took it out of ai-toolkit's UI as not working right, and this port's fixed
 controller did not rescue it in practice. A config naming `automagic4` loads as `automagic5` (and `keel` / `keel_fb` as
@@ -2815,8 +2818,8 @@ Keel5 is Automagic 5 with six additions aimed at identity (the design and the ra
 same optimizer for the face and the body alike (below the list). Every Automagic 5 setting applies; with every switch
 of its own off it is Automagic 5 to the bit (a test asserts it). It has never run on a real model. On Automagic 5 two
 of the additions do less: Automagic 5 divides each tensor's gradient by its own RMS, so the noise bands' scaling only
-matters between the micro-batches of one step, and its rotated step is not sign-preserving, so the cautious mask no
-longer guarantees the sign of the final update. The measurements below were taken with the first Keel.
+matters between the micro-batches of one step, and its rotated step is not sign-preserving (since 4.160.0 the cautious
+mask runs again on that final step, below). The measurements below were taken with the first Keel.
 
 - **Gauge preconditioner** (`keel_gauge`, on): a LoRA's delta is `lora_up x lora_down`, and `(B S)(S^-1 A)` is the
   same delta for any invertible r x r `S`; Adam-style steps are not invariant to that split, so one factor tends to
@@ -2834,12 +2837,15 @@ longer guarantees the sign of the final update. The measurements below were take
   step went from 1.285 to 1.200 s (-6.6%), and a slower CPU gains more.
 - **Cautious mask** (`keel_cautious`, on): Cautious Optimizers (ICLR 2026) zero an update element whose sign
   disagrees with the gradient's, so a step never climbs the loss along a weight. Every scaling in Automagic 3's step
-  is positive, so on its own its update has the gradient's sign and the mask would never fire (Automagic 5's rotation
-  can flip a sign, which the mask does not see); what can flip a
+  is positive, so on its own its update has the gradient's sign and the mask would never fire; what can flip a
   sign is the gauge preconditioner, which mixes the r directions of a factor. Keel therefore masks the
   preconditioned gradient against the raw one (the same as masking the update, since everything after it is
   positive; the masked elements also leave the second moment). The kept share is logged every 250 steps; well
-  under 100% means the preconditioner is fighting the gradient (raise `keel_gauge_eps`).
+  under 100% means the preconditioner is fighting the gradient (raise `keel_gauge_eps`). Automagic 5's rotation can
+  flip a sign too, after that mask, so since 4.160.0 Keel5 masks Automagic 5's final update direction against the
+  step's gradient as well (before its unit-RMS scaling, so the kept elements carry the step, and before its recent
+  moves, so the lr controller sees the masked step): no element of a `keel5` step climbs its gradient, with the gauge
+  on or off. That share is logged every 250 steps too. It runs Automagic 5's unfused step.
 - **Noise bands** (`keel_bands` 8, `keel_pair_sigma` on, `keel_band_weights`): gradient power varies a lot with the
   noise level (Min-SNR; *Addressing Negative Transfer in Diffusion Models*; EDM2's learned per-level weights), and
   one second moment per weight is set by the loudest band, usually not the one where the face forms (sigma 0.2 to
@@ -2881,7 +2887,8 @@ longer guarantees the sign of the final update. The measurements below were take
   moves it to the weights that scored (the weight average when `lora_ema` is on), and after more than
   `keel_lookahead_grace` probes without a gain the weights are pulled `keel_lookahead_pullback` of the way back toward
   the anchor (the average too) and every Automagic lr mirror is multiplied by `keel_lookahead_lr`; the second moments
-  and sign histories stay. Set `keel_lookahead_lr_to` above 0 to set every lr mirror to that absolute rate at each pull
+  and sign histories stay (on Automagic 5, since 4.160.0, its record of recent moves shrinks with the pull and its
+  bf16 rounding remainder is dropped, since both describe the weights before it). Set `keel_lookahead_lr_to` above 0 to set every lr mirror to that absolute rate at each pull
   instead of multiplying (clamped to `[automagic_min_lr, automagic_max_lr]`; must be below `automagic_max_lr`, and may
   be below `learning_rate`). Turn `keel_lookahead_lock` on so each pull also lowers every group's `max_lr` ceiling to
   the pulled rate for the rest of the run (persisted across a resume), preventing Keel from climbing back to the

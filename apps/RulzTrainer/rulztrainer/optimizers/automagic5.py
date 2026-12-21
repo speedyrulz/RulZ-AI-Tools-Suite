@@ -8,12 +8,20 @@ upstream: the notes go to the log instead of stdout; the step takes the two gain
 (update_gain and _element_gain, which Keel 5 sets: optimizers/keel.py), and a step with either gain set runs the
 unfused PyTorch path, as the fused Triton kernels apply neither. With neither set the step is upstream's.
 
+Since 4.160.0 the unfused path draws its stochastic rounding (the int8 recent moves, the bf16 Kahan remainder, a
+low-precision weight's write-back) from a generator of its own, seeded from `seed` (the run's seed; default
+torch.initial_seed()), not from PyTorch's global random stream: an Automagic 5 run then leaves the trainer's own
+random draws (timesteps, noise) exactly where any other optimizer's run with the same seed has them, so optimizer
+races compare like with like. The fused Triton kernels already used a counter of their own. A subclass may also
+mask the final update against the gradient's sign (_sign_mask, Keel 5's cautious mask); that step runs unfused.
+
 As upstream, a tensor of 2 or more dimensions is factored as shape[0] rows x everything else: an OFT or BOFT stack of
 b x b blocks (lora.mark_block_stack) gets one row and one column statistic for the whole stack, not one per block as
 under Automagic 3.
 """
 
 import logging
+from typing import Optional
 
 import torch
 
@@ -582,6 +590,7 @@ class Automagic5(Automagic3):
         auto_pools: bool = True,
         fused: bool = True,
         use_triton: bool = True,
+        seed: Optional[int] = None,
     ):
         if not 0.0 <= move_decay < 1.0:
             raise ValueError(f"move_decay ({move_decay}) must be in [0, 1)")
@@ -602,6 +611,9 @@ class Automagic5(Automagic3):
         self.auto_pools = bool(auto_pools)
         self.use_triton = bool(use_triton) and _HAS_TRITON
         self._rng_counter = 1
+        # The unfused path's own random stream (RulzTrainer): never the global one (module docstring)
+        self._seed = (int(seed) if seed is not None else torch.initial_seed()) & 0x7FFFFFFFFFFF
+        self._gens: dict = {}
         super().__init__(
             params,
             lr=lr,
@@ -614,6 +626,43 @@ class Automagic5(Automagic3):
         )
 
     # ------------------------------------------------------------------ utils
+
+    def _gen(self, device: torch.device, step: int) -> torch.Generator:
+        """The unfused path's generator on `device`, made on first use and seeded from the seed, the device and the
+        step it was made at (so a resumed run does not replay the rounding of the run's first steps)."""
+        device = torch.device(device)
+        g = self._gens.get(device)
+        if g is None:
+            g = torch.Generator(device=device)
+            idx = device.index if device.index is not None else 0
+            g.manual_seed((self._seed * 1_000_003 + int(step) * 7_919 + idx) & 0x7FFFFFFFFFFFFFFF)
+            self._gens[device] = g
+        return g
+
+    def _sign_mask(self, p: torch.Tensor) -> bool:
+        """Whether to zero the elements of p's final update whose sign disagrees with p.grad's (a subclass's switch:
+        Keel 5's cautious mask). Off here, so the step is upstream's."""
+        return False
+
+    def _note_sign_mask(self, kept: torch.Tensor, seen: torch.Tensor) -> None:
+        """The mask's counts for one tensor (elements kept, elements with a gradient), for a subclass's log."""
+
+    @staticmethod
+    def _sr_copy_(dst: torch.Tensor, src_fp32: torch.Tensor, g: torch.Generator) -> None:
+        """Automagic 3's _stochastic_copy_ with the noise from `g` (src_fp32 is mutated)."""
+        if dst.dtype in (torch.bfloat16, torch.float16):
+            drop = 16 if dst.dtype == torch.bfloat16 else 13
+            as_int = src_fp32.view(torch.int32)
+            as_int.add_(torch.randint(0, 1 << drop, as_int.shape, device=as_int.device, dtype=torch.int32,
+                                      generator=g))
+            as_int.bitwise_and_(-(1 << drop))
+            dst.copy_(src_fp32)
+            return
+        finfo = torch.finfo(dst.dtype)
+        absv = src_fp32.abs().clamp_(min=finfo.tiny)
+        ulp = torch.exp2(torch.floor(torch.log2(absv))).mul_(finfo.eps)
+        noise = torch.rand(src_fp32.shape, device=src_fp32.device, dtype=src_fp32.dtype, generator=g)
+        dst.copy_(src_fp32.add_(noise.sub_(0.5).mul_(ulp)).to(dst.dtype))
 
     def _next_seed(self) -> int:
         self._rng_counter = (self._rng_counter + 1) & 0x7FFFFFFF
@@ -752,12 +801,15 @@ class Automagic5(Automagic3):
 
     @staticmethod
     def _quantize_int8_sr_(
-        dst_i8: torch.Tensor, scale_t: torch.Tensor, src_fp32: torch.Tensor
+        dst_i8: torch.Tensor, scale_t: torch.Tensor, src_fp32: torch.Tensor,
+        generator: Optional[torch.Generator] = None,
     ) -> None:
         # Unbiased stochastic rounding into symmetric int8; mutates src_fp32 in place
         scale = src_fp32.abs().max().clamp(min=1e-12) / 127.0
         scale_t.copy_(scale)
-        src_fp32.div_(scale).add_(torch.rand_like(src_fp32)).floor_().clamp_(
+        noise = (torch.rand(src_fp32.shape, device=src_fp32.device, dtype=src_fp32.dtype, generator=generator)
+                 if generator is not None else torch.rand_like(src_fp32))
+        src_fp32.div_(scale).add_(noise).floor_().clamp_(
             -127.0, 127.0
         )
         dst_i8.copy_(src_fp32.to(torch.int8))
@@ -1011,6 +1063,7 @@ class Automagic5(Automagic3):
         if (
             gain is None
             and update_gain is None
+            and not self._sign_mask(p)
             and self.use_triton
             and p.is_cuda
             and p.is_contiguous()
@@ -1106,13 +1159,20 @@ class Automagic5(Automagic3):
             v = state["exp_avg_sq"].mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
             update = grad.mul_(v.add(eps).rsqrt_())
 
+        if self._sign_mask(p):  # (a subclass's cautious mask on the final direction, before the unit-RMS scaling)
+            ref = p.grad
+            keep = (update * ref.to(torch.float32)) > 0.0
+            update.mul_(keep)
+            self._note_sign_mask(keep.sum(), (ref != 0).sum())
+
         u_rms = self._rms(update).clamp(min=1e-30)
         update.mul_(has_grad / u_rms)
         if gain is not None:  # before recent_move, so the lr controller sees the gated update
             update.mul_(gain)
 
         recent_move.mul_(self.move_decay).add_(update, alpha=1.0 - self.move_decay)
-        self._quantize_int8_sr_(state["recent_move"], state["move_scale"], recent_move)
+        g = self._gen(p.device, step)
+        self._quantize_int8_sr_(state["recent_move"], state["move_scale"], recent_move, g)
         if update_gain is not None:  # after recent_move: a step size only, as Automagic 3 applies it after the vote
             update.mul_(update_gain)
 
@@ -1146,14 +1206,14 @@ class Automagic5(Automagic3):
                 rem.copy_((bits - bf16_bits).to(torch.int16))
             elif self.kahan_bits == 8:
                 rnd = torch.randint(
-                    0, 256, bits.shape, device=bits.device, dtype=torch.int32
+                    0, 256, bits.shape, device=bits.device, dtype=torch.int32, generator=g
                 )
                 bits_24 = (bits + rnd) & (-256)
                 bf16_bits = (bits_24 + 0x8000) & (-65536)
                 rem.copy_(((bits_24 - bf16_bits) >> 8).to(torch.int8))
             else:
                 rnd = torch.randint(
-                    0, 4096, bits.shape, device=bits.device, dtype=torch.int32
+                    0, 4096, bits.shape, device=bits.device, dtype=torch.int32, generator=g
                 )
                 bits_20 = (bits + rnd) & (-4096)
                 bf16_bits = (bits_20 + 0x8000) & (-65536)
@@ -1167,7 +1227,7 @@ class Automagic5(Automagic3):
             if wd != 0.0:
                 update.add_(new_p_fp32, alpha=wd)
             new_p_fp32.addcmul_(update, lr_t, value=-1.0)
-            self._stochastic_copy_(p, new_p_fp32)
+            self._sr_copy_(p, new_p_fp32, g)
 
         p.grad = None
 

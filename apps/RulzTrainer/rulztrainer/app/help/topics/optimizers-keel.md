@@ -52,7 +52,7 @@ summary: 'Keel is Automagic with extra machinery for character LoRAs: gauge prec
 
 None of the four has run on a real model: race them against `adamw8bit` before relying on them.
 
-On Automagic 5 two of the extras do less: it divides each tensor's gradient by its own size first, so the noise bands' scaling only matters between the micro-batches of one step, and its step is not sign-preserving, so the cautious mask no longer guarantees the final update's sign. The band weights, the consensus gate, the lookahead and the face gain act as on Automagic 3.
+On Automagic 5 two of the extras do less: it divides each tensor's gradient by its own size first, so the noise bands' scaling only matters between the micro-batches of one step, and its step is not sign-preserving, so since 4.160.0 the cautious mask also runs on Automagic 5's final step: no element steps against its gradient. The band weights, the consensus gate, the lookahead and the face gain act as on Automagic 3; a lookahead pull also shrinks Automagic 5's record of recent moves with it.
 
 LoKr, OFT and BOFT have no LoRA pairs, so there the gauge preconditioner has nothing to do. The same holds for LoHa, GLoRA and HRA. In a combined adapter, the LoRA part gets the pair rules.
 
