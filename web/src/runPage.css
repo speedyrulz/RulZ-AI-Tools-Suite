@@ -127,16 +127,17 @@
 .rp-mini { display: inline-block; width: 40px; height: 4px; border-radius: var(--radius-full); background: var(--track); overflow: hidden; }
 .rp-mini > i { display: block; height: 100%; background: var(--text); }
 
-/* newest pictures: the samples large, the probes with their score */
-.rp-newest { min-height: 0; }
-.rp-both { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-5); align-items: start; min-height: 0; }
-.rp-both > .rp-grp:only-child { grid-column: 1 / -1; }
-.rp-grp { min-width: 0; }
+/* newest pictures: a card for the samples (large) and a card for the probes (with their score), each folding on its own */
+.rp-newest { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-4); align-items: start; min-height: 0; min-width: 0; }
+.rp-newest > .rp-card { min-width: 0; margin: 0; container-type: inline-size; }
+/* a narrow card keeps its head on one line: the step note goes first (the viewer's captions still name the step) */
+.rp-newest .rp-card__h { flex-wrap: nowrap; }
+.rp-newest .rp-card__h h2, .rp-newest .rp-card__h .rz-btn, .rp-newest .rp-card__h .rp-small { flex: none; white-space: nowrap; }
+@container (max-width: 400px) { .rp-newest .rp-card__h .rp-small { display: none; } }
 .rp-grplabel { margin: 0 0 var(--space-2); font: var(--text-ui); color: var(--muted); }
 .rp-pics { display: grid; gap: var(--space-2\.5); }
 .rp-samples { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .rp-probes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.rp-both > .rp-grp:only-child .rp-pics { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 .rp-pic { position: relative; display: block; width: 100%; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--media-bg); overflow: hidden; cursor: pointer; aspect-ratio: 1 / 1; }
 /* the whole picture, never a crop: a picture that is not square gets bars of the tile's own colour */
 .rp-pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -167,7 +168,7 @@
   .rp-ov { display: grid; grid-template-columns: minmax(0, 1fr) clamp(440px, 30%, 760px); grid-template-rows: repeat(6, auto) minmax(0, 1fr); gap: 0 var(--space-4); align-items: start; }
   .rp-ov > * { grid-column: 1; margin-bottom: var(--space-4); }
   .rp-ov > .rp-newest { grid-column: 2; grid-row: 1 / -1; margin-bottom: 0; }
-  .rp-both { grid-template-columns: minmax(0, 1fr); }
+  .rp-newest { grid-template-columns: minmax(0, 1fr); }
 }
 /* a page narrower than 1200 px (a window below 1456 px): the band's two halves stack, and the numbers take as many
    columns as fit, so that a number is never broken in two */
@@ -205,9 +206,8 @@
   .rp-num dd { font: var(--text-comfortable-card-title); font-weight: 700; }
   .rp-race { flex-direction: column; align-items: stretch; }
   .rp-race__notebox { flex: none; }
-  .rp-both { display: block; }
-  .rp-both > .rp-grp + .rp-grp { margin-top: var(--space-3); }
-  .rp-samples, .rp-probes, .rp-both > .rp-grp:only-child .rp-pics { display: flex; overflow-x: auto; gap: var(--space-2); padding-bottom: 2px; }
+  .rp-newest { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+  .rp-samples, .rp-probes { display: flex; overflow-x: auto; gap: var(--space-2); padding-bottom: 2px; }
   .rp-pic { flex: 0 0 132px; width: 132px; }
   .rp-charts .rp-chart, .rp-charts .rp-empty { height: 240px; min-height: 240px; }
   .rp-view__stage { padding: var(--space-3) var(--space-2); }
