@@ -43,6 +43,84 @@ export interface RemoteModelDef {
   createdAt: number
   /** Hugging Face sources only; read over HTTP from the first bytes of the file, absent until known (or when it cannot be read). */
   arch?: RemoteModelArch
+  /** The engine that runs it; absent = llama-server. Follows from the source (a `.ninfer` file), never set on its own. */
+  engine?: 'ninfer'
+}
+
+// ---------- NInfer (docs/ninfer-rental-plan.md) ----------
+
+export type RemoteEngine = 'llama' | 'ninfer'
+
+/** A NInfer model the app knows how to run: where it is and what it needs. NInfer's own files are not GGUFs and say none of this. */
+export interface NinferArtifact {
+  repo: string
+  /** The entry file; NInfer models made of several parts are not supported yet. */
+  file: string
+  name: string
+  sizeBytes: number
+  sha256: string
+  /** The GPU NInfer was built for, as vast.ai names it. */
+  gpuName: string
+  /** Lowest `cuda_max_good` (driver's CUDA version) an offer may have. */
+  minCuda: number
+  /** VRAM an offer needs. Not from the file size: part of the file (Qwen4's PLE table) stays in system RAM. */
+  minVramGb: number
+  /** System RAM an offer needs, in GB. */
+  minRamGb: number
+  /** NInfer's speculative backend for this model (`--spec`) and its proposal head. */
+  spec: 'mtp' | 'dflash' | 'dflash2' | 'dspark'
+  proposalHead: 'full' | 'optimized'
+  draftTokens: number
+  vision: boolean
+  /** The longest context the model takes (NInfer's per-request limit can be set lower). */
+  maxContext: number
+}
+
+/** The NInfer models the app offers. Qwen4-35B-A3B first (owner, 2026-12-21); measured in the plan's section 2.1. */
+export const NINFER_ARTIFACTS: readonly NinferArtifact[] = [
+  {
+    repo: 'neroued/Qwen4-35B-A3B-NInfer',
+    file: 'qwen4_35b_a3b.ninfer',
+    name: 'Qwen4-35B-A3B (NInfer)',
+    sizeBytes: 34_205_684_228,
+    sha256: '7bc003cc38e087cd948caba1e297236577c14c076fbd853503aee3589530c072',
+    gpuName: 'RTX 5090',
+    minCuda: 13.1,
+    minVramGb: 30,
+    minRamGb: 28,
+    spec: 'dflash2',
+    proposalHead: 'full',
+    draftTokens: 7,
+    vision: true,
+    maxContext: 262144
+  }
+]
+
+export const NINFER_FILE = /\.ninfer$/i
+
+/** The engine a source needs: a Hugging Face `.ninfer` file runs on NInfer, everything else on llama-server. */
+export function engineOfSource(src: RemoteModelSource): RemoteEngine {
+  return src.kind === 'hf' && NINFER_FILE.test(src.file.trim()) ? 'ninfer' : 'llama'
+}
+
+/** The known NInfer model a source names, if it is one. */
+export function ninferArtifactOf(src: RemoteModelSource): NinferArtifact | undefined {
+  if (src.kind !== 'hf' || src.bucket) return undefined
+  const repo = src.repo.trim().toLowerCase()
+  const file = src.file.trim()
+  return NINFER_ARTIFACTS.find((a) => a.repo.toLowerCase() === repo && a.file === file)
+}
+
+/** Why a `.ninfer` source cannot be used, or null when it can (or is not a NInfer source). */
+export function ninferSourceProblem(src: RemoteModelSource): string | null {
+  if (engineOfSource(src) !== 'ninfer' || src.kind !== 'hf') return null
+  if (src.mmproj.trim()) return 'A NInfer model has its vision part inside the .ninfer file. Leave the projector empty.'
+  if (!ninferArtifactOf(src)) {
+    const known = NINFER_ARTIFACTS.map((a) => `${a.file} from ${a.repo}`).join(', ')
+    return `This NInfer model is not supported yet. Supported: ${known}.`
+  }
+  if (src.revision.trim() && src.revision.trim() !== 'main') return 'NInfer models are used from the main revision only.'
+  return null
 }
 
 // ---------- Offers ----------
@@ -64,6 +142,8 @@ export interface OfferFilter {
   minInetDownMbps: number
   /** Which offers vast.ai puts first: it returns at most 64 of the matches, a different selection on every search. */
   sort: OfferSort
+  /** Set when searching for a NInfer model: only its GPU, with a new enough driver (NINFER_ARTIFACTS). */
+  ninfer?: { gpuName: string; minCuda: number; minRamGb: number }
 }
 
 export const DEFAULT_OFFER_FILTER: OfferFilter = {

@@ -235,9 +235,28 @@ Multi-part artifacts and the 3.7 items come after.
   (and the stub driver, which the package never carries).
 - On main, the release `ninfer-engine-<first 12 of the commit>` is published once per commit as a prerelease (never
   latest), with the tarball and its `.sha256`. It is not tied to an LLM Suite version.
-- **For step 3:** the build needs Ubuntu 24.04's glibc (2.39). The app's default rental image,
+- First CI build (2026-12-21): 33 minutes on a hosted runner, a 581 MB package with 150 libraries, needing glibc 2.38 or
+  newer; all three programs start on a plain Ubuntu 24.04.
+- **For step 3:** the build needs glibc 2.38 or newer (Ubuntu 24.04 has 2.39; 22.04 has 2.35). The app's default rental image,
   `vastai/base-image:@vastai-automatic-tag`, may be older; the install step must compare `ldd --version` with
   `glibc_min` and either refuse with a sentence or rent NInfer models with a 24.04 image.
+
+### 5.2 Step 2 as built
+
+- `RemoteModelDef.engine` is `'ninfer'` when the source is a Hugging Face `.ninfer` file; it follows from the source and is
+  never taken from the caller. `ModelEntry.remoteEngine` carries it to the lists and the load path.
+- `NINFER_ARTIFACTS` (`src/shared/remote.ts`) lists the NInfer models the app accepts, now only Qwen4-35B-A3B: repo, file,
+  size, sha256, GPU, driver, VRAM and RAM needs, speculative backend. Any other `.ninfer` file, a projector beside one, or a
+  revision other than main is refused with a sentence (window and main process alike).
+- A NInfer model has no architecture read (not a GGUF), lists with the table's size, and needs one file whose size and
+  sha256 are known up front, so the download is checked without asking Hugging Face first.
+- Rent dialog: choosing a NInfer model sets the search to one RTX 5090, a CUDA 13.1 driver, 30 GB VRAM and 28 GB RAM
+  (`OfferFilter.ninfer`), and shows those fields as set. VRAM is not worked out from the 34 GB file, whose PLE table stays
+  in system RAM. The same filter is used for the price check at rent time.
+- Add-model dialog: a third source, "A NInfer model", with the supported models and what to expect (speed, quality, GPU).
+- Loading one is refused with a sentence before any ssh, and `buildRemoteArgs` refuses it too, so llama-server is never
+  handed a `.ninfer` file. Step 3 replaces that refusal.
+- Tests: `tests/remote-ninfer.test.ts`.
 
 ## 6. Risks
 

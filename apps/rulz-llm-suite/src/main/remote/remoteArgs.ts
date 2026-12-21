@@ -64,6 +64,10 @@ export function extraArgsProblem(text: string): string | undefined {
  * instance).
  */
 export function buildRemoteArgs({ model, config, port, alias, paths, draft, gpus }: RemoteArgsInput): string[] {
+  if (model.remoteEngine === 'ninfer') {
+    // Until NInfer can be started (docs/ninfer-rental-plan.md, step 3), llama-server must never be handed its file.
+    throw new Error('This model runs on NInfer, which this version of LLM Suite can set up on a rental but cannot load yet.')
+  }
   if (config.chatTemplateFile.trim()) {
     throw new Error('A chat template file on this PC cannot be used on a rental. Clear it in the load settings (the model\'s own template is used) or put the template text in the model.')
   }

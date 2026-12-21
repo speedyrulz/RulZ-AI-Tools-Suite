@@ -2,7 +2,7 @@
 // turned into the list of files a rental needs.
 import { statSync } from 'node:fs'
 import { basename } from 'node:path'
-import { isRemoteModelId, REMOTE_MODEL_PREFIX, REMOTE_SLUG, type RemoteModelArch, type RemoteModelDef, type RemoteModelSource } from '@shared/remote'
+import { engineOfSource, isRemoteModelId, ninferArtifactOf, ninferSourceProblem, NINFER_FILE, REMOTE_MODEL_PREFIX, REMOTE_SLUG, type RemoteModelArch, type RemoteModelDef, type RemoteModelSource } from '@shared/remote'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { FILE_NAME_RE } from './ssh'
@@ -15,7 +15,7 @@ export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9.
 export const REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/
 
 /** A path inside a repo: no empty, `.` or `..` parts, no backslash or control characters. Returns it without a leading slash. */
-function cleanRepoPath(raw: unknown, what: string, required: boolean): string {
+function cleanRepoPath(raw: unknown, what: string, required: boolean, ninfer = false): string {
   const s = typeof raw === 'string' ? raw.trim().replace(/^\/+/, '') : ''
   if (!s) {
     if (required) throw new Error(`${what} is empty.`)
@@ -25,7 +25,7 @@ function cleanRepoPath(raw: unknown, what: string, required: boolean): string {
   if (/[\\\u0000-\u001f]/.test(s)) throw new Error(`${what} has characters that are not allowed.`)
   const parts = s.split('/')
   if (parts.some((p) => !p || p === '.' || p === '..')) throw new Error(`${what} must not contain empty parts or "..".`)
-  if (!/\.gguf$/i.test(s)) throw new Error(`${what} must be a .gguf file.`)
+  if (!/\.gguf$/i.test(s) && !(ninfer && NINFER_FILE.test(s))) throw new Error(ninfer ? `${what} must be a .gguf or .ninfer file.` : `${what} must be a .gguf file.`)
   return s
 }
 
@@ -42,14 +42,17 @@ export function validateSource(raw: unknown): RemoteModelSource {
     if (!REPO_RE.test(repo) || repo.includes('..')) throw new Error('The repository must look like owner/name.')
     const revision = typeof r.revision === 'string' && r.revision.trim() ? r.revision.trim() : 'main'
     if (!REVISION_RE.test(revision) || revision.includes('..')) throw new Error('The revision is not valid.')
-    return {
+    const src: RemoteModelSource = {
       kind: 'hf',
       repo,
       bucket: r.bucket === true,
       revision,
-      file: cleanRepoPath(r.file, 'The file', true),
+      file: cleanRepoPath(r.file, 'The file', true, true),
       mmproj: cleanRepoPath(r.mmproj, 'The projector file', false)
     }
+    const problem = ninferSourceProblem(src)
+    if (problem) throw new Error(problem)
+    return src
   }
   throw new Error('The model source must be a library model or a Hugging Face file.')
 }
@@ -152,6 +155,8 @@ export class RemoteModelStore {
       id = REMOTE_MODEL_PREFIX + makeSlug(name, taken)
     }
     const when = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : createdAt
+    // A NInfer file is not a GGUF: there is no architecture to read from it.
+    if (engineOfSource(source) === 'ninfer') return { id, name, source, createdAt: when, engine: 'ninfer' }
     const arch = source.kind === 'hf' ? cleanArch(r.arch) : undefined
     return arch ? { id, name, source, createdAt: when, arch } : { id, name, source, createdAt: when }
   }
@@ -183,7 +188,7 @@ export class RemoteModelStore {
     await this.load()
     const existing = this.defs.find((d) => d.id === id)
     const clean = cleanArch(arch)
-    if (!existing || !clean || existing.source.kind !== 'hf' || archSourceKey(existing.source) !== key) return false
+    if (!existing || !clean || existing.source.kind !== 'hf' || existing.engine === 'ninfer' || archSourceKey(existing.source) !== key) return false
     const next = this.defs.map((d) => (d === existing ? { ...d, arch: clean } : d))
     await this.persist(next)
     this.defs = next
@@ -223,6 +228,11 @@ export function toModelEntry(def: RemoteModelDef, getModel: (id: string) => Mode
     info: null,
     modifiedAt: def.createdAt,
     remote: true
+  }
+  const artifact = ninferArtifactOf(def.source)
+  if (def.source.kind === 'hf' && artifact) {
+    // NInfer: one file with everything (vision included); its size is known from the table, not read.
+    return { ...base, path: `hf:${def.source.repo}/${def.source.file}`, sizeBytes: artifact.sizeBytes, remoteEngine: 'ninfer' }
   }
   if (def.source.kind === 'hf') {
     // The projector is listed (size unknown) so that --mmproj is passed and the model shows as a vision model. Nothing on
@@ -372,6 +382,12 @@ function buildFileList(def: RemoteModelDef, deps: FileListDeps, configs: (LoadCo
   const src = def.source
   let draftSource: ModelEntry | null = null
   if (src.kind === 'hf') {
+    const artifact = ninferArtifactOf(src)
+    if (artifact) {
+      // Size and sha256 are known, so the download is checked against them.
+      files.push({ role: 'main', name: uniqueName(artifact.file.slice(artifact.file.lastIndexOf('/') + 1), 'main'), localPath: null, url: hfUrl(src, src.file), size: artifact.sizeBytes, sha256: artifact.sha256 })
+      return files
+    }
     for (const f of expandShards(src.file)) files.push({ role: 'main', name: uniqueName(f.slice(f.lastIndexOf('/') + 1), 'main'), localPath: null, url: hfUrl(src, f), size: null, sha256: null })
     if (src.mmproj) files.push({ role: 'mmproj', name: uniqueName(src.mmproj.slice(src.mmproj.lastIndexOf('/') + 1), 'mmproj'), localPath: null, url: hfUrl(src, src.mmproj), size: null, sha256: null })
   } else {
