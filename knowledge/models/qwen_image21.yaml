@@ -38,7 +38,7 @@ facts:
   - text: "Close portraits learn first; medium and full-body views lag, especially with a new pose, and a pose change sheds likeness even when the head angle matches. Seventeen synthetic images were not enough for body identity."
     confidence: CONF
     sources: [qa_body_2026_09]
-  - text: "Our own runs (a fine-tuned Qwen-Image 2.1, small fictional set, rank 32, 0.25 MP, 2,000 steps, a rented 32 GB card): AdamW LoRA reached a combined likeness of 28; Muon tied it at twice the step time; Keel reached 44.7 (lr at its 1e-3 ceiling by step 500, one run); OFT at lr 1e-4 overtrained (copy score 0.61-0.64 by step 200, face likeness below the untrained model's late), while OFT with AdamW 8-bit at 5e-5 held the face and was the only run that kept full-body framing (second to Keel on likeness, one run each). Every row lost body framing, drifting from waist-up to portraits between steps 1,000 and 1,600."
+  - text: "Our own runs (a fine-tuned Qwen-Image 2.1, small fictional set, rank 32, 0.25 MP, 2,000 steps, a rented 32 GB card): AdamW LoRA reached a combined likeness of 28; Muon tied it at twice the step time; the first Keel (on Automagic 4, removed in 4.159.0) reached 44.7 (lr at its 1e-3 ceiling by step 500, one run); OFT at lr 1e-4 overtrained (copy score 0.61-0.64 by step 200, face likeness below the untrained model's late), while OFT with AdamW 8-bit at 5e-5 held the face and was the only run that kept full-body framing (second to Keel on likeness, one run each). Every row lost body framing, drifting from waist-up to portraits between steps 1,000 and 1,600."
     confidence: MEAS
     sources: [meas_qwen_optim_2026_11, meas_region_2026_11]
   - text: "Measured on that fine-tune over nine runs: held-out photos peaked at 35-50% of the run (steps 700-950 of 2,000) while training pictures kept improving; the sweeps repeat across seeds (sd 0.2-0.7 points) but the probes do not (a combined probe read 48.5, 47.6, 49.5 and 63.9 on four seeds); a fixed face-3 / background-0.3 weighting memorised more and lost framing sooner; steering by region did nothing; half the learning rate (5e-5) halved the train-to-held-out gap (+8 against +14-16) and lost no likeness."
@@ -220,7 +220,7 @@ adjust:
     set:
       learning_rate: {value: 1.0e-4, why: "A lower rate peaks later and flatter and halved the train-to-held-out gap in our runs (5e-5 on a fine-tune); 1e-4 is the web recipe and the 'Standard' preset's low end.", confidence: DISP, sources: [meas_region_2026_11, web_note_sepiablue_2026_09, web_fizgig_qwen_2026_09]}
       probe_seeds: {value: 6, why: "More probe seeds make the best checkpoint reliable.", confidence: MEAS, sources: [meas_region_2026_11]}
-    note: "For the closest likeness also test sigmoid LoKr factor 4-8 and Keel (see the flaw lists): both gave strong results in single runs."
+    note: "For the closest likeness also test sigmoid LoKr factor 4-8, and Keel5 (see the flaw lists): both gave strong results in single runs, but the Keel result was on the first Keel, removed in 4.159.0, and Keel5 is unmeasured."
   - id: focus_face
     when: {focus: face}
     set:
@@ -278,7 +278,7 @@ flaws:
         confidence: REP
         sources: [qa_optimizer_2026_09]
       - set: {network_type: {value: oft}, optimizer: {value: adamw8bit}, learning_rate: {value: 5.0e-5}}
-        why: "OFT with AdamW 8-bit at 5e-5 held the face (ArcFace about 71 against about 60 at 1e-4) and kept body framing; second to Keel on likeness, one run, on a fine-tune. At 1e-4 OFT overtrained."
+        why: "OFT with AdamW 8-bit at 5e-5 held the face (ArcFace about 71 against about 60 at 1e-4) and kept body framing; second to the first Keel on likeness, one run, on a fine-tune. At 1e-4 OFT overtrained."
         confidence: MEAS
         sources: [meas_qwen_optim_2026_11]
       - action: "Upscale or restore old sources to about 2 MP first; poor or old datasets tank quality from the first checkpoint."
@@ -290,9 +290,9 @@ flaws:
       - "rate too low or automagic collapsed"
       - "a large or hard set"
     fixes:
-      - set: {optimizer: {value: keel}, automagic_min_lr: {value: 1.0e-8}}
-        why: "Keel was the best Qwen-Image 2.1 row (combined 44.7 against 28.0 for AdamW LoRA; lr at its 1e-3 ceiling by step 500; loss on watched pictures -44% against -15-17%) in one run; its Krea 2 body gain did not repeat. The runs used the old 1e-8 floor, so that is set; no second seed yet."
-        confidence: MEAS
+      - set: {optimizer: {value: keel5}}
+        why: "Unmeasured. The first Keel was the best Qwen-Image 2.1 row (combined 44.7 against 28.0 for AdamW LoRA; lr at its 1e-3 ceiling by step 500; loss on watched pictures -44% against -15-17%) in one run; its Krea 2 body gain did not repeat. RulZ AI Trainer removed that Keel with Automagic 4 in 4.159.0; Keel5 runs the same mechanisms on Automagic 5 and has never run on a real model, so race it against adamw8bit and automagic3. The old run used a 1e-8 floor; the default floor (2e-5) is left on. No second seed yet."
+        confidence: GUESS
         sources: [meas_qwen_optim_2026_11, meas_keel_2026_11]
       - set: {network_type: {value: lokr}, lokr_factor: {value: 4}, timestep_sampling: {value: logit_normal}}
         why: "LoKr factor 4 full rank with sigmoid gave near-perfect likeness for one user, and factor 8 was 30-40% faster than his previous setup on the same set (the community's other winning stack; RulZ AI Trainer's own tests found a LoRA faster)."
@@ -418,8 +418,8 @@ flaws:
         confidence: DOC
         sources: [doc_trainer_3_28]
 open_questions:
-  - "Optimizer: AdamW 1e-5, automagic 1e-4 with a floor, AdamW 2e-4 at rank 8 and Keel all reported likeness; nobody has raced them on one set. Our only Keel number is one run on a fine-tune."
-  - "Whether OFT at 5e-5 and Keel hold on a second seed, and whether they hold on plain Qwen-Image 2.1 rather than the fine-tune we ran."
+  - "Optimizer: AdamW 1e-5, automagic 1e-4 with a floor, AdamW 2e-4 at rank 8 and Keel all reported likeness; nobody has raced them on one set. Our only Keel number is one run of the first Keel (removed in 4.159.0) on a fine-tune; Keel5 has never run."
+  - "Whether OFT at 5e-5 and Keel5 hold on a second seed, and whether they hold on plain Qwen-Image 2.1 rather than the fine-tune we ran."
   - "The winning config of one user who calls 2.1 extremely trainable on a 120-image set was offered privately and is not in the evidence."
   - "Softness: whether the LoRA or the base causes it is unresolved; the turbo-at-low-strength test is the cheap check."
   - "A tiny mole or wrinkle was never learned by one user; other models learned the same mark, and no setting is known."

@@ -92,12 +92,12 @@ base:
     sources: [atk_ostris_h3i_2026_11, web_fizgig_2026_11, meas_h3image_2026_11]
   optimizer:
     value: adamw
-    why: "Both sides: AdamW at 1e-4 is what the measured run used (and what two other users ran for 800-1,000 steps), while one user got about 80% identity with automagic v3 at 3,000 steps and the Fizgig preset uses automagic v4 at 2.5e-4. Automagic v4 fried the sibling P-H3-Image model, so stay on v3 if you choose automagic."
+    why: "Both sides: AdamW at 1e-4 is what the measured run used (and what two other users ran for 800-1,000 steps), while one user got about 80% identity with automagic v3 at 3,000 steps and the Fizgig preset uses automagic v4 at 2.5e-4 (removed from RulZ AI Trainer in 4.159.0). Automagic v4 fried the sibling P-H3-Image model, so stay on v3 if you choose automagic."
     confidence: DISP
     sources: [meas_h3image_2026_11, atk_h3i_burn_2026_11, bano_h3i_2026_11, web_fizgig_2026_11]
     race_sides:
       - name: fizgig
-        why: "The Fizgig likeness preset: automagic v4 at 2.5e-4 with the max LR capped at 2.5e-4 (its 0.25 MP and clean-end schedule are not part of this row). RulZ AI Trainer removed automagic v4 in 4.159.0, so this row runs its replacement, automagic v5, as the Trainer's Fizgig button does. Automagic v4 fried the sibling P-H3-Image model."
+        why: "The Fizgig likeness preset: automagic v4 at 2.5e-4 with the max LR capped at 2.5e-4 (its 0.25 MP and clean-end schedule are not part of this row). RulZ AI Trainer removed automagic v4 in 4.159.0, so this row runs its replacement, automagic v5, as the Trainer's Fizgig button does. Unmeasured: Automagic 5 has never run on a real model. Automagic v4 fried the sibling P-H3-Image model."
         sources: [web_fizgig_2026_11]
         set:
           optimizer: {value: automagic5}
@@ -228,7 +228,7 @@ adjust:
     set:
       clean_share: {value: "16.67,75,33.33,75,50,75,75", why: "The Fizgig trainer's H3-Image likeness recipe: the share of steps on the cleanest noise level by epoch (16.67 climbing to 75); its author reports top-end likeness on three datasets. RulZ AI Trainer's own comparison (even vs 40%) was a tie, so this is untested here.", confidence: REP, sources: [web_fizgig_2026_11, meas_h3image_2026_11]}
       probe_seeds: {value: 6, why: "More probe seeds make the best checkpoint reliable.", confidence: MEAS, sources: [meas_krea_race_2026_11]}
-    note: "The Fizgig preset also uses automagic v4 at 2.5e-4 and 0.25 MP, which RulZ AI Trainer does not copy because automagic v4 fried a sibling model."
+    note: "The Fizgig preset also uses automagic v4 at 2.5e-4 and 0.25 MP, which RulZ AI Trainer removed in 4.159.0 because v4 fried a sibling model; the fizgig race row uses its replacement, Automagic 5, unmeasured."
   - id: focus_face
     when: {focus: face}
     set:
@@ -308,7 +308,7 @@ flaws:
     causes:
       - "overtraining (the model burns fast)"
       - "the sampler: effective evaluations above 6 overcook a 6-step model"
-      - "automagic v4 (fried the sibling P-H3-Image run)"
+      - "automagic v4 (fried the sibling P-H3-Image run; removed in 4.159.0, its Automagic 5 replacement is unmeasured)"
     fixes:
       - action: "First compare the checkpoint at fixed seeds with LCM at 4 vs 6 steps and er_sde with simple at 4-6, and try the custom 5-step sigmas; the crispy look at 6 steps is often the sampler, not the training."
         why: "Several users saw crispy skin and hair at nominal 6 steps with some samplers; one ran er_sde at 12."
@@ -373,7 +373,7 @@ flaws:
         sources: [atk_h3i_oom_2026_11]
   - symptom: nan_or_diverged
     causes:
-      - "automagic v4 (LR climbs, then noise)"
+      - "automagic v4 (LR climbs, then noise; removed in 4.159.0, its Automagic 5 replacement is unmeasured)"
     fixes:
       - set: {optimizer: {value: adamw}}
         why: "Automagic v4 fried a sibling model's run; use AdamW or automagic3."
