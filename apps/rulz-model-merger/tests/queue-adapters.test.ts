@@ -10,10 +10,17 @@ const GIB = 1024 ** 3
 
 interface Calls {
   scripts: string[]
+  /** Folders whose free space was asked on Windows. */
+  freeAsked: string[]
 }
 
-function make(over: Partial<Record<'merge' | 'lora' | 'extract' | 'quant' | 'grids', unknown>> = {}, opts: { free?: string; record?: boolean; readFile?: (p: string) => Promise<string> } = {}) {
-  const calls: Calls = { scripts: [] }
+const RULZ_BASE = 'C:\\Users\\j\\rulz-base'
+
+function make(
+  over: Partial<Record<'merge' | 'lora' | 'extract' | 'quant' | 'grids', unknown>> = {},
+  opts: { free?: string; outputFree?: number | null; record?: boolean; readFile?: (p: string) => Promise<string>; quantUnavailable?: string } = {}
+) {
+  const calls: Calls = { scripts: [], freeAsked: [] }
   const services = {
     merge: Object.assign(new EventEmitter(), { jobs: () => [], isBusy: () => false }, over.merge ?? {}),
     lora: Object.assign(new EventEmitter(), { jobs: () => [] }, over.lora ?? {}),
@@ -34,7 +41,12 @@ function make(over: Partial<Record<'merge' | 'lora' | 'extract' | 'quant' | 'gri
       }
     },
     settings: () => DEFAULT_SETTINGS.ownServer,
-    ownRecord: () => (opts.record === false ? null : { distro: 'Ubuntu', baseDir: '/home/j/rulz-base' }),
+    ownRecord: () => (opts.record === false ? null : { baseDir: RULZ_BASE }),
+    freeSpace: async (dir: string) => {
+      calls.freeAsked.push(dir)
+      return opts.outputFree ?? null
+    },
+    quantUnavailable: opts.quantUnavailable,
     readFile: opts.readFile
   }
   return { adapters: buildAdapters(services as unknown as AdapterServices), calls, services }
@@ -58,21 +70,22 @@ describe('merge adapter precheck', () => {
   })
 
   it('inspect problems are kept; the largest source against the free space of the output folder', async () => {
-    const m = make({ merge: { inspect: async () => check({ problems: ['A is not compatible with B.'] }) } }, { free: 'RULZ_AVAIL=1000\nRULZ_AVAIL=1000\n' })
+    const m = make({ merge: { inspect: async () => check({ problems: ['A is not compatible with B.'] }) } }, { outputFree: 1000 * 1024 })
     const r = await m.adapters.merge.precheck(mergeRecipe)
     expect(r.problems[0]).toBe('A is not compatible with B.')
     expect(r.problems[1]).toContain('needs about 5.0 GiB')
     // The folder asked is the own server's output folder.
-    expect(m.calls.scripts.some((s) => s.includes('/home/j/rulz-base/output'))).toBe(true)
+    expect(m.calls.freeAsked).toEqual([`${RULZ_BASE}\\output`])
   })
 
   it('unknown free space or an unknown size never blocks, and a server by URL has no folder to ask', async () => {
-    const unknownFree = make({ merge: { inspect: async () => check() } }, { free: '' })
+    const unknownFree = make({ merge: { inspect: async () => check() } }, { outputFree: null })
     expect((await unknownFree.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
-    const noSize = make({ merge: { inspect: async () => check({ a: info(null), b: info(null) }) } }, { free: 'RULZ_AVAIL=1\n' })
+    const noSize = make({ merge: { inspect: async () => check({ a: info(null), b: info(null) }) } }, { outputFree: 1 })
     expect((await noSize.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
-    const url = make({ merge: { inspect: async () => check() } }, { free: 'RULZ_AVAIL=1\n', record: false })
+    const url = make({ merge: { inspect: async () => check() } }, { outputFree: 1, record: false })
     expect((await url.adapters.merge.precheck(mergeRecipe)).problems).toEqual([])
+    expect(url.calls.freeAsked).toEqual([])
     expect(url.calls.scripts).toEqual([])
   })
 
@@ -200,5 +213,36 @@ describe('what counts as busy', () => {
     expect(heavyBusyWhat({ ...idle, quant: { isBusy: () => true } })).toBe('a quantize run')
     expect(heavyBusyWhat({ ...idle, grids: { isBusy: () => true } })).toBe('a sweep')
     expect(heavyBusyWhat({ ...idle, scores: { isBusy: () => true } })).toBe('the scores or a reference image')
+  })
+})
+
+describe('Quantize on Windows', () => {
+  const MSG = 'Quantize is not available on Windows yet (it needs WSL, which is no longer installed).'
+  it('quantize and mix-build jobs refuse with the message, before anything is asked of the quantizer', async () => {
+    let asked = 0
+    const quant = {
+      inspect: async () => {
+        asked++
+        return { problems: [] }
+      },
+      report: async () => {
+        asked++
+        return { meta: { source: 'x.safetensors' }, mixes: [] }
+      },
+      start: async () => {
+        asked++
+        return { id: 'q', status: 'running', error: null }
+      },
+      buildMix: async () => {
+        asked++
+        return { id: 'q', status: 'running', error: null }
+      }
+    }
+    const { adapters } = make({ quant }, { quantUnavailable: MSG })
+    expect(await adapters.quantize.precheck({ source: 'x.safetensors' })).toEqual({ problems: [MSG], memory: null })
+    expect(await adapters.quantMix.precheck({ reportId: 'r', mixId: 'm', outputName: 'o' })).toEqual({ problems: [MSG], memory: null })
+    await expect(adapters.quantize.start({ source: 'x.safetensors' })).rejects.toThrow(MSG)
+    await expect(adapters.quantMix.start({ reportId: 'r', mixId: 'm', outputName: 'o' })).rejects.toThrow(MSG)
+    expect(asked).toBe(0)
   })
 })

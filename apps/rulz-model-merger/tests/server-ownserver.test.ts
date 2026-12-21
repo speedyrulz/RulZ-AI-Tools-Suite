@@ -1,101 +1,74 @@
-import type { ChildProcess } from 'node:child_process'
-import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type OwnServerSettings, type ServerState } from '@shared/types'
-import { OwnServer } from '../src/main/server/ownServer'
-import type { WslResult, WslRunner } from '../src/main/server/wsl'
+import { deviceIsCard, OwnServer } from '../src/main/server/ownServer'
+import type { ServerRecord } from '../src/main/server/serverRecord'
+import { comfyCommandLine, FakeProcessTable, FakeServerProcess, MemServerFiles } from './fixtures/fakeServer'
 
 const PORT = 8288
-const MARK = 'RULZ_BASE=/b/comfy\nRULZ_PID=42\nRULZ_START=1000\n'
-const OUR_ARGV = ['main.py', '--base-directory', '/b/comfy', '--port', String(PORT), '--listen', '127.0.0.1']
-
-class FakeChild extends EventEmitter {
-  stdout = new EventEmitter()
-  stderr = new EventEmitter()
-  killed = false
-  constructor(private readonly stubborn = false) {
-    super()
-  }
-  kill(): boolean {
-    this.killed = true
-    if (!this.stubborn) this.exit(null)
-    return true
-  }
-  exit(code: number | null = 0): void {
-    this.emit('exit', code)
-    this.emit('close', code)
-  }
-  say(text: string): void {
-    this.stdout.emit('data', Buffer.from(text))
-  }
-}
+const BASE = 'C:\\b\\comfy'
+const OUR_ARGV = ['C:\\ai\\ComfyUI\\main.py', '--base-directory', BASE, '--port', String(PORT), '--listen', '127.0.0.1']
+const CREATED = '2026-12-20T10:00:00.0000000Z'
 
 interface Opts {
-  respond?: (script: string) => string | undefined
-  probe?: (n: number) => { argv: string[] } | null
+  probe?: (n: number) => { argv: string[]; devices?: string[] } | null
   settings?: Partial<OwnServerSettings>
   readyTimeoutMs?: number
-  recordWaitMs?: number
-  obeysInt?: boolean
-  obeysKill?: boolean
-  /** The first child ignores kill(), as a wsl.exe that hangs would. */
-  stubbornFirst?: boolean
+  /** Ctrl+C to a leftover server ends it. */
+  staleObeysCtrlC?: boolean
+  /** taskkill of a leftover server ends it. */
+  staleObeysKill?: boolean
 }
 
 function harness(opts: Opts = {}) {
-  const runs: Array<{ distro: string; script: string }> = []
-  const spawned: string[] = []
-  const children: FakeChild[] = []
-  const proc = { alive: false }
-  const live = { settings: { ...DEFAULT_SETTINGS.ownServer, stopTimeoutSec: 1, ...opts.settings } as OwnServerSettings }
+  const live = { settings: { ...DEFAULT_SETTINGS.ownServer, baseDir: BASE, stopTimeoutSec: 1, ...opts.settings } as OwnServerSettings }
+  const procs: FakeServerProcess[] = []
+  const table = new FakeProcessTable()
+  const files = new MemServerFiles()
+  const ctrlC: number[] = []
+  const killed: number[] = []
   let n = 0
-  const die = (): void => {
-    proc.alive = false
-    children[children.length - 1]?.exit(0)
-  }
-  const wsl: WslRunner = {
-    run: async (distro, script): Promise<WslResult> => {
-      runs.push({ distro, script })
-      const custom = opts.respond?.(script)
-      const out = ((): string => {
-        if (custom !== undefined) return custom
-        if (script.includes('echo RULZ_ALIVE')) return proc.alive ? 'RULZ_ALIVE\n' : ''
-        if (script.includes('kill -s INT')) {
-          if (opts.obeysInt ?? true) die()
-          return ''
-        }
-        if (script.includes('kill -s KILL')) {
-          if (opts.obeysKill ?? true) die()
-          return ''
-        }
-        return ''
-      })()
-      return { code: 0, stdout: out, stderr: '' }
-    },
-    spawn: (_d, script) => {
-      spawned.push(script)
-      const c = new FakeChild(opts.stubbornFirst === true && children.length === 0)
-      children.push(c)
-      return c as unknown as ChildProcess
-    }
-  }
   const server = new OwnServer({
-    wsl,
     settings: () => live.settings,
-    probe: async () => opts.probe?.(++n) ?? null,
-    readyTimeoutMs: opts.readyTimeoutMs,
-    recordWaitMs: opts.recordWaitMs
+    probe: async () => {
+      const r = opts.probe?.(++n) ?? null
+      return r ? { argv: r.argv, devices: r.devices ?? ['cpu'] } : null
+    },
+    startProcess: (launch) => {
+      const p = new FakeServerProcess(launch)
+      procs.push(p)
+      return p
+    },
+    queryProcess: table.query,
+    sendCtrlC: async (pid) => {
+      ctrlC.push(pid)
+      if (opts.staleObeysCtrlC ?? true) table.remove(pid)
+      return 0
+    },
+    killTree: async (pid) => {
+      killed.push(pid)
+      if (opts.staleObeysKill ?? true) table.remove(pid)
+      return true
+    },
+    files,
+    readyTimeoutMs: opts.readyTimeoutMs
   })
   const states: ServerState[] = []
   server.on('state', (s: ServerState) => states.push(s))
-  const child = (): FakeChild => children[children.length - 1]
-  /** The server process prints its markers and is alive. */
-  const boot = (text = MARK): void => {
-    proc.alive = true
-    child().say(text)
+  const proc = (): FakeServerProcess => procs[procs.length - 1]
+  /** winhost announces ComfyUI's process, and Windows lists it. */
+  const boot = (pid = 42, text = 'starting\n'): void => {
+    table.add(pid, CREATED, comfyCommandLine(BASE, PORT))
+    proc().announce(pid)
+    if (text) proc().say(text)
   }
-  const scriptsWith = (needle: string): string[] => runs.filter((r) => r.script.includes(needle)).map((r) => r.script)
-  return { server, runs, spawned, children, child, proc, live, states, boot, scriptsWith }
+  /** A server.json of an earlier session, and (optionally) its process still running. */
+  const leftover = (rec: Partial<ServerRecord> = {}, commandLine?: string | null): ServerRecord => {
+    const r: ServerRecord = { pid: 777, creationDate: '2026-12-19T08:00:00.0000000Z', port: PORT, baseDir: BASE, ...rec }
+    files.records.set(BASE, r)
+    if (commandLine !== null) table.add(r.pid, r.creationDate, commandLine ?? comfyCommandLine(r.baseDir, r.port))
+    return r
+  }
+  return { server, procs, proc, table, files, ctrlC, killed, live, states, boot, leftover }
 }
 
 const tick = async (ms: number): Promise<void> => {
@@ -115,7 +88,7 @@ describe('OwnServer start', () => {
     expect(h.server.state().status).toBe('stopped')
     const p = h.server.start(PORT)
     await tick(0)
-    h.boot('starting\n' + MARK)
+    h.boot()
     await tick(2000)
     const st = await p
     expect(st.status).toBe('running')
@@ -124,26 +97,46 @@ describe('OwnServer start', () => {
     expect(st.url).toBe('http://127.0.0.1:8288')
     expect(st.startedAt).not.toBeNull()
     expect(h.states.map((s) => s.status)).toEqual(['starting', 'starting', 'running'])
-    expect(h.spawned[0]).toContain('CUDA_DEVICE_ORDER=PCI_BUS_ID')
+    expect(h.proc().launch.env.CUDA_DEVICE_ORDER).toBe('PCI_BUS_ID')
+    expect(h.proc().launch.env.CUDA_VISIBLE_DEVICES).toBe('-1')
+    expect(h.proc().launch.args).toContain('--cpu')
     expect(h.server.logTail()).toContain('starting')
+    expect(h.server.record()).toEqual({ baseDir: BASE, pid: 42 })
     await expect(h.server.start(8289)).rejects.toThrow()
   })
 
-  it('finds the markers when they are split over chunks', async () => {
-    const h = harness({ probe: (n) => (n >= 2 ? { argv: OUR_ARGV } : null) })
+  it('writes server.json with the real pid and the creation date Windows reports for it', async () => {
+    const h = harness({ probe: () => ({ argv: OUR_ARGV }) })
     const p = h.server.start(PORT)
     await tick(0)
-    h.proc.alive = true
-    h.child().say('RULZ_BASE=/b/co')
-    h.child().say('mfy\nRULZ_P')
-    h.child().say('ID=12')
-    h.child().say('34\nRULZ_START=99\n')
-    await tick(1000)
+    h.boot(1234)
+    await tick(600)
     expect((await p).pid).toBe(1234)
+    expect(h.files.records.get(BASE)).toEqual({ pid: 1234, creationDate: CREATED, port: PORT, baseDir: BASE })
+    expect(h.files.prepared).toEqual([{ baseDir: BASE, yaml: null }])
+  })
+
+  it('writes the extra model paths file only when custom nodes are loaded', async () => {
+    const h = harness({ probe: () => ({ argv: OUR_ARGV }), settings: { loadCustomNodes: true } })
+    const p = h.server.start(PORT)
+    await tick(0)
+    h.boot()
+    await tick(600)
+    await p
+    expect(h.files.prepared[0].yaml).toContain("base_path: 'C:\\ai\\ComfyUI'")
+    expect(h.proc().launch.args).toContain(`${BASE}\\rulz_extra_model_paths.yaml`)
+  })
+
+  it('never starts on port 8188, which belongs to your own ComfyUI', async () => {
+    const h = harness({ probe: () => ({ argv: OUR_ARGV }) })
+    const st = await h.server.start(8188)
+    expect(st.status).toBe('error')
+    expect(st.error).toContain('Port 8188 belongs to your own ComfyUI')
+    expect(h.procs).toHaveLength(0)
   })
 
   it('does not accept a server that is not ours (different base directory)', async () => {
-    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory', '/other', '--port', String(PORT)] }) })
+    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory', 'C:\\other', '--port', String(PORT)] }) })
     const p = h.server.start(PORT)
     await tick(0)
     h.boot()
@@ -151,11 +144,11 @@ describe('OwnServer start', () => {
     const st = await p
     expect(st.status).toBe('error')
     expect(st.error).toContain('Another program is already answering on port 8288')
-    expect(h.scriptsWith('kill -s INT')).toHaveLength(1) // our own process was stopped again
+    expect(h.proc().stopCalls).toHaveLength(1) // our own process was stopped again
   })
 
   it('does not take a base directory that only starts like ours as ours', async () => {
-    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory', '/b/comfy-backup', '--port', String(PORT)] }) })
+    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory', 'C:\\b\\comfy-backup', '--port', String(PORT)] }) })
     const p = h.server.start(PORT)
     await tick(0)
     h.boot()
@@ -163,8 +156,17 @@ describe('OwnServer start', () => {
     expect((await p).error).toContain('Another program')
   })
 
+  it('takes the same base directory in another spelling as ours (case, slashes, trailing separator)', async () => {
+    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory', 'c:/B/Comfy/', '--port', String(PORT)] }) })
+    const p = h.server.start(PORT)
+    await tick(0)
+    h.boot()
+    await tick(600)
+    expect((await p).status).toBe('running')
+  })
+
   it('does not take a server on another port as ours', async () => {
-    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory', '/b/comfy', '--port', '9999'] }) })
+    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory', BASE, '--port', '9999'] }) })
     const p = h.server.start(PORT)
     await tick(0)
     h.boot()
@@ -173,7 +175,7 @@ describe('OwnServer start', () => {
   })
 
   it('accepts the --flag=value forms', async () => {
-    const h = harness({ probe: () => ({ argv: ['main.py', '--base-directory=/b/comfy', `--port=${PORT}`] }) })
+    const h = harness({ probe: () => ({ argv: ['main.py', `--base-directory=${BASE}`, `--port=${PORT}`] }) })
     const p = h.server.start(PORT)
     await tick(0)
     h.boot()
@@ -185,8 +187,8 @@ describe('OwnServer start', () => {
     const h = harness()
     const p = h.server.start(PORT)
     await tick(0)
-    h.child().stderr.emit('data', Buffer.from('Traceback\nImportError: boom\n'))
-    h.child().exit(1)
+    h.proc().sayErr('Traceback\nImportError: boom\n')
+    h.proc().exit(1)
     await tick(600)
     const st = await p
     expect(st.status).toBe('error')
@@ -196,13 +198,13 @@ describe('OwnServer start', () => {
     const p2 = h.server.start(PORT)
     await tick(0)
     expect(h.server.state().status).toBe('starting')
-    h.child().exit(1)
+    h.proc().exit(1)
     await tick(600)
     await p2
   })
 
-  it('gives up after the ready timeout, then stops the process with INT and KILL', async () => {
-    const h = harness({ readyTimeoutMs: 2000, obeysInt: false })
+  it('gives up after the ready timeout, then stops the process (Ctrl+C with the stop wait)', async () => {
+    const h = harness({ readyTimeoutMs: 2000 })
     const p = h.server.start(PORT)
     await tick(0)
     h.boot()
@@ -210,10 +212,8 @@ describe('OwnServer start', () => {
     const st = await p
     expect(st.status).toBe('error')
     expect(st.error).toContain('did not answer within 2 s')
-    const sigs = h.runs.map((r) => r.script).filter((s) => s.includes('kill -s'))
-    expect(sigs.map((s) => (s.includes('kill -s INT') ? 'INT' : 'KILL'))).toEqual(['INT', 'KILL'])
-    expect(sigs[0]).toContain("RULZ_ID_OK 42 '/b/comfy' '1000'")
-    expect(h.scriptsWith('rm -f')).toHaveLength(1)
+    expect(h.proc().stopCalls).toEqual([{ ctrlCTimeoutMs: 1000 }])
+    expect(h.files.removed).toEqual([{ baseDir: BASE, pid: 42 }])
   })
 
   it('turns an unexpected exit while running into an error', async () => {
@@ -223,14 +223,51 @@ describe('OwnServer start', () => {
     h.boot()
     await tick(600)
     await p
-    h.child().stderr.emit('data', Buffer.from('CUDA out of memory\n'))
-    h.child().exit(1)
+    h.proc().sayErr('CUDA out of memory\n')
+    h.proc().exit(1)
     const st = h.server.state()
     expect(st.status).toBe('error')
     expect(st.error).toContain('stopped unexpectedly')
     expect(st.error).toContain('CUDA out of memory')
-    h.proc.alive = false
     expect((await h.server.stop()).status).toBe('stopped')
+  })
+})
+
+describe('OwnServer GPU check', () => {
+  const gpu = { device: { kind: 'gpu' as const, index: 1, name: 'NVIDIA GeForce RTX 4060 Ti' } }
+
+  it('runs when ComfyUI uses the chosen card, started with --cuda-device and no inherited CUDA_VISIBLE_DEVICES', async () => {
+    const h = harness({ settings: gpu, probe: () => ({ argv: OUR_ARGV, devices: ['cuda:0 NVIDIA GeForce RTX 4060 Ti : cudaMallocAsync'] }) })
+    const p = h.server.start(PORT)
+    await tick(0)
+    h.boot()
+    await tick(600)
+    expect((await p).status).toBe('running')
+    const args = h.proc().launch.args
+    expect(args.slice(args.indexOf('--cuda-device'), args.indexOf('--cuda-device') + 2)).toEqual(['--cuda-device', '1'])
+    expect(args).not.toContain('--cpu')
+    expect('CUDA_VISIBLE_DEVICES' in h.proc().launch.env).toBe(false)
+  })
+
+  it('stops the server before anything loads when ComfyUI is on another card', async () => {
+    const h = harness({ settings: gpu, probe: () => ({ argv: OUR_ARGV, devices: ['cuda:0 NVIDIA GeForce RTX 5060 Ti : cudaMallocAsync'] }) })
+    const p = h.server.start(PORT)
+    await tick(0)
+    h.boot()
+    await tick(600)
+    const st = await p
+    expect(st.status).toBe('error')
+    expect(st.error).toContain('instead of NVIDIA GeForce RTX 4060 Ti')
+    expect(h.states.some((s) => s.status === 'running')).toBe(false)
+    expect(h.proc().stopCalls).toHaveLength(1)
+  })
+
+  it('matches a card name only as a whole name', () => {
+    expect(deviceIsCard('cuda:0 NVIDIA GeForce RTX 5060 Ti : cudaMallocAsync', 'NVIDIA GeForce RTX 5060 Ti')).toBe(true)
+    expect(deviceIsCard('cuda:0 NVIDIA GeForce RTX 5060 Ti : cudaMallocAsync', 'NVIDIA GeForce RTX 5060')).toBe(false)
+    expect(deviceIsCard('cuda:0 nvidia geforce rtx 3090 : native', 'NVIDIA GeForce RTX 3090')).toBe(true)
+    expect(deviceIsCard('cpu', 'NVIDIA GeForce RTX 3090')).toBe(false)
+    expect(deviceIsCard('cuda:0 NVIDIA GeForce RTX 3090', '')).toBe(false)
   })
 })
 
@@ -245,123 +282,69 @@ describe('OwnServer stop', () => {
     return h
   }
 
-  it('stops with Ctrl+C when the server obeys, and removes the pid file of that launch', async () => {
+  it('stops with Ctrl+C when the server obeys, and removes the record of that launch', async () => {
     const h = await running()
     const sp = h.server.stop()
     expect(h.server.state().status).toBe('stopping')
     await tick(10)
     expect(await sp).toMatchObject({ status: 'stopped', pid: null, port: null, url: null })
-    expect(h.scriptsWith('kill -s KILL')).toHaveLength(0)
-    const rm = h.scriptsWith('rm -f')[0]
-    expect(rm).toContain("F='/b/comfy/server.pid'")
-    expect(rm).toContain('"$P" = "42"')
+    expect(h.proc().stopCalls).toEqual([{ ctrlCTimeoutMs: 1000 }])
+    expect(h.files.records.has(BASE)).toBe(false)
     expect(h.states.map((s) => s.status).slice(-2)).toEqual(['stopping', 'stopped'])
   })
 
-  it('kills after the stop timeout when Ctrl+C is ignored', async () => {
-    const h = await running({ obeysInt: false })
+  it('ends it after the stop wait when Ctrl+C is ignored', async () => {
+    const h = await running()
+    h.proc().stopEnds = 'stdin-closed'
     const sp = h.server.stop()
-    await tick(400)
-    expect(h.scriptsWith('kill -s KILL')).toHaveLength(0)
-    await tick(1500)
+    await tick(10)
     expect((await sp).status).toBe('stopped')
-    const sigs = h.runs.map((r) => r.script).filter((s) => s.includes('kill -s'))
-    expect(sigs.map((s) => (s.includes('kill -s INT') ? 'INT' : 'KILL'))).toEqual(['INT', 'KILL'])
-    expect(h.server.logTail()).toContain('killing it')
+    expect(h.server.logTail()).toContain('did not stop within 1 s; it was ended')
   })
 
-  it('ends in error and keeps the pid file when the process cannot be confirmed gone', async () => {
-    const h = await running({ obeysInt: false, obeysKill: false })
+  it('ends in error and keeps the record when the process cannot be confirmed gone', async () => {
+    const h = await running()
+    h.proc().stopEnds = 'never'
     const sp = h.server.stop()
     await tick(10000)
     const st = await sp
     expect(st.status).toBe('error')
     expect(st.error).toContain('could not be confirmed stopped')
-    expect(h.scriptsWith('rm -f')).toHaveLength(0)
+    expect(h.files.records.has(BASE)).toBe(true)
   })
 
   it('uses the launch record, not the current settings, to stop', async () => {
-    const h = await running({ settings: { distro: 'Ubuntu-24.04', baseDir: '/b/comfy' } })
-    h.live.settings = { ...h.live.settings, distro: 'Other-Distro', baseDir: '/somewhere/else', stopTimeoutSec: 99 }
+    const h = await running()
+    h.live.settings = { ...h.live.settings, baseDir: 'D:\\somewhere\\else', stopTimeoutSec: 99 }
     const sp = h.server.stop()
     await tick(10)
     await sp
-    const afterStart = h.runs.filter((r) => r.script.includes('kill -s') || r.script.includes('rm -f') || r.script.includes('echo RULZ_ALIVE'))
-    expect(afterStart.length).toBeGreaterThan(0)
-    expect(afterStart.every((r) => r.distro === 'Ubuntu-24.04')).toBe(true)
-    expect(afterStart.every((r) => !r.script.includes('/somewhere/else'))).toBe(true)
-    expect(h.scriptsWith('rm -f')[0]).toContain("F='/b/comfy/server.pid'")
+    expect(h.proc().stopCalls).toEqual([{ ctrlCTimeoutMs: 1000 }])
+    expect(h.files.removed).toEqual([{ baseDir: BASE, pid: 42 }])
   })
 
-  it('before the pid is known: waits for the markers, then stops the process properly', async () => {
-    const h = harness({ recordWaitMs: 5000 })
+  it('before the pid is known: stops the process through its host', async () => {
+    const h = harness()
     const p = h.server.start(PORT)
     await tick(0)
     const sp = h.server.stop()
     await tick(1000)
-    h.boot() // the markers arrive while stop is waiting
-    await tick(1000)
     expect((await sp).status).toBe('stopped')
-    expect(h.scriptsWith('kill -s INT')[0]).toContain("RULZ_ID_OK 42 '/b/comfy' '1000'")
+    expect(h.proc().stopCalls).toHaveLength(1)
+    expect(h.proc().exited).toBe(true)
     expect((await p).status).toBe('stopped')
   })
 
-  it('before the pid is known: reads the pid file, and uses it when it names a live process', async () => {
-    let pidfileCalls = 0
-    const h = harness({
-      recordWaitMs: 1000,
-      respond: (s) => {
-        if (s.includes('RULZ_STALE=')) return ++pidfileCalls === 1 ? '' : 'RULZ_BASE=/b/comfy\nRULZ_STALE=99 7\n'
-        return undefined
-      }
-    })
-    const p = h.server.start(PORT)
-    await tick(0)
-    h.proc.alive = true
-    const sp = h.server.stop()
-    await tick(3000)
-    expect((await sp).status).toBe('stopped')
-    expect(h.scriptsWith('kill -s INT')[0]).toContain("RULZ_ID_OK 99 '/b/comfy' '7'")
-    await p
-  })
-
-  it('before the pid is known and nothing is found: does not report stopped, keeps the pid file', async () => {
-    const h = harness({ recordWaitMs: 1000 })
-    const p = h.server.start(PORT)
-    await tick(0)
-    const sp = h.server.stop()
-    await tick(3000)
-    const st = await sp
-    expect(st.status).toBe('error')
-    expect(st.error).toContain('cannot be sure it has ended')
-    expect(h.scriptsWith('rm -f')).toHaveLength(0)
-    expect(h.scriptsWith('kill -s')).toHaveLength(0)
-    expect(h.child().killed).toBe(true)
-    expect((await p).status).toBe('error')
-    // the next start can go on; its stale check is what cleans a leftover up
-    const p2 = h.server.start(PORT)
-    await tick(0)
-    expect(h.server.state().status).toBe('starting')
-    h.child().exit(1)
-    await tick(600)
-    await p2
-  })
-
   it('stops a start that is still in the stale check, and never spawns', async () => {
-    const h = harness({
-      respond: (s) => {
-        if (s.includes('RULZ_STALE=')) return 'RULZ_BASE=/b/comfy\nRULZ_STALE=777 5555\n'
-        if (s.includes('RULZ_ID_OK 777') && s.includes('echo RULZ_ALIVE')) return 'RULZ_ALIVE\n'
-        return undefined
-      }
-    })
+    const h = harness({ staleObeysCtrlC: false, staleObeysKill: false })
+    h.leftover()
     const p = h.server.start(PORT)
     await tick(100)
     const sp = h.server.stop()
     await tick(3000)
     expect((await sp).status).toBe('stopped')
     expect((await p).status).toBe('stopped')
-    expect(h.spawned).toHaveLength(0)
+    expect(h.procs).toHaveLength(0)
   })
 
   it('stops a start that has not even begun the stale check', async () => {
@@ -371,7 +354,7 @@ describe('OwnServer stop', () => {
     await tick(10)
     await sp
     expect((await p).status).toBe('stopped')
-    expect(h.spawned).toHaveLength(0)
+    expect(h.procs).toHaveLength(0)
   })
 
   it('cancels a start that is polling for readiness and then stops what was launched', async () => {
@@ -384,7 +367,7 @@ describe('OwnServer stop', () => {
     await tick(1200)
     expect((await sp).status).toBe('stopped')
     expect((await p).status).toBe('stopped')
-    expect(h.scriptsWith('kill -s INT')).toHaveLength(1)
+    expect(h.proc().stopCalls).toHaveLength(1)
     expect(h.server.state().error).toBeNull()
   })
 
@@ -393,6 +376,7 @@ describe('OwnServer stop', () => {
     const p = h.server.start(PORT)
     await tick(0)
     h.boot()
+    h.proc().stopTakesMs = 1000
     let done = false
     const d = h.server.dispose().then(() => {
       done = true
@@ -410,84 +394,67 @@ describe('OwnServer stop', () => {
     await tick(10)
     await d
     expect(h.server.state().status).toBe('stopped')
-    expect(h.scriptsWith('kill -s INT')).toHaveLength(1)
+    expect(h.proc().stopCalls).toHaveLength(1)
   })
 
   it('late events of an old launch cannot change the state of a newer one', async () => {
-    const h = harness({ probe: () => ({ argv: OUR_ARGV }), stubbornFirst: true })
-    const p1 = h.server.start(PORT)
-    await tick(0)
-    h.boot()
-    await tick(600)
-    await p1
+    const h = await running()
+    const first = h.proc()
+    first.stopEnds = 'never'
     const sp = h.server.stop()
-    await tick(3000) // the first wsl.exe ignores kill(), so stop waits for it
-    expect((await sp).status).toBe('stopped')
+    await tick(10)
+    expect((await sp).status).toBe('error')
 
     const p2 = h.server.start(PORT)
     await tick(0)
-    h.boot('RULZ_BASE=/b/comfy\nRULZ_PID=43\nRULZ_START=2000\n')
+    h.boot(43)
     await tick(600)
     expect((await p2).status).toBe('running')
     expect(h.server.state().pid).toBe(43)
 
-    h.children[0].say('RULZ_BASE=/old\nRULZ_PID=1\nRULZ_START=1\n')
-    h.children[0].exit(1) // late exit of the first launch
+    first.announce(1)
+    first.exit(1) // late exit of the first launch
     expect(h.server.state()).toMatchObject({ status: 'running', pid: 43, error: null })
   })
 })
 
 describe('stale own process', () => {
-  const staleRespond = (alive: () => boolean) => (s: string): string | undefined => {
-    if (s.includes('RULZ_STALE=')) return 'RULZ_BASE=/b/comfy\nRULZ_STALE=777 5555\n'
-    if (s.includes('RULZ_ID_OK 777') && s.includes('echo RULZ_ALIVE')) return alive() ? 'RULZ_ALIVE\n' : ''
-    if (s.includes('RULZ_ID_OK 777') && s.includes('kill -s')) return ''
-    return undefined
-  }
+  it('stops a leftover process of this app with Ctrl+C, identified by pid, creation date and command line, and then starts', async () => {
+    const h = harness({ probe: () => ({ argv: OUR_ARGV }) })
+    h.leftover()
+    const p = h.server.start(PORT)
+    await tick(1000)
+    h.boot()
+    await tick(600)
+    expect((await p).status).toBe('running')
+    expect(h.ctrlC).toEqual([777])
+    expect(h.killed).toEqual([])
+    expect(h.server.logTail()).toContain('leftover server of this app (pid 777)')
+    expect(h.procs).toHaveLength(1)
+    expect(h.files.records.get(BASE)?.pid).toBe(42)
+  })
 
-  it('stops a leftover process of this app with Ctrl+C, identified by pid, base dir and start time, and then starts', async () => {
-    let alive = 2
-    const h = harness({ probe: () => ({ argv: OUR_ARGV }), respond: staleRespond(() => alive-- > 0) })
+  it('ends it when it ignores Ctrl+C', async () => {
+    const h = harness({ probe: () => ({ argv: OUR_ARGV }), staleObeysCtrlC: false })
+    h.leftover()
     const p = h.server.start(PORT)
     await tick(5000)
     h.boot()
     await tick(600)
     expect((await p).status).toBe('running')
-    const sigs = h.runs.map((r) => r.script).filter((s) => s.includes('kill -s'))
-    expect(sigs).toHaveLength(1)
-    expect(sigs[0]).toContain("RULZ_ID_OK 777 '/b/comfy' '5555'")
-    expect(sigs[0]).toContain('kill -s INT 777')
-    expect(h.server.logTail()).toContain('leftover server of this app (pid 777)')
-    expect(h.spawned).toHaveLength(1)
-  })
-
-  it('kills it when it ignores Ctrl+C', async () => {
-    let killed = false
-    const respond = (s: string): string | undefined => {
-      if (s.includes('RULZ_ID_OK 777') && s.includes('kill -s KILL')) {
-        killed = true
-        return ''
-      }
-      return staleRespond(() => !killed)(s)
-    }
-    const h = harness({ probe: () => ({ argv: OUR_ARGV }), respond })
-    const p = h.server.start(PORT)
-    await tick(10000)
-    h.boot()
-    await tick(600)
-    expect((await p).status).toBe('running')
-    const sigs = h.runs.map((r) => r.script).filter((s) => s.includes('kill -s'))
-    expect(sigs.map((s) => (s.includes('kill -s INT') ? 'INT' : 'KILL'))).toEqual(['INT', 'KILL'])
+    expect(h.ctrlC).toEqual([777])
+    expect(h.killed).toEqual([777])
   })
 
   it('refuses to start when the leftover will not die', async () => {
-    const h = harness({ respond: staleRespond(() => true) })
+    const h = harness({ staleObeysCtrlC: false, staleObeysKill: false })
+    h.leftover()
     const p = h.server.start(PORT)
     await tick(20000)
     const st = await p
     expect(st.status).toBe('error')
     expect(st.error).toContain('would not stop')
-    expect(h.spawned).toHaveLength(0)
+    expect(h.procs).toHaveLength(0)
   })
 
   it('leaves everything alone when there is no stale process', async () => {
@@ -497,7 +464,58 @@ describe('stale own process', () => {
     h.boot()
     await tick(600)
     await p
-    expect(h.scriptsWith('kill -s')).toHaveLength(0)
+    expect(h.ctrlC).toEqual([])
+    expect(h.killed).toEqual([])
+  })
+
+  it('forgets a record whose process is gone', async () => {
+    const h = harness({ probe: () => ({ argv: OUR_ARGV }) })
+    h.leftover({}, null)
+    const p = h.server.start(PORT)
+    await tick(0)
+    h.boot()
+    await tick(600)
+    await p
+    expect(h.ctrlC).toEqual([])
+    expect(h.files.removed[0]).toEqual({ baseDir: BASE, pid: 777 })
+  })
+
+  const leftAlone: Array<[string, Partial<ServerRecord>, string | undefined, string]> = [
+    ['the pid now belongs to another program (other creation date)', {}, undefined, 'date'],
+    ['the process is not running main.py', {}, '"C:\\Python312\\python.exe" "C:\\tools\\other.py" --base-directory "C:\\b\\comfy" --port 8288', ''],
+    ['the process uses another base folder', {}, comfyCommandLine('C:\\b\\comfy-backup', PORT), ''],
+    ['the process uses another port', {}, comfyCommandLine(BASE, 9999), ''],
+    ['the record names port 8188', { port: 8188 }, comfyCommandLine(BASE, 8188), ''],
+    ['the record is for another base folder', { baseDir: 'C:\\x' }, comfyCommandLine(BASE, PORT), '']
+  ]
+  for (const [what, rec, cmd, kind] of leftAlone) {
+    it(`never stops a process when ${what}`, async () => {
+      const h = harness({ probe: () => ({ argv: OUR_ARGV }) })
+      const r = h.leftover(rec, cmd)
+      if (kind === 'date') h.table.add(r.pid, '2026-12-20T09:00:00.0000000Z', comfyCommandLine(BASE, PORT))
+      const p = h.server.start(PORT)
+      await tick(0)
+      h.boot()
+      await tick(600)
+      expect((await p).status).toBe('running')
+      expect(h.ctrlC).toEqual([])
+      expect(h.killed).toEqual([])
+    })
+  }
+
+  it('leaves a leftover alone when Windows cannot be asked (PowerShell failed), and still starts', async () => {
+    const h = harness({ probe: () => ({ argv: OUR_ARGV }) })
+    h.leftover()
+    h.table.broken = 'powershell.exe did not run'
+    const p = h.server.start(PORT)
+    await tick(0)
+    h.table.broken = null
+    h.boot()
+    await tick(600)
+    expect((await p).status).toBe('running')
+    expect(h.ctrlC).toEqual([])
+    expect(h.killed).toEqual([])
+    expect(h.server.logTail()).toContain('it is left alone')
   })
 })
 
@@ -508,15 +526,15 @@ describe('log', () => {
     h.server.on('log', (c: string) => logs.push(c))
     const p = h.server.start(PORT)
     await tick(0)
-    h.child().say(Array.from({ length: 2500 }, (_, i) => `line ${i}`).join('\n') + '\n')
-    h.child().say('progress 10%\rprogress 50%\r')
+    h.proc().say(Array.from({ length: 2500 }, (_, i) => `line ${i}`).join('\n') + '\n')
+    h.proc().say('progress 10%\rprogress 50%\r')
     const tail = h.server.logTail()
     expect(tail).toContain('line 2499')
     expect(tail).not.toContain('line 100\n')
     expect(tail.split('\n').length).toBeLessThanOrEqual(2001)
     expect(tail.endsWith('progress 10%\rprogress 50%\r')).toBe(true)
     expect(logs.join('')).toContain('progress 10%\rprogress 50%\r')
-    h.child().exit(0)
+    h.proc().exit(0)
     await tick(600)
     await p
   })
@@ -525,9 +543,9 @@ describe('log', () => {
     const h = harness()
     const p = h.server.start(PORT)
     await tick(0)
-    h.child().say('a\0b\0c\n')
+    h.proc().say('a\0b\0c\n')
     expect(h.server.logTail()).toContain('abc')
-    h.child().exit(0)
+    h.proc().exit(0)
     await tick(600)
     await p
   })

@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
+import { win32 } from 'node:path'
 import type { ExtractRecipe } from '@shared/extract'
 import type { GridRequest } from '@shared/grid'
 import type { LoraMergeRecipe } from '@shared/loraMerge'
@@ -20,6 +21,7 @@ import { RAM_WARN_SHARE } from '../merge/inspect'
 import type { MergeRunner } from '../merge/runner'
 import type { QuantService } from '../quant/service'
 import type { WslRunner } from '../server/wsl'
+import { freeSpaceBytes } from '../win/system'
 import type { JobView, PrecheckResult, QueueAdapter } from './service'
 import {
   stableStringify,
@@ -40,9 +42,13 @@ export interface AdapterServices {
   grids: GridService
   wsl: WslRunner
   settings: () => OwnServerSettings
-  /** The own server's WSL distro and base folder (null when it never ran). */
-  ownRecord: () => { distro: string; baseDir: string } | null
+  /** The own server's absolute base folder (null when it never ran). */
+  ownRecord: () => { baseDir: string } | null
   readFile?: (path: string) => Promise<string>
+  /** When set, Quantize and mix-build jobs refuse with this text (Quantize still needs WSL on Windows). */
+  quantUnavailable?: string | null
+  /** Test hook: free bytes on the drive of a Windows folder. */
+  freeSpace?: (dir: string) => Promise<number | null>
 }
 
 const GIB = 1024 ** 3
@@ -64,15 +70,6 @@ function subscribe<J extends { id: string; status: string; error: string | null 
 }
 
 const view = (j: { id: string; status: string; error: string | null }): JobView => ({ id: j.id, status: j.status, error: j.error })
-
-async function freeBytes(wsl: WslRunner, distro: string, dir: string): Promise<number | null> {
-  try {
-    const r = await wsl.run(distro, buildFreeSpaceScript(dir, dir), { timeoutMs: 15_000 })
-    return r.code === 0 ? parseFreeSpace(r.stdout) : null
-  } catch {
-    return null
-  }
-}
 
 /** The smaller free space of the models folder and the base folder (a result is written in one and moved to the other). */
 async function freeBytesOfTwo(wsl: WslRunner, st: OwnServerSettings): Promise<number | null> {
@@ -121,7 +118,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
       const sizes = [check.a, check.b, check.c].map((i) => i?.sizeBytes ?? null).filter((n): n is number => n !== null)
       if (rec && sizes.length) {
         const need = Math.max(...sizes)
-        const free = await freeBytes(s.wsl, rec.distro, `${rec.baseDir}/output`)
+        const free = await (s.freeSpace ?? freeSpaceBytes)(win32.join(rec.baseDir, 'output')).catch(() => null)
         if (free !== null && need > free) {
           problems.push(`The output folder has only ${gib(free)} GiB free and the merge needs about ${gib(need)} GiB (the size of the largest source).`)
         }
@@ -228,10 +225,11 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
     title: (r) => `Quantize: ${(r as QuickQuantRecipe).outputName}`,
     stamp: async () => null,
     async precheck(r): Promise<PrecheckResult> {
+      if (s.quantUnavailable) return { problems: [s.quantUnavailable], memory: null }
       const info = await s.quant.inspect((r as QuickQuantRecipe).source)
       return { problems: [...info.problems], memory: null }
     },
-    start: (r) => s.quant.start(r as QuickQuantRecipe).then(view),
+    start: (r) => (s.quantUnavailable ? Promise.reject(new Error(s.quantUnavailable)) : s.quant.start(r as QuickQuantRecipe).then(view)),
     find: (id) => {
       const j = s.quant.jobs().find((x) => x.id === id)
       return j ? view(j) : null
@@ -259,12 +257,13 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
     title: (r) => `Build mix: ${(r as QuantMixBuildRequest).outputName}`,
     stamp: (r) => mixStamp(r as QuantMixBuildRequest),
     async precheck(r): Promise<PrecheckResult> {
+      if (s.quantUnavailable) return { problems: [s.quantUnavailable], memory: null }
       const { meta } = await s.quant.report((r as QuantMixBuildRequest).reportId)
       if (!meta.source) return { problems: ['Pick the model file this report was measured on first.'], memory: null }
       const info = await s.quant.inspect(meta.source)
       return { problems: [...info.problems], memory: null }
     },
-    start: (r) => s.quant.buildMix(r as QuantMixBuildRequest).then(view),
+    start: (r) => (s.quantUnavailable ? Promise.reject(new Error(s.quantUnavailable)) : s.quant.buildMix(r as QuantMixBuildRequest).then(view)),
     find: (id) => {
       const j = s.quant.jobs().find((x) => x.id === id)
       return j ? view(j) : null

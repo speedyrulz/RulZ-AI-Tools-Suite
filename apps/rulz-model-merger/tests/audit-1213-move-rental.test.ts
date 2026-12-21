@@ -411,7 +411,6 @@ describe('B12: a model file added after the node lists were cached', () => {
     const conn: MergeConnection = { url: 'http://127.0.0.1:8288', reachable: true, own: false, sharedQueueAccepted: true, version: '0.46.0' }
     const runner = new MergeRunner({
       client: () => client,
-      wsl: fakeWsl(() => ({})),
       getConnection: async () => conn,
       getOwnRecord: () => null,
       ownSettings: () => DEFAULT_SETTINGS.ownServer,

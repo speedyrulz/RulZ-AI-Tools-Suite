@@ -30,7 +30,6 @@ describe('typed refusals the queue relies on', () => {
     })
     const runner = new MergeRunner({
       client: () => ({}) as never,
-      wsl: {} as never,
       getConnection: () => conn,
       getOwnRecord: () => null,
       ownSettings: () => DEFAULT_SETTINGS.ownServer,

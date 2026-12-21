@@ -90,7 +90,7 @@ export function CheckPanel({ check, checking, ready, kind }: { check: MergeCheck
           {check.ramNeededBytes !== null && (
             <p className="text-[13px] text-muted">
               Needs about {formatBytesGiB(check.ramNeededBytes)} of memory
-              {check.ramFreeBytes !== null ? `, ${formatBytesGiB(check.ramFreeBytes)} free in WSL.` : '.'}
+              {check.ramFreeBytes !== null ? `, ${formatBytesGiB(check.ramFreeBytes)} free.` : '.'}
             </p>
           )}
           {check.problems.length > 0 && (

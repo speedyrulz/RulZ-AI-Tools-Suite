@@ -1,32 +1,17 @@
 import net from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { findFreePort, isPortFree, parseSsPorts, scanForFreePort } from '../src/main/server/ports'
-import type { WslRunner } from '../src/main/server/wsl'
-
-const SS = `LISTEN 0      128           0.0.0.0:8188 0.0.0.0:*
-LISTEN 0      4096    127.0.0.53%lo:53   0.0.0.0:*
-LISTEN 0      4096          [::]:8189      [::]:*
-`
-
-function wslWith(code: number | null, stdout: string): WslRunner {
-  return {
-    run: async () => ({ code, stdout, stderr: '' }),
-    spawn: () => {
-      throw new Error('unused')
-    }
-  }
-}
+import { canBindLocally, findFreePort, isPortFree, scanForFreePort } from '../src/main/server/ports'
 
 const servers: net.Server[] = []
 afterEach(() => {
   for (const s of servers.splice(0)) s.close()
 })
 
-function listen(): Promise<number> {
+function listen(host = '127.0.0.1'): Promise<number> {
   return new Promise((resolve) => {
     const s = net.createServer()
     servers.push(s)
-    s.listen(0, '127.0.0.1', () => resolve((s.address() as net.AddressInfo).port))
+    s.listen(0, host, () => resolve((s.address() as net.AddressInfo).port))
   })
 }
 
@@ -38,44 +23,51 @@ async function freePort(): Promise<number> {
 }
 
 describe('ports', () => {
-  it('parses ss output', () => {
-    expect([...parseSsPorts(SS)].sort((a, b) => a - b)).toEqual([53, 8188, 8189])
+  it('is not free when Node cannot bind it on 127.0.0.1', async () => {
+    const p = await listen('127.0.0.1')
+    expect(await canBindLocally(p, '127.0.0.1')).toBe(false)
+    expect(await isPortFree(p)).toBe(false)
   })
-  it('is not free when Node cannot bind it', async () => {
-    const p = await listen()
-    expect(await isPortFree(p, wslWith(0, ''), 'x')).toBe(false)
+  it('is not free when a server listens on all addresses', async () => {
+    const p = await listen('0.0.0.0')
+    expect(await isPortFree(p)).toBe(false)
   })
-  it('is not free when WSL listens on it', async () => {
-    const p = await freePort()
-    expect(await isPortFree(p, wslWith(0, `LISTEN 0 1 0.0.0.0:${p} 0.0.0.0:*\n`), 'x')).toBe(false)
+  it('asks both 127.0.0.1 and 0.0.0.0', async () => {
+    const asked: string[] = []
+    const onlyLocalhostFree = async (_p: number, host: string): Promise<boolean> => {
+      asked.push(host)
+      return host === '127.0.0.1'
+    }
+    expect(await isPortFree(9000, onlyLocalhostFree)).toBe(false)
+    expect(asked).toEqual(['127.0.0.1', '0.0.0.0'])
   })
-  it('is free when neither side uses it', async () => {
-    expect(await isPortFree(await freePort(), wslWith(0, SS), 'x')).toBe(true)
+  it('is free when nothing uses it', async () => {
+    expect(await isPortFree(await freePort())).toBe(true)
   })
-  it('is NOT free when ss fails or times out', async () => {
-    const p = await freePort()
-    expect(await isPortFree(p, wslWith(null, ''), 'x')).toBe(false)
-    expect(await isPortFree(p, wslWith(1, ''), 'x')).toBe(false)
+  it('never counts 8188 (your own ComfyUI) as free, nor a port out of range', async () => {
+    const always = async (): Promise<boolean> => true
+    expect(await isPortFree(8188, always)).toBe(false)
+    expect(await isPortFree(0, always)).toBe(false)
+    expect(await isPortFree(70000, always)).toBe(false)
   })
-  it('finds no port and says why when ss fails', async () => {
-    const p = await freePort()
-    expect(await findFreePort(p, wslWith(null, ''), 'x')).toBeNull()
-    expect(await scanForFreePort(p, wslWith(null, ''), 'x')).toMatchObject({ port: null, reason: 'ss-failed' })
-    expect(await scanForFreePort(p, wslWith(0, ''), 'x', 0)).toMatchObject({ port: null, reason: 'none-free' })
+  it('skips 8188 when scanning', async () => {
+    const always = async (): Promise<boolean> => true
+    expect(await findFreePort(8188, 5, always)).toBe(8189)
   })
-  it('returns every listening port of WSL', async () => {
-    const scan = await scanForFreePort(await freePort(), wslWith(0, SS), 'x')
-    expect(scan.reason).toBeNull()
-    expect([...scan.listening].sort((a, b) => a - b)).toEqual([53, 8188, 8189])
+  it('finds no port and says why when every port is taken', async () => {
+    const never = async (): Promise<boolean> => false
+    expect(await scanForFreePort(9000, 3, never)).toMatchObject({ port: null, reason: 'none-free' })
+    expect([...(await scanForFreePort(9000, 3, never)).listening]).toEqual([9000, 9001, 9002])
+    expect(await scanForFreePort(9000, 0, never)).toMatchObject({ port: null, reason: 'none-free' })
   })
   it('scans upward for the next free port', async () => {
     const p = await listen()
-    const found = await findFreePort(p, wslWith(0, `LISTEN 0 1 0.0.0.0:${p + 1} 0.0.0.0:*\n`), 'x', 10)
+    const found = await findFreePort(p, 10)
     expect(found).not.toBeNull()
-    expect(found).toBeGreaterThan(p + 1)
+    expect(found).toBeGreaterThan(p)
   })
   it('returns null when the span is used up', async () => {
     const p = await listen()
-    expect(await findFreePort(p, wslWith(0, ''), 'x', 1)).toBeNull()
+    expect(await findFreePort(p, 1)).toBeNull()
   })
 })
