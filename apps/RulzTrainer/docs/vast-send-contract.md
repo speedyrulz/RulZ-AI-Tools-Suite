@@ -293,7 +293,7 @@ one primary button per view, status always a word plus an icon.
     that has not reached that point. A run record "lost" is not final for a send while a look still shows the run.
 11. **Disk.** `check` compares the free disk there with the bytes to come (+ 10%); the rent dialog warns when the
     container size is under models (the family's known download sizes when known, else 60 GB) + uploads + 20 GB.
-12. **Other RulZ trainers on the machine** (2026-12-20, 4.156.0). RulZ Music Trainer can be installed beside RulZ AI
+12. **Other RulZ trainers on the machine** (2026-12-20, 4.157.0). RulZ Music Trainer can be installed beside RulZ AI
     Trainer (`/workspace/RulzMusicTrainer`, also as a link) and train there; until then the watchdog, with this app
     closed, could stop the machine under a paid Music Trainer run. Now a live job of another RulZ trainer counts as in
     use (`others_busy`, `observe()["others"]`). The watchdog looks in every folder of `/workspace` and of its install's

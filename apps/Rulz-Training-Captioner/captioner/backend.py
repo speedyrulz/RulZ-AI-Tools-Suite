@@ -403,6 +403,36 @@ def clean_caption(text, s):
     return f"{s['prefix']}{text}{s['suffix']}"
 
 
+# Revise existing captions (2.6.0, after Fizgig 2026-12-18): the image's caption goes to the model with the image, to be
+# corrected rather than rewritten, so names and terms the model can't tell apart by itself survive a re-caption.
+REVISE_RULE = ("This {kind} already has a caption: \"{caption}\"\n"
+               "Correct that caption against the {kind}: change only the details that are wrong for it, and keep every "
+               "correct detail, name, term and style word in the same words. Reply with the corrected caption only.")
+
+
+def caption_to_revise(text, prefix="", suffix="", trigger=""):
+    """The part of a caption the model is asked to correct: without the caption prefix and suffix (the job adds them
+    back) and without the trigger word at its start ("ohwx, ...") or end ("..., ohwx"). "" when nothing is left."""
+    t = str(text or "").strip()
+    p, x = str(prefix or "").strip(), str(suffix or "").strip()
+    if p and t.startswith(p):
+        t = t[len(p):]
+    if x and t.endswith(x):
+        t = t[:-len(x)]
+    t = t.strip().strip(",").strip()
+    word = str(trigger or "").strip()
+    if word:
+        low, w = t.lower(), word.lower()
+        if low == w:
+            return ""
+        if low.startswith(w) and low[len(w):].lstrip().startswith(","):
+            t = t[len(word):]
+        elif low.endswith(w) and low[:-len(w)].rstrip().endswith(","):
+            t = t[:-len(word)]
+        t = t.strip().strip(",").strip()
+    return t
+
+
 def fill_for_image(path, system, user, s, folder_prompts=True):
     """(system, user, settings) for one image: the placeholders in the prompt and in the prefix and suffix
     replaced for that image (see placeholders.py). `s` is only copied when its prefix or suffix has one.
@@ -420,7 +450,15 @@ def fill_for_image(path, system, user, s, folder_prompts=True):
     prefix, suffix = s.get("prefix", ""), s.get("suffix", "")
     if placeholders.has_placeholder(prefix) or placeholders.has_placeholder(suffix):
         s = dict(s, prefix=placeholders.fill(prefix, path, trigger), suffix=placeholders.fill(suffix, path, trigger))
-    return placeholders.fill(system, path, trigger), placeholders.fill(user, path, trigger), s
+    system, user = placeholders.fill(system, path, trigger), placeholders.fill(user, path, trigger)
+    old = (s.get("revise_from") or {}).get(path)
+    if old:  # Revise existing captions: the job's snapshot of the caption, as the grid showed it
+        old = caption_to_revise(old, s.get("prefix", ""), s.get("suffix", ""), trigger)
+    if old:  # (added after the placeholders are filled: a caption's own braces stay as written)
+        clip = video.is_video(path)
+        base = user or ("Describe this video clip." if clip else "Describe this image.")
+        user = f"{base}\n\n" + REVISE_RULE.format(kind="clip" if clip else "picture", caption=old)
+    return system, user, s
 
 
 class MultiImageRefused(HTTPStatusError):
