@@ -220,7 +220,7 @@ describe('scheduler: input uploads', () => {
     f.uploadGate = undefined
     open()
     // rolled back and decided again at once: now a cold load, which does not fit
-    await waitFor(() => /needs 28\.0 GiB free WSL RAM, has 5\.0/.test(h!.job(b).waitReason ?? ''), 4000, 'cold RAM wait')
+    await waitFor(() => /needs 28\.0 GiB free RAM, has 5\.0/.test(h!.job(b).waitReason ?? ''), 4000, 'cold RAM wait')
     expect(state(b)).toBe('waiting')
     expect(h!.job(b).promptId).toBeUndefined()
     expect(f.log.uploads.length).toBe(1) // the picture went through, then the change was seen before the mask

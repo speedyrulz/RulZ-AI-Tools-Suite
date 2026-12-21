@@ -8,6 +8,12 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.16.0**: ComfyUI on Windows. A server's ComfyUI folder can now be a Windows folder: RulZ Render takes it from a
+  RulZ ComfyUI Launcher configuration that runs on Windows, or from **ComfyUI folder on this PC** in Settings (for any
+  server on this PC; it wins over the launcher). LoRA sizes and trigger words, the local LoRA list and workflow forms
+  then work as they did for WSL. A PC without WSL no longer starts `wsl.exe`. A new **Models** section in Settings shows,
+  per server, which recipes are ready and which model files are missing, with each file's size, its Hugging Face page
+  and whether it needs a licence click there. RulZ Render does not download models itself (`RulZ-Render-Setup-0.16.0.exe`).
 - **0.15.0**: the app is now called **RulZ Render** (it was RulZ Studio). It updates from the launcher like before, and
   your settings, job list, tests and pictures stay where they are: the settings folder (`%APPDATA%\RulZ Studio`), an
   existing library folder, ComfyUI's output folder `RulZ Studio` and the program file `RulZ Studio.exe` keep their old
@@ -95,7 +101,9 @@ your servers, shows live previews and files every result in a gallery that remem
 - One or more running ComfyUI servers, version 0.48.0 or newer. RulZ Render never starts, stops or restarts them; servers
   set up in RulZ ComfyUI Launcher are found automatically, and others can be added by address in Settings.
 - The models each recipe uses, in the server's model folders. RulZ Render checks before it sends anything and says which
-  model file or node is missing.
+  model file or node is missing. **Settings, Models** lists everything missing per server, with sizes and download pages.
+- For a server on this PC, its ComfyUI folder (from RulZ ComfyUI Launcher, or **ComfyUI folder on this PC** in Settings),
+  so RulZ Render can read LoRA sizes and trigger words. ComfyUI on Windows and inside WSL both work.
 - For RulZ combined adapter files (OFT + LoRA and similar): the `RulZOFTLoRALoader` node from ComfyUI-RulZnodes.
 - For the prompt helper: RulZ LLM Suite running, with its local API server on (Developer tab, port 1234 by default)
   and a model loaded.
@@ -288,8 +296,8 @@ your own cards. Imported ComfyUI workflows do not run on a rental.
 
 - RulZ Render keeps at most one of its own jobs waiting per server, so your own ComfyUI jobs are never stuck behind a long
   list, and the next job can still go to whichever server is free first.
-- **RAM rule:** ComfyUI servers inside WSL share the WSL VM's memory, and two big model loads at once can crash WSL.
-  Before a job makes a server load models, RulZ Render checks that free WSL RAM covers what the recipe needs plus a safety
+- **RAM rule:** ComfyUI servers on one PC share its memory (inside WSL, the WSL VM's), and two big model loads at once can
+  run it out. Before a job makes a server load models, RulZ Render checks that the free RAM ComfyUI reports covers what the recipe needs plus a safety
   margin (12 GiB by default, set in Settings). Otherwise the job waits and the Queue page says why.
 - A server that already has the job's models loaded gets it first. nvfp4 recipes (Krea 2 Turbo, MiniMax H3 Image)
   prefer an RTX 50 card. Video runs only on an RTX 50 card; with **Both** chosen it waits for that card.

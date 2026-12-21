@@ -6,6 +6,7 @@ import { isVideoFile } from '@shared/video'
 import { isAllowedExternal } from './trust'
 import type { LikenessGate } from './likeness/service'
 import type { ModelService } from './models'
+import type { ModelsCheckApi } from '@shared/modelsCheck'
 import type { PromptHelper } from './promptHelper'
 import { isRentalServerId } from './rental/contract'
 import type { ServerRegistry } from './servers'
@@ -51,6 +52,8 @@ export interface IpcDeps {
   /** The library folder is another one now; the old folder is given. */
   libraryMoved?: (from: string) => void
   settings: SettingsStore
+  /** The Models check. Optional so older fakes may leave it out; its calls then fail in plain words. */
+  modelsCheck?: ModelsCheckApi
   /** M5: the prompt helper client (LLM Suite). */
   promptHelper: PromptHelper
   version: string
@@ -102,6 +105,11 @@ function parseSettingsPatch(v: unknown): Partial<StudioSettings> {
   return out
 }
 
+function needCheck(d: IpcDeps): ModelsCheckApi {
+  if (!d.modelsCheck) throw new Error('The Models check is not available.')
+  return d.modelsCheck
+}
+
 export function createHandlers(d: IpcDeps): Record<string, Handler> {
   const needItem = (itemId: string): LibraryItem => {
     const item = d.library.get(itemId)
@@ -123,6 +131,17 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       if (typeof enabled !== 'boolean') throw new Error('Enabled must be true or false.')
       return serversDone(d.servers.setEnabled(serverId(sid), enabled))
     },
+    'servers.setComfyFolder': async (sid, folder) => {
+      if (folder !== null && typeof folder !== 'string') throw new Error('The folder must be text.')
+      const r = await d.servers.setComfyFolder(serverId(sid), folder)
+      if (r.saved) {
+        d.models.forgetLoras() // sizes and headers were read from the old place
+        d.serversChanged()
+      }
+      return r
+    },
+    'modelsCheck.run': () => needCheck(d).run(),
+    'modelsCheck.openFolder': (sid) => needCheck(d).openFolder(serverId(sid)),
     'servers.openPage': async (sid) => {
       const c = d.servers.config(serverId(sid))
       if (!c) throw new Error('That server is not in the list.')
