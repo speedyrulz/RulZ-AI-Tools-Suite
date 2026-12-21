@@ -205,7 +205,7 @@ general_facts:
   - text: "Automagic's learning rate can sink below 1e-5 and learning stops (confirmed by its author on several models). RulZ AI Trainer has a floor (automagic_min_lr, default 2e-5 since 3.24.0). Other users run floors up to 2.5e-4 to 1e-3 on MOSS and FIBO 2. Watch the effective LR."
     confidence: CONF
     sources: [atk_automagic_floor_2026_10, doc_trainer_3_28]
-  - text: "Automagic v4 is an unsafe default: it fried a P-H3-Image run where v3 did not, cranks LR up and fries MOSS, and spikes then turns to noise for others; a few users find it better on FIBO 2 and in production tests. Stay on automagic3 or AdamW unless you are testing v4."
+  - text: "Automagic v4 was an unsafe default: it fried a P-H3-Image run where v3 did not, cranked LR up and fried MOSS, and spiked then turned to noise for others; a few users found it better on FIBO 2 and in production tests. RulZ AI Trainer removed it in 4.159.0 (ostris took it out of ai-toolkit's UI as not working right); a config naming automagic4 now loads as automagic5, ai-toolkit's experimental version 5 of December 2026, which has never run on a real model here. Those reports are about v4 only. Stay on automagic3 or AdamW, and race Automagic 5 against them before you trust it."
     confidence: DISP
     sources: [atk_automagic4_2026_11]
   - text: "Automagic v3 start and ceiling (AI Toolkit's author): start low (1e-6 was suggested; it climbs fast) and delete the old optimizer state when you restart a run. An adapted learning rate that goes above about 4e-4 generally means it is destroying the model, so check the effective rate. Community reports, not measured in RulZ AI Trainer."
@@ -278,7 +278,7 @@ general_facts:
   - text: "Isolation (DOP plus fused triggers) gave a high first score (54 combined) that did not repeat (32 on the second seed) and memorised scenes (copy 0.68, face probes collapsed to one selfie scene). Treat a single Isolation run with suspicion; it costs 1.5-2x the time."
     confidence: MEAS
     sources: [meas_krea_race_2026_11]
-  - text: "Self-tuning optimizers were not better than AdamW in our runs: Hull tied AdamW over repeated runs; Keel reached about +7 FaceNet on Krea 2 once and the body gain did not repeat; Muon equalled AdamW at twice the time. Keel results used the old 1e-8 floor and are not comparable with new runs unless automagic_min_lr is set to 1.0e-8."
+  - text: "Self-tuning optimizers were not better than AdamW in our runs: Hull tied AdamW over repeated runs; the first Keel (built on Automagic 4, removed in 4.159.0) reached about +7 FaceNet on Krea 2 once and the body gain did not repeat; Muon equalled AdamW at twice the time. Keel5, which replaces it, has never run on a real model. The Keel results used the old 1e-8 floor and are not comparable with new runs unless automagic_min_lr is set to 1.0e-8."
     confidence: MEAS
     sources: [meas_keel_2026_11, meas_krea_race_2026_11, meas_qwen_optim_2026_11]
   - text: "A probe prompt unlike the training photos (a seated three-quarter scene) is the better test of identity; the standing probe collapsed to one studio shot. It swings up to 20 points per seed, so use several seeds."
@@ -463,12 +463,12 @@ flaws:
         confidence: CONF
         sources: [atk_automagic_floor_2026_10, atk_automagic4_2026_11]
       - set: {optimizer: {value: automagic3}}
-        why: "If the run used automagic4 or Keel, step back to automagic3; automagic4 climbs or collapses on several models."
+        why: "Automagic 4 and the first Keel are gone (removed in 4.159.0; such a config now loads as Automagic 5 or Keel5, which have never run on a real model), so step back to automagic3; automagic4 climbed or collapsed on several models."
         confidence: DISP
         sources: [atk_automagic4_2026_11]
   - symptom: nan_or_diverged
     causes:
-      - "learning rate too high or automagic4 climbing"
+      - "learning rate too high or automagic4 climbing (removed in 4.159.0; its Automagic 5 replacement is unmeasured)"
       - "torch.compile together with block swap or transformer offload"
       - "an attention kernel that does not mix with int8"
       - "uncapped sigma_sqrt loss weighting"
@@ -490,7 +490,7 @@ flaws:
         confidence: REP
         sources: [bano_h3_adapters_2026_08]
       - set: {optimizer: {value: automagic3}}
-        why: "Automagic v4 is the less stable Automagic; a P-H3-Image run was fried by v4 and not by v3."
+        why: "Automagic v4 was the less stable Automagic (the Trainer removed it in 4.159.0; Automagic 5, its replacement, has never run on a real model); a P-H3-Image run was fried by v4 and not by v3."
         confidence: CONF
         sources: [atk_automagic4_2026_11]
       - action: "NaNs or noisy samples in the first 400-1,250 steps often clear by step 2,500; test a later checkpoint before giving up."
