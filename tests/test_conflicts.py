@@ -419,7 +419,7 @@ DRAFTS = {
     "fine-tune": {"finetune": True},
     "isolation": {"isolation": True},
     "race": {"race": True},
-    "keel character": {"model_preset": "Krea-2-Raw", "optimizer": "keel", "preset_toggle": True},
+    "keel character": {"model_preset": "Krea-2-Raw", "optimizer": "keel5", "preset_toggle": True},
     "sdxl": {"model_preset": "SDXL-Base-1.0"},
     "wan 2.2 a14b": {"model_preset": "Wan 2.2 T2V-A14B"},
     "h3 clips": {"model_preset": "MiniMax-H3-Ref2VA", "train_frames": 17},

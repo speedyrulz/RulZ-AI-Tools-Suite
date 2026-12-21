@@ -16,7 +16,7 @@ import type { Draft } from './trainTypes'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const RECIPE = { clean_share: '16.67,75,33.33,75,50,75', optimizer: 'automagic4', learning_rate: 0.00025, automagic_max_lr: 0.00025, resolutions: [0.25], timestep_sampling: 'reference' }
+const RECIPE = { clean_share: '16.67,75,33.33,75,50,75', optimizer: 'automagic5', learning_rate: 0.00025, automagic_max_lr: 0.00025, resolutions: [0.25], timestep_sampling: 'reference' }
 
 function extras(over: Partial<Extras> = {}): Extras {
   return {

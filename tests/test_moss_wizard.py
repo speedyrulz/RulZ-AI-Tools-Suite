@@ -60,7 +60,7 @@ def test_moss_style_and_concept_keep_their_noise_recipe():
 
 def test_no_weight_decay_recommendation_for_a_fine_tune_or_automagic():
     assert "weight_decay" not in _rec(finetune=True)
-    assert "weight_decay" not in _rec(optimizer="automagic4")
+    assert "weight_decay" not in _rec(optimizer="automagic5")
 
 
 @pytest.mark.parametrize("model", ["krea/Krea-2-Raw", "Qwen/Qwen-Image-2.1", "black-forest-labs/flux-3-image-klein-base"])

@@ -46,8 +46,8 @@ SDXL_BAD = [
     ("block_swap", 4, {}), ("multi_gpu", "model_split", {}), ("activation_offload", True, {}),
     ("checkpoint_save_attention", True, {}),
     ("attn_localize", True, {"trigger_word": "sks"}), ("id_align", True, {}), ("body_align", True, {}),
-    ("optimizer", "keel_fb", {}), ("optimizer", "hull", {"hull_rho": 0.01}),
-    ("keel_face_gain", 0.5, {"optimizer": "keel"}), ("training_maps", True, {}), ("transformer_quant", "nvfp4", {}),
+    ("optimizer", "keel5_fb", {}), ("optimizer", "hull", {"hull_rho": 0.01}),
+    ("keel_face_gain", 0.5, {"optimizer": "keel5"}), ("training_maps", True, {}), ("transformer_quant", "nvfp4", {}),
     ("sample_model_quant", "nvfp4", {}), ("loss_type", "band", {}), ("loss_weighting", "sigma_sqrt", {}),
     ("finetune", True, {}), ("network_type", "lokr", {}), ("dora", True, {}), ("train_text_embedder", True, {}),
     ("sample_lora", "x.safetensors", {}),
@@ -132,7 +132,7 @@ def test_the_keel_face_gain_rule_follows_the_optimizer_in_the_form(monkeypatch):
     f.apply_family_support("sdxl", notify=True)
     assert f.w["keel_face_gain"].value == 0.5 and f.w["keel_face_gain"].enabled  # unused with adamw: left alone
     assert "keel_face_gain" not in f.notified[0]
-    f.w["optimizer"].value = "keel"
+    f.w["optimizer"].value = "keel5"
     f.apply_family_support("sdxl")  # what the optimizer's change runs
     assert f.w["keel_face_gain"].value == 0.0 and not f.w["keel_face_gain"].enabled
     f.w["optimizer"].value = "adamw"
@@ -153,11 +153,11 @@ def test_a_wizard_copy_of_a_one_choice_select_is_disabled_too(monkeypatch):
 def test_keel_face_gain_is_refused_only_with_a_keel_optimizer():
     sdxl(optimizer="adamw", keel_face_gain=0.5).validate()  # unused, as before
     with pytest.raises(ValueError, match="keel_face_gain"):
-        sdxl(optimizer="keel", keel_face_gain=0.5).validate()
+        sdxl(optimizer="keel5", keel_face_gain=0.5).validate()
 
 
 def test_optimizer_names_compare_without_case_and_bool_is_not_one():
-    with pytest.raises(ValueError, match="keel_fb"):
+    with pytest.raises(ValueError, match="keel5_fb"):
         sdxl(optimizer="Keel_FB").validate()
     assert caps.rules_for("sdxl")["block_swap"].allows(0) and not caps.rules_for("sdxl")["block_swap"].allows(False)
 
@@ -220,7 +220,7 @@ def _form(monkeypatch):
         "transformer_quant": Control("nvfp4", list(quants)), "multi_gpu": Control("model_split", {
             "off": "single", "data_parallel": "dp", "model_split": "split"}),
         "compile_model": Control(True, {"auto": "auto", True: "on", False: "off"}),
-        "optimizer": Control("hull", ["adamw", "adamw8bit", "hull", "keel_fb", "keel"]),
+        "optimizer": Control("hull", ["adamw", "adamw8bit", "hull", "keel5_fb", "keel5"]),
         "turbo_mode": Control("file", {"auto": "auto", "none": "none", "file": "file"}),
         "loss_type": Control("band", ["mse", "band"]), "lora_rank": Control(16)})
     f.family_mirrors["transformer_quant"] = [Control("nvfp4", list(quants))]  # the wizard's own select

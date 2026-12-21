@@ -1755,8 +1755,10 @@ EXPERIMENTS = [
              "Cannot be souped. Not with OFT, BOFT, the combined kinds (OFT + LoRA ...) or HRA."},
     {"key": "optimizer", "group": "Adapter and optimizer", "title": "Optimizer", "off": "adamw8bit",
      "control": "select", "options": {"adamw8bit": "adamw8bit (default)", "adamw": "adamw", "adafactor": "adafactor",
-                                      "automagic3": "automagic3", "automagic4": "automagic4", "keel": "keel",
-                                      "keel_fb": "keel_fb", "keel3": "keel3 (Keel on Automagic 3)",
+                                      "automagic3": "automagic3", "automagic5": "automagic5 (untested)",
+                                      "keel5": "keel5 (Keel on Automagic 5, untested)",
+                                      "keel5_fb": "keel5_fb (face and body, on Automagic 5, untested)",
+                                      "keel3": "keel3 (Keel on Automagic 3)",
                                       "keel3_fb": "keel3_fb (face and body, on Automagic 3)", "muon": "muon", "normuon": "normuon (untested)",
                                       "came": "came (untested)"},
      "evidence": "mixed",
@@ -1764,24 +1766,24 @@ EXPERIMENTS = [
      "what": "adamw8bit is AdamW with its state in 8 bits (adamw keeps it in full precision; adafactor is lighter). "
              "muon steps each weight matrix as a whole, evening out the update across all its directions, at AdamW's "
              "learning rates; normuon (untested) is muon with each row's step evened out, OneTrainer's default "
-             "Muon. automagic3 and automagic4 tune their own learning rate as they go; automagic4 adds "
-             "smaller steps for the most sensitive weights. keel is automagic4 with extra machinery aimed at a "
-             "character's identity, and keel_fb the same for the face and the body alike. keel3 and keel3_fb are those "
-             "two on automagic3's learning-rate controller instead of automagic4's (the one ostris advises where "
-             "automagic4 is unstable): the same machinery, no sensitive-weight step cap, no vote setting.",
-     "tested": "keel against adamw8bit, two seeds on one small set on Krea 2 at gradient accumulation 1: a repeated "
+             "Muon. automagic3 and automagic5 tune their own learning rate as they go; automagic5 is ostris's newest "
+             "(experimental in ai-toolkit), with a rate per pool of layers. keel5 is automagic5 with extra machinery "
+             "aimed at a character's identity, and keel5_fb the same for the face and the body alike; keel3 and "
+             "keel3_fb are those two on automagic3.",
+     "tested": "The first keel (on automagic4, which RulZ AI Trainer no longer has) against adamw8bit, two seeds on "
+               "one small set on Krea 2 at gradient accumulation 1: a repeated "
                "face gain (FaceNet 52.7 and 54.3 against 44 to 49), no repeated body gain, and faces very alike "
-               "across seeds. keel_fb tied keel on one seed. On a body-only set, single learning-rate groups beat "
+               "across seeds. Its face-and-body version tied it on one seed. On a body-only set, single learning-rate groups beat "
                "by_type by 4.4 body points over 8 seeds, and Max lr at 1e-3, 5e-4 and 3e-4 tied at 1000 steps. "
                "Automagic was measured for learning rates and speed only, so adamw8bit stays the default. adafactor "
                "is Fizgig's pick for a full fine-tune, not tested for LoRAs. muon: Fizgig measured it level with "
                "AdamW on likeness (Qwen-Image 2.1, rank 8, 20 epochs) and made it every picture model's LoRA default "
                "for sharper fine detail by eye; a study of Muon on LoRA factors for language models found no gain "
-               "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): keel led "
+               "over Adam. On Qwen-Image 2.1 (rank 32 at 1e-4, one run each on one set of 62 photos): that keel led "
                "adamw8bit and muon by 12 to 15 combined points with the best FaceNet, but the highest copy score of "
                "the three (0.61); muon tied adamw8bit at about twice the time a step. normuon and came have never run in a real "
-               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). keel3 and keel3_fb have never run on a real model.",
-     "cost": "automagic4 took 1.6 s a step against automagic3's 2.2 s. The learning-rate schedule, LoRA+ and the "
+               "training here (came: Adafactor's small state with a confidence-guided step; Fizgig uses 5e-5, and the Style goal picks it on his Style presets' models, though he compared it with Muon and Automagic v3, not adamw8bit). automagic5, keel5, keel5_fb, keel3 and keel3_fb have never run on a real model.",
+     "cost": "The learning-rate schedule, LoRA+ and the "
              "per-image learning rate do not apply to the automagic family. Keel's consensus gate wants gradient "
              "accumulation of 2 or more. muon keeps one full-precision number per weight (less than adamw, a "
              "little more than adamw8bit) and takes AdamW's learning rate as it is; normuon the same plus one "
@@ -1889,7 +1891,7 @@ EXPERIMENTS = [
              "down when it falls.",
      "tested": "No gain: the rate climbed to 2x, and it read 30.4 combined on one seed of one small Krea 2 set, "
                "level with plain and below its own base.",
-     "cost": "Needs the likeness probes. With automagic4 its own controller may pull the rate back."},
+     "cost": "Needs the likeness probes. With an automagic optimizer its own controller may pull the rate back."},
     {"key": "resolution_step_up", "group": "Likeness boosters", "title": "Resolution step-up", "off": False,
      "control": "switch", "evidence": "untested",
      "short": "Starts small and moves to a higher resolution when likeness stalls.",
