@@ -469,6 +469,23 @@ free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08
   `tests/instances-remote.test.ts` (the report at ready), `tests/remote-models.test.ts` (records kept, cleaned and
   ordered), `tests/remote-scripts.test.ts` (the check in real bash: download once, digest, busy GPU, a failing run),
   `tests/renderer-remote.test.ts` (the words and the 2% rule).
+- **Rental test (2026-12-21, one RTX 5090, about 7 minutes, about $0.09)**: the app's own scripts and code from
+  this pull request on a real instance, then destroyed.
+  - Quality check: the text came from GitHub and matched its digest. `ninfer-perplexity` scored 130,872 tokens in 39 s
+    (8,519 tok/s) with perplexity **9.1215**. A second run with the text cached took 30 s and gave 9.1307, so runs vary
+    by about 0.1%. Phase 0's figure was 9.1234. All three are well inside the 2% rule, and the card reads "as
+    expected". The real summary has one `custom` domain row and the `overall` row the script reads. With a model
+    loaded, the check refused with exit 64 as planned.
+  - Load stages, on the real start log through `nextProgress`: starting engine 0.03 at 0 s, loading weights 0.05 at
+    1.1 s, weights ready 0.30 at 7.6 s, CUDA graph memory calibrated 0.82 at 29.0 s, runtime and host memory 0.85 to
+    0.87, runtime initialized 0.92 at 34.2 s, draft calibration 0.94, engine ready 0.97 and listening 0.98 at 34.5 s.
+    This short load printed no `loading weights NN%` lines, so the bar holds at 0.05 for the 6.5 s of weights and at
+    0.30 for the 21 s of silent GPU setup.
+  - Room for context, through `InstanceManager`: `/monitor/info` gave 510,634 tokens (fp8, vision, draft, 1
+    conversation, `--max-context 8192`). The report reached `onNinferCapacity`, and the card line read "Room for about
+    510,634 tokens of context (62.3 × its 8,192-token context)". The 5.4 rental, at 131,072, had 507,904, so the
+    figure moves a little with the maximum context. The record keeps `maxContext` for that reason, and the form's note
+    stays approximate ("about").
 
 ## 6. Risks
 
