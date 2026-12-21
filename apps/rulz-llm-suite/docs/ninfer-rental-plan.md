@@ -418,6 +418,26 @@ Everything else in the table above gave the same answers. Cost: two rentals of a
   the `x-request-id` NInfer sends on OpenAI paths is shown as the server's id.
 - **Not done:** the `ninfer-perplexity` button; it needs a rental to test, with the owner's go-ahead.
 
+On a rented RTX 5090 (vast.ai, California, driver 610.57.04, 2026-12-21), the 131072-context load with the draft
+(`--spec dflash2 --draft-tokens 7`) and the app's `InstanceManager`, `UsageReader`, `requestIdOf` and
+`ninferStatsLine` built from this branch:
+
+| Request | What the request log read |
+| --- | --- |
+| Chat, stream, 2,457-token prompt (cold) | 2,457 prompt, 0 cached, 86 out, 346 tok/s, draft 34 of 167, NInfer's request id |
+| The same again | 2,457 prompt, 2,450 cached, 117 out, 397 tok/s, draft 56 of 202 |
+| Same system prompt, another question, plain | 2,453 prompt, 2,436 cached, draft 31 of 42 |
+| Chat, stream, no `include_usage` (counting) | 35 prompt, draft 95 of 98, 1,430 tok/s (`timings` come anyway) |
+| Responses, plain | 35 prompt, 70 out, request id; no `timings`, so no cache or draft counts |
+| Anthropic, plain and stream | 34 prompt, 91 out; no request id (NInfer sends it on OpenAI paths only) |
+
+The Anthropic stream first read 6 prompt tokens: NInfer, like Anthropic, leaves the 28 cached ones out of
+`input_tokens` and sends them as `cache_read_input_tokens`; the log now adds them and keeps them as cached tokens.
+`ninferStats` read nothing before the first request (no line on the card), then 434 of 761 drafted tokens accepted and
+4,914 of 7,505 prompt tokens cached, equal to the raw `/metrics`: "Draft: 57% of 761 drafted tokens accepted · prompt
+cache: 65% of 7,505 prompt tokens reused (since it loaded)". The draft pays off on counting (97%) and much less on
+free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08.
+
 ## 6. Risks
 
 - **A young project with one main author.** Flags, the artifact format and the HTTP surface may change. Mitigation: the

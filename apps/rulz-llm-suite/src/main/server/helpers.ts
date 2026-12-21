@@ -87,7 +87,15 @@ const MAX_USAGE_BODY_CHARS = 8 * 1024 * 1024
 /** A single SSE line longer than this is skipped rather than kept in memory. */
 const MAX_SSE_LINE_CHARS = 8 * 1024 * 1024
 
-type UsageFields = { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number }
+type UsageFields = {
+  prompt_tokens?: number
+  completion_tokens?: number
+  input_tokens?: number
+  output_tokens?: number
+  // Anthropic: input_tokens leaves out what was read from or written to the cache.
+  cache_read_input_tokens?: number | null
+  cache_creation_input_tokens?: number | null
+}
 
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
@@ -102,8 +110,11 @@ function applyUsage(out: UsageInfo, j: unknown): void {
   if (!o || typeof o !== 'object') return
   for (const u of [o.response?.usage, o.message?.usage, o.usage]) {
     if (!u || typeof u !== 'object') continue
-    out.promptTokens = u.prompt_tokens ?? u.input_tokens ?? out.promptTokens
+    const read = count(u.cache_read_input_tokens) ? u.cache_read_input_tokens : 0
+    const written = count(u.cache_creation_input_tokens) ? u.cache_creation_input_tokens : 0
+    out.promptTokens = u.prompt_tokens ?? (u.input_tokens !== undefined ? u.input_tokens + read + written : out.promptTokens)
     out.completionTokens = u.completion_tokens ?? u.output_tokens ?? out.completionTokens
+    if (u.prompt_tokens === undefined && count(u.cache_read_input_tokens)) out.cachedTokens = u.cache_read_input_tokens
   }
   if (o.timings) {
     if (o.timings.prompt_n !== undefined) out.promptTokens = o.timings.prompt_n + (count(o.timings.cache_n) ? o.timings.cache_n : 0)

@@ -92,6 +92,16 @@ describe('parseUsage', () => {
     expect(parseUsage(tail, true)).toEqual({ promptTokens: 8, completionTokens: 20, tokensPerSecond: 30, cachedTokens: 1 })
   })
 
+  it('counts an Anthropic prompt with what came from the cache (NInfer leaves it out of input_tokens)', () => {
+    // NInfer's message_start for a request whose prefix was cached (src/serve/anthropic_messages_response.cpp).
+    const sse =
+      'event: message_start\ndata: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":6,"cache_creation_input_tokens":null,"cache_read_input_tokens":28,"output_tokens":0}}}\n\n' +
+      'event: message_delta\ndata: {"type":"message_delta","usage":{"input_tokens":6,"cache_read_input_tokens":28,"output_tokens":91}}\n\n'
+    expect(parseUsage(sse, true)).toEqual({ promptTokens: 34, completionTokens: 91, cachedTokens: 28 })
+    expect(parseUsage('{"usage":{"input_tokens":34,"cache_creation_input_tokens":null,"cache_read_input_tokens":0,"output_tokens":91}}', false)).toEqual({ promptTokens: 34, completionTokens: 91, cachedTokens: 0 })
+    expect(parseUsage('{"usage":{"input_tokens":5,"cache_creation_input_tokens":100,"output_tokens":1}}', false)).toEqual({ promptTokens: 105, completionTokens: 1 })
+  })
+
   it('reads the cache and draft counts of llama-server and NInfer timings', () => {
     // NInfer's final chunk (src/serve/openai_chat_response.cpp): llama-server's names, the draft counts only when it drafted.
     const ninfer = 'data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30},"timings":{"cache_n":80,"prompt_n":40,"prompt_ms":12.5,"predicted_n":30,"predicted_ms":60,"predicted_per_second":483.3,"draft_n":24,"draft_n_accepted":18}}\n\n'
