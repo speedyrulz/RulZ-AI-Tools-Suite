@@ -17,7 +17,7 @@ export interface ModelsCheckDeps {
   /** RulZ Render's list of downloadable files; undefined when it cannot be read (every missing file is then "not known"). */
   manifest?: () => Manifest | undefined
   /** Replaceable for tests: whether a path is a folder. */
-  isDirectory?: (path: string) => boolean
+  isDirectory?: (path: string) => Promise<boolean>
   /** Opens a folder in Explorer (Electron's shell.openPath): '' when it worked, else the reason. */
   openPath?: (path: string) => Promise<string>
   now?: () => number
@@ -83,15 +83,15 @@ export function createModelsCheck(deps: ModelsCheckDeps): ModelsCheckApi {
   const isDir = deps.isDirectory ?? isDirectory
 
   /** The `models` folder of a server with a Windows folder, and whether it can be opened. */
-  function folderOf(h: ServerHandle): { modelsFolder?: string; canOpenFolder: boolean } {
+  async function folderOf(h: ServerHandle): Promise<{ modelsFolder?: string; canOpenFolder: boolean }> {
     const root = h.config.comfyRoot
     if (!root) return { canOpenFolder: false }
     const modelsFolder = join(root, 'models')
-    return { modelsFolder, canOpenFolder: isDir(modelsFolder) }
+    return { modelsFolder, canOpenFolder: await isDir(modelsFolder) }
   }
 
   async function checkServer(h: ServerHandle, manifest: Manifest | undefined): Promise<ServerModelsReport> {
-    const base = { serverId: h.config.id, name: h.config.name, ...folderOf(h) }
+    const base = { serverId: h.config.id, name: h.config.name, ...(await folderOf(h)) }
     if (!deps.isOnline(h.config.id)) {
       return { ...base, online: false, error: 'This server is not answering, so it was not checked.', recipes: [], missingFiles: [], missingBytes: 0, unknownFiles: 0 }
     }
@@ -148,7 +148,7 @@ export function createModelsCheck(deps: ModelsCheckDeps): ModelsCheckApi {
     async openFolder(serverId: string): Promise<void> {
       const h = deps.handles().find((x) => x.config.id === serverId)
       if (!h || h.config.source === 'rental') throw new Error('That server is not in the list.')
-      const { modelsFolder, canOpenFolder } = folderOf(h)
+      const { modelsFolder, canOpenFolder } = await folderOf(h)
       if (!modelsFolder) throw new Error('RulZ Render does not know the ComfyUI folder of this server. Set it in Settings, under Servers.')
       if (!canOpenFolder) throw new Error('The models folder is not there (the drive may be missing).')
       const open = deps.openPath

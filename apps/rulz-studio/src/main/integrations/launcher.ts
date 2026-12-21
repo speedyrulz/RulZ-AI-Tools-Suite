@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 import type { ServerConfig } from '@shared/types'
 import { cleanGpuName } from '../comfy/parse'
+import { isFullWindowsPath } from '../comfyFolder'
 
 export interface LauncherDefaults {
   /** The WSL distro a profile with no distro of its own runs in. */
@@ -27,7 +28,7 @@ function resolveComfyDir(dir: string, user: string): string | undefined {
 /** Windows folder of a "windows" profile: an absolute path (drive letter or \\server\share), cleaned of a closing
  *  slash; undefined for an empty or relative one (the launcher reports that as a mistake of the profile). */
 function resolveWindowsDir(dir: string): string | undefined {
-  if (!win32.isAbsolute(dir) || !/^([A-Za-z]:|[\\/]{2}[^\\/])/.test(dir)) return undefined
+  if (!isFullWindowsPath(dir)) return undefined
   const clean = win32.normalize(dir).replace(/[\\/]+$/, '')
   return /^[A-Za-z]:$/.test(clean) ? `${clean}\\` : clean
 }

@@ -131,9 +131,9 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       if (typeof enabled !== 'boolean') throw new Error('Enabled must be true or false.')
       return serversDone(d.servers.setEnabled(serverId(sid), enabled))
     },
-    'servers.setComfyFolder': (sid, folder) => {
+    'servers.setComfyFolder': async (sid, folder) => {
       if (folder !== null && typeof folder !== 'string') throw new Error('The folder must be text.')
-      const r = d.servers.setComfyFolder(serverId(sid), folder)
+      const r = await d.servers.setComfyFolder(serverId(sid), folder)
       if (r.saved) {
         d.models.forgetLoras() // sizes and headers were read from the old place
         d.serversChanged()

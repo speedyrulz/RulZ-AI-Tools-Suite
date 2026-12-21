@@ -76,7 +76,13 @@ export interface ServerRegistryDeps {
   readLauncher?: typeof readLauncherServers
   makeClient?: (url: string, clientId: string) => ComfyClient
   /** Replaceable for tests: whether a path is a folder. */
-  isDirectory?: (path: string) => boolean
+  isDirectory?: (path: string) => Promise<boolean>
+  /** Looks up WSL's defaults. Asked once, when the launcher list first has a WSL profile that needs them (see `needsWsl`). */
+  detectWsl?: () => Promise<WslInfo>
+  /** Whether a launcher profile needs the WSL defaults (empty distro or user); replaceable for tests. */
+  needsWsl?: (appData: string) => boolean
+  /** Called when the lazily found WSL defaults arrive, so lists made from them can be read again. */
+  onWsl?: () => void
   /** The rented card (RentalService.server): in the list while it can be used, and only its manager changes that. */
   rental?: () => ServerConfig | undefined
   /** STUDIO_NO_SERVERS=1: the list is empty, so nothing ever contacts a server. */
@@ -98,7 +104,7 @@ export interface ServerRegistry {
   /** Sets (or, with null or empty text, clears) the ComfyUI folder on this PC of a server of this PC. A folder that is
    *  not one (missing, no `models` inside) is not saved, and the answer says why. Throws for a server that cannot have
    *  one (a rental, another computer, one that is not in the list). */
-  setComfyFolder(id: string, folder: string | null): ComfyFolderResult
+  setComfyFolder(id: string, folder: string | null): Promise<ComfyFolderResult>
   /** WSL defaults found after start; launcher profiles with an empty distro or user pick them up. */
   setWsl(info: WslInfo): void
 }
@@ -141,9 +147,24 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
   let wsl: WslInfo = deps.wsl ?? {}
   const clients = new Map<string, { url: string; clientId: string; client: ComfyClient }>()
   let launcherCache: { at: number; servers: ServerConfig[] } | undefined
+  let wslAsked = false
+  const needsWsl = deps.needsWsl ?? launcherNeedsWsl
 
   function launcherServers(): ServerConfig[] {
     if (!launcherCache || now() - launcherCache.at > LAUNCHER_CACHE_MS) {
+      // Once: the first time the list meets a profile that needs WSL's defaults and none are known. A PC with no such
+      // profile never starts wsl.exe; a profile added later is met at the next re-read.
+      if (deps.detectWsl && !wslAsked && !wsl.distro && needsWsl(deps.appData)) {
+        wslAsked = true
+        void deps
+          .detectWsl()
+          .then((info) => {
+            wsl = info
+            launcherCache = undefined
+            deps.onWsl?.()
+          })
+          .catch(() => undefined)
+      }
       launcherCache = { at: now(), servers: readLauncher(deps.appData, { distro: wsl.distro, user: wsl.user }) }
     }
     return launcherCache.servers
@@ -236,7 +257,7 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
       deps.settings.set({ disabledServerIds: enabled ? rest : [...rest, id] })
       return list()
     },
-    setComfyFolder(id, folder) {
+    async setComfyFolder(id, folder) {
       const c = list().find((x) => x.id === id)
       if (!c) throw new Error('That server is not in the list.')
       if (isRentalServerId(id) || c.source === 'rental') throw new Error('A rented card has no folder on this PC.')
@@ -245,7 +266,7 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
       const { [id]: _old, ...rest } = s.comfyFolders ?? {}
       const clean = folder === null ? '' : cleanFolder(text(folder, 'The folder', 1000, true))
       if (clean) {
-        const problem = comfyFolderProblem(clean, isDir)
+        const problem = await comfyFolderProblem(clean, isDir)
         if (problem) return { saved: false, problem, servers: list() }
       }
       deps.settings.set({ comfyFolders: clean ? { ...rest, [id]: clean } : rest })

@@ -41,7 +41,7 @@ import type { RentalService } from './rental/contract'
 import { createRentalHandlers } from './rental/handlers'
 import { askBeforeQuit } from './rental/quit'
 import { startRental } from './rental/start'
-import { createServerRegistry, detectWslIfNeeded, forgetGoneRental } from './servers'
+import { createServerRegistry, detectWsl, forgetGoneRental } from './servers'
 import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
 import { PhoneAccess } from './phone/access'
@@ -325,7 +325,23 @@ async function main(): Promise<void> {
     console.error('RulZ Render: renting is not available:', e instanceof Error ? e.message : e)
   }
   const rented = rental
-  const servers = createServerRegistry({ appData, settings, noServers, rental: () => rented?.server() })
+  // WSL's defaults are looked up lazily, once, when a launcher profile needs them: a PC with no such profile never starts
+  // wsl.exe, and a profile added later is met at the next re-read of the launcher's list.
+  const servers = createServerRegistry({
+    appData,
+    settings,
+    noServers,
+    rental: () => rented?.server(),
+    detectWsl: () => detectWsl(),
+    onWsl: () => {
+      try {
+        models.forgetLoras()
+      } catch {
+        /* the model service is not made yet: it has no lists to forget */
+      }
+      void scheduler?.refresh().catch(() => undefined)
+    }
+  })
   serverUrls = () => servers.list().map((c) => c.url)
   if (settings.firstStart) servers.seedDefaults()
 
@@ -651,15 +667,6 @@ async function main(): Promise<void> {
   // the scheduler has its jobs back: records are checked against the tests, unfinished scorings start again
   likenessService.start()
   void access.start().catch((e) => console.error('RulZ Render: phone access could not start:', e instanceof Error ? e.message : e))
-  // WSL detection takes a few seconds at worst: it runs after the window is up, and the servers pick it up when done.
-  // It runs only when a launcher profile of WSL needs the defaults: a PC without WSL never starts wsl.exe.
-  if (!noServers) {
-    void detectWslIfNeeded(appData).then((info) => {
-      servers.setWsl(info)
-      models.forgetLoras()
-      void sched.refresh().catch(() => undefined)
-    })
-  }
 }
 
 app.on('second-instance', (_e, _argv, _cwd, data) => {

@@ -119,11 +119,11 @@ describe('the ComfyUI folder set in Settings', () => {
   const make = (store = settingsStore(), servers: ServerConfig[] = [stale]) =>
     createServerRegistry({ appData: 'A', settings: store, readLauncher: () => servers.map((c) => ({ ...c })), makeClient: (u, c) => ({ baseUrl: u, clientId: c }) as ComfyClient })
 
-  it('wins over the launcher profile: the server gets the Windows folder and loses the WSL fields', () => {
+  it('wins over the launcher profile: the server gets the Windows folder and loses the WSL fields', async () => {
     const store = settingsStore()
     const reg = make(store)
     expect(reg.list()[0]).toMatchObject({ wslComfyRoot: '/home/jeff/ComfyUI' })
-    const r = reg.setComfyFolder('launcher:Old', `${comfy}\\`)
+    const r = await reg.setComfyFolder('launcher:Old', `${comfy}\\`)
     expect(r.saved).toBe(true)
     const c = reg.list()[0]
     expect(c.comfyRoot).toBe(comfy)
@@ -132,29 +132,29 @@ describe('the ComfyUI folder set in Settings', () => {
     expect(reg.handles()[0].config.comfyRoot).toBe(comfy)
     expect(store.get().comfyFolders).toEqual({ 'launcher:Old': comfy })
     // and it can be taken away again
-    expect(reg.setComfyFolder('launcher:Old', null).saved).toBe(true)
+    expect((await reg.setComfyFolder('launcher:Old', null)).saved).toBe(true)
     expect(reg.list()[0]).toMatchObject({ wslComfyRoot: '/home/jeff/ComfyUI' })
     expect(store.get().comfyFolders).toBeUndefined()
   })
 
-  it('is refused, and not saved, for a folder that is missing or has no models folder, with a plain reason', () => {
+  it('is refused, and not saved, for a folder that is missing or has no models folder, with a plain reason', async () => {
     const reg = make()
-    const nowhere = reg.setComfyFolder('launcher:Old', join(root, 'does-not-exist'))
+    const nowhere = await reg.setComfyFolder('launcher:Old', join(root, 'does-not-exist'))
     expect(nowhere).toMatchObject({ saved: false, problem: 'That folder does not exist.' })
     const empty = join(root, 'empty-folder')
     mkdirSync(empty)
-    expect(reg.setComfyFolder('launcher:Old', empty).problem).toMatch(/no models folder/)
-    expect(reg.setComfyFolder('launcher:Old', 'ComfyUI').problem).toMatch(/whole path/)
+    expect((await reg.setComfyFolder('launcher:Old', empty)).problem).toMatch(/no models folder/)
+    expect((await reg.setComfyFolder('launcher:Old', 'ComfyUI')).problem).toMatch(/whole path/)
     expect(reg.list()[0].comfyRoot).toBeUndefined()
   })
 
-  it('works for a manual server on this PC, and not for another computer or a server not in the list', () => {
+  it('works for a manual server on this PC, and not for another computer or a server not in the list', async () => {
     const store = settingsStore({ manualServers: [{ name: 'M', url: 'http://localhost:9000' }, { name: 'Far', url: 'http://10.0.0.5:8188' }] })
     const reg = make(store, [])
-    expect(reg.setComfyFolder('manual:http://localhost:9000', comfy).saved).toBe(true)
+    expect((await reg.setComfyFolder('manual:http://localhost:9000', comfy)).saved).toBe(true)
     expect(reg.list().find((c) => c.id === 'manual:http://localhost:9000')?.comfyRoot).toBe(comfy)
-    expect(() => reg.setComfyFolder('manual:http://10.0.0.5:8188', comfy)).toThrow(/on this PC/)
-    expect(() => reg.setComfyFolder('launcher:nope', comfy)).toThrow(/not in the list/)
+    await expect(reg.setComfyFolder('manual:http://10.0.0.5:8188', comfy)).rejects.toThrow(/on this PC/)
+    await expect(reg.setComfyFolder('launcher:nope', comfy)).rejects.toThrow(/not in the list/)
     // removing the server forgets its folder
     reg.removeManual('manual:http://localhost:9000')
     expect(store.get().comfyFolders).toBeUndefined()
@@ -168,10 +168,10 @@ describe('the ComfyUI folder set in Settings', () => {
     expect(normalizeSettings({ ...old, comfyFolders: { a: 'C:\\x', b: 5, '': 'D:\\y', c: '  ' } }, { defaultLibraryDir: 'L' }).comfyFolders).toEqual({ a: 'C:\\x' })
   })
 
-  it('cleans a typed folder and judges it', () => {
+  it('cleans a typed folder and judges it', async () => {
     expect(cleanFolder('  "C:\\ai\\ComfyUI\\" ')).toBe('C:\\ai\\ComfyUI')
     expect(cleanFolder('C:\\')).toBe('C:\\')
-    expect(comfyFolderProblem(comfy)).toBeUndefined()
+    expect(await comfyFolderProblem(comfy)).toBeUndefined()
   })
 })
 
