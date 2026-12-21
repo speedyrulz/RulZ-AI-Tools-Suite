@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { AdapterType, Family, LoraInfo } from '@shared/types'
 import type { LoraCatalog, ServerHandle } from '../contracts'
-import { fileSize, readSafetensorsHeader, toUncPath, type SafetensorsHeader } from './wslFiles'
+import { fileSize, modelFilePath, readSafetensorsHeader, type SafetensorsHeader } from './wslFiles'
 import { readModelLibraryTriggers, splitTriggerWords, type ModelLibraryQuery } from './modelLibrary'
 
 // ---- family ------------------------------------------------------------------------------------------------------
@@ -230,9 +230,10 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
   }
 
   async function describe(server: ServerHandle, file: string): Promise<Entry> {
-    const { wslComfyRoot, wslDistro } = server.config
-    const linuxPath = wslComfyRoot ? `${wslComfyRoot.replace(/\/+$/, '')}/models/loras/${file}` : undefined
-    const unc = linuxPath && wslDistro ? toUncPath(wslDistro, linuxPath) : undefined
+    const { wslComfyRoot, comfyRoot } = server.config
+    const linuxPath = !comfyRoot && wslComfyRoot ? `${wslComfyRoot.replace(/\/+$/, '')}/models/loras/${file}` : undefined
+    // where the file is on this PC's disk: a Windows folder, or the WSL one over \\wsl.localhost
+    const unc = modelFilePath(server.config, 'loras', file)
 
     let notes: Record<string, string> | null = null
     try {
@@ -246,7 +247,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
       try {
         header = await readHeader(unc)
       } catch {
-        /* unreadable over UNC: family and adapter come from the other rules */
+        /* unreadable (a WSL or drive that does not answer): family and adapter come from the other rules */
       }
       sizeBytes = await sizeOf(unc)
     }
@@ -259,7 +260,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
     if (sizeBytes !== undefined) info.sizeBytes = sizeBytes
 
     let other: Entry['other'] = { triggers: [], source: 'none' }
-    const fromLibrary = linuxPath ? library({ linuxPath }) : []
+    const fromLibrary = linuxPath ? library({ linuxPath }) : comfyRoot && unc ? library({ winPath: unc }) : []
     if (fromLibrary.length > 0) other = { triggers: fromLibrary, source: 'model-library' }
     else {
       const fromNotes = triggersFromNotes(notes)

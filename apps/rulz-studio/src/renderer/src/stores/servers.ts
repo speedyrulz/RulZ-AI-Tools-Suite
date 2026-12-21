@@ -1,8 +1,10 @@
+import type { ComfyFolderResult } from '@shared/modelsCheck'
 import type { ServerConfig, ServerStatus } from '@shared/types'
 import { create } from 'zustand'
 import { api } from '../lib/api'
 import { onlineServerIds } from '../lib/create'
 import { guard } from '../lib/notify'
+import { useApp } from './app'
 
 interface ServersState {
   servers: ServerConfig[]
@@ -14,6 +16,8 @@ interface ServersState {
   addManual: (name: string, url: string) => Promise<boolean>
   removeManual: (id: string) => Promise<void>
   setEnabled: (id: string, enabled: boolean) => Promise<void>
+  /** Saves the ComfyUI folder of a server on this PC (empty text clears it). Undefined when the call itself failed. */
+  setComfyFolder: (id: string, folder: string) => Promise<ComfyFolderResult | undefined>
 }
 
 /** The main process pushes every 2 s: `checkedAt` always moves, so it does not count as a change. */
@@ -23,6 +27,17 @@ function sameStatuses(a: ServerStatus[], b: ServerStatus[]): boolean {
 }
 
 export const useServers = create<ServersState>()((set) => ({
+  setComfyFolder: async (id, folder) => {
+    const r = await guard(() => api().servers.setComfyFolder(id, folder.trim() === '' ? null : folder))
+    if (!r) return undefined
+    set({ servers: r.servers })
+    if (r.saved) {
+      // the saved folders are part of the settings the page shows
+      const settings = await guard(() => api().settings.get())
+      if (settings) useApp.setState({ settings })
+    }
+    return r
+  },
   servers: [],
   statuses: [],
   loaded: false,

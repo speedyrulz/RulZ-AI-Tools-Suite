@@ -22,6 +22,8 @@ import { createLoraCatalog } from './integrations/loras'
 import { modelLibraryIndexPath } from './integrations/modelLibrary'
 import { createHandlers, registerIpc } from './ipc'
 import { createModelService } from './models'
+import { createModelsCheck } from './modelsCheck'
+import { loadManifest, type Manifest } from './rental/manifest'
 import { createLikenessHandlers } from './likeness/handlers'
 import { createPresetHandlers } from './presets/handlers'
 import { createFormStore } from './workflows/forms'
@@ -39,7 +41,7 @@ import type { RentalService } from './rental/contract'
 import { createRentalHandlers } from './rental/handlers'
 import { askBeforeQuit } from './rental/quit'
 import { startRental } from './rental/start'
-import { createServerRegistry, detectWsl, forgetGoneRental } from './servers'
+import { createServerRegistry, detectWslIfNeeded, forgetGoneRental } from './servers'
 import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
 import { PhoneAccess } from './phone/access'
@@ -308,12 +310,13 @@ async function main(): Promise<void> {
   nativeTheme.themeSource = settings.get().theme
 
   const noServers = process.env.STUDIO_NO_SERVERS === '1'
+  const rentalsDir = app.isPackaged ? join(process.resourcesPath, 'rentals') : join(app.getAppPath(), 'rentals')
   const recipesDir = app.isPackaged ? join(process.resourcesPath, 'recipes') : join(app.getAppPath(), 'recipes')
   const recipes = createRecipes(recipesDir)
   try {
     rental = startRental({
       userDataDir: userData,
-      rentalsDir: app.isPackaged ? join(process.resourcesPath, 'rentals') : join(app.getAppPath(), 'rentals'),
+      rentalsDir,
       safeStorage,
       recipes: () => recipes.list()
     })
@@ -488,7 +491,27 @@ async function main(): Promise<void> {
     }
   }
 
+  // RulZ Render's list of downloadable model files, read once when the Models check first needs it
+  let fileList: Manifest | undefined | null = null
+  const modelsCheck = createModelsCheck({
+    handles: () => servers.handles(),
+    recipes,
+    isOnline: (id) => sched.status().some((s) => s.id === id && s.online),
+    manifest: () => {
+      if (fileList === null) {
+        try {
+          fileList = loadManifest(rentalsDir)
+        } catch {
+          fileList = undefined // the check still works: every missing file is then "not known"
+        }
+      }
+      return fileList
+    },
+    openPath: (p) => shell.openPath(p)
+  })
+
   const handlers = createHandlers({
+    modelsCheck,
     servers,
     scheduler: sched,
     tests: testService,
@@ -629,8 +652,9 @@ async function main(): Promise<void> {
   likenessService.start()
   void access.start().catch((e) => console.error('RulZ Render: phone access could not start:', e instanceof Error ? e.message : e))
   // WSL detection takes a few seconds at worst: it runs after the window is up, and the servers pick it up when done.
+  // It runs only when a launcher profile of WSL needs the defaults: a PC without WSL never starts wsl.exe.
   if (!noServers) {
-    void detectWsl().then((info) => {
+    void detectWslIfNeeded(appData).then((info) => {
       servers.setWsl(info)
       models.forgetLoras()
       void sched.refresh().catch(() => undefined)

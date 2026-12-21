@@ -106,7 +106,7 @@ describe('pick rules', () => {
 
   it('gives the reasons when nothing fits', () => {
     const r = pickServer([base({ id: 'a', name: '5060 Ti', feedBusy: true }), base({ id: 'b', name: '4060 Ti', ramFreeGiB: 14.1, order: 1 })], req)
-    expect(r).toEqual({ reason: 'Waiting: 5060 Ti busy, 4060 Ti needs 28.0 GiB free WSL RAM, has 14.1' })
+    expect(r).toEqual({ reason: 'Waiting: 5060 Ti busy, 4060 Ti needs 28.0 GiB free RAM, has 14.1' })
     expect(pickServer([base({ online: false })], req)).toEqual({ reason: 'A is offline' })
     expect(pickServer([], req)).toEqual({ reason: 'No servers are enabled' })
   })
@@ -114,7 +114,7 @@ describe('pick rules', () => {
   it('does not wait on free VRAM: the server frees its own cached models when the next job asks', () => {
     // live 2026-12-10: after one job the card showed 2.4 GiB free, all of it ComfyUI's own cache
     expect(pickServer([base({ vramFreeMiB: 2386 })], req)).toEqual({ id: 'a' })
-    expect(pickServer([base({ vramFreeMiB: 0, ramFreeGiB: 14.1 })], req)).toEqual({ reason: 'Waiting: A needs 28.0 GiB free WSL RAM, has 14.1' })
+    expect(pickServer([base({ vramFreeMiB: 0, ramFreeGiB: 14.1 })], req)).toEqual({ reason: 'Waiting: A needs 28.0 GiB free RAM, has 14.1' })
   })
 
   it('skips the RAM and VRAM rules for a server that holds the models, and counts reserved RAM', () => {
@@ -175,7 +175,7 @@ describe('RAM rule and model affinity', () => {
     const b = h.submit({ count: 1, settings: other }).jobIds[0]
     await h.scheduler.refresh()
     expect(state(b)).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free WSL RAM, has 24\.0/)
+    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free RAM, has 24\.0/)
     // the first job loads: sampling starts, and the machine really has less RAM free
     h.fakes[0].startNext()
     h.fakes[0].progress(h.job(a).promptId as string, 1, 8)
@@ -204,7 +204,7 @@ describe('RAM rule and model affinity', () => {
     const b = h.submit({ count: 1, settings: makeSettings({ models: { diffusion: 'mystery.safetensors', textEncoder: 'te2.safetensors' } }) }).jobIds[0]
     await h.scheduler.refresh()
     expect(state(b)).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/needs 29\.0 GiB free WSL RAM, has 28\.0/)
+    expect(h.job(b).waitReason).toMatch(/needs 29\.0 GiB free RAM, has 28\.0/)
     h.fakes[0].stats.ramFreeGiB = 30
     await h.scheduler.refresh()
     await waitState(b, 'queued')
@@ -236,7 +236,7 @@ describe('RAM rule and model affinity', () => {
     const after = h.submit({ count: 1, gpu: 'test:fast' }).jobIds[0]
     await h.scheduler.refresh()
     expect(state(after)).toBe('waiting')
-    expect(h.job(after).waitReason).toMatch(/fast needs 28\.0 GiB free WSL RAM, has 5\.0/)
+    expect(h.job(after).waitReason).toMatch(/fast needs 28\.0 GiB free RAM, has 5\.0/)
     for (const f of h.fakes) f.stats.ramFreeGiB = 70
     await h.scheduler.refresh()
     await waitState(after, 'queued')

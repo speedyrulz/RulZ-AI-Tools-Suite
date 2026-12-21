@@ -1,6 +1,7 @@
 // Model lists and recipe checks across the servers: what the Create page offers and checks.
 import type { LoraInfo, RecipeCheck } from '@shared/types'
 import type { ComfyClient, LoraCatalog, RecipeService, ServerHandle } from './contracts'
+import { rootKeyOf } from './integrations/wslFiles'
 import type { LocalLoras } from './localLoras'
 import { isRentalServerId, type RentalService } from './rental/contract'
 
@@ -70,8 +71,7 @@ export function createModelService(deps: ModelServiceDeps): ModelService {
     const out = new Map<string, LoraInfo>()
     const seen = new Set<string>()
     const take = async (h: ServerHandle, list: () => Promise<LoraInfo[]>): Promise<void> => {
-      const { wslDistro, wslComfyRoot } = h.config
-      const root = wslDistro && wslComfyRoot ? `${wslDistro}|${wslComfyRoot.replace(/\/+$/, '')}` : undefined
+      const root = rootKeyOf(h.config)
       if (root && seen.has(root)) return // two servers of one ComfyUI list the same files
       let infos: LoraInfo[]
       try {

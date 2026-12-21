@@ -2,11 +2,13 @@
 // switched off, plus the rented card while there is one. Hands out one ComfyUI client per server (kept while its address
 // stays the same).
 import { execFile } from 'node:child_process'
+import { isThisPcUrl, type ComfyFolderResult } from '@shared/modelsCheck'
 import type { ServerConfig, StudioSettings } from '@shared/types'
 import { createComfyClient } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
+import { cleanFolder, comfyFolderProblem, isDirectory } from './comfyFolder'
 import type { ComfyClient, ServerHandle } from './contracts'
-import { readLauncherServers } from './integrations/launcher'
+import { launcherNeedsWsl, readLauncherServers } from './integrations/launcher'
 import { isRentalServerId, type RentalService } from './rental/contract'
 import type { SettingsStore } from './settings'
 import { text } from './validate'
@@ -54,6 +56,12 @@ export async function detectWsl(run: RunWsl = runWslExe): Promise<WslInfo> {
   }
 }
 
+/** WSL's defaults, asked for only when a launcher profile of WSL leaves its distro or user empty and so needs them: a PC
+ *  with no WSL never starts `wsl.exe`. */
+export async function detectWslIfNeeded(appData: string, run: RunWsl = runWslExe, needs: (appData: string) => boolean = launcherNeedsWsl): Promise<WslInfo> {
+  return needs(appData) ? detectWsl(run) : {}
+}
+
 // ---- the registry ----------------------------------------------------------------------------------------------------
 
 export const DEFAULT_MANUAL_SERVERS = [
@@ -67,6 +75,8 @@ export interface ServerRegistryDeps {
   wsl?: WslInfo
   readLauncher?: typeof readLauncherServers
   makeClient?: (url: string, clientId: string) => ComfyClient
+  /** Replaceable for tests: whether a path is a folder. */
+  isDirectory?: (path: string) => boolean
   /** The rented card (RentalService.server): in the list while it can be used, and only its manager changes that. */
   rental?: () => ServerConfig | undefined
   /** STUDIO_NO_SERVERS=1: the list is empty, so nothing ever contacts a server. */
@@ -85,6 +95,10 @@ export interface ServerRegistry {
   setEnabled(id: string, enabled: boolean): ServerConfig[]
   /** First start only: no launcher config and no manual server yet, so offer the two usual local ports. */
   seedDefaults(): void
+  /** Sets (or, with null or empty text, clears) the ComfyUI folder on this PC of a server of this PC. A folder that is
+   *  not one (missing, no `models` inside) is not saved, and the answer says why. Throws for a server that cannot have
+   *  one (a rental, another computer, one that is not in the list). */
+  setComfyFolder(id: string, folder: string | null): ComfyFolderResult
   /** WSL defaults found after start; launcher profiles with an empty distro or user pick them up. */
   setWsl(info: WslInfo): void
 }
@@ -122,6 +136,7 @@ const LAUNCHER_CACHE_MS = 5000
 export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
   const now = deps.now ?? Date.now
   const readLauncher = deps.readLauncher ?? readLauncherServers
+  const isDir = deps.isDirectory ?? isDirectory
   const makeClient = deps.makeClient ?? ((url, clientId) => createComfyClient(url, { clientId }))
   let wsl: WslInfo = deps.wsl ?? {}
   const clients = new Map<string, { url: string; clientId: string; client: ComfyClient }>()
@@ -153,7 +168,16 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
       out.push(c)
     }
     const off = new Set(s.disabledServerIds)
-    for (const c of out) c.enabled = !off.has(c.id)
+    for (const c of out) {
+      c.enabled = !off.has(c.id)
+      // the folder the user gave wins over the launcher's profile (which may name a WSL that is gone)
+      const folder = s.comfyFolders?.[c.id]
+      if (folder && isThisPcUrl(c.url)) {
+        c.comfyRoot = folder
+        delete c.wslComfyRoot
+        delete c.wslDistro
+      }
+    }
     // last, so it is never the first server of the list while there is another
     const rented = deps.rental?.()
     if (!rented) return out
@@ -195,9 +219,11 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
       const s = deps.settings.get()
       const url = id.startsWith('manual:') ? id.slice('manual:'.length) : undefined
       if (!url || !s.manualServers.some((m) => m.url === url)) throw new Error('Only servers added by hand can be removed.')
+      const { [id]: _gone, ...folders } = s.comfyFolders ?? {}
       deps.settings.set({
         manualServers: s.manualServers.filter((m) => m.url !== url),
-        disabledServerIds: s.disabledServerIds.filter((d) => d !== id)
+        disabledServerIds: s.disabledServerIds.filter((d) => d !== id),
+        comfyFolders: folders
       })
       clients.delete(id)
       return list()
@@ -209,6 +235,21 @@ export function createServerRegistry(deps: ServerRegistryDeps): ServerRegistry {
       const rest = s.disabledServerIds.filter((d) => d !== id)
       deps.settings.set({ disabledServerIds: enabled ? rest : [...rest, id] })
       return list()
+    },
+    setComfyFolder(id, folder) {
+      const c = list().find((x) => x.id === id)
+      if (!c) throw new Error('That server is not in the list.')
+      if (isRentalServerId(id) || c.source === 'rental') throw new Error('A rented card has no folder on this PC.')
+      if (!isThisPcUrl(c.url)) throw new Error('Only a server on this PC can have a ComfyUI folder here.')
+      const s = deps.settings.get()
+      const { [id]: _old, ...rest } = s.comfyFolders ?? {}
+      const clean = folder === null ? '' : cleanFolder(text(folder, 'The folder', 1000, true))
+      if (clean) {
+        const problem = comfyFolderProblem(clean, isDir)
+        if (problem) return { saved: false, problem, servers: list() }
+      }
+      deps.settings.set({ comfyFolders: clean ? { ...rest, [id]: clean } : rest })
+      return { saved: true, servers: list() }
     },
     setWsl(info) {
       wsl = info

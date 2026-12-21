@@ -402,7 +402,7 @@ export function NeedsNote() {
   const margin = useApp((s) => s.settings?.ramMarginGiB ?? 12)
   return (
     <p className="rounded-lg border border-border bg-panel-2 p-3 text-xs text-muted">
-      Video needs an RTX 50 card and about {VIDEO_RAM_NOTE_BASE_GIB + margin} GiB of free WSL RAM ({VIDEO_RAM_NOTE_BASE_GIB} GiB plus the RAM
+      Video needs an RTX 50 card and about {VIDEO_RAM_NOTE_BASE_GIB + margin} GiB of free RAM ({VIDEO_RAM_NOTE_BASE_GIB} GiB plus the RAM
       margin in Settings). A 5 second clip takes about four minutes. The clip has sound.
     </p>
   )

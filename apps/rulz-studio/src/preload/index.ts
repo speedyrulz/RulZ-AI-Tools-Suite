@@ -23,8 +23,10 @@ const api: StudioApi = {
     addManual: call('servers.addManual'),
     removeManual: call('servers.removeManual'),
     setEnabled: call('servers.setEnabled'),
-    openPage: call('servers.openPage')
+    openPage: call('servers.openPage'),
+    setComfyFolder: call('servers.setComfyFolder')
   },
+  modelsCheck: { run: call('modelsCheck.run'), openFolder: call('modelsCheck.openFolder') },
   recipes: { list: call('recipes.list'), check: call('recipes.check') },
   models: { list: call('models.list'), loras: call('models.loras'), setTriggers: call('models.setTriggers') },
   queue: {
