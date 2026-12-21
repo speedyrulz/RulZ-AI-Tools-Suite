@@ -625,6 +625,11 @@ and datasets can be uploaded on the Dataset tab.
 python -m rulztrainer.train --config configs/example.yaml --set steps=1000 --set job_name=cat_lora
 ```
 
+A config file can be saved in any encoding an editor uses (since 4.156.0, as Fizgig reads its prompt files): UTF-8
+with or without a byte-order mark, UTF-16 (Notepad's "Unicode", PowerShell's `>` and `Set-Content`) or the Windows
+ANSI code page. Before, the last two stopped with a `UnicodeDecodeError` when the file held a letter outside ASCII
+(`café`). When a newer version adds the missing options to an older file, the file keeps its own encoding.
+
 `python -m rulztrainer.checkrun` queues short runs of the features that have not run on a real model yet and reports
 which passed: see [Check run](#check-run-the-untested-features-on-a-real-model-rulztrainercheckrun).
 
@@ -6833,7 +6838,7 @@ the rules.
 | `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3 and LTX-2.5, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
 | `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3 and LTX-2.5: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
 | `audio_loss_weight` | LTX-2.3, LTX-2.5 and MiniMax H3 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only). On MiniMax H3 it also weights sound recordings (0 leaves them out); H3 sound is experimental and not tested on the real weights |
-| `audio_preservation_weight`, `audio_preservation_every` | MiniMax H3 only, experimental (4.156.0): after each batch without sound, hold the LoRA's sound to the model's own; see [Audio preservation](#audio-preservation-audio_preservation_weight-experimental). Default 0 (off) and every step |
+| `audio_preservation_weight`, `audio_preservation_every` | MiniMax H3 only, experimental (4.157.0): after each batch without sound, hold the LoRA's sound to the model's own; see [Audio preservation](#audio-preservation-audio_preservation_weight-experimental). Default 0 (off) and every step |
 
 #### Audio preservation (`audio_preservation_weight`, experimental)
 
@@ -7256,7 +7261,7 @@ model, a 16 GB card, 2 MP and up), not by default.
 
 ### Feed-forward chunk tokens (`ffn_chunk_rows`, experimental)
 
-The MiniMax H3 models only (MiniMax H3, P-H3-Image and MiniMax-H3-Image), since 4.156.0. A block's feed-forward makes
+The MiniMax H3 models only (MiniMax H3, P-H3-Image and MiniMax-H3-Image), since 4.157.0. A block's feed-forward makes
 the largest temporaries of the block: its first layer's output is two halves of 14336 per token, about 1.2 GB at 10k
 tokens and 4 GB on a long clip in bf16, and the backward's recomputation keeps them for the whole sequence until the
 layer's backward is done. `ffn_chunk_rows: N` (0 = off, else 256 to 65536; 2048 is a start) runs each main block's
@@ -7281,8 +7286,8 @@ stay on the GPU.
 - **Pinned only when RAM allows (since 4.7.0).** Pinned memory cannot be paged out, so the blocks are pinned only when
   the RAM they newly take plus 4 GB stays free; otherwise, or when pinning fails part way, they stay in ordinary
   memory (copies to the GPU are slower) and the log says so with the numbers. The start line shows how much was
-  pinned, and since 4.156.0 the page-locked RAM that took.
-- **Packed into slabs (since 4.156.0).** PyTorch's pinned-memory allocator rounds every allocation up to the next power
+  pinned, and since 4.157.0 the page-locked RAM that took.
+- **Packed into slabs (since 4.157.0).** PyTorch's pinned-memory allocator rounds every allocation up to the next power
   of two, and the large DiTs' weights sit just above one: MiniMax H3's int8 block is 385 MB in four layers that, each
   pinned on its own, took 604 MB, 57% more page-locked RAM than the weights, which neither the RAM check nor the log
   counted. The weights are now packed block by block into slabs of 1 GiB and smaller powers of two, so the allocator
