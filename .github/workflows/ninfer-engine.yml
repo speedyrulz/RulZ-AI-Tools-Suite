@@ -24,6 +24,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container: nvidia/cuda:13.1.2-devel-ubuntu24.04
+    defaults:
+      run:
+        # A container job's default shell is sh, which has no ${var:0:12}.
+        shell: bash
     outputs:
       name: ${{ steps.pack.outputs.name }}
       tag: ${{ steps.pin.outputs.tag }}
@@ -75,6 +79,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/download-artifact@v4
         with:
