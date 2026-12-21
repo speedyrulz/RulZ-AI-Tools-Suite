@@ -47,7 +47,7 @@ Automagic 3's rate follows an extremes-only vote on each weight's recent update 
 
 **Polarity history** (`automagic_polarity_history`, default 8, range 2 to 64, Automagic 3 only): how many steps of update signs the optimizer remembers.
 
-**Min lr** (`automagic_min_lr`, default 2e-5) and **Max lr** (`automagic_max_lr`, default 1e-3) are the floor and ceiling of the self-tuned rate. A floor not below the learning rate drops to a fifth of the learning rate. Before 3.24.0 the floor was 1e-8; the community saw the rate sink to 1e-5 and below and learning stop.
+**Min lr** (`automagic_min_lr`, default 2e-5) and **Max lr** (`automagic_max_lr`, default 1e-3) are the floor and ceiling of the self-tuned rate. The default floor, when it is not below the learning rate, drops to a fifth of the learning rate; a floor you set yourself always holds (the rate then starts on it). Before 3.24.0 the floor was 1e-8; the community saw the rate sink to 1e-5 and below and learning stop.
 
 **Reset lr at Max lr** (`automagic_lr_reset`, off) and **Reset to** (`automagic_lr_reset_to`, 0 = the start rate): each time the rate reaches Max lr it drops back and the run goes on (with Automagic 5, each pool on its own). Not measured yet.
 

@@ -1591,7 +1591,8 @@ class TrainConfig:
     automagic_min_lr: float = 2e-5  # automagic3/5 and keel: hard floor for the adapted lr. Was 1e-8 before 3.24.0:
     #                                 the community saw Automagic's lr sink to 1e-5 and below and learning stop
     #                                 (ostris; Qwen-Image 2.1, FLUX.3, MOSS, FIBO 2, Ideogram), fixed with a floor of
-    #                                 2e-5 to 3e-5. A floor at or above learning_rate drops to a fifth of it
+    #                                 2e-5 to 3e-5. The default floor at or above learning_rate drops to a fifth
+    #                                 of it; a floor set to anything else holds (4.164.0)
     automagic_max_lr: float = 1e-3  # automagic3/5 and keel: hard ceiling for the adapted lr (about 10x the start lr)
     automagic_lr_reset: bool = False  # automagic3/5 and keel: drop the adapted lr back to automagic_lr_reset_to (or
     #                                   learning_rate) each time a group reaches automagic_max_lr (a saw-tooth)

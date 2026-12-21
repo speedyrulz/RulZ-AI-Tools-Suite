@@ -909,14 +909,24 @@ def limit_step_mult(cfg: TrainConfig, mult: float) -> float:
     return min(mult, 1.0) if cfg.optimizer.lower() == "hull" else mult
 
 
+AUTOMAGIC_MIN_LR_DEFAULT = next(f.default for f in dataclasses.fields(TrainConfig) if f.name == "automagic_min_lr")
+
+
 def automagic_floor(cfg: TrainConfig) -> float:
-    """The adapted lr's floor for automagic3/5 and keel: automagic_min_lr, or a fifth of learning_rate when the
-    floor is not below it (a start lr under the floor would otherwise be pushed up to it)."""
+    """The adapted lr's floor for automagic3/5 and keel: automagic_min_lr, a hard floor. Only the default floor
+    (2e-5) gives way to a start lr at or under it: it drops to a fifth of the start, so a low start rate (1e-5, the
+    Ideogram 4 recipe) can still go down. A floor set to something else holds even at or above the start (the
+    optimizer then starts on the floor; 4.164.0: before, it dropped to a fifth of the start too)."""
     floor = float(cfg.automagic_min_lr)
     if floor >= cfg.learning_rate:
-        floor = cfg.learning_rate * 0.2
-        log.info("automagic_min_lr %g is not below learning_rate %g: the adapted lr's floor is %g",
-                 cfg.automagic_min_lr, cfg.learning_rate, floor)
+        if floor == AUTOMAGIC_MIN_LR_DEFAULT:
+            floor = cfg.learning_rate * 0.2
+            log.info("automagic_min_lr %g (the default) is not below learning_rate %g: the adapted lr's floor is %g "
+                     "(set automagic_min_lr to hold a floor of your own)", cfg.automagic_min_lr, cfg.learning_rate,
+                     floor)
+        else:
+            log.info("automagic_min_lr %g is not below learning_rate %g: the adapted lr starts on the floor %g and "
+                     "never goes under it", cfg.automagic_min_lr, cfg.learning_rate, floor)
     return floor
 
 
