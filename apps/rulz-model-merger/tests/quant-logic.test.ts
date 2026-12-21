@@ -298,6 +298,12 @@ describe('mqo output', () => {
     expect(out.layers).toHaveLength(4)
     expect(out.layers[2].protected).toBe('embedding')
     expect(() => parseInspect('no json here')).toThrow(/no JSON/)
+    // A quick nvfp4 build leaves the layers ComfyUI recognises SDXL by as they are stored.
+    const all = ['bf16', 'int8_convrot', 'nvfp4']
+    const sdxl = parseInspect(JSON.stringify({ layers: ['label_emb.0.0', 'middle_block.1.proj_in'].map((name) => ({ name, shape: [1280, 2816], allowed: all, bytes: { bf16: 8, int8_convrot: 4, nvfp4: 2 } })) }))
+    expect(buildMqoRecipe(sdxl, 'x.safetensors', 'a'.repeat(64), 'nvfp4', 'out').layers).toEqual({ 'middle_block.1.proj_in': 'nvfp4' })
+    expect(estimateBytes(sdxl, 'nvfp4')).toBe(10)
+    expect(Object.keys(buildMqoRecipe(sdxl, 'x.safetensors', 'a'.repeat(64), 'int8_convrot', 'out').layers as object)).toHaveLength(2)
     expect(() => parseInspect('{"x":1}')).toThrow(/unexpected/)
   })
 

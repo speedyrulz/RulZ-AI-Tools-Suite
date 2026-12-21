@@ -2,6 +2,7 @@
 // messages and the probe parser. No I/O.
 import type { QuantFormat, QuantInspect, QuantLayer, QuantProbe, QuantSourceInfo, QuickQuantFormat } from '@shared/quant'
 import { QUICK_QUANT_FORMATS } from '@shared/quant'
+import { loadableFormats } from '@shared/quantOptimizer'
 import { sanitizeOutputName } from '../merge/graph'
 
 export const ALREADY_QUANTIZED_PROBLEM = 'This file is already quantized. Quantize its bf16 or fp16 original instead.'
@@ -94,7 +95,7 @@ export function parseInspect(stdout: string): QuantInspect {
     kind: String(l.kind ?? ''),
     shape: (Array.isArray(l.shape) ? [Number(l.shape[0]), Number(l.shape[1])] : [0, 0]) as [number, number],
     params: Number(l.params ?? 0),
-    allowed: (Array.isArray(l.allowed) ? l.allowed : ['bf16']) as QuantFormat[],
+    allowed: loadableFormats(String(l.name), (Array.isArray(l.allowed) ? l.allowed : ['bf16']) as QuantFormat[]),
     bytes: (l.bytes && typeof l.bytes === 'object' ? l.bytes : {}) as Partial<Record<QuantFormat, number>>,
     dtype: String(l.dtype ?? ''),
     protected: typeof l.protected === 'string' ? l.protected : null

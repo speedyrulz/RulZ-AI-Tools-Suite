@@ -7,6 +7,7 @@ import {
   computeEstimates,
   DEFAULT_OPTIMIZER_SETTINGS,
   makeRecipe,
+  loadableFormats,
   normalizeReport,
   reportWarnings
 } from '@shared/quantOptimizer'
@@ -102,6 +103,27 @@ describe('quantOptimizer: normalizeReport', () => {
     const l = r.layers[0] as unknown as Record<string, unknown>
     expect(l.keep).toBe('me')
     expect(l).toMatchObject({ allowed: ['nvfp4'], block: 'other', kind: 'other', params: 0, calls_per_step: 1, shape: null, bytes: {}, error: {} })
+  })
+})
+
+describe('quantOptimizer: layers ComfyUI recognises a model by', () => {
+  const all = ['bf16', 'int8_convrot', 'nvfp4'] as const
+  const TO_K = 'input_blocks.4.1.transformer_blocks.0.attn2.to_k'
+
+  it('never nvfp4 for them (it halves the stored width, and ComfyUI then cannot tell the model); int8 stays', () => {
+    for (const n of ['label_emb.0.0', `model.diffusion_model.label_emb.0.0`, TO_K, 'input_blocks.1.1.transformer_blocks.0.attn2.to_k', 'blocks.0.norm1.linear']) {
+      expect(loadableFormats(n, [...all]), n).toEqual(['bf16', 'int8_convrot'])
+    }
+    for (const n of ['label_emb.0.2', 'input_blocks.4.1.transformer_blocks.1.attn2.to_k', 'input_blocks.4.1.transformer_blocks.0.attn2.to_v', 'transformer_blocks.0.norm1.linear', 'blocks.1.norm1.linear', 'double_blocks.0.img_mlp.0']) {
+      expect(loadableFormats(n, [...all]), n).toEqual([...all])
+    }
+  })
+
+  it('a mix of an SDXL report keeps them out of nvfp4, also when they are pinned to it and everything else goes there', () => {
+    const layer = (name: string) => ({ name, allowed: [...all], params: 1e6, bytes: { bf16: 2e6, int8_convrot: 1e6, nvfp4: 5e5 }, error: { int8_convrot: { rel_mse: 1e-5 }, nvfp4: { rel_mse: 1e-4 } } })
+    const report = normalizeReport({ schema: 'mqo/1', kind: 'report', layers: [layer('label_emb.0.0'), layer(TO_K), layer('middle_block.1.proj_in')] })
+    const { assignments } = computeAssignments(report, { ...DEFAULT_OPTIMIZER_SETTINGS, budget: 1000, pins: { 'label_emb.0.0': 'nvfp4' } } as typeof DEFAULT_OPTIMIZER_SETTINGS)
+    expect(assignments).toEqual({ 'label_emb.0.0': 'int8_convrot', [TO_K]: 'int8_convrot', 'middle_block.1.proj_in': 'nvfp4' })
   })
 })
 
