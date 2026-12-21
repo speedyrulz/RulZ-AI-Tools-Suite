@@ -1,6 +1,6 @@
-// Quantizing (plan Q0 + Q1): the app runs the bundled Model Quantization Optimizer ("mqo", engine/mqo) in WSL with
-// the ComfyUI venv. mqo writes files ComfyUI's stock UNETLoader opens. Format names are mqo's (docs/CONTRACTS.md):
-// "bf16" = leave the layer as stored, "int8_convrot", "nvfp4".
+// Quantizing (plan Q0 + Q1): the app runs the bundled Model Quantization Optimizer ("mqo", engine/mqo) with the
+// ComfyUI venv's Python on Windows (through engine/win/mqo_run.py). mqo writes files ComfyUI's stock UNETLoader opens.
+// Format names are mqo's (docs/CONTRACTS.md): "bf16" = leave the layer as stored, "int8_convrot", "nvfp4".
 
 export type QuantFormat = 'bf16' | 'int8_convrot' | 'nvfp4'
 /** Formats a quick quantize can put every quantizable layer in. */
@@ -67,11 +67,11 @@ export interface QuickQuantRecipe {
 }
 
 export type QuantJobStatus = 'running' | 'done' | 'error' | 'cancelled'
-/** install = copy the engine into WSL; hash = sha256 of the source; build = mqo build; move = into the models folder. */
+/** install = check the bundled engine; hash = sha256 of the source; build = mqo build; move = into the models folder. */
 export type QuantStage = 'install' | 'hash' | 'build' | 'move'
 
 export interface QuantOutput {
-  /** Final WSL path in <models>/diffusion_models/quantized/. */
+  /** Final path in <models>\diffusion_models\quantized\ (a Windows path; the name is kept from the WSL days). */
   wslPath: string
   /** Name as ComfyUI's UNETLoader lists it, e.g. "quantized/model_int8_convrot.safetensors". */
   modelName: string
@@ -96,7 +96,7 @@ export interface QuantJob {
   progress: { done: number; total: number } | null
   error: string | null
   output: QuantOutput | null
-  /** WSL folder of this run: job files, recipe, log, the built file until it is moved. */
+  /** Folder of this run (`<base folder>\quant\<id>`): recipe, log, the built file until it is moved. */
   runDir: string | null
 }
 
@@ -106,14 +106,14 @@ export interface QuantLogEvent {
   text: string
 }
 
-/** What the engine check found in WSL. */
+/** What the engine check found on this PC. */
 export interface QuantProbe {
   /** The engine can run: Python, torch and safetensors import, the ComfyUI folder exists. */
   ok: boolean
   engineVersion: string | null
   /** Source commit of the bundled mqo (engine/MQO_VERSION.json). */
   engineCommit: string | null
-  /** The engine copy in WSL matches the bundled files. */
+  /** The bundled engine files match engine/MQO_VERSION.json and the Windows wrapper is there (no copy is made). */
   installed: boolean
   python: string | null
   torch: string | null
@@ -121,11 +121,22 @@ export interface QuantProbe {
   comfyKitchen: string | null
   safetensors: string | null
   lpips: string | null
-  /** `systemd-run --user --scope` works (a kernel memory cap can be set for later measuring runs). */
+  /** Always false on Windows (the WSL kernel cap through systemd-run). Runs are guarded by the engine's memory guard. */
   systemdRun: boolean
+  /** psutil in ComfyUI's Python (the memory guard needs it); null when it is missing or not checked. */
+  psutil?: string | null
+  /** The NVIDIA cards nvidia-smi lists, by name (index order); absent when not checked. */
+  gpus?: string[]
+  /** Free bytes: the smaller of the models folder's drive and the drive of the app's run folders. */
+  freeDiskBytes?: number | null
+  /** Memory free for new programs, in bytes. */
+  freeRamBytes?: number | null
   problems: string[]
   warnings: string[]
 }
+
+/** What the main process answers to every vast.ai rental, SSH or dry-run request in this release. */
+export const QUANT_VAST_UNAVAILABLE = 'vast.ai rentals are not available on Windows yet.'
 
 /** Stored in <file>.recipe.json next to a quantized file. Secrets never appear here. */
 export interface QuantRecord {

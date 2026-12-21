@@ -8,6 +8,7 @@ import {
   estimateBytes,
   exitMessage,
   LineSplitter,
+  MEMORY_GUARD_NOTE,
   mqoErrorMessage,
   outputStem,
   parseBuildSummary,
@@ -337,16 +338,35 @@ describe('probe parser', () => {
     const p = parseProbe(full, facts)
     expect(p).toMatchObject({ ok: true, python: '3.12.3', torch: '2.8.0', cuda: true, comfyKitchen: '0.2.1', safetensors: '0.6.2', lpips: '0.1.4', systemdRun: true, engineVersion: '0.1.0', installed: true })
     expect(p.problems).toEqual([])
-    expect(p.warnings).toEqual([])
+    // Old: no warning at all (systemd-run was there to cap WSL's memory). On Windows the note on the memory guard is always shown.
+    expect(p.warnings).toEqual([MEMORY_GUARD_NOTE])
   })
 
-  it('warns about lpips and systemd but stays ok', () => {
+  it('the Windows probe: facts from the app, psutil from Python', () => {
+    const win = 'RULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6.2\nRULZ_PSUTIL=7.0.0\nRULZ_KITCHEN=\nRULZ_LPIPS=0.1.4\n'
+    const p = parseProbe(win, { ...facts, comfyDir: true, gpus: ['NVIDIA GeForce RTX 5090'], freeDiskBytes: 5, freeRamBytes: 6 })
+    expect(p).toMatchObject({ ok: true, cuda: true, psutil: '7.0.0', gpus: ['NVIDIA GeForce RTX 5090'], freeDiskBytes: 5, freeRamBytes: 6, systemdRun: false, problems: [] })
+    expect(parseProbe(win, { ...facts, comfyDir: true, gpus: [] }).cuda).toBe(false)
+    expect(parseProbe(win, { ...facts, comfyDir: true, gpus: null }).cuda).toBeNull()
+    const noPsutil = parseProbe(win.replace('RULZ_PSUTIL=7.0.0', "RULZ_PSUTIL_ERR=No module named 'psutil'"), { ...facts, comfyDir: true, gpus: [] })
+    expect(noPsutil.ok).toBe(false)
+    expect(noPsutil.problems).toEqual(["Python has no working psutil, which the memory guard needs: No module named 'psutil'."])
+    const noFolder = parseProbe(win, { ...facts, comfyDir: false, gpus: [] })
+    expect(noFolder.problems[0]).toMatch(/^The ComfyUI folder was not found/)
+    expect(noFolder.problems[0]).not.toMatch(/WSL/)
+  })
+
+  it('warns about lpips and notes the memory guard but stays ok', () => {
     const p = parseProbe('RULZ_COMFYDIR=1\nRULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6.2\nRULZ_LPIPS=\nRULZ_NVIDIA=0\nRULZ_SYSTEMD=0\n', facts)
     expect(p.ok).toBe(true)
     expect(p.cuda).toBe(false)
     expect(p.lpips).toBeNull()
     expect(p.comfyKitchen).toBeNull()
+    // Old: 2 warnings, lpips and "no systemd-run memory cap". Now: lpips and the memory guard note (no systemd on Windows).
     expect(p.warnings).toHaveLength(2)
+    expect(p.warnings[0]).toMatch(/lpips/)
+    expect(p.warnings[1]).toBe(MEMORY_GUARD_NOTE)
+    expect(p.warnings.join(' ')).not.toMatch(/systemd|WSL/)
   })
 
   it('reports problems when python, torch or the folder are missing', () => {
