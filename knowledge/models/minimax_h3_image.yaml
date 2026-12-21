@@ -97,10 +97,10 @@ base:
     sources: [meas_h3image_2026_11, atk_h3i_burn_2026_11, bano_h3i_2026_11, web_fizgig_2026_11]
     race_sides:
       - name: fizgig
-        why: "The Fizgig likeness preset: automagic v4 at 2.5e-4 with the max LR capped at 2.5e-4 (its 0.25 MP and clean-end schedule are not part of this row). Automagic v4 fried the sibling P-H3-Image model."
+        why: "The Fizgig likeness preset: automagic v4 at 2.5e-4 with the max LR capped at 2.5e-4 (its 0.25 MP and clean-end schedule are not part of this row). RulZ AI Trainer removed automagic v4 in 4.159.0, so this row runs its replacement, automagic v5, as the Trainer's Fizgig button does. Automagic v4 fried the sibling P-H3-Image model."
         sources: [web_fizgig_2026_11]
         set:
-          optimizer: {value: automagic4}
+          optimizer: {value: automagic5}
           learning_rate: {value: 2.5e-4}
           automagic_max_lr: {value: 2.5e-4}
   learning_rate:
