@@ -10,7 +10,7 @@ import { CleanupSession, CONFIRM_TTL_MS, parentIsPlain } from '../src/main/clean
 import { folderSize, measureAll, measureInstall } from '../src/main/diskUse'
 import { checkAll, guard, mapLimit, realDeps, runPythonProbe, type HealthDeps } from '../src/main/healthCheck'
 import { Maintenance } from '../src/main/maintenance'
-import { killTreeAndWait } from '../src/main/process'
+import { killTreeAndWait, TREE_LIST_TIMEOUT_MS } from '../src/main/process'
 
 let root: string
 beforeEach(async () => {
@@ -922,14 +922,31 @@ describe('checkAll on a fake PC', () => {
   })
 })
 
+/**
+ * The most killTreeAndWait can take on a busy runner: a cold PowerShell listing the tree (up to TREE_LIST_TIMEOUT_MS),
+ * taskkill (up to 5 s) and the wait for the tree to be gone (2 s), with room to spare.
+ */
+const KILL_BUDGET_MS = TREE_LIST_TIMEOUT_MS + 5_000 + 2_000 + 13_000
+
 describe('runPythonProbe', () => {
   it('gives null for a program that is not there', async () => {
     expect(await runPythonProbe(join(root, 'no-python.exe'))).toBeNull()
   })
 
   it('leaves nothing hanging when the program rejects the probe at once', async () => {
-    const r = await runPythonProbe(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), 300)
-    expect(r).toBeNull()
+    // The probe's timer is a fake one that never runs out, so only the program's own exit can settle the probe: with a
+    // real 300 ms timer a slow start of PING.EXE on a busy CI runner let the timer win, and the test then waited on a
+    // real kill instead (2026-12-21). The kill must not be asked for, and the probe's timer must be cleared.
+    const kill = vi.fn(async () => true)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const r = await runPythonProbe(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), 300, undefined, kill)
+      expect(r).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(kill).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('waits for the kill: the probe is stuck when the tree could not be ended, whatever the child does', async () => {
@@ -952,8 +969,7 @@ describe('runPythonProbe', () => {
     expect(await killTreeAndWait(child.pid)).toBe(true)
     expect(() => process.kill(child.pid!, 0)).toThrow()
     expect(await killTreeAndWait(undefined)).toBe(true)
-    // killTreeAndWait itself may take a cold PowerShell start (up to 8 s) plus taskkill (up to 5 s) on a busy runner.
-  }, 20_000)
+  }, KILL_BUDGET_MS)
 })
 
 describe('guard and mapLimit', () => {

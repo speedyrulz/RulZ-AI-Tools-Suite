@@ -106,6 +106,18 @@ export const NINFER_FILE = /\.ninfer$/i
 export const NINFER_HEADROOM_BYTES = 512 * 1048576
 
 /**
+ * What a loaded NInfer model has done since it started, from its /metrics counters: drafted tokens (its own MTP draft)
+ * and how many were accepted, prompt tokens and how many came from its prefix cache, and finished requests.
+ */
+export interface NinferStats {
+  draftTokens: number
+  draftAccepted: number
+  promptTokens: number
+  cachedPromptTokens: number
+  completedRequests: number
+}
+
+/**
  * The NInfer build the app installs on a rental: built by .github/workflows/ninfer-engine.yml from the pin in
  * resources/ninfer-engine.json (a test keeps the two equal) and published as the release `ninfer-engine-<12 hex>`.
  */

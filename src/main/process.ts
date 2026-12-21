@@ -147,14 +147,24 @@ export function capture(file: string, args: string[], timeoutMs = 8000, env?: Re
  * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
  * asking the system, up to `waitMs`), false when it is still there or taskkill failed.
  */
-/** The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be listed. */
+/**
+ * How long PowerShell may take to list a process tree. A cold PowerShell start on a busy PC (or CI runner) has taken
+ * more than 8 s, and a tree that could not be listed counts as not ended: the Maintenance check then called a Python
+ * probe stuck that had been ended.
+ */
+export const TREE_LIST_TIMEOUT_MS = 20_000
+
+/**
+ * The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be
+ * listed (also when WMI fails: an empty answer then would wrongly say there is nothing below).
+ */
 export function descendantPids(pid: number): Promise<number[] | null> {
   const script =
-    "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId; $out = @(); $todo = @(" +
+    "$all = Get-CimInstance -ErrorAction Stop Win32_Process | Select-Object ProcessId, ParentProcessId; $out = @(); $todo = @(" +
     pid +
     "); while ($todo.Count) { $next = @(); foreach ($p in $todo) { foreach ($c in ($all | Where-Object { $_.ParentProcessId -eq $p })) { $out += $c.ProcessId; $next += $c.ProcessId } }; $todo = $next }; $out -join ','"
   return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: TREE_LIST_TIMEOUT_MS }, (err, stdout) => {
       if (err) return resolve(null)
       resolve(
         String(stdout)
