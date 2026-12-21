@@ -289,10 +289,11 @@ class _HostReads(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
-@pytest.mark.parametrize("name", ["automagic5", "keel5"])
+@pytest.mark.parametrize("name", ["automagic5", "keel5", "automagic3", "keel3"])
 def test_a_step_reads_nothing_back_from_the_gpu(name):
     """Upstream's unfused step added each matrix's new direction with alpha=<a 0-dim tensor>, which reads the tensor
-    back to the host: two GPU syncs per matrix per step. A step (not one that writes the periodic log) reads none."""
+    back to the host: two GPU syncs per matrix per step. A step (not one that writes the periodic log) reads none,
+    Automagic 3's with its sign window full and voting too."""
     g = torch.Generator().manual_seed(0)
     params, pairs = [], []
     for _ in range(4):
@@ -312,10 +313,10 @@ def test_a_step_reads_nothing_back_from_the_gpu(name):
             opt.gather()
         opt.step()
 
-    for i in range(3):
+    for i in range(9):  # past Automagic 3's window of 8: the lr vote runs
         step(i)
     with _HostReads() as reads:
-        step(3)
+        step(9)
     assert reads.n == 0
 
 
@@ -424,10 +425,10 @@ def test_a_batch_bigger_than_a_chunk_splits_and_a_big_tensor_keeps_its_own_step(
     assert all(opt.state[p]["step"] == 1 and p.grad is None for p in ps)
 
 
-@pytest.mark.parametrize("name", ["automagic5", "keel5"])
+@pytest.mark.parametrize("name", ["automagic5", "keel5", "automagic3", "keel3"])
 def test_a_lora_step_launches_a_few_operations_per_tensor_not_one_set_each(name):
-    """A LoRA of 40 small tensors: Automagic 5's step (and Keel 5's on it) runs each shape's tensors as one batch, so
-    it dispatches a small part of the operations the same step one tensor at a time does."""
+    """A LoRA of 40 small tensors: Automagic 5's and Automagic 3's steps (and Keel's on each) run each shape's
+    tensors as one batch, so they dispatch a small part of the operations the same step one tensor at a time does."""
     class Count(TorchDispatchMode):
         def __init__(self):
             super().__init__()

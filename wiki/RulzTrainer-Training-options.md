@@ -1237,7 +1237,8 @@ final step and no element steps against its gradient. Since 4.161.0 Keel5 runs o
 GPU twice per weight matrix, so a `keel5` step costs less than before (still more than `keel3`'s: Automagic 5 does more
 per weight). Since 4.162.0 Automagic 5 steps all the tensors of one shape together (a LoRA's factors of each size as
 one batch), so a `keel5` or `automagic5` step on a LoRA launches a few hundred GPU operations in all instead of over a
-hundred per tensor. Every Keel setting is a race key. It has never
+hundred per tensor. Since 4.163.0 Automagic 3 batches its step the same way, so `keel3` and `automagic3` launch about
+6 and 3 operations per tensor instead of about 55 and 50. Every Keel setting is a race key. It has never
 run on a real model, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
 same on Automagic 4; it was removed with Automagic 4 in 4.159.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
 section and `docs/keel-optimizer.md`.

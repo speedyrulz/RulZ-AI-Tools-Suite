@@ -2749,7 +2749,11 @@ by_type` gives the text-side, attention, feed-forward and other layers their own
 
 **Automagic 3**: every weight keeps the signs of its last `automagic_polarity_history` updates (1 bit each), and the
 group's rate follows their pooled extremes-only vote: unanimous sign windows vote up, perfectly alternating ones vote
-down. Its update is clipped to the trust region `automagic_clip_threshold`.
+down. Its update is clipped to the trust region `automagic_clip_threshold`. Since 4.163.0 the tensors of one shape step
+together as one batch, as Automagic 5's do (a LoRA's down and up factors of each size; tensors over a million elements
+keep their own step): counted on CPU for a LoRA of 600 tensors, a step dispatches about 3 operations per tensor with
+`automagic3` and 6 with `keel3`, where it took about 50 and 55. In fp32 it is the per-tensor step exactly (weights, lr
+and sign windows checked equal); in bf16 only the random rounding draws differ. Not timed on a GPU here yet.
 
 **Automagic 5** (since 4.159.0; ai-toolkit's version 5 of 20 December 2026, which ai-toolkit marks experimental and
 under active development): the step is Adafactor's with each matrix's dominant gradient direction tracked by a power
