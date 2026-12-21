@@ -361,19 +361,26 @@ class _Mem:
         self.available = available
 
 
-def _pin_setup(monkeypatch, available, fail_on=None, device="cuda:0"):
-    """A BlockSwap built on CPU tensors with a fake 'cuda' device: pin_memory is counted (and may raise), no GPU used."""
+def _pin_setup(monkeypatch, available, fail_on=None, device="cuda:0", slab_bytes=None, headroom=None):
+    """A BlockSwap built on CPU tensors with a fake 'cuda' device: the pinned slabs are ordinary CPU memory, counted by
+    size (and the fail_on-th raises), no GPU used."""
     import psutil
+
+    from rulztrainer import blockswap as BS
 
     calls = []
 
-    def fake_pin(self, *a, **k):
-        calls.append(1)
+    def fake_slab(nbytes):
+        calls.append(nbytes)
         if fail_on is not None and len(calls) == fail_on:
             raise RuntimeError("cudaHostAlloc failed: out of memory")
-        return self.clone()
+        return torch.empty(nbytes, dtype=torch.uint8)
 
-    monkeypatch.setattr(torch.Tensor, "pin_memory", fake_pin)
+    monkeypatch.setattr(BS, "_pinned_empty", fake_slab)
+    if slab_bytes is not None:
+        monkeypatch.setattr(BS, "SLAB_BYTES", slab_bytes)
+    if headroom is not None:
+        monkeypatch.setattr(BS, "PIN_HEADROOM_GB", headroom)
     monkeypatch.setattr(psutil, "virtual_memory", lambda: _Mem(available))
     monkeypatch.setattr(BlockSwap, "_place_rest", lambda self: None)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
@@ -386,10 +393,22 @@ def _swapped_rows(bs):
     return [cpu for rows in bs.entries.values() for _, _, _, cpu in rows]
 
 
+def _slab_ptrs(bs):
+    return {slab.untyped_storage().data_ptr() for slab in bs.slabs}
+
+
 def test_pins_when_plenty_of_ram(monkeypatch):
+    # Every swapped weight ends up in a pinned slab, unchanged; the slabs are powers of two (the pinned allocator
+    # rounds nothing) and their sizes are what locked_bytes reports.
     bs, calls = _pin_setup(monkeypatch, 64 * 2**30)
-    assert len(calls) == len(_swapped_rows(bs)) > 3
-    assert bs.pinned and bs.pinned_bytes == bs.bytes > 0
+    rows = _swapped_rows(bs)
+    assert calls and all(n & (n - 1) == 0 for n in calls) and bs.locked_bytes == sum(calls) >= bs.bytes
+    assert len(rows) == 18 and all(cpu.untyped_storage().data_ptr() in _slab_ptrs(bs) for cpu in rows)
+    assert bs.pinned and bs.pinned_bytes == bs.bytes > 0 and bs.pinned_blocks == {0, 1, 2}
+    ref = Tiny()
+    for i in range(3):
+        for (_, name, _, cpu), (rname, want) in zip(bs.entries[i], ref.layers[i].named_parameters()):
+            assert torch.equal(cpu, want), (i, rname)
 
 
 def test_does_not_pin_when_ram_is_short(monkeypatch, caplog):
@@ -399,13 +418,68 @@ def test_does_not_pin_when_ram_is_short(monkeypatch, caplog):
     assert len([r for r in caplog.records if "not pinning" in r.getMessage()]) == 1
 
 
+@pytest.mark.parametrize("cpu, available, pins", [
+    ((0, 0), 1.3e9, False),  # weights on the GPU: both slabs are new RAM (2.15 GB), not the 1.2 GB of weights
+    ((0, 0), 2.2e9, True),
+    ((1.0e9, 0.2e9), 1.3e9, True),  # weights in RAM: the first slab's are let go before the second is taken
+])
+def test_the_ram_check_counts_the_slabs_not_the_weights(monkeypatch, cpu, available, pins):
+    # Two 1 GiB slabs for 1.2 GB of weights. Breaking it (the weights' bytes counted, as before the slabs, or the
+    # weights already in RAM never let go) flips the first or the last case.
+    import psutil
+
+    from rulztrainer import blockswap as BS
+
+    monkeypatch.setattr(BS, "PIN_HEADROOM_GB", 0)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: _Mem(available))
+    plan = {"sizes": [2**30, 2**30], "cpu": list(cpu), "data": int(1.2e9)}
+    assert BlockSwap._enough_ram_to_pin(None, plan) is pins
+
+
 def test_pin_failure_keeps_the_rest_pageable(monkeypatch, caplog):
+    # 32 KiB slabs: block 0's two Linear weights fill the first, its four small tensors and block 1's first weight
+    # go in the second, the third fails. Block 0 is pinned, the rest stays in ordinary RAM, no slab is asked for
+    # after the failure.
     with caplog.at_level("WARNING", logger="rulztrainer"):
-        bs, calls = _pin_setup(monkeypatch, 64 * 2**30, fail_on=3)
+        bs, calls = _pin_setup(monkeypatch, 64 * 2**30, fail_on=3, slab_bytes=32768)
     assert len(calls) == 3  # it stopped trying after the failure
-    assert not bs.pinned and 0 < bs.pinned_bytes < bs.bytes
-    assert len(_swapped_rows(bs)) > 3 and bs.bytes > 0
+    assert not bs.pinned and 0 < bs.pinned_bytes < bs.bytes and bs.pinned_blocks == {0}
+    assert len(_swapped_rows(bs)) == 18 and bs.bytes > 0
     assert len([r for r in caplog.records if "pinning failed" in r.getMessage()]) == 1
+    ref = Tiny()
+    for i in range(3):  # pinned or not, every weight is the model's own
+        for (_, _, _, cpu), want in zip(bs.entries[i], ref.layers[i].parameters()):
+            assert torch.equal(cpu, want)
+
+
+def test_plan_slabs_packs_h3_blocks_far_tighter_than_one_pin_per_tensor():
+    # MiniMax H3's int8 block: qkv, out, fc1, fc2 (385 MB) and six small norm vectors. Pinned one by one, the
+    # allocator rounds each up to a power of two: +57%. In slabs, 30 blocks take under 4% more than their weights.
+    # Every slab is a power of two, no tensor crosses a slab's end or another tensor, and offsets are aligned.
+    from rulztrainer.blockswap import SLAB_ALIGN, _pow2_ceil, plan_slabs
+
+    block = [154_140_672, 115_605_504, 77_070_336, 38_535_168] + [21_504] * 6
+    sizes = block * 30
+    slabs, where = plan_slabs(sizes)
+    data = sum(sizes)
+    assert sum(_pow2_ceil(n) for n in sizes) / data > 1.56
+    assert sum(slabs) / data < 1.04
+    assert all(n & (n - 1) == 0 and n <= 2**30 for n in slabs)
+    spans: dict[int, list] = {}
+    for n, (k, off) in zip(sizes, where):
+        assert off % SLAB_ALIGN == 0 and off + n <= slabs[k]
+        spans.setdefault(k, []).append((off, off + n))
+    for parts in spans.values():
+        parts.sort()
+        assert all(a[1] <= b[0] for a, b in zip(parts, parts[1:]))
+
+
+def test_layout_keeps_dense_strides_and_makes_others_contiguous():
+    from rulztrainer.blockswap import _layout
+
+    assert _layout(torch.zeros(3, 5).t()) == ((5, 3), (1, 5), 60)  # transposed: dense, kept
+    assert _layout(torch.zeros(4).expand(3, 4)) == ((3, 4), (4, 1), 48)  # overlapping: contiguous
+    assert _layout(torch.zeros(4, 6)[:, ::2]) == ((4, 3), (3, 1), 48)  # gaps: contiguous
 
 
 def test_no_pin_without_cuda(monkeypatch):

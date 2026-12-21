@@ -52,6 +52,8 @@ def edit_training(family: str) -> bool:
 SOUND_FAMILIES = ("ltx2", "ltx25", "minimax_h3")
 # families that also learn a voice from plain sound recordings in the dataset folder (Arch.trains_recordings)
 RECORDING_FAMILIES = ("minimax_h3",)
+# the families whose main blocks' feed-forward runs in token chunks (ffn_chunk_rows; all run h3/model.py's transformer)
+FFN_CHUNK_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")
 
 
 def trains_sound(family: str) -> bool:
@@ -462,6 +464,11 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
             [], ignored=True),
       _only("still_lora_blocks", "only video models mix clips and stills (it picks what a batch of stills trains)",
             "", ignored=True)], VIDEO_FAMILIES),
+    ([_only("ffn_chunk_rows", "only the MiniMax H3 models run their feed-forward in token chunks", 0, ignored=True)],
+     FFN_CHUNK_FAMILIES),
+    ([_only("audio_preservation_weight", "only MiniMax H3 generates sound with its pictures", 0.0, ignored=True),
+      _only("audio_preservation_every", "only MiniMax H3 generates sound with its pictures", 1, ignored=True)],
+     ("minimax_h3",)),
     # refused, not ignored: a thinned run on another family would silently train every token
     # ({background_kept} is filled in by rules_for: the names come from archs.py, which imports this module)
     ([_only("background_kept", "reducing the background sent through the model is built for {background_kept} so far: "
