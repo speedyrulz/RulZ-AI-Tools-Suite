@@ -1,0 +1,102 @@
+// The answers the app gives for what ninfer-serve has no endpoint for (docs/ninfer-rental-plan.md, section 3.5).
+import { describe, expect, it } from 'vitest'
+import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
+import type { LoadedInstance } from '@shared/types'
+import { countBody, NinferApi, readNinferProps } from '../src/main/remote/ninferApi'
+
+const inst = (extra: Partial<LoadedInstance> = {}): LoadedInstance =>
+  ({
+    instanceId: 'n1',
+    modelId: 'vast/q4',
+    modelName: 'qwen4',
+    port: 9,
+    pid: null,
+    status: 'ready',
+    progress: 1,
+    stage: 'Ready',
+    config: DEFAULT_LOAD_CONFIG,
+    startedAt: 0,
+    contextLength: 8192,
+    hasVision: false,
+    adapters: [],
+    estimate: null,
+    remoteEngine: 'ninfer',
+    ...extra
+  }) as LoadedInstance
+
+const BASE = 'http://127.0.0.1:9'
+
+describe('NinferApi', () => {
+  it('a /props without a context size when the load could not read one', async () => {
+    const api = new NinferApi(async () => new Response('{}', { status: 500 }))
+    const p = (await (await api.fetch(inst({ contextLength: null }), BASE, '/props')).json()) as Record<string, unknown>
+    expect(p.n_ctx).toBeUndefined()
+    expect(p.modalities).toEqual({ vision: false })
+  })
+
+  it('/tokenize: bad bodies are refused, an empty text is no tokens, and a count NInfer does not give is a 502', async () => {
+    let up = false
+    const asked: string[] = []
+    const api = new NinferApi(async (_url, init) => {
+      asked.push(String(init?.body))
+      return up ? Response.json({ input_tokens: 15 }) : new Response('{"type":"error"}', { status: 503 })
+    })
+    expect((await api.fetch(inst(), BASE, '/tokenize', { method: 'POST', body: 'not json' })).status).toBe(400)
+    expect((await api.fetch(inst(), BASE, '/tokenize', { method: 'POST', body: '{"content":5}' })).status).toBe(400)
+    expect(await (await api.fetch(inst(), BASE, '/tokenize', { method: 'POST', body: '{"content":""}' })).json()).toEqual({ tokens: [] })
+    expect(asked).toHaveLength(0)
+    expect((await api.fetch(inst(), BASE, '/tokenize', { method: 'POST', body: '{"content":"hello"}' })).status).toBe(502)
+    // The failed measurement was not kept: the next count measures again, and then gets 15 - (15 - 1) = 1.
+    up = true
+    asked.length = 0
+    const ok = (await (await api.fetch(inst(), BASE, '/tokenize', { method: 'POST', body: '{"content":"hello"}' })).json()) as { tokens: number[] }
+    expect(ok.tokens).toHaveLength(1)
+    expect(asked).toHaveLength(2)
+    expect(JSON.parse(asked[0])).toEqual({ model: 'qwen4', messages: [{ role: 'user', content: 'hello' }] })
+  })
+
+  it('forgets an instance that is gone', async () => {
+    let calls = 0
+    const api = new NinferApi(async () => {
+      calls++
+      return Response.json({ input_tokens: 12 })
+    })
+    const body = { method: 'POST', body: '{"content":"a"}' }
+    await api.fetch(inst(), BASE, '/tokenize', body)
+    await api.fetch(inst(), BASE, '/tokenize', body)
+    expect(calls).toBe(3)
+    api.forget('n1')
+    await api.fetch(inst(), BASE, '/tokenize', body)
+    expect(calls).toBe(5)
+  })
+
+  it('a query string or a trailing slash does not get a llama-only path past it', async () => {
+    const api = new NinferApi(async () => new Response('passed', { status: 200 }))
+    expect((await api.fetch(inst(), BASE, '/slots?fail_on_no_slot=1')).status).toBe(404)
+    expect((await api.fetch(inst(), BASE, '/lora-adapters/')).status).toBe(404)
+    expect((await api.fetch(inst(), BASE, '/v1/chat/completions/input_tokens', { method: 'POST', body: '{}' })).status).toBe(404)
+    expect(await (await api.fetch(inst(), BASE, '/v1/messages', { method: 'POST', body: '{}' })).text()).toBe('passed')
+    expect(await (await api.fetch(inst(), BASE, '/metrics')).text()).toBe('passed')
+  })
+})
+
+describe('readNinferProps', () => {
+  it('reads max_model_len and model.vision, and null for what is missing or not a number', async () => {
+    const reply = (models: unknown, info: unknown) => async (url: string) =>
+      String(url).endsWith('/v1/models') ? Response.json(models) : String(url).endsWith('/monitor/info') ? Response.json(info) : new Response('', { status: 404 })
+    expect(await readNinferProps(BASE, reply({ data: [{ max_model_len: 262144 }] }, { configuration: { 'model.vision': true } }), 1000)).toEqual({ contextLength: 262144, hasVision: true })
+    expect(await readNinferProps(BASE, reply({ data: [{ max_model_len: '8k' }] }, { configuration: {} }), 1000)).toEqual({ contextLength: null, hasVision: null })
+    expect(await readNinferProps(BASE, async () => { throw new Error('tunnel down') }, 1000)).toEqual({ contextLength: null, hasVision: null })
+  })
+})
+
+describe('countBody', () => {
+  it('puts system text on top, leaves empty messages out, and has nothing to count without a user or assistant text', () => {
+    expect(countBody('m', [{ role: 'system', content: 'A' }, { role: 'user', content: 'u' }, { role: 'system', content: 'B' }, { role: 'assistant', content: 'a' }])).toEqual({
+      model: 'm',
+      system: 'A\n\nB',
+      messages: [{ role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }]
+    })
+    expect(countBody('m', [{ role: 'system', content: 'A' }, { role: 'user', content: '' }])).toBeNull()
+  })
+})

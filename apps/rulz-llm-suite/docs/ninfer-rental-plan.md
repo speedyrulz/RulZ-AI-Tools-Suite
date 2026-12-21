@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4). Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5), not yet tried on a rental. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -338,6 +338,37 @@ Other notes for step 4: Qwen4 thinks by default, and a 300-token answer limit ca
 was), so the existing "room for the answer" request fix matters here too. The vast.ai base image ignores a container's
 arguments (it runs its own entrypoint); the app does not use them (it uses onstart), Phase 0 did with a plain CUDA image.
 Cost: three short rentals (two restarted while getting the test driver right), about $0.15.
+
+### 5.5 Step 4 as built
+
+Read against NInfer's source at the pinned commit; not yet run on a rental.
+
+- **Where:** `src/main/remote/ninferApi.ts`. `InstanceManager.fetch` sends every request for an instance with
+  `remoteEngine: 'ninfer'` through it, so the chat window, the local API server and anything else that asks a model
+  server get the same answers. `LoadedInstance.remoteEngine` is set when the model is loaded.
+- **Ready check:** `GET /v1/models` (`max_model_len`) for the context size and `GET /monitor/info`
+  (`configuration["model.vision"]`) for vision, in place of `/props`. A context size that cannot be read stays unknown
+  and the log says so. No effort caps: NInfer takes every level (`none`..`max`) and maps it per model itself.
+- **Answered by the app, not the rental:** `GET /props` (built from the ready check: `n_ctx`, `modalities.vision`, an
+  empty `chat_template`, `engine: "ninfer"`); `POST /tokenize` (NInfer's `count_tokens` with the text as one user
+  message, less the template's share measured once per instance with a one-token text; the token ids are zeros, as for
+  an OpenRouter model); and a 404 "This model runs on NInfer, which has no ..." for `/slots`, `/lora-adapters`,
+  `/moe-cache`, `/detokenize`, `/apply-template`, `/completion(s)`, `/infill`, `/embedding(s)`, `/rerank(ing)` and
+  `/v1/chat/completions/input_tokens`. The rest goes to ninfer-serve.
+- **Chat counting:** a conversation is counted with one `POST /v1/messages/count_tokens` (system messages as the
+  top-level `system`; NInfer merges consecutive same-role messages itself), plus the usual image and tool allowances.
+  The tool-template probe and the JSON-arguments check answer `false` without asking.
+- **Request fixes:** NInfer reads a per-request thinking budget only from an Anthropic `thinking` block of at least
+  1024 tokens (below that, or not under `max_tokens`, it answers 400), and none from Chat Completions or Responses.
+  So room for the answer is made only in `/v1/messages`, and only when it leaves 1024 or more to think; otherwise the
+  request goes as sent.
+- **Preflight (3.6):** each NInfer model carries the GPU share of its weights from the start log (`gpuWeightsBytes`,
+  20.2 GiB for Qwen4); with 512 MiB headroom it is checked against the free memory of GPU 0 (NInfer uses one GPU).
+  Refused on an attached instance, a warning on an app rental, as for llama-server models.
+- **Not done:** the cloud gateway row of 3.5 (it serves OpenRouter models only, never a rental); the token capacity
+  from NInfer's log is shown in the log as it is, not kept per model and GPU; the 3.7 items.
+- Tests: `tests/remote-ninfer-api.test.ts`, the NInfer parts of `tests/instances-remote.test.ts`,
+  `tests/request-fixes.test.ts` and `tests/remote-server.test.ts`.
 
 ## 6. Risks
 

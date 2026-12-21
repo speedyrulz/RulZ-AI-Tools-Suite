@@ -18,6 +18,7 @@ import type { RagSource } from '@shared/rag'
 import type { InstanceManager } from '../engine/instances'
 import { ownerOf } from '../engine/promptCache'
 import { parseChatAdapters } from '../settings/schema'
+import { countBody } from '../remote/ninferApi'
 import { withSupportedEffort } from '../server/requestFixes'
 import { fitToContext, IMAGE_TOKENS, imageCount, textOf, type ContextApi } from './context'
 import { errorCodeFromBody, errorFromBody, interpretChunk, SseParser, statsFromTimings, statsFromUsage, ToolCallAccumulator, type ChunkUsage } from './sse'
@@ -416,8 +417,9 @@ export class ChatService {
   private stringifiesArgs(instance: LoadedInstance): Promise<boolean> {
     let p = this.argQuirk.get(instance.instanceId)
     if (!p) {
-      // OpenRouter has no chat template to ask about; the adapter takes JSON arguments as they are.
-      if (instance.cloud) return Promise.resolve(false)
+      // OpenRouter has no chat template to ask about; the adapter takes JSON arguments as they are. NInfer has no /props
+      // and renders tool calls itself.
+      if (instance.cloud || instance.remoteEngine === 'ninfer') return Promise.resolve(false)
       const mine: Promise<boolean> = fetch(`${this.instances.baseUrl(instance)}/props`, { signal: AbortSignal.timeout(10000) })
         .then(async (r) => {
           if (r.ok) return templateStringifiesArgs(((await r.json()) as { chat_template?: string }).chat_template)
@@ -444,6 +446,8 @@ export class ChatService {
    * one tool in `tools` and another in the kwargs must print only the second. A failed answer is not remembered.
    */
   private templateOverridesTools(instance: LoadedInstance, by: UseBy): Promise<boolean> {
+    // NInfer has no /apply-template to ask, and takes the tools of a request only from `tools`.
+    if (instance.remoteEngine === 'ninfer') return Promise.resolve(false)
     let p = this.toolsOverride.get(instance.instanceId)
     if (!p) {
       const probe = (name: string): unknown => ({ type: 'function', function: { name, description: 'probe', parameters: { type: 'object', properties: {} } } })
@@ -593,6 +597,21 @@ export class ChatService {
           // Images are replaced by a placeholder for counting; /apply-template only needs text.
           // Tool messages are counted as plain text so templates without tool support still apply.
           const textOnly = messages.map((m) => ({ role: m.role === 'tool' ? 'user' : m.role, content: textOf(m) }))
+          const extra = messages.reduce((a, m) => a + imageCount(m) * IMAGE_TOKENS, 0)
+          if (instance.remoteEngine === 'ninfer') {
+            // NInfer counts a whole conversation with its own template (it has no /apply-template).
+            const body = countBody(instance.modelName, textOnly)
+            const n = body
+              ? await this.instances.fetch(instance, '/v1/messages/count_tokens', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(body),
+                  signal: AbortSignal.timeout(countTimeoutMs(textOnly.reduce((a, m) => a + m.content.length, 0)))
+                }, by).then(async (r) => (r.ok ? ((await r.json()) as { input_tokens?: unknown }).input_tokens : null))
+              : await tokenize(textOnly.map((m) => m.content).join('\n\n'))
+            if (typeof n !== 'number' || !Number.isFinite(n)) return null
+            return n + extra + (await toolTokens())
+          }
           const res = await this.instances.fetch(instance, '/apply-template', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -604,7 +623,7 @@ export class ChatService {
           if (typeof prompt !== 'string') return null
           const n = await tokenize(prompt)
           if (n === null) return null
-          return n + messages.reduce((a, m) => a + imageCount(m) * IMAGE_TOKENS, 0) + (await toolTokens())
+          return n + extra + (await toolTokens())
         } catch {
           return null
         }

@@ -20,6 +20,7 @@ import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
 import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
 import { effortCapsOf } from '../server/requestFixes'
+import { NinferApi, readNinferProps } from '../remote/ninferApi'
 
 const MAX_LOG_LINES = 3000
 const LOAD_TIMEOUT_MS = 20 * 60 * 1000
@@ -276,6 +277,8 @@ export function resolveAdapters(
  */
 export class InstanceManager {
   private running = new Map<string, Running>()
+  /** Answers what ninfer-serve has no endpoint for (/props, /tokenize, ...) for NInfer instances. */
+  private readonly ninfer = new NinferApi()
   /**
    * Loads on one host take turns from "unload the previous model" to "process registered", so two overlapping
    * loads (UI + API) can't both pass unloadAll() and leave two models in VRAM. One queue per host.
@@ -349,6 +352,7 @@ export class InstanceManager {
    * OpenRouter gateway (in process, no port) for a cloud model. `by` tells the gateway who asks.
    */
   fetch(instance: LoadedInstance, path: string, init?: RequestInit, by: UseBy = 'window'): Promise<Response> {
+    if (instance.remoteEngine === 'ninfer') return this.ninfer.fetch(instance, this.baseUrl(instance), path, init)
     if (!instance.cloud) return fetch(`${this.baseUrl(instance)}${path}`, init)
     const gateway = this.deps.cloud
     if (!gateway) return Promise.reject(new Error('OpenRouter models are not available in this build.'))
@@ -1172,7 +1176,8 @@ export class InstanceManager {
       adapters,
       // The estimate would be about this PC's GPUs, not the rental's.
       estimate: null,
-      host
+      host,
+      ...(model.remoteEngine === 'ninfer' ? { remoteEngine: 'ninfer' as const } : {})
     }
     const run = this.newRun(info, null, [`[remote] Starting ${model.name} on ${host.label}`, ...adapterNotes], host)
     this.running.set(instanceId, run)
@@ -1266,6 +1271,7 @@ export class InstanceManager {
     this.stopReconnectWatchIfIdle()
     this.emit()
     this.deps.onGone?.(run.info.instanceId)
+    this.ninfer.forget(run.info.instanceId)
     if (wasReady && !expected) {
       this.deps.onError({
         modelName: run.info.modelName,
@@ -1295,6 +1301,30 @@ export class InstanceManager {
       throw new Error('Timed out waiting for the model to load.')
     }
 
+    if (run.info.remoteEngine === 'ninfer') {
+      // ninfer-serve has no /props: the context size and vision are read from its own endpoints.
+      const p = await readNinferProps(base, (u, i) => fetch(u, i), REMOTE_HEALTH_TIMEOUT_MS)
+      run.info.contextLength = p.contextLength
+      run.info.hasVision = p.hasVision ?? false
+      if (p.contextLength === null) run.log.push('[ninfer] The context size could not be read (GET /v1/models)')
+    } else {
+      await this.readProps(run, base, remote)
+    }
+    await this.applyAdapterScales(run, base)
+    await this.readMoeCache(run, base)
+    // An unload (or a crash) while /props was being read: report that, not a ready model, or the
+    // exit that follows would look like an unexpected stop.
+    this.checkStillLoading(run)
+    run.info.status = 'ready'
+    run.info.progress = 1
+    run.info.stage = 'Ready'
+    run.lastUsedAt = Date.now()
+    this.emit()
+    return { ...run.info }
+  }
+
+  /** Context size, vision and effort levels from llama-server's /props; they are informational only. */
+  private async readProps(run: Running, base: string, remote: boolean): Promise<void> {
     try {
       const props = (await (await fetch(`${base}/props`, { signal: AbortSignal.timeout(remote ? REMOTE_HEALTH_TIMEOUT_MS : 5000) })).json()) as {
         n_ctx?: number
@@ -1308,17 +1338,6 @@ export class InstanceManager {
     } catch {
       // props are informational only
     }
-    await this.applyAdapterScales(run, base)
-    await this.readMoeCache(run, base)
-    // An unload (or a crash) while /props was being read: report that, not a ready model, or the
-    // exit that follows would look like an unexpected stop.
-    this.checkStillLoading(run)
-    run.info.status = 'ready'
-    run.info.progress = 1
-    run.info.stage = 'Ready'
-    run.lastUsedAt = Date.now()
-    this.emit()
-    return { ...run.info }
   }
 
   /** Sets the adapters' default strengths (they load at 1); a failure is logged and the load goes on. */

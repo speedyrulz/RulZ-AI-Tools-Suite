@@ -105,7 +105,9 @@ On one RTX 5090 it read prompts 5 to 14 times faster than llama.cpp with a Q4_K_
 - **Set up** installs the NInfer build this app version uses (published with the app's releases, checked with its sha256) and downloads the model. The image needs glibc 2.38 or newer; the default vast.ai image has it. If it does not, Set up says so.
 - **Load settings** it uses: context length (empty = 131,072), parallel requests, KV cache (f16 or q8_0 for both K and V; others are refused), vision on or off, the draft on or off (the model's own draft length is used), thinking, thinking budget and seed. Extra arguments are passed to `ninfer-serve`. llama.cpp's GPU settings (layers, split, CPU MoE, batch sizes, flash attention, mmap) do not apply and are ignored. LoRA adapters, a chat template file and tensor placement rules are refused with a message.
 - NInfer takes nearly all of the card's memory for its context cache; that is expected.
-- Not yet: after a load the app does not read the context size or whether vision is on from NInfer, and token counts in Chat are estimates. That comes in a later version.
+- **After a load** (0.92.0) the app reads the context size and whether vision is on from NInfer, and Chat counts tokens with NInfer's own counter. Programs that ask the local API for llama-server's `/props` or `/tokenize` get the same answers; llama.cpp-only endpoints (`/slots`, `/apply-template`, `/completion`, `/embeddings` and the like) answer 404 with "This model runs on NInfer".
+- **Room for the answer** works in Anthropic requests (`/v1/messages`, what Claude Code sends) when it leaves at least 1,024 tokens to think, the least NInfer takes; with a smaller limit the request goes as it was sent. NInfer reads no thinking budget from Chat Completions or Responses requests, so none is added there. Every effort level is accepted.
+- **Before it starts**, the app checks that the first GPU has room for the weights NInfer puts there (20.2 GiB for Qwen4, plus 512 MiB): on an instance the app did not rent it refuses, otherwise it warns.
 
 </details>
 

@@ -808,7 +808,8 @@ export class ApiServer {
           answerRoom: settings.answerRoom !== false,
           thinkingOff: inst.config.thinking === 'off',
           serverBudget: inst.config.thinkingBudget,
-          effort: inst.effort
+          effort: inst.effort,
+          ...(inst.remoteEngine ? { engine: inst.remoteEngine } : {})
         })
         if (fixed) {
           json = fixed.json
