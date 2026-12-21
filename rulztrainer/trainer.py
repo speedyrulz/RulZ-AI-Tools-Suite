@@ -2249,6 +2249,7 @@ class Trainer(RaceParallelMixin):
         items = self.analyze_dataset(items)
         items = self._split_holdout(cfg, items)
         self.look_outliers = self._look_outlier_images(cfg, items)
+        self._fill_sample_trigger(cfg, items)  # ({trigger} in the sample prompts; before the isolation fuses them)
         if cfg.isolation:
             raw_checks = list(cfg.probe_checks or [])  # (before the isolation writes them out for the first subject)
             items = self._isolation_prepare(cfg, items)
@@ -6896,6 +6897,29 @@ class Trainer(RaceParallelMixin):
         log.info("Block swap: the frozen weights of blocks 0-%d (%d of %d) stay in RAM, %.1f GB pinned, and stream to "
                  "%s as each block runs (prefetching the next; %.1f GB swapped)", k - 1, k, n,
                  self.block_swap.pinned_bytes / 1e9, self.devices[0], self.block_swap.bytes / 1e9)
+
+    def _fill_sample_trigger(self, cfg, items) -> None:
+        """{trigger} in the sample prompts (sampleprompts.fill_trigger): the run's trigger word, else the first
+        dataset's, else the first word of the first caption (Fizgig's fallback); none of them takes it out. A race's
+        configurations get the same prompts. The config saved in the run folder keeps the placeholder."""
+        if not any(SP.SLOT in SP.prompt_text(p) for p in cfg.sample_prompts):
+            return
+        word = " ".join(str(cfg.trigger_word or "").split())
+        source = "the trigger word"
+        if not word:
+            word = next((" ".join(str(sp.trigger or "").split()) for sp in cfg.dataset_specs()
+                         if str(sp.trigger or "").strip()), "")
+            source = "the dataset's trigger word"
+        if not word:
+            word = SP.caption_trigger(it.caption for it in items if it.category == "image")
+            source = "the first word of the first caption"
+        cfgs = [cfg] + ([self.race_base] if self.race_base is not None else []) + [r[1] for r in self.race_rows or []]
+        for c in {id(c): c for c in cfgs}.values():
+            c.sample_prompts = [SP.fill_trigger(p, word) for p in c.sample_prompts]
+        if word:
+            log.info("Sample prompts: {trigger} reads '%s' (%s)", word, source)
+        else:
+            log.info("Sample prompts: no trigger word and no caption to take one from: {trigger} is left out")
 
     # ------------------------------------------------------------ LoRA Isolation (see isolation.py)
     def _isolation_prepare(self, cfg, items):

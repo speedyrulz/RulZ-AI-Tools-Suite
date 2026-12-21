@@ -571,11 +571,11 @@ def test_family_names_and_tables():
     # Fizgig's training adapter by default (4.83.0); ostris' stays a file to pick; Ideogram 4 has none
     assert config.ARCH_TRAINING_ADAPTER["ideogram46"] == {
         "repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-        "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
+        "file": "fizgig_ideogram_4.6_training_adapter_v2.safetensors", "finetune": True}
     assert config.IDEOGRAM46_OSTRIS_ADAPTER == {"repo": "ostris/ideogram_4_training_adapter",
                                                 "file": "ideogram46_training_adapter_v1.safetensors"}
     assert config.training_adapter_for("ideogram46") == ("ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                                                         "fizgig_ideogram_4.6_training_adapter.safetensors")
+                                                         "fizgig_ideogram_4.6_training_adapter_v2.safetensors")
     assert "ideogram4" not in config.ARCH_TRAINING_ADAPTER and config.training_adapter_for("ideogram4") is None
     assert config.ARCH_DEFAULT_TARGETS["ideogram46"] == config.ARCH_DEFAULT_TARGETS["ideogram4"]
     assert "adaln" not in config.ARCH_DEFAULT_TARGETS["ideogram46"]
@@ -602,7 +602,7 @@ def test_downloads_for_ideogram46_and_ideogram4_unchanged():
     assert plan["text_encoder_file"] == ("Comfy-Org/Qwen-Image-2.1", "text_encoders/qwen3vl_8b_int8_convrot.safetensors")
     assert plan["vae_file"] == ("Comfy-Org/Ideogram-4", "vae/flux2-vae.safetensors")  # the ungated repo
     assert plan["training_adapter"] == ("ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                                        "fizgig_ideogram_4.6_training_adapter.safetensors")
+                                        "fizgig_ideogram_4.6_training_adapter_v2.safetensors")
     assert set(plan) == {"transformer_file", "text_encoder_file", "vae_file", "training_adapter"}  # no turbo LoRA
     bf16 = {f: p for f, _, p in comfy_files.planned_downloads(
         TrainConfig(model_path="ideogram-ai/Ideogram-4.6-dev", model_file_quant="bf16"))}
