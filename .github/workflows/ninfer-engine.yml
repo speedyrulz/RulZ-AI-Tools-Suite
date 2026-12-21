@@ -1,0 +1,127 @@
+name: NInfer engine
+
+# Builds the NInfer version pinned in apps/rulz-llm-suite/resources/ninfer-engine.json for vast.ai rentals
+# (apps/rulz-llm-suite/docs/ninfer-rental-plan.md, section 3.2) and checks that it starts on a plain Ubuntu without the
+# CUDA toolkit. On main it publishes the release ninfer-engine-<first 12 of the commit> (a prerelease, never latest), once
+# per pinned commit. No GPU is needed: the build links CUDA's stub driver library, as NInfer's own Dockerfile does.
+
+on:
+  push:
+    branches: [main]
+    paths: ['apps/rulz-llm-suite/resources/ninfer-engine.json', '.github/workflows/ninfer-engine.yml', '.github/scripts/pack_ninfer.sh']
+  pull_request:
+    paths: ['apps/rulz-llm-suite/resources/ninfer-engine.json', '.github/workflows/ninfer-engine.yml', '.github/scripts/pack_ninfer.sh']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ninfer-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:13.1.2-devel-ubuntu24.04
+    outputs:
+      name: ${{ steps.pack.outputs.name }}
+      tag: ${{ steps.pin.outputs.tag }}
+    timeout-minutes: 300
+    steps:
+      - name: Build tools and NInfer's libraries
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git ca-certificates python3 binutils cmake ninja-build pkg-config \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libcurl4-openssl-dev libhwloc-dev libjpeg-dev liburing-dev
+          # Link against the toolkit's stub when there is no GPU driver (NInfer's Dockerfile does the same).
+          ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/cuda/lib64/libcuda.so.1
+      - uses: actions/checkout@v4
+      - name: Read the pin
+        id: pin
+        run: |
+          commit=$(python3 -c 'import json;print(json.load(open("apps/rulz-llm-suite/resources/ninfer-engine.json"))["commit"])')
+          target=$(python3 -c 'import json;print(json.load(open("apps/rulz-llm-suite/resources/ninfer-engine.json"))["target"])')
+          echo "$commit" | grep -Eq '^[0-9a-f]{40}$' || { echo "The pinned commit must be a full 40-character hash."; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"; echo "target=$target" >> "$GITHUB_OUTPUT"; echo "tag=ninfer-engine-${commit:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Fetch NInfer at the pinned commit
+        run: |
+          git init -q /src/ninfer && cd /src/ninfer
+          git remote add origin https://github.com/Neroued/ninfer.git
+          git fetch -q --depth 1 origin ${{ steps.pin.outputs.commit }}
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "${{ steps.pin.outputs.commit }}"
+      - name: Build
+        working-directory: /src/ninfer
+        run: |
+          cmake --preset ${{ steps.pin.outputs.target }}-release
+          cmake --build build/${{ steps.pin.outputs.target }}-release -j"$(nproc)"
+      - name: Pack
+        id: pack
+        run: |
+          bash .github/scripts/pack_ninfer.sh /src/ninfer/build/${{ steps.pin.outputs.target }}-release ${{ steps.pin.outputs.commit }} ${{ steps.pin.outputs.target }} out
+          mkdir -p out/test-only && cp -L /usr/local/cuda/lib64/stubs/libcuda.so out/test-only/libcuda.so.1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ninfer-engine
+          path: out/
+          retention-days: 7
+
+  check:
+    # A plain Ubuntu 24.04 without the CUDA toolkit or NInfer's -dev packages, as on a rental: every library must come
+    # from the package. The stub stands in for the driver's libcuda (test only; the package never carries it).
+    needs: build
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ninfer-engine
+          path: out
+      - name: The programs start from the package alone
+        run: |
+          cd out
+          sha256sum -c ${{ needs.build.outputs.name }}.tar.gz.sha256
+          tar xzf ${{ needs.build.outputs.name }}.tar.gz
+          P=${{ needs.build.outputs.name }}
+          export LD_LIBRARY_PATH="$PWD/$P/lib:$PWD/test-only"
+          for b in ninfer ninfer-serve ninfer-perplexity; do
+            if ldd "$P/bin/$b" | grep 'not found'; then echo "$b is missing libraries"; exit 1; fi
+            "$P/bin/$b" --help > help.txt 2>&1 || { cat help.txt; echo "$b --help failed"; exit 1; }
+            head -3 help.txt
+          done
+          grep -q -- '--max-context' <("$P/bin/ninfer-serve" --help 2>&1)
+
+  release:
+    needs: [build, check]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ninfer-engine
+          path: out
+      - name: Already published?
+        id: have
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; echo "$TAG is already published."; fi
+      - if: steps.have.outputs.exists != '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: NInfer engine ${{ needs.build.outputs.tag }}
+          body: |
+            NInfer (https://github.com/Neroued/ninfer) built at the commit pinned in apps/rulz-llm-suite/resources/ninfer-engine.json, for RTX 5090 rentals in RulZ LLM Suite. Linux x64; needs the glibc named in manifest.json or newer and an NVIDIA driver for CUDA 13.1. Apache-2.0, see NInfer's LICENSE.
+          files: |
+            out/${{ needs.build.outputs.name }}.tar.gz
+            out/${{ needs.build.outputs.name }}.tar.gz.sha256
+          prerelease: true
+          make_latest: false
