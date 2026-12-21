@@ -1,0 +1,187 @@
+# Plan: NInfer as a second engine on vast.ai rentals
+
+Status: proposal, nothing built (2026-12-21). Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+remote code as described in [vast-design.md](vast-design.md).
+
+## 1. Goal
+
+Some models could run on a rented RTX 5090 with [NInfer](https://github.com/Neroued/ninfer) (Apache-2.0, native
+C++/CUDA) instead of llama-server. Everything else stays as it is: the app still rents and stops the instance, the
+watchdog and money rules stay the same, and chats, the API server and the phone talk to the model over the same ssh
+tunnel.
+
+NInfer only runs on rentals because it is Linux only (liburing, hwloc, a Linux CUDA build) and has no Windows build. It
+runs a handful of models in its own `.ninfer` format, on RTX 5090 (`sm_120a`) or DGX Spark only:
+
+| Model | Why it may be worth it |
+| --- | --- |
+| Inkling-2-Mini | Native NVFP4/MXFP8 weights, DSpark speculative decoding. llama.cpp needs the loop-model split workaround (0.39.0) and its memory estimate is about 7 GB too high for it (vram-calibration-plan.md). |
+| Qwen4-35B-A3B | Calibrated NVFP4/FP8, DFlash2 K=7, all experts resident on one 5090 |
+| Qwen3.6-27B / Qwen3.8-27B | NVFP4 or groupwise-int weights, MTP3 / DFlash2 |
+| Qwen3.6-35B-A3B | MTP3 or DFlash |
+
+Out of scope: running NInfer on this PC (WSL included), DGX Spark, two-node deployments, GLM-5.3-Flash and
+Qwen3.8-Flash-Next (100+ GB, CPU expert offload or two Sparks).
+
+## 2. Phase 0: prove it is faster before building anything
+
+NInfer publishes RTX 5090 numbers (`docs/performance.md`), but on its own workloads. Before any code:
+
+1. Rent one RTX 5090 by hand, build NInfer from its `Dockerfile` (or `cmake --preset rtx5090-release`), download
+   `inkling2_mini.ninfer` and `qwen4_35b_a3b.ninfer`.
+2. On the same instance, run llama-server (the rental's usual build) with the nearest GGUF quants.
+3. Measure, for each pair: prefill tokens/s at 8K and 64K, decode tokens/s at 1 and 4 requests, time to first token,
+   peak VRAM, the longest context that fits. Use the timings both servers return (NInfer's `timings` object is the
+   llama.cpp shape) so one script reads both.
+4. Check quality too: the weights differ (NVFP4 against an IQ/Q GGUF). Run the same perplexity text through
+   `ninfer-perplexity` and `llama-perplexity`, and a few RE practice tasks.
+
+**Go** if decode or long-context prefill is at least 1.5× llama.cpp's for at least two models we would use, with no
+clear quality loss. Otherwise stop here and keep the measurements in this file.
+
+This needs a rented GPU and the owner's go-ahead (standing preference: ask before using any GPU).
+
+## 3. How it fits the existing pieces
+
+### 3.1 Which engine a remote model uses
+
+`RemoteModelDef` gets `engine: 'llama' | 'ninfer'` (absent = `'llama'`, so `remote-models.json` needs no
+migration). A Hugging Face source whose file ends in `.ninfer` is NInfer; the add dialog sets it and offers only the
+repositories NInfer publishes (`neroued/*-NInfer`) plus any repo with a `.ninfer` entry file. Local GGUF models never
+get this engine.
+
+`LoadedInstance` gets `engine` too, so code that needs a llama-only endpoint can ask (3.5).
+
+### 3.2 The engine on the instance
+
+NInfer publishes no Linux binaries that the README mentions. It must be built, and on the instance that takes a
+CUDA 13 devel toolchain plus seven `-dev` packages, which a vast image normally lacks. Options:
+
+| Option | For | Against |
+| --- | --- | --- |
+| **A. This repo's CI builds a pinned tarball** (recommended) | Same shape as the llama.cpp install: a tag, a download, a sha256 checked on the instance. Build needs no GPU (NInfer's Dockerfile links the CUDA stub). | We maintain a build job and pick when to move the pin. |
+| B. Build on the instance at setup | No CI work | Minutes of setup per rental, paid by the hour; needs apt and CUDA 13 devel there |
+| C. A docker image from NInfer's Dockerfile | Self-contained | A rental has one image (`settings.image`), shared with llama models; the watchdog and onstart flow assume our image |
+
+With A: a workflow job in this repo builds NInfer at a pinned commit in `nvidia/cuda:13.1.2-devel-ubuntu24.04`
+(`-DNINFER_TARGET=rtx5090`, apps `ninfer-serve` and `ninfer-perplexity`), packs `apps/` and `lib/` with the
+needed shared libraries (ffmpeg, hwloc, liburing, libcurl, libjpeg) and publishes `ninfer-<commit>-linux-x64-sm120.tar.gz`
+with its sha256 as a release asset. `installEngine` gets a NInfer branch: engine folder `engine/ninfer-<commit>/`, a
+`run-env` with `LD_LIBRARY_PATH`, then `ninfer-serve --help` must run and `nvidia-smi` must show a GPU it can use.
+Bundling the libraries keeps it working on any Ubuntu 22.04/24.04 image; if that proves fragile, fall back to an
+apt install of the runtime packages listed in NInfer's Dockerfile.
+
+Offer filter for a NInfer model: `gpu_name` RTX 5090 (other `sm_120` cards such as RTX PRO 6000 Blackwell are
+untested and stay out until someone tries one), and `cuda_max_good` at least 13.1 instead of 12.8. Rent dialog says
+why the list is shorter.
+
+### 3.3 Model files
+
+`.ninfer` files come from Hugging Face like GGUFs and use `hfDownloadScript` unchanged (16 connections, resume,
+sha256). Two differences:
+
+- A model can be an entry file plus parts (the files named `<entry>.ninfer*`). The source keeps a file list; every part goes
+  into `models/<slug>/` beside the entry, and only the entry path is passed to the server. (The first models in scope
+  are single files, so this can come second.)
+- No GGUF header, so `hfArch.ts` reads nothing. Size, name and capabilities come from the model card table in this
+  plan (a small built-in list per known artifact: vision yes/no, speculative backends, default max context), and
+  later from `/monitor/info` after the first load.
+
+### 3.4 Starting and stopping
+
+`remoteServer.ts` keeps everything it does now (detached start, run folder, pid check, tunnel, reuse by hash, unload
+by pid after checking `/proc/<pid>/exe`). Changes:
+
+- A `buildNinferArgs(model, config, port, alias, paths)` beside `buildRemoteArgs`:
+
+  | LoadConfig | NInfer |
+  | --- | --- |
+  | context length | `--max-context` |
+  | parallel slots | `--max-concurrency` |
+  | KV cache type | `--kv-dtype`: f16/bf16 → `bf16`, q8_0 → `fp8` (NInfer's default choice in its examples), others refused |
+  | vision projector on | `--vision` |
+  | draft on, draft length | `--spec mtp|dflash|dflash2|dspark` (from the artifact's known backend), `--draft-tokens`, `--proposal-head optimized` (`full` for DSpark) |
+  | always | `--host 127.0.0.1 --port <p> --model-id <alias>` |
+
+  Refused with a sentence when set: GPU layers, tensor split, CPU MoE offload, override tensors, LoRA adapters, mmap/mlock,
+  flash attention, batch sizes, chat template file. Extra arguments pass through with the same refused-flag check
+  (`--host`, `--port`, `--model-id`, `--config`, paths on this PC).
+- The supervisor that ends llama-server when `keepalive` is 6 hours old wraps `ninfer-serve` the same way; stop sends
+  SIGTERM (NInfer's `STOPSIGNAL`).
+- `serverHash` includes the engine and NInfer commit, so a llama-server is never reused for a NInfer load or back.
+- Load progress: NInfer prints startup milestones to stderr (`YYYY-MM-DD HH:MM:SS.mmm  LEVEL  message`). A small parser
+  turns them into stages (loading weights, planning context, calibrating speculation, ready). Its startup report of
+  context pool size and token capacity goes into the instance's stage text and log.
+- If NInfer refuses the configuration at startup (it checks resources and fails on a capacity that does not fit), the
+  load fails with its last log lines, as with llama-server today.
+
+### 3.5 Endpoints the app uses that NInfer does not have
+
+NInfer serves `/health`, `/metrics`, `/v1/models`, `/v1/chat/completions`, `/v1/responses` (+ `input_tokens`),
+`/v1/messages` (+ `count_tokens`) and `/monitor/*`. The app also calls llama-only endpoints:
+
+| Used by | llama-server endpoint | For a NInfer instance |
+| --- | --- | --- |
+| Ready check (`instances.ts`) | `GET /props`: context size, vision, effort levels | `GET /v1/models` (`max_model_len`) and `GET /monitor/info` (vision, speculative backend). Effort levels from the built-in model list (Inkling: none..max; Qwen: thinking on/off). |
+| Adapter strengths, MoE cache | `/lora-adapters`, `/v1/moe-cache` | Skipped (no adapters; refused at load) |
+| Chat token counting (`chat/service.ts` `contextApi`) | `/apply-template` + `/tokenize` | `POST /v1/messages/count_tokens` for a whole conversation; single texts as a one-message request minus the measured template overhead (measured once per instance). Falls back to the existing chars/3 estimate. |
+| Tool template probe (`templateOverridesTools`) | `/apply-template` | Answer `false` without asking |
+| Load benchmark (`bench/runner.ts`) | `/apply-template`, `/tokenize` | Not offered for NInfer (it is local only today anyway) |
+| API server pass-through (`apiServer.ts`) | `/props`, `/slots`, `/tokenize`, `/detokenize`, `/apply-template`, `/completion`, `/infill`, `/lora-adapters` | 404 with "This model runs on NInfer, which has no /props." (the generation and count endpoints pass through unchanged) |
+| Cloud gateway (`cloud/gateway.ts`) | `/props`, `/tokenize`, `/apply-template` | Same answers as the ready check and counting above |
+
+Request fixes (`requestFixes.ts`): room for the answer and thinking-budget limits still apply (they only change the
+request). The effort mapping needs `chat_template_caps` from `/props`; for NInfer it uses the built-in list. The
+llama.cpp `timings` object is present in NInfer's Chat Completions responses, so tokens/s in the chat footer works as
+is; check that the Anthropic and Responses paths report usage the app reads.
+
+### 3.6 Memory estimate and preflight
+
+`estimateMemory()` reads GGUF metadata and has nothing to read here. For NInfer:
+
+- Before load: weights = sum of the artifact's files (+ 512 MiB headroom, NInfer's default) against the rental GPU's
+  free VRAM; KV is shown as "decided by NInfer at start" instead of a number.
+- After load: the token-capacity estimate from NInfer's log (or `/monitor/info` resources) is shown, and kept per
+  model and GPU for the next load's "fits" verdict.
+- The watchdog's "foreign compute process" check (`scripts.ts`) must count `ninfer-serve` as ours, or idle stop never
+  fires while a NInfer model is loaded.
+
+### 3.7 Nice to have after it works
+
+- Rental card shows speculative acceptance (`ninfer_spec_decode_accepted_tokens_total / draft_tokens_total`) and cache
+  hit share from `/metrics`.
+- Request log reads `x-request-id` and the `timings` / `draft_n_accepted` fields.
+- `ninfer-perplexity` as a "check quality" button for NInfer models on a rental.
+
+## 4. Order of work
+
+| Step | What | Rough size |
+| --- | --- | --- |
+| 0 | Benchmark by hand (section 2). Go / no go. | Half a day, one rental |
+| 1 | CI job and release asset for the pinned NInfer build | 1 day |
+| 2 | `engine` on `RemoteModelDef` and `LoadedInstance`; add-model dialog; offer filter | 1 day |
+| 3 | `installEngine`, `buildNinferArgs`, supervisor and watchdog changes, log parser | 2 days |
+| 4 | Endpoint substitutes (3.5), preflight (3.6) | 2 days |
+| 5 | Tests: args mapping, refused settings, endpoint fallbacks, hash; one real run on a rental (with the owner's go-ahead) | 1 day |
+| 6 | Wiki: a section on the vast.ai page and in LLM-Suite-Model-Library; README features list | Half a day |
+
+Multi-part artifacts and the 3.7 items come after.
+
+## 5. Decisions for the owner
+
+1. Go ahead with Phase 0 (one rented RTX 5090 for a few hours)?
+2. Which models matter: Inkling-2-Mini and Qwen4-35B-A3B first, or others?
+3. Engine install: CI-built tarball (A, recommended), build on the instance (B) or a docker image (C)?
+4. Who moves the NInfer pin, and how often? NInfer is young and changes fast (it is on its third artifact format),
+   so a pin that is only moved on purpose, with the Phase 0 script run again, is safer than "latest".
+5. Only RTX 5090 offers, or also try other Blackwell `sm_120` cards?
+
+## 6. Risks
+
+- **A young project with one main author.** Flags, the artifact format and the HTTP surface may change. Mitigation: the
+  pin, and an args/endpoint check in the install step that fails loudly with the NInfer version.
+- **Driver availability.** CUDA 13.1 needs a recent driver; fewer vast hosts qualify. The rent dialog shows the count.
+- **Quality differs from the GGUF** because the quantization differs. Phase 0 checks it; the model's name in the app
+  says NInfer and the weight format so results are not mixed up with the GGUF.
+- **Fewer controls.** No layer offload, no LoRA, no custom tensor overrides. A model that does not fit on one 5090
+  simply cannot load; the dialog says so instead of offering partial offload.
