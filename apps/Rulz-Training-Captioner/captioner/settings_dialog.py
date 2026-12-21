@@ -1,5 +1,4 @@
 import os
-import shutil
 import sys
 
 from PySide6.QtCore import Qt
@@ -8,18 +7,13 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpin
                                QRadioButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from .check import CHECKS
-from . import placeholders, video
+from . import config, placeholders, video
 from .config import VIDEO_SYSTEM, VIDEO_USER, detect_gpus
 from .ignore_ui import IgnoredList
 
 
 def find_llama_server():
-    here = os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))
-    for d in (os.path.join(here, "llama.cpp"), os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "llama.cpp")):
-        p = os.path.join(d, "llama-server.exe")
-        if os.path.isfile(p):
-            return p
-    return shutil.which("llama-server") or ""
+    return config.find_llama_server(os.path.dirname(os.path.abspath(sys.argv[0])))
 
 
 class PathRow(QWidget):

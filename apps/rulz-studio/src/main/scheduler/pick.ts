@@ -54,7 +54,7 @@ export function blocker(c: PickCandidate, req: PickRequest): string | undefined 
   const have = c.ramFreeGiB - c.reservedGiB
   if (have < need) {
     if (c.rental) return `this needs ${gib(need)} GiB of free RAM on ${c.name}, which has ${gib(Math.max(0, have))}`
-    return `${c.name} needs ${gib(need)} GiB free WSL RAM, has ${gib(Math.max(0, have))}`
+    return `${c.name} needs ${gib(need)} GiB free RAM, has ${gib(Math.max(0, have))}`
   }
   // Free VRAM is not a rule: ComfyUI's dynamic VRAM keeps the last models on the card and frees them only when the
   // next job asks, and /system_stats cannot tell that cache apart from another program's VRAM. A VRAM gate would

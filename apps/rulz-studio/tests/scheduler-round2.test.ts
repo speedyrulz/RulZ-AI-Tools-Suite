@@ -71,7 +71,7 @@ describe('1 and 5: decisions are checked again right before the send', () => {
     const id = h.submit({ count: 1, settings: makeSettings({ loras: [{ file: 'example_lora.safetensors', strength: 1, triggers: [] }] }) }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(id).state).toBe('waiting')
-    expect(h.job(id).waitReason).toMatch(/needs 17\.0 GiB free WSL RAM, has 5\.0/)
+    expect(h.job(id).waitReason).toMatch(/needs 17\.0 GiB free RAM, has 5\.0/)
     expect(h.fakes[0].log.queued.length).toBe(1) // only the warm-up job
   })
 
@@ -87,7 +87,7 @@ describe('1 and 5: decisions are checked again right before the send', () => {
     const id = h.submit({ count: 1, settings: makeSettings({ models: { diffusion: 'fresh_diffusion.safetensors', textEncoder: 'example_te.safetensors' } }) }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(id).state).toBe('waiting')
-    expect(h.job(id).waitReason).toMatch(/needs 28\.0 GiB free WSL RAM, has 5\.0/)
+    expect(h.job(id).waitReason).toMatch(/needs 28\.0 GiB free RAM, has 5\.0/)
     expect(h.fakes[0].log.queued).toEqual([])
   })
 })
@@ -152,7 +152,7 @@ describe('3 and 4: reservations survive a restart of Studio', () => {
     const b = h2.submit({ count: 1, settings: OTHER }).jobIds[0]
     await h2.scheduler.refresh()
     expect(h2.job(b).state).toBe('waiting')
-    expect(h2.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free WSL RAM, has 23\.0/) // 17 GiB: the variant's figure
+    expect(h2.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free RAM, has 23\.0/) // 17 GiB: the variant's figure
   })
 
   it('keeps stops (and their RAM) across a restart and goes on retrying them', async () => {
@@ -193,7 +193,7 @@ describe('6: an abandoned prompt id keeps the RAM until its POST cannot land any
     const b = h.submit({ count: 1, settings: OTHER }).jobIds[0]
     await h.scheduler.refresh()
     expect(h.job(b).state).toBe('waiting')
-    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free WSL RAM, has 18\.0/) // 50 - 16 (new) - 16 (old id)
+    expect(h.job(b).waitReason).toMatch(/slow needs 28\.0 GiB free RAM, has 18\.0/) // 50 - 16 (new) - 16 (old id)
     t += 10_000 + 2 * 600_000 + 1 // POST timeout + two polls of the harness
     await h.scheduler.refresh()
     await h.scheduler.refresh()
@@ -271,6 +271,6 @@ describe('a job that can never fit', () => {
     h.sizes.set('huge_diffusion.safetensors', 90 * GIB)
     const id = h.submit({ count: 1, settings: makeSettings({ models: { diffusion: 'huge_diffusion.safetensors', textEncoder: 'example_te.safetensors' } }) }).jobIds[0]
     await waitState(h, id, 'failed')
-    expect(h.job(id).error).toMatch(/Needs 110\.0 GiB of WSL RAM \(models \+ 12 GiB margin\), more than the server's machine has in all \(96\.0 GiB\)/)
+    expect(h.job(id).error).toMatch(/Needs 110\.0 GiB of RAM \(models \+ 12 GiB margin\), more than the server's machine has in all \(96\.0 GiB\)/)
   })
 })

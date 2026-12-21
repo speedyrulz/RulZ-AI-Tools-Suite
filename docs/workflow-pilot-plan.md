@@ -1,7 +1,9 @@
 # Workflow pilot: plan
 
 Written 2026-12-20. Status: stage 0 is done, the owner approved the drawings on the same day. Stage 1, the
-runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Only pretend steps have run on it so far.
+runner, is built (launcher 1.51.0) and described in `workflow-runner.md`. Stage 2, the apps' step commands, is built
+(launcher 1.52.0) and described in `workflow-steps.md`; they have run through the runner with pretend models only, no
+real model, GPU or rental yet.
 
 The pilot is the first step towards **RulZ AI Studio**, one app that holds every tool as a module. It builds **one
 fixed, fully automated workflow**: collect pictures, prepare them, caption them, train a LoRA on them and test it. You set it up
@@ -90,7 +92,7 @@ Each stage is shipped by itself and useful by itself.
 | --- | --- | --- |
 | 0. Drawings and contract | Pictures of every screen; the written rules the apps follow | Approve the drawings |
 | 1. Runner | A background program that runs steps, survives a closed window and resumes. Tested with pretend steps | Nothing |
-| 2. The apps' new commands | Crawler, Preparer, Captioner and Trainer can each do their step without a window, on this PC only | Nothing |
+| 2. The apps' new commands | Crawler, Preparer, Captioner and Trainer can each do their step without a window, on this PC only. **Done 2026-12-20**: tested with pretend models, also all six steps through the runner | Nothing |
 | 3. The window | All screens, in the new look | A look at it |
 | 4. First real run on this PC | A small set from start to finish | **A yes to use the GPU**: which card, how long |
 | 5. vast.ai | Everything that rents, stops or deletes a machine; then captioning, training and testing on a rental | **A yes to rent**, with a limit |
@@ -98,8 +100,9 @@ Each stage is shipped by itself and useful by itself.
 
 Stages 2 and 3 can run side by side after stage 1.
 
-Stage 3 also needs a control that the drawings do not have: **Close anyway**, for a workflow of which it is not certain that all has
-ended. Without it such a workflow keeps every other one from starting. The owner approves its drawing first.
+Stage 3 also needs a control that the first seven drawings did not have: **Close anyway**, for a workflow of which it is not certain that all has
+ended. Without it such a workflow keeps every other one from starting. Its drawing is screen 8 of the workflow drawings
+(`workflow-screens/8-Close.png`), approved by the owner on 2026-12-21.
 
 ## Decisions
 
@@ -108,6 +111,11 @@ Decided by the owner on 2026-12-20:
 - The eight native apps get web screens, and everything new uses the new look.
 - The single app is called **RulZ AI Studio**. Today's RulZ Studio is renamed **RulZ Render**, so that the two are not
   mixed up. Until that rename is done, this document and the contract use the old name for the app as it is today.
+
+Decided by the owner on 2026-12-21:
+
+- The PC is kept from going to sleep while a workflow works, from stage 3 on, with a switch to turn that off. Nothing does
+  this today, in any app.
 
 Open, each with what happens if nobody changes it:
 
@@ -118,7 +126,6 @@ Open, each with what happens if nobody changes it:
 | 3 | Own window in the new look, while the launcher keeps the old look for now? | Yes |
 | 4 | Which steps may use vast.ai? | Caption, train and test. Collecting and preparing stay on this PC |
 | 5 | May a workflow delete a *stopped* machine that still holds files it could not fetch? | No. It shows the price per day and asks you |
-| 6 | Keep the PC from going to sleep while a workflow works? Nothing does that today, in any app | Yes, from stage 3, with a switch |
 
 ## What this means for the eight native apps
 
@@ -229,9 +236,8 @@ start the runner checks free disk space.
 ## Each step
 
 **Collect** (`crawl`, in `crawler_app`). Starts the Crawler's own server hidden, on free ports and on the chosen card only,
-drives it through the web API it has today, exports the result and ends what it started. To settle first in stage 2:
-whether a second copy may share the Crawler's data folder when the app is already open. If not, the step waits for it
-to be closed. Uses the sign-in only if the user ticked it.
+drives it through the web API it has today, exports the result and ends what it started. Settled in stage 2: no second server
+is needed, the Crawler's own classes run inside the command (`workflow-steps.md`), also while the app is open. Uses the sign-in only if the user ticked it.
 Whether `robots.txt` is followed is shown in the step's card, with the Crawler's own setting as it is. A run that pauses
 because the model server is gone is restarted once, then fails.
 
@@ -253,6 +259,8 @@ fewer than 15 pictures is `stop`; more than 5% flagged captions is `look`.
 **Train** (`train`, in `rulztrainer`). Takes the saved config, replaces only the dataset folder, the job name and the
 trigger word, and has the Trainer validate it before anything else starts, at the workflow's start and not hours later.
 
+- **Changed in stage 2**: on this PC the command starts the training itself; why and how is in `workflow-steps.md`. The two points
+  that follow are the first idea, kept for the record.
 - On this PC: the run goes through the Trainer's own queue, so it is in **Runs** like any other. The order matters: first
   start the WebUI hidden if it is not running and wait until it is up, then add the run. The other way round the WebUI
   pauses the queue.

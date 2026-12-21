@@ -8,7 +8,7 @@ interface Cases {
   lines: { ok: boolean; why: string; line: string }[]
   results: { ok: boolean; why: string; result: unknown }[]
   jobs: { ok: boolean; why: string; job: unknown }[]
-  items: { kind: string; work: string; lines: string[]; finished: string[] | null; why: string }[]
+  items: { kind: string; work: string; lines: string[]; finished: string[] | null; files?: Record<string, string | null>; why: string }[]
   endings: { verb: string; exit: number; last: string | null; result: boolean; means: string; why: string }[]
 }
 const cases = JSON.parse(readFileSync(resolve(__dirname, 'fixtures/job-contract.json'), 'utf8')) as Cases
@@ -20,7 +20,12 @@ describe('job contract', () => {
   it.each(cases.lines)('line, $ok: $why', (c) => expect(readLine(c.line) !== null).toBe(c.ok))
   it.each(cases.results)('result, $ok: $why', (c) => expect(resultOk(c.result)).toBe(c.ok))
   it.each(cases.jobs)('job, $ok: $why', (c) => expect(jobOk(c.job)).toBe(c.ok))
-  it.each(cases.items)('items: $why', (c) => expect(finishedItems(c.kind, c.work, c.lines)).toEqual(c.finished))
+  it.each(cases.items)('items: $why', (c) => {
+    const found = finishedItems(c.kind, c.work, c.lines)
+    expect(found && found.map((i) => i.id)).toEqual(c.finished)
+    // (the line that counts, where a case says which file each id has)
+    if (c.files) expect(Object.fromEntries((found ?? []).map((i) => [i.id, i.file ?? null]))).toEqual(c.files)
+  })
   it.each(cases.endings)('ending, $means: $why', (c) => expect(ending(c.verb, c.exit, c.last, c.result)).toBe(c.means))
 
   it('has a good request and a good result for every kind', () => {

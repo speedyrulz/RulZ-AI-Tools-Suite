@@ -51,9 +51,9 @@
   {
     "file": "rulzmusic/common/optimizers/automagic3.py",
     "source": "apps/RulzTrainer/rulztrainer/optimizers/automagic3.py",
-    "source_version": "4.9.0",
-    "status": "same",
-    "source_sha256": "50231585bc611904155a069f799f6827db678097917f052dd4e8146f73c0c1f3"
+    "source_version": "4.163.0",
+    "status": "adapted",
+    "source_sha256": "bf6e44637fb612ea9ff2b25e3a61c6350b9362a337c3f37876e329071d0d1070"
   },
   {
     "file": "rulzmusic/common/optimizers/automagic4.py",

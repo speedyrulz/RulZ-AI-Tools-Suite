@@ -22,7 +22,8 @@ function numberText(n: number): string {
   return String(n)
 }
 
-export const TAG_RE = /^b\d{3,7}$/
+/** An engine folder: a llama.cpp build (`b12407`) or a NInfer build (`n` and 12 hex digits of its commit). */
+export const TAG_RE = /^(b\d{3,7}|n[0-9a-f]{12})$/
 /** Instance ids of InstanceManager are uuids; the run folder is named by them. */
 export const INSTANCE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 /** A file name inside a model folder: flat, no leading dot, no `.part` ending (that is the resume file). */
@@ -34,7 +35,7 @@ export function assertSlug(s: string): string {
   return s
 }
 export function assertTag(s: string): string {
-  if (!TAG_RE.test(s)) throw new Error(`Not a valid llama.cpp build tag: ${s.slice(0, 40)}`)
+  if (!TAG_RE.test(s)) throw new Error(`Not a valid engine tag: ${s.slice(0, 40)}`)
   return s
 }
 export function assertInstanceId(s: string): string {

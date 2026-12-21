@@ -11,10 +11,10 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
-from .. import config, imageio
+from .. import batch, config, imageio
 from ..ai_jpeg import Cancelled
-from ..filters import ADJUSTMENTS, BEST, is_gray, process, process_cached
-from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
+from ..filters import ADJUSTMENTS, BEST, process_cached
+from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask  # noqa: F401 - the tests read MASK_MAX_SIDE here
 
 
 
@@ -40,7 +40,6 @@ def _total_memory() -> int | None:
 
 # A 24 MP picture takes about 1.7 GB while it's cleaned, a 50 MP one twice that: two at once only with 16 GB.
 SAVE_WORKERS = 2 if (_total_memory() or 0) >= 15 * 2 ** 30 else 1
-COPY_CHECK_SIDE = 64  # a picture copied as it is is decoded this small, just to check that it reads
 
 
 @dataclass(eq=False)
@@ -171,33 +170,8 @@ def output_paths(items: list[ImageItem], out_dir: Path, others=()) -> list[Path]
 
 
 def _plan_save(data: np.ndarray, name: str, settings: dict, shadow: ShadowEdit | None):
-    """(copy, img, shadow) for one picture of Save all: whether its file can be copied as it is, the decoded
-    picture (at COPY_CHECK_SIDE when it is only being checked for a copy), and the shadow areas to use.
-
-    A copy is right when nothing would change: no slider up (color noise removal doesn't count on a grayscale
-    picture, which has none), and no painted area left (one fully erased again doesn't count). Re-encoding
-    would only add loss and size."""
-    can = imageio.can_copy_unchanged(data)
-    others = any(settings.get(k, 0) > 0 for k in ADJUSTMENTS if k != "color")
-    color = settings.get("color", 0) > 0
-    painted = shadow is not None and shadow.active
-    copy = can and not others
-    # Only a picture that would be copied is decoded small. With color noise removal on, its grayscale
-    # decides, so a non-JPEG (which has no small decode) is decoded in full and used for the processing too.
-    small = COPY_CHECK_SIDE if copy and not (color and data[:2].tobytes() != b"\xff\xd8") else None
-    img = imageio.decode(data, name, small)
-    if copy and color and not is_gray(img):
-        copy = False
-    if painted:
-        h, w = imageio._full_size(data, img) or img.shape[:2]
-        f = min(1.0, MASK_MAX_SIDE / max(h, w))  # a mask of the picture's shape, small: not a full-size one
-        if not render_mask(shadow, max(1, round(h * f)), max(1, round(w * f)), feather=False).any():
-            shadow = None
-        elif copy:
-            copy = False
-    if small and not copy:
-        img = imageio.decode(data, name)
-    return copy, img, shadow
+    """batch.plan_save with this module's render_mask (the tests look at what it draws)."""
+    return batch.plan_save(data, name, settings, shadow, render_mask)
 
 
 class SaveAll(QThread):
@@ -234,15 +208,8 @@ class SaveAll(QThread):
                 self.progress.emit(state["done"], src.name)
             try:
                 data = imageio.read(src)  # read once for the decoding, the checks and the copy
-                # Decoded also when it's copied, so a file that can't be read is reported, not copied; for
-                # that check a big JPEG is decoded at 1/8 size, several times faster.
-                copy, img, shadow = _plan_save(data, src.name, settings, shadow)
-                if copy:
-                    imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
-                else:  # with the color profile and the camera details (no GPS location, thumbnails...)
-                    imageio.save(dst, process(img, settings, self.mode, shadow=shadow, cancel=lambda: self._cancel),
-                                 imageio.icc_profile(data), imageio.camera_exif(data))
-                del img, data
+                batch.save_one(data, src.name, dst, settings, shadow, self.mode, lambda: self._cancel, _plan_save)
+                del data
                 ok = True
             except Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
                 return

@@ -44,7 +44,7 @@ facts:
   - text: "Likeness varies more between seeds than on Krea 2 (use several seeds; one regular evaluates at LoRA strength 1.5). The last 10% of likeness against Krea 2 is unsolved as of late October; whose LoRAs win is disputed."
     confidence: DISP
     sources: [moss_eval_2026_11, moss_vs_krea_2026_11]
-  - text: "Automagic's effective LR on MOSS sank to about 5e-6 (and 'often 2e-6 after only 100 steps' on MOSS and FIBO for others); floors of 3e-5 up to 2.5e-4 and 1e-3 were reported to work. Automagic v4 climbs and 'fries' MOSS for one user and was closer to AdamW for another."
+  - text: "Automagic's effective LR on MOSS sank to about 5e-6 (and 'often 2e-6 after only 100 steps' on MOSS and FIBO for others); floors of 3e-5 up to 2.5e-4 and 1e-3 were reported to work. Automagic v4 climbed and 'fried' MOSS for one user and was closer to AdamW for another; the Trainer removed v4 in 4.159.0 and its replacement, Automagic 5, has never run on MOSS."
     confidence: CONF
     sources: [atk_automagic_floor_2026_10, moss_stackA_2026_10, atk_automagic4_2026_11]
   - text: "LoKr factor 4 (full-rank second factor) is the most common network among users with finished faces (at least five, 'my standard with other models, and seems to work well with moss too'); LoRA rank 32 and LoRA rank 8 also locked faces. Since mid-November two more users say LoKr works better than LoRA on MOSS for some things. One heavy user trains character LoKrs on blocks 24-41 only and style LoRAs on 0-33, found by training all blocks and reading where the change sat; that excludes block 22, which others found helps when trained."

@@ -311,7 +311,7 @@ describe('memory', () => {
     await r.scheduler.refresh()
     const next = recipe(r, 'manual:1') // 16 GiB + 12 of 40 - 20
     await waitFor(() => !!r.job(next).waitReason)
-    expect(r.job(next).waitReason).toMatch(/needs 28\.0 GiB free WSL RAM, has 20\.0/)
+    expect(r.job(next).waitReason).toMatch(/needs 28\.0 GiB free RAM, has 20\.0/)
     a.finishRunning()
     await state(r, id, 'done')
     await state(r, next, 'queued')
@@ -393,7 +393,7 @@ describe('memory', () => {
     const r = rig([fake], { gib: 25 })
     await r.scheduler.start()
     const [own] = r.run(snapshot({ alone: true }))
-    await waitFor(() => /GiB free WSL RAM/.test(r.job(own).waitReason ?? ''))
+    await waitFor(() => /GiB free RAM/.test(r.job(own).waitReason ?? ''))
     const next = recipe(r) // 28 of 30
     await state(r, next, 'queued')
   })
@@ -407,7 +407,7 @@ describe('memory', () => {
     await r.scheduler.start()
     const [id] = r.run(snapshot({ more: two }))
     await waitFor(() => !!r.job(id).waitReason)
-    expect(r.job(id).waitReason).toMatch(/needs 77\.0 GiB free WSL RAM, has 70\.0/)
+    expect(r.job(id).waitReason).toMatch(/needs 77\.0 GiB free RAM, has 70\.0/)
     fake.stats.ramFreeGiB = 78
     await r.scheduler.refresh()
     await state(r, id, 'queued')

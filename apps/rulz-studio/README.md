@@ -119,8 +119,8 @@ the prompt (other clothes, extra jewellery).
   filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the
   detail view does with them.
 - **Rental:** rent a card on vast.ai and use it like one of your own; see [below](#rental-a-card-on-vastai).
-- **Settings:** servers, library folder, RAM safety margin, prompt helper (LLM Suite address and model), default card,
-  theme.
+- **Settings:** servers (with the ComfyUI folder of each server on this PC), the Models check, library folder, RAM safety
+  margin, prompt helper (LLM Suite address and model), default card, theme.
 
 ## Likeness scores
 
@@ -250,7 +250,7 @@ What it needs:
 
 - An **RTX 50 card** (the text encoder is nvfp4). RulZ Render never sends a clip to another card: a job waits, and a job
   pinned to another card fails with a message that says so.
-- About **52 GiB of free WSL RAM**: 40 GiB for the models plus the RAM safety margin in Settings (12 GiB by default).
+- About **52 GiB of free RAM** on the server's PC: 40 GiB for the models plus the RAM safety margin in Settings (12 GiB by default).
 - On the server: the **WAS node suite** (the `WASPikaH3FlexLoRA` and `WASPikaH3FlexSampling` nodes) and the **Pika H3
   Flex adapter** file in the server's `loras` folder. The recipe check names whatever is missing.
 
@@ -261,8 +261,32 @@ small muted player, and shows it only once it scrolls into view. Create, Edit an
 
 ## Servers
 
-RulZ Render reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers inside WSL
-(and on this PC) are treated as sharing one pool of RAM.
+RulZ Render reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers on this PC
+(a Windows ComfyUI or one inside WSL) are treated as sharing one pool of RAM.
+
+**The ComfyUI folder.** RulZ Render reads some things from disk: the size of the model files (for the RAM rule), the
+header of each LoRA (its family and type), the LoRAs it can send to a rented card, and the trigger words RulZ Model
+Library knows. For that it needs the server's ComfyUI folder on this PC:
+
+- A launcher profile that runs ComfyUI on Windows (RulZ ComfyUI Launcher 2.1 and later, `backend: "windows"`) gives its
+  folder, for example `C:\ai\ComfyUI`.
+- A launcher profile in WSL gives the WSL folder, which RulZ Render reads over `\\wsl.localhost`.
+- **Settings, Servers, ComfyUI folder on this PC** sets the folder by hand for any server on this PC (127.0.0.1,
+  localhost or ::1), the launcher's or one you added. It wins over the launcher's profile, so a profile that still names
+  a WSL that is gone can be put right here. RulZ Render checks that the folder exists and has a `models` folder inside,
+  and tells you plainly when it does not.
+
+A server with no folder (another computer) has nothing RulZ Render can read from disk: sizes, LoRA headers and trigger
+words stay "unknown", and the RAM rule uses the recipe's own figure. An unreadable folder (a drive that is missing,
+a file in use, a WSL that does not answer) is also "unknown", never a missing model. A PC with no WSL profile never
+starts `wsl.exe`.
+
+**Settings, Models** checks every recipe on every one of your own servers that answers (only read-only requests to
+ComfyUI) and shows which are ready. For a model file that is missing it shows the folder and name, the recipes that need
+it, and, for the files RulZ Render's own list knows (the same list the rental downloads from), the size and a link to
+the file's page on Hugging Face, with a note when it is gated (a licence click on Hugging Face first). It adds up the
+size of what is missing. For a server with a Windows folder, **Open models folder** opens it in Explorer. RulZ Render
+does not download models. A rented card is handled on the Rental page and not listed here.
 
 ## Rental: a card on vast.ai
 
@@ -391,8 +415,9 @@ closing the window quits RulZ Render, as before.
 
 - **One job at a time per server.** RulZ Render keeps at most one of its jobs waiting in each server's queue, so it can
   still choose the best server for the next one, and your own ComfyUI jobs are never pushed back by a long list.
-- **RAM rule.** All WSL servers share the WSL VM's memory, and two servers loading big models at once can crash
-  WSL. Before a job that makes a server load models, RulZ Render checks that free WSL RAM covers what the recipe needs
+- **RAM rule.** All servers on this PC share its memory (all WSL servers share the WSL VM's), and two servers loading
+  big models at once can crash it. Before a job that makes a server load models, RulZ Render checks that the server's
+  free RAM (from ComfyUI's `/system_stats`, so a Windows ComfyUI is measured on Windows) covers what the recipe needs
   plus the safety margin (12 GiB by default), counting what other loads RulZ Render just started still need. If not, the
   job waits, and the Queue page says why.
 - **Models already loaded.** A server that just finished a RulZ Render job with the same models gets the next one first,

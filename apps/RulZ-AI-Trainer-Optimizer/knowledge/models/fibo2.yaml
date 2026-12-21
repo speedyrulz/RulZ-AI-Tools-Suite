@@ -23,7 +23,7 @@ facts:
   - text: "Vendor recipe (an object, not a person): LoRA rank 64 / alpha 64 on all linear layers, LR 1e-4 constant, 1024 px, batch 1 with accumulation 4 (Bria suggests 8), 1,000 steps for text-to-image and 2,000 for edit. Another reference example used rank 32, 1e-4, 5 epochs at 1 MP."
     confidence: REP
     sources: [web_bria_diffusers_2026_10]
-  - text: "Automagic v3 drove the LR from 1e-4 to about 2e-6 in about 100 steps on FIBO (and MOSS): three users, with floors of 2.5e-4 to 1e-3 reported to work. Automagic v4 held about 6e-5 steady and behaved better on FIBO for one user. AdamW is the safe route."
+  - text: "Automagic v3 drove the LR from 1e-4 to about 2e-6 in about 100 steps on FIBO (and MOSS): three users, with floors of 2.5e-4 to 1e-3 reported to work. Automagic v4 held about 6e-5 steady and behaved better on FIBO for one user; the Trainer removed v4 in 4.159.0 and its replacement, Automagic 5, has never run on FIBO. AdamW is the safe route."
     confidence: CONF
     sources: [fb_automagic_2026_10, atk_automagic_floor_2026_10, atk_automagic4_2026_11]
   - text: "Captions: JSON (structured) and plain captions gave no meaningful difference across three LoRAs (one user), and a plain caption wrapped as JSON worked in the object test; the prompt format of the model is structured JSON (a short description, objects, background, lighting and photographic characteristics). RulZ AI Trainer uses a plain sentence as it is or cleans a JSON caption the way Bria's training did; dropped captions train on the model's null caption."

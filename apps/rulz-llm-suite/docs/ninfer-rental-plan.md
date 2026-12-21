@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: proposal, nothing built. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4). Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -213,14 +213,131 @@ is; check that the Anthropic and Responses paths report usage the app reads.
 
 Multi-part artifacts and the 3.7 items come after.
 
-## 5. Decisions for the owner
+## 5. Decisions (owner, 2026-12-21)
 
-1. Go ahead with Phase 0 (one rented RTX 5090 for a few hours)?
-2. Which models matter: Inkling-2-Mini and Qwen4-35B-A3B first, or others?
-3. Engine install: CI-built tarball (A, recommended), build on the instance (B) or a docker image (C)?
-4. Who moves the NInfer pin, and how often? NInfer is young and changes fast (it is on its third artifact format),
-   so a pin that is only moved on purpose, with the Phase 0 script run again, is safer than "latest".
-5. Only RTX 5090 offers, or also try other Blackwell `sm_120` cards?
+1. Phase 0: run, and go (section 2.1).
+2. Models: **Qwen4-35B-A3B first** (2× decode, 5 to 14× prefill). Inkling-2-Mini later, if at all (1.2× decode).
+3. Engine install: A, a tarball built by this repo's CI (`ninfer-engine.yml`). Not answered by the owner; the plan's
+   recommendation stands until they say otherwise.
+4. The pin (`apps/rulz-llm-suite/resources/ninfer-engine.json`) moves only on purpose, with Phase 0 run again. Same
+   status as 3.
+5. RTX 5090 offers only. Same status as 3.
+
+### 5.1 Step 1 as built
+
+- `resources/ninfer-engine.json` pins the full NInfer commit and target. A change to it, to the workflow or to
+  `.github/scripts/pack_ninfer.sh` runs `ninfer-engine.yml`.
+- The build runs in `nvidia/cuda:13.1.2-devel-ubuntu24.04` against CUDA's stub driver library, so no GPU is needed.
+- `pack_ninfer.sh` packs `bin/` (ninfer, ninfer-serve, ninfer-perplexity), NInfer's own libraries and every shared library
+  they need except glibc's and the NVIDIA driver's, then writes `manifest.json` (commit, target, the newest glibc symbol
+  version needed, sha256 of every file) and the tarball's `.sha256`.
+- A second job unpacks it on a plain `ubuntu:24.04` and runs each program's `--help` with only the package's libraries
+  (and the stub driver, which the package never carries).
+- On main, the release `ninfer-engine-<first 12 of the commit>` is published once per commit as a prerelease (never
+  latest), with the tarball and its `.sha256`. It is not tied to an LLM Suite version.
+- First CI build (2026-12-21): 33 minutes on a hosted runner, a 581 MB package with 150 libraries, needing glibc 2.38 or
+  newer; all three programs start on a plain Ubuntu 24.04.
+- **For step 3:** the build needs glibc 2.38 or newer (Ubuntu 24.04 has 2.39; 22.04 has 2.35). The app's default rental image,
+  `vastai/base-image:@vastai-automatic-tag`, may be older; the install step must compare `ldd --version` with
+  `glibc_min` and either refuse with a sentence or rent NInfer models with a 24.04 image.
+
+### 5.2 Step 2 as built
+
+- `RemoteModelDef.engine` is `'ninfer'` when the source is a Hugging Face `.ninfer` file; it follows from the source and is
+  never taken from the caller. `ModelEntry.remoteEngine` carries it to the lists and the load path.
+- `NINFER_ARTIFACTS` (`src/shared/remote.ts`) lists the NInfer models the app accepts, now only Qwen4-35B-A3B: repo, file,
+  size, sha256, GPU, driver, VRAM and RAM needs, speculative backend. Any other `.ninfer` file, a projector beside one, or a
+  revision other than main is refused with a sentence (window and main process alike).
+- A NInfer model has no architecture read (not a GGUF), lists with the table's size, and needs one file whose size and
+  sha256 are known up front, so the download is checked without asking Hugging Face first.
+- Rent dialog: choosing a NInfer model sets the search to one RTX 5090, a CUDA 13.1 driver, 30 GB VRAM and 28 GB RAM
+  (`OfferFilter.ninfer`), and shows those fields as set. VRAM is not worked out from the 34 GB file, whose PLE table stays
+  in system RAM. The same filter is used for the price check at rent time.
+- Add-model dialog: a third source, "A NInfer model", with the supported models and what to expect (speed, quality, GPU).
+- Loading one is refused with a sentence before any ssh, and `buildRemoteArgs` refuses it too, so llama-server is never
+  handed a `.ninfer` file. Step 3 replaces that refusal.
+- Tests: `tests/remote-ninfer.test.ts`.
+
+### 5.3 Step 3 as built
+
+- **The pin in code.** `NINFER_ENGINE` (`src/shared/remote.ts`) holds the commit and target of
+  `resources/ninfer-engine.json`; a test keeps the two equal. The engine folder on the instance is `engine/n<12 hex>`
+  (`NINFER_TAG`, `n06013e643f84`) beside llama.cpp's `engine/b<number>`; the scripts accept both forms of tag, the
+  settings' "llama.cpp build" field still only `b<number>`.
+- **Install.** `installEngine` with a NInfer tag asks GitHub for the release `ninfer-engine-<12 hex>` of this repository
+  and the sha256 digest of `ninfer-<12 hex>-linux-x64-rtx5090.tar.gz`, then runs `ninferInstallScript`: download (the same
+  resumed, retried, checked fetch as llama.cpp's), unpack, check that the image's glibc (`getconf GNU_LIBC_VERSION`) is at
+  least the manifest's `glibc_min` (exit 25 with a sentence that says to use an Ubuntu 24.04 image), move to
+  `engine/<tag>`, write `run-env` (`RZ_SERVER` = `bin/ninfer-serve`, `LD_LIBRARY_PATH` = the package's `lib`), run
+  `ninfer-serve --help`, log the GPU name and driver, write `.ok`. A tag of another NInfer commit is refused: one app
+  version installs one build. A release that is not published yet says so.
+- **Setup.** Setting up a NInfer model on a rental installs the NInfer build when the probe does not list it, with the
+  progress on the model's line; the rental's engine line stays about llama.cpp, which is not installed for it.
+- **Start.** `startRemote` uses the NInfer tag (not the rental's llama.cpp tag) for a NInfer model, so the engine check, the
+  run folder, `serverHash` and the start script all name the NInfer build. `buildNinferArgs`
+  (`src/main/remote/remoteArgs.ts`):
+
+  | Load setting | ninfer-serve |
+  | --- | --- |
+  | (always) | the model path first, `--host 127.0.0.1 --port <p> --model-id <alias> --prefill-chunk 4096` |
+  | context length | `--max-context`; empty = 131072 (Phase 0), never above the model's 262144 |
+  | parallel | `--max-concurrency` (at least 1) |
+  | KV cache K/V | f16/bf16/f32 both → `bf16`; q8_0 both → `fp8`; anything else is refused with a sentence |
+  | vision on | `--vision`, else `--no-vision` |
+  | draft on | `--spec <model's backend> --draft-tokens <model's, 7> --proposal-head <model's>`; off → `--spec none`. The draft length of the load settings is llama.cpp's (2 by default) and is not used (section 5.4) |
+  | thinking on/off, budget | `--thinking` / `--no-thinking`, `--thinking-budget` (not with thinking off) |
+  | seed | `--seed` when 0 or more |
+  | extra arguments | appended last; `--host`, `--port`, `--model-id`, `--api-key`, `--config`, `--chat-template`, `--request-log-jsonl` and paths on this PC are refused |
+
+  Refused with a sentence: LoRA adapters, a chat template file, tensor placement rules. Ignored without a word (no NInfer
+  counterpart; NInfer always runs the whole model on the one GPU and plans its own memory): GPU layers, split mode and
+  tensor split, CPU MoE, the MoE cache, flash attention, batch sizes, mmap/mlock, threads. The plan's `--memory-headroom 1GiB`
+  was left out: Phase 0 ran with NInfer's default.
+- **No GGUF estimate.** A NInfer load has no memory estimate (the estimator reads GGUF metadata): no preflight memory warning,
+  and the run's `expect` is unknown, so the watchdog skips its memory test for it. Its other foreign-process test needs no
+  change: `ninfer-serve` runs from `engine/<tag>/bin/`, under the engine folder, which is what "ours" means there, and the
+  supervisor and stop script end it with SIGTERM as they do llama-server (NInfer stops on SIGTERM once it serves; before
+  that, SIGTERM's default ends it).
+- **Ready and log.** NInfer binds its port first and listens only after the model is loaded and warmed up, so the
+  app's `/health` wait works unchanged (a 503 or no answer until then). The handle counts the load as done at
+  NInfer's `listening on http://...` line, never reads NInfer's log as llama.cpp's (no "this llama.cpp build does not support
+  the model type" message), and says `ninfer-serve` in its messages. `/props` does not exist there, so the context size and
+  vision flag stay unknown after a load until step 4.
+- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is), and everything of section 3.5.
+- Tests: `tests/remote-ninfer.test.ts` (arguments, the pin), `tests/remote-scripts.test.ts` (the install script in real bash:
+  install, glibc too old, no ninfer-serve, wrong digest), `tests/remote-server.test.ts` (start through the launcher, the
+  release lookup), `tests/remote-rentals.test.ts` (setup installs the NInfer build).
+
+### 5.4 Step 3 on a real rental (2026-12-21)
+
+One rented RTX 5090 (vast.ai, California, driver 610.57.04, CUDA 13.3), the app's default image
+`vastai/base-image:@vastai-automatic-tag` (it picked `cuda-13.3.1-auto`: Ubuntu 24.04.5, glibc 2.39). Outbound ssh is
+closed where the test was driven from, so the app's ssh layer was not used: the scripts the app sends were generated from
+the merged code (`probeScript`, `armScript`, `ninferInstallScript`, `hfDownloadScript`, `modelStateScript`,
+`markCompleteScript`, `launchCheckScript`, `serverStartScript` with `buildNinferArgs`, `serverStatusScript`,
+`serverLogScript`, `serverStopScript`) and run on the instance in the app's order, framed as ssh sends them, by an onstart
+command. Model paths came from the check's `ROOT`, as the app does (`/root/rulz-llm`: this image has no `/workspace`).
+
+| Step | Result |
+| --- | --- |
+| Install NInfer (609 MB) | 6 s; glibc check passed (2.39 against 2.38); `--help` ran |
+| Download `qwen4_35b_a3b.ninfer` (34.2 GB, 16 connections) | 172 s (about 1.6 Gbit/s), sha256 checked, recorded complete |
+| Load 1: the app's default load settings (8K context, 1 request, KV q8_0 → fp8) | `/health` 200 after 31 s; NInfer: weights 20.2 GiB on the GPU, PLE 10.7 GiB in host RAM, KV room ~508K tokens |
+| Load 2: context empty (→ 131072), 4 parallel | `/health` 200 after 23 s; KV room ~824K tokens (6.3 full 131K contexts) |
+| GPU memory while loaded | 31.6 of 32.6 GB (NInfer takes the card; the run's `expect` is unknown, so the watchdog skips its memory test) |
+| Watchdog while loaded | `FOREIGN=0`: ninfer-serve counts as ours |
+| Requests (each load) | Chat Completions plain and streamed, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models` (`max_model_len` = the context set) all answered; `/props` 404 as expected |
+| Speed, short requests | decode 375–862 tokens/s, dflash2 acceptance 20–57% (higher on code); time to first token 12–15 ms |
+| Stop | SIGTERM, gone in about 1 s; `STOPPED=1`, no run left in the check |
+
+Found and fixed with this run: the app's default load settings have a draft length of 2 (llama.cpp's MTP default), so
+NInfer got `--draft-tokens 2` instead of the model's 7. NInfer loads now always use the model's own draft length; extra
+arguments can still set `--draft-tokens` (NInfer takes the last value).
+
+Other notes for step 4: Qwen4 thinks by default, and a 300-token answer limit can be all thinking (one Anthropic request
+was), so the existing "room for the answer" request fix matters here too. The vast.ai base image ignores a container's
+arguments (it runs its own entrypoint); the app does not use them (it uses onstart), Phase 0 did with a plain CUDA image.
+Cost: three short rentals (two restarted while getting the test driver right), about $0.15.
 
 ## 6. Risks
 

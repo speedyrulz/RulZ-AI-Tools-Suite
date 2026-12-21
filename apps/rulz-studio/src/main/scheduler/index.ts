@@ -1808,7 +1808,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if ('reason' in pick) {
       keepFree(job, pool, fits)
       if (rentalId && pool.length === 1 && (await makeRoom(job, pool[0], cands[0], req.ramMarginGiB))) return
-      setWait(job, /WSL RAM/.test(pick.reason) ? pick.reason + offlineNote(pool) : pick.reason)
+      setWait(job, /GiB free RAM, has/.test(pick.reason) ? pick.reason + offlineNote(pool) : pick.reason)
       return
     }
     const chosen = cands.find((c) => c.id === pick.id) as PickCandidate
@@ -1842,7 +1842,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const why = blocker(fresh, req)
       if (why) {
         keepFree(job, [rt], fits)
-        setWait(job, `Waiting: ${why}${/WSL RAM/.test(why) ? offlineNote(pool) : ''}`)
+        setWait(job, `Waiting: ${why}${/GiB free RAM, has/.test(why) ? offlineNote(pool) : ''}`)
         return
       }
     }
@@ -1875,7 +1875,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       )
     }
     return (
-      `Needs ${(c.ramNeedGiB + margin).toFixed(1)} GiB of WSL RAM (models + ${margin} GiB margin), ` +
+      `Needs ${(c.ramNeedGiB + margin).toFixed(1)} GiB of RAM (models + ${margin} GiB margin), ` +
       `more than the server's machine has in all (${(totals[0] as number).toFixed(1)} GiB)`
     )
   }

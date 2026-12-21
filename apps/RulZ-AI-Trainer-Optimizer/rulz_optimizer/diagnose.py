@@ -37,8 +37,11 @@ DIVERGED_LOSS = 100.0
 ALPHA_LR_WARN_FACTOR = 3.0
 # Optimizers whose learning_rate field is not the rate the weights get. Mirrors config.py in RulZ AI Trainer
 # (AUTOMAGIC + hull). A copy, because the trainer is not importable from this app.
-SELF_SETTING_RATE = ('automagic3', 'automagic4', 'keel', 'keel_fb', 'keel3', 'keel3_fb', 'hull',
+SELF_SETTING_RATE = ('automagic3', 'automagic5', 'keel5', 'keel5_fb', 'keel3', 'keel3_fb', 'hull',
                      'prodigyplus')
+# Optimizers RulZ AI Trainer removed in 4.159.0, and what it trains a config that names one with (REMOVED_OPTIMIZERS
+# in its config.py). Older runs and configs still name them.
+REMOVED_OPTIMIZERS = {'automagic4': 'automagic5', 'keel': 'keel5', 'keel_fb': 'keel5_fb'}
 
 
 @dataclass
@@ -188,6 +191,7 @@ def _trained_rate(config: dict) -> tuple[str, float | None]:
     def get(key):
         return config[key] if config.get(key) is not None else DEFAULTS.get(key)
     name, lr = str(get('optimizer')).lower(), _float(get('learning_rate'))
+    name = REMOVED_OPTIMIZERS.get(name, name)
     if get('isolation') and (_float(get('dop_weight')) or 0) > 0 and name in SELF_SETTING_RATE[:-1]:
         name, lr = 'adamw', (lr if lr is not None and 1e-6 < lr <= 1e-3 else 2e-4)
     return name, lr
