@@ -374,7 +374,7 @@ CASES: tuple[Case, ...] = (
               ".txt of the same name holding the exact words, 0.3 to 15 s), alone or beside pictures. The check "
               "only sees the dataset log's recordings line, that the run finished and that a sample was rendered: "
               "listen to the sample's .mp4 beside the .webp."),
-    Case("h3_ffn_chunk_rows", "MiniMax H3 feed-forward in token chunks (ffn_chunk_rows, 4.157.0): each block's "
+    Case("h3_ffn_chunk_rows", "MiniMax H3 feed-forward in token chunks (ffn_chunk_rows, 4.158.0): each block's "
                               "feed-forward run 2048 tokens at a time and recomputed piece by piece in the backward",
          overrides={"ffn_chunk_rows": 2048, "gradient_checkpointing": True},
          families=("minimax_h3", "p_h3_image", "minimax_h3_image"),
@@ -384,7 +384,7 @@ CASES: tuple[Case, ...] = (
               "little more step time (both are in the notes); the loss should match the baseline's. A picture of "
               "fewer than 2048 tokens (below about 2 MP) is not chunked at all, and block-swapped or compiled "
               "blocks never are."),
-    Case("h3_audio_preservation", "MiniMax H3 audio preservation (audio_preservation_weight, 4.157.0): after each "
+    Case("h3_audio_preservation", "MiniMax H3 audio preservation (audio_preservation_weight, 4.158.0): after each "
                                   "batch without sound, the LoRA's sound on made-up audio held to the model's own",
          overrides={"audio_preservation_weight": 0.1, "audio_preservation_every": 1},
          families=("minimax_h3",),
