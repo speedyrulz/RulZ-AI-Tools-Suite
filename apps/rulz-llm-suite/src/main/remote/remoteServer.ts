@@ -104,6 +104,7 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
   if (!info.running) throw new Error(`${info.label} is not running. Start it on the vast.ai page first.`)
   const def = deps.getDef(launch.model.id)
   if (!def) throw new Error(`The remote model "${launch.model.name}" is not saved any more.`)
+  if (def.engine === 'ninfer') throw new Error('This model runs on NInfer, which this version of LLM Suite can set up on a rental but cannot load yet.')
   const slug = slugOf(def.id)
   const files = fileList(def, { getModel: deps.getModel, getAdapter: deps.getAdapter, config: deps.getDefaults?.(def.id), extra: deps.getModeLoads?.(def.id), for: launch.config })
   const tag = info.engineTag

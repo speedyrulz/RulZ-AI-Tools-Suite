@@ -8,6 +8,8 @@ import {
   MAX_SESSIONS_PER_HOST,
   OFFER_SORTS,
   isRemoteModelId,
+  ninferArtifactOf,
+  ninferSourceProblem,
   type AutoStop,
   type BatchHost,
   type BatchTarget,
@@ -251,6 +253,19 @@ export function chipFor(rentals: Rental[], now: number): Chip {
 export function minVramForModel(sizeBytes: number | null | undefined): number | null {
   if (!sizeBytes || !(sizeBytes > 0)) return null
   return Math.ceil((sizeBytes / GIB) * 1.15 + 3)
+}
+
+/**
+ * The filter a search for this model runs with. A model raises the VRAM minimum, never lowers what was typed. A NInfer
+ * model sets its own GPU, driver and VRAM instead: part of its file stays in system RAM, so its size says nothing about VRAM.
+ */
+export function offerFilterForModel(filter: OfferFilter, def: RemoteModelDef | undefined, modelBytes: number | null): OfferFilter {
+  const artifact = def ? ninferArtifactOf(def.source) : undefined
+  if (artifact) {
+    return { ...filter, gpuName: artifact.gpuName, maxGpus: 1, minVramGb: artifact.minVramGb, ninfer: { gpuName: artifact.gpuName, minCuda: artifact.minCuda, minRamGb: artifact.minRamGb } }
+  }
+  const { ninfer: _, ...rest } = filter
+  return { ...rest, minVramGb: Math.max(filter.minVramGb, minVramForModel(modelBytes) ?? 0) }
 }
 
 /** The size of a remote model's files when known: its library file for a local source, else the entry the model list gives. */
@@ -673,12 +688,14 @@ export function validateRemoteSource(src: RemoteModelSource): string | null {
   if (!src.file.trim()) return 'Name the model file. For a split model, the first part.'
   if (/[\\\s]/.test(src.file.trim()) || src.file.includes('..')) return 'The file name has spaces, backslashes or "..", which Hugging Face paths do not.'
   if (src.mmproj.trim() && (/[\\\s]/.test(src.mmproj.trim()) || src.mmproj.includes('..'))) return 'The projector file name has spaces, backslashes or "..".'
-  return null
+  return ninferSourceProblem(src)
 }
 
 /** A name for a new definition from its source. */
 export function defaultModelName(src: RemoteModelSource, library: ModelEntry[]): string {
   if (src.kind === 'local') return library.find((m) => m.id === src.modelId)?.name ?? src.modelId.split('/').pop() ?? ''
+  const artifact = ninferArtifactOf(src)
+  if (artifact) return artifact.name
   const file = src.file.trim().split('/').pop() ?? ''
   return file.replace(/\.gguf$/i, '').replace(/-0*1-of-\d+$/i, '') || src.repo.trim().split('/').pop() || ''
 }
