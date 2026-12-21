@@ -13,7 +13,7 @@ models. Everything runs on this PC; renting a vast.ai machine comes in a later v
 2. A **Workflows** button appears in the top bar. It opens the Workflows window.
 
 The apps a workflow uses must be installed: Image Crawler 1.17.0, Image Preparer 0.12.0, Training Captioner 2.7.0 and
-RulZ AI Trainer 4.165.0 or newer (4.166.0 for the scores on the result page).
+RulZ AI Trainer 4.165.0 or newer (4.167.0 for the scores on the result page).
 
 ## The steps
 

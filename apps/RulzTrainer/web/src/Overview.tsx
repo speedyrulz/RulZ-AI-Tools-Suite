@@ -170,64 +170,85 @@ function scoreOf(i: PictureImage): number | null {
   return v != null && Number.isFinite(v) ? v : null
 }
 
+/** What an empty Samples or Probes card of the Overview says. */
+export function emptyPicturesText(kind: 'sample' | 'probe', w: { queued: boolean; loaded: boolean; error: string; source: string | null; live: boolean; failed: boolean }): string {
+  const what = kind === 'sample' ? 'Samples' : 'Probes'
+  if (w.queued) return `${what} appear when the run starts.`
+  if (!w.loaded) return `Loading the ${what.toLowerCase()}.`
+  if (w.error) return `The ${what.toLowerCase()} could not be read: ${w.error}`
+  if (w.source === 'none' && !w.live) return `This run kept no ${what.toLowerCase()}.`
+  if (!w.live && w.failed) return `This run ended before its first ${what.toLowerCase()}.`
+  if (!w.live) return `This run made no ${what.toLowerCase()}.`
+  return kind === 'sample' ? 'Samples appear after the first sample step.' : 'Probes appear after the first probe.'
+}
+
+/** The newest samples and the newest probes, each in a card of its own that folds on its own. */
 function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pictures>; answer: StatusAnswer; job: string; isLive: boolean; state: string }) {
-  const [at, setAt] = useState<number | null>(null)
   const d = pictures.data
   const sample: PictureStep | undefined = d?.samples[d.samples.length - 1]
   const probe: PictureStep | undefined = d?.probes[d.probes.length - 1]
-  const items = useMemo<ViewerItem[]>(() => {
-    const out: ViewerItem[] = []
-    sample?.images.forEach((i, n) => out.push({ url: i.url, media: i.media, caption: `Sample ${n + 1}, step ${groupInt(sample.step)}${i.prompt ? `: ${i.prompt}` : ''}` }))
-    probe?.images.forEach((i, n) => { const s = scoreOf(i); out.push({ url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(probe.step)}`, score: [s != null ? `likeness ${s.toFixed(1)}` : '', pictureClarityText(i)].filter(Boolean).join(' | ') || undefined }) })
-    return out
-  }, [sample, probe])
-  const step = Math.max(sample?.step ?? 0, probe?.step ?? 0)
-  const empty = !sample && !probe
-  let emptyText = 'Pictures appear after the first samples and probes.'
-  if (state === 'queued') emptyText = 'Pictures appear when the run starts.'
-  else if (!pictures.loaded) emptyText = 'Loading the pictures.'
-  else if (pictures.error) emptyText = `The pictures could not be read: ${pictures.error}`
-  else if (d && d.source === 'none' && !isLive && state !== 'queued') emptyText = 'This run kept no pictures.'
-  else if (!isLive && state === 'failed') emptyText = 'This run ended before its first pictures.'
+  const w = { queued: state === 'queued', loaded: pictures.loaded, error: pictures.error ?? '', source: d?.source ?? null, live: isLive, failed: state === 'failed' }
+  const all = runHref(answer.canonical, 'pictures')
   return (
-    <FoldCard as="aside" fold="overview:newest-pictures" title="Newest pictures" className="rp-newest" head={<>
-      {step > 0 && <span className="rz-faint rz-tnum rp-small">Step {groupInt(step)}</span>}
-      <span className="grow" />
-      <AppLink href={runHref(answer.canonical, 'pictures')} className="rz-btn rz-btn--ghost rz-btn--sm">All pictures<I.ChevronRight className="rz-icon" aria-hidden /></AppLink>
-    </>}>
-      {empty ? (
-        <div className="rp-empty"><I.Image className="rz-icon" aria-hidden /><span>{emptyText}</span></div>
+    <div className="rp-newest">
+      <NewestSamples step={sample} empty={emptyPicturesText('sample', w)} all={all} job={job} />
+      <NewestProbes step={probe} empty={emptyPicturesText('probe', w)} all={all} job={job} />
+    </div>
+  )
+}
+
+function NewestHead({ step, all }: { step: PictureStep | undefined; all: string }) {
+  return <>
+    {step && <span className="rz-faint rz-tnum rp-small">Step {groupInt(step.step)}</span>}
+    <span className="grow" />
+    <AppLink href={all} className="rz-btn rz-btn--ghost rz-btn--sm">All pictures<I.ChevronRight className="rz-icon" aria-hidden /></AppLink>
+  </>
+}
+
+function NewestSamples({ step, empty, all, job }: { step: PictureStep | undefined; empty: string; all: string; job: string }) {
+  const [at, setAt] = useState<number | null>(null)
+  const items = useMemo<ViewerItem[]>(() => (step?.images ?? []).map((i, n) => ({ url: i.url, media: i.media, caption: `Sample ${n + 1}, step ${groupInt(step!.step)}${i.prompt ? `: ${i.prompt}` : ''}` })), [step])
+  return (
+    <FoldCard as="aside" fold="overview:newest-samples" title={step ? `Samples (${step.images.length})` : 'Samples'} label="Newest samples" className="rp-newest__card" head={<NewestHead step={step} all={all} />}>
+      {!step ? (
+        <div className="rp-empty"><I.Image className="rz-icon" aria-hidden /><span>{empty}</span></div>
       ) : (
-        <div className="rp-both">
-          {sample && (
-            <div className="rp-grp">
-              <div className="rp-grplabel">Samples ({sample.images.length}) from step {groupInt(sample.step)}</div>
-              <div className="rp-pics rp-samples">
-                {sample.images.map((i, n) => (
-                  <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}${i.media === 'video' || i.media === 'clip' ? ` (${i.media})` : ''}, step ${sample.step}`} onClick={() => setAt(n)}>
-                    <RemoteImg url={i.poster ?? i.url} />
-                    {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {probe && (
-            <div className="rp-grp">
-              <div className="rp-grplabel">Probes ({probe.images.length}) from step {groupInt(probe.step)}, with likeness</div>
-              <div className="rp-pics rp-probes">
-                {probe.images.map((i, n) => {
-                  const s = scoreOf(i)
-                  return (
-                    <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}${s != null ? `, likeness ${s.toFixed(1)}` : ''}`} title={pictureClarityText(i) || undefined} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
-                      <RemoteImg url={i.url} />
-                      {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
+        <div className="rp-pics rp-samples">
+          {step.images.map((i, n) => (
+            <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}${i.media === 'video' || i.media === 'clip' ? ` (${i.media})` : ''}, step ${step.step}`} onClick={() => setAt(n)}>
+              <RemoteImg url={i.poster ?? i.url} />
+              {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
+      <span className="rz-sr">{job}</span>
+    </FoldCard>
+  )
+}
+
+function NewestProbes({ step, empty, all, job }: { step: PictureStep | undefined; empty: string; all: string; job: string }) {
+  const [at, setAt] = useState<number | null>(null)
+  const items = useMemo<ViewerItem[]>(() => (step?.images ?? []).map((i, n) => {
+    const s = scoreOf(i)
+    return { url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(step!.step)}`, score: [s != null ? `likeness ${s.toFixed(1)}` : '', pictureClarityText(i)].filter(Boolean).join(' | ') || undefined }
+  }), [step])
+  return (
+    <FoldCard as="aside" fold="overview:newest-probes" title={step ? `Probes (${step.images.length})` : 'Probes'} label="Newest probes" className="rp-newest__card" head={<NewestHead step={step} all={all} />}>
+      {!step ? (
+        <div className="rp-empty"><I.Target className="rz-icon" aria-hidden /><span>{empty}</span></div>
+      ) : (
+        <div className="rp-pics rp-probes">
+          {step.images.map((i, n) => {
+            const s = scoreOf(i)
+            return (
+              <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${step.step}${s != null ? `, likeness ${s.toFixed(1)}` : ''}`} title={pictureClarityText(i) || undefined} onClick={() => setAt(n)}>
+                <RemoteImg url={i.url} />
+                {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
+              </button>
+            )
+          })}
         </div>
       )}
       {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
