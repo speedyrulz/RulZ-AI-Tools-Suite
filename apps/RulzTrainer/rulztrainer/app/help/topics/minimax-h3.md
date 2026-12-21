@@ -44,7 +44,7 @@ Nothing fits one 16 GB card whole. Estimates, not measured:
 
 The text encoder spreads over the GPUs and system RAM (*Text encoder device* auto). See [Block swap](topic:block-swap) and [Multi-GPU](topic:multi-gpu).
 
-Since 4.156.0 block swap takes about 4% more page-locked RAM than the swapped weights, not 57% more: an int8 H3 block's four layers each pinned on their own were rounded up to 604 MB for 385 MB of weights. The log line reports both.
+Since 4.157.0 block swap takes about 4% more page-locked RAM than the swapped weights, not 57% more: an int8 H3 block's four layers each pinned on their own were rounded up to 604 MB for 385 MB of weights. The log line reports both.
 
 **Feed-forward chunk tokens** ([ffn_chunk_rows](setting:ffn_chunk_rows), experimental, 0 = off) runs each block's feed-forward that many tokens at a time (2048 is a start) and recomputes each piece in the backward, for less VRAM on long clips and large pictures at the cost of one more pass of the feed-forward. Not in compiled or block-swapped blocks. Not measured on a GPU. It works on P-H3-Image and MiniMax-H3-Image too.
 

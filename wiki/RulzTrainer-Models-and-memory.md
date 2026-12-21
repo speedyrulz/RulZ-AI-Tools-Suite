@@ -106,7 +106,7 @@ From the cheapest change to the most involved:
    with Krea 2 and every block checkpointed it was 2.5% faster per step at 1 MP (+1.3 GB) and 5.8% faster at 2 MP
    (+2.6 GB). With automatic kept blocks at 1 MP it gained nothing, because its memory costs one kept block. Turn it
    on when most blocks are checkpointed (large images, small cards). Not for SDXL.
-   **Feed-forward chunk tokens** (`ffn_chunk_rows`, v4.156.0, experimental, MiniMax H3, P-H3-Image and
+   **Feed-forward chunk tokens** (`ffn_chunk_rows`, v4.157.0, experimental, MiniMax H3, P-H3-Image and
    MiniMax-H3-Image only; 0 = off, 2048 is a start) runs each block's feed-forward that many tokens at a time and
    recomputes each piece in the backward. The feed-forward's temporaries are the largest of a block (about 1.2 GB at
    10k tokens, 4 GB on a long clip), and chunked they are never all alive at once. The results are the same; it costs
@@ -120,7 +120,7 @@ From the cheapest change to the most involved:
    caught up, and the copying kept its own cache. With 14 of 28 blocks swapped on an RTX 5090 the card showed 11,990 MiB
    instead of about 14,450 MiB. Steps were 1.5% slower on a machine where swapping is cheap, and about 5% slower on one
    where it is slow.
-   Since v4.156.0 the swapped weights are packed into slabs of pinned RAM. PyTorch rounds every pinned allocation up to
+   Since v4.157.0 the swapped weights are packed into slabs of pinned RAM. PyTorch rounds every pinned allocation up to
    the next power of two, and pinned one by one, an int8 MiniMax H3 block took 57% more locked RAM than its weights
    (604 MB for 385 MB). In slabs it is about 4% more on H3 and 3 to 9% in general (computed, not measured). The RAM
    check counts the slabs, and the block swap line in `train.log` gives the pinned weights and the locked RAM.
