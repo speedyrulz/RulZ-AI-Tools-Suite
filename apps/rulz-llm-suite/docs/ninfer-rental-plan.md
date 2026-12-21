@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3), not yet run on a rental. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4). Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -284,7 +284,7 @@ Multi-part artifacts and the 3.7 items come after.
   | parallel | `--max-concurrency` (at least 1) |
   | KV cache K/V | f16/bf16/f32 both → `bf16`; q8_0 both → `fp8`; anything else is refused with a sentence |
   | vision on | `--vision`, else `--no-vision` |
-  | draft on | `--spec <model's backend> --draft-tokens <setting or the model's 7> --proposal-head <model's>`; off → `--spec none` |
+  | draft on | `--spec <model's backend> --draft-tokens <model's, 7> --proposal-head <model's>`; off → `--spec none`. The draft length of the load settings is llama.cpp's (2 by default) and is not used (section 5.4) |
   | thinking on/off, budget | `--thinking` / `--no-thinking`, `--thinking-budget` (not with thinking off) |
   | seed | `--seed` when 0 or more |
   | extra arguments | appended last; `--host`, `--port`, `--model-id`, `--api-key`, `--config`, `--chat-template`, `--request-log-jsonl` and paths on this PC are refused |
@@ -307,6 +307,37 @@ Multi-part artifacts and the 3.7 items come after.
 - Tests: `tests/remote-ninfer.test.ts` (arguments, the pin), `tests/remote-scripts.test.ts` (the install script in real bash:
   install, glibc too old, no ninfer-serve, wrong digest), `tests/remote-server.test.ts` (start through the launcher, the
   release lookup), `tests/remote-rentals.test.ts` (setup installs the NInfer build).
+
+### 5.4 Step 3 on a real rental (2026-12-21)
+
+One rented RTX 5090 (vast.ai, California, driver 610.57.04, CUDA 13.3), the app's default image
+`vastai/base-image:@vastai-automatic-tag` (it picked `cuda-13.3.1-auto`: Ubuntu 24.04.5, glibc 2.39). Outbound ssh is
+closed where the test was driven from, so the app's ssh layer was not used: the scripts the app sends were generated from
+the merged code (`probeScript`, `armScript`, `ninferInstallScript`, `hfDownloadScript`, `modelStateScript`,
+`markCompleteScript`, `launchCheckScript`, `serverStartScript` with `buildNinferArgs`, `serverStatusScript`,
+`serverLogScript`, `serverStopScript`) and run on the instance in the app's order, framed as ssh sends them, by an onstart
+command. Model paths came from the check's `ROOT`, as the app does (`/root/rulz-llm`: this image has no `/workspace`).
+
+| Step | Result |
+| --- | --- |
+| Install NInfer (609 MB) | 6 s; glibc check passed (2.39 against 2.38); `--help` ran |
+| Download `qwen4_35b_a3b.ninfer` (34.2 GB, 16 connections) | 172 s (about 1.6 Gbit/s), sha256 checked, recorded complete |
+| Load 1: the app's default load settings (8K context, 1 request, KV q8_0 → fp8) | `/health` 200 after 31 s; NInfer: weights 20.2 GiB on the GPU, PLE 10.7 GiB in host RAM, KV room ~508K tokens |
+| Load 2: context empty (→ 131072), 4 parallel | `/health` 200 after 23 s; KV room ~824K tokens (6.3 full 131K contexts) |
+| GPU memory while loaded | 31.6 of 32.6 GB (NInfer takes the card; the run's `expect` is unknown, so the watchdog skips its memory test) |
+| Watchdog while loaded | `FOREIGN=0`: ninfer-serve counts as ours |
+| Requests (each load) | Chat Completions plain and streamed, `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models` (`max_model_len` = the context set) all answered; `/props` 404 as expected |
+| Speed, short requests | decode 375–862 tokens/s, dflash2 acceptance 20–57% (higher on code); time to first token 12–15 ms |
+| Stop | SIGTERM, gone in about 1 s; `STOPPED=1`, no run left in the check |
+
+Found and fixed with this run: the app's default load settings have a draft length of 2 (llama.cpp's MTP default), so
+NInfer got `--draft-tokens 2` instead of the model's 7. NInfer loads now always use the model's own draft length; extra
+arguments can still set `--draft-tokens` (NInfer takes the last value).
+
+Other notes for step 4: Qwen4 thinks by default, and a 300-token answer limit can be all thinking (one Anthropic request
+was), so the existing "room for the answer" request fix matters here too. The vast.ai base image ignores a container's
+arguments (it runs its own entrypoint); the app does not use them (it uses onstart), Phase 0 did with a plain CUDA image.
+Cost: three short rentals (two restarted while getting the test driver right), about $0.15.
 
 ## 6. Risks
 

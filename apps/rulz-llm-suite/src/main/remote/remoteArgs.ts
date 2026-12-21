@@ -169,8 +169,10 @@ export function buildNinferArgs({ model, config, port, alias, modelPath, artifac
     artifact.vision && config.useMmproj ? '--vision' : '--no-vision'
   ]
   if (config.useDraft) {
-    const n = config.draftTokens ?? artifact.draftTokens
-    args.push('--spec', artifact.spec, '--draft-tokens', String(Math.max(1, Math.round(n))), '--proposal-head', artifact.proposalHead)
+    // The draft length of the load settings is llama.cpp's (--spec-draft-n-max, 2 by default for MTP drafts); NInfer's
+    // backends draft a block whose length goes with the model, so the model's own is used. --draft-tokens in the extra
+    // arguments still overrides it (NInfer takes the last value).
+    args.push('--spec', artifact.spec, '--draft-tokens', String(artifact.draftTokens), '--proposal-head', artifact.proposalHead)
   } else args.push('--spec', 'none')
   if (config.thinking === 'on') args.push('--thinking')
   else if (config.thinking === 'off') args.push('--no-thinking')
