@@ -29,12 +29,15 @@ export function normalizeKeys(header: SafetensorsHeader): { prefix: string; keys
   return { prefix, keys }
 }
 
-/** normalizeKeys with the names ComfyUI gives them: for the Flux family it loads (and so saves) `<x>_norm.scale` as
- *  `<x>_norm.weight` (process_unet_state_dict in comfy/supported_models.py). For comparing two files by name, where one
- *  may have been saved by ComfyUI and the other not. */
+/** The name ComfyUI gives a diffusion-model key (without its prefix): for the Flux family it loads (and so saves)
+ *  `<x>_norm.scale` as `<x>_norm.weight` (process_unet_state_dict in comfy/supported_models.py). */
+export const comfyName = (key: string): string => (key.endsWith('_norm.scale') ? `${key.slice(0, -'.scale'.length)}.weight` : key)
+
+/** normalizeKeys with ComfyUI's names. For comparing two files by name, where one may have been saved by ComfyUI and the
+ *  other not. */
 export function comparableKeys(header: SafetensorsHeader): Map<string, SafetensorsTensor> {
   const out = new Map<string, SafetensorsTensor>()
-  for (const [k, t] of normalizeKeys(header).keys) out.set(k.endsWith('_norm.scale') ? `${k.slice(0, -'.scale'.length)}.weight` : k, t)
+  for (const [k, t] of normalizeKeys(header).keys) out.set(comfyName(k), t)
   return out
 }
 

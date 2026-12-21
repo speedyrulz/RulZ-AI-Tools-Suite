@@ -1,0 +1,428 @@
+// The app's own check of a file combine_models.py saved, before it is moved into the models folder: its header against the
+// base model's, and some layers computed again from the sources and compared bit for bit. Written from the contract in
+// src/shared/combine.ts, not from the script, so a mistake in one of the two shows. Math.fround after every operation makes
+// each one the float32 operation the contract asks for.
+import { createHash } from 'node:crypto'
+import { open, type FileHandle } from 'node:fs/promises'
+import type { CombineRecipe } from '@shared/combine'
+import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
+import { COMBINE_WIDTH, dataOrder, numel, type PlanTensor } from './plan'
+
+export type CombineNumbers = Pick<CombineRecipe, 'method' | 'keep' | 'drop' | 'seed'>
+
+/** What happened to a tensor, as the script reports it: combined, single, unchanged or copied. */
+export type CombineKind = 'c' | 's' | 'u' | '-'
+
+// ---- The header
+
+/** What is wrong with the saved file, or null. `metadata` is exactly what it must hold. */
+export function combineFileProblem(saved: SafetensorsHeader, a: SafetensorsHeader, want: { bytes: number; metadata: Record<string, string> }): string | null {
+  if (saved.fileBytes !== want.bytes) return 'its size is not what was written'
+  const keys = Object.keys(want.metadata)
+  if (Object.keys(saved.metadata).length !== keys.length || keys.some((k) => saved.metadata[k] !== want.metadata[k])) return 'its record is missing'
+  const theirs = dataOrder(a)
+  const ours = dataOrder(saved)
+  if (ours.length !== theirs.length) return 'it does not have the same number of layers as the base model'
+  let at = 0
+  for (let i = 0; i < ours.length; i++) {
+    const [key, t] = ours[i]
+    const [keyA, ta] = theirs[i]
+    if (key !== keyA) return `the layer ${keyA} is not where it belongs`
+    if (t.dtype !== ta.dtype || t.shape.join() !== ta.shape.join()) return `the layer ${key} has another type or shape than in the base model`
+    if (t.offsets[0] !== at || t.offsets[1] - at !== ta.offsets[1] - ta.offsets[0]) return `the layer ${key} has a wrong size`
+    at = t.offsets[1]
+  }
+  if (8 + saved.headerBytes + at !== saved.fileBytes) return 'it is cut short'
+  return null
+}
+
+// ---- The maths of the contract
+
+/** Values worked on at a time. */
+const BLOCK = 1 << 16
+const f32 = Math.fround
+
+const tables = new Map<string, Float32Array>()
+/** The float32 value of each of the 65536 BF16 or F16 codes. */
+function tableOf(dtype: 'BF16' | 'F16'): Float32Array {
+  let t = tables.get(dtype)
+  if (!t) {
+    t = new Float32Array(65536)
+    const bits = new Uint32Array(t.buffer)
+    for (let c = 0; c < 65536; c++) {
+      if (dtype === 'BF16') bits[c] = c << 16
+      else {
+        const e = (c >> 10) & 31
+        const m = c & 1023
+        const size = e === 31 ? (m ? NaN : Infinity) : e === 0 ? m * 2 ** -24 : (1024 + m) * 2 ** (e - 25)
+        t[c] = c & 0x8000 ? -size : size
+      }
+    }
+    tables.set(dtype, t)
+  }
+  return t
+}
+
+/** The stored bytes of one layer in one file. */
+export interface Stored {
+  dtype: string
+  bytes: Uint8Array
+}
+
+/** A reader of float32 values: fill(first, n, out). */
+function reader(s: Stored): (first: number, n: number, out: Float32Array) => void {
+  if (s.dtype === 'F32') {
+    const v = new Float32Array(s.bytes.buffer, s.bytes.byteOffset, s.bytes.byteLength / 4)
+    return (first, n, out) => out.set(v.subarray(first, first + n))
+  }
+  const table = tableOf(s.dtype as 'BF16' | 'F16')
+  const v = new Uint16Array(s.bytes.buffer, s.bytes.byteOffset, s.bytes.byteLength / 2)
+  return (first, n, out) => {
+    for (let j = 0; j < n; j++) out[j] = table[v[first + j]]
+  }
+}
+
+/** float32 bits -> F16 code, to nearest, ties to even. */
+export function f16Code(bits: number): number {
+  const sign = (bits >>> 16) & 0x8000
+  const size = bits & 0x7fffffff
+  if (size >= 0x7f800000) return sign | (size > 0x7f800000 ? 0x7e00 : 0x7c00)
+  const e = size >>> 23
+  if (e >= 113) {
+    const x = size - (112 << 23)
+    const rest = x & 0x1fff
+    let code = x >>> 13
+    if (rest > 0x1000 || (rest === 0x1000 && code & 1)) code++
+    return sign | Math.min(code, 0x7c00)
+  }
+  // Below 2^-14: a multiple of 2^-24. shift: how many bits of the 24-bit mantissa are cut off.
+  const shift = 126 - e
+  if (shift > 25) return sign
+  const m = (size & 0x7fffff) | 0x800000
+  const half = 2 ** (shift - 1)
+  const rest = m % (2 * half)
+  let code = Math.floor(m / (2 * half))
+  if (rest > half || (rest === half && code & 1)) code++
+  return sign | code
+}
+
+/** float32 bits -> BF16 code, to nearest, ties to even. */
+export function bf16Code(bits: number): number {
+  const code = bits >>> 16
+  const rest = bits & 0xffff
+  return rest > 0x8000 || (rest === 0x8000 && code & 1) ? (code + 1) & 0xffff : code
+}
+
+/** The k-th largest value of x, which is reordered on the way. */
+export function kthLargest(x: Float32Array, k: number): number {
+  const target = x.length - k
+  let lo = 0
+  let hi = x.length - 1
+  while (lo < hi) {
+    const p = x[lo]
+    const q = x[(lo + hi) >>> 1]
+    const r = x[hi]
+    const pivot = Math.max(Math.min(p, q), Math.min(Math.max(p, q), r))
+    let i = lo
+    let j = hi
+    while (i <= j) {
+      while (x[i] < pivot) i++
+      while (x[j] > pivot) j--
+      if (i <= j) {
+        const t = x[i]
+        x[i++] = x[j]
+        x[j--] = t
+      }
+    }
+    if (target <= j) hi = j
+    else if (target >= i) lo = i
+    else break
+  }
+  return x[target]
+}
+
+function fmix32(h: number): number {
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b)
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
+  return (h ^ (h >>> 16)) >>> 0
+}
+
+/** hash_i of the contract: DARE keeps entry j of a layer in fine-tune i (from 1) when this is at least floor(drop * 2^32). */
+export function dareHash(seed: number, layer: string, i: number): (j: number) => number {
+  const d = createHash('sha256').update(`${seed}|${layer}|${i}`, 'utf8').digest()
+  const k0 = d.readUInt32LE(0)
+  const k1 = d.readUInt32LE(4)
+  return (j) => fmix32(fmix32(j ^ k0) + k1)
+}
+
+export interface LayerResult {
+  kind: Exclude<CombineKind, '-'>
+  /** The first entry where the saved file holds something else, or null. */
+  differsAt: number | null
+}
+
+/** Computes one layer from its stored values and compares it with what the file holds. */
+export function checkLayer(name: string, r: CombineNumbers, a: Stored, tunes: Array<Stored & { weight: number }>, saved: Stored): LayerResult {
+  const n = a.bytes.byteLength / COMBINE_WIDTH[a.dtype]
+  const readA = reader(a)
+  const read = tunes.map(reader)
+  const av = new Float32Array(BLOCK)
+  const mv = tunes.map(() => new Float32Array(BLOCK))
+
+  const changes = tunes.map((_, i) => {
+    for (let first = 0; first < n; first += BLOCK) {
+      const c = Math.min(BLOCK, n - first)
+      readA(first, c, av)
+      read[i](first, c, mv[i])
+      // Two float32 values differ exactly when their difference is not 0.
+      for (let j = 0; j < c; j++) if (f32(mv[i][j] - av[j]) !== 0) return true
+    }
+    return false
+  })
+  const who = tunes.map((_, i) => i).filter((i) => changes[i])
+  if (who.length === 0) {
+    const at = a.bytes.findIndex((b, i) => b !== saved.bytes[i])
+    return { kind: 'u', differsAt: at < 0 ? null : Math.floor(at / COMBINE_WIDTH[a.dtype]) }
+  }
+
+  const w = tunes.map((t) => f32(t.weight))
+  const out = new Float32Array(BLOCK)
+  let entries: (first: number, c: number) => void
+  if (who.length === 1) {
+    const m = mv[who[0]]
+    const wi = w[who[0]]
+    entries = (_, c) => {
+      for (let j = 0; j < c; j++) out[j] = wi === 1 ? m[j] : f32(av[j] + f32(wi * f32(m[j] - av[j])))
+    }
+  } else if (r.method === 'ties') {
+    const k = Math.max(1, Math.floor(r.keep * n + 0.5))
+    const size = new Float32Array(n)
+    const threshold = who.map((i) => {
+      for (let first = 0; first < n; first += BLOCK) {
+        const c = Math.min(BLOCK, n - first)
+        readA(first, c, av)
+        read[i](first, c, mv[i])
+        for (let j = 0; j < c; j++) size[first + j] = Math.abs(f32(mv[i][j] - av[j]))
+      }
+      return kthLargest(size, k)
+    })
+    const d = new Float32Array(who.length)
+    entries = (_, c) => {
+      for (let j = 0; j < c; j++) {
+        const base = av[j]
+        let sum = 0
+        for (let s = 0; s < who.length; s++) {
+          const diff = f32(mv[who[s]][j] - base)
+          d[s] = diff !== 0 && Math.abs(diff) >= threshold[s] ? f32(w[who[s]] * diff) : 0
+          sum = f32(sum + d[s])
+        }
+        if (sum === 0) {
+          out[j] = base
+          continue
+        }
+        let part = 0
+        let count = 0
+        for (let s = 0; s < who.length; s++) {
+          if (sum > 0 ? d[s] > 0 : d[s] < 0) {
+            part = f32(part + d[s])
+            count++
+          }
+        }
+        out[j] = f32(base + f32(part / count))
+      }
+    }
+  } else {
+    const scale = f32(1 / (1 - r.drop))
+    const limit = Math.floor(r.drop * 2 ** 32)
+    const hash = who.map((i) => dareHash(r.seed, name, i + 1))
+    entries = (first, c) => {
+      for (let j = 0; j < c; j++) {
+        let sum = 0
+        for (let s = 0; s < who.length; s++) {
+          if (hash[s](first + j) >= limit) sum = f32(sum + f32(f32(w[who[s]] * f32(mv[who[s]][j] - av[j])) * scale))
+        }
+        out[j] = f32(av[j] + sum)
+      }
+    }
+  }
+
+  const bits = new Uint32Array(out.buffer)
+  const wide = a.dtype === 'F32'
+  const held = wide
+    ? new Uint32Array(saved.bytes.buffer, saved.bytes.byteOffset, n)
+    : new Uint16Array(saved.bytes.buffer, saved.bytes.byteOffset, n)
+  const code = a.dtype === 'BF16' ? bf16Code : f16Code
+  // All exponent bits set: infinity or NaN, which the contract never saves.
+  const notFinite = wide ? 0x7f800000 : a.dtype === 'BF16' ? 0x7f80 : 0x7c00
+  const kind = who.length === 1 ? 's' : 'c'
+  for (let first = 0; first < n; first += BLOCK) {
+    const c = Math.min(BLOCK, n - first)
+    readA(first, c, av)
+    for (const i of who) read[i](first, c, mv[i])
+    entries(first, c)
+    for (let j = 0; j < c; j++) {
+      const want = wide ? bits[j] : code(bits[j])
+      if (want !== held[first + j] || (want & notFinite) === notFinite) return { kind, differsAt: first + j }
+    }
+  }
+  return { kind, differsAt: null }
+}
+
+// ---- Which layers
+
+export interface PickLimits {
+  layers: number
+  /** Most values in one picked layer, and in all of them together. */
+  layerValues: number
+  totalValues: number
+  copies: number
+  copyBytes: number
+}
+
+/** Measured 2026-12-16 on FLUX.2 Klein 9B (bf16, two fine-tunes, read through \\wsl.localhost): about 5.5 s for a layer of 67 M
+ *  values, 29 to 32 s and 0.9 GiB of memory for all 16 picked layers. */
+export const PICK_LIMITS: PickLimits = { layers: 16, layerValues: 110e6, totalValues: 500e6, copies: 4, copyBytes: 16 * 1024 ** 2 }
+
+/** Memory the check may use for one layer: it holds the layer of every file and, for TIES, one float32 per value. */
+const LAYER_BYTES = 1.5 * 1024 ** 3
+
+/** PICK_LIMITS with smaller layers when the files are many or wide (five fp32 fine-tunes: 50 M values instead of 110 M). */
+export function limitsFor(dtypes: string[]): PickLimits {
+  const perValue = dtypes.reduce((n, d) => n + (COMBINE_WIDTH[d] ?? 4), 4)
+  return { ...PICK_LIMITS, layerValues: Math.min(PICK_LIMITS.layerValues, Math.floor(LAYER_BYTES / perValue)) }
+}
+
+/** Positions in `tensors` of the layers to compute again: spread over the file, in each stretch the largest within its share
+ *  of the values, else the smallest if that leaves half of the values for the rest. Most are layers that were really
+ *  combined; a few places are kept for the other two kinds. Then some copied tensors. */
+export function pickLayers(tensors: PlanTensor[], kinds: string, limits: PickLimits = PICK_LIMITS): { layers: number[]; copies: number[] } {
+  const size = tensors.map(numel)
+  const largest = (of: number[]): number => of.reduce((x, i) => (size[i] > size[x] ? i : x))
+  const smallest = (of: number[]): number => of.reduce((x, i) => (size[i] < size[x] ? i : x))
+  const ofKind = (kind: string): number[] => size.map((_, i) => i).filter((i) => kinds[i] === kind)
+  let values = limits.totalValues
+  const layers: number[] = []
+  for (const kind of ['c', 's', 'u']) {
+    const of = ofKind(kind).filter((i) => size[i] <= limits.layerValues)
+    const later = (kind === 'c' && kinds.includes('s') ? 2 : 0) + (kind !== 'u' && kinds.includes('u') ? 1 : 0)
+    const want = Math.min(Math.max(1, limits.layers - layers.length - later), of.length)
+    for (let p = 0; p < want; p++) {
+      const stretch = of.slice(Math.floor((p * of.length) / want), Math.floor(((p + 1) * of.length) / want))
+      const fits = stretch.filter((i) => size[i] <= values / (want - p + later))
+      const best = fits.length ? largest(fits) : smallest(stretch)
+      if (!fits.length && size[best] > values / 2) continue
+      layers.push(best)
+      values -= size[best]
+    }
+  }
+  // Every combined layer is over the limits: the smallest one is checked all the same.
+  const main = ['c', 's'].find((k) => kinds.includes(k))
+  if (main && !layers.some((i) => kinds[i] === main)) layers.push(smallest(ofKind(main)))
+  const copied = ofKind('-').filter((i) => size[i] > 0 && size[i] * 8 <= limits.copyBytes)
+  const count = Math.min(limits.copies, copied.length)
+  const copies = Array.from({ length: count }, (_, p) => copied[Math.floor(((p + 0.5) * copied.length) / count)])
+  return { layers: layers.sort((x, y) => x - y), copies }
+}
+
+// ---- The whole check
+
+export interface CombineVerifyRequest extends CombineNumbers {
+  /** UNC paths. */
+  a: string
+  tunes: Array<{ path: string; weight: number }>
+  saved: string
+  /** Header hashes the sources must still have, in the order base model, fine-tunes. */
+  headerSha256: string[]
+  tensors: PlanTensor[]
+  /** One letter per tensor (CombineKind), as the script reported it. */
+  kinds: string
+  bytes: number
+  metadata: Record<string, string>
+  limits?: PickLimits
+}
+
+class File {
+  private constructor(
+    private readonly fh: FileHandle,
+    readonly header: SafetensorsHeader
+  ) {}
+
+  static async open(path: string): Promise<File> {
+    const header = await readSafetensorsHeader(path)
+    return new File(await open(path, 'r'), header)
+  }
+
+  async read(key: string): Promise<Stored> {
+    const t = this.header.tensors[key]
+    const size = t.offsets[1] - t.offsets[0]
+    // Its own memory, so the 16- and 32-bit views are aligned.
+    const bytes = new Uint8Array(new ArrayBuffer(size))
+    const start = 8 + this.header.headerBytes + t.offsets[0]
+    for (let got = 0; got < size; ) {
+      const r = await this.fh.read(bytes, got, Math.min(size - got, 16 * 1024 ** 2), start + got)
+      if (r.bytesRead === 0) throw new Error('A model file ended while it was read for the check.')
+      got += r.bytesRead
+    }
+    return { dtype: t.dtype, bytes }
+  }
+
+  close(): Promise<void> {
+    return this.fh.close()
+  }
+}
+
+/** Resolves with the sentence about what was checked; rejects with a plain sentence when the file is not right. */
+export async function verifyCombined(req: CombineVerifyRequest, onProgress: (done: number, total: number) => void = () => undefined): Promise<string> {
+  const files: File[] = []
+  try {
+    for (const path of [req.a, ...req.tunes.map((t) => t.path), req.saved]) files.push(await File.open(path))
+    const a = files[0]
+    const saved = files[files.length - 1]
+    const tunes = files.slice(1, -1)
+    if ([a, ...tunes].some((f, i) => f.header.headerSha256 !== req.headerSha256[i])) {
+      throw new Error('One of the model files was changed while the merge ran. The result was not kept. Try again.')
+    }
+    const bad = combineFileProblem(saved.header, a.header, req)
+    if (bad) throw new Error(`The saved model is not complete: ${bad}. It was not kept. Try again.`)
+
+    const widest = (f: File): string => Object.values(f.header.tensors).reduce((w, t) => ((COMBINE_WIDTH[t.dtype] ?? 0) > (COMBINE_WIDTH[w] ?? 0) ? t.dtype : w), 'BF16')
+    const { layers, copies } = pickLayers(req.tensors, req.kinds, req.limits ?? limitsFor(files.map(widest)))
+    const total = layers.length + copies.length
+    let done = 0
+    let twice = 0
+    onProgress(0, total)
+    /** Reads and checks; on a difference once more, as a read can go wrong too. */
+    const check = async (key: string, once: () => Promise<boolean>): Promise<void> => {
+      if (!(await once())) {
+        twice++
+        if (!(await once())) {
+          throw new Error(`The app computed the layer ${key} itself and got other values than the saved model holds, so the model was not kept. Try again. If it happens again, check this computer's memory and disk.`)
+        }
+      }
+      onProgress(++done, total)
+    }
+    for (const i of layers) {
+      const t = req.tensors[i]
+      const from = t.from ?? []
+      await check(t.key, async () => {
+        const [base, held, ...theirs] = await Promise.all([a.read(t.key), saved.read(t.key), ...tunes.map((f, x) => f.read(from[x]))])
+        const r = checkLayer(t.name, req, base, theirs.map((s, x) => ({ ...s, weight: req.tunes[x].weight })), held)
+        return r.kind === req.kinds[i] && r.differsAt === null
+      })
+    }
+    for (const i of copies) {
+      const { key } = req.tensors[i]
+      await check(key, async () => {
+        const [x, y] = await Promise.all([a.read(key), saved.read(key)])
+        return Buffer.compare(x.bytes, y.bytes) === 0
+      })
+    }
+    const all = req.tensors.filter((t) => t.from).length
+    const parts = [`Read back and complete. The app computed ${layers.length} of ${all} layers itself: the same, bit for bit.`]
+    if (copies.length) parts.push(`${copies.length} copied ${copies.length === 1 ? 'tensor is' : 'tensors are'} the same as in the base model.`)
+    if (twice) parts.push(`${twice} of them had to be read a second time to match; check this computer's memory and disk.`)
+    return parts.join(' ')
+  } finally {
+    for (const f of files) await f.close().catch(() => undefined)
+  }
+}

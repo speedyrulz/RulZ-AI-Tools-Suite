@@ -2,6 +2,7 @@
 // builds a new recipe from the known fields only (a hostile extra key is dropped, never copied) and throws a plain message
 // when a field has the wrong shape. They check shape, not rules: whether a name exists, a rank is in range or a file fits is
 // the service's own check when the job starts.
+import { COMBINE_MAX_TUNES, type CombineMethod, type CombineRecipe } from '@shared/combine'
 import type { ExtractRecipe } from '@shared/extract'
 import { GRID_MAX_PROMPTS, GRID_MAX_SEEDS, GRID_MAX_VALUES, GRID_PROMPT_MAX, type GridAxis, type GridAxisKind, type GridRequest, type GridRowKind } from '@shared/grid'
 import type { LoraMergeDtype, LoraMergeMode, LoraMergeRecipe } from '@shared/loraMerge'
@@ -115,6 +116,27 @@ export function validateExtractRecipe(v: unknown): ExtractRecipe {
     a: text(r.a, 'Model A'),
     b: text(r.b, 'Model B'),
     rank: finite(r.rank, 'The rank'),
+    outputName: text(r.outputName, 'The output name')
+  }
+}
+
+const COMBINE_METHODS = keysOf<CombineMethod>({ ties: true, dare: true })
+const TEXT_ENCODERS = keysOf<CombineRecipe['textEncoder']>({ combine: true, a: true })
+
+export function validateCombineRecipe(v: unknown): CombineRecipe {
+  const r = obj(v, 'The recipe')
+  return {
+    kind: oneOf(r.kind, KINDS, 'The file type'),
+    a: text(r.a, 'The base model'),
+    tunes: array(r.tunes, 'The list of fine-tunes', COMBINE_MAX_TUNES).map((t) => {
+      const e = obj(t, 'A fine-tune')
+      return { name: text(e.name, 'The name of a fine-tune'), weight: finite(e.weight, 'The weight of a fine-tune') }
+    }),
+    method: oneOf(r.method, COMBINE_METHODS, 'The method'),
+    keep: finite(r.keep, 'The share TIES keeps'),
+    drop: finite(r.drop, 'The share DARE drops'),
+    seed: finite(r.seed, 'The seed'),
+    textEncoder: oneOf(r.textEncoder, TEXT_ENCODERS, 'The text encoder choice'),
     outputName: text(r.outputName, 'The output name')
   }
 }
