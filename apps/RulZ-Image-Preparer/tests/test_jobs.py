@@ -24,6 +24,7 @@ import numpy as np
 
 from rulz import batch, imageio
 from rulz import rulz_job as rj
+from rulz.config import APP_VERSION
 from rulz.crop import CropSettings
 
 APP = Path(__file__).resolve().parent.parent
@@ -464,7 +465,7 @@ class Scenarios(unittest.TestCase):
     def _check(self, key):
         runs, *_ = self.get("checks")
         (e,) = runs[key].of("check")
-        self.assertEqual((e["contract"], e["version"]), (1, "0.11.1"))
+        self.assertEqual((e["contract"], e["version"]), (1, APP_VERSION))  # the version the app reports, so a version bump needs no change here
         return e["problems"], e["needs"]
 
     def test_check_later_and_with_input(self):

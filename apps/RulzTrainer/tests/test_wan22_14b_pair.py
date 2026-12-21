@@ -135,7 +135,7 @@ def test_expert_sigmas_stay_in_range(boundary, expert, buckets):
 def test_draw_sigmas_expert_range_one_sigma_per_step_with_pairing():
     from rulztrainer.trainer import draw_sigmas
 
-    cfg = TrainConfig(optimizer="keel", keel_pair_sigma=True)
+    cfg = TrainConfig(optimizer="keel5", keel_pair_sigma=True)
     gen = torch.Generator().manual_seed(3)
     s1, step_sigma = draw_sigmas(cfg, 2, gen, 0.0, 16, None, None, None, expert=("low", 0.875))
     s2, _ = draw_sigmas(cfg, 2, gen, 0.0, 16, None, step_sigma, None, expert=("low", 0.875))
@@ -307,7 +307,7 @@ def test_saved_names_are_lightning_and_comfy_module_names():
             {"diffusion_model." + n for n in sub}
 
 
-OPTIMIZERS = ["adamw", "adamw8bit", "adafactor", "muon", "normuon", "automagic3", "automagic4", "keel", "keel3"]
+OPTIMIZERS = ["adamw", "adamw8bit", "adafactor", "muon", "normuon", "automagic3", "automagic5", "keel5", "keel3"]
 
 
 @pytest.mark.parametrize("opt_name", OPTIMIZERS)
@@ -379,12 +379,8 @@ def test_idle_expert_untouched_by_the_optimizer(opt_name):
     idle = snapshot(low)
     trained = snapshot(high)
     train("high", 6)
-    # Automagic 4 and Keel keep one sensitivity reference per expert (pair_param_groups' ref_domain), copied into
-    # each parameter's state as "sens_ref": the high expert's steps measure and write only its own. Everything that
-    # is the idle expert's (its weights, adapted lr, sign history, moments, step counts, reference) must be
+    # Everything that is the idle expert's (its weights, adapted lr, sign history, moments, step counts) must be
     # bit-identical.
-    if hasattr(opt, "_refs"):
-        assert all("sens_ref" in st for _, st in idle)  # (so the reference is compared below)
     for (w, st), p in zip(idle, low):
         assert torch.equal(w, p.detach()), "an idle low.* weight moved"
         assert same(st, opt.state.get(p, {})), "an idle low.* optimizer state changed"

@@ -70,7 +70,7 @@ def test_without_the_step_up_it_is_ignored_not_refused():
 
 
 def test_not_with_the_pulls_stepping_up_but_with_the_lookahead_on_the_held_out_photos():
-    keel = dict(optimizer="keel", keel_lookahead=True, learning_rate=1e-4)
+    keel = dict(optimizer="keel5", keel_lookahead=True, learning_rate=1e-4)
     with pytest.raises(ValueError, match="set one of them"):
         _cfg(keel_lookahead_step_up=True, **keel).validate()
     _cfg(keel_lookahead_holdout=True, **keel).validate()
@@ -418,7 +418,7 @@ def _pair(tmp_path, answers, **kw):
     the step-up on the same sweeps and a real RegionSweep read by the toy model."""
     from test_lookahead_stages import FakeOpt, _trainer
 
-    cfg = _cfg(optimizer="keel", keel_lookahead=True, learning_rate=1e-4, keel_lookahead_holdout=True,
+    cfg = _cfg(optimizer="keel5", keel_lookahead=True, learning_rate=1e-4, keel_lookahead_holdout=True,
                keel_lookahead_switch1="logit_normal", timestep_sampling="style", timestep_buckets=4,
                step_up_patience=1, **kw)
     cfg.validate()

@@ -1,12 +1,24 @@
-"""Keel: Automagic 4 for character LoRAs (docs/keel-optimizer.md). Milestones 1 to 5 of that design: the LoRA
+"""Keel: Automagic for character LoRAs (docs/keel-optimizer.md). Milestones 1 to 5 of that design: the LoRA
 gauge preconditioner, the cautious mask, the noise-band normalisation, the cross-photo consensus gate, the
 probe-gated lookahead and the face-token gain, plus the body share and the magnitude vote of the face-and-body
-version (optimizer: keel_fb, the same class with body_weight and consensus_mode="magnitude"). With every switch
-off it is Automagic 4 exactly (test_keel asserts it bitwise).
+versions (optimizer: keel5_fb / keel3_fb, the same classes with body_weight and consensus_mode="magnitude"). With
+every switch off each is its base exactly (test_keel asserts it bitwise).
 
-The mechanisms live in _KeelMixin; Keel is the mixin on Automagic 4 and Keel3 (optimizer: keel3 / keel3_fb) the same
-mixin on Automagic 3, whose lr controller votes on the extremes alone and has no sensitivity balance. Everything
-below applies to both; "Automagic 4" in the text below is the base under Keel.
+The mechanisms live in _KeelMixin; Keel5 (optimizer: keel5 / keel5_fb) is the mixin on Automagic 5 and Keel3
+(optimizer: keel3 / keel3_fb) the same mixin on Automagic 3. Everything below applies to both. The first Keel, on
+Automagic 4, was removed in RulZ AI Trainer 4.159.0 with Automagic 4 itself (ostris took Automagic 4 out of
+ai-toolkit's UI as "not working right"); a saved config naming keel / keel_fb / automagic4 loads as keel5 / keel5_fb
+/ automagic5 (TrainConfig.upgrade).
+
+On Automagic 5 two of the mechanisms do less than on Automagic 3. Automagic 5 divides each tensor's gradient by its
+own RMS before anything else, so the band normalisation's per-step scale cancels there; what remains is the scale
+between the micro-batches of one step that span bands, and the band weights, which act on the step size. And
+Automagic 5's step is not sign-preserving (it rotates the gradient's dominant direction before Adafactor's scaling
+and back), so since 4.160.0 Keel 5's cautious mask runs twice: on the preconditioned gradient against the raw one,
+as on Automagic 3, and again on Automagic 5's final update direction against the step's gradient (before its
+unit-RMS scaling, so the kept elements carry the step), which restores the guarantee that no element steps against
+its gradient. A lookahead pull also shrinks Automagic 5's recent moves by the pull and drops its bf16 rounding
+remainder.
 
 Gauge preconditioner (keel_gauge)
 ---------------------------------
@@ -30,8 +42,8 @@ reference see the preconditioned gradient (as the paper's scaled AdamW does).
 Cautious mask (keel_cautious)
 -----------------------------
 Cautious optimizers (Liang et al., ICLR 2026) zero the update where its sign disagrees with the gradient's, so
-the step keeps a non-negative inner product with the gradient. Every scaling in Automagic 4's step is positive
-(the second-moment normalisation, the trust-region clip, the sensitivity balance), so its update's sign is the
+the step keeps a non-negative inner product with the gradient. Every scaling in Automagic 3's step is positive
+(the second-moment normalisation, the trust-region clip), so its update's sign is the
 gradient's sign and the mask would never fire on its own; what can flip a sign is the gauge preconditioner,
 which mixes the r directions of a factor. The mask is therefore applied to the preconditioned gradient against
 the raw one: an element whose preconditioned gradient points the other way is zeroed, which is the mask on the
@@ -66,7 +78,7 @@ the step's sum by its one band), so the gradient enters the second moment at the
 its band and every band's step is sized alike. A band is trusted after BAND_MIN_OBS steps that saw it (until
 then the scale is 1), the lift is capped at GAIN_MAX, and a micro-batch whose images span several bands
 (batch_size > 1 with keel_pair_sigma off) is left alone. keel_band_weights then multiplies the step's update
-(not the decay) by the band's weight (Automagic4.update_gain): "" = 1 everywhere, "identity" = a hump over the
+(not the decay) by the band's weight (the base's update_gain): "" = 1 everywhere, "identity" = a hump over the
 face bands, or one number per band; the mean of the step's micro-batches' weights when they differ. The trainer
 calls observe(sigma) right before each micro-batch's backward (the CPU sigma: no sync); without those calls the
 bands do nothing. The per-band gradient RMS relative to the overall, averaged over the tensors, is logged every
@@ -150,7 +162,7 @@ pooled share by area alone. optimizer: keel_fb is Keel with body_weight (keel_bo
 vote: the same code, raceable as its own row.
 
 Pairs: build_optimizer passes the (lora_down, lora_up) pairs of the injected LoRA layers; LoKr, LoHa, GLoRA, OFT,
-BOFT and a fine-tune have none, and the step is then Automagic 4's. A race switching a wrapper to LoKr leaves its LoRA
+BOFT and a fine-tune have none, and the step is then the base's. A race switching a wrapper to LoKr leaves its LoRA
 tensors empty, which the step skips.
 """
 
@@ -162,7 +174,7 @@ import torch
 
 from ..config import KEEL_BAND_LOGIT_RANGE, keel_band_edges
 from .automagic3 import Automagic3
-from .automagic4 import Automagic4
+from .automagic5 import Automagic5
 
 log = logging.getLogger("rulztrainer")
 
@@ -226,10 +238,10 @@ def batched_gauge_precondition(pairs, eps, cautious):
         chunk_size = max(1, GAUGE_CHUNK_BYTES // (3 * 4 * (down.numel() + up.numel())))
         for start in range(0, len(group), chunk_size):
             chunk = group[start:start + chunk_size]
-            a = torch.stack([d.detach().float() for d, _ in chunk])
-            b = torch.stack([u.detach().float() for _, u in chunk])
-            gd = torch.stack([d.grad.float() for d, _ in chunk])
-            gu = torch.stack([u.grad.float() for _, u in chunk])
+            a = torch.stack([d.detach() for d, _ in chunk]).float()
+            b = torch.stack([u.detach() for _, u in chunk]).float()
+            gd = torch.stack([d.grad for d, _ in chunk]).float()
+            gu = torch.stack([u.grad for _, u in chunk]).float()
             m_up = torch.bmm(a, a.transpose(1, 2))
             m_down = torch.bmm(b.transpose(1, 2), b)
             delta = torch.maximum(m_up.diagonal(dim1=1, dim2=2).mean(dim=1),
@@ -269,6 +281,26 @@ def batched_gauge_precondition(pairs, eps, cautious):
     return kept, seen
 
 
+def _add_share(acc, kept: torch.Tensor, seen: torch.Tensor):
+    """One step's kept / seen added to the running (sum of shares, steps with any seen) pair, on the counts' device:
+    the periodic log reads it back once per line, not once per step."""
+    seen = seen.to(torch.float32)
+    has = (seen > 0).to(torch.float32)
+    share = kept.to(torch.float32) / seen.clamp(min=1.0) * has
+    if acc is None:
+        return torch.stack((share, has))
+    return acc.add_(torch.stack((share, has)).to(acc.device))
+
+
+def _read_shares(acc):
+    """(mean share, steps) of an _add_share pair; (None, 0) for none. Syncs."""
+    if acc is None:
+        return None, 0
+    total, steps = (float(x) for x in acc.tolist())
+    steps = int(round(steps))
+    return (total / steps if steps else None), steps
+
+
 def consensus_gate(agree: torch.Tensor, votes: int, consensus: float, power: float) -> torch.Tensor:
     """floor + (1 - floor) (|agree| / votes)^power in fp32, floor = 1 - consensus (the magnitude vote passes its
     ratio |sum g| / sum |g| with votes 1). A new tensor: `agree` is left as it is."""
@@ -280,8 +312,8 @@ def consensus_gate(agree: torch.Tensor, votes: int, consensus: float, power: flo
 
 
 class _KeelMixin:
-    """Keel's mechanisms, independent of the lr controller under them: Keel (below) puts them on Automagic 4, Keel3 on
-    Automagic 3. The base supplies the step, the vote and the lr; this adds the gauge preconditioner, the cautious
+    """Keel's mechanisms, independent of the lr controller under them: Keel5 (below) puts them on Automagic 5, Keel3
+    on Automagic 3. The base supplies the step, the vote and the lr; this adds the gauge preconditioner, the cautious
     mask, the noise bands and the consensus gate (module docstring). It needs from the base: update_gain,
     _element_gain(p, i0, i1), _group_lr, _refresh_group_lrs() and the accumulation hook's _make_accum_hook().
 
@@ -327,7 +359,7 @@ class _KeelMixin:
         The body tokens' weight against the face's in the gain (the face-and-body version; 0 = face only).
     """
 
-    _BASE_NAME = "Automagic 4"  # the lr controller under the mixin (for the log lines)
+    _BASE_NAME = "Automagic"  # the lr controller under the mixin (for the log lines; each class names its own)
 
     def __init__(self, params, *args, pairs: Optional[Sequence[Tuple[torch.Tensor, torch.Tensor]]] = None,
                  gauge: bool = True, gauge_eps: float = 0.01, cautious: bool = True, bands: int = 8,
@@ -411,8 +443,7 @@ class _KeelMixin:
         self._pair_down: Dict[torch.Tensor, torch.Tensor] = {up: down for down, up in self.pairs}
         self._kept: Optional[torch.Tensor] = None  # the last step's cautious counts (kept, seen), no sync
         self._seen: Optional[torch.Tensor] = None
-        self._share_sum = 0.0  # summed over the steps since the last log line
-        self._share_steps = 0
+        self._share_acc = None  # (sum of the shares, steps with one) since the last log line, on the device: no sync
         self._gate_sum: Dict[torch.device, torch.Tensor] = {}  # the gate's element sum since the last log line
         self._gate_n = 0
         self._gate_votes = 0  # gradients per step, summed over the gated steps since the last log line
@@ -1095,6 +1126,13 @@ class _KeelMixin:
                     continue
                 if weights:
                     p.copy_(torch.lerp(p.detach().to(torch.float32), a, pull))
+                    # Automagic 5's step memory (since 4.160.0): its recent moves describe the path the pull just
+                    # took back, so they shrink with it (cleared by a full pull), and the bf16 rounding remainder
+                    # belonged to the weights before the pull (it is transient: the next step starts a new one)
+                    ms = st.get("move_scale")
+                    if isinstance(ms, torch.Tensor):
+                        ms.mul_(1.0 - pull)
+                    st.pop("kahan_rem", None)
                     s = shadow.get(p)
                     if s is not None:
                         s.lerp_(a.to(s.device), pull)  # (the average may be in system memory: LoraEMA ema_on_cpu)
@@ -1145,17 +1183,14 @@ class _KeelMixin:
 
     def _log_periodic(self) -> None:
         if self.cautious and self._kept is not None:
-            share = self.cautious_share()
-            if share is not None:
-                self._share_sum += share
-                self._share_steps += 1
+            self._share_acc = _add_share(self._share_acc, self._kept, self._seen)
         if self._steps % LOG_EVERY:
             return
-        if self._share_steps:
+        mean, steps = _read_shares(self._share_acc)
+        self._share_acc = None
+        if steps:
             log.info("Keel: the cautious mask kept %.1f%% of the gauge-preconditioned gradient elements over the last "
-                     "%d steps", 100.0 * self._share_sum / self._share_steps, self._share_steps)
-            self._share_sum = 0.0
-            self._share_steps = 0
+                     "%d steps", 100.0 * mean, steps)
         if self.bands > 1:
             stats = self.band_stats()
             if stats is not None:
@@ -1298,21 +1333,15 @@ class _KeelMixin:
                     lr.clamp_(min=lo, max=locked)
 
 
-class Keel(_KeelMixin, Automagic4):
-    """Automagic 4 plus the gauge preconditioner, the cautious mask, the noise bands and the consensus gate
-    (module docstring). Parameters: _KeelMixin's, beyond Automagic 4's."""
-
-
 class Keel3(_KeelMixin, Automagic3):
     """Keel on Automagic 3 (optimizer: keel3, and keel3_fb with the body share and the magnitude vote): the same
     mechanisms on Automagic 3's lr controller, whose vote is the extremes-only one (all H signs agree: up, perfect
     alternation: down), with no sensitivity balance and no vote bound. Parameters: _KeelMixin's, beyond Automagic
-    3's (never Automagic 4's sensitivity_quantile / vote / max_vote). With every switch off it is Automagic 3
-    exactly (test_keel asserts it bitwise).
+    3's. With every switch off it is Automagic 3 exactly (test_keel asserts it bitwise).
 
     Automagic 3 keeps one lr mirror per parameter, all nudged alike; the group lr this class tracks (_group_lr) is
-    the first mirror's, re-read at every step as in Automagic 4, so a state that was loaded, moved by a race or
-    copied by a relay is seen, and a parameter that joins late starts at the group's adapted lr."""
+    the first mirror's, re-read at every step, so a state that was loaded, moved by a race or copied by a relay is
+    seen, and a parameter that joins late starts at the group's adapted lr."""
 
     _BASE_NAME = "Automagic 3"
 
@@ -1327,7 +1356,7 @@ class Keel3(_KeelMixin, Automagic3):
             self._refresh_group_lrs()
 
     def _refresh_group_lrs(self) -> None:
-        # Automagic 4's refresh without the sensitivity reference: the first mirror of each group is its lr.
+        # The first mirror of each group is its lr.
         for gi, group in enumerate(self.param_groups):
             cur = None
             for p in group["params"]:
@@ -1370,8 +1399,118 @@ class Keel3(_KeelMixin, Automagic3):
         return super().step(closure)
 
     def load_state_dict(self, state_dict):
-        # A state saved by Automagic 4 / Keel carries a sensitivity reference that this class never updates: drop it,
-        # so a later resume under Automagic 4 / Keel measures it afresh instead of restoring a stale one.
+        # A state saved by the removed Automagic 4 / Keel carries a sensitivity reference nothing reads now: drop it.
         super().load_state_dict(state_dict)
         for st in self.state.values():
             st.pop("sens_ref", None)
+
+
+def _median_into(mirrors: List[torch.Tensor]) -> None:
+    """Every mirror set to the median of their values, in place (per device, without a host sync)."""
+    if len(mirrors) < 2:
+        return
+    dev = mirrors[0].device
+    med = torch.stack([t if t.device == dev else t.to(dev) for t in mirrors]).median()
+    by_dev: dict = {}
+    for t in mirrors:
+        by_dev.setdefault(t.device, []).append(t)
+    for d, ts in by_dev.items():
+        torch._foreach_copy_(ts, [med if med.device == d else med.to(d)] * len(ts))
+
+
+class Keel5(_KeelMixin, Automagic5):
+    """Keel on Automagic 5 (optimizer: keel5, and keel5_fb with the body share and the magnitude vote): the same
+    mechanisms on Automagic 5's step (a Householder-rotated Adafactor normalised to unit RMS per tensor) and its lr
+    controller (the pooled cosine between the raw gradient and each element's recent moves, an lr per vote pool).
+    Parameters: _KeelMixin's, beyond Automagic 5's. With every switch off it is Automagic 5 exactly (test_keel
+    asserts it bitwise). The consensus gate and the face-token gain multiply the unit-RMS update before it enters the
+    recent moves, so the controller sees the gated step; the band weight multiplies it after (a step size only). A
+    step with either gain set runs Automagic 5's unfused PyTorch path (the Triton kernels apply neither).
+
+    Automagic 5 keeps one lr per vote pool (a param group split into its 1-D tensors and depth chunks of its
+    matrices), mirrored on every parameter of the pool. The mixin's group lr (_group_lr) is the group's first mirror,
+    used for the bookkeeping only; a pool whose mirrors were replaced since the last step (a load, a race move, a
+    relay) is set to one value again, their median, and a parameter that joins late starts at its pool's lr."""
+
+    _BASE_NAME = "Automagic 5"
+
+    def _rebuild_group_index(self) -> None:
+        super()._rebuild_group_index()
+        self._group_lr: List[Optional[torch.Tensor]] = [None] * len(self.param_groups)
+        self._pool_first: List[Optional[torch.Tensor]] = [None] * len(self._pools)
+
+    def add_param_group(self, param_group: dict) -> None:
+        super().add_param_group(param_group)
+        if hasattr(self, "_group_lr"):  # after construction: the pools and the per-group lists for the new group
+            self._rebuild_group_index()
+            self._refresh_group_lrs()
+
+    @staticmethod
+    def _first_lr(params, state) -> Optional[torch.Tensor]:
+        for p in params:
+            st = state.get(p)
+            if st and "lr" in st:
+                return st["lr"]
+        return None
+
+    def _refresh_group_lrs(self) -> None:
+        for pi, (_, pool_params, _, _) in enumerate(self._pools):
+            cur = self._first_lr(pool_params, self.state)
+            if cur is not None and cur is not self._pool_first[pi]:
+                _median_into([st["lr"] for p in pool_params if (st := self.state.get(p)) and "lr" in st])
+            self._pool_first[pi] = cur
+        for gi, group in enumerate(self.param_groups):
+            self._group_lr[gi] = self._first_lr(group["params"], self.state)
+
+    def _init_state(self, p: torch.Tensor, group: dict) -> None:
+        super()._init_state(p, group)
+        pi = self._param_pool_index.get(p)
+        if pi is None:
+            return
+        cur = None
+        for q in self._pools[pi][1]:  # a parameter joining late starts at its pool's adapted lr
+            st = self.state.get(q)
+            if q is not p and st and "lr" in st:
+                cur = st["lr"]
+                break
+        if cur is not None:
+            self.state[p]["lr"] = cur.detach().to(p.device, torch.float32, copy=True).clamp_(min=group["min_lr"],
+                                                                                            max=group["max_lr"])
+
+    def _sign_mask(self, p: torch.Tensor) -> bool:
+        # The cautious mask (since 4.160.0) also on Automagic 5's final update: its Householder rotation can flip an
+        # element's sign after the gauge-level mask, so the mask is applied again where the direction is final
+        return self.cautious
+
+    def _note_sign_mask(self, kept: torch.Tensor, seen: torch.Tensor) -> None:
+        if self._final_kept is None:
+            self._final_kept, self._final_seen = kept.to(torch.float32), seen.to(torch.float32)
+        else:
+            self._final_kept += kept.to(self._final_kept.device, torch.float32)
+            self._final_seen += seen.to(self._final_seen.device, torch.float32)
+
+    def final_mask_share(self) -> Optional[float]:
+        """The share of the elements with a gradient that the final-update cautious mask kept on the last step
+        (None: the mask is off or nothing had a gradient). Reads the counts back from the GPU."""
+        kept, seen = getattr(self, "_final_kept", None), getattr(self, "_final_seen", None)
+        if kept is None or seen is None:
+            return None
+        seen_f = float(seen)
+        return float(kept) / seen_f if seen_f > 0 else None
+
+    def _log_periodic(self) -> None:
+        if self.cautious:
+            if self._final_kept is not None:
+                self._final_acc = _add_share(getattr(self, "_final_acc", None), self._final_kept, self._final_seen)
+            if self._steps % LOG_EVERY == 0:
+                mean, steps = _read_shares(getattr(self, "_final_acc", None))
+                self._final_acc = None
+                if steps:
+                    log.info("Keel: the cautious mask kept %.1f%% of Automagic 5's final update elements over the "
+                             "last %d steps", 100.0 * mean, steps)
+        super()._log_periodic()
+
+    def step(self, closure=None):
+        self._refresh_group_lrs()  # the mirrors may have been replaced since the last step (a race relay)
+        self._final_kept = self._final_seen = None  # this step's final-update mask counts
+        return super().step(closure)

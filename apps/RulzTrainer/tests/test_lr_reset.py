@@ -33,7 +33,7 @@ def _all_mirrors(opt, group_idx: int = 0) -> list[torch.Tensor]:
     return [opt.state[p]["lr"] for p in g["params"] if p in opt.state and "lr" in opt.state[p]]
 
 
-@pytest.mark.parametrize("opt_name", ["automagic3", "automagic4", "keel", "keel3"])
+@pytest.mark.parametrize("opt_name", ["automagic3", "automagic5", "keel5", "keel3"])
 def test_sawtooth_reset_and_climb_again(opt_name):
     model = _tiny_model(0)
     params = list(model.parameters())
@@ -45,7 +45,6 @@ def test_sawtooth_reset_and_climb_again(opt_name):
         automagic_lr_reset=True,
         automagic_lr_reset_to=6e-5,
         automagic_polarity_history=4,
-        automagic_max_lr_change=0.15,
         keel_gauge=False,
         keel_consensus=0.0,
     )
@@ -91,14 +90,13 @@ def test_by_type_groups_reset_independently():
     groups = [{"name": "fast", "params": list(l0.parameters())},
               {"name": "slow", "params": list(l1.parameters())}]
     cfg = TrainConfig(
-        optimizer="automagic4",
+        optimizer="automagic5",
         learning_rate=1e-4,
         automagic_min_lr=2e-5,
         automagic_max_lr=1.3e-4,
         automagic_lr_reset=True,
         automagic_lr_reset_to=5e-5,
         automagic_polarity_history=4,
-        automagic_max_lr_change=0.15,
     )
     opt = build_optimizer(cfg, groups)
     x = torch.ones(2, 8)
@@ -250,7 +248,7 @@ def test_config_validation_for_lr_reset():
         TrainConfig(optimizer=name, learning_rate=1e-4, automagic_lr_reset_to=5e-5, **base).validate()
 
     # Refused: reset_to >= max_lr, learning_rate >= max_lr, negative reset_to
-    for name in ("automagic3", "automagic4", "keel", "keel3"):
+    for name in ("automagic3", "automagic5", "keel5", "keel3"):
         with pytest.raises(ValueError, match="automagic_lr_reset_to"):
             TrainConfig(optimizer=name, learning_rate=1e-4, automagic_lr_reset_to=1e-3, **base).validate()
         with pytest.raises(ValueError, match="automagic_lr_reset_to"):
@@ -272,7 +270,7 @@ def test_reset_skips_group_when_max_lr_at_or_below_reset_target():
     model = _tiny_model(7)
     params = list(model.parameters())
     cfg = TrainConfig(
-        optimizer="keel",
+        optimizer="keel5",
         learning_rate=5e-4,
         automagic_min_lr=1e-5,
         automagic_max_lr=1e-3,

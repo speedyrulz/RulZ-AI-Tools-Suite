@@ -1,5 +1,17 @@
 # Keel: an identity-first optimizer for character LoRAs (design)
 
+> **Since 4.159.0** this design describes the first Keel, built on Automagic 4. RulZ AI Trainer removed Automagic 4
+> and that Keel (`keel`, `keel_fb`) in 4.159.0; the same mechanisms now run as `keel5` / `keel5_fb` on Automagic 5
+> (`rulztrainer/optimizers/automagic5.py`) and as `keel3` / `keel3_fb` on Automagic 3, and a config naming `keel` or
+> `keel_fb` loads as `keel5` or `keel5_fb`. Where the text below names Automagic 4's sensitivity balance, graded
+> vote, row slabs or `Automagic4` hooks, read Automagic 5: it has none of the first three, takes the two gain hooks
+> (`update_gain`, `_element_gain`) the same way, and divides each tensor's gradient by its own RMS, so the noise bands
+> matter only between the micro-batches of a step; its rotated step is not sign-preserving, so since 4.160.0 Keel5
+> runs the cautious mask a second time, on Automagic 5's final update direction (`Automagic5._sign_mask`). A
+> lookahead pull also shrinks Automagic 5's recent moves by the pull and drops its bf16 rounding remainder, and
+> Automagic 5's stochastic rounding draws from its own generator (the run's seed), not the global one. Nothing on
+> Automagic 5 has run on a real model yet.
+
 Status: milestones 1 to 5 built (`rulztrainer/optimizers/keel.py`: E, F, B with paired sigma, A with the
 accumulation hook and `gather()`, D with `on_probe`, and C with the LoRA face tap, `optimizer: keel`), plus the
 face-and-body version (`optimizer: keel_fb`: the body share in C, the magnitude vote in A, the `subject` band

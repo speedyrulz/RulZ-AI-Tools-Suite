@@ -59,7 +59,7 @@ def test_ten_bucketed_draws_cover_more_of_the_curve_than_free_ones():
 
 
 def test_paired_sigmas_take_one_card_per_step():
-    cfg = TrainConfig(optimizer="keel", keel_pair_sigma=True, timestep_buckets=4, timestep_sampling="uniform")
+    cfg = TrainConfig(optimizer="keel5", keel_pair_sigma=True, timestep_buckets=4, timestep_sampling="uniform")
     strata, gen = make_strata(cfg), torch.Generator().manual_seed(0)
     firsts = []
     for _ in range(4):
