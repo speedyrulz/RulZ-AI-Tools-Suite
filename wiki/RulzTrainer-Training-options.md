@@ -1122,7 +1122,7 @@ not. ai-toolkit marks it experimental, and it has never run on a real model here
 `keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's own settings (Sensitivity
 quantile, Vote, Max lr change, Compile slabs) are dropped. Since 3.24.0 **Automagic min lr**, the floor for both Automagics
 and Keel, is 2e-5 (it was 1e-8, low enough for the rate to sink until learning stopped, as ai-toolkit users reported on
-several models); a floor at or above the start rate drops to a fifth of it, and the log warns once when the rate has
+several models); the default floor at or above the start rate drops to a fifth of it (a floor you set yourself holds, since 4.164.0), and the log warns once when the rate has
 sat on its floor for 100 steps. With LoRA Isolation an Automagic or Keel pick trains with AdamW. Both Automagics keep
 about 1 byte of state per weight (Automagic 3 at the default **Polarity history** 8; Polarity history and Clip threshold
 apply to Automagic 3 only). LoRA+ trains the up matrices faster (AdamW-style optimizers only). The likeness controller

@@ -107,7 +107,7 @@
   ]
  },
  "automagic_min_lr": {
-  "long": "The floor of the self-tuned learning rate. Default 2e-5. A floor not below the learning rate drops to a fifth of the learning rate. Before 3.24.0 the floor was 1e-8, and the community saw the rate sink to 1e-5 and below and learning stop. Raise it if the rate keeps sinking; lowering it risks the same stall.",
+  "long": "The floor of the self-tuned learning rate. Default 2e-5. The default floor, when it is not below the learning rate, drops to a fifth of the learning rate; a floor you set yourself always holds (the rate then starts on it). Before 3.24.0 the floor was 1e-8, and the community saw the rate sink to 1e-5 and below and learning stop. Raise it if the rate keeps sinking; lowering it risks the same stall.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
