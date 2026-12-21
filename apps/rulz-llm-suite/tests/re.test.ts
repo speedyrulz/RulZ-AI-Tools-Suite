@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -387,6 +387,48 @@ describe('practice tasks', () => {
   it('only grades work-folder copies of the task binary', async () => {
     await expect(gradePractice(kit, work, task.id, join(kit, 'build', 'bin', task.id, 'prog.exe'), 'crc32')).rejects.toThrow(/work-folder/)
     await expect(gradePractice(kit, work, task.id, join(work, task.id, '1', '..', '..', 'prog.exe'), 'crc32')).rejects.toThrow()
+  })
+
+  it('refuses to start a task whose binary the kit has lost, and makes no work folder', async () => {
+    const bin = join(kit, 'build', 'bin', task.id)
+    // The binary gone, its PDB still there (a kit moved without its .exe files).
+    await rm(join(bin, 'prog.exe'))
+    await expect(preparePractice(kit, work, task.id)).rejects.toThrow(/cannot start: the kit's copy of its binary is missing/)
+    // An empty bin folder, and none at all.
+    await rm(join(bin, 'prog.pdb'))
+    await expect(preparePractice(kit, work, task.id)).rejects.toThrow(/binary is missing/)
+    await rm(bin, { recursive: true })
+    await expect(preparePractice(kit, work, task.id)).rejects.toThrow(/binary is missing/)
+    expect(await readdir(work)).toEqual([])
+  })
+
+  it('reports a run check whose target is gone for good as an error, not a failed answer', async () => {
+    const runTask: KitTask = {
+      ...task,
+      id: 's1-keygen-000',
+      family: 'keygen',
+      check: { type: 'run', args: ['{answer}'], expect_stdout: 'Valid', expect_code: 0 }
+    }
+    await mkdir(join(kit, 'build', 'bin', runTask.id), { recursive: true })
+    await writeFile(join(kit, 'build', 'bin', runTask.id, 'prog.exe'), 'MZ')
+    await writeFile(join(kit, 'build', 'tasks.jsonl'), JSON.stringify(task) + '\n' + JSON.stringify(runTask) + '\n')
+    const p = await preparePractice(kit, work, runTask.id)
+    // The work copy pruned and the kit's copy lost: nothing can run the answer.
+    await rm(join(p.target, '..'), { recursive: true })
+    await rm(join(kit, 'build', 'bin', runTask.id, 'prog.exe'))
+    await expect(gradePractice(kit, work, runTask.id, p.target, 'K-1234')).rejects.toThrow(/missing.*cannot be checked/)
+    await expect(gradePractice(kit, work, runTask.id, p.target, null)).rejects.toThrow(/cannot be checked/)
+    // No empty work folder is made for it either.
+    expect(await readdir(join(work, runTask.id))).toEqual([])
+  })
+
+  it('still grades a text check when the binary is gone, since it never runs it', async () => {
+    const p = await preparePractice(kit, work, task.id)
+    await rm(join(p.target, '..'), { recursive: true })
+    await rm(join(kit, 'build', 'bin', task.id), { recursive: true })
+    expect((await gradePractice(kit, work, task.id, p.target, 'CRC-32')).passed).toBe(true)
+    expect((await gradePractice(kit, work, task.id, p.target, 'FNV-1a')).passed).toBe(false)
+    expect(await readdir(join(work, task.id))).toEqual([])
   })
 
   it('checks exact answers', async () => {
