@@ -63,7 +63,7 @@ export function safeOutputName(name: unknown): name is string {
 /** The link name must also not be a name the engine writes itself in the run folder (an all-<format> reference). */
 export function safeLinkName(name: unknown): name is string {
   // namePartProblem: also no Windows device name (con.safetensors, nul.safetensors, com1.x.safetensors ...).
-  return safeOutputName(name) && !/_mqo_all_[a-z0-9_]+\.safetensors$/.test(name) && namePartProblem(name) === null
+  return safeOutputName(name) && !/_mqo_all_[a-z0-9_]+\.safetensors$/i.test(name) && namePartProblem(name) === null
 }
 
 export interface SidecarFacts {

@@ -227,6 +227,8 @@ export interface PythonResult {
   code: number | null
   stdout: string
   stderr: string
+  /** The process was stopped but may still be running: keep its files. */
+  lost?: boolean
 }
 
 export interface QuantServiceDeps {
@@ -642,6 +644,8 @@ interface VerifyLink {
 interface LinkLeftover {
   path: string
   bytes: number
+  dev: bigint
+  ino: bigint
 }
 
 const leftoverNote = (l: LinkLeftover): string =>
@@ -868,7 +872,7 @@ export class QuantService extends EventEmitter {
     return this.tracked(state, async () => {
       try {
         const r = await runEngine(state, this.winCtx(), { python, args, cwd: o.cwd, env: o.env }, { command: 'python', timeoutMs: o.timeoutMs })
-        if (r.lost) return { code: null, stdout: r.stdout, stderr: 'The process did not end when it was stopped.' }
+        if (r.lost) return { code: null, stdout: r.stdout, stderr: 'The process did not end when it was stopped.', lost: true }
         if (r.timedOut) return { code: null, stdout: r.stdout, stderr: 'It did not answer in time.' }
         return { code: r.code, stdout: r.stdout, stderr: r.lines.join('\n') }
       } catch (e) {
@@ -889,6 +893,8 @@ export class QuantService extends EventEmitter {
 
   /** Makes `<base folder>\quant\<id>` (it must not exist yet) and returns it. */
   private async makeRunDirWin(s: OwnServerSettings, id: string): Promise<string> {
+    // A start that is still being checked when the app closes makes no files.
+    if (this.disposed) throw new Error('The app is closing.')
     const root = this.quantRoot(s)
     const dir = winRunDir(root, id)
     try {
@@ -2631,6 +2637,9 @@ export class QuantService extends EventEmitter {
     // a second symbolic link, not the file).
     const real = await realpath(target)
     const id = await stat(real, { bigint: true })
+    if (this.disposed) throw new Error('The app is closing.')
+    // Without a file id the link could not be told from another file later, so it could not be removed safely.
+    if (id.ino === 0n) throw new Error('The drive of the quantized file gives files no ID, so it cannot be linked safely. Move the models folder to an NTFS drive and try again.')
     try {
       await (this.d.linkFile ?? link)(real, path)
     } catch (e) {
@@ -2665,10 +2674,10 @@ export class QuantService extends EventEmitter {
    */
   private async unlinkOwnLink(l: VerifyLink, note: (text: string) => void): Promise<LinkLeftover | null> {
     if (!(await sameFile(l.path, l))) {
-      const st = await lstat(l.path).catch(() => null)
+      const st = await lstat(l.path, { bigint: true }).catch(() => null)
       if (!st) return null
       note(`${win32.basename(l.path)} in the run folder is not the quantized file any more, so it was left there.`)
-      return st.isFile() && !st.isSymbolicLink() ? { path: l.path, bytes: st.size } : null
+      return st.isFile() && !st.isSymbolicLink() ? { path: l.path, bytes: Number(st.size), dev: st.dev, ino: st.ino } : null
     }
     try {
       await (this.d.unlinkFile ?? unlinkWithRetry)(l.path)
@@ -2851,8 +2860,9 @@ export class QuantService extends EventEmitter {
 
   /**
    * Deletes the all-int8 reference file a verification left in its run folder (plain files only), and the hard link to
-   * the quantized file when one is still there: only when it is that very file now (same volume and file id), so a
-   * name that holds anything else is never deleted. The quantized file itself and the results stay.
+   * the quantized file when one is still there: only when it is that very file now (same volume and file id). A name that
+   * holds anything else is deleted only when it is the file this run saw the engine write (job.engineFile). The quantized
+   * file itself and the results stay.
    */
   async deleteVerifyFiles(jobId: string): Promise<QuantVerifyJob> {
     if (typeof jobId !== 'string' || !ID_RULE.test(jobId)) throw new Error('That verification is not known.')
@@ -2891,12 +2901,15 @@ export class QuantService extends EventEmitter {
         const id = await stat(target, { bigint: true })
         const l: VerifyLink = { path: win32.join(runDir, linkName), dev: id.dev, ino: id.ino, target, readOnly: (Number(id.mode) & 0o200) === 0 }
         const leftover = await this.unlinkOwnLink(l, () => undefined)
-        if (leftover) {
-          // A file mqo wrote under the link's name: a plain file in this app's own run folder that is NOT the quantized
-          // file (another volume or file id, checked again right before it goes).
+        // Deleted only when it is the very file this run saw the engine write (its identity is in the job). Without that it
+        // can be the link of a run that crashed, and the last copy of a model the user has replaced since: it stays.
+        const wrote = job.engineFile
+        if (leftover && wrote) {
           const st = await lstat(leftover.path, { bigint: true })
-          if (st.isFile() && !st.isSymbolicLink() && !(st.dev === id.dev && st.ino === id.ino) && win32.dirname(leftover.path) === runDir) {
+          const same = String(st.dev) === wrote.dev && String(st.ino) === wrote.ino && st.ino !== 0n
+          if (same && st.isFile() && !st.isSymbolicLink() && !(st.dev === id.dev && st.ino === id.ino) && win32.dirname(leftover.path) === runDir) {
             await (this.d.unlinkFile ?? unlinkWithRetry)(leftover.path)
+            job.engineFile = null
           }
         }
       } catch {
@@ -3890,8 +3903,10 @@ export class QuantService extends EventEmitter {
         env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', HF_HUB_OFFLINE: '1', RULZ_EXPECT_GPU: undefined, RULZ_EXPECT_GPU_UUID: undefined }),
         timeoutMs: 180000
       })
+      if (r.lost) throw new StopUnconfirmedError()
       return r.code === 0 ? parseUpToDate(r.stdout) : null
-    } catch {
+    } catch (e) {
+      if (e instanceof StopUnconfirmedError) throw e
       return null
     }
   }
@@ -4035,6 +4050,7 @@ export class QuantService extends EventEmitter {
       job.status = 'done'
     } catch (e) {
       if (e instanceof StopUnconfirmedError) {
+        lost = true // also from the reuse check: its process may still read the link
         job.status = 'error'
         job.error = withNote(e.message, `The run folder ${runDir} was kept, with the link to the quantized file, because the process may still be running. Delete that folder by hand once it has ended.`)
       } else if (e instanceof Cancelled) {
@@ -4051,6 +4067,7 @@ export class QuantService extends EventEmitter {
       const notes: string[] = []
       const leftover = v.link ? await this.unlinkOwnLink(v.link, (t) => notes.push(t)) : null
       if (leftover) {
+        job.engineFile = { dev: String(leftover.dev), ino: String(leftover.ino) }
         notes.push(leftoverNote(leftover))
         if (job.status !== 'done') job.error = withNote(job.error ?? '', leftoverNote(leftover)).trim()
       }

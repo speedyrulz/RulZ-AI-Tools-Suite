@@ -622,6 +622,33 @@ describe("the user's model files are never changed", () => {
     expect(both(f)).toEqual(before)
   })
 
+  it('Delete files never deletes a file under the link name that this run did not see the engine write (it can be the last copy of a model)', async () => {
+    const f = setup()
+    const m = await toMqo(f)
+    finishVerify(f, m)
+    await until(() => lastV(f).status === 'done', 'done')
+    // As after a crash: the link stayed. The user then deleted the model and made another one with the same name.
+    linkSync(f.target, runFile(f, OUT_NAME))
+    const old = fingerprint(f.target)
+    unlinkSync(f.target)
+    writeFileSync(f.target, 'a new model with the same name')
+    await f.svc.deleteVerifyFiles('q-test-1')
+    expect(fingerprint(runFile(f, OUT_NAME))).toEqual(old)
+    expect(readFileSync(f.target, 'utf8')).toBe('a new model with the same name')
+  })
+
+  it('a reuse check whose process did not end keeps the run folder and the link', async () => {
+    const f = setup({ runPython: async () => ({ code: null, stdout: '', stderr: 'The process did not end when it was stopped.', lost: true }) })
+    const before = both(f)
+    await f.svc.startVerify(vreq())
+    await until(() => lastV(f).status === 'error', 'end')
+    expect(lastV(f).error).toMatch(/did not confirm that the engine process ended/)
+    expect(lastV(f).error).toMatch(/was kept, with the link to the quantized file/)
+    expect(isLinkToTarget(f)).toBe(true)
+    expect(both(f)).toEqual(before)
+    expect(f.svc.isBusy()).toBe(false)
+  })
+
   it('a read-only quantized file stays read-only after a verification, a cancel and Delete files', async () => {
     const readOnly = (p: string): boolean => (statSync(p).mode & 0o200) === 0
     const f = setup()
@@ -783,7 +810,7 @@ describe('stored verifications', () => {
     expect(f.wslScripts).toEqual([])
   })
 
-  it('deleteVerifyFiles refuses a reference file that is a link; a plain file under the link name that is not the quantized file goes, a folder or a possible only copy stays', async () => {
+  it('deleteVerifyFiles refuses a reference file that is a link; a file under the link name that this run did not see the engine write stays, and so does a folder', async () => {
     const f = setup()
     await finished(f)
     rmSync(runFile(f, REF_NAME))
@@ -800,12 +827,12 @@ describe('stored verifications', () => {
       expect(readFileSync(elsewhere, 'utf8')).toBe('keep')
       rmSync(runFile(f, REF_NAME))
     }
-    // Old: a plain file under the link name that is not the quantized file was kept. Now it is deleted (it is in this
-    // app's run folder and has another file id than the quantized file); the quantized file stays.
+    // This run saw the engine write no file under the link name, so a file there is not known to be the app's: it stays.
     writeFileSync(runFile(f, OUT_NAME), 'another file')
     await f.svc.deleteVerifyFiles('q-test-1')
-    expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
+    expect(readFileSync(runFile(f, OUT_NAME), 'utf8')).toBe('another file')
     expect(existsSync(f.target)).toBe(true)
+    rmSync(runFile(f, OUT_NAME))
     // A folder under that name is never removed; and with the quantized file gone, whatever has the name stays (it may
     // be the only copy).
     mkdirSync(runFile(f, OUT_NAME))

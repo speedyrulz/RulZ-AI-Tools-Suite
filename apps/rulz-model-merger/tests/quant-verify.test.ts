@@ -108,6 +108,7 @@ describe('sidecar', () => {
     // only the names this app gives its outputs: no brackets, always .safetensors
     for (const n of ['my model (v2).safetensors', 'model.sha256.json.tmp', 'x.partial']) expect(safeOutputName(n)).toBe(false)
     expect(safeLinkName('x_mqo_all_int8_convrot.safetensors')).toBe(false)
+    expect(safeLinkName('X_MQO_ALL_INT8_CONVROT.safetensors')).toBe(false) // the same name on Windows
     expect(safeLinkName('x_int8.safetensors')).toBe(true)
     // Windows device names with any extension are refused (fix round item 7); ':' and a trailing dot or space never pass.
     for (const bad of ['con.safetensors', 'NUL.safetensors', 'aux.x.safetensors', 'COM1.safetensors', 'lpt9.safetensors', 'prn.safetensors', 'x.safetensors:s', 'x .safetensors.']) {

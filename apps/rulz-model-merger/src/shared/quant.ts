@@ -481,6 +481,9 @@ export interface QuantVerifyJob {
   runDir: string | null
   /** Bytes of the all-int8 reference file left in the run folder (null = none); quant:deleteVerifyFiles removes it. */
   referenceBytes: number | null
+  /** The identity (volume, file id) of a file the engine wrote under the link's name during this run, when it did: the only
+   *  file of that name quant:deleteVerifyFiles may delete. Any other file there can be a last copy of the user's model. */
+  engineFile?: { dev: string; ino: string } | null
   /** When done: the numbers and image names; images are copied to <userData>/quant/verify/<id>/. */
   result: QuantVerifyResult | null
 }
