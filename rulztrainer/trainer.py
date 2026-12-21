@@ -812,13 +812,16 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                     ns_iters=cfg.hull_ns_iters, damping=cfg.hull_damping, seed=cfg.seed,
                     face_safe=cfg.hull_face_safe, retreat=cfg.hull_retreat)
     if name in AUTOMAGIC:
+        group_names, depth_ordered = None, True  # what pool_rates calls each param group
         if params and isinstance(params[0], dict):
             if {g.get("name") for g in params} <= {"lora", "lora_down", "lora_up"}:  # Automagic owns its lr: collapse
                 if len(params) > 1:  # the LoRA+ groups
                     log.warning("lora_plus_ratio is ignored with %s (it adapts each group's lr itself)", name)
+                    depth_ordered = False  # (every lora_down, then every lora_up)
                 params = [p for g in params for p in g["params"]]
             else:  # automagic_groups: by_type, each layer type adapts its own lr from the shared start (Wan
                 # 2.2 A14B: each expert's groups of its own, pair_param_groups)
+                group_names = [rate_group_name(g.get("name")) for g in params]
                 params = [{"params": g["params"]} for g in params]
         floor = automagic_floor(cfg)
         if cfg.automagic_lr_reset:
@@ -832,7 +835,7 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
         if not on_a5:  # Automagic 3's sign history and trust region (Automagic 5 has neither)
             kw.update(polarity_history=cfg.automagic_polarity_history, clip_threshold=cfg.automagic_clip_threshold)
         else:  # Automagic 5's stochastic rounding: its own stream from the run's seed, not the global one
-            kw.update(seed=int(cfg.seed))
+            kw.update(seed=int(cfg.seed), auto_pools=bool(cfg.automagic_depth_rates))
         if name in KEEL:
             from .optimizers.keel import Keel3, Keel5
 
@@ -847,8 +850,11 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                                 "will land on %g (lower automagic_min_lr to allow a lower value)", n_sw, sw_lr, floor,
                                 floor)
             if on_a5:
-                log.info("%s is Keel on Automagic 5, which ostris marks experimental (expect changes upstream); "
-                         "never run on a real model in RulZ AI Trainer yet", name)
+                log.info("%s is Keel on Automagic 5, which ostris marks experimental (expect changes upstream)", name)
+                kw.update(history=cfg.keel_history)
+            elif cfg.keel_history > 0:
+                log.warning("keel_history is ignored with %s (the history gate reads Automagic 5's recent moves: use "
+                            "%s)", name, "keel5_fb" if fb else "keel5")
             opt = (Keel5 if on_a5 else Keel3)(params, pairs=pairs, gauge=cfg.keel_gauge, gauge_eps=cfg.keel_gauge_eps,
                        cautious=cfg.keel_cautious, bands=cfg.keel_bands,
                        band_weights=keel_band_weights(cfg.keel_band_weights, cfg.keel_bands),
@@ -863,17 +869,24 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                 log.info("%s: the lookahead follows the probes' combined score, weighted face %g / body %g "
                          "(face_weight, body_weight); set them equal for an equal focus", name, cfg.face_weight,
                          cfg.body_weight)
-            return opt
-        if name == "automagic5":
+        elif name == "automagic5":
             from .optimizers.automagic5 import Automagic5
 
-            log.info("automagic5 is experimental upstream (ostris: \"expect breaking changes and bugs\"); never run on "
-                     "a real model in RulZ AI Trainer yet")
-            return Automagic5(params, **kw)
-        from .optimizers.automagic3 import Automagic3
+            log.info("automagic5 is experimental upstream (ostris: \"expect breaking changes and bugs\")")
+            opt = Automagic5(params, **kw)
+        else:
+            from .optimizers.automagic3 import Automagic3
 
-        return Automagic3(params, **kw)
+            opt = Automagic3(params, **kw)
+        opt.group_names, opt.depth_ordered = group_names, depth_ordered
+        return opt
     raise ValueError(f"Unknown optimizer {cfg.optimizer}")
+
+
+def rate_group_name(name) -> str:
+    """A param group's name as the Monitor shows it: "attn", "high attn" (Wan 2.2 A14B's high.attn), "high" (its
+    high.lora: one group for the whole expert)."""
+    return " ".join(x for x in str(name or "").split(".") if x and x != "lora")
 
 
 def pair_param_groups(injected: dict, cfg: TrainConfig, name: str, lr: float, group_of=None,
@@ -999,6 +1012,66 @@ def current_lr(optimizer, scheduler) -> float:
 
 
 LR_READ_EVERY = 20
+RATE_LINES = 8  # adapted rates a status and its chart show; past them each param group's rates are averaged
+RATE_POINTS = 800  # points kept per run or race configuration: past them every other one goes
+RATE_LOG_EVERY = 100  # steps between the log lines that name several rates
+
+
+def shown_rates(optimizer) -> list[dict]:
+    """A self-tuning optimizer's rates as the Monitor shows them, {"label", "lr", "share"} each: its pool_rates (one per
+    vote pool of Automagic 5, one per param group of Automagic 3), each param group's as one (by weight) when they are
+    more than RATE_LINES, the largest then; [] for the other optimizers."""
+    if not hasattr(optimizer, "pool_rates"):
+        return []
+    rates = optimizer.pool_rates()
+    if len(rates) > RATE_LINES:
+        by_group: dict[int, list] = {}
+        for r in rates:
+            by_group.setdefault(r["group"], []).append(r)
+        rates = [{"label": optimizer._rate_label(gi), "share": sum(r["share"] for r in rs),
+                  "lr": sum(r["lr"] * r["share"] for r in rs) / max(1e-30, sum(r["share"] for r in rs))}
+                 for gi, rs in by_group.items()]
+    if len(rates) > RATE_LINES:
+        keep = sorted(range(len(rates)), key=lambda i: -rates[i]["share"])[:RATE_LINES]
+        rates = [rates[i] for i in sorted(keep)]
+    return rates
+
+
+class RateHistory:
+    """The adapted rates over the run for the Monitor (status key lr_pools: {"labels", "shares", "rows"}, a row being
+    [step, one rate per label]), one history per race configuration."""
+
+    def __init__(self):
+        self.runs: dict = {}
+        self.shown = False
+
+    def note(self, optimizer, step: int, who: str = "") -> None:
+        rates = shown_rates(optimizer)
+        if not rates:
+            return
+        labels = [r["label"] for r in rates]
+        run = self.runs.get(who)
+        if run is None or run["labels"] != labels:
+            run = self.runs[who] = {"labels": labels, "shares": [], "rows": [], "logged": step}
+        run["shares"] = [round(r["share"], 4) for r in rates]
+        rows = run["rows"]
+        while rows and rows[-1][0] >= step:  # (the same step read again)
+            rows.pop()
+        rows.append([int(step)] + [float(f"{r['lr']:.4g}") for r in rates])
+        if len(rows) > RATE_POINTS:
+            del rows[1:-1:2]
+        if len(rates) > 1 and step - run["logged"] >= RATE_LOG_EVERY:
+            run["logged"] = step
+            log.info("%slearning rates: %s", f"[{who}] " if who else "",
+                     ", ".join(f"{r['label']} {r['lr']:.2e}" for r in rates))
+
+    def status(self, who: str = "") -> dict:
+        """The status keys for `who`, who trains now: none on a run whose optimizer has no adapted rates."""
+        run = self.runs.get(who)
+        if run is None:
+            return {"lr_pools": None} if self.shown else {}
+        self.shown = True
+        return {"lr_pools": {k: run[k] for k in ("labels", "shares", "rows")}}
 
 
 class LearningRateReader:
@@ -1007,13 +1080,18 @@ class LearningRateReader:
         self.optimizer = None
         self.value = None
         self.last_read = None
+        self.history = RateHistory()
 
-    def read(self, optimizer, scheduler, step, force=False):
+    def read(self, optimizer, scheduler, step, force=False, at=None, who=""):
+        """The current lr. `at` (the training step, where `step` counts this process's): a real read of a self-tuning
+        optimizer is also kept in the history, under `who` (a race configuration)."""
         if (not hasattr(optimizer, "get_avg_learning_rate") or optimizer is not self.optimizer
                 or self.last_read is None or step - self.last_read >= LR_READ_EVERY or force):
             self.value = current_lr(optimizer, scheduler)
             self.optimizer = optimizer
             self.last_read = step
+            if at is not None:
+                self.history.note(optimizer, at, who)
         return self.value
 
 
@@ -3255,7 +3333,9 @@ class Trainer(RaceParallelMixin):
             done_steps = max(1, compute_done)
             total_steps = self.race.estimate["total"] if self.race is not None else cfg.steps - start_step
             eta = elapsed / done_steps * max(0, total_steps - compute_done)
-            lr_now = lr_reader.read(optimizer, scheduler, compute_done)  # (Automagic: a real read every 20 steps)
+            racer = self.race.active.name if self.race is not None else ""
+            lr_now = lr_reader.read(optimizer, scheduler, compute_done, at=step, who=racer)  # (Automagic: a real read
+            #                                                                                   every 20 steps)
             reset_delta = 0
             if lr_reader.last_read == compute_done and effective_optimizer(cfg)[0] in AUTOMAGIC and cfg.automagic_lr_reset:
                 reset_delta = self._poll_lr_resets(cfg, optimizer,
@@ -3337,6 +3417,7 @@ class Trainer(RaceParallelMixin):
                                   if self.loss_tools else {}), step_times=[round(t, 3) for t in step_times[-2000:]],
                                grad_norm=grad_norm, grad_norms=round_norms(grad_norms[-2000:]),
                                grad_clip=cfg.clip_norm, peak_mem=peak, peak_ram=peak_ram.peak_gb(),
+                               **lr_reader.history.status(racer),
                                **self._second_gpu_status(), **self._clock_status(), **id_extra)
             if self.loss_watch is not None and self.loss_watch.epoch_complete():
                 summary = self.loss_watch.end_epoch(step)
@@ -3482,7 +3563,8 @@ class Trainer(RaceParallelMixin):
         if self.race is not None:  # a race's last probe may hand over after the loop's last status: the one that
             # trains on is the status's, with its own clock, step and losses together (the Time charts pair them)
             self.status.update(**self._clock_status(), race_step=step, losses=losses[-2000:],
-                               grad_norms=round_norms(grad_norms[-2000:]), id_losses=id_losses[-2000:])
+                               grad_norms=round_norms(grad_norms[-2000:]), id_losses=id_losses[-2000:],
+                               **lr_reader.history.status(self.race.active.name))
         self.status.update(stage="finished", done=True)
         self._save_history("finished" if step >= cfg.steps else "stopped")
         self._record_memory()

@@ -21,6 +21,10 @@ that only one tensor has, and bf16 with 4-bit Kahan remainders (packed per tenso
 where Triton runs). A batch's stochastic rounding draws differ from one tensor at a time's; the maths is the same.
 The vote's lr nudge is three foreach launches per pool instead of two per tensor.
 
+Since 4.168.0 a subclass may gate the step by each element's own history (`history`, Keel 5's keel_history; the maths
+is at _history_scale): off here, and off it is the step above, bitwise. pool_rates() names every vote pool with its lr
+and its share of the weights (the Monitor's per-pool rates).
+
 Since 4.160.0 the unfused path draws its stochastic rounding (the int8 recent moves, the bf16 Kahan remainder, a
 low-precision weight's write-back) from a generator of its own, seeded from `seed` (the run's seed; default
 torch.initial_seed()), not from PyTorch's global random stream: an Automagic 5 run then leaves the trainer's own
@@ -34,6 +38,7 @@ under Automagic 3.
 """
 
 import logging
+import math
 import os
 from typing import Optional
 
@@ -42,6 +47,9 @@ import torch
 from .automagic3 import Automagic3
 
 log = logging.getLogger("rulztrainer")
+
+# RulzTrainer: the history gate opens fully where an element's recent moves reach this many times what noise leaves there
+HISTORY_Z0 = 3.0
 
 try:
     import triton
@@ -278,6 +286,10 @@ if _HAS_TRITON:
             update_gain=1.0,  # RulzTrainer: update_gain, on the weight step only (not the recent moves)
             GAIN_MODE: tl.constexpr = 0,  # 0 = none, 1 = one value, 2 = one per element
             HAS_UG: tl.constexpr = False,
+            hist_sum_ptr=None,  # RulzTrainer: the history gate's element sum (out, for the log); unused without HIST
+            hist_c=0.0,  # its strength this step
+            hist_inv=0.0,  # 1 / (HISTORY_Z0 x the recent moves' noise level)
+            HIST: tl.constexpr = False,
         ):
             pid = tl.program_id(0)
             offs = pid * BLOCK + tl.arange(0, BLOCK)
@@ -296,6 +308,18 @@ if _HAS_TRITON:
                 u = u * tl.load(gain_ptr + offs, mask=mask, other=0.0)
             u_step = u * update_gain if HAS_UG else u
             lr = tl.load(lr_ptr)
+
+            m_scale = tl.load(move_scale_ptr)
+            m_old = (
+                tl.load(move_i8_ptr + offs, mask=mask, other=0).to(tl.float32)
+                * m_scale
+            )
+            m_new = move_decay * m_old + (1.0 - move_decay) * u
+            if HIST:  # RulzTrainer: a step size only (the recent moves above keep the ungated update)
+                a = tl.minimum(tl.abs(m_new) * hist_inv, 1.0)
+                h = (1.0 - hist_c) + hist_c * a * a
+                u_step = u_step * h
+                tl.atomic_add(hist_sum_ptr, tl.sum(tl.where(mask, h, 0.0), axis=0))
 
             p_val = tl.load(p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
             if DTYPE_CODE == 1 and KAHAN_BITS == 16:
@@ -363,12 +387,6 @@ if _HAS_TRITON:
                     mask=mask,
                 )
 
-            m_scale = tl.load(move_scale_ptr)
-            m_old = (
-                tl.load(move_i8_ptr + offs, mask=mask, other=0).to(tl.float32)
-                * m_scale
-            )
-            m_new = move_decay * m_old + (1.0 - move_decay) * u
             tl.store(upd_ptr + offs, m_new, mask=mask)
 
             # Non-negative fp32 has identical ordering as int32; int32 atomic_max works on all Triton versions
@@ -397,6 +415,10 @@ if _HAS_TRITON:
             update_gain=1.0,
             GAIN_MODE: tl.constexpr = 0,
             HAS_UG: tl.constexpr = False,
+            hist_sum_ptr=None,
+            hist_c=0.0,
+            hist_inv=0.0,
+            HIST: tl.constexpr = False,
         ):
             pid = tl.program_id(0)
             pair_offs = pid * HALF_BLOCK + tl.arange(0, HALF_BLOCK)
@@ -424,6 +446,13 @@ if _HAS_TRITON:
             elif GAIN_MODE == 2:
                 u_e = u_e * tl.load(gain_ptr + e_offs, mask=mask_e, other=0.0)
             s_e = u_e * update_gain if HAS_UG else u_e
+            m_old_e = tl.load(move_i8_ptr + e_offs, mask=mask_e, other=0).to(tl.float32) * m_scale
+            m_new_e = move_decay * m_old_e + (1.0 - move_decay) * u_e
+            if HIST:
+                a_e = tl.minimum(tl.abs(m_new_e) * hist_inv, 1.0)
+                h_e = (1.0 - hist_c) + hist_c * a_e * a_e
+                s_e = s_e * h_e
+                tl.atomic_add(hist_sum_ptr, tl.sum(tl.where(mask_e, h_e, 0.0), axis=0))
             p_e = tl.load(p_ptr + e_offs, mask=mask_e, other=0.0).to(tl.float32)
             p_e = (p_e.to(tl.int32, bitcast=True) + (rem_e << 12)).to(tl.float32, bitcast=True)
             new_e = p_e - lr * (s_e + wd * p_e if HAS_WD else s_e)
@@ -440,6 +469,13 @@ if _HAS_TRITON:
             elif GAIN_MODE == 2:
                 u_o = u_o * tl.load(gain_ptr + o_offs, mask=mask_o, other=0.0)
             s_o = u_o * update_gain if HAS_UG else u_o
+            m_old_o = tl.load(move_i8_ptr + o_offs, mask=mask_o, other=0).to(tl.float32) * m_scale
+            m_new_o = move_decay * m_old_o + (1.0 - move_decay) * u_o
+            if HIST:
+                a_o = tl.minimum(tl.abs(m_new_o) * hist_inv, 1.0)
+                h_o = (1.0 - hist_c) + hist_c * a_o * a_o
+                s_o = s_o * h_o
+                tl.atomic_add(hist_sum_ptr, tl.sum(tl.where(mask_o, h_o, 0.0), axis=0))
             p_o = tl.load(p_ptr + o_offs, mask=mask_o, other=0.0).to(tl.float32)
             p_o = (p_o.to(tl.int32, bitcast=True) + (rem_o << 12)).to(tl.float32, bitcast=True)
             new_o = p_o - lr * (s_o + wd * p_o if HAS_WD else s_o)
@@ -452,12 +488,7 @@ if _HAS_TRITON:
             packed_out = (nib_e | (tl.where(mask_o, nib_o, 0) << 4)).to(tl.uint8)
             tl.store(rem_u8_ptr + pair_offs, packed_out, mask=mask_e)
 
-            m_old_e = tl.load(move_i8_ptr + e_offs, mask=mask_e, other=0).to(tl.float32) * m_scale
-            m_new_e = move_decay * m_old_e + (1.0 - move_decay) * u_e
             tl.store(upd_ptr + e_offs, m_new_e, mask=mask_e)
-
-            m_old_o = tl.load(move_i8_ptr + o_offs, mask=mask_o, other=0).to(tl.float32) * m_scale
-            m_new_o = move_decay * m_old_o + (1.0 - move_decay) * u_o
             tl.store(upd_ptr + o_offs, m_new_o, mask=mask_o)
 
             max_e = tl.max(tl.where(mask_e, tl.abs(m_new_e), 0.0), axis=0)
@@ -570,11 +601,13 @@ def _probe_triton_device(device: torch.device) -> bool:
         # RulzTrainer: Keel 5's gains, on the weights a LoRA trains in (bf16, int8 Kahan) and fp32
         gain_one = torch.ones((), dtype=torch.float32, device=device)
         gain_all = torch.ones((rows, cols), dtype=torch.float32, device=device)
+        hist_sum = torch.zeros(1, dtype=torch.float32, device=device)
         for dtype_code, dt, kahan_bits, rem_dummy in ((1, torch.bfloat16, 8, rem_i8), (0, torch.float32, 0, rem_i8)):
             p_dummy = torch.ones((rows, cols), dtype=dt, device=device)
-            for gain_mode, gain in ((0, None), (1, gain_one), (2, gain_all)):
+            for hist, gain_mode, gain in ((False, 0, None), (False, 1, gain_one), (False, 2, gain_all), (True, 0, None),
+                                          (True, 2, gain_all)):
                 for has_ug in (False, True):
-                    if gain_mode == 0 and not has_ug:
+                    if gain_mode == 0 and not has_ug and not hist:
                         continue
                     max_abs_i32.zero_()
                     _am5_weight_and_move_kernel[(1,)](
@@ -583,6 +616,7 @@ def _probe_triton_device(device: torch.device) -> bool:
                         numel, float(numel), HAS_WD=False, DTYPE_CODE=dtype_code,
                         KAHAN_BITS=kahan_bits, BLOCK=1024,
                         gain_ptr=gain, update_gain=0.5, GAIN_MODE=gain_mode, HAS_UG=has_ug,
+                        hist_sum_ptr=hist_sum if hist else None, hist_c=0.5, hist_inv=1.0, HIST=hist,
                     )
                     assert torch.isfinite(p_dummy.float()).all()
         rem_u8 = torch.zeros(((numel + 1) // 2,), dtype=torch.uint8, device=device)
@@ -594,6 +628,7 @@ def _probe_triton_device(device: torch.device) -> bool:
                 max_abs_i32, 0.01 if has_wd else 0.0, 63.0 / 64.0, 12345,
                 numel, float(numel), HAS_WD=has_wd, HALF_BLOCK=512,
                 gain_ptr=gain, update_gain=0.5, GAIN_MODE=gain_mode, HAS_UG=gain_mode != 0,
+                hist_sum_ptr=hist_sum if gain_mode else None, hist_c=0.5, hist_inv=1.0, HIST=gain_mode != 0,
             )
             assert torch.isfinite(p_bf16_dummy.float()).all()
         _am5_quantize_move_sr_kernel[(1,)](
@@ -705,6 +740,49 @@ class Automagic5(Automagic3):
             fused=fused,
             batch=batch,
         )
+
+    # ------------------------------------------------------------------ the history gate (RulzTrainer)
+
+    history = 0.0  # its strength, 0 (off, so the step is upstream's) to 1: a subclass's switch (Keel 5's keel_history)
+
+    def _history_age(self, state: dict) -> float:
+        """The steps the tensor's recent moves hold, the one being taken included: its step count, unless a lookahead
+        pull shrank the moves (_shrink_history)."""
+        return float(state.get("move_age", state["step"])) + 1.0
+
+    def _history_scale(self, age: float) -> tuple:
+        """(c, inv) of the history gate for a tensor whose recent moves hold `age` steps:
+
+            gate = (1 - c) + c a^2,  a = min(1, |recent move| x inv)
+
+        The recent moves are an average of the unit-RMS updates, so for an element whose updates are only noise they
+        settle at noise = sqrt((1 - d) / (1 + d) (1 - d^(2 age))), d = move_decay (0.089 once full), and for one that
+        keeps moving one way near its update's own size. inv = 1 / (HISTORY_Z0 noise): the gate is fully open from 3
+        times the noise level (an element whose mean update is about a quarter of its size), about 1 - 0.9 c on pure
+        noise. c is `history` after a warm-up: 0 for the average's window (64 steps), rising to full over the next."""
+        d = self.move_decay
+        window = 1.0 / (1.0 - d)
+        c = self.history * min(1.0, max(0.0, age / window - 1.0))
+        noise = math.sqrt((1.0 - d) / (1.0 + d) * (1.0 - d ** (2.0 * age)))
+        return c, 1.0 / (HISTORY_Z0 * noise)
+
+    def _shrink_history(self, state: dict, keep: float) -> None:
+        """The recent moves were scaled by `keep` (a lookahead pull took that much of the path back): the gate then
+        counts them as the average of as many steps as reach that share of full, so it warms up again."""
+        d = self.move_decay
+        if d <= 0.0:
+            return
+        filled = max(0.0, keep) * (1.0 - d ** float(state.get("move_age", state["step"])))
+        state["move_age"] = math.log(max(1e-12, 1.0 - filled)) / math.log(d)
+
+    def _note_history(self, gate_sum: torch.Tensor, count: int) -> None:
+        """The history gate's sum over `count` elements stepped with it (on the device), for a subclass's log."""
+
+    @staticmethod
+    def _advance(state: dict) -> None:
+        state["step"] = state["step"] + 1
+        if "move_age" in state:
+            state["move_age"] = state["move_age"] + 1.0
 
     # ------------------------------------------------------------------ utils
 
@@ -1086,6 +1164,11 @@ class Automagic5(Automagic3):
                 gain_mode, gain = 2, gain.expand(p.shape).contiguous()
         gains = dict(gain_ptr=gain, update_gain=float(update_gain) if update_gain is not None else 1.0,
                      GAIN_MODE=gain_mode, HAS_UG=update_gain is not None)
+        hist_c, hist_inv = self._history_scale(self._history_age(state)) if self.history > 0.0 else (0.0, 0.0)
+        hist_sum = None
+        if hist_c > 0.0:
+            hist_sum = torch.zeros(1, dtype=torch.float32, device=dev)
+            gains.update(hist_sum_ptr=hist_sum, hist_c=hist_c, hist_inv=hist_inv, HIST=True)
         if kahan_bits == 4:
             _am5_weight_and_move_k4_kernel[grid_1d](
                 p,
@@ -1154,8 +1237,10 @@ class Automagic5(Automagic3):
             )
         if sign_mask:
             self._note_sign_mask(masked[0], masked[1])
+        if hist_sum is not None:
+            self._note_history(hist_sum[0], numel)
 
-        state["step"] = step + 1
+        self._advance(state)
         p.grad = None
 
     @torch.no_grad()
@@ -1170,7 +1255,7 @@ class Automagic5(Automagic3):
             raise RuntimeError("Automagic5 does not support sparse gradients.")
 
         pi = self._param_pool_index.get(p)
-        # A subclass's gains (Keel 5): None unless set; the fused kernels apply neither, so a gained step runs unfused
+        # A subclass's gains (Keel 5): None unless set
         gain = self._element_gain(p)
         update_gain = self.update_gain
 
@@ -1280,12 +1365,18 @@ class Automagic5(Automagic3):
             update.mul_(gain)
 
         recent_move.mul_(self.move_decay).add_(update, alpha=1.0 - self.move_decay)
+        if self.history > 0.0:  # a step size only too: the recent moves and the vote keep the ungated update
+            hist_c, hist_inv = self._history_scale(self._history_age(state))
+            if hist_c > 0.0:
+                gate = recent_move.abs().mul_(hist_inv).clamp_(max=1.0).square_().mul_(hist_c).add_(1.0 - hist_c)
+                update.mul_(gate)
+                self._note_history(gate.sum(), gate.numel())
         g = self._gen(p.device, step)
         self._quantize_int8_sr_(state["recent_move"], state["move_scale"], recent_move, g)
         if update_gain is not None:  # after recent_move: a step size only, as Automagic 3 applies it after the vote
             update.mul_(update_gain)
 
-        state["step"] = step + 1
+        self._advance(state)
         lr_t = state["lr"]
         wd = group["weight_decay"]
 
@@ -1478,10 +1569,25 @@ class Automagic5(Automagic3):
                                      for g in gains]))
 
         recent_move.mul_(self.move_decay).add_(update, alpha=1.0 - self.move_decay)
+        gate = None
+        if self.history > 0.0:  # (each tensor's own warm-up and noise level; one pair of numbers when they agree)
+            scales = [self._history_scale(self._history_age(st)) for st in states]
+            on = [c > 0.0 for c, _ in scales]
+            if any(on):
+                hist_c, hist_inv = scales[0]
+                if any(x != scales[0] for x in scales):
+                    both = torch.tensor(scales, dtype=torch.float32, device=dev)
+                    hist_c, hist_inv = both[:, 0].view(bshape), both[:, 1].view(bshape)
+                gate = recent_move.abs().mul_(hist_inv).clamp_(max=1.0).square_().mul_(hist_c).add_(1.0 - hist_c)
+                warming = numel * (n - sum(on))  # (their gate is 1: not part of the logged mean)
+                self._note_history(gate.sum() - warming, gate.numel() - warming)
         g = self._gen(dev, step)
         scale = recent_move.abs().amax(dim=dims).clamp_(min=1e-12).div_(127.0)
         noise = torch.rand(recent_move.shape, device=dev, dtype=torch.float32, generator=g)
         recent_move.div_(scale.view(bshape)).add_(noise).floor_().clamp_(-127.0, 127.0)
+        if gate is not None:  # a step size only: the recent moves and the vote keep the ungated update
+            update.mul_(gate)
+            del gate
         if update_gain is not None:  # after recent_move: a step size only, as Automagic 3 applies it after the vote
             update.mul_(update_gain)
 
@@ -1536,7 +1642,7 @@ class Automagic5(Automagic3):
         else:
             torch._foreach_copy_([st["exp_avg_sq"] for st in states], list(v.unbind(0)))
         for p, st in zip(ps, states):
-            st["step"] = st["step"] + 1
+            self._advance(st)
             p.grad = None
 
     @staticmethod
@@ -1592,19 +1698,27 @@ class Automagic5(Automagic3):
             self._group_dot[pi] = None
             self._group_denom[pi] = None
 
-    def _pool_lr(self, group: dict, pool_params: list) -> float:
-        for p in pool_params:
-            st = self.state.get(p)
-            if st is not None and "lr" in st:
-                return float(st["lr"])
-        return float(group["lr"])
+    def _pool_lrs(self) -> list:
+        """Every vote pool's lr, in one read per device."""
+        out = [float(group["lr"]) for group, _, _, _ in self._pools]
+        by_dev: dict = {}
+        for pi, (_, pool_params, _, _) in enumerate(self._pools):
+            for p in pool_params:
+                st = self.state.get(p)
+                if st is not None and "lr" in st:
+                    by_dev.setdefault(st["lr"].device, []).append((pi, st["lr"]))
+                    break
+        for found in by_dev.values():
+            for (pi, _), v in zip(found, torch.stack([t for _, t in found]).tolist()):
+                out[pi] = v
+        return out
 
     def get_learning_rates(self) -> list:
         by_group = {id(g): [0.0, 0] for g in self.param_groups}
-        for group, pool_params, _, n in self._pools:
+        for (group, _, _, n), lr in zip(self._pools, self._pool_lrs()):
             acc = by_group.get(id(group))
             if acc is not None:
-                acc[0] += self._pool_lr(group, pool_params) * n
+                acc[0] += lr * n
                 acc[1] += n
         return [
             by_group[id(g)][0] / by_group[id(g)][1]
@@ -1615,21 +1729,49 @@ class Automagic5(Automagic3):
 
     def get_avg_learning_rate(self) -> float:
         weighted, total = 0.0, 0
-        for group, pool_params, _, n in self._pools:
-            weighted += self._pool_lr(group, pool_params) * n
+        for (_, _, _, n), lr in zip(self._pools, self._pool_lrs()):
+            weighted += lr * n
             total += n
         if total > 0:
             return weighted / total
         lrs = [float(g["lr"]) for g in self.param_groups]
         return sum(lrs) / len(lrs) if lrs else float(self.defaults["lr"])
 
+    def pool_rates(self) -> list:
+        """RulzTrainer: one {"label", "lr", "share", "group"} per vote pool, in order: where in its param group the pool
+        sits ("layers 0-88%", by the count of the group's matrices), its lr, its share of the trained weights and its
+        param group's index. A group with one pool is named by the group alone."""
+        total = max(1, sum(n for _, _, _, n in self._pools))
+        index = {id(g): gi for gi, g in enumerate(self.param_groups)}
+        pools_of: dict = {}
+        mats: dict = {}
+        for group, params, role, _ in self._pools:
+            pools_of[id(group)] = pools_of.get(id(group), 0) + 1
+            if role != "1d":
+                mats[id(group)] = mats.get(id(group), 0) + len(params)
+        out, seen = [], {}
+        for (group, params, role, n), lr in zip(self._pools, self._pool_lrs()):
+            gid = id(group)
+            lo = seen.get(gid, 0)
+            if pools_of[gid] == 1:
+                part = ""
+            elif role == "1d":
+                part = "vectors"
+            else:
+                hi = seen[gid] = lo + len(params)
+                m = mats[gid]
+                part = (f"tensor {hi} of {m}" if role == "heads"
+                        else f"{'layers' if self.depth_ordered else 'tensors'} {100 * lo / m:.0f}-{100 * hi / m:.0f}%")
+            out.append({"label": self._rate_label(index[gid], part), "lr": lr, "share": n / total, "group": index[gid]})
+        return out
+
     def get_additional_logs(self) -> dict:
         if len(self._pools) <= 1:
             return {}
         by_role = {}
-        for group, pool_params, role, n in self._pools:
+        for (_, _, role, n), lr in zip(self._pools, self._pool_lrs()):
             acc = by_role.setdefault(role, [0.0, 0])
-            acc[0] += self._pool_lr(group, pool_params) * n
+            acc[0] += lr * n
             acc[1] += n
         return {
             f"lr/{role}": weighted / total
@@ -1729,6 +1871,7 @@ class Automagic5(Automagic3):
                     st["move_scale"] = torch.tensor(
                         1.0, dtype=torch.float32, device=p.device
                     )
+                    st["move_age"] = 0.0  # (RulzTrainer: empty moves behind a step count that is not 0)
 
                 if p.dim() >= 2:
                     rows = p.shape[0]

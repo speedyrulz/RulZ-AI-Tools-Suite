@@ -86,7 +86,7 @@ The Guided path's Style goal picks `came` on the models it lists under its style
 
 - Qwen-Image 2.1, rank 32 at 1e-4, one run each on one set of 62 photos: the first `keel` (on Automagic 4, since removed) led `adamw8bit` and `muon` by 12 to 15 combined points with the best FaceNet score, but had the highest copy score of the three (0.61). `muon` tied `adamw8bit` at about twice the time a step.
 - Krea 2, two seeds on one small set at gradient accumulation 1: that `keel` showed a repeated face gain (FaceNet 52.7 and 54.3 against 44 to 49) and no repeated body gain. `keel_fb` tied it on one seed.
-- `automagic5`, `keel5`, `keel5_fb`, `keel3` and `keel3_fb` have never run on a real model. RulZ AI Trainer 4.159.0 removed `automagic4`, `keel` and `keel_fb`: a config naming one loads as `automagic5`, `keel5` or `keel5_fb`.
+- `automagic5`, `keel5`, `keel5_fb`, `keel3` and `keel3_fb` have not been raced yet; `keel5` has trained real LoRAs. RulZ AI Trainer 4.159.0 removed `automagic4`, `keel` and `keel_fb`: a config naming one loads as `automagic5`, `keel5` or `keel5_fb`.
 - Automagic was measured for learning rates and speed only, so `adamw8bit` stays the starting choice.
 - `adafactor` is Fizgig's pick for a full fine-tune. It is not tested for LoRAs.
 

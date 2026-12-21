@@ -111,6 +111,25 @@ ratio is exact; a reduce after gather() carries the ratio forward instead, with 
 recovered as |S| / a (exact unless S cancelled to exactly 0). The face-and-body version's default; plain Keel's is
 the sign vote.
 
+History gate (keel_history, Keel 5 only)
+----------------------------------------
+The consensus gate compares the gradients of one step, so at gradient accumulation 1 (without the DOP pass) it does
+nothing. The history gate asks the same question over the last steps instead: Automagic 5 already keeps, per weight,
+an average of its recent updates over about 64 steps (recent_move, 1 B/weight), so an element the photos agree on
+has a large average and one that flips from photo to photo has an average near what noise leaves there. The step of
+each element is multiplied by (1 - c) + c a^2, a = min(1, |recent move| / (3 x noise level)), c = keel_history (0 =
+off, the default; Automagic5._history_scale has the maths): full from 3 times the noise level, about 1 - 0.9 c on
+pure noise. It needs no memory of its own.
+
+A new weight has no history yet, so the gate waits for the average's window (64 steps) and rises to full strength
+over the next 64, again after a lookahead pull (which takes the recent moves back with it). It is a step size only,
+after the recent moves: they keep the ungated update, so an element that starts to agree shows it there at full size
+and its gate opens (a gate before them would hold a shrunken element down), and the lr controller's vote does not
+see it. It asks how consistent an element is, not whether this step agrees with its past: shrinking only the steps
+against the past would push every weight along its own average. Nothing is rescaled, so a run with it on also takes
+smaller steps overall (the mean gate is logged every 250 steps). With the consensus gate active too, the two
+multiply. Automagic 3 keeps no such average, so keel3 has no history gate.
+
 Probe-gated lookahead (keel_lookahead, keel_lookahead_pullback, keel_lookahead_lr, keel_lookahead_lr_to,
 keel_lookahead_grace)
 --------------------------------------------------------------------------------------------------------
@@ -181,6 +200,8 @@ log = logging.getLogger("rulztrainer")
 GAUGE_FLOOR = 1e-12  # absolute floor of delta (both Grams zero: nothing to divide by, and nothing to scale)
 GAUGE_CHUNK_BYTES = 256 * 1024 * 1024  # fp32 factors, gradients and results held during a gauge chunk
 LOG_EVERY = 250  # steps between the periodic log lines (cautious share, band statistics, consensus gate)
+# the history gate's mean of min(1, |z| / 3)^2 over pure noise (z a standard normal): what is left of c there
+NOISE_GATE = 0.11
 BAND_MIN_OBS = 8  # a band is normalised on its own statistics after this many steps that saw it
 BAND_WINDOW = 10  # the band statistics: a running mean until this many observations, an EMA of that window after
 GAIN_MAX = 10.0  # the band scale stays within [1/GAIN_MAX, GAIN_MAX] (a 100x quieter band is lifted at most 10x)
@@ -1132,6 +1153,7 @@ class _KeelMixin:
                     ms = st.get("move_scale")
                     if isinstance(ms, torch.Tensor):
                         ms.mul_(1.0 - pull)
+                        self._shrink_history(st, 1.0 - pull)  # (Keel 5's history gate warms up again)
                     st.pop("kahan_rem", None)
                     s = shadow.get(p)
                     if s is not None:
@@ -1424,8 +1446,8 @@ class Keel5(_KeelMixin, Automagic5):
     controller (the pooled cosine between the raw gradient and each element's recent moves, an lr per vote pool).
     Parameters: _KeelMixin's, beyond Automagic 5's. With every switch off it is Automagic 5 exactly (test_keel
     asserts it bitwise). The consensus gate and the face-token gain multiply the unit-RMS update before it enters the
-    recent moves, so the controller sees the gated step; the band weight multiplies it after (a step size only). A
-    step with either gain set runs Automagic 5's unfused PyTorch path (the Triton kernels apply neither).
+    recent moves, so the controller sees the gated step; the band weight multiplies it after (a step size only).
+    `history` (keel_history) is the history gate, Automagic 5's own hook and after the recent moves too: 0 = off.
 
     Automagic 5 keeps one lr per vote pool (a param group split into its 1-D tensors and depth chunks of its
     matrices), mirrored on every parameter of the pool. The mixin's group lr (_group_lr) is the group's first mirror,
@@ -1433,6 +1455,31 @@ class Keel5(_KeelMixin, Automagic5):
     relay) is set to one value again, their median, and a parameter that joins late starts at its pool's lr."""
 
     _BASE_NAME = "Automagic 5"
+
+    def __init__(self, params, *args, history: float = 0.0, **kwargs):
+        if not 0.0 <= history <= 1.0:
+            raise ValueError(f"history ({history}) must be within [0, 1]")
+        self.history = float(history)
+        self._hist_sum: Dict[torch.device, torch.Tensor] = {}  # the history gate's element sum since the last log line
+        self._hist_n = 0
+        super().__init__(params, *args, **kwargs)
+        if self.history > 0.0:
+            window = round(1.0 / (1.0 - self.move_decay))
+            log.info("Keel: history gate %g: elements whose recent moves look like noise step at %.2f of their size; "
+                     "off for the first %d steps, full strength from step %d", self.history,
+                     1.0 - self.history + self.history * NOISE_GATE, window, 2 * window)
+
+    def _note_history(self, gate_sum: torch.Tensor, count: int) -> None:
+        acc = self._hist_sum.get(gate_sum.device)
+        self._hist_sum[gate_sum.device] = gate_sum.detach().clone() if acc is None else acc.add_(gate_sum)
+        self._hist_n += count
+
+    def history_mean(self) -> Optional[float]:
+        """The history gate's mean over the elements stepped with it since the last log line (None: none yet). Reads
+        it back from the GPU."""
+        if not self._hist_n:
+            return None
+        return sum(float(t) for t in self._hist_sum.values()) / self._hist_n
 
     def _rebuild_group_index(self) -> None:
         super()._rebuild_group_index()
@@ -1508,6 +1555,13 @@ class Keel5(_KeelMixin, Automagic5):
                 if steps:
                     log.info("Keel: the cautious mask kept %.1f%% of Automagic 5's final update elements over the "
                              "last %d steps", 100.0 * mean, steps)
+        if self._steps % LOG_EVERY == 0:
+            mean = self.history_mean()
+            if mean is not None:
+                log.info("Keel: history gate mean %.3f (1 = every element at its full step) since the last such line",
+                         mean)
+            self._hist_sum.clear()
+            self._hist_n = 0
         super()._log_periodic()
 
     def step(self, closure=None):

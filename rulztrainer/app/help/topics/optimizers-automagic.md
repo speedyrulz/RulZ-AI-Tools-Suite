@@ -6,6 +6,7 @@ families:
 - all
 settings:
 - automagic_groups
+- automagic_depth_rates
 - automagic_polarity_history
 - automagic_min_lr
 - automagic_max_lr
@@ -27,7 +28,7 @@ The learning-rate schedule, warm-up, LoRA+ and the per-image rate do not apply t
 
 ## Automagic 5
 
-Automagic 5 is ostris's version 5 (ai-toolkit, December 2026). ai-toolkit marks it experimental and under active development, so expect it to change there. It has never run on a real model in RulZ AI Trainer.
+Automagic 5 is ostris's version 5 (ai-toolkit, December 2026). ai-toolkit marks it experimental and under active development, so expect it to change there. RulZ AI Trainer has not raced it yet.
 
 - **Its step** is Adafactor's, with each matrix's dominant gradient direction rotated out of the way first (a Householder reflection) and back after, so one strong direction cannot swamp the per-element scaling. Every tensor's step is then normalised to the same size.
 - **Its rate** is one per pool of layers: the 1-D tensors, then the matrices in early, middle and late chunks of depth. Each step it measures how well the raw gradient agrees with each weight's recent moves and nudges the pool's rate up while they agree and down while they disagree.
@@ -45,6 +46,8 @@ Automagic 3's rate follows an extremes-only vote on each weight's recent update 
 
 **Automagic lr groups** (`automagic_groups`, default `single`): `single` gives every layer one learning rate. `by_type` gives text-side layers (Krea's text fusion), attention, feed-forward and the rest each their own rate, so a small, slower group is not outvoted by the large ones. Fizgig trains Krea 2 this way, with a polarity history of 16. With [Keel](topic:optimizers-keel), use one rate: the first Keel beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03). Automagic 5 splits each group further into its pools.
 
+**One rate per depth** (`automagic_depth_rates`, on, Automagic 5, `keel5` and `keel5_fb` only): a LoRA gets two learning rates, one for the early and middle layers (0-88% of the depth) and one for the late ones. Off, every layer shares one rate, as with Automagic 3. Which is better has not been measured: race the two. A resume with the switch changed starts at the median of the saved rates.
+
 **Polarity history** (`automagic_polarity_history`, default 8, range 2 to 64, Automagic 3 only): how many steps of update signs the optimizer remembers.
 
 **Min lr** (`automagic_min_lr`, default 2e-5) and **Max lr** (`automagic_max_lr`, default 1e-3) are the floor and ceiling of the self-tuned rate. The default floor, when it is not below the learning rate, drops to a fifth of the learning rate; a floor you set yourself always holds (the rate then starts on it). Before 3.24.0 the floor was 1e-8; the community saw the rate sink to 1e-5 and below and learning stop.
@@ -52,3 +55,7 @@ Automagic 3's rate follows an extremes-only vote on each weight's recent update 
 **Reset lr at Max lr** (`automagic_lr_reset`, off) and **Reset to** (`automagic_lr_reset_to`, 0 = the start rate): each time the rate reaches Max lr it drops back and the run goes on (with Automagic 5, each pool on its own). Not measured yet.
 
 **Clip threshold** (`automagic_clip_threshold`, default 1.0, Automagic 3 only): how large an update may be before it is trimmed (the update trust region).
+
+## Seeing the rates
+
+When the optimizer runs more than one rate, Monitor's **Learning rate** tile names them (`layers 0-88% 2.3e-04 · 88-100% 1.1e-04`), the **Learning rate** chart draws a line for each, and the log writes them every 100 steps. With `by_type` groups the lines carry the groups' names; above 8 rates there is one line per group. The tile's main number is their average. With one rate there is no chart.

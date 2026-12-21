@@ -4,7 +4,7 @@ import type {
   GpuInfo, GpusData, LikenessState, ProbeRec, RaceState, RecordSeries, RunRecord, RunStatusData, StatusAnswer, StatusDiff, StatusRest
 } from './runTypes'
 import type { Machine } from './types'
-import { durationText, fourDecimals, groupInt, oneDecimal, sciText, wholePercent } from './format'
+import { durationText, fourDecimals, groupInt, oneDecimal, sciShort, sciText, wholePercent } from './format'
 
 export type Pt = [number, number]
 
@@ -259,8 +259,22 @@ export function keyNumbers(st: RunStatusData | null, activity: { since?: number 
   }
 }
 
-/** The classic's "working 1.2e-04 (18% braked)" when the server's note is missing (diffs do not carry notes). */
+/** The separate rates behind the average one, from their last reading (webui.pool_rates_text): "layers 0-88% 2.3e-04 ·
+ *  88-100% 1.1e-04", the range of more than two, '' with one rate or none. */
+export function poolRates(st: RunStatusData | null): string {
+  const labels = st?.lr_pools?.labels ?? []
+  const now = (st?.lr_pools?.rows?.at(-1) ?? []).slice(1)
+  if (labels.length < 2 || now.length !== labels.length || !now.every((x) => Number.isFinite(x))) return ''
+  if (labels.length > 2) return `${now.length} rates, ${sciShort(Math.min(...now))} to ${sciShort(Math.max(...now))}`
+  const layers = labels.every((x) => x.startsWith('layers '))
+  return labels.map((x, i) => `${layers && i ? x.slice('layers '.length) : x} ${sciShort(now[i])}`).join(' \u00b7 ')
+}
+
+/** The line under the learning rate: the separate rates it averages, else the server's note, else (an older run) the
+ *  classic's "working 1.2e-04 (18% braked)" (diffs do not carry notes). */
 export function workingRate(st: RunStatusData | null, note: string): string {
+  const pools = poolRates(st)
+  if (pools) return pools
   if (note) return note
   if (st?.lr_working == null || !Number.isFinite(st.lr_working)) return ''
   const braked = st.braked_share != null && Number.isFinite(st.braked_share) ? ` (${Math.round(st.braked_share * 100)}% braked)` : ''

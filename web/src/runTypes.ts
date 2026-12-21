@@ -236,6 +236,13 @@ export interface RaceState {
   [k: string]: unknown
 }
 
+export interface LrPools {
+  labels: string[]
+  /** Each rate's share of the trained weights. */
+  shares?: (number | null)[]
+  rows: number[][]
+}
+
 export interface RunStatusData {
   stage?: string | null
   stage_since?: number | null
@@ -247,6 +254,8 @@ export interface RunStatusData {
   avg_loss?: number | null
   lr?: number | null
   lr_working?: number | null
+  /** The rates a self-tuning optimizer adapts, over the run: a row is [step, one rate per label]. */
+  lr_pools?: LrPools | null
   braked_share?: number | null
   eta?: number | null
   error?: string | null

@@ -43,11 +43,29 @@ export function dashType(d: Dash | undefined): 'solid' | 'dashed' | 'dotted' | n
   }
 }
 
+/** A small number on an axis: 0.00015 as "1.5e-4". */
+export function sciLabel(v: number): string {
+  return v === 0 ? '0' : v.toExponential(2).replace(/\.?0+e/, 'e')
+}
+
+interface TipPoint { value: unknown; seriesName: string; marker: string }
+
+/** The hover text of a learning-rate chart by steps: the step, then each rate written as on the axis. */
+export function sciTip(list: TipPoint[]): string {
+  if (!list.length) return ''
+  const at = (p: TipPoint, i: number) => (Array.isArray(p.value) ? (p.value[i] as number | null) : null)
+  const step = at(list[0], 0)
+  return [`step ${step == null ? '-' : groupInt(step)}`, ...list.map((p) => {
+    const v = at(p, 1)
+    return `${p.marker}${esc(p.seriesName)} <b>${v == null ? '-' : sciLabel(v)}</b>`
+  })].join('<br>')
+}
+
 export interface ChartSpec {
   specs: Spec[]
   mode: XMode
   /** The y axis: a fixed 0-100 range, or fitted to the data with `decimals` (default: from the range). */
-  y?: { min?: number; max?: number; decimals?: number; suffix?: string; name?: string }
+  y?: { min?: number; max?: number; decimals?: number; suffix?: string; name?: string; /** 1.5e-4 labels, for learning rates */ sci?: boolean }
   /** The second y axis (the id loss). */
   y2?: { decimals?: number }
   /** Reference ranges: the x axis starts at 0 (likeness, sweeps) or at the first point (loss). */
@@ -60,6 +78,9 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
   const second = o.specs.some((s) => s.yAxis === 1)
   const first = o.specs.filter((s) => s.yAxis !== 1)
   const dec1 = o.y?.decimals ?? decimalsFor(rangeOf(first))
+  // many learning rates: two rows of names on a wide screen, one row to page through on a phone
+  const many = !!o.y?.sci && names.length > 4
+  const phone = many && typeof window !== 'undefined' && window.innerWidth < 900
   const dec2 = o.y2?.decimals ?? decimalsFor(rangeOf(o.specs.filter((s) => s.yAxis === 1)))
   const fixed = o.y?.min != null || o.y?.max != null
   const series = o.specs.map((s) => {
@@ -112,12 +133,14 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
               const v = Array.isArray(p.value) ? (p.value[1] as number | null) : (p.value as number | null)
               const sp = at(p)
               const note = sp != null && s0 != null && sp !== s0 ? ` (step ${groupInt(sp)})` : ''
-              out += `<br>${p.marker}${esc(p.seriesName)} <b>${v == null ? '-' : Number(Number(v).toPrecision(5))}</b>${note}`
+              out += `<br>${p.marker}${esc(p.seriesName)} <b>${v == null ? '-' : o.y?.sci ? sciLabel(v) : Number(Number(v).toPrecision(5))}</b>${note}`
             }
             return out
           }
         }
-      : {})
+      : o.y?.sci
+        ? { formatter: (ps: unknown) => sciTip(([] as TipPoint[]).concat(ps as never)) }
+        : {})
   }
   const yAxis = [
     {
@@ -127,14 +150,14 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
       ...(o.y?.min != null && o.y?.max != null && o.y.max > o.y.min ? { interval: (o.y.max - o.y.min) / 4 } : {}),
       splitNumber: 4,
       ...axisBase(c),
-      axisLabel: { ...axisBase(c).axisLabel, formatter: (v: number) => `${v.toFixed(dec1)}${o.y?.suffix ?? ''}` }
+      axisLabel: { ...axisBase(c).axisLabel, formatter: (v: number) => (o.y?.sci ? sciLabel(v) : `${v.toFixed(dec1)}${o.y?.suffix ?? ''}`) }
     },
     ...(second ? [{ type: 'value' as const, scale: true, splitNumber: 4, ...axisBase(c), splitLine: { show: false }, axisLabel: { ...axisBase(c).axisLabel, formatter: (v: number) => v.toFixed(dec2) } }] : [])
   ]
   return {
     animation: false,
-    grid: { left: 8, right: second ? 8 : 16, top: names.length > 1 ? 34 : 12, bottom: 4, containLabel: true },
-    legend: { show: names.length > 1, data: names, top: 0, right: 4, itemWidth: 22, itemHeight: 3, itemGap: 14, textStyle: { color: c.muted, fontSize: c.textSize, fontFamily: c.font }, inactiveColor: c.faint },
+    grid: { left: 8, right: second ? 8 : 16, top: names.length > 1 ? (many && !phone ? 58 : 34) : 12, bottom: 4, containLabel: true },
+    legend: { ...(phone ? { type: 'scroll' as const, pageTextStyle: { color: c.muted }, pageIconColor: c.text, pageIconInactiveColor: c.faint } : {}), show: names.length > 1, data: names, top: 0, right: 4, itemWidth: 22, itemHeight: 3, itemGap: 14, textStyle: { color: c.muted, fontSize: c.textSize, fontFamily: c.font }, inactiveColor: c.faint },
     tooltip,
     xAxis: axisX,
     yAxis,
