@@ -323,9 +323,13 @@ The page has three sections: **Quick** (above), **Measure** and **Mixes**.
 
 - **Memory guard:** the engine stops a run before this PC runs out of memory. It checks four times a second, so it is a
   safety net, not a hard limit. A run without the guard is refused.
-- **Tested on Windows so far:** on the CPU with a real SDXL model (quick quantize, measure and verify) and with a 4 GB
-  image model (quick quantize).
-- GPU-LINE
+- **Layers ComfyUI recognises a model by** never go to nvfp4: nvfp4 halves a layer's stored width, and ComfyUI reads
+  the width of two SDXL layers to tell what the model is. They go to int8 or stay as stored.
+- **Tested on Windows so far:** on the CPU with a real SDXL model (quick quantize, measure, a mix build and verify) and
+  with a 4 GB image model (quick quantize); on an RTX 4060 Ti a measurement with speed numbers and a verification of an
+  nvfp4 and int8 mix, with an SDXL model.
+- **Not tested yet on Windows:** an RTX 50-series card, a model larger than the card's memory, LPIPS scores in Verify,
+  and models other than SDXL in Measure and Verify.
 
 </details>
 

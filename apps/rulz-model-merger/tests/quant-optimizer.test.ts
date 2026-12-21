@@ -111,7 +111,7 @@ describe('quantOptimizer: layers ComfyUI recognises a model by', () => {
   const TO_K = 'input_blocks.4.1.transformer_blocks.0.attn2.to_k'
 
   it('never nvfp4 for them (it halves the stored width, and ComfyUI then cannot tell the model); int8 stays', () => {
-    for (const n of ['label_emb.0.0', `model.diffusion_model.label_emb.0.0`, TO_K, 'input_blocks.1.1.transformer_blocks.0.attn2.to_k', 'blocks.0.norm1.linear']) {
+    for (const n of ['label_emb.0.0', `model.diffusion_model.label_emb.0.0`, TO_K, 'input_blocks.1.1.transformer_blocks.0.attn2.to_k', 'down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_k', 'blocks.0.norm1.linear']) {
       expect(loadableFormats(n, [...all]), n).toEqual(['bf16', 'int8_convrot'])
     }
     for (const n of ['label_emb.0.2', 'input_blocks.4.1.transformer_blocks.1.attn2.to_k', 'input_blocks.4.1.transformer_blocks.0.attn2.to_v', 'transformer_blocks.0.norm1.linear', 'blocks.1.norm1.linear', 'double_blocks.0.img_mlp.0']) {

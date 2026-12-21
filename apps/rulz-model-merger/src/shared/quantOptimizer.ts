@@ -75,11 +75,13 @@ function nonQuantBytes(report: QuantReport): number {
  * Layers whose width ComfyUI reads to recognise the model (comfy/model_detection.py). nvfp4 stores two numbers in a byte,
  * so the stored width is half, and ComfyUI then answers "Could not detect model type" for the whole file:
  * - label_emb.0.0 and the first block's attn2.to_k of SD / SDXL models (tried with every 2D layer of an SDXL model against
- *   ComfyUI's own code: these two, alone, break it; the same layer of the later input blocks is left out with them),
+ *   ComfyUI's own code: these two, alone, break it; the same layer of the later input blocks is left out with them, and
+ *   so is its name in a diffusers-format UNet, down_blocks.N.attentions.N...),
  * - blocks.0.norm1.linear of CogVideoX.
- * int8 keeps the width. Every other model is recognised by layers the engine never quantizes.
+ * int8 keeps the width. The same test found no such layer in MOSS-Image, Krea2 and Kandinsky ImageSR models; the other
+ * model types are recognised by layers the engine never quantizes (embedders, in and out layers), as far as read.
  */
-const WIDTH_LAYERS = /(?:^|\.)(?:label_emb\.0\.0|input_blocks\.\d+\.1\.transformer_blocks\.0\.attn2\.to_k|blocks\.0\.norm1\.linear)$/
+const WIDTH_LAYERS = /(?:^|\.)(?:label_emb\.0\.0|input_blocks\.\d+\.1\.transformer_blocks\.0\.attn2\.to_k|down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k|blocks\.0\.norm1\.linear)$/
 
 /** The formats a layer may really get: `allowed` without nvfp4 where that would stop ComfyUI from loading the file. */
 export function loadableFormats(name: string, allowed: QuantFormat[]): QuantFormat[] {

@@ -247,6 +247,10 @@ never changed. vast.ai rentals are switched off in this version (see below).
 - **Quick quantize** puts every layer that can be quantized into the chosen format. Layers that ComfyUI's own
   quantizer leaves alone (embeddings, the final layer, very narrow layers) stay as stored; the page lists them with
   the reason.
+- **Layers ComfyUI recognises a model by** never go to nvfp4, in a quick quantize and in a mix: nvfp4 stores a layer
+  at half its width, and ComfyUI reads the width of two SDXL layers (`label_emb.0.0` and the first `attn2.to_k`) to tell
+  what the model is, so the file could not be loaded. They go to int8 or stay as stored. MOSS-Image, Krea2 and
+  Kandinsky ImageSR models have no such layer.
 - **Engine check.** The page checks the Python, torch, safetensors and comfy_kitchen of your ComfyUI environment.
   The app runs its engine from its own folder and checks every file against its checksum first. The engine is the
   Model Quantization Optimizer 0.2.0, which works with ComfyUI's December 2026 workflow runner (the older copy could
@@ -649,9 +653,12 @@ npm test
 - The queue has run in the app on the CPU: three merges, a LoRA merge and an extract in a row, with three jobs that failed their
   check, and closing the app during a merge. Queued sweeps, quantize runs, mix builds and bakes, and a queue on a server the
   app did not start, have only been tried in automatic tests.
-- Quantize on Windows (0.29.0) has been tried on the CPU with a real SDXL model (quick quantize, measure and verify)
-  and with a 4 GB image model (quick quantize).
-- GPU-LINE
+- Quantize on Windows (0.29.0) has been tried on the CPU with a real SDXL model (quick quantize, measure, a mix build
+  through the queue, and verify) and with a 4 GB image model (quick quantize).
+- On an RTX 4060 Ti (0.29.0), with another ComfyUI server on the second card: a measurement with speed numbers, and a
+  verification of a mix of 442 nvfp4 and 288 int8 layers with an all-int8 reference, both with an SDXL model at
+  1024x1024. Not tried on Windows yet: an RTX 50-series card (so no nvfp4 speed numbers), a model larger than the
+  card's memory, LPIPS scores in Verify, and models other than SDXL in Measure and Verify.
 - Before 0.27.0, in WSL, quantizing was run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and
   measuring, verifying and a model-file sweep once each on an RTX 5060 Ti with the same model.
 - Measuring on a rented vast.ai GPU ran against the real vast.ai service twice before 0.27.0, with one model
