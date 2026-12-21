@@ -36,6 +36,33 @@ const NINFER_STAGES: [RegExp, number, string][] = [
 /** The share of the weights NInfer has loaded, from its periodic `loading weights 45.0% | ...` line (non-interactive logs). */
 const NINFER_WEIGHTS = new RegExp(`${NINFER('loading weights').source}\\s+(\\d{1,3}(?:\\.\\d+)?)%`)
 
+/**
+ * NInfer stages that run for a while without a line: the bar creeps from the stage's value toward `to` (never reaching
+ * it, and below the next stage's value), so it does not look stuck. Timed on two Qwen4 loads on a rented RTX 5090
+ * (plan, sections 5.4 and 5.8): weights 5.8 to 6.5 s with no percentage line on a short load, the GPU setup after them
+ * 20 to 21 s, host memory 1.4 to 5.2 s.
+ */
+const NINFER_CREEP: { progress: number; stage: string; to: number; seconds: number }[] = [
+  { progress: 0.05, stage: 'Loading weights', to: 0.28, seconds: 4 },
+  { progress: 0.3, stage: 'Preparing the GPU', to: 0.8, seconds: 12 },
+  { progress: 0.87, stage: 'Reserving host memory', to: 0.91, seconds: 3 }
+]
+
+/**
+ * The progress to show `elapsedMs` after the log last moved the bar to `from`: higher than `from` on NInfer's silent
+ * stages, easing toward their limit; `from` itself otherwise. Only NInfer's stages have these values and names.
+ */
+export function creepProgress(from: LoadProgress, elapsedMs: number): number {
+  const c = NINFER_CREEP.find((x) => x.progress === from.progress && x.stage === from.stage)
+  if (!c || !(elapsedMs > 0)) return from.progress
+  return from.progress + (c.to - from.progress) * (1 - Math.exp(-elapsedMs / 1000 / c.seconds))
+}
+
+/** True when the bar may creep from this stage, so a timer is worth running. */
+export function creeps(from: LoadProgress): boolean {
+  return NINFER_CREEP.some((x) => x.progress === from.progress && x.stage === from.stage)
+}
+
 /** Weight loading is reported by llama.cpp as up to 100 dots; map them onto 0.1–0.85. */
 export function progressFromDots(dots: number): number {
   return 0.1 + 0.75 * Math.min(1, dots / 100)

@@ -45,7 +45,7 @@ class FakeHandle implements ServerHandle {
     readonly port: number,
     readonly host: RemoteHost
   ) {}
-  onOutput(): void {}
+  onOutput(_fn: (chunk: string) => void): void {}
   onExit(fn: (e: ServerExit) => void): void {
     if (this.exited) fn(this.exited)
     else this.exitFns.push(fn)
@@ -716,6 +716,49 @@ describe('a NInfer model on a rental', () => {
     expect(await loud.mgr.load('vast/q4', null, hostA)).toMatchObject({ status: 'ready', tokenCapacity: 9 })
     await loud.mgr.unloadAll()
     expect(reports).toHaveLength(1)
+  })
+
+  it("moves the bar on through NInfer's silent GPU setup, and the next log line takes over", async () => {
+    const calls: string[] = []
+    let up = false
+    ninferFetch(calls)
+    const plain = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
+      !up && new URL(String(url)).pathname === '/health' ? new Response('{"status":"loading"}', { status: 503 }) : plain(url, init)
+    )
+    /** A handle whose output the test writes. */
+    class Talking extends FakeHandle {
+      out: ((s: string) => void) | null = null
+      override onOutput(fn: (chunk: string) => void): void {
+        this.out = fn
+      }
+    }
+    const handles: Talking[] = []
+    const r = rig({
+      getModel: ninferModel,
+      launcher: {
+        start: async (_rentalId) => {
+          const h = new Talking(41000, hostA)
+          handles.push(h)
+          return h
+        }
+      }
+    })
+    const loading = r.mgr.load('vast/q4', null, hostA)
+    await vi.waitFor(() => expect(handles[0]?.out).toBeTruthy())
+    const progress = (): number => r.mgr.list()[0].progress
+    handles[0].out!('2026-12-21 21:07:48.133  INFO  weights ready | 20.2 GiB | 6.5s | 3.10 GiB/s\n')
+    expect(progress()).toBe(0.3)
+    await vi.waitFor(() => expect(progress()).toBeGreaterThan(0.3), { timeout: 3000 })
+    expect(progress()).toBeLessThan(0.5)
+    expect(r.mgr.list()[0].stage).toBe('Preparing the GPU')
+    handles[0].out!('2026-12-21 21:08:09.535  INFO  CUDA graph memory calibrated | 7.4s\n')
+    expect(progress()).toBe(0.82)
+    await new Promise((res) => setTimeout(res, 700))
+    expect(progress()).toBe(0.82)
+    up = true
+    expect(await loading).toMatchObject({ status: 'ready', progress: 1 })
+    await r.mgr.unloadAll()
   })
 
   it('loads with an unknown context when ninfer-serve does not say, and without vision when it is off', async () => {

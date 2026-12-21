@@ -6,7 +6,7 @@ import { parseLoadConfig } from '../src/main/settings/schema'
 import { parseDevices, parseVersion } from '../src/main/engine/engine'
 import { parseNvidiaSmi } from '../src/main/engine/hardware'
 import { describeExitCode, describeLoadLog, splitArgs } from '../src/main/engine/process'
-import { LogLineSplitter, nextProgress, progressFromDots } from '../src/main/engine/progress'
+import { creepProgress, creeps, LogLineSplitter, nextProgress, progressFromDots } from '../src/main/engine/progress'
 import { estimateMemory, gpuShares, kvCacheBytes } from '../src/main/models/estimate'
 import { parseTensorSplit, rebalanceSplit } from '../src/shared/split'
 import { draftFiles, resolveDraft } from '../src/shared/draft'
@@ -376,6 +376,29 @@ describe('load progress', () => {
     expect(nextProgress({ progress: 0, stage: 'x' }, 'srv  load_model: loading weights from file').progress).toBe(0)
     // Never backwards: a weights percentage after the weights are ready is ignored.
     expect(nextProgress({ progress: 0.3, stage: 'Preparing the GPU' }, '2026-12-21 16:54:09.000  INFO    loading weights 90.0% | x')).toEqual({ progress: 0.3, stage: 'Preparing the GPU' })
+  })
+
+  it("creeps through NInfer's silent stages without reaching the next stage (the 0.95.0 rental test, plan section 5.8)", () => {
+    const gpu = { progress: 0.3, stage: 'Preparing the GPU' }
+    expect(creeps(gpu)).toBe(true)
+    expect(creepProgress(gpu, 0)).toBe(0.3)
+    // The 21 s of GPU setup the rental measured end near 0.72, below CUDA graphs' 0.82; it never passes 0.8.
+    expect(creepProgress(gpu, 21_000)).toBeGreaterThan(0.7)
+    expect(creepProgress(gpu, 21_000)).toBeLessThan(0.75)
+    expect(creepProgress(gpu, 600_000)).toBeLessThanOrEqual(0.8)
+    // Each later moment shows more.
+    const steps = [1, 2, 5, 10, 20, 40].map((s) => creepProgress(gpu, s * 1000))
+    expect([...steps].sort((a, b) => a - b)).toEqual(steps)
+    expect(new Set(steps).size).toBe(steps.length)
+    // Weights without percentage lines (6.5 s) stay below weights ready (0.30); host memory below runtime initialized (0.92).
+    expect(creepProgress({ progress: 0.05, stage: 'Loading weights' }, 6_500)).toBeGreaterThan(0.2)
+    expect(creepProgress({ progress: 0.05, stage: 'Loading weights' }, 600_000)).toBeLessThan(0.3)
+    expect(creepProgress({ progress: 0.87, stage: 'Reserving host memory' }, 600_000)).toBeLessThan(0.92)
+    // llama.cpp's stages and NInfer's quick ones do not creep, nor does a percentage the weights line gave.
+    for (const p of [{ progress: 0.1, stage: 'Loading weights' }, { progress: 0.86, stage: 'Allocating context' }, { progress: 0.82, stage: 'Preparing the GPU' }, { progress: 0.163, stage: 'Loading weights' }]) {
+      expect(creeps(p)).toBe(false)
+      expect(creepProgress(p, 30_000)).toBe(p.progress)
+    }
   })
 })
 

@@ -479,8 +479,13 @@ free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08
   - Load stages, on the real start log through `nextProgress`: starting engine 0.03 at 0 s, loading weights 0.05 at
     1.1 s, weights ready 0.30 at 7.6 s, CUDA graph memory calibrated 0.82 at 29.0 s, runtime and host memory 0.85 to
     0.87, runtime initialized 0.92 at 34.2 s, draft calibration 0.94, engine ready 0.97 and listening 0.98 at 34.5 s.
-    This short load printed no `loading weights NN%` lines, so the bar holds at 0.05 for the 6.5 s of weights and at
+    This short load printed no `loading weights NN%` lines, so the bar held at 0.05 for the 6.5 s of weights and at
     0.30 for the 21 s of silent GPU setup.
+  - Fixed after the test: on those silent stages the bar now creeps (`creepProgress` in `progress.ts`, a 500 ms timer
+    in `InstanceManager` while the model loads). It eases toward 0.28 from 0.05 (weights, 4 s scale), toward 0.80 from
+    0.30 (GPU setup, 12 s scale, about 0.72 after the measured 21 s) and toward 0.91 from 0.87 (host memory, 3 s
+    scale). It never reaches the next stage's value, so the next log line still moves it forward. Stages that a
+    percentage line or llama.cpp set do not creep.
   - Room for context, through `InstanceManager`: `/monitor/info` gave 510,634 tokens (fp8, vision, draft, 1
     conversation, `--max-context 8192`). The report reached `onNinferCapacity`, and the card line read "Room for about
     510,634 tokens of context (62.3 × its 8,192-token context)". The 5.4 rental, at 131,072, had 507,904, so the
