@@ -3440,10 +3440,13 @@ def cmd_cache_state(args) -> int:
 WATCH_PROGRAM = r'''#!/usr/bin/env python3
 """RulZ AI Trainer's idle watchdog for a rented vast.ai instance. Written by rulz_agent.py (watchdog arm); do not edit.
 It only ever stops its own instance: after N idle minutes it asks vast.ai with the container's own API key. Idle means
-no run, no waiting queue entry, no LoRA test and nothing arriving (a growing file below models/sent or
-datasets/.rulz_incoming, a running file-fetch, provisioning). Before any run was seen it also fires, unless the PC's
-manager touched output/_watchdog/alive in the last 10 minutes. The program reads nothing of the trainer's code."""
+no run, no waiting queue entry, no LoRA test, nothing arriving (a growing file below models/sent or
+datasets/.rulz_incoming, a running file-fetch, provisioning) and no live job of another RulZ trainer on the machine
+(others_busy: a job record .webui_*job.json in a folder beside this install or in /workspace, or a run its race.json
+lists, with a live process). Before any run was seen it also fires, unless the PC's manager touched
+output/_watchdog/alive in the last 10 minutes. The program reads nothing of the trainer's code."""
 import contextlib
+import fnmatch
 import json
 import os
 import sys
@@ -3460,6 +3463,10 @@ ALIVE_FRESH = 600.0
 ARRIVE_WINDOW = 180.0
 REBOOT_SLACK = 5.0
 TESTS_FINAL = ("refused", "done", "stopped", "failed")
+WORKSPACE = Path("/workspace")  # where the RulZ trainers are installed on a rented machine (beside each other)
+JOB_RECORDS = ".webui_*job.json"  # a RulZ trainer's job records: training, a race's runner, preparation, encode, ...
+CREATE_SLACK = 2.0  # the trainers' tolerance when they compare a process's create time with the recorded one
+PROC = "/proc"
 VAST_API = "https://console.vast.ai/api/v0"
 ENV_FILE = Path("/etc/environment")
 FIRST_PROCESS_ENV = Path("/proc/1/environ")
@@ -3519,22 +3526,92 @@ def booted():
     return None
 
 
-def pid_alive(pid, created=None):
+def clk_tck():
+    try:
+        return os.sysconf("SC_CLK_TCK")
+    except (AttributeError, ValueError, OSError):
+        return 100
+
+
+def proc_stat(pid, proc=None):
+    """(state letter, start time in seconds since the epoch) of a process from <proc>/<pid>/stat, or None when there is
+    no such process or no /proc: what psutil says, for a python that has no psutil."""
+    proc = PROC if proc is None else proc
+    try:
+        fields = Path(proc, str(int(pid)), "stat").read_text().rsplit(")", 1)[1].split()
+        btime = next(int(line.split()[1]) for line in Path(proc, "stat").read_text().splitlines()
+                     if line.startswith("btime"))
+        return fields[0], btime + int(fields[19]) / clk_tck()
+    except (OSError, ValueError, IndexError, StopIteration, TypeError, OverflowError):
+        return None
+
+
+def windows_pid_alive(pid):
+    """Without psutil and /proc on Windows: os.kill(pid, 0) there is CTRL_C_EVENT, so the process is asked for its exit
+    code instead (259: still running)."""
+    try:
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+    except (OSError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
+
+
+def pid_alive(pid, created=None, slack=1.0, proc=None):
+    """A live process (not a zombie) with this pid and, when created is given, this create time (within slack; within
+    CREATE_SLACK at least when read from /proc, whose times are coarser)."""
+    try:
+        import psutil
+    except ImportError:
+        proc = PROC if proc is None else proc
+        info = proc_stat(pid, proc)
+        if info is None:
+            if Path(proc).is_dir():
+                return False  # no such process (or not one this can read)
+            if os.name == "nt":
+                return windows_pid_alive(pid)
+            try:
+                os.kill(int(pid), 0)
+                return True
+            except (OSError, TypeError, ValueError, OverflowError):
+                return False
+        if info[0] in ("Z", "X"):  # a finished job nobody reaped: os.kill(pid, 0) would call it alive for ever
+            return False
+        try:
+            return created is None or abs(info[1] - float(created)) <= max(slack, CREATE_SLACK)
+        except (TypeError, ValueError):
+            return False
+    try:
+        found = psutil.Process(int(pid))
+        if created is not None and not abs(found.create_time() - float(created)) <= slack:  # NaN: no match
+            return False
+        return found.is_running() and found.status() != psutil.STATUS_ZOMBIE
+    except (TypeError, ValueError, OverflowError, psutil.Error):
+        return False
+
+
+def command_line(pid, proc=None):
+    """A process's command line as one string, "" when it cannot be read: psutil's, else <proc>/<pid>/cmdline."""
     try:
         import psutil
     except ImportError:
         try:
-            os.kill(int(pid), 0)
-            return True
-        except (OSError, TypeError, ValueError):
-            return False
+            raw = Path(PROC if proc is None else proc, str(int(pid)), "cmdline").read_bytes()
+            return raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+        except (OSError, TypeError, ValueError, OverflowError):
+            return ""
     try:
-        proc = psutil.Process(int(pid))
-        if created is not None and abs(proc.create_time() - float(created)) > 1.0:
-            return False
-        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
-    except (TypeError, ValueError, psutil.Error):
-        return False
+        return " ".join(str(a) for a in (psutil.Process(int(pid)).cmdline() or []))
+    except Exception:
+        return ""
 
 
 def newest_mtime(folder, fresh_after=None):
@@ -3630,8 +3707,75 @@ def provisioning(root, now):
     return False
 
 
-def observe(root, now=None):
-    """What the machine shows now: the inputs of decide()."""
+def job_live(path, rec, since):
+    """Does this job record (read from the file path) name a job that is going on? Not in a final state, and either its
+    pid is alive with the recorded create time (within CREATE_SLACK), or, without a create time, its pid is a live
+    python process and the file was written during this start of the container (since; None: not known)."""
+    if not isinstance(rec, dict) or rec.get("state") in TESTS_FINAL:
+        return False
+    pid = rec.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return False
+    if rec.get("create_time") is not None:
+        return pid_alive(pid, rec["create_time"], CREATE_SLACK)
+    if not pid_alive(pid) or "python" not in command_line(pid):
+        return False
+    return since is None or os.stat(path).st_mtime >= since
+
+
+def others_busy(root, places=None):
+    """A live job of another RulZ trainer on this machine (RulZ Music Trainer beside this install: its training, a race,
+    a preparation, an encode). Looks in every folder below places (default: /workspace and this install's parent
+    folder), once per real path and never in this install itself (its own run is observe()'s "running"), at each
+    .webui_*job.json there and at the runs of a race's race.json (<folder>/<job_dir>/race.json). Anything missing,
+    unreadable or of the wrong shape counts as nothing."""
+    own = os.path.normcase(os.path.realpath(str(root)))
+    places = [WORKSPACE, Path(root).parent] if places is None else places
+    boot = booted()
+    since = None if boot is None else boot - REBOOT_SLACK
+    seen = set()
+    for place in places:
+        try:
+            names = sorted(os.listdir(str(place)))
+        except OSError:
+            continue
+        for name in names:
+            try:
+                folder = os.path.realpath(os.path.join(str(place), name))
+                key = os.path.normcase(folder)
+                if key == own or key in seen or not os.path.isdir(folder):
+                    continue
+                seen.add(key)
+                files = sorted(f for f in os.listdir(folder) if fnmatch.fnmatchcase(f, JOB_RECORDS))
+            except (OSError, ValueError):
+                continue
+            for f in files:
+                path = os.path.join(folder, f)
+                try:
+                    rec = read_json(path)
+                    if not isinstance(rec, dict):
+                        continue
+                    if job_live(path, rec, since):
+                        return True
+                    job_dir = rec.get("job_dir")
+                    if not isinstance(job_dir, str) or not job_dir:
+                        continue
+                    race = os.path.join(folder, job_dir, "race.json")
+                    data = read_json(race) if os.path.isfile(race) else None
+                    runs = data.get("runs") if isinstance(data, dict) else None
+                    for run in runs if isinstance(runs, list) else []:
+                        try:
+                            if job_live(race, run, since):
+                                return True
+                        except Exception:
+                            continue
+                except Exception:  # one bad record never fails the look
+                    continue
+    return False
+
+
+def observe(root, now=None, places=None):
+    """What the machine shows now: the inputs of decide(). places: others_busy's (tests)."""
     now = time.time() if now is None else now
     root = Path(root)
     out = root / "output"
@@ -3648,8 +3792,13 @@ def observe(root, now=None):
         alive = (out / "_watchdog" / "alive").stat().st_mtime
     except OSError:
         alive = None
+    try:
+        others = others_busy(root, places)
+    except Exception:  # a bad look at the other trainers never fails the whole look
+        others = False
     return {"running": bool(running), "waiting": len(queue.get("waiting") or []), "paused": bool(queue.get("paused")),
-            "tests": tests_running(out / "_tests"), "arriving": bool(arriving), "alive": alive, "booted": booted()}
+            "tests": tests_running(out / "_tests"), "arriving": bool(arriving), "alive": alive, "booted": booted(),
+            "others": bool(others)}
 
 
 def decide(now, st, obs):
@@ -3671,7 +3820,7 @@ def decide(now, st, obs):
             return st, None
         # vast.ai took the request but the instance did not stop: ask again every RETRY_FIRED while still idle
         waits = obs.get("waiting", 0) > 0 and not (obs.get("paused") and st.get("rebooted"))
-        if obs.get("running") or obs.get("tests") or obs.get("arriving") or waits:
+        if obs.get("running") or obs.get("tests") or obs.get("arriving") or obs.get("others") or waits:
             st["fired_at"] = now
             return st, None
         return (st, "stop") if now - st["fired_at"] >= RETRY_FIRED else (st, None)
@@ -3679,7 +3828,8 @@ def decide(now, st, obs):
         st.update(seen_running=True, rebooted=False, idle_since=None, next_try=None)
         return st, None
     waits = obs.get("waiting", 0) > 0 and not (obs.get("paused") and st.get("rebooted"))
-    busy = bool(obs.get("tests") or obs.get("arriving") or waits)
+    # another RulZ trainer's live job holds it as a test does; it is not "a run was seen" (seen_running, rebooted stay)
+    busy = bool(obs.get("tests") or obs.get("arriving") or obs.get("others") or waits)
     if not st.get("seen_running") and not busy and obs.get("alive") is not None and now - obs["alive"] < ALIVE_FRESH:
         busy = True  # a manager that looks in is still working on it
     if busy:
