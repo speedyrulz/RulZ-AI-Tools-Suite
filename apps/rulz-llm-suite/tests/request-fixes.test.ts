@@ -223,6 +223,19 @@ describe('all fixes on one request', () => {
     expect(JSON.stringify(request)).toBe(before)
   })
 
+  it('on NInfer, makes room for the answer only in an Anthropic request, and only with a budget NInfer takes (1024 or more)', () => {
+    const ninfer = opts({ engine: 'ninfer' })
+    // NInfer reads no per-request thinking budget in Chat Completions or Responses: nothing is added there.
+    expect(fixRequest('/v1/chat/completions', { max_tokens: 4096, messages: [] }, ninfer)).toBeNull()
+    expect(fixRequest('/v1/responses', { max_output_tokens: 4096, input: 'hi' }, ninfer)).toBeNull()
+    const big = fixRequest('/v1/messages', { max_tokens: 4096, messages: [] }, ninfer)
+    expect(big?.json.thinking).toEqual({ type: 'enabled', budget_tokens: 3072 })
+    // 300 tokens leaves 150 to think: NInfer would answer 400, so the request goes as it is.
+    expect(fixRequest('/v1/messages', { max_tokens: 300, messages: [] }, ninfer)).toBeNull()
+    // llama-server still gets the small budget.
+    expect(fixRequest('/v1/messages', { max_tokens: 300, messages: [] }, opts())?.json.thinking).toEqual({ type: 'enabled', budget_tokens: 150 })
+  })
+
   it('a request that needs nothing comes back as null', () => {
     expect(fixRequest('/v1/chat/completions', { model: 'm', messages: [{ role: 'user', content: 'hi' }] }, opts())).toBeNull()
     expect(fixRequest('/v1/embeddings', { model: 'm', input: 'x', max_tokens: 4096 }, opts())).toBeNull()

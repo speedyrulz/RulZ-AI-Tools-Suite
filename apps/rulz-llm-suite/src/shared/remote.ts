@@ -67,6 +67,8 @@ export interface NinferArtifact {
   minVramGb: number
   /** System RAM an offer needs, in GB. */
   minRamGb: number
+  /** What NInfer puts on the GPU for the weights, as its start log says (the rest of the file stays in system RAM). */
+  gpuWeightsBytes: number
   /** NInfer's speculative backend for this model (`--spec`) and its proposal head. */
   spec: 'mtp' | 'dflash' | 'dflash2' | 'dspark'
   proposalHead: 'full' | 'optimized'
@@ -88,6 +90,8 @@ export const NINFER_ARTIFACTS: readonly NinferArtifact[] = [
     minCuda: 13.1,
     minVramGb: 30,
     minRamGb: 28,
+    // "weights 20.2 GiB" in NInfer's start log on a rented RTX 5090 (plan, section 5.4).
+    gpuWeightsBytes: Math.round(20.2 * 2 ** 30),
     spec: 'dflash2',
     proposalHead: 'full',
     draftTokens: 7,
@@ -97,6 +101,9 @@ export const NINFER_ARTIFACTS: readonly NinferArtifact[] = [
 ]
 
 export const NINFER_FILE = /\.ninfer$/i
+
+/** GPU memory NInfer keeps free beyond what it plans (its default headroom, 512 MiB). */
+export const NINFER_HEADROOM_BYTES = 512 * 1048576
 
 /**
  * The NInfer build the app installs on a rental: built by .github/workflows/ninfer-engine.yml from the pin in

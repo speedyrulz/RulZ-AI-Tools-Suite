@@ -2,7 +2,7 @@
 // on the instance, reached through a local ssh tunnel that is respawned when it drops, its log polled by byte offset.
 import { createHash } from 'node:crypto'
 import { connect } from 'node:net'
-import { NINFER_TAG, ninferArtifactOf, type RemoteGpu, type RemoteHost, type RemoteModelDef } from '@shared/remote'
+import { NINFER_HEADROOM_BYTES, NINFER_TAG, ninferArtifactOf, type NinferArtifact, type RemoteGpu, type RemoteHost, type RemoteModelDef } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, LoadConfig, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
 import { describeLoadLog, freePort } from '../engine/process'
 import type { RemoteLaunch, RemoteLauncher, ServerExit, ServerHandle } from '../engine/serverHandle'
@@ -151,7 +151,7 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
       remotePort = adopt.port
     } else {
       if (others.length) check = await runCheck(deps, rentalId, tag, slug)
-      preflight(deps, info, launch, check)
+      preflight(deps, info, launch, check, artifact)
       launch.note(`Starting ${program} on ${info.label}...`)
       const est = ninfer ? null : (deps.estimate?.(launch.model, launch.config, check.gpus) ?? null)
       const res = await deps.ssh.run(
@@ -225,11 +225,20 @@ function remotePaths(base: string, files: RemoteFile[], adapters: InstanceAdapte
 }
 
 /** Refuses on an attached instance, notes on one the app rented (design section 7). */
-function preflight(deps: RemoteLauncherDeps, info: RentalInfo, launch: RemoteLaunch, check: CheckResult): void {
+function preflight(deps: RemoteLauncherDeps, info: RentalInfo, launch: RemoteLaunch, check: CheckResult, artifact?: NinferArtifact): void {
   const problems: string[] = []
   if (check.foreign && check.nvidiaSmi) problems.push(`Another program seems to be using a GPU on ${info.label} (a training job, for example).`)
-  // GGUF metadata makes the estimate; a .ninfer file has none, and NInfer plans its own memory at start.
-  const est = launch.model.remoteEngine === 'ninfer' ? null : (deps.estimate?.(launch.model, launch.config, check.gpus) ?? null)
+  if (artifact) {
+    // A .ninfer file has no GGUF metadata to estimate from; NInfer plans the KV cache itself at start, in what is left
+    // after its weights on the one GPU it uses (the first).
+    const gpu = check.gpus.find((g) => g.index === 0) ?? check.gpus[0]
+    if (gpu) {
+      const free = Math.max(0, gpu.totalMiB - gpu.usedMiB) * 1048576
+      const need = artifact.gpuWeightsBytes + NINFER_HEADROOM_BYTES
+      if (need > free) problems.push(`NInfer needs about ${(need / 2 ** 30).toFixed(1)} GiB of GPU memory for the weights alone and GPU ${gpu.index} of ${info.label} has ${(free / 2 ** 30).toFixed(1)} GiB free.`)
+    }
+  }
+  const est = artifact ? null : (deps.estimate?.(launch.model, launch.config, check.gpus) ?? null)
   if (est && check.gpus.length) {
     const free = check.gpus.reduce((a, g) => a + Math.max(0, g.totalMiB - g.usedMiB), 0) * 1048576
     if (est.gpuBytes > free) problems.push(`The model needs about ${(est.gpuBytes / 2 ** 30).toFixed(1)} GiB of GPU memory and ${info.label} has ${(free / 2 ** 30).toFixed(1)} GiB free.`)
