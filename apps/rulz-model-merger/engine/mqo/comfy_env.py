@@ -6,7 +6,8 @@ a second call with the same root and device is a no-op, a call with a different 
 
 Device handling:
 
-* ``"cpu"`` sets ``CUDA_VISIBLE_DEVICES=""`` and passes ``--cpu`` (no GPU can be touched).
+* ``"cpu"`` sets ``CUDA_VISIBLE_DEVICES=-1`` and passes ``--cpu`` (no GPU can be touched). Not
+  an empty string: on Windows an empty value removes the variable, and CUDA then sees every GPU.
 * an ``int`` N sets ``CUDA_VISIBLE_DEVICES=N`` (the same thing ``--cuda-device N`` does in
   ComfyUI's ``main.py``, which we do not run), so inside the process the card is ``cuda:0``.
   This only works while CUDA has not been initialised yet.
@@ -19,7 +20,8 @@ import os
 import sys
 from pathlib import Path
 
-DEFAULT_ROOT = "/home/jeff/ComfyUI"
+DEFAULT_ROOT_WINDOWS = "C:/ai/ComfyUI"
+DEFAULT_ROOT_OTHER = "~/ComfyUI"
 
 _STATE: dict = {"root": None, "device": None, "nodes": False, "custom_nodes": False}
 
@@ -99,9 +101,18 @@ def _install_server():
     return _server
 
 
-def default_root() -> Path:
-    """The ComfyUI folder to use when a job names none: ``$MQO_COMFY_ROOT`` or the WSL install."""
-    return Path(os.environ.get("MQO_COMFY_ROOT") or DEFAULT_ROOT)
+def default_root(windows: bool | None = None) -> Path:
+    """The ComfyUI folder to use when a job names none.
+
+    ``$MQO_COMFY_ROOT``, else ``C:/ai/ComfyUI`` on Windows, else ``ComfyUI`` in the home folder.
+    ``windows`` defaults to the running platform (an argument so both cases can be tested anywhere).
+    """
+    env = os.environ.get("MQO_COMFY_ROOT")
+    if env:
+        return Path(env)
+    if (os.name == "nt") if windows is None else windows:
+        return Path(DEFAULT_ROOT_WINDOWS)
+    return Path(DEFAULT_ROOT_OTHER).expanduser()
 
 
 def is_setup() -> bool:
@@ -141,7 +152,7 @@ def setup(comfy_root, device="cpu", *, init_nodes: bool = False, load_custom_nod
                 "are already fixed. Call setup() first."
             )
         if dev == "cpu":
-            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+            os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
             args = ["--cpu"]
         else:
             os.environ["CUDA_VISIBLE_DEVICES"] = dev

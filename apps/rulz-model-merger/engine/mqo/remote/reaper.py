@@ -74,17 +74,24 @@ def destroy_with_retry(instance, key, *, attempts=6, delay=2.0, max_delay=60.0, 
 
 
 def pid_alive(pid):
+    """False only when the process is known to be gone: a wrong False destroys a live rental, while after a
+    wrong True the deadline still ends it."""
     if os.name == "nt":
         import ctypes
-        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = k32.OpenProcess(0x1000, False, int(pid))
         if not handle:
-            return False
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: no such process
         try:
-            code = ctypes.c_ulong()
-            ok = ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-            return bool(ok) and code.value == 259
+            code = wintypes.DWORD()
+            ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return not ok or code.value == 259  # STILL_ACTIVE
         finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
+            k32.CloseHandle(handle)
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:

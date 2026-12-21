@@ -1,5 +1,6 @@
 // Bundles the Model Quantization Optimizer's mqo/ package into engine/mqo, unchanged apart from
-// LF line endings, and writes engine/MQO_VERSION.json with the commit and a sha256 per file.
+// LF line endings and without mqo/app (the engine's own web app, which this app never starts), and writes
+// engine/MQO_VERSION.json with the commit and a sha256 per file.
 // Usage: node tools/sync-mqo.mjs <path to mqo checkout> <commit>
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -83,6 +84,8 @@ export function syncMqo(repoArg, commitArg) {
   if (tar.status !== 0) throw new Error(`tar failed: ${tar.stderr.toString('utf8').trim()}`)
 
   if (!existsSync(BUNDLE_DIR)) throw new Error(`commit ${commit} has no mqo/ folder`)
+  // The engine's own web app (a local server with its page): only `mqo app` uses it, which this app never runs.
+  rmSync(join(BUNDLE_DIR, 'app'), { recursive: true, force: true })
 
   const files = walk(BUNDLE_DIR)
   for (const file of files) {

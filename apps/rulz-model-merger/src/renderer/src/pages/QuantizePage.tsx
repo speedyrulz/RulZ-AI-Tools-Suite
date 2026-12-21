@@ -2,6 +2,7 @@ import { Cloud, Ruler, Shrink, ShieldCheck } from 'lucide-react'
 import { useEffect, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { AddToQueueButton } from '../components/queue/AddToQueueButton'
+import { EarlierRentalsNote } from '../components/quant/EarlierRentalsNote'
 import { EngineCard } from '../components/quant/EngineCard'
 import { CalibrationCard, DeviceCard, MeasureCheckCard, MeasureRunCard, WorkflowCard, useMeasureSection } from '../components/quant/MeasureCards'
 import { RentalCard, WhereCard } from '../components/quant/VastCards'
@@ -28,7 +29,7 @@ const SECTIONS: Array<{ value: QuantSection; label: string }> = [
 ]
 
 const INTRO: Record<QuantSection, string> = {
-  quick: 'Makes a smaller copy of a diffusion model that ComfyUI loads as it is. Runs in WSL on the CPU; ComfyUI does not need to be running. Your original is never changed.',
+  quick: 'Makes a smaller copy of a diffusion model that ComfyUI loads as it is. Runs on this PC on the CPU; ComfyUI does not need to be running. Your original is never changed.',
   measure: 'Runs your own workflow to see how much each layer suffers in each format, and how fast it runs. The result is a report you can build mixes from.',
   mixes: 'Chooses a format for every layer from a report, to reach a size or an error you pick, and builds the mix into a model file. Your original is never changed.',
   verify: 'Renders a quantized file and its original with your workflow, then scores every image against the original to show what the quantization cost. Your files are never changed.'
@@ -170,6 +171,7 @@ export function QuantizePage() {
   return (
     <div className="space-y-6">
       <PageTitle title="Quantize">{INTRO[section]}</PageTitle>
+      <EarlierRentalsNote />
       <Segmented label="Section" value={section} options={SECTIONS} onChange={setSection} />
       {section === 'quick' ? <QuickSection /> : section === 'measure' ? <MeasureSection /> : section === 'verify' ? <VerifySection /> : <MixesSection />}
     </div>

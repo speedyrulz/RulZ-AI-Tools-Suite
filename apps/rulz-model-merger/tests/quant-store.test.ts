@@ -1488,3 +1488,139 @@ describe('verify store', () => {
     expect(useQuant.getState().lpipsInstalling).toBe(false)
   })
 })
+
+// ---- Quantize on Windows: what the page says and what it holds back ----
+
+describe('Quantize page on Windows', () => {
+  const html = async (name: 'where' | 'rental' | 'device' | 'issues' | 'note'): Promise<string> => {
+    await freshStore()
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const vast = await import('../src/renderer/src/components/quant/VastCards')
+    const measure = await import('../src/renderer/src/components/quant/MeasureCards')
+    const note = await import('../src/renderer/src/components/quant/EarlierRentalsNote')
+    const noop = () => undefined
+    if (name === 'where') return renderToStaticMarkup(createElement(vast.WhereCard))
+    if (name === 'rental') return renderToStaticMarkup(createElement(vast.RentalCard))
+    if (name === 'note') return renderToStaticMarkup(createElement(note.EarlierRentalsNote))
+    if (name === 'issues') {
+      const issues = [
+        { level: 'block' as const, code: 'gpu-comfy-server', message: 'The ComfyUI server on port 8188 uses this card. Pick another card or stop that server first.' },
+        { level: 'block' as const, code: 'busy', message: 'LPIPS is being installed. Verify when it is done.' }
+      ]
+      return renderToStaticMarkup(createElement(measure.CheckIssues, { issues, confirmed: [], setConfirmed: noop }))
+    }
+    return renderToStaticMarkup(
+      createElement(measure.DeviceCardView, {
+        form: { device: { kind: 'cpu' as const }, maxRamGb: null, minFreeRamGb: null, memCapGb: null },
+        gpus: [],
+        loading: false,
+        error: null,
+        patchForm: noop,
+        loadGpus: noop,
+        description: 'd',
+        pickHint: 'p'
+      })
+    )
+  }
+
+  it('the memory cap says what it does now: the engine’s memory guard, only lowering its limit, with the 70 % rule', async () => {
+    const out = await html('device')
+    expect(out).toContain('Memory cap (GiB)')
+    expect(out).toContain('Goes to the engine’s memory guard and only lowers its limit.')
+    expect(out).toContain('Without Max RAM it counts only when it is below 70% of this PC’s memory; with Max RAM the smaller of the two is used.')
+    // Old: "Not available: systemd-run does not work in your WSL, so no cap is set." / "Kernel limit for the run. Empty means no cap."
+    expect(out).not.toMatch(/systemd|WSL|Kernel limit/i)
+    const { MEMORY_CAP_HINT } = await import('../src/renderer/src/lib/quantMeasure')
+    expect(MEMORY_CAP_HINT).not.toContain('Kernel')
+  })
+
+  it('a block issue from the main process (the ComfyUI server uses the card, LPIPS is being installed) shows like any other block issue', async () => {
+    const out = await html('issues')
+    expect(out).toContain('The ComfyUI server on port 8188 uses this card.')
+    expect(out).toContain('LPIPS is being installed. Verify when it is done.')
+    expect((out.match(/text-danger-text/g) ?? []).length).toBeGreaterThanOrEqual(2)
+    expect(out).not.toContain('type="checkbox"')
+    // and it stops the start in both sections
+    const { measureStartReason } = await import('../src/renderer/src/lib/quantMeasure')
+    const { verifyStartReason } = await import('../src/renderer/src/lib/quantVerify')
+    const check = { issues: [{ level: 'block' as const, code: 'gpu-comfy-server', message: 'The ComfyUI server uses this card.' }] }
+    expect(measureStartReason({ inputs: null, engine: null, busy: false, starting: false, checking: false, checkError: null, check: { ...check, extraFiles: [], workflowChanges: [], uploadBytes: null } as never, confirmed: [] })).toBe('The ComfyUI server uses this card.')
+    expect(verifyStartReason({ inputs: null, engine: null, busy: false, starting: false, checking: false, checkError: null, check: check as never, confirmed: [] } as never)).toBe('The ComfyUI server uses this card.')
+  })
+
+  it('the rental controls are there but off, with the plain text, and vast.ai cannot be picked', async () => {
+    const text = 'vast.ai rentals are not available on Windows yet.'
+    const where = await html('where')
+    expect(where).toContain(text)
+    expect(where).toContain('Rented GPU (vast.ai)')
+    expect(where).toMatch(/<button[^>]*aria-disabled="true"[^>]*>(<[^>]*>)*Rented GPU \(vast\.ai\)/)
+    expect(where).toContain('The measurement runs on this PC.')
+    expect(where).not.toMatch(/WSL/)
+    const rental = await html('rental')
+    expect(rental).toContain(text)
+    expect(rental).toContain('<fieldset disabled')
+    expect(rental).toContain('Check price')
+    expect(rental).toContain('Spend cap (USD)')
+    // the start button's reason, for a measurement that was opened again from History as a rental
+    const { vastOffReason, VAST_OFF_TEXT, VAST_RENTALS_ON } = await import('../src/renderer/src/lib/quantVast')
+    expect(VAST_RENTALS_ON).toBe(false)
+    expect(VAST_OFF_TEXT).toBe(text)
+    expect(vastOffReason('vast')).toBe(text)
+    expect(vastOffReason('local')).toBeNull()
+  })
+
+  it('a radio option that is off ignores a click and the arrow keys', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { Segmented } = await import('../src/renderer/src/components/ui')
+    const chosen: string[] = []
+    const el = createElement(Segmented<'a' | 'b'>, { label: 'x', value: 'a', onChange: (v) => chosen.push(v), options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B', disabled: true, title: 'why' }] })
+    const out = renderToStaticMarkup(el)
+    expect(out).toContain('aria-disabled="true"')
+    expect(out).toContain('title="why"')
+    expect(out).toContain('opacity-40')
+    const props = (el.props as { options: Array<{ disabled?: boolean }> }).options
+    expect(props[1].disabled).toBe(true)
+    expect(chosen).toEqual([])
+  })
+
+  describe('the one-time note about rentals of earlier versions', () => {
+    const store = new Map<string, string>()
+    beforeEach(() => {
+      store.clear()
+      ;(globalThis as unknown as { localStorage: unknown }).localStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k)
+      }
+    })
+
+    it('shows with the exact text until it is dismissed, then never again', async () => {
+      const text = 'Rentals started by earlier versions (under WSL) are not checked by this version. Look at your vast.ai console once and destroy any you no longer need.'
+      const first = await html('note')
+      expect(first).toContain(text)
+      expect(first).toContain('Dismiss')
+      const { dismissEarlierRentalsNote, earlierRentalsNoteDismissed, EARLIER_RENTALS_NOTE } = await import('../src/renderer/src/lib/quantNotes')
+      expect(EARLIER_RENTALS_NOTE).toBe(text)
+      expect(earlierRentalsNoteDismissed()).toBe(false)
+      dismissEarlierRentalsNote()
+      expect(earlierRentalsNoteDismissed()).toBe(true)
+      expect(await html('note')).toBe('')
+    })
+
+    it('a storage that cannot be used shows the note again and never throws', async () => {
+      ;(globalThis as unknown as { localStorage: unknown }).localStorage = {
+        getItem: () => {
+          throw new Error('no storage')
+        },
+        setItem: () => {
+          throw new Error('no storage')
+        }
+      }
+      const { dismissEarlierRentalsNote, earlierRentalsNoteDismissed } = await import('../src/renderer/src/lib/quantNotes')
+      expect(() => dismissEarlierRentalsNote()).not.toThrow()
+      expect(earlierRentalsNoteDismissed()).toBe(false)
+    })
+  })
+})

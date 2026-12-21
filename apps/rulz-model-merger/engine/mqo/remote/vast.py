@@ -189,7 +189,26 @@ def _hours(job):
         return hours
     c = job.get("calibration", {})
     samples = max(1, len(c.get("prompts", [])), len(c.get("seeds", [])))  # as in calibrate.run_calibration
-    return 1 + samples * max(1, int(c.get("steps", 8))) / 30
+    return 1 + samples * max(1, int(c.get("steps", 8))) / 30 + _sensitivity_hours(job)
+
+
+# Planning estimate for the model-output test (measure.sensitivity): the model is not read before renting, so
+# the target count is a guess per granularity (MiniMax H3 has about 100 groups, FLUX.2 klein about 80).
+SENS_TARGETS_GUESS = {"group": 120, "linear": 400, "block": 60}
+SENS_EVAL_S = 3.0  # one conditional model evaluation plus quantizing the target, on a large GPU
+
+
+def _sensitivity_hours(job) -> float:
+    raw = (job.get("measure") or {}).get("sensitivity")
+    if raw is None or raw is False:
+        return 0.0  # the common case needs no torch import ({} is on: validate_config applies the defaults)
+    from mqo import sensitivity
+
+    cfg = sensitivity.validate_config(job)
+    if cfg is None:
+        return 0.0
+    evals = SENS_TARGETS_GUESS[cfg["granularity"]] * len(cfg["formats"]) * cfg["steps"] * cfg["runs"]
+    return evals * SENS_EVAL_S / 3600
 
 
 def _ssh_opts(known_hosts):
@@ -197,16 +216,21 @@ def _ssh_opts(known_hosts):
             "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"%s\"" % (known_hosts or os.devnull)]  # quoted: ssh splits the value on spaces
 
 
+# The instance writes UTF-8 (progress bars included). Windows would decode it as cp1252, fail on some characters and
+# return no text at all, so a finished job would never be seen as complete.
+_TEXT = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace"}
+
+
 def _ssh(host, port, command, *, check=True, timeout=60, known_hosts=None):
     return subprocess.run(["ssh"] + _ssh_opts(known_hosts) + ["-p", str(port), "root@" + host, command],
-                          check=check, capture_output=True, text=True, timeout=timeout)
+                          check=check, timeout=timeout, **_TEXT)
 
 
 def _scp(host, port, source, target, *, recursive=False, check=True, timeout=3600, known_hosts=None):
     args = ["scp"] + _ssh_opts(known_hosts) + ["-P", str(port)]
     if recursive:
         args.append("-r")
-    return subprocess.run(args + ["--", str(source), str(target)], check=check, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(args + ["--", str(source), str(target)], check=check, timeout=timeout, **_TEXT)
 
 
 def _label(job, run_id):
@@ -425,6 +449,9 @@ def _create_instance(offer, payload, label, key):
     except VastError as exc:
         if exc.status is not None and 400 <= exc.status < 500:
             raise RuntimeError("Vast refused the rental request") from None
+    except BaseException:  # Ctrl+C or Stop while the request was out: the rental may exist with no id known yet
+        _destroy_interrupted_create(label, key)
+        raise
     else:
         if isinstance(data, dict) and data.get("success") is False:
             raise RuntimeError("Vast refused the rental request")
@@ -443,6 +470,26 @@ def _create_instance(offer, payload, label, key):
         time.sleep(3)
     raise RuntimeError(f"Vast create response was unclear and no instance labelled {label} was found; "
                        f"check the vast.ai console and destroy it if present")
+
+
+def _destroy_interrupted_create(label, key):
+    """After an interrupted rental request: find the instance by its label and destroy it. Later interrupts are held
+    back until this is done, as in _destroy."""
+    print(f"Interrupted while renting; looking for instance labelled {label} to destroy it", flush=True)
+    for _ in range(5):
+        try:
+            found = _find_by_label(label, key)
+            if found:
+                for contract in found:
+                    if not reaper.destroy_with_retry(contract, key):
+                        print(f"Could not destroy instance {contract}; run: {reaper.manual_command(contract)}", flush=True)
+                    else:
+                        print(f"Destroyed instance {contract} ({label})", flush=True)
+                return
+            time.sleep(3)
+        except BaseException:  # noqa: BLE001 - a second Ctrl+C must not stop the cleanup; the caller re-raises the first
+            continue
+    print(f"No instance labelled {label} was found; check the vast.ai console", flush=True)
 
 
 def _start_reaper(instance, key, marker, deadline, log_path):

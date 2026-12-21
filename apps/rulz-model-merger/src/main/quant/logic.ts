@@ -2,6 +2,7 @@
 // messages and the probe parser. No I/O.
 import type { QuantFormat, QuantInspect, QuantLayer, QuantProbe, QuantSourceInfo, QuickQuantFormat } from '@shared/quant'
 import { QUICK_QUANT_FORMATS } from '@shared/quant'
+import { loadableFormats } from '@shared/quantOptimizer'
 import { sanitizeOutputName } from '../merge/graph'
 
 export const ALREADY_QUANTIZED_PROBLEM = 'This file is already quantized. Quantize its bf16 or fp16 original instead.'
@@ -94,7 +95,7 @@ export function parseInspect(stdout: string): QuantInspect {
     kind: String(l.kind ?? ''),
     shape: (Array.isArray(l.shape) ? [Number(l.shape[0]), Number(l.shape[1])] : [0, 0]) as [number, number],
     params: Number(l.params ?? 0),
-    allowed: (Array.isArray(l.allowed) ? l.allowed : ['bf16']) as QuantFormat[],
+    allowed: loadableFormats(String(l.name), (Array.isArray(l.allowed) ? l.allowed : ['bf16']) as QuantFormat[]),
     bytes: (l.bytes && typeof l.bytes === 'object' ? l.bytes : {}) as Partial<Record<QuantFormat, number>>,
     dtype: String(l.dtype ?? ''),
     protected: typeof l.protected === 'string' ? l.protected : null
@@ -161,7 +162,7 @@ export function exitMessage(code: number | null, log: string): string {
   if (code === 2) return mqo ? `mqo: ${mqo}` : 'mqo stopped with a checked error.'
   if (code === 86) {
     const last = lastLines(log, 1)[0]
-    return `mqo stopped to protect WSL's memory.${last ? ` ${last}` : ''}`
+    return `The memory guard stopped the run before the machine ran out of memory.${last ? ` ${last}` : ''}`
   }
   if (code === 130) return 'The run was interrupted.'
   const tail = lastLines(log, 40).join('\n')
@@ -173,7 +174,7 @@ export function exitMessage(code: number | null, log: string): string {
 export function quickFailure(code: number | null, stderr: string, stdout = ''): string {
   const mqo = mqoErrorMessage(stderr)
   if (mqo) return mqo
-  if (code === null) return stderr.trim() || 'WSL did not answer in time.'
+  if (code === null) return stderr.trim() || 'The engine did not answer in time.'
   const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)
   if (err) return err[1]
   const tail = lastLines(stderr, 6).join('\n')
@@ -202,9 +203,21 @@ export interface ProbeFacts {
   engineCommit: string | null
   installed: boolean
   installError: string | null
+  /** The ComfyUI folder holds a "comfy" folder (checked by the app); absent: read from a RULZ_COMFYDIR line. */
+  comfyDir?: boolean
+  /** The NVIDIA cards nvidia-smi lists, by name; null when they could not be listed; absent: a RULZ_NVIDIA line. */
+  gpus?: string[] | null
+  freeDiskBytes?: number | null
+  freeRamBytes?: number | null
+  /** The lpips version in the app's own folder (what Verify uses); absent: a RULZ_LPIPS line. */
+  lpips?: string | null
 }
 
-/** Turns the probe script's RULZ_ lines and the engine state into a QuantProbe. */
+/** What the probe says about memory on Windows, where WSL's kernel cap (systemd-run) no longer exists. */
+export const MEMORY_GUARD_NOTE =
+  "Runs are protected by the engine's memory guard: it stops a run before this PC runs out of memory. It checks four times a second, so it is a safety net, not a hard limit; close other large programs before a big run."
+
+/** Turns the probe's RULZ_ lines and the app's own facts into a QuantProbe. */
 export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   const val = (key: string): string | null => {
     const m = new RegExp(`^RULZ_${key}=(.*)$`, 'm').exec(stdout)
@@ -214,19 +227,24 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   const python = val('PYTHON')
   const torch = val('TORCH')
   const safetensors = val('SAFETENSORS')
-  const lpips = val('LPIPS')
-  const comfyDir = val('COMFYDIR') === '1'
+  const lpips = facts.lpips !== undefined ? facts.lpips : val('LPIPS')
+  const psutil = val('PSUTIL')
+  const psutilErr = val('PSUTIL_ERR')
+  const comfyDir = facts.comfyDir ?? val('COMFYDIR') === '1'
   const systemdRun = val('SYSTEMD') === '1'
   const problems: string[] = []
   const warnings: string[] = []
-  if (facts.installError) problems.push(`The engine could not be installed in WSL: ${facts.installError}`)
-  if (!comfyDir) problems.push('The ComfyUI folder was not found in WSL (it should hold a "comfy" folder). Check the folder on the Server page.')
+  if (facts.installError) problems.push(`The bundled engine cannot be used: ${facts.installError}`)
+  if (!comfyDir) problems.push('The ComfyUI folder was not found (it should hold a "comfy" folder). Check the folder on the Server page.')
   if (!python) problems.push('Python could not be started from the ComfyUI environment. Check the Python setting on the Server page.')
   else if (!torch) problems.push(`Python has no working torch: ${val('TORCH_ERR') ?? 'import failed'}.`)
   if (python && !safetensors) problems.push(`Python has no working safetensors: ${val('SAFETENSORS_ERR') ?? 'import failed'}.`)
-  if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; only the image check of a later version will.')
-  if (!systemdRun) warnings.push('systemd-run is not available in WSL, so a kernel memory cap cannot be set for later measuring runs.')
-  const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError
+  // Only a probe that asked (the Windows one prints PSUTIL or PSUTIL_ERR): ComfyUI, which the engine loads, cannot start without it.
+  if (python && !psutil && psutilErr) problems.push(`Python has no working psutil, which ComfyUI needs: ${psutilErr}.`)
+  if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; Verify uses it for its LPIPS score. Install lpips adds it to a folder of this app.')
+  warnings.push(MEMORY_GUARD_NOTE)
+  const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError && !(psutilErr && !psutil)
+  const cuda = facts.gpus !== undefined ? (facts.gpus === null ? null : facts.gpus.length > 0) : val('NVIDIA') === null ? null : val('NVIDIA') === '1'
   return {
     ok,
     engineVersion: facts.engineVersion,
@@ -234,11 +252,15 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
     installed: facts.installed,
     python,
     torch,
-    cuda: val('NVIDIA') === null ? null : val('NVIDIA') === '1',
+    cuda,
     comfyKitchen: val('KITCHEN'),
     safetensors,
     lpips,
     systemdRun,
+    ...(psutil || psutilErr ? { psutil } : {}),
+    ...(facts.gpus ? { gpus: [...facts.gpus] } : {}),
+    ...(facts.freeDiskBytes !== undefined ? { freeDiskBytes: facts.freeDiskBytes } : {}),
+    ...(facts.freeRamBytes !== undefined ? { freeRamBytes: facts.freeRamBytes } : {}),
     problems,
     warnings
   }

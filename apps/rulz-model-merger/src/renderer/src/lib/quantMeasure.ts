@@ -350,6 +350,10 @@ export function measureRequestSummary(r: QuantMeasureRequest | null | undefined)
 
 export const OPTIONAL_NUMBER_HINT = 'Use a number above 0, or leave it empty.'
 
+/** The memory cap field's hint: the cap goes to the engine's memory guard and only lowers its limit. */
+export const MEMORY_CAP_HINT =
+  'Goes to the engine’s memory guard and only lowers its limit. Without Max RAM it counts only when it is below 70% of this PC’s memory; with Max RAM the smaller of the two is used. Empty means the guard’s own limit.'
+
 /** The value of an optional number box: null when empty (the default), the number, or undefined when the text is not a number above 0. */
 export function parseOptionalNumber(text: string): number | null | undefined {
   if (text.trim() === '') return null

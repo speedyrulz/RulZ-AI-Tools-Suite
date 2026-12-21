@@ -42,7 +42,7 @@ import { QueueService, type QueueHost } from './queue/service'
 import { QueueStore } from './queue/store'
 import { pythonOf } from './server/launch'
 import { runPreflight } from './server/preflight'
-import { cleanupOldTempScripts, createUnavailableWslRunner, QUANTIZE_UNAVAILABLE_MESSAGE } from './server/wsl'
+import { cleanupOldTempScripts, createUnavailableWslRunner } from './server/wsl'
 import { SettingsStore } from './settings'
 import { pythonEnv } from './win/env'
 import { killProcessTree, sendCtrlC, startHostedProcess } from './win/processHost'
@@ -59,10 +59,11 @@ let quitting = false
 // WSL is no longer installed: the services not yet ported to Windows (Quantize, LoRA tools, Extract, Compare, scores)
 // get a runner that refuses every script with a plain message. The own server and merges run on Windows.
 const wsl = createUnavailableWslRunner()
-/** Quantize runs on Windows from a later release; until then its start-up checks stay off. */
-const QUANTIZE_AVAILABLE = false
-/** Quantize needs WSL until it is ported: its start-type calls and queue jobs refuse with this. */
-const quantOff = (): Promise<never> => Promise.reject(new Error(QUANTIZE_UNAVAILABLE_MESSAGE))
+/**
+ * Checking vast.ai rentals left open by earlier versions at start-up (they ran under WSL): off, the check throws while
+ * rentals are not available on Windows. The Quantize page tells the user to look at the vast.ai console once instead.
+ */
+const VAST_RENTALS = false
 /** The engine folder (helpers and the quantizer), unpacked next to app.asar in a build. */
 const engineDir = (): string => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'))
 /** winhost.py and ctrlc.py (engine/win). */
@@ -298,13 +299,13 @@ function registerIpc(): void {
   handle('quant:probe', () => quant.probe())
   handle('quant:listModels', () => quant.list())
   handle('quant:inspect', (name) => quant.inspect(name))
-  handle('quant:start', () => quantOff())
+  handle('quant:start', (recipe) => quant.start(recipe))
   handle('quant:cancel', (id) => quant.cancel(id))
   handle('quant:jobs', () => quant.jobs())
   handle('quant:log', (id) => quant.log(id))
   handle('quant:loadWorkflow', (path) => quant.loadWorkflow(path))
   handle('quant:checkMeasure', (req) => quant.checkMeasure(req))
-  handle('quant:startMeasure', () => quantOff())
+  handle('quant:startMeasure', (req) => quant.startMeasure(req))
   handle('quant:cancelMeasure', (id) => quant.cancelMeasure(id))
   handle('quant:measureJobs', () => quant.measureJobs())
   handle('quant:deleteCaptures', (id) => quant.deleteCaptures(id))
@@ -322,18 +323,18 @@ function registerIpc(): void {
   ipcMain.on('quant:saveMixesOnUnload', (event, reportId, mixes) => unloadSaves.handle(event, reportId, mixes))
   handle('quant:deleteReport', (id) => quant.deleteReport(id))
   handle('quant:exportRecipe', (reportId, mixId) => quant.exportRecipe(reportId, mixId))
-  handle('quant:buildMix', () => quantOff())
+  handle('quant:buildMix', (req) => quant.buildMix(req))
   handle('quant:verifiableFiles', () => quant.verifiableFiles())
   handle('quant:checkVerify', (req) => quant.checkVerify(req))
-  handle('quant:startVerify', () => quantOff())
+  handle('quant:startVerify', (req) => quant.startVerify(req))
   handle('quant:cancelVerify', (id) => quant.cancelVerify(id))
   handle('quant:verifications', () => quant.verifications())
   handle('quant:verifyImage', (id, file) => quant.verifyImage(id, file))
   handle('quant:deleteVerifyFiles', (id) => quant.deleteVerifyFiles(id))
   handle('quant:deleteVerification', (id) => quant.deleteVerification(id))
   handle('quant:lpipsStatus', () => quant.lpipsStatus())
-  handle('quant:installLpips', () => quantOff())
-  handle('quant:vastDryRun', () => quantOff())
+  handle('quant:installLpips', () => quant.installLpips())
+  handle('quant:vastDryRun', (req) => quant.vastDryRun(req))
   handle('quant:checkRental', (id) => quant.checkRental(id))
   handle('machines:list', () => readMachines())
   handle('machines:ignore', (id, note, gpu) => addIgnored({ machineId: id, note, gpu }))
@@ -587,6 +588,11 @@ async function main(): Promise<void> {
     engineDir,
     reports: new QuantReportStore({ dir: join(app.getPath('userData'), 'quant', 'reports') }),
     verifyDir: join(app.getPath('userData'), 'quant', 'verify'),
+    // lpips is built after quant: lazy closures. Its busy flag is not quant.isBusy() (installLpips sets that before it
+    // installs, so the installer would refuse itself); the installer's own flag keeps a verification from starting.
+    lpipsDir: lpipsDirOf(app.getPath('userData')),
+    installLpips: () => lpips.install(),
+    lpipsBusy: () => lpips.status().busy,
     listGpus: () => listGpus(),
     computeCaps: () => listComputeCaps(),
     ownServerGpu: () => {
@@ -664,7 +670,8 @@ async function main(): Promise<void> {
     settings: () => settings.get().ownServer,
     dir: lpipsDirOf(app.getPath('userData')),
     helpersDir: helpersDir(),
-    isBusy: () => scores.isBusy()
+    isBusy: () => scores.isBusy() || quant.usesLpipsFolder(),
+    busyWhat: () => (scores.isBusy() ? 'Scores are being made' : quant.usesLpipsFolder() ? 'A Quantize verification is running' : null)
   })
 
   queue = new QueueService({
@@ -677,8 +684,7 @@ async function main(): Promise<void> {
       quant,
       grids,
       settings: () => settings.get().ownServer,
-      ownRecord: () => ownServer.record(),
-      quantUnavailable: QUANTIZE_UNAVAILABLE_MESSAGE
+      ownRecord: () => ownServer.record()
     }),
     host: queueHost(),
     onState: (state) => broadcast('queue:state', state)
@@ -688,9 +694,9 @@ async function main(): Promise<void> {
   registerIpc()
   createWindow()
   // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
-  // Not while Quantize is unavailable on Windows: the check needs the WSL run folders, so it would only add an error
-  // to History on every start. Rentals open before WSL was removed are checked in the vast.ai console instead.
-  if (QUANTIZE_AVAILABLE) {
+  // Off (VAST_RENTALS): the check refuses while rentals are not available on Windows, which would only add an error to
+  // History on every start. Rentals open before WSL was removed are checked in the vast.ai console instead.
+  if (VAST_RENTALS) {
     void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
   }
 
