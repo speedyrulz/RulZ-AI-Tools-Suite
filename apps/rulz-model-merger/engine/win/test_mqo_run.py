@@ -1,4 +1,4 @@
-"""Tests for mqo_run.py. Run: ``python engine/win/test_mqo_run.py`` (any Python 3.12 with psutil; Windows only).
+"""Tests for mqo_run.py. Run: ``python engine/win/test_mqo_run.py`` (ComfyUI's Python, which has safetensors; Windows only).
 
 No GPU and no model is used: the GPU check runs against a fake torch module, the memory guard against tiny limits on
 a job that stops before it loads anything. Child processes get CUDA_VISIBLE_DEVICES=-1.
@@ -6,7 +6,6 @@ a job that stops before it loads anything. Child processes get CUDA_VISIBLE_DEVI
 from __future__ import annotations
 
 import json
-import mmap
 import os
 import subprocess
 import sys
@@ -52,98 +51,82 @@ def run_code(code: str, cwd, **env) -> subprocess.CompletedProcess:
                           text=True, encoding="utf-8", timeout=120, stdin=subprocess.DEVNULL)
 
 
-class PatchedRamguard:
-    """Install the Windows readers into mqo.ramguard for a test and put the originals back afterwards."""
+class WatchedRamguard:
+    """Install the witness into mqo.ramguard for a test and put the original start back afterwards."""
 
     def __enter__(self):
         from mqo import ramguard
 
         self.ramguard = ramguard
-        self.saved = {n: getattr(ramguard, n) for n in (*mqo_run.RAMGUARD_NAMES, "start")}
-        self.saved_active = ramguard._ACTIVE
+        self.saved = ramguard.start, ramguard.sample, ramguard._ACTIVE
         self.saved_started = mqo_run.guard_started
-        self.saved_commit = mqo_run.commit_headroom
         mqo_run.install_ramguard()
         return ramguard
 
     def __exit__(self, *exc):
-        for name, fn in self.saved.items():
-            setattr(self.ramguard, name, fn)
-        self.ramguard._ACTIVE = self.saved_active
+        self.ramguard.start, self.ramguard.sample, self.ramguard._ACTIVE = self.saved
         mqo_run.guard_started = self.saved_started
-        mqo_run.commit_headroom = self.saved_commit
 
 
-class SampleTests(unittest.TestCase):
-    def test_sample_numbers_are_sane(self):
-        import psutil
+class EngineGuardTests(unittest.TestCase):
+    """What the app relies on from the engine's own guard: it runs on Windows and counts the right memory."""
 
-        used, avail = mqo_run.sample()
-        total, from_cgroup = mqo_run.read_total()
-        vm = psutil.virtual_memory()
+    def test_the_engine_guards_this_system_with_sane_numbers(self):
+        from mqo import ramguard
+
+        self.assertTrue(ramguard.guard_available())
+        total, from_cgroup = ramguard.read_total()
+        used, avail = ramguard.sample()
         self.assertFalse(from_cgroup)
-        self.assertEqual(total, vm.total)
         self.assertTrue(0 < used < total, (used, total))
-        self.assertTrue(0 < avail <= vm.available + 256 * 1024 ** 2, (avail, vm.available))
-        self.assertGreater(mqo_run.commit_headroom(), 0)
-        self.assertTrue(mqo_run.proc_available())
+        self.assertTrue(0 < avail <= total, (avail, total))
 
-    def test_available_is_the_smaller_of_ram_and_commit(self):
-        import psutil
+    def test_an_opened_model_file_is_not_counted_as_used_memory(self):
+        import numpy as np
+        from mqo import ramguard
+        from safetensors import safe_open
+        from safetensors.numpy import save_file
 
-        saved = mqo_run.commit_headroom
-        try:
-            mqo_run.commit_headroom = lambda: 1234
-            self.assertEqual(mqo_run.sample()[1], 1234)
-            mqo_run.commit_headroom = lambda: 1 << 60
-            self.assertLessEqual(mqo_run.sample()[1], psutil.virtual_memory().available + 256 * 1024 ** 2)
-        finally:
-            mqo_run.commit_headroom = saved
+        size = 512 * 1024 ** 2
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.safetensors"
+            save_file({"a": np.zeros(size, dtype=np.uint8)}, str(path))
+            before = ramguard.sample()[0]
+            with safe_open(str(path), framework="np") as f:
+                self.assertEqual(list(f.keys()), ["a"])
+                opened = ramguard.sample()[0]
+            self.assertLess(opened - before, size // 4)
 
-    def test_usage_grows_with_private_memory_but_not_with_a_mapped_file(self):
-        before = mqo_run.process_usage()
+    def test_private_memory_is_counted(self):
+        from mqo import ramguard
+
+        before = ramguard.sample()[0]
         block = bytearray(256 * 1024 ** 2)
         for i in range(0, len(block), 4096):
             block[i] = 1
-        after_private = mqo_run.process_usage()
-        self.assertGreater(after_private - before, 200 * 1024 ** 2)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "map.bin"
-            with open(path, "wb") as fh:
-                fh.truncate(256 * 1024 ** 2)
-            with open(path, "r+b") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                total = 0
-                for i in range(0, len(mm), 4096):
-                    total += mm[i]
-                after_map = mqo_run.process_usage()
-            self.assertLess(after_map - after_private, 64 * 1024 ** 2)
+        self.assertGreater(ramguard.sample()[0] - before, 200 * 1024 ** 2)
         del block
 
 
-class PatchTests(unittest.TestCase):
-    def test_patch_replaces_the_three_readers(self):
-        with PatchedRamguard() as ramguard:
-            self.assertIs(ramguard.proc_available, mqo_run.proc_available)
-            self.assertIs(ramguard.read_total, mqo_run.read_total)
-            self.assertIs(ramguard.sample, mqo_run.sample)
-            self.assertTrue(ramguard.proc_available())
-        from mqo import ramguard as restored
+class WitnessInstallTests(unittest.TestCase):
+    def test_the_engines_readers_are_left_alone(self):
+        with WatchedRamguard() as ramguard:
+            self.assertEqual(ramguard.sample.__module__, "mqo.ramguard")
+            self.assertEqual(ramguard.read_total.__module__, "mqo.ramguard")
 
-        self.assertFalse(restored.proc_available())  # /proc does not exist here: the engine's own reader again
-
-    def test_missing_name_refuses_with_88(self):
+    def test_missing_guard_refuses_with_88(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = run_code("""
                 import mqo_run
                 from mqo import ramguard
-                del ramguard.sample
+                del ramguard.start
                 mqo_run.main(["--version"])
             """, tmp)
         self.assertEqual(r.returncode, 88, r.stderr)
         self.assertIn("mqo_run: engine ramguard changed, refusing to run", r.stderr)
 
-    def test_guard_starts_through_the_engine_with_windows_numbers(self):
-        with PatchedRamguard() as ramguard:
+    def test_guard_starts_through_the_engine(self):
+        with WatchedRamguard() as ramguard:
             seen = []
             g = ramguard.start({"max_ram_gb": 1000, "min_free_ram_gb": 0}, on_breach=seen.append)
             try:
@@ -156,8 +139,8 @@ class PatchTests(unittest.TestCase):
         def broken():
             raise OSError("no answer")
 
-        with PatchedRamguard() as ramguard:
-            mqo_run.commit_headroom = broken
+        with WatchedRamguard() as ramguard:
+            ramguard.sample = broken
             guard = ramguard.RamGuard(10 * GB, 0, on_breach=lambda m: None)
             for _ in range(ramguard.MAX_FAILED_POLLS - 1):
                 self.assertIsNone(guard.check_once())
@@ -170,8 +153,8 @@ class PatchTests(unittest.TestCase):
         def broken():
             raise OSError("no answer")
 
-        with PatchedRamguard() as ramguard:
-            mqo_run.commit_headroom = broken
+        with WatchedRamguard() as ramguard:
+            ramguard.sample = broken
             seen = []
             ramguard.start({"max_ram_gb": 1000}, on_breach=seen.append)
             self.assertEqual(len(seen), 1)
@@ -188,7 +171,9 @@ class WrapperRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             r = run_wrapper(["--version"], tmp)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("mqo 0.1.0", r.stdout)
+        import mqo
+
+        self.assertIn(f"mqo {mqo.__version__}", r.stdout)
 
     def test_exit_code_is_the_engines(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -247,7 +232,7 @@ class GuardWitnessTests(unittest.TestCase):
 
     def test_start_returning_none_exits_88(self):
         with tempfile.TemporaryDirectory() as tmp:
-            r = self.drive(tmp, "mqo_run.read_total = lambda: (0, False)\n", ["run", self.job(tmp)])
+            r = self.drive(tmp, "ramguard.read_total = lambda: (0, False)\n", ["run", self.job(tmp)])
         self.assertEqual(r.returncode, 88, r.stderr)
         self.assertIn("RAM guard is off", r.stderr)
         self.assertIn("mqo_run: memory guard did not start", r.stderr)

@@ -176,12 +176,12 @@ describe('engineExitMessage', () => {
 
   it('exit 88: the wrapper refused to set up the guard', () => {
     expect(engineExitMessage(88, ['mqo_run: engine ramguard changed, refusing to run'], null)).toBe(
-      'The memory guard could not be set up, so the run was refused: engine ramguard changed, refusing to run. Check that ComfyUI\'s Python has psutil, or reinstall the app.'
+      'The memory guard could not be set up, so the run was refused: engine ramguard changed, refusing to run. Reinstall the app if this happens again.'
     )
     // The guard never started because the command stopped on a checked error first: that error is the message.
     expect(engineExitMessage(88, ['mqo: error: job.local must be an object', 'mqo_run: memory guard did not start (the engine ended with exit code 2)'], null)).toBe('mqo: job.local must be an object')
     expect(engineExitMessage(88, ['mqo_run: memory guard did not start'], null)).toBe(
-      'The memory guard could not be set up, so the run was refused: memory guard did not start. Check that ComfyUI\'s Python has psutil, or reinstall the app.'
+      'The memory guard could not be set up, so the run was refused: memory guard did not start. Reinstall the app if this happens again.'
     )
   })
 

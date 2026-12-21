@@ -364,7 +364,7 @@ describe('probe parser', () => {
     expect(parseProbe(win, { ...facts, comfyDir: true, gpus: null }).cuda).toBeNull()
     const noPsutil = parseProbe(win.replace('RULZ_PSUTIL=7.0.0', "RULZ_PSUTIL_ERR=No module named 'psutil'"), { ...facts, comfyDir: true, gpus: [] })
     expect(noPsutil.ok).toBe(false)
-    expect(noPsutil.problems).toEqual(["Python has no working psutil, which the memory guard needs: No module named 'psutil'."])
+    expect(noPsutil.problems).toEqual(["Python has no working psutil, which ComfyUI needs: No module named 'psutil'."])
     const noFolder = parseProbe(win, { ...facts, comfyDir: false, gpus: [] })
     expect(noFolder.problems[0]).toMatch(/^The ComfyUI folder was not found/)
     expect(noFolder.problems[0]).not.toMatch(/WSL/)

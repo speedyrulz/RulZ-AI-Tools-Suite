@@ -10,7 +10,9 @@ weights are available, else ``null``. Peak VRAM is ``torch.cuda.max_memory_alloc
 workflow (null on the CPU); ``sampling_vram`` is measured per model evaluation (see
 :class:`mqo.calibrate.Collector`); step times come from the same ``apply_model`` probe calibration uses.
 ``job.verify.references`` adds all-int8 / all-nvfp4 models (built beforehand by :mod:`mqo.pipeline`),
-rendered with the same seeds and compared with the original.
+rendered with the same seeds and compared with the original. ``job.verify.seed_floor`` makes the original
+also render every prompt at ``seed + floor_seed_offset`` (``verify/<seed>_floor.png``), scored against the
+original image of ``seed``: the score of a completely different but valid image (:func:`validate_floor`).
 """
 
 from __future__ import annotations
@@ -98,7 +100,48 @@ def _first_image(runner_outputs: dict, comfy_dir: Path) -> Path:
     raise RuntimeError("the workflow produced no image (it needs a SaveImage or PreviewImage node)")
 
 
-def _render_set(runner, workflow, job, model_path: Path, tag: str, seeds, prompts, steps, out_dir: Path):
+DEFAULT_SEEDS = [11, 12, 13]
+DEFAULT_FLOOR_OFFSET = 1000
+
+
+def validate_floor(job: dict) -> dict | None:
+    """``{"offset": int}`` when ``job.verify.seed_floor`` is on, else ``None``; ``ValueError`` for a bad setting.
+
+    The offset (``verify.floor_seed_offset``, default 1000) must be a non-zero int (a bool is not), and no
+    ``seed + offset`` may equal a verify seed. Needs no model, so the pipeline calls it before building anything.
+    """
+    ver = (job or {}).get("verify") or {}
+    on = ver.get("seed_floor")
+    if on is None or on is False:
+        return None
+    if on is not True:
+        raise ValueError("verify.seed_floor must be true or false")
+    offset = ver.get("floor_seed_offset", DEFAULT_FLOOR_OFFSET)
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset == 0:
+        raise ValueError(f"verify.floor_seed_offset must be a non-zero integer, not {offset!r}")
+    seeds = list(ver.get("seeds") or DEFAULT_SEEDS)
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in seeds):
+        raise ValueError("verify.seeds must be integers when verify.seed_floor is on")
+    clash = sorted({x for x in seeds if x + offset in seeds})
+    if clash:
+        raise ValueError(f"verify.floor_seed_offset {offset} makes the floor seed of seed(s) {clash} equal to a verify seed")
+    return {"offset": offset}
+
+
+def _seed_items(seeds, prompts, tag: str, offset: int = 0) -> list[tuple]:
+    """``[(seed, prompt, file name)]``: prompts in turn; a repeated seed keeps both images (``<seed>_<i>_<tag>.png``).
+    With ``offset`` the seeds are shifted (the floor renders)."""
+    items = []
+    for i, seed in enumerate(seeds):
+        name = f"{seed}_{tag}.png" if seeds.index(seed) == i else f"{seed}_{i}_{tag}.png"
+        items.append((seed + offset, prompts[i % len(prompts)], name))
+    return items
+
+
+def _render_set(runner, workflow, job, model_path: Path, tag: str, items, steps, out_dir: Path):
+    """Render ``items`` = ``[(seed, prompt, output file name)]`` with one loaded model; PNGs go to ``out_dir/verify/``.
+
+    Returns ``(images, step_ms, peak_vram, sampling_vram)``; ``images[i] = (prompt, path)`` for the i-th item."""
     calibrate.register_job_files({"model": model_path, "extra_files": []})
     col = calibrate.Collector([], timestep_samples=1, steps=steps)
     col.capture = []
@@ -111,14 +154,12 @@ def _render_set(runner, workflow, job, model_path: Path, tag: str, seeds, prompt
     images = {}
     ok = False
     try:
-        for i, seed in enumerate(seeds):
-            prompt = prompts[i % len(prompts)]
+        for i, (seed, prompt, name) in enumerate(items):
             wf, info = calibrate.patch_workflow(workflow, prompt=prompt, seed=seed, steps=steps,
                                                 model_name=model_path.name, model_node=job.get("model_node"))
             print(f"[mqo] verify {tag} seed={seed}", flush=True)
             outputs = calibrate.execute_run(runner, col, wf, info["model_node"], f"verify {tag} seed={seed}")
             src = _first_image(outputs, out_dir)
-            name = f"{seed}_{tag}.png" if seeds.index(seed) == i else f"{seed}_{i}_{tag}.png"  # repeated seeds keep both
             dst = out_dir / "verify" / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
@@ -170,7 +211,8 @@ def run_verify(job: dict, job_dir, files: dict, recipe: dict, mixed_path, out_di
     out_dir, mixed_path = Path(out_dir), Path(mixed_path)
     cal = job.get("calibration") or {}
     ver = job.get("verify") or {}
-    seeds = list(ver.get("seeds") or [11, 12, 13])
+    floor = validate_floor(job)  # before any model loads
+    seeds = list(ver.get("seeds") or DEFAULT_SEEDS)
     prompts = list(cal.get("prompts") or ["a photo"])
     steps = int(cal.get("steps") or 8)
     workflow = read_json(Path(job_dir) / job["workflow"])
@@ -179,11 +221,15 @@ def run_verify(job: dict, job_dir, files: dict, recipe: dict, mixed_path, out_di
     runner = calibrate.WorkflowRunner(out_dir / "comfy_tmp_verify")
     notes: list[str] = []
 
-    base_imgs, base_ms, base_peak, base_vram = _render_set(runner, workflow, job, Path(files["model"]), "bf16", seeds, prompts, steps, out_dir)
+    base_items = _seed_items(seeds, prompts, "bf16")
+    if floor:  # the original's own set also renders the floor images (same loaded model)
+        base_items += _seed_items(seeds, prompts, "floor", floor["offset"])
+    base_imgs, base_ms, base_peak, base_vram = _render_set(runner, workflow, job, Path(files["model"]), "bf16", base_items, steps, out_dir)
     ref_runs = []
     for ref in references:
-        ref_runs.append((ref, _render_set(runner, workflow, job, Path(ref["path"]), ref["format"], seeds, prompts, steps, out_dir)))
-    mix_imgs, mix_ms, mix_peak, mix_vram = _render_set(runner, workflow, job, mixed_path, "mix", seeds, prompts, steps, out_dir)
+        ref_runs.append((ref, _render_set(runner, workflow, job, Path(ref["path"]), ref["format"],
+                                          _seed_items(seeds, prompts, ref["format"]), steps, out_dir)))
+    mix_imgs, mix_ms, mix_peak, mix_vram = _render_set(runner, workflow, job, mixed_path, "mix", _seed_items(seeds, prompts, "mix"), steps, out_dir)
 
     lp, why = make_lpips() if ver.get("lpips", True) else (None, "lpips disabled in the job")
     if lp is None:
@@ -198,6 +244,17 @@ def run_verify(job: dict, job_dir, files: dict, recipe: dict, mixed_path, out_di
                         "ssim": s_, "lpips": l_})
     ss = [s["ssim"] for s in samples]
     lps = [s["lpips"] for s in samples if s["lpips"] is not None]
+    floor_out = None
+    if floor:
+        fs = []
+        for i, seed in enumerate(seeds):
+            prompt, pa = base_imgs[i]
+            _, pf = base_imgs[len(seeds) + i]
+            s_, l_ = _scores(pa, pf, lp)
+            fs.append({"seed": seed, "floor_seed": seed + floor["offset"], "prompt": prompt, "image": rel(pf),
+                       "ssim": s_, "lpips": l_})
+        floor_out = {"seed_offset": floor["offset"], "samples": fs,
+                     "mean": {"ssim": _mean([x["ssim"] for x in fs], len(fs)), "lpips": _mean([x["lpips"] for x in fs], len(fs))}}
     ref_out = []
     for ref, (imgs, ms, peak, vram) in ref_runs:
         rs = []
@@ -232,6 +289,7 @@ def run_verify(job: dict, job_dir, files: dict, recipe: dict, mixed_path, out_di
         },
         "references": ref_out,
         "samples": samples,
+        "floor": floor_out,
         "mean": {"ssim": round(sum(ss) / len(ss), 6) if ss else None,
                  "lpips": round(sum(lps) / len(lps), 6) if len(lps) == len(samples) and lps else None},
         "notes": notes,

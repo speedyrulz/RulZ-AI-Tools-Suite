@@ -210,12 +210,12 @@ export function engineExitMessage(code: number | null, lines: string[], guardLin
       : 'The run was stopped before any model was loaded: the engine could not confirm that it uses the chosen GPU.'
   }
   if (code === EXIT_ENGINE_CHANGED) {
-    // mqo_run.py: the engine's guard is not the one it knows, or psutil (which the guard needs) is missing.
+    // mqo_run.py: the engine has no guard it knows, or the guard did not start.
     const why = lastMatch(lines, /mqo_run:\s*(.*)$/)?.[1]?.trim()
     // A checked engine error (a bad job file, say) ended the command before it started the guard: that is the problem.
     const checked = mqoErrorMessage(text)
     if (checked) return `mqo: ${checked}`
-    return `The memory guard could not be set up, so the run was refused${why ? `: ${why}` : ''}. Check that ComfyUI's Python has psutil, or reinstall the app.`
+    return `The memory guard could not be set up, so the run was refused${why ? `: ${why}` : ''}. Reinstall the app if this happens again.`
   }
   const mqo = mqoErrorMessage(text)
   if (code === 2) return mqo ? `mqo: ${mqo}` : 'mqo stopped with a checked error.'

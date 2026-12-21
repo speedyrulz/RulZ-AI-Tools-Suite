@@ -796,7 +796,7 @@ export function deviceIssues(req: QuantMeasureRequest, f: DeviceFacts): QuantMea
       }
     }
   }
-  if (!f.lpips) out.push({ level: 'info', code: 'lpips-missing', message: 'The lpips package is not installed. It is only needed for the later image check.' })
+  if (!f.lpips) out.push({ level: 'info', code: 'lpips-missing', message: 'The lpips package is not installed. Measuring does not need it; Verify uses it for its LPIPS score.' })
   return out
 }
 

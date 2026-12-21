@@ -238,8 +238,8 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   if (!python) problems.push('Python could not be started from the ComfyUI environment. Check the Python setting on the Server page.')
   else if (!torch) problems.push(`Python has no working torch: ${val('TORCH_ERR') ?? 'import failed'}.`)
   if (python && !safetensors) problems.push(`Python has no working safetensors: ${val('SAFETENSORS_ERR') ?? 'import failed'}.`)
-  // Only a probe that asked (the Windows one prints PSUTIL or PSUTIL_ERR): the memory guard cannot start without it.
-  if (python && !psutil && psutilErr) problems.push(`Python has no working psutil, which the memory guard needs: ${psutilErr}.`)
+  // Only a probe that asked (the Windows one prints PSUTIL or PSUTIL_ERR): ComfyUI, which the engine loads, cannot start without it.
+  if (python && !psutil && psutilErr) problems.push(`Python has no working psutil, which ComfyUI needs: ${psutilErr}.`)
   if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; Verify uses it for its LPIPS score. Install lpips adds it to a folder of this app.')
   warnings.push(MEMORY_GUARD_NOTE)
   const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError && !(psutilErr && !psutil)

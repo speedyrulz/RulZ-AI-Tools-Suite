@@ -351,7 +351,7 @@ export function parseComfyRoot(stdout: string): string | null {
 
 /**
  * What ComfyUI's Python runs for the probe on Windows (`python -c <this>`, no GPU): one RULZ_<KEY>=<value> line per
- * fact. psutil is asked for too: the engine's memory guard (engine/win/mqo_run.py) cannot start without it.
+ * fact. psutil is asked for too: ComfyUI, which the engine loads, cannot start without it.
  */
 export const WIN_PROBE_PY = [
   'import sys',

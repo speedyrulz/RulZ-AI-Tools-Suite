@@ -165,7 +165,7 @@ describe('probe on Windows', () => {
     expect(p.problems).toEqual(
       expect.arrayContaining([
         'The bundled engine cannot be used: The bundled engine file mqo/a.py does not match its checksum. Reinstall the app.',
-        "Python has no working psutil, which the memory guard needs: No module named 'psutil'."
+        "Python has no working psutil, which ComfyUI needs: No module named 'psutil'."
       ])
     )
     const g = setup({ over: { settings: () => ({ ...f.tree.settings, comfyDir: win32.join(f.tree.dir, 'nope') }) } })

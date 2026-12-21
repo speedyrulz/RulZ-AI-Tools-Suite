@@ -7,5 +7,7 @@
 *.ico binary
 *.gz binary
 apps/rulz-model-merger/engine/** text eol=lf
+# ...but its images stay byte for byte: the app checks the checksum of every engine file.
+apps/rulz-model-merger/engine/**/*.png -text
 # The wiki pages are published byte for byte (wiki-sync.yml); pages keep their own line endings.
 wiki/** -text
