@@ -275,7 +275,7 @@ open_questions:
   - "Everything beyond the one run is untested: other learning rates, ranks (8, 32), resolutions (1 MP), longer runs and other sets."
   - "How steps scale with set size (600 steps on about 60 pictures is the only point)."
   - "Whether int8 on real weights, model split and block swap on a real 16 GB card behave."
-  - "Whether LoKr, OFT or Keel help as they did on other models."
+  - "Whether LoKr, OFT or Keel5 help as they did on other models (the Keel gains were seen on the first Keel, removed in 4.159.0)."
   - "Clip training for a character, clip probes and body probes were never run."
   - "The sample speed with torch.compile (32 s against 19 s without) was not looked into."
 sources:
