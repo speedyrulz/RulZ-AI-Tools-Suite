@@ -25,7 +25,7 @@ import {
   type CudaVersion
 } from '@shared/maintenance'
 import type { AppView } from '@shared/types'
-import { killTreeAndWait, nvidiaSmiText } from './process'
+import { killTreeAndWait, nvidiaSmiText, TREE_LIST_TIMEOUT_MS } from './process'
 
 // "Check all apps": reads each installed app's folders and its Python environment and says in plain words what is fine
 // and what is not. It starts no app and loads no model: PyTorch's version is read from its package folder, never by
@@ -137,9 +137,9 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   }
   if (venv) {
     const exe = join(dir, venv, 'Scripts', 'python.exe')
-    // The probe owns its own stop (listing 8 s + taskkill 5 s + wait 2 s): this outer limit is longer than all of that, and
-    // running out of it counts as stuck, never as a clean result.
-    const out = await guard(() => deps.python(exe), { stuck: true } as const, PYTHON_TIMEOUT_MS + 25_000)
+    // The probe owns its own stop (listing up to TREE_LIST_TIMEOUT_MS + taskkill 5 s + wait 2 s): this outer limit is longer
+    // than all of that, and running out of it counts as stuck, never as a clean result.
+    const out = await guard(() => deps.python(exe), { stuck: true } as const, PYTHON_TIMEOUT_MS + TREE_LIST_TIMEOUT_MS + 5_000 + 2_000 + 10_000)
     const stuck = !!out && typeof out === 'object'
     const version = typeof out === 'string' ? parsePythonProbe(out) : null
     if (stuck) {
