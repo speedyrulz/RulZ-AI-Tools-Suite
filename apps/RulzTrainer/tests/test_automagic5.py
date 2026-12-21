@@ -183,3 +183,88 @@ def test_a_training_state_saved_with_automagic4_resumes_under_automagic5(tmp_pat
     assert any("automagic4, which RulZ AI Trainer no longer has" in r.message for r in caplog.records)
     assert not any("sens_ref" in st or "sign_history" in st for st in opt.state.values())
     assert all(st["recent_move"].dtype == torch.int8 for st in opt.state.values())
+
+
+# ------------------------------------------------------------------ 4.160.0: Keel5's three fixes
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_the_unfused_step_leaves_the_global_random_stream_alone(dtype):
+    """Automagic 5 rounds its recent moves (and a bf16 weight's remainder) with a generator of its own, seeded from
+    `seed`: the trainer's own draws after a step are those of a run with any other optimizer, and the same seed gives
+    the same steps."""
+    def run(seed):
+        ps = _params([(6, 5), (5,)], seed=3, dtype=dtype)
+        opt = Automagic5(ps, lr=1e-3, fused=False, seed=seed)
+        torch.manual_seed(123)
+        before = torch.get_rng_state()
+        for s in range(4):
+            for p in ps:
+                p.grad = torch.full_like(p, 0.5) + 0.1 * s
+            opt.step()
+        assert torch.equal(torch.get_rng_state(), before)  # no draw from the global stream
+        return [p.detach().clone() for p in ps], [opt.state[p]["recent_move"].clone() for p in ps]
+
+    w1, m1 = run(7)
+    w2, m2 = run(7)
+    assert all(torch.equal(a, b) for a, b in zip(w1 + m1, w2 + m2))
+    _, m3 = run(8)
+    assert any(not torch.equal(a, b) for a, b in zip(m1, m3))  # another seed, other roundings
+
+
+def test_build_optimizer_seeds_automagic5_from_the_run():
+    opt = build_optimizer(TrainConfig(optimizer="automagic5", learning_rate=1e-4, seed=1234), _params([(4, 4)]))
+    assert opt._seed == 1234
+    opt = build_optimizer(TrainConfig(optimizer="keel5", learning_rate=1e-4, seed=99), _params([(4, 4)]))
+    assert opt._seed == 99
+
+
+def _final_disagreements(cautious, steps=12):
+    """Elements whose weight moved with the gradient (against descent) over Keel5 steps on random gradients, with
+    only the final-update mask possibly on (no pairs, so no gauge-level mask; no gains)."""
+    (w,) = _params([(16, 12)], seed=5)
+    opt = Keel5([w], lr=1e-2, fused=False, bands=1, consensus=0.0, gauge=False, cautious=cautious, seed=1)
+    gen = torch.Generator().manual_seed(11)
+    bad, shares = 0, []
+    for s in range(steps):
+        g = torch.randn(w.shape, generator=gen) + (0.8 if s % 2 else -0.3)
+        before = w.detach().clone()
+        w.grad = g
+        opt.step()
+        moved = w.detach() - before
+        bad += int(((moved * g) > 0).sum())  # a step along +grad climbs the loss
+        shares.append(opt.final_mask_share())
+    return bad, shares
+
+
+def test_keel5s_cautious_mask_holds_on_automagic5s_final_update():
+    """Automagic 5's rotation can flip an element's sign; with keel_cautious Keel5 masks the final direction, so no
+    element ever steps up its gradient, and the share kept is reported."""
+    bad_off, shares_off = _final_disagreements(cautious=False)
+    bad_on, shares_on = _final_disagreements(cautious=True)
+    assert bad_off > 0  # without the mask the rotation does flip some
+    assert bad_on == 0
+    assert all(s is None for s in shares_off)  # the mask off: nothing counted
+    assert all(0.0 < s <= 1.0 for s in shares_on) and min(shares_on) < 1.0  # some steps had elements masked
+
+
+def test_a_lookahead_pull_shrinks_the_recent_moves_and_drops_the_bf16_remainder():
+    (w,) = _params([(8, 6)], seed=2, dtype=torch.bfloat16)
+    opt = Keel5([w], lr=1e-3, fused=False, bands=1, consensus=0.0, gauge=False, lookahead=True,
+                lookahead_pullback=0.5, seed=3)
+    for s in range(3):
+        w.grad = torch.ones_like(w) * (1.0 + s)
+        opt.step()
+    assert opt.on_probe(50.0, 1.0) == "anchor"
+    for s in range(3):
+        w.grad = torch.ones_like(w)
+        opt.step()
+    st = opt.state[w]
+    assert "kahan_rem" in st
+    scale = float(st["move_scale"])
+    assert opt.pull_back()
+    assert float(st["move_scale"]) == pytest.approx(scale * 0.5)
+    assert "kahan_rem" not in st
+    w.grad = torch.ones_like(w)
+    opt.step()  # the next step starts a new remainder
+    assert "kahan_rem" in st
