@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: proposal, nothing built (2026-12-21). Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: proposal, nothing built. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -40,6 +40,52 @@ NInfer publishes RTX 5090 numbers (`docs/performance.md`), but on its own worklo
 clear quality loss. Otherwise stop here and keep the measurements in this file.
 
 This needs a rented GPU and the owner's go-ahead (standing preference: ask before using any GPU).
+
+### 2.1 Phase 0 results (2026-12-21)
+
+One rented RTX 5090 (vast.ai, North Carolina, driver 615.71, CUDA 13.1.2 devel image). NInfer at `06013e6`, built on
+the instance in 14 minutes; llama.cpp b13571 (prebuilt Ubuntu CUDA 12.8 package). One server at a time, nothing else on
+the GPU. Settings, as close as the engines allow:
+
+- NInfer: `--max-context 131072 --max-concurrency 4 --kv-dtype fp8 --prefill-chunk 4096`, Inkling with
+  `--spec dspark --draft-tokens 7 --proposal-head full`, Qwen4 with `--spec dflash2 --draft-tokens 7 --proposal-head full`
+  (PLE in host RAM, automatic).
+- llama.cpp: unsloth `UD-Q4_K_XL` GGUFs, `-c 147456 -np 4 --kv-unified -ctk q8_0 -ctv q8_0 -fa on`, automatic fit,
+  `--spec-type draft-dspark` / `draft-dflash` with unsloth's Q8_0 draft files, `--spec-draft-n-max 7`. The Qwen4 GGUF
+  (33.8 GB with its PLE part) is larger than the card, so automatic fit put part of it in system RAM, as it would for a user.
+- Requests: Chat Completions, temperature 0, model defaults otherwise. Prefill = a fresh slice of PG-19 text (no cache
+  hit) with 32 output tokens; decode = three different writing/coding prompts, 768 tokens each; C=4 = four different
+  prompts at once, 512 tokens each. Speeds are the servers' own `timings`.
+
+| | Inkling NInfer | Inkling llama.cpp | ratio | Qwen4 NInfer | Qwen4 llama.cpp | ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| Prefill, 8K prompt (tokens/s) | 25,424 | 4,103 | 6.2× | 39,008 | 2,804 | 13.9× |
+| Prefill, 64K prompt (tokens/s) | 19,651 | 3,002 | 6.5× | 36,044 | 7,047 | 5.1× |
+| Time for a 64K prompt | 3.7 s | 23.9 s | | 1.8 s | 9.4 s | |
+| Decode, 1 request (median of 3, tokens/s) | 147 | 121 | 1.2× | 290 | 148 | 2.0× |
+| Decode, 1 request (range) | 129–201 | 103–153 | | 277–322 | 136–181 | |
+| Decode, 4 at once (total tokens/s) | 361 | failed* | | 670 | 255 | 2.6× |
+| Draft tokens accepted / drafted | 32% | 23% | | 34% | 16% | |
+| Perplexity, PG-19 800 KB, 4K window | 7.007 | 6.854 | +2.2% | 9.123 | 8.784 | +3.9% |
+| Start to first answer, from log times (warm-up included) | under 18 s | about 21 s | | about 22 s | about 12 s | |
+
+\* llama.cpp's four Inkling requests at once all returned at once without tokens (0.4 s); the error text was in a
+summary line that vast.ai's log API cut off. Not looked into further.
+
+Caveats:
+
+- Perplexity protocols differ slightly: `ninfer-perplexity --context 4096 --stride 2048` scores every token with at least
+  2,048 tokens before it; `llama-perplexity -c 4096` scores the second half of each 4,096-token chunk. Same text, same
+  tokenizer (same base models). The direction (NInfer's NVFP4 a little worse than the Q4_K_XL GGUFs) is likely real; the
+  size is roughly 2 to 4%.
+- Peak VRAM and NInfer's startup context-capacity report were lost with the cut-off summary line.
+- Single runs, three decode samples each; acceptance and decode speed depend on the text.
+- RE practice tasks were not run (they need the app).
+
+**Verdict: go.** Prefill is 5 to 14 times faster on both models and decode is 2 to 2.6 times faster on Qwen4, which is past the
+1.5× bar on two models. Inkling's decode gain is small (1.2×). The quality cost is small but measurable, so the app should
+name the engine and weight format on these models (section 6), and the owner should decide if 2 to 4% higher perplexity is
+acceptable for the speed. Cost of the whole Phase 0, three rentals included: about $1.75.
 
 ## 3. How it fits the existing pieces
 
