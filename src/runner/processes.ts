@@ -99,6 +99,15 @@ export function aliveOf(all: Proc[], saved: Root[]): Root[] {
  * the command started has no command line to know it by, so without the command it is only reported, never ended.
  */
 export function remainsOf(all: Proc[], saved: Root[], programs: JobFile['programs']): { over: boolean; names: string[] } {
+  const { over, procs } = remainingProcs(all, saved, programs)
+  return { over, names: procs.map((p) => `${fileName(p.path) || 'a program'}, process ${p.pid}`) }
+}
+
+/** The file name of a program's path, such as "python.exe"; empty when Windows does not say. */
+export const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? ''
+
+/** What `remainsOf` names, as the programs themselves. */
+export function remainingProcs(all: Proc[], saved: Root[], programs: JobFile['programs']): { over: boolean; procs: Proc[] } {
   // (Windows tells its command line, and that is not the command's: another program)
   const told = saved.filter((r) => {
     const p = r.own ? findRoot(all, r) : null
@@ -106,8 +115,8 @@ export function remainsOf(all: Proc[], saved: Root[], programs: JobFile['program
   })
   const { end, unsure } = planEnd(all, told, programs)
   const more = all.filter((p) => p.marked && !end.includes(p) && !programs.some((j) => j.pid === p.pid))
-  const names = [...end, ...more].map((p) => `${p.path.split(/[\\/]/).pop() || 'a program'}, process ${p.pid}`)
-  return { over: !unsure && !names.length, names }
+  const procs = [...end, ...more]
+  return { over: !unsure && !procs.length, procs }
 }
 
 function membersOf(all: Proc[], roots: Root[]): { members: Map<number, Proc>; own: Set<number>; unsure: boolean } {

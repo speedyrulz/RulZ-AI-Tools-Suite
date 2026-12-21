@@ -94,6 +94,8 @@ export interface IpcInvoke {
   'startup:pending': () => OpenAppRequest[]
   'dialog:pickFolder': (opts: { title?: string; defaultPath?: string }) => string | null
   'shell:openExternal': (url: string) => void
+  /** Opens the Workflows window, or brings it forward. */
+  'workflows:open': () => void
   /** Whether a GitHub token is saved and working (never the token itself). */
   'github:tokenStatus': () => GitHubTokenStatus
   /** Checks the token with GitHub and saves it encrypted; null removes the saved one. Throws when it can't be used. */

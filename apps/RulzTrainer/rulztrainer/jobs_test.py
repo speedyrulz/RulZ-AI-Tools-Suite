@@ -248,8 +248,9 @@ class Test:
             name = f"{iid}.png"
             if iid not in job.finished:
                 job.place(name, folder.joinpath(*c["image"].split("/")))
+                scores = {k: float(c[k]) for k in ("face", "body", "combined") if c.get(k) is not None}
                 job.done(iid, name, save=save[c["contestant"]], strength=float(c["strength"]),
-                         prompt=prompts[c["prompt"]])
+                         prompt=prompts[c["prompt"]], **scores)
         w = r.get("winner")
         if not w or w.get("combined") is None:
             job.note("No reference photos were given, so the pictures are not scored and there is no best save.", "info")

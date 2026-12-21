@@ -27,6 +27,8 @@ export interface FlowOptions {
   installed(appId: string): InstalledInfo | null | undefined
   /** The app is being installed, updated or removed, or about to be. */
   isBusy(appId: string): boolean
+  /** The launcher is cleaning up or restoring the app's settings: no workflow may start meanwhile. */
+  isHeld?(appId: string): boolean
   /** Tests only. */
   findApp?(id: string): CatalogApp | undefined
   ask?(): Promise<RunnerInfo | 'unknown' | null>
@@ -206,6 +208,10 @@ export class Flow {
       if (this.held) return 'The launcher is being updated. Try again after that.'
       const changing = apps.filter((id) => this.o.isBusy(id))
       if (changing.length) return `Wait until ${changing.map((id) => this.nameOf(id)).join(' and ')} is installed, updated or removed, then try again.`
+      // (marked first, then asked: a Clean up or restore that takes its lock after this sees the mark in blocks(); a
+      // stop or close changes no app)
+      const ends = request.request === 'stop' || request.request === 'close'
+      if (!ends && apps.some((id) => this.o.isHeld?.(id))) return 'Wait until the launcher has finished cleaning up or restoring settings, then try again.'
       const before = await this.alive()
       if (before === 'unknown') return 'A workflow is running that does not answer. Try again in a moment.'
       if (before && !same(before.folder, folder)) return otherRuns(before)
@@ -276,7 +282,8 @@ export class Flow {
     realDisk.writeJson(join(this.o.userData, 'flow', 'apps.json'), { version: 1, apps })
   }
 
-  private async jobApp(id: string): Promise<Obj> {
+  /** How an app's job command is started (`dir`, `program`, `args`, `kinds`, `version`), or `{ problem }` with a sentence. */
+  async jobApp(id: string): Promise<Obj> {
     const app = (this.o.findApp ?? findApp)(id)
     const name = app?.name ?? id
     const { jobs } = app ?? {}

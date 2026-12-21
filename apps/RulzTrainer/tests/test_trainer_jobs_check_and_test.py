@@ -139,6 +139,26 @@ def lora_test_without_references(h):
 
 
 @scenario
+def lora_test_passes_the_scores(h):
+    """Each picture of a scored test reaches result.json with its Face, Body and Combined score."""
+    code, events, err = h.run("run", "lora-test", lora_request(h))
+    assert code == 0, (code, events, err)
+    items = h.result()["items"]
+    assert items and all(isinstance(i.get(k), float) for i in items for k in ("face", "body", "combined")), items
+    for i in items:
+        assert i["face"] == 40 + 10 * i["strength"] and i["body"] == 60 + 10 * i["strength"], i
+
+
+@scenario
+def lora_test_without_scores_has_none(h):
+    """A test with no reference photos has no scores: its pictures carry no face, body or combined field."""
+    code, events, err = h.run("run", "lora-test", lora_request(h, refs=False))
+    assert code == 0, (code, events, err)
+    items = h.result()["items"]
+    assert items and not any(k in i for i in items for k in ("face", "body", "combined")), items
+
+
+@scenario
 def lora_test_stop_and_resume(h):
     req = lora_request(h)
     p, n = h.start("run", "lora-test", req, env={"RTJ_FAKE_STEP": "0.4"})

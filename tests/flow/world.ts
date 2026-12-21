@@ -8,6 +8,7 @@ import type { JobEvent } from '@shared/flow/contract'
 import { knownEvent, readLine } from '@shared/flow/contract'
 import { newState, readState, readWorkflow, requestName, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
 import type { JobApp } from '../../src/runner/apps'
+import type { KeepAwake } from '../../src/runner/awake'
 import type { CommandEnd, CommandSpec, Running } from '../../src/runner/command'
 import { Engine, type EngineDeps } from '../../src/runner/engine'
 import type { Disk } from '../../src/runner/files'
@@ -94,6 +95,8 @@ export class World {
   ended: string[] = []
   /** The command ends with its runner, as Node does it on Windows. Without it, the command lives on and learns of it from its input. */
   together = false
+  /** The engine's keep-awake helper (src/runner/awake.ts); none when null. */
+  awake: KeepAwake | null = null
 
   // state.json and events.jsonl are written hundreds of times and read by nobody but the tests, so they stay in memory:
   // on the disk they would slow down every other test file.
@@ -276,7 +279,8 @@ export class World {
       cards: () => (dead ? never() : Promise.resolve(this.cards?.map((c) => ({ ...c })) ?? null)),
       freeDisk: () => (dead ? never() : Promise.resolve(this.diskFree)),
       hash: (file) => later('hash', () => createHash('sha256').update(readFileSync(file)).digest('hex')),
-      log: () => undefined
+      log: () => undefined,
+      ...(this.awake ? { awake: this.awake } : {})
     }
     let how: Ended['how'] | null = null
     let error: unknown = null
