@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import weakref
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -598,6 +599,48 @@ def audio_only_batch(batch) -> bool:
     """A batch of sound recordings (Item.audio_only: MiniMax H3): its video side is zeros and only the sound's loss
     trains. The bucket key keeps them apart from every other item, so a batch is all recordings or none."""
     return bool(batch) and all(getattr(it, "audio_only", False) for it in batch)
+
+
+# MiniMax H3's audio preservation pass (audio_preservation_weight): its clip is 56 frames (17n + 5, n = 3: 2.3 s, 17
+# latent frames, 93 audio latent frames per channel; musubi-tuner's default) on a zeros video side of 128 px, the size a
+# sound recording's has (h3/audio.py RECORDING_SIDE)
+AUDIO_KEEP_FRAMES = 56
+AUDIO_KEEP_SIDE = 128
+
+
+def audio_keep_due(cfg: TrainConfig, arch, batch, sound, step: int) -> bool:
+    """Does MiniMax H3's audio preservation pass follow this batch: audio_preservation_weight above 0, a batch without
+    sound (stills or silent clips, and a clip's sound left out at audio_loss_weight 0; never sound recordings) and a
+    step that audio_preservation_every picks?"""
+    if float(getattr(cfg, "audio_preservation_weight", 0.0) or 0.0) <= 0.0:
+        return False
+    if getattr(arch, "name", None) != "minimax_h3" or sound is not None or audio_only_batch(batch):
+        return False
+    return int(step) % max(1, int(getattr(cfg, "audio_preservation_every", 1) or 1)) == 0
+
+
+def audio_keep_inputs(seed: int, step: int, keys, latent_frames: int, rows: int, channels: int, side: int,
+                      arch) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The audio preservation pass's inputs for a batch of len(keys) items: (its video side [n, 24, T, s, s], a zeros
+    clip noised to sigma, bf16; made-up sound [n, rows, channels] noised to the audio's level at sigma, bf16; the video
+    sigmas [n]). The sound's clean rows and both noises are Gaussian and each item's level is a uniform base time on
+    the two schedulers' shifts (12 for the video, 3 for the audio), as musubi-tuner's pass draws them. They come from a
+    generator of their own, seeded by the run's seed, the step and the batch's items, so the run's random streams are
+    untouched and a resume or an out-of-memory retry draws the same."""
+    from .h3.model import SHIFT_VIDEO, shift_sigma
+
+    n = len(keys)
+    tag = f"{int(seed)}:{int(step)}:" + "|".join(str(k) for k in keys)
+    gen = torch.Generator().manual_seed(zlib.crc32(tag.encode("utf-8")) ^ 0x4A75D10)
+    clean = torch.randn(n, rows, channels, generator=gen)
+    a_noise = torch.randn(n, rows, channels, generator=gen)
+    cells = side // 16
+    v_noise = torch.randn(n, 24, int(latent_frames), cells, cells, generator=gen)
+    base = torch.rand(n, generator=gen).clamp(1e-4, 1.0 - 1e-4)
+    sigma = shift_sigma(base, SHIFT_VIDEO)
+    audio, _ = noise_audio(arch, sigma, clean, a_noise)
+    video = (sigma.view(-1, 1, 1, 1, 1) * v_noise).to(torch.bfloat16)  # (1 - s) * 0 + s * noise
+    return video, audio, sigma
 
 
 def noise_audio(arch, sigma: torch.Tensor, a_lat: torch.Tensor, a_noise: torch.Tensor):
@@ -1343,6 +1386,7 @@ class Trainer(RaceParallelMixin):
         self.look_outliers: set[str] = set()  # look_warmup: the look filter's outlier images (_look_outlier_images)
         self.isolation = None  # LoRA Isolation's subjects (isolation.py) when it is on
         self.dop_values: list[float] = []  # DOP losses since the last log line
+        self.audio_keep_values: list[float] = []  # audio preservation losses since the last log line (MiniMax H3)
         self.ft = None  # finetune.FineTuner while a full fine-tune runs
         self.block_swap = None  # blockswap.BlockSwap when block_swap is on
         self.act_offload: list = []  # actoffload.ActivationOffload per model copy when activation_offload is on
@@ -2369,6 +2413,8 @@ class Trainer(RaceParallelMixin):
             log.warning("checkpoint_save_attention is experimental: checkpointed blocks keep their "
                         "attention outputs, so the backward's recompute skips attention. Check the step time and peak "
                         "VRAM against a run without it")
+        if cfg.ffn_chunk_rows and self.arch.name in capabilities.FFN_CHUNK_FAMILIES:
+            self._setup_ffn_chunks(cfg)
         self._eva_start(cfg, items, injected, model)  # lora_init: eva (eva.py): before the optimizer and any compile
         if self.ft is not None:
             params, optimizer, scheduler = self._finetune_setup(cfg, items)
@@ -2851,6 +2897,8 @@ class Trainer(RaceParallelMixin):
                 if observe is not None:
                     observe(dop[3], hook=rmodel is model)
                 self._dop_pass(rmodel, rinj, rdev, latents, len(batch), dop, n_total, cfg)
+            if audio_keep_due(cfg, self.arch, batch, sound, cur_step):  # MiniMax H3: hold the sound it makes
+                self._audio_keep_pass(rmodel, rinj, rdev, batch, embeds, mask, cur_step, n_total, cfg)
             return result
 
         def work_list(entry):
@@ -3231,6 +3279,9 @@ class Trainer(RaceParallelMixin):
                 if self.dop_values:  # LoRA Isolation: the trigger-free passes since the last line
                     id_s += f" | dop {sum(self.dop_values) / len(self.dop_values):.4f}"
                     self.dop_values.clear()
+                if self.audio_keep_values:  # MiniMax H3's audio preservation passes since the last line
+                    id_s += f" | audio keep {sum(self.audio_keep_values) / len(self.audio_keep_values):.4f}"
+                    self.audio_keep_values.clear()
                 for key, label in (("attn", "trigger attention off the subject"), ("id", "identity alignment"),
                                    ("body", "body alignment")):
                     vals = self.align_values[key]
@@ -6821,8 +6872,32 @@ class Trainer(RaceParallelMixin):
         self.block_swap = BlockSwap(model, range(k), self.devices[0])
         model._rz_block_swap = self.block_swap  # set_extras_enabled resets its prefetch (rulztrainer.lora)
         log.info("Block swap: the frozen weights of blocks 0-%d (%d of %d) stay in RAM, %.1f GB pinned, and stream to "
-                 "%s as each block runs (prefetching the next; %.1f GB swapped)", k - 1, k, n,
-                 self.block_swap.pinned_bytes / 1e9, self.devices[0], self.block_swap.bytes / 1e9)
+                 "%s as each block runs (prefetching the next; %.1f GB swapped, %.1f GB of page-locked RAM taken)",
+                 k - 1, k, n, self.block_swap.pinned_bytes / 1e9, self.devices[0], self.block_swap.bytes / 1e9,
+                 self.block_swap.locked_bytes / 1e9)
+
+    def _setup_ffn_chunks(self, cfg) -> int:
+        """ffn_chunk_rows (MiniMax H3 family, h3/model.py MLP): the main blocks' feed-forward runs that many tokens at a
+        time, each piece recomputed in the backward. Not in block-swapped blocks: their weights go back to RAM as the
+        block's forward ends, and a piece's recompute runs later, in the block's backward. Returns the number of
+        blocks chunked per model copy."""
+        n_on = n_swapped = 0
+        for r, (m, _, _) in enumerate(self.replicas):
+            for blk in getattr(m, "blocks", ()):
+                mlp = getattr(blk, "mlp", None)
+                if not hasattr(mlp, "chunk_rows"):
+                    continue
+                if hasattr(blk, "_rz_swap_index"):
+                    mlp.chunk_rows = 0
+                    n_swapped += r == 0
+                else:
+                    mlp.chunk_rows = int(cfg.ffn_chunk_rows)
+                    n_on += r == 0
+        log.warning("ffn_chunk_rows is experimental: the feed-forward of %d main blocks runs %d tokens at a time and "
+                    "recomputes each piece in the backward%s (not in compiled blocks, nor while Keel's face gain or "
+                    "Hull's region gains are on). Check the step time and peak VRAM against a run without it", n_on,
+                    cfg.ffn_chunk_rows, f"; the {n_swapped} block-swapped blocks run it whole" if n_swapped else "")
+        return n_on
 
     def _fill_sample_trigger(self, cfg, items) -> None:
         """{trigger} in the sample prompts (sampleprompts.fill_trigger): the run's trigger word, else the first
@@ -7074,6 +7149,29 @@ class Trainer(RaceParallelMixin):
             loss = torch.nn.functional.mse_loss(pred, target)
         (loss * (cfg.dop_weight * len(sel) / max(1, n_batch) / n_total)).backward()
         self.dop_values.append(float(loss.detach()))
+
+    def _audio_keep_pass(self, rmodel, rinj, rdev, batch, embeds, mask, step: int, n_total: int, cfg) -> None:
+        """MiniMax H3's audio preservation (audio_preservation_weight; after AkaneTendo25's musubi-tuner, 28f905a). A
+        LoRA trained on pictures or silent clips never sees sound, yet every layer it changes also carries the audio
+        stream (H3 has no audio-only layers), so the sound the model makes with its videos can wear down. After such
+        a batch the model is given made-up sound at a random level on a short silent clip with the batch's captions
+        (audio_keep_inputs), and its audio prediction is held to the one it makes there with the LoRA at 0. Its video
+        side is never in the loss. Backpropagated here, weighted like the batch's own loss (1 / n_total)."""
+        n_frames = int(self.arch.latent_frames(AUDIO_KEEP_FRAMES))
+        rows = int(rmodel.audio_frames_for(n_frames)) * 2  # (AUDIO_CHANNELS: stereo rows, channel-major)
+        video, audio, sigma = audio_keep_inputs(cfg.seed, step, [getattr(it, "key", i) for i, it in enumerate(batch)],
+                                                n_frames, rows, int(rmodel.audio_channels), AUDIO_KEEP_SIDE, self.arch)
+        video, audio, t = video.to(rdev), audio.to(rdev), sigma.to(rdev) * 1000.0
+        lora_mod.set_multiplier(rinj, 0.0)
+        try:
+            with torch.no_grad():
+                target = rmodel(video, t, embeds, mask, audio_states=audio, return_audio=True)[1].float()
+        finally:  # an out-of-memory retry must not train with the LoRA switched off
+            lora_mod.set_multiplier(rinj, 1.0)
+        pred = rmodel(video, t, embeds, mask, audio_states=audio, return_audio=True)[1].float()
+        loss = torch.nn.functional.mse_loss(pred, target)
+        (loss * (float(cfg.audio_preservation_weight) / n_total)).backward()
+        self.audio_keep_values.append(float(loss.detach()))
 
     def _epoch_images(self, batcher) -> int:
         """Images in one epoch of an image queue (repeats counted)."""

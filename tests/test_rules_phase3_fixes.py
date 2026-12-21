@@ -19,7 +19,7 @@ from rulztrainer.config import ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, TrainConf
 DEFAULT_LIMITED = {"probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks",
                    "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant",
                    "mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff", "mgit_temperature",
-                   "mgit_temperature_end"}
+                   "mgit_temperature_end", "ffn_chunk_rows", "audio_preservation_weight", "audio_preservation_every"}
 FLAGS = ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")
 
 

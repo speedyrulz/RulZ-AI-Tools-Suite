@@ -588,6 +588,20 @@ def test_a_step_of_silent_recordings_alone_does_not_stop_the_run(rig, monkeypatc
     assert tr._silent_rec_warned and CALLS and not any(CALLS)  # the picture trained, no recording ran
 
 
+
+@pytest.mark.parametrize("weight, every", [(0.0, 1), (0.5, 1), (0.5, 2)])
+def test_audio_preservation_follows_silent_batches(rig, caplog, weight, every):
+    """audio_preservation_weight (test_h3_audio_keep.py has the pass itself): a run of pictures alone gets one more
+    forward with gradients after each batch on the steps picked, with made-up sound on a 56-frame clip, and logs it."""
+    cfg = rig(names=["a.png", "b.png"], steps=4, audio_preservation_weight=weight, audio_preservation_every=every)
+    with caplog.at_level(logging.INFO):
+        tr = run(cfg)
+    runs = sum(1 for step in range(1, 5) if weight > 0 and step % every == 0)
+    assert CALLS.count(True) == runs and CALLS.count(False) == 4  # the pass's forwards carry sound, the pictures' none
+    # the step line (step 1, then every 5th) reports the passes since the last one: step 1 has one at every=1 only
+    assert ("| audio keep " in caplog.text) == (weight > 0 and every == 1)
+    assert len(tr.audio_keep_values) == runs - (weight > 0 and every == 1)  # (the passes after step 1's line)
+
 def test_mixed_batches_of_two_and_recording_buckets(rig):
     pytest.importorskip("av")
     cfg = rig(["clip.mp4", "pic.png"], [("v1.wav", 0.5), ("v2.wav", 0.5)], sound=["clip"], batch_size=2, steps=4)
