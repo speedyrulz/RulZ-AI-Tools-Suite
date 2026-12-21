@@ -2785,7 +2785,8 @@ saved rates) carry over, the sign history and the sensitivity reference go, and 
 **The floor** (`automagic_min_lr`, also Keel's) is 2e-5 since 3.24.0; it was 1e-8. Trainers using ai-toolkit
 reported the adapted rate sinking to 1e-5 and below until learning stopped (its author confirmed it on MiniMax H3;
 users on Qwen-Image 2.1, FLUX.3 Klein, MOSS-Image, FIBO 2 and Ideogram 4), and fixed it with a floor of 2e-5 to 3e-5.
-A floor at or above `learning_rate` drops to a fifth of it, so a low start rate can still go down. When the rate sits
+The default floor at or above `learning_rate` drops to a fifth of it, so a low start rate can still go down; a floor
+you set yourself holds even then (the rate starts on it; since 4.164.0, before which it dropped to a fifth too). When the rate sits
 on its floor for 100 steps the log says so once: check the samples, and raise the floor or switch to `adamw` if
 learning has stalled. Set `automagic_min_lr: 1e-8` for the old behaviour (the Keel results in
 [docs/keel-test-results.md](docs/keel-test-results.md) were measured with it).
