@@ -8,6 +8,11 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.4.1**: Mixes and all-nvfp4 builds of SDXL models now load in ComfyUI. ComfyUI recognises a model by the width of
+  a few layers, and nvfp4 stores that width halved, so it answered "Could not detect model type". Those layers now stay
+  at int8 or bf16 (two kinds in SD and SDXL models, one in CogVideoX). An older `report.json` still works: open it on
+  **Mix** and save the recipe again, then build again. An old recipe that puts such a layer in nvfp4 is refused with a
+  message that names it.
 - **0.4.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no window by itself. Started the usual way, nothing changes.
 - **0.3.0** (launcher 1.47.0): **Job builder**, **Mix** and **Verify** pages, the tools of the old dashboard in the

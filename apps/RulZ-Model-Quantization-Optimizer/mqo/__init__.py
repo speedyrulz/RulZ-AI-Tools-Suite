@@ -5,5 +5,5 @@ Measures, layer by layer, what quantizing a ComfyUI diffusion model to ``int8_co
 file that ComfyUI's stock loader opens. See ``docs/CONTRACTS.md`` and ``docs/LAYOUT.md``.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 SCHEMA = "mqo/1"
