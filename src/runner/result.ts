@@ -29,7 +29,7 @@ export function readResult(out: string): JobResult | null {
 }
 
 /** The real place of a name inside `out`, or null when there is no such file or a link leads out of the folder. */
-function realFile(out: string, name: string): string | null {
+export function realFile(out: string, name: string): string | null {
   try {
     const root = realpathSync.native(out)
     const file = realpathSync.native(join(out, ...name.split('/')))

@@ -1,7 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 import type { CloudModelTag } from './cloud'
 import type { EngineBuildRecord } from './engineUpdate'
-import type { RemoteHost } from './remote'
+import type { NinferCapacity, RemoteHost } from './remote'
 import type { WebToolSettings } from './web'
 import type { PythonToolSettings } from './python'
 import type { RagSettings, RagSource } from './rag'
@@ -72,6 +72,15 @@ export interface LoadConfig {
   draftGpu: 'auto' | 'gpu' | 'cpu'
   /** Copy longer passages that already appeared in the chat (--spec-type ngram-suffix), also without a draft. Only builds of the fork have it. */
   ngramSuffix: boolean
+  /**
+   * Take the model's refusal direction out at run time (--decensor, fork only). 'auto' = the build works the map out from the
+   * loaded model on first load and keeps it; 'file' = use the map at `decensorFile`.
+   */
+  decensor: 'off' | 'auto' | 'file'
+  /** The refusal map (.gguf) used when `decensor` is 'file'. */
+  decensorFile: string | null
+  /** How much of the refusal direction is removed (--decensor-strength); 0.1 to 2.0, 1 = the build's default. */
+  decensorStrength: number
   draftCacheTypeK: KvCacheType
   draftCacheTypeV: KvCacheType
   seed: number | null
@@ -785,6 +794,8 @@ export interface ModelEntry {
   remoteArch?: { architecture: string; name?: string }
   /** A remote model that runs on NInfer instead of llama-server (docs/ninfer-rental-plan.md). */
   remoteEngine?: 'ninfer'
+  /** NInfer models: the room for context earlier loads reported, newest first. */
+  ninferCapacity?: NinferCapacity[]
   /** An OpenRouter model (docs/cloud-design.md): not a file, no load settings; never set together with `remote`. */
   cloud?: CloudModelTag
 }
@@ -928,6 +939,8 @@ export interface LoadedInstance {
   host?: RemoteHost
   /** Runs on NInfer instead of llama-server (a rental only): /props, /tokenize and the like are answered by the app. */
   remoteEngine?: 'ninfer'
+  /** NInfer: the tokens of context its memory holds (all conversations and the prefix cache), from /monitor/info; null = not read. */
+  tokenCapacity?: number | null
   /** The connection to the rental is being re-made; the model is still loaded. */
   reconnecting?: boolean
   /** A connected OpenRouter model: no process, no port (0), no GPU; requests go through InstanceManager.fetch. */
@@ -956,6 +969,7 @@ export interface EngineOptionSupport {
   moeCache: 'yes' | 'no' | 'unknown'
   moeCacheFile: 'yes' | 'no' | 'unknown'
   ngramSuffix: 'yes' | 'no' | 'unknown'
+  decensor: 'yes' | 'no' | 'unknown'
 }
 
 export interface InstanceErrorEvent {

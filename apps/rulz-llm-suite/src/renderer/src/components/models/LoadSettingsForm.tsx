@@ -9,9 +9,10 @@ import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
 import type { AppMode } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type ModelSampling, type ReasoningEffort, type SidecarFile } from '@shared/types'
 import { invoke } from '../../lib/api'
-import { moeCacheAdvice, moeCacheKeepState, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
+import { moeCacheAdvice, moeCacheKeepState, decensorState, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
 import { useEngineOptions } from '../../lib/useEngineOptions'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
+import { ninferArtifactOfEntry, ninferCapacityNote } from '../../lib/remote'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
@@ -57,6 +58,7 @@ export function LoadSettingsForm({
   const cache = moeCacheState(config, support)
   const cacheKeep = moeCacheKeepState(support)
   const ngram = ngramSuffixState(config, support)
+  const decensor = decensorState(config, support)
   const hardware = useModels((s) => s.hardware)
   const library = useModels((s) => s.models)
   const [advanced, setAdvanced] = useState(false)
@@ -68,7 +70,9 @@ export function LoadSettingsForm({
   const kvAll = (t: KvCacheType): boolean =>
     config.cacheTypeK === t && config.cacheTypeV === t && config.draftCacheTypeK === t && config.draftCacheTypeV === t
 
-  const maxCtx = model?.info?.contextLength ?? 131072
+  // A NInfer file has no GGUF metadata: its longest context comes from the app's own table.
+  const ninfer = ninferArtifactOfEntry(model)
+  const maxCtx = model?.info?.contextLength ?? ninfer?.maxContext ?? 131072
   const layers = model?.info?.blockCount ?? 0
   const gpus = engine?.devices.length
     ? engine.devices.map((d, i) => ({ index: i, name: d.name }))
@@ -83,12 +87,14 @@ export function LoadSettingsForm({
   // On a rental the cache is never used, whatever the settings hold.
   const cacheOn = config.moeCache && !remote
   const canDraft = model === null || !!model.draft || !!model.info?.mtpLayers || otherDrafts.length > 0
+  // NInfer on a rental: the room for context its last load with these memory settings reported.
+  const room = ninfer ? ninferCapacityNote(model?.ninferCapacity, config, ninfer) : null
 
   return (
     <div className="space-y-4">
       <Field
         label="Context length"
-        hint={model?.info?.contextLength ? `Model supports ${formatTokens(model.info.contextLength)} tokens` : undefined}
+        hint={model?.info?.contextLength || ninfer ? `Model supports ${formatTokens(maxCtx)} tokens` : undefined}
       >
         <div className="flex items-center gap-3">
           <Slider
@@ -118,6 +124,7 @@ export function LoadSettingsForm({
             </PresetChip>
           ))}
         </div>
+        {room && <p className={cn('text-[11px]', room.warn ? 'text-warn' : 'text-faint')}>{room.text}</p>}
       </Field>
 
       <Field label="GPU offload" hint={layers ? `${layers} layers` : undefined}>
@@ -421,6 +428,69 @@ export function LoadSettingsForm({
           )}
           {config.ngramSuffix && ngram.extraArg && (
             <p className="text-[11px] text-warn">The extra argument {ngram.extraArg} wins, so faster repeated text is not used.</p>
+          )}
+        </div>
+      )}
+
+      {!remote && (
+        <div className="space-y-2">
+          <Field
+            inline
+            label="Decensor"
+            hint="Removes the model's refusals at run time. The first load of a model takes longer while its map is worked out; the map is kept in %LOCALAPPDATA%\llama-decensor."
+          >
+            <Select
+              className="w-56"
+              value={config.decensor}
+              disabled={decensor.missing && config.decensor === 'off'}
+              onChange={(e) => set('decensor', e.target.value as LoadConfig['decensor'])}
+            >
+              <option value="off">Off</option>
+              <option value="auto">On (work out the map on first load)</option>
+              <option value="file">Use a map file</option>
+            </Select>
+          </Field>
+          {decensor.missing && (
+            <p className={cn('text-[11px]', config.decensor !== 'off' ? 'text-warn' : 'text-faint')}>
+              {NO_SUCH_OPTION}
+              {config.decensor !== 'off' && ' It is ignored.'}
+            </p>
+          )}
+          {config.decensor !== 'off' && decensor.extraArg && (
+            <p className="text-[11px] text-warn">The extra argument {decensor.extraArg} wins, so the decensor is not used.</p>
+          )}
+          {config.decensor === 'file' && (
+            <Field label="Map file" hint="A refusal map (.gguf) made for this model">
+              <div className="flex gap-1.5">
+                <Input value={config.decensorFile ?? ''} placeholder="None" onChange={(e) => set('decensorFile', e.target.value.trim() ? e.target.value : null)} />
+                <IconButton
+                  label="Browse"
+                  onClick={async () => {
+                    const p = await invoke('dialog:pickFile', {
+                      title: 'Choose a refusal map',
+                      filters: [{ name: 'Refusal maps', extensions: ['gguf'] }]
+                    })
+                    if (p) set('decensorFile', p)
+                  }}
+                >
+                  <FolderSearch size={15} />
+                </IconButton>
+              </div>
+            </Field>
+          )}
+          {config.decensor !== 'off' && (
+            <Field label="Strength" hint="1 removes the refusal direction as the map says; lower is gentler, higher goes further">
+              <div className="flex items-center gap-3">
+                <Slider value={config.decensorStrength} min={0.1} max={2} step={0.05} onChange={(v) => set('decensorStrength', Math.round(v * 100) / 100)} />
+                <NumberInput
+                  value={config.decensorStrength}
+                  min={0.1}
+                  max={2}
+                  step={0.05}
+                  onChange={(v) => set('decensorStrength', v === null ? 1 : Math.min(2, Math.max(0.1, Math.round(v * 100) / 100)))}
+                />
+              </div>
+            </Field>
           )}
         </div>
       )}

@@ -5,7 +5,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { cleanAccelerator } from '@shared/accelerator'
-import { findApp } from '@shared/catalog'
+import { CATALOG, findApp } from '@shared/catalog'
 import {
   cleanLaunchData,
   isSendData,
@@ -26,6 +26,7 @@ import { AppManager } from './apps'
 import { backgroundLockData, isBackgroundMode, sentInBackground, showAtStart } from './backgroundMode'
 import { checkToken, rateLimitStatus, setFetch, setToken, tokenState } from './github'
 import { Flow } from './flow'
+import { setUpWorkflows, type Workflows } from './flowWindow'
 import { GitHubTokenSettings, GitHubTokenStore } from './githubToken'
 import { createKeyStores } from './keys'
 import { broadcast, handle } from './ipc'
@@ -196,8 +197,11 @@ async function main(): Promise<void> {
     program: process.execPath,
     runner: join(__dirname, 'runner.js'),
     installed: (id) => store.getInstalled(id),
-    isBusy: (id) => apps.isBusy(id)
+    isBusy: (id) => apps.isBusy(id),
+    isHeld: (id) => apps.holdsWorkflows(id)
   })
+  /** The Workflows window and its pictures, IPC and notices (flowWindow.ts); made once the notifications are set up. */
+  let workflows: Workflows | null = null
   const apps = new AppManager({
     store,
     usage,
@@ -255,6 +259,8 @@ async function main(): Promise<void> {
   // screenshot URLs carry only keeps Chromium from showing an old picture; it isn't part of the file name.
   protocol.handle('rulz', (req) => {
     const url = new URL(req.url)
+    // rulz://flow/...: the pictures of a workflow's steps, for the Workflows window (flowFiles.ts findPicture).
+    if (url.host === 'flow') return workflows ? workflows.picture(req.url) : new Response('Not found', { status: 404 })
     let rel: string
     try {
       rel = decodeURIComponent(url.pathname).replace(/^\/+/, '')
@@ -416,6 +422,26 @@ async function main(): Promise<void> {
     trayOn: trayActive,
     warnIdle: () => store.getSettings().warnIdleRentals !== false
   })
+
+  // ---- The Workflows window (flowWindow.ts): opened from the launcher's Workflows button or a notice of a run ----
+  workflows = setUpWorkflows({
+    isDev,
+    userData,
+    documents: app.getPath('documents'),
+    flow,
+    jobApps: () => CATALOG.flatMap((a) => (a.jobs ? [{ id: a.id, name: a.name, kinds: a.jobs.kinds }] : [])),
+    installed: (id) => store.getInstalled(id),
+    isBusy: (id) => apps.isBusy(id),
+    launch: async (id) => {
+      await apps.launch(id)
+    },
+    notify: showNotification,
+    log
+  })
+  // A run that waits for the user, is done or failed is told while the launcher runs (a test run that writes nothing
+  // tells nothing).
+  if (sysMode !== 'off') workflows.startNotices()
+  handle('workflows:open', () => workflows?.open())
 
   // ---- Job notes: the apps leave a note when a long job ends; a notification and the news list follow (jobNews.ts) ----
   // The installed launcher on its normal profile reads the contract's folder. Any other run has a folder of its own
@@ -700,6 +726,7 @@ async function main(): Promise<void> {
     trash: (path) => shell.trashItem(path),
     open: (path) => shell.openPath(path),
     setLock: (on) => apps.setLock('cleanup', on),
+    workflowBlocks: (id) => flow.blocks(id),
     env: process.env,
     home: homedir(),
     emitRow: (row) => broadcast('maintenance:row', row),
@@ -727,6 +754,7 @@ async function main(): Promise<void> {
     anyBusy: () => apps.busyFor('settings'),
     setLock: (on) => apps.setLock('settings', on),
     holdLaunch: (ids) => apps.holdLaunch(ids),
+    workflowBlocks: (id) => flow.blocks(id),
     saveDialog: async (name) => {
       const r = await dialog.showSaveDialog(mainWindow!, {
         title: 'Save your settings',
@@ -931,6 +959,8 @@ async function main(): Promise<void> {
     // Closed for real (the tray off, or a real quit): the quick-launch box goes too, so no window keeps a launcher
     // without its main window running. In 'closed', not 'close': the question above may still keep the window.
     win.on('closed', () => quickBox.destroy())
+    // The Workflows window likewise (its runs go on: the runner is a program of its own).
+    win.on('closed', () => workflows?.close())
     // An open Send to question likewise. Its owner still counts as a window, so the quit does not come by itself.
     win.on('closed', () => {
       sendTo.close()
@@ -955,6 +985,7 @@ async function main(): Promise<void> {
   app.on('will-quit', () => {
     rentals.dispose()
     jobNews.dispose()
+    workflows?.dispose()
     sendTo.close()
     quickKey.stop()
     try {

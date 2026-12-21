@@ -85,7 +85,7 @@ those of the contract. The runner knows no workflow by heart: these eight steps 
 | `status` | `checking`, `working`, `waiting-for-you`, `paused`, `stopped`, `failed`, `done`, `closed` |
 | `wanted` | `null`, `pause`, `stop` or `close`: asked for and not yet reached |
 | `step` | The step it is at |
-| `steps` | For each step: `state`, `attempt`, `out`, `settings` (only when changed by a rerun), `startedAt`, `endedAt`, `progress`, `waitingFor`, `problems`, `error`, `verdict` |
+| `steps` | For each step: `state`, `attempt`, `out`, `settings` (only when changed by a rerun), `startedAt`, `endedAt`, `progress`, `waitingFor`, `problems`, `error`, `verdict`, and `unsure` (below) |
 | `corrections` | For a job step whose result the user looked at: `leaveOut` and `captions` |
 | `command` | The command that runs now: process id, start time, program. Saved right after its start, `null` only when it is certain that nothing of it runs any more. Until then `left` lists its known programs |
 | `anyway` | A `close` that ends the workflow also when that is not certain |
@@ -177,6 +177,15 @@ added up. Any problem: `failed` at that step, and nothing has run.
    one, and ends with 3. It gets the same time again.
 5. Not ended with 3: `failed`, "could not be stopped for certain", with what may still run. Never shown as stopped.
 
+**What may still run** is also saved as data on the step, for the window (from launcher 1.53.0 on):
+`unsure: { after, at, programs }`. `after` is `close` when a close was asked, else `stop`; `at` is when it was found;
+`programs` lists each program that may still run (at most 100): `pid`, `program` (its file name), `startedAt` when known, and
+`longJob`, true for a program named in `job.json`. The sentence in `error` stays as it was. `unsure` is removed when a later
+stop, close, resume or rerun of the step ends for certain, or begins the step again: only once the earlier try is known to have
+ended (its leftover command ended, and no long job of it is open) or its long job was taken up again. A resume that cannot even
+start the app leaves it as it is. `state.json` files without it are read as
+before; one with a damaged `unsure` is refused like any other damaged state.
+
 A stop that finds no running command but an open job starts at 4. When neither is left the step is stopped, and no app is started. `check` is ended at once: it changes nothing.
 
 **Ending a tree** (Stop, crash and leftover alike). The programs named in `job.json` are spared, with everything they started and
@@ -190,6 +199,23 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 (`actOnProcesses`), and the list is read again until none is left. If it cannot be read, nothing is ended and the stop is
 "not for certain".
 
+## Keeping the PC awake
+
+While a workflow's status is `checking` or `working`, the runner keeps Windows from going to sleep **by itself**. Closing the
+lid, the sleep button or Sleep in the Start menu still put the PC to sleep, and the screen may still turn off. It is one
+setting of the Workflows window, **Keep this PC awake**, on by default, saved as `keepAwake` in
+`<userData>/flow/settings.json`. The runner reads the file again at every change of the status, so a change applies from the
+next one.
+
+- The runner starts a hidden `powershell.exe -NoProfile -NonInteractive` (no console window, working folder
+  `<userData>/flow`) that calls `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` and then waits on its input.
+  When the input ends it takes the request back and ends.
+- The runner lets go at every other status and when it ends, by closing that input. Since the runner holds the input, the
+  request also ends with the runner however that ends. A helper still there 5 seconds later is ended by id, start time and
+  program together, as any other program; never by its id alone.
+- A helper that cannot be started is one line in `runner.log`, never a failed run. One that ended by itself is started again
+  at the next change of the status.
+
 ## The launcher
 
 - Closing or quitting the launcher does not touch the runner.
@@ -202,16 +228,22 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 - A request counts as taken only when the runner that answers works on that very folder. Otherwise it is removed again, and the
   user is told why.
 - A setup program run by hand stops the runner, since it is the same program. The run then shows as interrupted.
+- **Clean up, the restore and undo of settings, and Stop** (from launcher 1.53.0 on) leave alone an app that a running
+  workflow uses, and name the workflow. Clean up asks right before each folder it moves (the pip cache is no app's); the
+  restore and its undo ask for each app, whatever the owner said about closing it; Stop asks before it ends anything. An app
+  also counts as used while the Workflows window asks it for its saved choices (`options`), and while a program listed in
+  `unsure` of one of the last 20 runs is still there (the same process id, start time and file name; never the id alone; when
+  the programs cannot be listed, the app counts as used). The other way round, no workflow starts or goes on while Clean up,
+  a restore or a Stop of one of its apps is at work. A stop or close still can, when it goes to the runner already at work on
+  that workflow; one that would have to start a runner waits like anything else.
+- **Notices.** While the launcher runs (normally in the tray), a Windows notification says when a workflow waits for the user,
+  is done or failed: once for each such change. A click opens the Workflows window. Nothing that was so before the launcher
+  started is announced.
 
 ## Not in stage 1
 
 - **vast.ai.** A step with `"place": "vast"` is refused at the start. `rental-end`, the spending limit and `spend.jsonl` are
   stage 5. A test makes sure that nothing in `src/runner/` can rent, stop or delete a machine.
-- **The launcher's Clean up, its restore of settings and its Stop button** do not know a running workflow yet. They only matter
-  once an app has a job command: stage 2 adds that.
-- **Notices** ("finished", "waits for you") come with the window, in stage 3.
-- **Keeping the PC awake.** Neither the runner nor any app prevents sleep today. Decided on 2026-12-21: stage 3 keeps the PC
-  awake while a workflow works, with a switch to turn that off.
 
 ## Tests
 

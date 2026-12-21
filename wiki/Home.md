@@ -5,13 +5,15 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.52.0**. More groundwork for workflows: four apps can now do their workflow step without a window. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
+**Latest version: 1.53.0**. A first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
 put them back on this PC or another one.
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.53.0**: [Workflows (preview)](Workflows), behind a setting: one workflow collects pictures, prepares and captions
+  them, trains a LoRA and tests it, on this PC. Not yet tried with real models.
 - **1.52.0**: the Image Crawler, Image Preparer, Training Captioner and RulZ AI Trainer can each do their workflow step
   without a window. There is nothing new to see or use yet.
 - **1.51.0**: groundwork for workflows, which will run several apps one after the other. There is nothing new to see or

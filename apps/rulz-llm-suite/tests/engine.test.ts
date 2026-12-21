@@ -6,7 +6,7 @@ import { parseLoadConfig } from '../src/main/settings/schema'
 import { parseDevices, parseVersion } from '../src/main/engine/engine'
 import { parseNvidiaSmi } from '../src/main/engine/hardware'
 import { describeExitCode, describeLoadLog, splitArgs } from '../src/main/engine/process'
-import { LogLineSplitter, nextProgress, progressFromDots } from '../src/main/engine/progress'
+import { creepProgress, creeps, LogLineSplitter, nextProgress, progressFromDots } from '../src/main/engine/progress'
 import { estimateMemory, gpuShares, kvCacheBytes } from '../src/main/models/estimate'
 import { parseTensorSplit, rebalanceSplit } from '../src/shared/split'
 import { draftFiles, resolveDraft } from '../src/shared/draft'
@@ -332,6 +332,73 @@ describe('load progress', () => {
     expect(progressFromDots(100)).toBeCloseTo(0.85)
     expect(nextProgress({ progress: 0.5, stage: 'x' }, 'llama_context: n_ctx = 8192')).toEqual({ progress: 0.86, stage: 'Allocating context' })
     expect(nextProgress({ progress: 0.9, stage: 'x' }, 'load_tensors: foo').progress).toBe(0.9)
+  })
+
+  it("follows ninfer-serve's start log (a Qwen4 load on a rented RTX 5090, plan section 5.4)", () => {
+    const log = [
+      '2026-12-21 16:54:05.860  INFO  starting engine',
+      '2026-12-21 16:54:06.619  INFO  loading weights | 20.2 GiB',
+      '2026-12-21 16:54:09.000  INFO    loading weights 45.0% | 9.1 GiB/20.2 GiB | 3.5 GiB/s | ETA 3.2s',
+      '2026-12-21 16:54:12.389  INFO  weights ready | 20.2 GiB | 5.8s | 3.50 GiB/s',
+      '2026-12-21 16:54:32.515  INFO  CUDA graph memory calibrated | 2.0s',
+      '2026-12-21 16:54:32.519  INFO  initializing runtime',
+      '2026-12-21 16:54:32.520  INFO  pinning host context | 8.56 GiB',
+      '2026-12-21 16:54:33.835  INFO  host context pinned | 8.56 GiB | 1.3s',
+      '2026-12-21 16:54:33.882  INFO  runtime initialized | 1.4s',
+      '2026-12-21 16:54:33.893  INFO  calibrating speculative execution',
+      '2026-12-21 16:54:34.069  INFO  speculative execution calibrated | 177 ms',
+      '2026-12-21 16:54:34.070  INFO  engine ready | Qwen4-35B-A3B | total 28.2s | weights 20.2 GiB | CUDA sync spin',
+      '2026-12-21 16:54:34.070  INFO  context | device 9.57 GiB across 1 rank | host 8.56 GiB | KV ~507,904 tokens | ~62.0 x 8192-token contexts',
+      '2026-12-21 16:54:34.083  INFO  listening on http://127.0.0.1:28198 | model qwen4 | auth disabled'
+    ]
+    const seen: [number, string][] = []
+    let p = { progress: 0, stage: 'Starting' }
+    for (const line of log) {
+      const next = nextProgress(p, line)
+      if (next !== p) seen.push([Math.round(next.progress * 1000) / 1000, next.stage])
+      p = next
+    }
+    expect(seen).toEqual([
+      [0.03, 'Starting NInfer'],
+      [0.05, 'Loading weights'],
+      [0.163, 'Loading weights'],
+      [0.3, 'Preparing the GPU'],
+      [0.82, 'Preparing the GPU'],
+      [0.85, 'Starting the runtime'],
+      [0.87, 'Reserving host memory'],
+      [0.92, 'Starting the runtime'],
+      [0.94, 'Calibrating the draft'],
+      [0.97, 'Starting server'],
+      [0.98, 'Starting server']
+    ])
+    // A rank or attempt prefix (several GPUs, a retried start) still counts; the same words outside a NInfer line do not.
+    expect(nextProgress({ progress: 0, stage: 'x' }, '2026-12-21 16:54:06.619  INFO  [rank 0/node 0] [attempt 2] loading weights | 20.2 GiB').stage).toBe('Loading weights')
+    expect(nextProgress({ progress: 0, stage: 'x' }, 'srv  load_model: loading weights from file').progress).toBe(0)
+    // Never backwards: a weights percentage after the weights are ready is ignored.
+    expect(nextProgress({ progress: 0.3, stage: 'Preparing the GPU' }, '2026-12-21 16:54:09.000  INFO    loading weights 90.0% | x')).toEqual({ progress: 0.3, stage: 'Preparing the GPU' })
+  })
+
+  it("creeps through NInfer's silent stages without reaching the next stage (the 0.95.0 rental test, plan section 5.8)", () => {
+    const gpu = { progress: 0.3, stage: 'Preparing the GPU' }
+    expect(creeps(gpu)).toBe(true)
+    expect(creepProgress(gpu, 0)).toBe(0.3)
+    // The 21 s of GPU setup the rental measured end near 0.72, below CUDA graphs' 0.82; it never passes 0.8.
+    expect(creepProgress(gpu, 21_000)).toBeGreaterThan(0.7)
+    expect(creepProgress(gpu, 21_000)).toBeLessThan(0.75)
+    expect(creepProgress(gpu, 600_000)).toBeLessThanOrEqual(0.8)
+    // Each later moment shows more.
+    const steps = [1, 2, 5, 10, 20, 40].map((s) => creepProgress(gpu, s * 1000))
+    expect([...steps].sort((a, b) => a - b)).toEqual(steps)
+    expect(new Set(steps).size).toBe(steps.length)
+    // Weights without percentage lines (6.5 s) stay below weights ready (0.30); host memory below runtime initialized (0.92).
+    expect(creepProgress({ progress: 0.05, stage: 'Loading weights' }, 6_500)).toBeGreaterThan(0.2)
+    expect(creepProgress({ progress: 0.05, stage: 'Loading weights' }, 600_000)).toBeLessThan(0.3)
+    expect(creepProgress({ progress: 0.87, stage: 'Reserving host memory' }, 600_000)).toBeLessThan(0.92)
+    // llama.cpp's stages and NInfer's quick ones do not creep, nor does a percentage the weights line gave.
+    for (const p of [{ progress: 0.1, stage: 'Loading weights' }, { progress: 0.86, stage: 'Allocating context' }, { progress: 0.82, stage: 'Preparing the GPU' }, { progress: 0.163, stage: 'Loading weights' }]) {
+      expect(creeps(p)).toBe(false)
+      expect(creepProgress(p, 30_000)).toBe(p.progress)
+    }
   })
 })
 

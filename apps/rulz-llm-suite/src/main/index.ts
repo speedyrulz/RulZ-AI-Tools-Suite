@@ -330,6 +330,7 @@ async function main(): Promise<void> {
     },
     loadOn: (host, modelId, config) => instances.load(modelId, config, host),
     isLoaded: (modelId) => instances.list().some((i) => i.modelId === modelId),
+    isLoadedOn: (rentalId) => instances.list().some((i) => i.host?.rentalId === rentalId),
     // Read when a load is asked for (gateIpc is made further down): a rental load follows instances:load's rule.
     guardLoad: (owner, gateToken, run) => gateIpc.guardLoad(owner, gateToken, false, run),
     forgetDefaults: (modelId) => forgetModel(modelId),
@@ -396,7 +397,8 @@ async function main(): Promise<void> {
     pidFile: join(userData, 'running-pids.json'),
     onChange: (list) => broadcast('instances:changed', list),
     onError: (e) => broadcast('instances:error', e),
-    onGone: (id) => chat.forget(id)
+    onGone: (id) => chat.forget(id),
+    onNinferCapacity: (report) => void remote.recordCapacity(report)
   })
   await instances.cleanupOrphans()
   // After the orphans are gone, so nothing writes there any more; every load waits for it.
@@ -786,7 +788,12 @@ async function main(): Promise<void> {
   })
 
   // ---- IPC ----
-  handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
+  handle('app:info', () => ({
+    version: app.getVersion(),
+    userData,
+    platform: process.platform,
+    decensorDir: process.env.LLAMA_DECENSOR_CACHE?.trim() || join(process.env.LOCALAPPDATA || join(homedir(), '.cache'), 'llama-decensor')
+  }))
   // The pairing code never goes to the window (only phone:pairing carries it); phone access is switched by phone:*.
   handle('settings:get', () => settingsForRenderer(settings.get()))
   handle('settings:update', async (patch) => {

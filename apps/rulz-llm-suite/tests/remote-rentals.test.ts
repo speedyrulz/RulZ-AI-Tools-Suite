@@ -923,7 +923,7 @@ describe('money: only four methods bill', () => {
     const h = new Harness()
     const table = remoteHandlers(h.m)
     expect(Object.keys(table)).toEqual(expect.arrayContaining(['remote:rent', 'remote:start', 'remote:stop', 'remote:destroy']))
-    for (const gone of ['remote:load', 'remote:estimate', 'remote:saveModel', 'remote:deleteModel']) expect(table).not.toHaveProperty(gone)
+    for (const gone of ['remote:load', 'remote:estimate', 'remote:saveModel', 'remote:deleteModel', 'remote:ninferQuality']) expect(table).not.toHaveProperty(gone)
     // The read channels cannot bill.
     for (const ch of ['remote:state', 'remote:refresh', 'remote:instances', 'remote:log'] as const) {
       await (table[ch] as (...a: unknown[]) => unknown)(1)

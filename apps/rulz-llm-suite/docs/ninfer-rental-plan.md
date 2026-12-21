@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are being built (section 5.7). Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are in 0.93.0 (section 5.7) and 0.95.0 (section 5.8, with the load stages and the room for context left over from steps 3 and 4). Upstream was checked again on 2026-12-21 (section 7): the pin is still current. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -66,7 +66,7 @@ the GPU. Settings, as close as the engines allow:
 | Decode, 1 request (range) | 129–201 | 103–153 | | 277–322 | 136–181 | |
 | Decode, 4 at once (total tokens/s) | 361 | failed* | | 670 | 255 | 2.6× |
 | Draft tokens accepted / drafted | 32% | 23% | | 34% | 16% | |
-| Perplexity, PG-19 800 KB, 4K window | 7.007 | 6.854 | +2.2% | 9.123 | 8.784 | +3.9% |
+| Perplexity, PG-19 500 KB (streams 00 and 01), 4K window | 7.007 | 6.854 | +2.2% | 9.123 | 8.784 | +3.9% |
 | Start to first answer, from log times (warm-up included) | under 18 s | about 21 s | | about 22 s | about 12 s | |
 
 \* llama.cpp's four Inkling requests at once all returned at once without tokens (0.4 s); the error text was in a
@@ -303,7 +303,7 @@ Multi-part artifacts and the 3.7 items come after.
   NInfer's `listening on http://...` line, never reads NInfer's log as llama.cpp's (no "this llama.cpp build does not support
   the model type" message), and says `ninfer-serve` in its messages. `/props` does not exist there, so the context size and
   vision flag stay unknown after a load until step 4.
-- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is), and everything of section 3.5.
+- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is; done in 0.95.0, section 5.8), and everything of section 3.5.
 - Tests: `tests/remote-ninfer.test.ts` (arguments, the pin), `tests/remote-scripts.test.ts` (the install script in real bash:
   install, glibc too old, no ninfer-serve, wrong digest), `tests/remote-server.test.ts` (start through the launcher, the
   release lookup), `tests/remote-rentals.test.ts` (setup installs the NInfer build).
@@ -371,7 +371,7 @@ Read against NInfer's source at the pinned commit, then run on a rental (5.6).
   20.2 GiB for Qwen4); with 512 MiB headroom it is checked against the free memory of GPU 0 (NInfer uses one GPU).
   Refused on an attached instance, a warning on an app rental, as for llama-server models.
 - **Not done:** the cloud gateway row of 3.5 (it serves OpenRouter models only, never a rental); the token capacity
-  from NInfer's log is shown in the log as it is, not kept per model and GPU; the 3.7 items (section 5.7).
+  from NInfer's log is shown in the log as it is, not kept per model and GPU (done in 0.95.0, section 5.8); the 3.7 items (section 5.7).
 - Tests: `tests/remote-ninfer-api.test.ts`, the NInfer parts of `tests/instances-remote.test.ts`,
   `tests/request-fixes.test.ts` and `tests/remote-server.test.ts`.
 
@@ -416,7 +416,7 @@ Everything else in the table above gave the same answers. Cost: two rentals of a
 - **Request log:** NInfer's `timings` use llama-server's names, so prompt and completion tokens and speed were already
   read. Now `cache_n`, `draft_n` and `draft_n_accepted` are kept too (for llama-server models that draft as well), and
   the `x-request-id` NInfer sends on OpenAI paths is shown as the server's id.
-- **Not done:** the `ninfer-perplexity` button; it needs a rental to test, with the owner's go-ahead.
+- **Not done in 0.93.0:** the `ninfer-perplexity` button; it is in 0.95.0 (section 5.8).
 
 On a rented RTX 5090 (vast.ai, California, driver 610.57.04, 2026-12-21), the 131072-context load with the draft
 (`--spec dflash2 --draft-tokens 7`) and the app's `InstanceManager`, `UsageReader`, `requestIdOf` and
@@ -438,12 +438,105 @@ The Anthropic stream first read 6 prompt tokens: NInfer, like Anthropic, leaves 
 cache: 65% of 7,505 prompt tokens reused (since it loaded)". The draft pays off on counting (97%) and much less on
 free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08.
 
+### 5.8 Load stages, room for context and the quality check (0.95.0)
+
+- **Load stages** (left out of step 3): `nextProgress` (`src/main/engine/progress.ts`) also reads ninfer-serve's start
+  log, the phases of `src/product/logging/startup_log.cpp` at the pin: starting engine, loading weights (and its
+  periodic `loading weights NN.N%` lines, which a non-interactive log gets for longer loads), weights ready, the CUDA
+  graph phases, initializing runtime, pinning host context, runtime initialized, calibrating speculative execution,
+  engine ready, listening. The values follow the times of the 5.4 rental: weights 0.05 to 0.30, the silent GPU setup
+  after them (about 20 s) up to 0.82, the rest to 0.98. A `[rank r/node n]` or `[attempt n]` prefix still counts. Before
+  this the bar did not move from the start note to ready.
+- **Room for context** (left out of step 4): ninfer-serve's `/monitor/info` has
+  `model.context_token_capacity_estimate` (the `KV ~507,904 tokens` of the start log) and `model.kv_cache`, so
+  `readNinferProps` reads them at ready instead of parsing the log. The instance gets `tokenCapacity`, the rental card
+  shows "Room for about 507,904 tokens of context (3.9 × its 131,072-token context)", and `onNinferCapacity` keeps a
+  record on the model (`RemoteModelDef.ninferCapacity`, by `RemoteModelStore.addCapacity`): GPU (the rental's vast.ai
+  name), KV type, vision, draft and parallel requests are the key, the newest record per key, at most 12. A save of the
+  model keeps them while the file is the same, and never takes them from the window. The load settings form shows the
+  record that matches its settings under **Context length**, and warns when context × parallel is more than the room.
+- **Quality check**: **Check quality** on the rental card (a set-up NInfer model, nothing loaded on that rental) calls
+  `remote:ninferQuality`. `ninferQualityScript` downloads PG-19 streams 00 and 01 of NInfer's own corpus at the pinned
+  commit from raw.githubusercontent.com once (502,369 bytes, checked against its sha256, kept in `$R/quality`), refuses
+  while one of our servers is alive, runs `ninfer-perplexity <model> --text ... --context 4096 --stride 2048
+  --kv-dtype fp8` under a 20-minute limit and reads the `overall` row of its summary. That is exactly Phase 0's text
+  and settings, so the card compares the score with 9.123 (and the GGUF's 8.784): within 2% reads as expected, more
+  than 2% higher as "the file or the NInfer build may not be the one measured". The last check per GPU is kept on the
+  model (`ninferQuality`). The rental counts as in use while it runs, and no load starts there meanwhile.
+- Correction: Phase 0's text was PG-19 streams 00 and 01 whole (`head -c 500000` of a 253,868-byte file), 502 KB, not
+  800 KB; the table in 2.1 now says so.
+- Tests: `tests/engine.test.ts` (the stages, on the 5.4 log), `tests/remote-ninfer-api.test.ts` (`/monitor/info`),
+  `tests/instances-remote.test.ts` (the report at ready), `tests/remote-models.test.ts` (records kept, cleaned and
+  ordered), `tests/remote-scripts.test.ts` (the check in real bash: download once, digest, busy GPU, a failing run),
+  `tests/renderer-remote.test.ts` (the words and the 2% rule).
+- **Rental test (2026-12-21, one RTX 5090, about 7 minutes, about $0.09)**: the app's own scripts and code from
+  this pull request on a real instance, then destroyed.
+  - Quality check: the text came from GitHub and matched its digest. `ninfer-perplexity` scored 130,872 tokens in 39 s
+    (8,519 tok/s) with perplexity **9.1215**. A second run with the text cached took 30 s and gave 9.1307, so runs vary
+    by about 0.1%. Phase 0's figure was 9.1234. All three are well inside the 2% rule, and the card reads "as
+    expected". The real summary has one `custom` domain row and the `overall` row the script reads. With a model
+    loaded, the check refused with exit 64 as planned.
+  - Load stages, on the real start log through `nextProgress`: starting engine 0.03 at 0 s, loading weights 0.05 at
+    1.1 s, weights ready 0.30 at 7.6 s, CUDA graph memory calibrated 0.82 at 29.0 s, runtime and host memory 0.85 to
+    0.87, runtime initialized 0.92 at 34.2 s, draft calibration 0.94, engine ready 0.97 and listening 0.98 at 34.5 s.
+    This short load printed no `loading weights NN%` lines, so the bar held at 0.05 for the 6.5 s of weights and at
+    0.30 for the 21 s of silent GPU setup.
+  - Fixed after the test: on those silent stages the bar now creeps (`creepProgress` in `progress.ts`, a 500 ms timer
+    in `InstanceManager` while the model loads). It eases toward 0.28 from 0.05 (weights, 4 s scale), toward 0.80 from
+    0.30 (GPU setup, 12 s scale, about 0.72 after the measured 21 s) and toward 0.91 from 0.87 (host memory, 3 s
+    scale). It never reaches the next stage's value, so the next log line still moves it forward. Stages that a
+    percentage line or llama.cpp set do not creep.
+  - Room for context, through `InstanceManager`: `/monitor/info` gave 510,634 tokens (fp8, vision, draft, 1
+    conversation, `--max-context 8192`). The report reached `onNinferCapacity`, and the card line read "Room for about
+    510,634 tokens of context (62.3 × its 8,192-token context)". The 5.4 rental, at 131,072, had 507,904, so the
+    figure moves a little with the maximum context. The record keeps `maxContext` for that reason, and the form's note
+    stays approximate ("about").
+
 ## 6. Risks
 
 - **A young project with one main author.** Flags, the artifact format and the HTTP surface may change. Mitigation: the
-  pin, and an args/endpoint check in the install step that fails loudly with the NInfer version.
+  pin, and an args/endpoint check in the install step that fails loudly with the NInfer version. Section 7 lists what
+  the coming `refactor/architecture-v2` branch would break.
 - **Driver availability.** CUDA 13.1 needs a recent driver; fewer vast hosts qualify. The rent dialog shows the count.
 - **Quality differs from the GGUF** because the quantization differs. Phase 0 checks it; the model's name in the app
   says NInfer and the weight format so results are not mixed up with the GGUF.
 - **Fewer controls.** No layer offload, no LoRA, no custom tensor overrides. A model that does not fit on one 5090
   simply cannot load; the dialog says so instead of offering partial offload.
+
+## 7. Upstream check (2026-12-21)
+
+**`master` is unchanged since the pin.** It is still `06013e6` (2026-12-16). The Qwen4-35B-A3B artifact on Hugging Face
+is unchanged too (same size and sha256, container v3), and it is still the file the model card recommends. Nothing to
+update.
+
+**A breaking rewrite is in progress on `refactor/architecture-v2`.** It is 422 commits ahead of `master` (about 5,100
+files changed), worked on daily, and not merged. If it lands, almost every place the app touches NInfer changes:
+
+| What the app uses | Pinned build (`06013e6`) | `refactor/architecture-v2` |
+| --- | --- | --- |
+| Start flags | `--max-concurrency`, `--kv-dtype`, `--model-id`, `--spec dflash2`, `--no-vision`, model path as a plain argument | `--max-batch`, `--kv-quant`, `--model`, `--speculative none\|mtp\|dflash` (plus `--proposal-head`, `--spec-adaptive`), `--vision 0\|1`, `--artifact` |
+| Vision and settings check (3.4, 5.3) | `/monitor/info`, `configuration["model.vision"]` | `/v1/system/info` |
+| Token counting (3.5) | `/v1/messages/count_tokens` | no such route found; only `/v1/responses/input_tokens` |
+| Rental-card counters (5.7) | `ninfer_spec_decode_draft_tokens_total`, `..._accepted_tokens_total`, `ninfer_prompt_tokens_cached_total` | `ninfer_speculative_drafts_proposed_total`, `..._accepted_total`, `ninfer_prompt_tokens_computed_total`, `..._reused_total` |
+| Request-log draft counts (5.7) | `timings.draft_n` / `draft_n_accepted` | `draft_n_accepted` no longer appears |
+
+The pin keeps the app safe: the app installs its own build of the pinned commit (step 1), never upstream's latest. Moving to v2 once it
+reaches `master` is a real step of its own: a new flag builder, a new readiness/vision check, the new metric names,
+another way to count tokens, then the Phase 0 benchmark again on a rental. Until then, leave the pin where it is.
+
+**Smaller findings from the model cards:**
+
+- **Optional n-gram override tables** (Q8 20.35 GiB, BF16 38.15 GiB more download) improve perplexity by under 0.1% by
+  the card's own figures. Not worth offering.
+- **The 28 GB RAM minimum for a rental is enough.** NInfer keeps a 10.7 GiB table in system RAM plus an 8 GiB reserve;
+  both test rentals had over 100 GB.
+- **The draft length already adapts** to low acceptance in the pinned build, so a "turn the draft off" hint for
+  low-acceptance work would help less than it looked in 3.7.
+- **The author's figures agree with ours:** about 1,290 tok/s for one request on structured output and 55-57% draft
+  acceptance on code edits (section 5.7 saw 57% over a mixed set).
+
+**A possible second model.** The `neroued` account has nine NInfer models. Phase 0 measured only Qwen4-35B-A3B and
+Inkling-2-Mini. The next candidate is Qwen3.8-27B NVFP4 (22.09 GiB, `Qwen3_5ForCausalLM`, MTP3 / DFlash2): the author
+reports about 74 tok/s for one request without a draft and 160-230 tok/s with MTP3. llama.cpp can also draft for this
+model, so only a Phase 0-style rental comparing the two (about 20 minutes on an RTX 5090, about $0.25) can show whether
+it is worth adding. GLM-5.3-Flash and Qwen3.8-Flash-Next need more than one RTX 5090 and stay out of scope.
