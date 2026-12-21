@@ -100,9 +100,9 @@ Each stage is shipped by itself and useful by itself.
 
 Stages 2 and 3 can run side by side after stage 1.
 
-Stage 3 also needs a control that the drawings do not have: **Close anyway**, for a workflow of which it is not certain that all has
-ended. Without it such a workflow keeps every other one from starting. The owner approves its drawing first: it is screen 8
-of the workflow drawings, drawn on 2026-12-21.
+Stage 3 also needs a control that the first seven drawings did not have: **Close anyway**, for a workflow of which it is not certain that all has
+ended. Without it such a workflow keeps every other one from starting. Its drawing is screen 8 of the workflow drawings
+(`workflow-screens/8-Close.png`), approved by the owner on 2026-12-21.
 
 ## Decisions
 
