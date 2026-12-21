@@ -625,6 +625,11 @@ and datasets can be uploaded on the Dataset tab.
 python -m rulztrainer.train --config configs/example.yaml --set steps=1000 --set job_name=cat_lora
 ```
 
+A config file can be saved in any encoding an editor uses (since 4.156.0, as Fizgig reads its prompt files): UTF-8
+with or without a byte-order mark, UTF-16 (Notepad's "Unicode", PowerShell's `>` and `Set-Content`) or the Windows
+ANSI code page. Before, the last two stopped with a `UnicodeDecodeError` when the file held a letter outside ASCII
+(`café`). When a newer version adds the missing options to an older file, the file keeps its own encoding.
+
 `python -m rulztrainer.checkrun` queues short runs of the features that have not run on a real model yet and reports
 which passed: see [Check run](#check-run-the-untested-features-on-a-real-model-rulztrainercheckrun).
 
