@@ -185,6 +185,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.52.0 | More groundwork for **workflows**: the launcher now knows which apps can do a workflow step without their window (Image Crawler 1.17.0, Image Preparer 0.12.0, Training Captioner 2.7.0 and RulZ AI Trainer 4.157.0 or newer). **There is nothing new to see or use yet**: the screens come in a later version. |
 | 1.51.0 | Groundwork for **workflows**, which will run several apps one after the other, such as collecting pictures, captioning them and training on them. This version adds the program that will run the steps in the background, also while the launcher is closed. **There is nothing new to see or use yet**: no app has workflow steps so far, and the screens come in a later version. |
 | 1.50.0 | RulZ Workflow to Bucket Helper 0.2.0 runs on Windows instead of inside WSL: setup makes its Python environment in the app folder and needs Python 3.10 or newer, and the Maintenance check looks at that environment instead of asking WSL. See [Workflow to Bucket](Workflow-to-Bucket). |
 | 1.49.0 | **RulZ Studio is now RulZ Render**, and its phone app RulZ Render for Android. Update it like any other app: its shortcuts and the entry in Windows' installed apps get the new name, and your settings and pictures stay. An older launcher does not offer RulZ Render 0.15.0: update the launcher first. |
