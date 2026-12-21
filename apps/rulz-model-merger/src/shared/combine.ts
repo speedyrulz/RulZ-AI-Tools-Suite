@@ -151,6 +151,13 @@ export function combineNonFiniteWarning(n: CombineNonFinite): string {
   return `Fine-tune ${n.tune} (${n.file}) has ${count} whose values are all not numbers (NaN or infinity): ${shown}${more}. ${n.layers.length === 1 ? 'It was' : 'They were'} taken as no change for that fine-tune, so the result has the base model's values there for its share.`
 }
 
+/** What the plan did with the text encoder of a checkpoint when the recipe asked to combine it. */
+export interface CombineTextEncoder {
+  result: 'combined' | 'kept'
+  /** Why the base model's text encoder was kept whole (the first tensor that decided it); null when combined. */
+  reason: string | null
+}
+
 export interface CombineOutput {
   /** Final Windows path in <models>\<diffusion_models|checkpoints>\merged\ (the field keeps its old name). */
   wslPath: string
@@ -170,6 +177,9 @@ export interface CombineOutput {
   /** Layers of fine-tunes that held no numbers at all and were taken as no change (a warning). Missing in jobs of
    *  versions before it was kept, and when there were none. */
   nonFinite?: CombineNonFinite[]
+  /** What was done with the text encoder when the recipe asked to combine it. Missing in jobs of versions before it was kept,
+   *  and when the recipe did not ask for it (a diffusion model, or "keep the base model's"). */
+  textEncoder?: CombineTextEncoder
 }
 
 export interface CombineJob {
@@ -197,4 +207,6 @@ export interface CombineRecord {
   /** Only in <file>.recipe.json, and only when there were any: layers of fine-tunes that held no numbers at all and were
    *  taken as no change. The record in the model's own metadata is written before any layer is read, so it cannot say. */
   nonFinite?: CombineNonFinite[]
+  /** Only in <file>.recipe.json: what the plan did with the text encoder when the recipe asked to combine it. */
+  textEncoder?: CombineTextEncoder
 }

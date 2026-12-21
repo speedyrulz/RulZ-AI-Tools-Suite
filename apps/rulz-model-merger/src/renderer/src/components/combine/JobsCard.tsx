@@ -76,7 +76,7 @@ function JobRow({ job, now }: { job: CombineJob; now: number }) {
   const active = combineJobIsActive(job.status)
   const frac = combineFraction(job)
   const count = combineProgressCount(job)
-  const summary = combineRecipeSummary(job.recipe)
+  const summary = combineRecipeSummary(job.recipe, job.output)
 
   return (
     <li className="rounded-lg border border-border bg-panel-2 p-4">

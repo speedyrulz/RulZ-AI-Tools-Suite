@@ -305,6 +305,25 @@ describe('names and summaries', () => {
     expect(combineRecipeSummary(recipe({ kind: 'checkpoint', textEncoder: 'a' }))).toContain("text encoder kept from the base model")
     expect(combineRecipeSummary(recipe({ kind: 'checkpoint' }))).toContain('text encoder combined too')
   })
+  it('says what the plan did with the text encoder when combining it was asked, and keeps the old wording without it', () => {
+    const r = recipe({ kind: 'checkpoint' })
+    const kept = { textEncoder: { result: 'kept' as const, reason: 'x.position_ids is stored as F16 in the base model and as I64 in fine-tune 1' } }
+    expect(combineRecipeSummary(r, kept)).toContain('text encoder kept from the base model (x.position_ids is stored as F16 in the base model and as I64 in fine-tune 1)')
+    expect(combineRecipeSummary(r, kept)).not.toContain('combined too')
+    expect(combineRecipeSummary(r, { textEncoder: { result: 'kept', reason: null } })).toMatch(/text encoder kept from the base model$/)
+    expect(combineRecipeSummary(r, { textEncoder: { result: 'combined', reason: null } })).toContain('text encoder combined too')
+    // An entry of an older version has no such field.
+    expect(combineRecipeSummary(r, {})).toContain('text encoder combined too')
+    expect(combineRecipeSummary(r, null)).toContain('text encoder combined too')
+    // The recipe's own choice to keep the base model's is not "although asked".
+    expect(combineRecipeSummary(recipe({ kind: 'checkpoint', textEncoder: 'a' }), kept)).toMatch(/text encoder kept from the base model$/)
+    expect(combineRecipeSummary(recipe(), kept)).toBe(combineRecipeSummary(recipe()))
+  })
+  it('the history entry shows it too', () => {
+    const j = job('c9', 'done', 5, { recipe: recipe({ kind: 'checkpoint' }), output: output({ textEncoder: { result: 'kept', reason: 'why' } }) })
+    expect(entrySummary({ kind: 'combine', job: j })).toContain('text encoder kept from the base model (why)')
+    expect(entrySummary({ kind: 'combine', job: { ...j, output: output() } })).toContain('text encoder combined too')
+  })
   it('does not throw on a damaged recipe', () => {
     for (const bad of [null, undefined, 5, {}, { tunes: 'x' }, { tunes: [null, 3, {}] }, { method: 'dare', seed: 'a', drop: null }]) {
       expect(() => combineRecipeSummary(bad as never)).not.toThrow()

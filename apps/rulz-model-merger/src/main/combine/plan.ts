@@ -33,7 +33,25 @@ export type TextEncoderPlan =
   | { use: 'none' }
   | { use: 'combine' }
   /** It should be combined but cannot be: by whom (0 = base model, 1.. = fine-tune) and why. */
-  | { use: 'kept'; because: Array<{ file: number; why: 'missing' | 'otherShape' | 'packed' }> }
+  | { use: 'kept'; because: TextEncoderReason[] }
+
+/** One file that keeps the text encoder from being combined: the first tensor that decided it, and what is wrong with it. */
+export interface TextEncoderReason {
+  file: number
+  why: 'missing' | 'otherShape' | 'packed'
+  /** The key of that tensor in the base model. */
+  tensor: string
+  /** A plain phrase, e.g. "x.position_ids is stored as F16 in the base model and as I64 in fine-tune 1". */
+  detail: string
+}
+
+/** All the reasons in one text; '' when the text encoder is not kept. */
+export function textEncoderReason(te: TextEncoderPlan): string {
+  return te.use === 'kept' ? te.because.map((b) => b.detail).join('; ') : ''
+}
+
+const who = (file: number): string => (file === 0 ? 'the base model' : `fine-tune ${file}`)
+const shapeText = (s: number[]): string => `[${s.join(', ')}]`
 
 export interface CombinePlan {
   tensors: PlanTensor[]
@@ -108,17 +126,29 @@ export function planCombine(kind: MergeSourceKind, textEncoder: 'combine' | 'a',
   const textKeys = kind === 'checkpoint' && textEncoder === 'combine' ? order.filter(([key, t]) => isTextEncoder(key) && !nameOfKey.has(key) && typeOf(key, t) !== 'other') : []
   if (textKeys.length) {
     const because: Extract<TextEncoderPlan, { use: 'kept' }>['because'] = []
-    if (textKeys.some(([key, t]) => typeOf(key, t) === 'packed')) because.push({ file: 0, why: 'packed' })
+    const firstPacked = textKeys.find(([key, t]) => typeOf(key, t) === 'packed')
+    if (firstPacked) {
+      const [key, t] = firstPacked
+      because.push({ file: 0, why: 'packed', tensor: key, detail: `${key} is stored as ${t.dtype} in the base model, which cannot be combined` })
+    }
     tunes.forEach((h, i) => {
-      const some = (is: (key: string, t: SafetensorsTensor) => boolean): boolean => textKeys.some(([key, t]) => is(key, t))
-      const why = some((key) => !h.tensors[key])
-        ? 'missing'
-        : some((key, t) => !sameShape(t, h.tensors[key]))
-          ? 'otherShape'
-          : some((key) => typeOf(key, h.tensors[key]) !== 'combine')
-            ? 'packed'
-            : null
-      if (why) because.push({ file: i + 1, why })
+      const file = i + 1
+      const missing = textKeys.find(([key]) => !h.tensors[key])
+      if (missing) {
+        because.push({ file, why: 'missing', tensor: missing[0], detail: `${missing[0]} is missing in ${who(file)}` })
+        return
+      }
+      const other = textKeys.find(([key, t]) => !sameShape(t, h.tensors[key]))
+      if (other) {
+        const [key, t] = other
+        because.push({ file, why: 'otherShape', tensor: key, detail: `${key} has the shape ${shapeText(t.shape)} in the base model and ${shapeText(h.tensors[key].shape)} in ${who(file)}` })
+        return
+      }
+      const type = textKeys.find(([key]) => typeOf(key, h.tensors[key]) !== 'combine')
+      if (type) {
+        const [key, t] = type
+        because.push({ file, why: 'packed', tensor: key, detail: `${key} is stored as ${t.dtype} in the base model and as ${h.tensors[key].dtype} in ${who(file)}` })
+      }
     })
     out.textEncoder = because.length ? { use: 'kept', because } : { use: 'combine' }
   }

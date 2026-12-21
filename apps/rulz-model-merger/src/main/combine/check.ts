@@ -16,7 +16,7 @@ import {
 import type { ModelFileInfo } from '@shared/merge'
 import { comparePair, formatName } from '../merge/inspect'
 import type { SafetensorsHeader } from '../models/safetensors'
-import { planCombine, type CombinePlan } from './plan'
+import { planCombine, textEncoderReason, type CombinePlan } from './plan'
 
 const GIB = 1024 ** 3
 const MIB = 1024 ** 2
@@ -129,9 +129,8 @@ export function checkCombine(input: {
     })
     if (plan.layers === 0 && problems.length === 0) problems.push('The base model has no layers that can be combined.')
     if (plan.textEncoder.use === 'kept') {
-      const why = { missing: 'does not have the same text encoder', otherShape: 'has a text encoder of another size', packed: 'has a text encoder that is not bf16, fp16 or fp32' }
-      const parts = plan.textEncoder.because.map((b) => `${fileName(b.file)} ${why[b.why]}`)
-      warnings.push(`${upper(parts.join(', and '))}. The text encoder is not combined; the base model's is kept.`)
+      // The reason starts with a layer name, which keeps its own spelling (not capitalized).
+      warnings.push(`Text encoder: ${textEncoderReason(plan.textEncoder)}. The whole text encoder is not combined; the base model's is kept.`)
     }
   }
   if (req.kind === 'checkpoint') warnings.push("The VAE is not combined; the base model's is kept.")

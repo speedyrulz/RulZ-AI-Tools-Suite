@@ -13,7 +13,7 @@ import { CTRL_C_EXIT, FakeHostFactory } from './fixtures/fakeHosted'
 import { makeModelsTree } from './fixtures/modelsTree'
 
 const GIB = 1024 ** 3
-const tree = makeModelsTree(['diffusion_models/base.safetensors', 'diffusion_models/sub/one.safetensors', 'diffusion_models/two.safetensors'])
+const tree = makeModelsTree(['diffusion_models/base.safetensors', 'diffusion_models/sub/one.safetensors', 'diffusion_models/two.safetensors', 'checkpoints/base.safetensors', 'checkpoints/sub/one.safetensors', 'checkpoints/two.safetensors'])
 const MODELS = tree.models
 const JOB = win32.join(tree.staging, 'job1')
 const OUT = win32.join(JOB, 'my model.safetensors')
@@ -356,6 +356,60 @@ describe('a run', () => {
     expect(JSON.parse(job.metadata.rulz_model_merger).nonFinite).toBeUndefined()
     const { nonFinite: _, ...rest } = sidecar
     expect(rest).toEqual(JSON.parse(job.metadata.rulz_model_merger))
+  })
+
+  describe('the text encoder of a checkpoint', () => {
+    const POS = 'conditioner.embedders.0.transformer.text_model.embeddings.position_ids'
+    const checkpointHeader = (sha: string, positionIds: 'F16' | 'I64'): SafetensorsHeader => ({
+      tensors: {
+        'model.diffusion_model.x.weight': { dtype: 'BF16', shape: [20, 30], offsets: [0, 1200] },
+        [POS]: { dtype: positionIds, shape: [1, 77], offsets: [1200, 1200 + 77 * (positionIds === 'F16' ? 2 : 8)] }
+      },
+      metadata: { format: 'pt' },
+      headerBytes: 10,
+      fileBytes: 2000,
+      headerSha256: sha
+    })
+    const asked = (positionIds: (path: string) => 'F16' | 'I64'): Fake =>
+      setup({ readHeader: async (p) => checkpointHeader(`sha:${p}`, positionIds(p)) })
+    const finish = async (f: Fake, over: Partial<CombineRecipe>): Promise<CombineJob> => {
+      await start(f, { kind: 'checkpoint', ...over })
+      await computed(f, { ...summary, single: 0, copied: 1, kinds: 'c-' })
+      await checked(f)
+      return f.svc.jobs()[0]
+    }
+    const sidecarOf = (f: Fake): Record<string, unknown> => JSON.parse(f.written.get(`${OUT}.recipe.json`) as string)
+
+    it('records that the base model\'s was kept although combining was asked, and why', async () => {
+      const f = asked((p) => (p.includes('two') ? 'I64' : 'F16'))
+      const j = await finish(f, {})
+      expect([j.status, j.error]).toEqual(['done', null])
+      const reason = `${POS} is stored as F16 in the base model and as I64 in fine-tune 2`
+      expect(j.output?.textEncoder).toEqual({ result: 'kept', reason })
+      expect(sidecarOf(f).textEncoder).toEqual({ result: 'kept', reason })
+      // Like the layers without numbers, only the recipe file says it; the record inside the model does not.
+      const job = JSON.parse(f.written.get(win32.join(JOB, 'job.json')) as string)
+      expect(JSON.parse(job.metadata.rulz_model_merger).textEncoder).toBeUndefined()
+    })
+
+    it('records that it was combined', async () => {
+      const f = asked(() => 'F16')
+      const j = await finish(f, {})
+      expect(j.output?.textEncoder).toEqual({ result: 'combined', reason: null })
+      expect(sidecarOf(f).textEncoder).toEqual({ result: 'combined', reason: null })
+    })
+
+    it('records nothing when the recipe keeps the base model\'s, and for a diffusion model', async () => {
+      const f = asked(() => 'F16')
+      const j = await finish(f, { textEncoder: 'a' })
+      expect(j.output).not.toHaveProperty('textEncoder')
+      expect(sidecarOf(f)).not.toHaveProperty('textEncoder')
+      const g = setup()
+      await start(g)
+      await computed(g)
+      await checked(g)
+      expect(g.svc.jobs()[0].output).not.toHaveProperty('textEncoder')
+    })
   })
 
   const failed = async (f: Fake, text: string): Promise<void> => {

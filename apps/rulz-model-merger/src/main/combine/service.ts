@@ -19,7 +19,8 @@ import {
   type CombineJob,
   type CombineNonFinite,
   type CombineRecipe,
-  type CombineRecord
+  type CombineRecord,
+  type CombineTextEncoder
 } from '@shared/combine'
 import type { OwnServerSettings } from '@shared/types'
 import { minKnown } from '../extract/scripts'
@@ -38,7 +39,7 @@ import { rmdirWithRetry } from '../win/retry'
 import { freeMemoryBytes, freeSpaceBytes } from '../win/system'
 import { checkCombine, isDrop, isKeep, isSeed, type CombineSource } from './check'
 import pythonScript from './combine_models.py?raw'
-import type { CombinePlan } from './plan'
+import { textEncoderReason, type CombinePlan } from './plan'
 import { buildCombineSpec, combineMetadata, parseCombineLine, type CombineSummary } from './scripts'
 import type { CombineVerifyRequest } from './verify'
 import type { CombineWorkerMessage } from './worker'
@@ -309,6 +310,13 @@ export class CombineService extends EventEmitter {
       await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(jobDir)
       ownsDir = true
       const sha = headers.map((h) => h.headerSha256)
+      // What the plan did with the text encoder, only when the recipe asked to combine it.
+      const textEncoder: CombineTextEncoder | null =
+        plan.textEncoder.use === 'combine'
+          ? { result: 'combined', reason: null }
+          : plan.textEncoder.use === 'kept'
+            ? { result: 'kept', reason: textEncoderReason(plan.textEncoder) }
+            : null
       const record: CombineRecord = {
         app: 'RulZ Model Merger',
         appVersion: this.d.appVersion,
@@ -371,7 +379,7 @@ export class CombineService extends EventEmitter {
       this.setStatus(job, 'saving')
       // The record in the model's metadata was written before any layer was read; the recipe file also lists the layers that
       // held no numbers.
-      const sidecar: CombineRecord = nonFinite.length ? { ...record, nonFinite } : record
+      const sidecar: CombineRecord = { ...record, ...(nonFinite.length ? { nonFinite } : {}), ...(textEncoder ? { textEncoder } : {}) }
       await write(`${outPath}.recipe.json`, `${JSON.stringify(sidecar, null, 2)}\n`)
       const modelsDir = win32.join(a.modelsAbs, subfolderOf(recipe.kind))
       const moved = await (this.d.moveFile ?? moveNoOverwrite)(outPath, win32.join(modelsDir, COMBINE_SUBFOLDER))
@@ -390,7 +398,8 @@ export class CombineService extends EventEmitter {
         copied: summary.copied,
         verify: { ok: true, message: [message, moved.sourceKept, moved.leftover, sidecarKeptNote(moved), leftNote].filter(Boolean).join(' ') },
         sidecarPath: moved.sidecar,
-        ...(nonFinite.length ? { nonFinite } : {})
+        ...(nonFinite.length ? { nonFinite } : {}),
+        ...(textEncoder ? { textEncoder } : {})
       }
       this.end(job, 'done', null)
     } catch (e) {

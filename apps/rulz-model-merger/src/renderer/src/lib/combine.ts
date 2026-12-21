@@ -295,7 +295,7 @@ export function combineProgressCount(job: Pick<CombineJob, 'status' | 'progress'
 }
 
 /** "TIES of tune-a × 1, tune-b × 0.8 on base, keep 20%": what was combined, on which base model, and the method's setting. */
-export function combineRecipeSummary(r: CombineRecipe): string {
+export function combineRecipeSummary(r: CombineRecipe, output?: Pick<CombineOutput, 'textEncoder'> | null): string {
   if (!r || typeof r !== 'object') return ''
   const weight = (w: unknown): string => String(Math.round((typeof w === 'number' && Number.isFinite(w) ? w : 0) * 1000) / 1000)
   const tunes = tunesOf(r)
@@ -304,7 +304,11 @@ export function combineRecipeSummary(r: CombineRecipe): string {
   const share = (v: unknown): string => percentText(typeof v === 'number' ? v : 0)
   const method = r.method === 'dare' ? `DARE of ${tunes} on ${stem(r.a)}, drop ${share(r.drop)}, seed ${typeof r.seed === 'number' ? r.seed : 0}` : `TIES of ${tunes} on ${stem(r.a)}, keep ${share(r.keep)}`
   if (r.kind !== 'checkpoint') return method
-  return `${method}, checkpoint, ${r.textEncoder === 'a' ? 'text encoder kept from the base model' : 'text encoder combined too'}`
+  if (r.textEncoder === 'a') return `${method}, checkpoint, text encoder kept from the base model`
+  // The plan can keep the base model's text encoder although combining it was asked: the finished job says so.
+  const te = output?.textEncoder
+  if (te?.result === 'kept') return `${method}, checkpoint, text encoder kept from the base model${typeof te.reason === 'string' && te.reason ? ` (${te.reason})` : ''}`
+  return `${method}, checkpoint, text encoder combined too`
 }
 
 export interface CombineCount {

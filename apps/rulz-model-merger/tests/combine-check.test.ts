@@ -101,9 +101,32 @@ describe('the plan', () => {
     const other = checkpoint({ [text]: ['F16', [8, 4]] })
     const packed = checkpoint({ [text]: ['F8_E4M3', [6, 4]] })
     const p = planCombine('checkpoint', 'combine', checkpoint(), [without(checkpoint(), text), other, packed])
-    expect(p.textEncoder).toEqual({ use: 'kept', because: [{ file: 1, why: 'missing' }, { file: 2, why: 'otherShape' }, { file: 3, why: 'packed' }] })
+    expect(p.textEncoder).toEqual({
+      use: 'kept',
+      because: [
+        { file: 1, why: 'missing', tensor: text, detail: `${text} is missing in fine-tune 1` },
+        { file: 2, why: 'otherShape', tensor: text, detail: `${text} has the shape [6, 4] in the base model and [8, 4] in fine-tune 2` },
+        { file: 3, why: 'packed', tensor: text, detail: `${text} is stored as F16 in the base model and as F8_E4M3 in fine-tune 3` }
+      ]
+    })
     expect(combined(p)).toEqual(['model.diffusion_model.x.weight'])
-    expect(planCombine('checkpoint', 'combine', packed, [checkpoint(), checkpoint()]).textEncoder).toEqual({ use: 'kept', because: [{ file: 0, why: 'packed' }] })
+    expect(planCombine('checkpoint', 'combine', packed, [checkpoint(), checkpoint()]).textEncoder).toEqual({
+      use: 'kept',
+      because: [{ file: 0, why: 'packed', tensor: text, detail: `${text} is stored as F8_E4M3 in the base model, which cannot be combined` }]
+    })
+  })
+  it('names the tensor and the types when a whole-number tensor is stored as a float in the base model (position_ids)', () => {
+    const pos = 'conditioner.embedders.0.transformer.position_ids'
+    const base = checkpoint({ [pos]: ['F16', [1, 77]] })
+    const tune = checkpoint()
+    const p = planCombine('checkpoint', 'combine', base, [tune, checkpoint({ [pos]: ['F16', [1, 77]] })])
+    // The decision is the same as before: the whole text encoder is kept, no text layer is combined.
+    expect(p.textEncoder).toEqual({ use: 'kept', because: [{ file: 1, why: 'packed', tensor: pos, detail: `${pos} is stored as F16 in the base model and as I64 in fine-tune 1` }] })
+    expect(combined(p)).toEqual(['model.diffusion_model.x.weight'])
+    const c = check({ kind: 'checkpoint' }, { a: base, tunes: [tune, base] })
+    const warning = c.warnings.find((w) => w.toLowerCase().includes(pos)) as string
+    expect(warning).toBe(`Text encoder: ${pos} is stored as F16 in the base model and as I64 in fine-tune 1. The whole text encoder is not combined; the base model's is kept.`)
+    expect(warning).not.toContain('not bf16')
   })
   it("the image encoder of a video checkpoint is not a text encoder", () => {
     const image = 'conditioner.embedders.0.open_clip.model.visual.proj.weight'
@@ -204,7 +227,7 @@ describe('the check', () => {
     expect(check({ kind: 'checkpoint' }, { a: cp(), tunes: [cp(), cp()] }).warnings).toEqual(["The VAE is not combined; the base model's is kept."])
     const r = check({ kind: 'checkpoint' }, { a: cp(), tunes: [cp(), without(cp(), 'cond_stage_model.t.weight')] })
     expect(r.problems).toEqual([])
-    expect(r.warnings[0]).toBe("Fine-tune 2 does not have the same text encoder. The text encoder is not combined; the base model's is kept.")
+    expect(r.warnings[0]).toBe("Text encoder: cond_stage_model.t.weight is missing in fine-tune 2. The whole text encoder is not combined; the base model's is kept.")
   })
 
   it('disk and memory; unknown numbers never block', () => {

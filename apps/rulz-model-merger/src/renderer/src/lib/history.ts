@@ -179,7 +179,7 @@ export function entrySummary(e: HistoryEntry): string {
     if (e.kind === 'merge') return mergeRecipeSummary(e.job.recipe)
     if (e.kind === 'loraMerge') return loraRecipeSummary(e.job.recipe)
     if (e.kind === 'extract') return extractRecipeSummary(e.job.recipe)
-    if (e.kind === 'combine') return combineRecipeSummary(e.job.recipe)
+    if (e.kind === 'combine') return combineRecipeSummary(e.job.recipe, e.job.output)
     if (e.kind === 'quantize') return quantEntrySummary(e.job)
     if (e.kind === 'quantMeasure') return measureEntrySummary(e.job)
     if (e.kind === 'quantVerify') return verifyEntrySummary(e.job)
