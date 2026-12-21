@@ -13,6 +13,7 @@ import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
 import type { PdfReader } from '../pdf/reader'
 import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
+import { fitNinferRequest } from '../remote/ninferApi'
 import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
@@ -820,6 +821,16 @@ export class ApiServer {
       if (json && inst.config.sampling.override && SAMPLING_PATHS.has(path)) {
         json = overrideSampling(json, inst.config.sampling)
         rewritten = true
+      }
+      // NInfer refuses sampling values outside its ranges and samplers it does not have; NinferApi fits the request
+      // anyway, this only puts what it changes into the request log.
+      if (json && inst.remoteEngine === 'ninfer' && method === 'POST') {
+        const fitted = fitNinferRequest(path, json)
+        if (fitted) {
+          json = fitted.json
+          rewritten = true
+          for (const line of fitted.notes) note(line)
+        }
       }
       if (json && path === '/v1/chat/completions' && !model.cloud) {
         const fixed = withThinkingOffEffort(json)

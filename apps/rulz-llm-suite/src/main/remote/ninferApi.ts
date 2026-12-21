@@ -1,7 +1,8 @@
 // What the app asks of a model server that ninfer-serve does not have (docs/ninfer-rental-plan.md, section 3.5).
 // llama-server's /props, /tokenize and the other llama-only endpoints are answered here, before the tunnel: /props from
 // what the load read, /tokenize with NInfer's own counter (POST /v1/messages/count_tokens), and the rest with a 404 that
-// says why. Everything else goes to ninfer-serve as it is.
+// says why. Generation requests are fitted to NInfer's sampling ranges (fitNinferRequest); everything else goes to
+// ninfer-serve as it is.
 
 import type { LoadedInstance } from '@shared/types'
 
@@ -97,6 +98,62 @@ export async function countTokens(base: string, body: Record<string, unknown>, f
   }
 }
 
+/** Paths whose request NInfer samples from: their sampling values must be in its ranges (fitNinferRequest). */
+const GENERATION_PATHS = new Set(['/v1/chat/completions', '/v1/responses', '/v1/messages'])
+
+const clamp = (v: unknown, lo: number, hi: number): unknown => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : v)
+
+/**
+ * A generation request made to fit what NInfer takes, which answers anything outside with 400 and so fails the whole
+ * request. llama-server takes far more: the app's default top_k of 40 alone failed every chat on NInfer. Values out of
+ * range are moved to the nearest one NInfer takes (top_k 1..20, 0 = NInfer's 20; temperature 0..2, 0..1 for Anthropic
+ * requests; top_p and min_p 0..1; penalties -2..2). What it has no sampler for is left out: logit_bias (the app's
+ * avoided words), token probabilities, stop strings past the fourth. Returns the request and a line for each change,
+ * or null when it fits as it is. The request given is not changed.
+ */
+export function fitNinferRequest(path: string, json: Record<string, unknown>): { json: Record<string, unknown>; notes: string[] } | null {
+  if (!GENERATION_PATHS.has(path)) return null
+  const out: Record<string, unknown> = { ...json }
+  const notes: string[] = []
+  const fit = (key: string, lo: number, hi: number): void => {
+    if (!(key in out)) return
+    const v = clamp(out[key], lo, hi)
+    if (v !== out[key]) {
+      notes.push(`${key} ${String(out[key])} sent as ${String(v)} (NInfer takes ${lo} to ${hi})`)
+      out[key] = v
+    }
+  }
+  const anthropic = path === '/v1/messages'
+  if (typeof out.top_k === 'number' && out.top_k < 0) {
+    // llama.cpp's "no limit"; NInfer's widest is 20, which 0 asks for.
+    notes.push(`top_k ${out.top_k} sent as 0 (NInfer's widest, 20)`)
+    out.top_k = 0
+  }
+  fit('top_k', 0, 20)
+  fit('temperature', 0, anthropic ? 1 : 2)
+  fit('top_p', 0, 1)
+  if (!anthropic) {
+    fit('min_p', 0, 1)
+    fit('presence_penalty', -2, 2)
+    fit('frequency_penalty', -2, 2)
+    const bias = out.logit_bias
+    if (bias !== undefined && bias !== null && !(typeof bias === 'object' && !Array.isArray(bias) && Object.values(bias).every((b) => b === 0))) {
+      delete out.logit_bias
+      notes.push('logit_bias left out (NInfer has no such sampler; avoided words do not apply)')
+    }
+    if (out.logprobs === true || (typeof out.top_logprobs === 'number' && out.top_logprobs !== 0)) {
+      delete out.logprobs
+      delete out.top_logprobs
+      notes.push('token probabilities left out (NInfer does not give them)')
+    }
+    if (Array.isArray(out.stop) && out.stop.length > 4) {
+      out.stop = out.stop.slice(0, 4)
+      notes.push(`stop strings past the fourth left out (NInfer takes 4)`)
+    }
+  }
+  return notes.length ? { json: out, notes } : null
+}
+
 /** The text used to measure the template's share of a one-message count: a single token in any tokenizer worth the name. */
 const PROBE = 'x'
 
@@ -121,6 +178,16 @@ export class NinferApi {
     if (method === 'GET' && bare === '/props') return json(this.props(instance))
     if (method === 'POST' && bare === '/tokenize') return this.tokenize(instance, base, init)
     if (LLAMA_ONLY.has(bare)) return ninferMissing(bare)
+    if (method === 'POST' && GENERATION_PATHS.has(bare) && typeof init?.body === 'string') {
+      let json: unknown
+      try {
+        json = JSON.parse(init.body)
+      } catch {
+        json = null
+      }
+      const fitted = json && typeof json === 'object' && !Array.isArray(json) ? fitNinferRequest(bare, json as Record<string, unknown>) : null
+      if (fitted) return this.fetchFn(`${base}${path}`, { ...init, body: JSON.stringify(fitted.json) })
+    }
     return this.fetchFn(`${base}${path}`, init)
   }
 

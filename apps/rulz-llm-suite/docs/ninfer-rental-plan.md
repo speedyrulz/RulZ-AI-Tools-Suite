@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5), not yet tried on a rental. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6). Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -341,7 +341,7 @@ Cost: three short rentals (two restarted while getting the test driver right), a
 
 ### 5.5 Step 4 as built
 
-Read against NInfer's source at the pinned commit; not yet run on a rental.
+Read against NInfer's source at the pinned commit, then run on a rental (5.6).
 
 - **Where:** `src/main/remote/ninferApi.ts`. `InstanceManager.fetch` sends every request for an instance with
   `remoteEngine: 'ninfer'` through it, so the chat window, the local API server and anything else that asks a model
@@ -362,6 +362,11 @@ Read against NInfer's source at the pinned commit; not yet run on a rental.
   1024 tokens (below that, or not under `max_tokens`, it answers 400), and none from Chat Completions or Responses.
   So room for the answer is made only in `/v1/messages`, and only when it leaves 1024 or more to think; otherwise the
   request goes as sent.
+- **Sampling ranges** (found on the rental, 5.6): NInfer answers 400 to a sampling value outside its ranges, and the
+  app's default top_k of 40 failed every chat. `fitNinferRequest` moves values to the nearest NInfer takes (top_k
+  0..20, temperature 0..2 or 0..1 for Anthropic requests, top_p and min_p 0..1, penalties -2..2) and leaves out what
+  it has no sampler for (a non-zero `logit_bias`, so avoided words; token probabilities; stop strings past four). It
+  runs in `NinferApi` for every generation request; the API server also puts its changes into the request log.
 - **Preflight (3.6):** each NInfer model carries the GPU share of its weights from the start log (`gpuWeightsBytes`,
   20.2 GiB for Qwen4); with 512 MiB headroom it is checked against the free memory of GPU 0 (NInfer uses one GPU).
   Refused on an attached instance, a warning on an app rental, as for llama-server models.
@@ -369,6 +374,29 @@ Read against NInfer's source at the pinned commit; not yet run on a rental.
   from NInfer's log is shown in the log as it is, not kept per model and GPU; the 3.7 items.
 - Tests: `tests/remote-ninfer-api.test.ts`, the NInfer parts of `tests/instances-remote.test.ts`,
   `tests/request-fixes.test.ts` and `tests/remote-server.test.ts`.
+
+### 5.6 Step 4 on a real rental (2026-12-21)
+
+One rented RTX 5090 (vast.ai, Nevada, driver 595.71.05), the default image (no `/workspace`, so the root was
+`/root/rulz-llm`). Set up as in 5.4 with the app's scripts (install 21 s, download 127 s). The app's own
+`InstanceManager`, `NinferApi`, `ChatService` and `fixRequest` were built on the instance with esbuild from this
+branch's source and run against ninfer-serve through a stand-in for the ssh tunnel. Two loads:
+
+| | Load 1: 131072 context, 4 parallel, vision on | Load 2: 8192 context, 1 request, vision off |
+| --- | --- | --- |
+| `/health` 200 after | 30 s | 31 s |
+| Ready check: context / vision | 131072 / true | 8192 / false |
+| `/props` from the app | n_ctx 131072, vision true | n_ctx 8192, vision false |
+| `/tokenize` ("x", "hello world", 50-char sentence, 63-char code, 1200 chars) | 1, 2, 13, 28, 201 tokens | same |
+| Conversation count (system + 3 turns) | 56, NInfer's own `prompt_tokens` for it: 56 | same |
+| `/slots`, `/apply-template` | 404, "This model runs on NInfer" | same |
+| `/v1/messages`, 4096 limit, budget 3072 added | 200; 205 of 3072 thinking tokens, then the answer | 200; 91 thinking tokens |
+| `/v1/messages`, 300 limit, left as sent | 200; 206 thinking, then the answer | 200 |
+| A 150-token budget (the llama rule) | 400 "at least 1024", as read in the source | same |
+| Chat window request | **400 "top_k must be in [0,20]"** (default top_k 40) | same |
+
+The last row is fixed (sampling ranges in 5.5) and covered by tests; the fixed chat path has not run on a rental yet.
+Cost: one rental, about 6 minutes, about $0.08.
 
 ## 6. Risks
 

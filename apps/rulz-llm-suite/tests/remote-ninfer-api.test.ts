@@ -2,7 +2,9 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
-import { countBody, NinferApi, readNinferProps } from '../src/main/remote/ninferApi'
+import { DEFAULT_SAMPLING } from '@shared/defaults'
+import { buildRequestBody } from '../src/main/chat/service'
+import { countBody, fitNinferRequest, NinferApi, readNinferProps } from '../src/main/remote/ninferApi'
 
 const inst = (extra: Partial<LoadedInstance> = {}): LoadedInstance =>
   ({
@@ -98,5 +100,54 @@ describe('countBody', () => {
       messages: [{ role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }]
     })
     expect(countBody('m', [{ role: 'system', content: 'A' }, { role: 'user', content: '' }])).toBeNull()
+  })
+})
+
+describe('fitNinferRequest', () => {
+  it("fits the chat window's default request, which NInfer refused on a rental (top_k 40)", () => {
+    const body = buildRequestBody('qwen4', [{ role: 'user', content: 'hi' }], DEFAULT_SAMPLING)
+    expect(body.top_k).toBe(40)
+    const fitted = fitNinferRequest('/v1/chat/completions', body)
+    expect(fitted?.json.top_k).toBe(20)
+    expect(fitted?.notes).toEqual(['top_k 40 sent as 20 (NInfer takes 0 to 20)'])
+    // The rest is left as it was; llama-only fields (repeat_penalty, return_progress) NInfer ignores.
+    expect({ ...fitted?.json, top_k: 40 }).toEqual(body)
+    expect(body.top_k).toBe(40)
+  })
+
+  it('moves every value to the nearest NInfer takes and leaves out what it has no sampler for', () => {
+    const out = fitNinferRequest('/v1/chat/completions', {
+      top_k: -1,
+      temperature: 2.5,
+      top_p: 1.2,
+      min_p: -0.1,
+      presence_penalty: 3,
+      frequency_penalty: -3,
+      logit_bias: [['bad', -10]],
+      logprobs: true,
+      top_logprobs: 5,
+      stop: ['a', 'b', 'c', 'd', 'e']
+    })
+    expect(out?.json).toEqual({ top_k: 0, temperature: 2, top_p: 1, min_p: 0, presence_penalty: 2, frequency_penalty: -2, stop: ['a', 'b', 'c', 'd'] })
+    expect(out?.notes).toHaveLength(9)
+  })
+
+  it('uses the Anthropic ranges for /v1/messages, keeps a neutral logit_bias, and leaves other paths alone', () => {
+    expect(fitNinferRequest('/v1/messages', { temperature: 1.5, top_k: 50, logit_bias: [['x', 1]] })?.json).toEqual({ temperature: 1, top_k: 20, logit_bias: [['x', 1]] })
+    expect(fitNinferRequest('/v1/chat/completions', { top_k: 20, temperature: 0.7, logit_bias: { 42: 0 } })).toBeNull()
+    expect(fitNinferRequest('/v1/messages/count_tokens', { top_k: 50 })).toBeNull()
+    expect(fitNinferRequest('/v1/responses', { top_k: 64 })?.json).toEqual({ top_k: 20 })
+  })
+
+  it('NinferApi sends a generation request fitted, and anything else as it came', async () => {
+    const sent: string[] = []
+    const api = new NinferApi(async (_url, init) => {
+      sent.push(String(init?.body))
+      return new Response('{}', { status: 200 })
+    })
+    await api.fetch(inst(), BASE, '/v1/chat/completions', { method: 'POST', body: JSON.stringify({ top_k: 40, messages: [] }) })
+    await api.fetch(inst(), BASE, '/v1/chat/completions', { method: 'POST', body: 'not json' })
+    await api.fetch(inst(), BASE, '/v1/messages', { method: 'POST', body: JSON.stringify({ top_k: 5 }) })
+    expect(sent).toEqual([JSON.stringify({ top_k: 20, messages: [] }), 'not json', JSON.stringify({ top_k: 5 })])
   })
 })

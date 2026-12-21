@@ -107,6 +107,7 @@ On one RTX 5090 it read prompts 5 to 14 times faster than llama.cpp with a Q4_K_
 - NInfer takes nearly all of the card's memory for its context cache; that is expected.
 - **After a load** (0.92.0) the app reads the context size and whether vision is on from NInfer, and Chat counts tokens with NInfer's own counter. Programs that ask the local API for llama-server's `/props` or `/tokenize` get the same answers; llama.cpp-only endpoints (`/slots`, `/apply-template`, `/completion`, `/embeddings` and the like) answer 404 with "This model runs on NInfer".
 - **Room for the answer** works in Anthropic requests (`/v1/messages`, what Claude Code sends) when it leaves at least 1,024 tokens to think, the least NInfer takes; with a smaller limit the request goes as it was sent. NInfer reads no thinking budget from Chat Completions or Responses requests, so none is added there. Every effort level is accepted.
+- **Sampling** (0.92.0): NInfer takes top_k 0 to 20, temperature 0 to 2 (0 to 1 in Anthropic requests), top_p and min_p 0 to 1 and penalties -2 to 2; the app moves a value outside to the nearest one it takes (the default top_k of 40 is sent as 20). Avoided words, token probabilities and stop strings past the fourth are left out, as NInfer has no such samplers. The API server's request log says what was changed.
 - **Before it starts**, the app checks that the first GPU has room for the weights NInfer puts there (20.2 GiB for Qwen4, plus 512 MiB): on an instance the app did not rent it refuses, otherwise it warns.
 
 </details>
