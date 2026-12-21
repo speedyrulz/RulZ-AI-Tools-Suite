@@ -49,7 +49,7 @@ ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "fl
 OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel5_fb", "keel3",
               "keel3_fb", "hull", "muon", "normuon", "came", "prodigyplus")
 # Optimizers removed from RulZ AI Trainer, and what a saved config naming one loads as (TrainConfig.upgrade): Automagic
-# 4 and the first Keel on it went in 4.158.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
+# 4 and the first Keel on it went in 4.159.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
 # when he published Automagic 5); Automagic 5 and Keel 5 on it replace them.
 REMOVED_OPTIMIZERS = {"automagic4": "automagic5", "keel": "keel5", "keel_fb": "keel5_fb"}
 # Settings that only Automagic 4 read: a saved config that has them loads without them (TrainConfig.upgrade).
@@ -1356,6 +1356,11 @@ class TrainConfig:
     # checkpointed blocks keep their attention kernel's outputs (selective activation checkpointing), so the backward's
     # recompute skips attention; same gradients, more memory per checkpointed block (experimental, untested)
     checkpoint_save_attention: bool = False
+    # MiniMax H3 (and P-H3-Image, MiniMax-H3-Image): the feed-forward layers run over this many tokens at a time in
+    # training, each piece recomputed on its own in the backward, so the layer's temporaries (about 1.2 GB at 10k
+    # tokens, 4 GB on a long clip) are one piece's; costs one more pass of the layer's forward per step. 0 = off;
+    # 2048 is musubi-tuner's (h3/model.py MLP; experimental, not measured here)
+    ffn_chunk_rows: int = 0
     split_plan: str = ""  # model_split: manual block plan e.g. "cuda:0=0-25;cuda:1=26-41"; empty = auto-balance
     parallel_jobs: bool = True  # multi_gpu: split samples, probes, latent/text caching and SAM 3 masks across the GPUs
     dp_balance: str = "auto"  # data_parallel batches per GPU and step by measured speed: off (lockstep) | auto (same
@@ -1452,6 +1457,12 @@ class TrainConfig:
     # silent one (no audio stream, the audio LoRA layers left alone). H3 also trains sound recordings (audio files in
     # the dataset: only this loss, no picture); at 0 they are left out
     audio_loss_weight: float = 1.0
+    # MiniMax H3: on steps whose batch trains no sound (stills, silent clips), a second pass on the batch's captions
+    # with made-up sound (random audio latents, noised at a random level) holds the LoRA's audio prediction to the
+    # model's own (LoRA off), weighted by this, so stills cannot quietly change how the model makes sound (after
+    # AkaneTendo25's musubi-tuner, 28f905a; experimental: no one has measured a best weight). 0 = off
+    audio_preservation_weight: float = 0.0
+    audio_preservation_every: int = 1  # that pass on every Nth step (1 = every step)
     # a clip's bucket side in px (area = side^2, the video's aspect kept); 0 = the run's first training resolution. A
     # clip holds a latent frame per 4 frames (PAN 2, Wan) or 5 per 17 (H3), so it costs many stills: 512 keeps a 2 s clip
     # near the token count of a 4 MP picture
@@ -2919,6 +2930,10 @@ class TrainConfig:
         if self.checkpoint_save_attention and not self.gradient_checkpointing:
             raise ValueError("checkpoint_save_attention keeps checkpointed blocks' attention outputs: it needs "
                              "gradient_checkpointing")
+        if isinstance(self.ffn_chunk_rows, bool) or not isinstance(self.ffn_chunk_rows, int) or not (
+                self.ffn_chunk_rows == 0 or 256 <= self.ffn_chunk_rows <= 65536):
+            raise ValueError(f"ffn_chunk_rows must be 0 (off) or 256 to 65536 tokens, got {self.ffn_chunk_rows!r}")
+        self.validate_audio_preservation()
         if self.timestep_sampling == "logsnr" and self.logsnr_std <= 0:
             raise ValueError("logsnr_std must be above 0")
         if self.timestep_buckets < 0 or self.timestep_buckets == 1:
@@ -3347,6 +3362,23 @@ class TrainConfig:
         """MiniMax H3 sample clips start (and maybe end) on the given pictures."""
         return (self.family() == "minimax_h3" and bool(self.sample_start_images)
                 and not self.h3_keyframes_ignored())
+
+    def validate_audio_preservation(self) -> None:
+        """audio_preservation_weight is 0 or more, audio_preservation_every 1 or more (MiniMax H3's made-up-sound pass;
+        other families ignore both)."""
+        w = self.audio_preservation_weight
+        if isinstance(w, bool) or not (isinstance(w, (int, float)) and math.isfinite(float(w)) and float(w) >= 0.0):
+            raise ValueError(f"audio_preservation_weight must be 0 or more, got {w!r}")
+        n = self.audio_preservation_every
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError(f"audio_preservation_every must be 1 or more, got {n!r}")
+        if float(w) <= 0.0 or self.arch_name() != "minimax_h3":
+            return
+        for bad, why in ((self.finetune, "a full fine-tune has no LoRA to switch off for the pass's target"),
+                         (self.race and self.race_parallel, "a race_parallel race runs its own batches: turn "
+                                                            "race_parallel off")):
+            if bad:
+                raise ValueError(f"audio_preservation_weight is not available here: {why}")
 
     def validate_audio_loss_weight(self) -> None:
         """audio_loss_weight is 0 or more (LTX-2.3 / 2.5 and MiniMax H3, the families that train sound)."""
@@ -3781,7 +3813,7 @@ class TrainConfig:
     def upgrade(data: dict) -> dict:
         """`data` with the keys of an older version put into this one's: every_unit (until 4.145.0 one unit for the four
         intervals) becomes each interval's own unit, where the data does not give that one already; a removed optimizer
-        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.158.0) becomes its replacement, and the settings only it
+        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.159.0) becomes its replacement, and the settings only it
         read (REMOVED_KEYS) go. A copy when anything changes."""
         if not isinstance(data, dict):
             return data

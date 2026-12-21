@@ -590,6 +590,8 @@ VISIBILITY_SITES = {
         ('activation_offload',),
     "train tab | w['checkpoint_save_attention'].bind_visibility_from(w['gradient_checkpointing'], 'value')":
         ('checkpoint_save_attention',),
+    "train tab | w['ffn_chunk_rows'].bind_visibility_from(model_view, 'state', lambda m: m.family in capabilities.FFN_CHUNK_FAMILIES)":
+        ('ffn_chunk_rows',),
     "train tab | w['int8_backward'].bind_visibility_from(w['int8_matmul'], 'value', lambda x: bool(x))":
         ('int8_backward',),
     "train tab | w['fused_lora'].bind_visibility_from(w['int8_matmul'], 'value', lambda x: bool(x))":
@@ -612,8 +614,13 @@ VISIBILITY_SITES = {
         ('step_up_holdout', 'step_up_patience', 'step_up_stop_patience'),
     "train tab | w['audio_loss_weight'].bind_visibility_from(model_view, 'state', lambda m: capabilities.trains_sound(m.family))":
         ('audio_loss_weight',),
+    "train tab | w['audio_preservation_weight'].bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3')":
+        ('audio_preservation_weight',),
+    "train tab | w['audio_preservation_every'].bind_visibility_from(model_view, 'state', lambda m: m.family == 'minimax_h3')":
+        ('audio_preservation_every',),
     "train tab | video_row.bind_visibility_from(model_view, 'state', lambda m: m.family in VIDEO_ARCHS)":
-        ('audio_loss_weight', 'train_frames', 'train_video_mode', 'video_resolution'),
+        ('audio_loss_weight', 'audio_preservation_every', 'audio_preservation_weight', 'train_frames',
+         'train_video_mode', 'video_resolution'),
     "train tab | hint('LTX-2.5: trained on long single-paragrap...').bind_visibility_from(model_view, 'state', lambda m: m.family == 'ltx25')":
         (),
     "train tab | advanced('Crop details').bind_visibility_from(w['crop_augment'], 'value', lambda x: x != 'none')":

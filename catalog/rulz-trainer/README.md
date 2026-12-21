@@ -2751,7 +2751,7 @@ by_type` gives the text-side, attention, feed-forward and other layers their own
 group's rate follows their pooled extremes-only vote: unanimous sign windows vote up, perfectly alternating ones vote
 down. Its update is clipped to the trust region `automagic_clip_threshold`.
 
-**Automagic 5** (since 4.158.0; ai-toolkit's version 5 of 20 December 2026, which ai-toolkit marks experimental and
+**Automagic 5** (since 4.159.0; ai-toolkit's version 5 of 20 December 2026, which ai-toolkit marks experimental and
 under active development): the step is Adafactor's with each matrix's dominant gradient direction tracked by a power
 iteration and rotated out of the way first (a Householder reflection) and back after, so one strong direction cannot
 swamp the per-element scaling, and every tensor's step is normalised to unit RMS. The rate is one per vote pool: the
@@ -2764,7 +2764,7 @@ Triton the step runs as ai-toolkit's fused kernels; elsewhere, and under Keel's 
 path (the same maths: the port was checked against ai-toolkit's file bit for bit on CPU). **It has never run on a
 real model here**; race it against `automagic3` and `adamw8bit`.
 
-**Automagic 4 is gone** (4.158.0): ostris took it out of ai-toolkit's UI as not working right, and this port's fixed
+**Automagic 4 is gone** (4.159.0): ostris took it out of ai-toolkit's UI as not working right, and this port's fixed
 controller did not rescue it in practice. A config naming `automagic4` loads as `automagic5` (and `keel` / `keel_fb` as
 `keel5` / `keel5_fb`); its settings `automagic_sensitivity_quantile`, `automagic_vote`, `automagic_max_lr_change` and
 `automagic_compile_slabs` are dropped on load. A training state saved by Automagic 4 or the first Keel resumes under
@@ -2811,7 +2811,7 @@ controller's rate multiplier scales the adapted rate.
 ### Keel (`optimizer: keel5`): Automagic 5 for character LoRAs
 
 Keel5 is Automagic 5 with six additions aimed at identity (the design and the race plan that decides them are in
-`docs/keel-optimizer.md`, written for the first Keel on Automagic 4, which 4.158.0 removed), and `keel5_fb` is the
+`docs/keel-optimizer.md`, written for the first Keel on Automagic 4, which 4.159.0 removed), and `keel5_fb` is the
 same optimizer for the face and the body alike (below the list). Every Automagic 5 setting applies; with every switch
 of its own off it is Automagic 5 to the bit (a test asserts it). It has never run on a real model. On Automagic 5 two
 of the additions do less: Automagic 5 divides each tensor's gradient by its own RMS, so the noise bands' scaling only
@@ -6276,7 +6276,7 @@ from diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageMo
 - **Likeness optimization** (Fizgig 9.7.0's MiniMax-H3-Image Standard preset, 12 November 2026; the Train tab's *H3
   Image likeness* button, since 3.15.0). The clean-end share changes by epoch: `clean_share: "16.67,75,33.33,75,50,75"`,
   the even share (1 in 6) in epoch 1, then 75%, 33%, 75%, 50%, 75%, and 75% after epoch 6 (the low share climbs to 50 on
-  the odd epochs, alternating with 75). With it Fizgig trains on Automagic 4 (`automagic5` here: RulZ AI Trainer removed Automagic 4 in 4.158.0) at `learning_rate: 2.5e-4`
+  the odd epochs, alternating with 75). With it Fizgig trains on Automagic 4 (`automagic5` here: RulZ AI Trainer removed Automagic 4 in 4.159.0) at `learning_rate: 2.5e-4`
   with `automagic_max_lr: 2.5e-4` (the rate never climbs above where it starts), at `resolutions: [0.25]`, for 30
   epochs; a run peaked around epoch 15. The button sets all of these except the steps (30 epochs is 30 times the
   pictures in an epoch). Fizgig reports its best likeness on three people's sets with it: the face shape came earliest
@@ -6807,6 +6807,25 @@ the rules.
 | `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3 and LTX-2.5, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
 | `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3 and LTX-2.5: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
 | `audio_loss_weight` | LTX-2.3, LTX-2.5 and MiniMax H3 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only). On MiniMax H3 it also weights sound recordings (0 leaves them out); H3 sound is experimental and not tested on the real weights |
+| `audio_preservation_weight`, `audio_preservation_every` | MiniMax H3 only, experimental (4.158.0): after each batch without sound, hold the LoRA's sound to the model's own; see [Audio preservation](#audio-preservation-audio_preservation_weight-experimental). Default 0 (off) and every step |
+
+#### Audio preservation (`audio_preservation_weight`, experimental)
+
+MiniMax H3 has no audio-only layers: every layer a LoRA changes also carries the audio stream, so a LoRA trained on
+pictures or silent clips can wear down the sound the model makes with its videos. With `audio_preservation_weight`
+above 0 (0.1 is a start), each batch without sound (pictures, silent clips, and clips whose sound is left out at
+`audio_loss_weight: 0`; never sound recordings) gets a second pass after its backward, on the steps
+`audio_preservation_every` picks (default 1, every step): the model is given made-up sound (Gaussian latents) at a random
+noise level on a 56-frame zeros clip of 128 px, with the batch's captions, and its audio prediction is held to the one it
+makes there with the LoRA at 0 (mean squared error, times the weight, scaled like the batch's own loss). The video side
+is never in the loss. The levels follow the two schedulers (a uniform base time on shift 12 for the video and 3 for the
+audio), and the draws come from a generator of their own seeded by the run's seed, the step and the batch's items, so
+the run's other random draws are the same with or without it. The step line reports it as `audio keep`: 0 while the
+LoRA is fresh, and small after. It costs one forward with the LoRA off and one forward and backward with it on, on
+about 190 audio rows and 270 video tokens per item beside the captions. Not with a full fine-tune or a parallel race;
+other families ignore it. Ported from AkaneTendo25's musubi-tuner (`--h3_audio_preservation_loss_weight`, which draws
+it with a probability instead of every N steps and leaves the video side out). Not run on the real weights: listen to
+clip samples with and without it.
 
 **Training data presets.** For a video model the Train tab has a *Training data* menu beside the model:
 
@@ -7209,6 +7228,22 @@ the token count. With `checkpoint_keep_blocks: -1` on a card with spare memory i
 memory cost one kept block, which used up the time saved. So turn it on when most blocks are checkpointed (a large
 model, a 16 GB card, 2 MP and up), not by default.
 
+### Feed-forward chunk tokens (`ffn_chunk_rows`, experimental)
+
+The MiniMax H3 models only (MiniMax H3, P-H3-Image and MiniMax-H3-Image), since 4.158.0. A block's feed-forward makes
+the largest temporaries of the block: its first layer's output is two halves of 14336 per token, about 1.2 GB at 10k
+tokens and 4 GB on a long clip in bf16, and the backward's recomputation keeps them for the whole sequence until the
+layer's backward is done. `ffn_chunk_rows: N` (0 = off, else 256 to 65536; 2048 is a start) runs each main block's
+feed-forward N tokens at a time, each piece in its own non-reentrant checkpoint inside the block's own, so only one
+piece's temporaries are alive at a time in the forward and in the backward. Rows are independent, so the result is the
+same (nvfp4 layers on the FP4 path scale each piece by its own largest value, a small difference); it costs one more
+pass of the feed-forward per step. Not in compiled blocks (torch.compile traces the block whole), not in block-swapped
+blocks (their weights are back in RAM by the time a piece is recomputed; the log says how many ran whole), and not
+while Keel's face gain or Hull's region gains read the layer's tokens. Inputs of N tokens or fewer, and passes without
+gradients (samples, probes), run whole. Ported from AkaneTendo25's musubi-tuner (`--h3_swiglu_chunk_rows` with
+`MUSUBI_TUNER_H3_SWIGLU_CHUNK_RECOMPUTE=1`). Not measured on a GPU: compare the step time and peak VRAM against a run
+without it.
+
 ### Block swap (`block_swap`)
 
 For a card the model does not fit, after musubi-tuner's block swap. `block_swap: N` keeps the frozen weights of the
@@ -7220,7 +7255,14 @@ stay on the GPU.
 - **Pinned only when RAM allows (since 4.7.0).** Pinned memory cannot be paged out, so the blocks are pinned only when
   the RAM they newly take plus 4 GB stays free; otherwise, or when pinning fails part way, they stay in ordinary
   memory (copies to the GPU are slower) and the log says so with the numbers. The start line shows how much was
-  pinned.
+  pinned, and since 4.158.0 the page-locked RAM that took.
+- **Packed into slabs (since 4.158.0).** PyTorch's pinned-memory allocator rounds every allocation up to the next power
+  of two, and the large DiTs' weights sit just above one: MiniMax H3's int8 block is 385 MB in four layers that, each
+  pinned on its own, took 604 MB, 57% more page-locked RAM than the weights, which neither the RAM check nor the log
+  counted. The weights are now packed block by block into slabs of 1 GiB and smaller powers of two, so the allocator
+  rounds nothing: about 4% more than the weights for 10 to 49 H3 int8 blocks, 3 to 9% for int8 and bf16 in general,
+  1 to 4% for nvfp4 (computed from the tensor sizes, not measured on a machine). The RAM check counts the slabs, and
+  a block whose slab could not be pinned keeps the older pageable path. After AkaneTendo25's musubi-tuner (1ec9888).
 
 - **Why it needs gradient checkpointing.** In training it relies on checkpointing: a checkpointed block keeps no
   weights for its backward, its recomputation streams them in again, and they go once that block's backward is done.
@@ -7425,6 +7467,8 @@ The dry run lists every setting it changes and its value before. `--set key=valu
 | `body_smplx_ratio` | `body_score: smplx_ratio` | `body_refs`, and NLF's model in `models/nlf` |
 | `relay_race_pick` | a relay race of two seeds over two rounds with `race_pick`; each round waits a minute for a pick on the Monitor, then the highest score leads, so it also finishes unattended | `face_refs` or `body_refs` |
 | `h3_image_likeness` | the *H3 Image likeness* recipe of the Train tab | a MiniMax-H3-Image base config |
+| `h3_ffn_chunk_rows` | [feed-forward chunk tokens](#feed-forward-chunk-tokens-ffn_chunk_rows-experimental) at 2048 (step time and peak VRAM beside the baseline's) | a MiniMax H3, P-H3-Image or MiniMax-H3-Image base config |
+| `h3_audio_preservation` | [audio preservation](#audio-preservation-audio_preservation_weight-experimental) at 0.1, every step | a MiniMax H3 base config with pictures or silent clips |
 | `run_report` | `run_report` | matplotlib |
 
 A case whose needs are not met is left out and the plan says why; so is a case whose settings the trainer's own

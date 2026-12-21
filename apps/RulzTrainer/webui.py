@@ -2276,7 +2276,7 @@ def second_gpu_text(sg: dict | None, running: bool, now: float) -> dict | None:
 
 def working_rate_text(st: dict) -> str:
     """Automagic 4's working rate (the raw rate x its mean brake) for the Monitor's lr tile, e.g. "working 1.2e-04
-    (18% braked)"; "" when the status has none (every run since 4.158.0, which removed Automagic 4: a status from an
+    (18% braked)"; "" when the status has none (every run since 4.159.0, which removed Automagic 4: a status from an
     older run can still carry it)."""
     try:
         w = st.get("lr_working")
@@ -4220,6 +4220,9 @@ class Form:
             sample_frames=int(v("sample_frames") or 1), probe_frames=int(v("probe_frames") or 1),
             train_frames=int(v("train_frames") or 1), train_video_mode=v("train_video_mode") or "fps",
             video_resolution=num("video_resolution", int), audio_loss_weight=num("audio_loss_weight", float),
+            **({"audio_preservation_weight": num("audio_preservation_weight", float),
+                "audio_preservation_every": max(1, int(v("audio_preservation_every") or 1))}
+               if "audio_preservation_weight" in self.w else {}),
             steps=0 if soup_on or noise_on else int(v("steps")), batch_size=int(v("batch_size")),
             gradient_accumulation=int(v("gradient_accumulation")), learning_rate=float(v("learning_rate")),
             optimizer=v("optimizer"), lr_scheduler=v("lr_scheduler"), warmup_steps=int(v("warmup_steps")),
@@ -4266,6 +4269,7 @@ class Form:
             block_swap=int(v("block_swap") or 0), block_swap_compile=bool(v("block_swap_compile")),
             activation_offload=bool(v("activation_offload")),
             checkpoint_save_attention=bool(v("checkpoint_save_attention")),
+            ffn_chunk_rows=int(v("ffn_chunk_rows") or 0) if "ffn_chunk_rows" in self.w else 0,
             clean_share=str(v("clean_share") or "").strip(),
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
             loss_type=v("loss_type") or "mse",
@@ -22917,6 +22921,17 @@ def build_page(local: bool = True):
                                          "plain checkpointing. Needs gradient checkpointing. Measured 6% faster "
                                          "per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain "
                                          "when most blocks are kept. Experimental.")
+                            w["ffn_chunk_rows"] = ui.number("Feed-forward chunk tokens (experimental)",
+                                                            value=d.ffn_chunk_rows, min=0, max=65536, step=1024,
+                                                            precision=0).classes("w-64") \
+                                .bind_visibility_from(model_view, "state",
+                                                      lambda m: m.family in capabilities.FFN_CHUNK_FAMILIES) \
+                                .tooltip("MiniMax H3 only. 0 (default) off. Each block's feed-forward runs this many "
+                                         "tokens at a time (256 to 65536; 2048 is a start) and recomputes each piece "
+                                         "in the backward, so its large temporaries (about 1.2 GB at 10k tokens, 4 GB "
+                                         "on a long clip) are never all alive at once: less VRAM on long clips and "
+                                         "large pictures, for one more pass of the feed-forward per step. Not in "
+                                         "compiled or block-swapped blocks. Experimental: not measured on a GPU.")
                         with advanced():
                             with fields():
                                 w["text_encoder_device"] = ui.select(dev["text_encoder_device"]["options"],
@@ -23276,6 +23291,22 @@ def build_page(local: bool = True):
                                          "mode, and pictures train video only and leave the audio layers untouched. "
                                          "MiniMax H3 sound is experimental and not tested on the real weights.") \
                                 .bind_visibility_from(model_view, "state", lambda m: capabilities.trains_sound(m.family))
+                            w["audio_preservation_weight"] = ui.number(
+                                "Audio preservation weight (experimental)", value=d.audio_preservation_weight,
+                                min=0.0, step=0.1).classes("w-64") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3") \
+                                .tooltip("MiniMax H3 only. 0 (default) off. A LoRA trained on pictures or silent "
+                                         "clips never sees sound, and can wear down the sound the model makes with "
+                                         "its videos. On those batches, a second pass gives the model random sound "
+                                         "at a random noise level with the batch's captions and holds its audio "
+                                         "prediction to the one it makes with the LoRA off, weighted by this (0.1 is "
+                                         "a start). One more forward with the LoRA off and one with it on, on a tiny "
+                                         "video. Experimental: not tested on the real weights.")
+                            w["audio_preservation_every"] = ui.number(
+                                "Audio preservation every N steps", value=d.audio_preservation_every, min=1, step=1,
+                                precision=0).classes("w-56") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3") \
+                                .tooltip("Run that audio pass every N steps (1: every step).")
                         video_row.bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                         hint("LTX-2.5: trained on long single-paragraph audio-visual captions (describing the scene, "
                              "motion, camera and sound together) and does worse on short ones. Write full "
@@ -28082,7 +28113,7 @@ each LoRA pair's step by how much of its gradient comes from the face's tokens, 
 weights that serve the face move more and the background's less; it needs region maps with faces. *Consensus vote*
 picks how the step's gradients vote: by sign (one vote each) or by magnitude (each weighted by its size, so a photo
 that says little about a weight barely votes). Whether Keel beats adamw8bit on the likeness probes is not measured
-yet: race them. Tested so far on the first Keel (on Automagic 4, removed in 4.158.0: a config naming `keel` loads as
+yet: race them. Tested so far on the first Keel (on Automagic 4, removed in 4.159.0: a config naming `keel` loads as
 `keel5`; `docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
 beat *by_type* by 4.4 body points, *Max lr* at 1e-3, 5e-4 and 3e-4 tied at 1000 steps, and every run was still rising
 at the end. Use one rate and plan on more than 1000 steps.

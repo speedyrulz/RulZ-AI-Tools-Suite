@@ -229,6 +229,7 @@ Experimental, and not yet run on the real model. H3 makes sound with its video, 
 - **Length.** A recording trains up to 15.083 seconds. A longer one trains its start only, with a warning; one under 0.3 seconds is skipped. The end is padded with silence to the next length H3 takes. A completely silent file stops the run and is named.
 - **Same name.** A recording with the name of a video clip in the same folder is left out, because the clip brings its own sound.
 - **Audio loss weight** (`audio_loss_weight`, default 1.0) sets how much the sound counts. At 0 clips train as before 4.121.0 and recordings are left out.
+- **Audio preservation** (`audio_preservation_weight`, 4.158.0, experimental, default 0 = off; 0.1 is a start). H3 has no audio-only layers, so a LoRA trained on pictures or silent clips also changes the layers that make sound. With a weight above 0, each batch without sound gets a second pass: the model is given made-up sound on a short silent clip with the batch's captions, and its sound is held to what it makes with the LoRA off. `audio_preservation_every` runs it every N steps (default 1). The step line shows it as `audio keep`. It costs two small extra forwards and a backward. Not with a full fine-tune or a parallel race. From AkaneTendo25's musubi-tuner; not tested on the real weights.
 - **Layers.** Pictures with recordings train blocks 20 to 49, as pictures alone do. Video clips train every block.
 - **Hearing it.** Set *Frames per sample* to 56 or more: each clip sample is saved as an `.mp4` with sound beside the animated WebP. At 1 the samples are silent pictures.
 - **Resuming.** A training state saved before 4.121.0 resumes without sound. To add sound, start a new run, or set `resume_from` to the LoRA.
@@ -444,7 +445,7 @@ Which noise levels the model practises on during training. The default (logit_no
   these rules too. Keel and Automagic set their own learning rate for each weight, so with them the half learning rate
   has no effect; since 2.44.1 the log says so at start.
 
-  On MiniMax-H3-Image, which trains only at its 6 fixed noise levels, it is the share of steps at the last level (0.232); the *H3 Image 40* button gives Fizgig's 40% (since 3.11.0). Since 3.15.0 a list with commas gives each epoch its own share, the last held to the end, every epoch at the full learning rate. The *H3 Image likeness* button (shown for MiniMax-H3-Image) sets Fizgig's Likeness optimization, `16.67,75,33.33,75,50,75`, with the rest of its Standard preset: Automagic 4 (Automagic 5 since 4.158.0, which removed Automagic 4) at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP and the reference timesteps. Fizgig trains it for 30 epochs (a run peaked around epoch 15) and reports its best likeness on three people's sets with it; it is not measured here yet.
+  On MiniMax-H3-Image, which trains only at its 6 fixed noise levels, it is the share of steps at the last level (0.232); the *H3 Image 40* button gives Fizgig's 40% (since 3.11.0). Since 3.15.0 a list with commas gives each epoch its own share, the last held to the end, every epoch at the full learning rate. The *H3 Image likeness* button (shown for MiniMax-H3-Image) sets Fizgig's Likeness optimization, `16.67,75,33.33,75,50,75`, with the rest of its Standard preset: Automagic 4 (Automagic 5 since 4.159.0, which removed Automagic 4) at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP and the reference timesteps. Fizgig trains it for 30 epochs (a run peaked around epoch 15) and reports its best likeness on three people's sets with it; it is not measured here yet.
 - **Timestep buckets** (`timestep_buckets`, from musubi-tuner, since 2.26.0; 0 = off): with N buckets the noise levels
   are cut into N equal slices, and every N steps draw one level from each slice in shuffled order, so no slice is
   skipped by chance (10 free draws cover about 6.5 of 10 slices; bucketed, at least 9). The mix of noise levels is the
@@ -1113,11 +1114,11 @@ The optimizer decides how big each training step is. The self-tuning ones (Autom
 AdamW, AdamW 8-bit, Adafactor, Muon, NorMuon, Automagic 3, Automagic 5, Keel, Keel (face + body) and Hull (all below). The two Automagics set their own rate
 (the rate you enter is the start; **Automagic lr groups** `by_type` gives the text-side, attention, feed-forward and
 other layers their own rate). Automagic 3 follows the signs of each weight's recent updates. **Automagic 5**
-(`optimizer: automagic5`, 4.158.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
+(`optimizer: automagic5`, 4.159.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
 rotated out of the way, every tensor's step evened to the same size, and one rate per pool of layers (early, middle and
 late depth, and the 1-D tensors) that rises while the gradient agrees with the recent moves and falls while it does
 not. ai-toolkit marks it experimental, and it has never run on a real model here. **Automagic 4 was removed in
-4.158.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
+4.159.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
 `keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's own settings (Sensitivity
 quantile, Vote, Max lr change, Compile slabs) are dropped. Since 3.24.0 **Automagic min lr**, the floor for both Automagics
 and Keel, is 2e-5 (it was 1e-8, low enough for the rate to sink until learning stopped, as ai-toolkit users reported on
@@ -1219,7 +1220,7 @@ Together they allow "start high, finish low": a start rate and Max lr of 1e-3 wi
 once likeness stops improving (a lookahead pull, which needs probes with face references), a lower rate such as 1e-4
 held to the end.
 
-**Keel** (`optimizer: keel5`, 4.158.0) is Automagic 5 built for character LoRAs: the same rate, groups and state, plus
+**Keel** (`optimizer: keel5`, 4.159.0) is Automagic 5 built for character LoRAs: the same rate, groups and state, plus
 mechanisms aimed at keeping the identity. A *gauge preconditioner* scales each LoRA pair's two matrices so that neither
 takes the whole step; a *cautious mask* drops the elements where that preconditioned step disagrees with the raw
 gradient; *noise bands* give the quiet noise levels, where the face forms, steps as large as the loud ones (**Band
@@ -1232,10 +1233,10 @@ Automagic 5 to the bit, and a Keel state resumes under Automagic 5 and the other
 these do less: it evens each tensor's gradient out first, so the noise bands only matter between the micro-batches of
 one step, and its rotated step can flip a sign after the cautious mask. Every Keel setting is a race key. It has never
 run on a real model, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
-same on Automagic 4; it was removed with Automagic 4 in 4.158.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
+same on Automagic 4; it was removed with Automagic 4 in 4.159.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
 section and `docs/keel-optimizer.md`.
 
-**Keel (face + body)** (`optimizer: keel5_fb`, 4.158.0; `keel_fb` since v2.23.0 on Automagic 4) is the same optimizer, one class, with the body treated as
+**Keel (face + body)** (`optimizer: keel5_fb`, 4.159.0; `keel_fb` since v2.23.0 on Automagic 4) is the same optimizer, one class, with the body treated as
 the face's equal. Two mechanisms differ. The *consensus vote* weighs each photo's gradient by its size (**Consensus
 vote** `magnitude`; `auto` picks it for `keel5_fb` and the equal-vote sign count for `keel5`), so a full-body photo
 outweighs a face close-up on the body's weights instead of each photo getting one vote on weights it knows nothing
@@ -1483,6 +1484,7 @@ The settings that trade memory for speed, with their defaults and what each need
 | `block_swap`, `block_swap_compile` | 0, off | Frozen blocks wait in RAM and stream to the GPU as they run; with `block_swap_compile` each block's forward is compiled too (experimental). One GPU only; not with a fine-tune; not on SDXL or Wan 2.2 A14B. |
 | `activation_offload` | off | Checkpointed blocks' saved inputs wait in pinned RAM until the backward (experimental). |
 | `checkpoint_save_attention` | off | Checkpointed blocks keep their attention outputs so the backward skips recomputing attention: same gradients, more memory per block (experimental, untested). |
+| `ffn_chunk_rows` | 0 | MiniMax H3 models only: each block's feed-forward runs this many tokens at a time (256 to 65536; 2048 is a start), each piece recomputed in the backward, for less VRAM on long clips and large pictures. Same results, one more pass of the feed-forward; not in compiled or block-swapped blocks (4.158.0, experimental, not measured on a GPU). |
 | `multi_gpu`, `devices` | `off`, `cuda:0,cuda:1` | `off`, `data_parallel` (a model copy per GPU, faster) or `model_split` (blocks across GPUs, memory only); the first device is the primary. A fine-tune cannot run data parallel. |
 | `split_plan` | empty | A manual block plan for `model_split`, such as `cuda:0=0-25;cuda:1=26-41`; empty balances by itself. |
 | `parallel_jobs`, `dp_balance` | on, `auto` | With several GPUs: split samples, probes and caching across them, and give each GPU batches by its measured speed (`off` = lockstep, `auto`, `grow`). |
