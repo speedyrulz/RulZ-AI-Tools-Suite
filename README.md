@@ -230,6 +230,11 @@ Python that has it: `python -m pytest tests/test_vast_machines.py`.
 
 ## Limits
 
+- A few layers are never nvfp4, not even with a pin, because ComfyUI recognises the model by their width and nvfp4
+  stores it halved: two kinds in SD / SDXL models and one in CogVideoX (the names are in `docs/CONTRACTS.md`). They can
+  be int8. Versions before 0.4.1 allowed it, and ComfyUI answered "Could not detect model type" for the SDXL file. A
+  `report.json` from then still works; a recipe that puts such a layer in nvfp4 is refused, so save the mix again
+  from its report.
 - The per-layer error sum is a ranking aid, not an exact prediction; `verify` measures the real result. The same
   holds for the model score: its square root assumes the groups' errors add up independently.
 - The model-output test reads the quantized weights from the model file, so a LoRA in the workflow is counted as

@@ -47,6 +47,8 @@ from dataclasses import dataclass, field
 
 import torch
 
+from .width_layers import loadable_formats
+
 BF16 = "bf16"
 INT8 = "int8_convrot"
 NVFP4 = "nvfp4"
@@ -115,6 +117,8 @@ def allowed_formats(name: str, shape, *, strict: bool = True) -> list[str]:
     bf16). Shape limits always apply: ``int8_convrot`` needs ``in`` divisible by 16;
     ``nvfp4`` needs both dims divisible by 16 (the layout would pad otherwise; we do not
     write padded layers because the CUDA kernel's alignment rules for them are untested here).
+    Layers whose width ComfyUI reads to recognise the model never get ``nvfp4``, which stores it
+    halved (:mod:`mqo.width_layers`).
     """
     out = [BF16]
     if len(shape) != 2:
@@ -126,7 +130,7 @@ def allowed_formats(name: str, shape, *, strict: bool = True) -> list[str]:
         out.append(INT8)
         if rows % 16 == 0:
             out.append(NVFP4)
-    return out
+    return loadable_formats(name, out)
 
 
 # --- on-disk layout ---------------------------------------------------------------------------

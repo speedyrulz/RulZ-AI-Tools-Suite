@@ -46,6 +46,17 @@ def generated():
                         "calls_per_step": 1 + i % 3} for i in range(60)]}
 
 
+#: Layers ComfyUI recognises a model by (mqo/width_layers.py), and names close to them. The same lists as in
+#: tests/dashboard_optimizer.test.js.
+WIDTH_NAMES = ["label_emb.0.0", "model.diffusion_model.label_emb.0.0",
+               "input_blocks.4.1.transformer_blocks.0.attn2.to_k",
+               "model.diffusion_model.input_blocks.7.1.transformer_blocks.0.attn2.to_k",
+               "down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_k", "blocks.0.norm1.linear"]
+NOT_WIDTH_NAMES = ["label_emb.0.2", "input_blocks.4.1.transformer_blocks.0.attn2.to_v",
+                   "input_blocks.4.1.transformer_blocks.1.attn2.to_k", "transformer_blocks.0.norm1.linear",
+                   "blocks.1.norm1.linear", "double_blocks.0.img_mlp.0"]
+
+
 NODE_SCRIPT = r"""
 const fs = require('node:fs'), vm = require('node:vm');
 const html = fs.readFileSync(process.argv[2], 'utf8');
@@ -419,6 +430,22 @@ class OptimizeTests(unittest.TestCase):
                 assert base == assign(r, int(total * frac), .25, metric="auto", allow_synthetic_nvfp4=False)
                 assert base == assign(r, int(total * frac), .25, allow_synthetic_nvfp4=True)  # nothing is made up
 
+    def test_old_report_cannot_move_a_layer_comfyui_recognises_the_model_by(self):
+        r = small_report([layer(n, 1000, .01, 5) for n in WIDTH_NAMES + NOT_WIDTH_NAMES])
+        before = copy.deepcopy(r)
+        want = {**{n: "int8_convrot" for n in WIDTH_NAMES}, **{n: "nvfp4" for n in NOT_WIDTH_NAMES}}
+        assert assign(r, 1) == want
+        rec = make_recipe(r, target_bytes=1, output_name="o")
+        assert rec["layers"] == want
+        assert rec["estimate"]["bytes"] == len(WIDTH_NAMES) * 1100 + len(NOT_WIDTH_NAMES) * 100
+        assert r == before
+        # without int8 in the report it stays as stored; nvfp4 as the only format is left alone
+        l = layer(WIDTH_NAMES[0], 1000, .01, 5)
+        l["allowed"] = ["nvfp4", "bf16"]
+        assert assign(small_report([l]), 1) == {WIDTH_NAMES[0]: "bf16"}
+        l["allowed"] = ["nvfp4"]
+        assert assign(small_report([l]), 1) == {WIDTH_NAMES[0]: "nvfp4"}
+
     # ---- parity with the real dashboard script ----
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
@@ -445,6 +472,16 @@ class OptimizeTests(unittest.TestCase):
                         for allow in (False, True):
                             cases.append({"report": report, "weight": weight, "target": float(int(total * frac)),
                                           "metric": metric, "allow_synthetic": allow})
+        # layers ComfyUI recognises a model by, in a report that still lists nvfp4 for them
+        names = WIDTH_NAMES + NOT_WIDTH_NAMES
+        for seed in range(20):
+            report = add_model_fields(random_report(seed), seed) if seed % 2 else random_report(seed)
+            for l, name in zip(report["layers"], names):
+                l["name"] = name
+            total = sum(l["bytes"]["bf16"] for l in report["layers"]) + report.get("non_quantizable_bytes", 0)
+            for weight in (0, 0.5):
+                for frac in (0.6, 0.3, 0.01):
+                    cases.append({"report": report, "weight": weight, "target": float(int(total * frac))})
         cases.append({"report": generated(), "weight": 0.25, "target": 60000.0})
         cases.append({"report": generated(), "weight": 0.9, "target": 45000.0})
         cases.append({"report": generated(), "weight": 0.0, "target": 45000.0})
