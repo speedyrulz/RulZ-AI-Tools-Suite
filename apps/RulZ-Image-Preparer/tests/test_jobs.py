@@ -185,6 +185,13 @@ def window_made(data: bytes, name: str, tmp: Path, words: str, not_found: str, c
 
 
 @unittest.skipUnless(sys.platform == "win32", "a step runs on Windows only")
+def _about_this_pcs_card(problem):
+    """The shared part's notes about the card of the request: "not in this PC" here, "cannot be read" on a machine
+    without nvidia-smi (CI). The tests below look at the app's own problems."""
+    return ("set to is not in this PC" in problem["message"]
+            or "graphics cards of this PC cannot be read" in problem["message"])
+
+
 class Scenarios(unittest.TestCase):
     """The programs run once, side by side, in setUpClass; the tests look at what they left."""
 
@@ -484,14 +491,14 @@ class Scenarios(unittest.TestCase):
 
     def test_check_names_what_is_missing(self):
         for key, word in (("notorch", "PyTorch"), ("nomodel", "SAM 3.1"), ("cpu", "cannot use a graphics card")):
-            problems = [p for p in self._check(key)[0] if "set to is not in" not in p["message"]]
+            problems = [p for p in self._check(key)[0] if not _about_this_pcs_card(p)]
             self.assertEqual([p["code"] for p in problems], ["missing"], key)
             self.assertIn(word, problems[0]["message"])
             self.assertNotIn("\\", problems[0]["message"])
 
     def test_check_refuses_bad_words_and_bad_requests(self):
         for key in ("long", "control"):
-            problems = [p for p in self._check(key)[0] if "set to is not in" not in p["message"]]
+            problems = [p for p in self._check(key)[0] if not _about_this_pcs_card(p)]
             self.assertEqual([p["code"] for p in problems], ["bad-request"], key)
         runs, codes, *_ = self.get("checks")
         for key in ("extra", "badvalue"):  # the shared part refuses what the contract does not know
