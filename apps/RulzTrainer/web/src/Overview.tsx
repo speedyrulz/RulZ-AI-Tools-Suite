@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
 import { buildOption } from './chartOptions'
 import { Left, lossSpecs, likenessSpecs, Metric, placeSpecs } from './chartsModel'
@@ -326,7 +326,7 @@ export function Overview(p: OverviewProps) {
           <div className="rp-num">
             <dt><span className="rz-tint rz-tint--orange" aria-hidden><I.Zap className="rz-icon" /></span>Learning rate</dt>
             <dd>{nums.lr}</dd>
-            {nums.lrSub && <dd className="rp-plain">{nums.lrSub}</dd>}
+            {nums.lrSub && <dd className="rp-plain">{nums.lrSub.split(' \u00b7 ').map((t, i) => <Fragment key={i}>{i > 0 && ' \u00b7 '}<span className="rp-keep">{t}</span></Fragment>)}</dd>}
           </div>
           {(now.has || hasClarity(st, record)) && <ClarityCard answer={p.answer} />}
         </dl>

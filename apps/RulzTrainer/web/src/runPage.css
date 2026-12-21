@@ -89,6 +89,7 @@
 .rp-pair > span { white-space: nowrap; }
 .rp-plain, .rp-num dd.rp-plain { margin: 2px 0 0; font: var(--text-caption); font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
 .rp-plain b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.rp-keep { display: inline-block; } /* "88-100% 1.1e-04" goes to the next line whole */
 .rp-plain--ok, .rp-num dd.rp-plain--ok, .rp-plain--ok b { color: var(--ok-text); }
 
 /* notices */

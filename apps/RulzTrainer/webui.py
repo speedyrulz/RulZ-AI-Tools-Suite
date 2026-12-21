@@ -34,7 +34,7 @@ from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
+from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN_EXPERTS,
@@ -2284,10 +2284,43 @@ def second_gpu_text(sg: dict | None, running: bool, now: float) -> dict | None:
             "sub": " · ".join(p for p in parts if p)}
 
 
+def pool_rates_text(st: dict) -> str:
+    """The separate rates behind the Monitor's average one (status lr_pools, trainer.RateHistory): "layers 0-88%
+    2.3e-04 · 88-100% 1.1e-04", the range of more than two, "" with one rate or none."""
+    try:
+        pools = st.get("lr_pools") or {}
+        labels, now = [str(x) for x in pools["labels"]], [float(x) for x in pools["rows"][-1][1:]]
+        if len(labels) < 2 or len(labels) != len(now):
+            return ""
+        if len(labels) > 2:
+            return f"{len(now)} rates, {min(now):.1e} to {max(now):.1e}"
+        if all(x.startswith("layers ") for x in labels):
+            labels[1] = labels[1][len("layers "):]
+        return " · ".join(f"{name} {lr:.1e}" for name, lr in zip(labels, now))
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        return ""
+
+
+def lr_pool_series(st: dict) -> list[dict]:
+    """The Learning rate chart's lines, [{"name", "data": [[step, lr], ...]}], one per separate rate, from the status's
+    lr_pools; [] until there are two points."""
+    pools = st.get("lr_pools")
+    if not isinstance(pools, dict):
+        return []
+    labels, rows = pools.get("labels") or [], pools.get("rows") or []
+    rows = [r for r in rows if isinstance(r, (list, tuple)) and len(r) == len(labels) + 1]
+    if not labels or len(rows) < 2:
+        return []
+    return [{"name": str(name), "data": [[r[0], r[i + 1]] for r in rows]} for i, name in enumerate(labels)]
+
+
 def working_rate_text(st: dict) -> str:
-    """Automagic 4's working rate (the raw rate x its mean brake) for the Monitor's lr tile, e.g. "working 1.2e-04
-    (18% braked)"; "" when the status has none (every run since 4.159.0, which removed Automagic 4: a status from an
-    older run can still carry it)."""
+    """The line under the Monitor's learning rate: the separate rates it averages (pool_rates_text), or on a status
+    from a run of before 4.159.0 Automagic 4's working rate (the raw rate x its mean brake), e.g. "working 1.2e-04
+    (18% braked)"; "" when the status has neither."""
+    text = pool_rates_text(st)
+    if text:
+        return text
     try:
         w = st.get("lr_working")
         if w is None:
@@ -4247,12 +4280,13 @@ class Form:
             automagic_lr_reset_to=num("automagic_lr_reset_to", float),
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
+            automagic_depth_rates=bool(v("automagic_depth_rates")),
             hull_rho=float(v("hull_rho")), hull_regions=v("hull_regions"), hull_gain_body=float(v("hull_gain_body")),
             keel_gauge=bool(v("keel_gauge")), keel_gauge_eps=float(v("keel_gauge_eps")),
             keel_cautious=bool(v("keel_cautious")), keel_pair_sigma=bool(v("keel_pair_sigma")),
             keel_bands=int(v("keel_bands")), keel_band_weights=str(v("keel_band_weights") or "").strip(),
             keel_consensus=float(v("keel_consensus")), keel_consensus_power=float(v("keel_consensus_power")),
-            keel_consensus_mode=str(v("keel_consensus_mode") or "auto"),
+            keel_consensus_mode=str(v("keel_consensus_mode") or "auto"), keel_history=num("keel_history", float),
             keel_lookahead=bool(v("keel_lookahead")), keel_lookahead_pullback=float(v("keel_lookahead_pullback")),
             keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_lr_to=num("keel_lookahead_lr_to", float),
             keel_lookahead_lock=bool(v("keel_lookahead_lock")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
@@ -6020,6 +6054,8 @@ _TIME_TEXT_JS = ("const tt = (v) => { const s = Math.round(v); if (s < 60) retur
                  "if (s < 3600) { const m = Math.floor(s / 60), r = s % 60; return m + 'm' + (r ? ' ' + r + 's' : ''); } "
                  "const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); "
                  "return h + 'h ' + String(m).padStart(2, '0') + 'm'; }; ")
+# a small number on an axis: 0.00015 -> "1.5e-4"
+SCI_AXIS_LABEL = "(v) => v === 0 ? '0' : v.toExponential(2).replace(/\\.?0+e/, 'e')"
 TIME_AXIS_LABEL = "(v) => { " + _TIME_TEXT_JS + "return tt(v); }"
 # the tooltip of a Time chart: "1h 05m · step 12,400" over one row per line (a line whose point is at another step says
 # which); points are [seconds, value, step]
@@ -11702,7 +11738,7 @@ RACE_LABELS = {
     "automagic_min_lr": "Automagic min lr", "automagic_max_lr": "Automagic max lr",
     "automagic_lr_reset": "Automagic reset lr at max", "automagic_lr_reset_to": "Automagic reset to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
-    "automagic_groups": "Automagic lr groups",
+    "automagic_groups": "Automagic lr groups", "automagic_depth_rates": "Automagic separate rates by depth",
     "hull_rho": "Hull step", "hull_betas": "Hull betas", "hull_state_dtype": "Hull momentum dtype",
     "hull_clip": "Hull channel clip", "hull_factor_cap": "Hull factor cap", "hull_safety_cap": "Hull safety cap",
     "hull_gain_max": "Hull largest gain", "hull_ns_iters": "Hull matrix-root iterations",
@@ -11713,7 +11749,7 @@ RACE_LABELS = {
     "keel_gauge": "Keel gauge preconditioner", "keel_gauge_eps": "Keel gauge eps", "keel_cautious": "Keel cautious mask",
     "keel_pair_sigma": "Keel paired sigma", "keel_bands": "Keel noise bands", "keel_band_weights": "Keel band weights",
     "keel_consensus": "Keel consensus gate", "keel_consensus_power": "Keel consensus power",
-    "keel_consensus_mode": "Keel consensus vote",
+    "keel_consensus_mode": "Keel consensus vote", "keel_history": "Keel history gate",
     "keel_lookahead": "Keel lookahead", "keel_lookahead_pullback": "Keel pull-back",
     "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_lr_to": "Keel pull to lr",
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
@@ -23933,7 +23969,7 @@ def build_page(local: bool = True):
                                  "well each gradient agrees with the recent moves; Polarity history and Clip "
                                  "threshold are automagic3's. Keel is Automagic plus a LoRA preconditioner, a "
                                  "cautious mask, noise bands and a consensus gate: keel5 on Automagic 5, keel3 on "
-                                 "Automagic 3 (neither run on a real model yet). From real tests of the first "
+                                 "Automagic 3 (neither raced yet). From real tests of the first "
                                  "Keel (on Automagic 4, now removed): use one lr for every layer; Max lr made no "
                                  "difference from 3e-4 to 1e-3; 1000 steps was not yet enough. Race the Keel "
                                  "settings below (docs/keel-test-results.md).")
@@ -23980,6 +24016,13 @@ def build_page(local: bool = True):
                                              "group is not outvoted by the large ones. Fizgig trains Krea 2 this way, "
                                              "with a polarity history of 16. With Keel, use one lr: it beat by_type by "
                                              "4.4 body points over 8 seeds on one body-only set (p = 0.03).")
+                                w["automagic_depth_rates"] = ui.switch("Separate rates by depth",
+                                                                       value=d.automagic_depth_rates) \
+                                    .tooltip("On: one self-tuned rate for about the first 7/8 of the layers and one "
+                                             "for the last 1/8, as in ai-toolkit. Off: a single rate. The Learning "
+                                             "rate chart shows each one. Which is better is not measured.")
+                                w["automagic_depth_rates"].bind_visibility_from(w["optimizer"], "value",
+                                                                                lambda x: x in ON_A5)
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL):
                                 w["keel_gauge"] = ui.switch("Gauge preconditioner", value=d.keel_gauge) \
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
@@ -24036,6 +24079,14 @@ def build_page(local: bool = True):
                                              "micro-batch. magnitude: votes weighted by gradient size, so a photo "
                                              "that says little about a weight barely votes (it stores 4 bytes per "
                                              "weight for the step against sign's 1).")
+                                w["keel_history"] = ui.number("History gate", value=d.keel_history, min=0, max=1,
+                                                              step=0.1, format="%.2f").classes("w-32") \
+                                    .tooltip("The consensus gate's question over the last 64 steps, so it works at "
+                                             "gradient accumulation 1: a weight whose updates kept one direction takes "
+                                             "its full step, one that keeps flipping from photo to photo a smaller "
+                                             "one. 0 = off (the default). Not measured on a real model yet: race it.")
+                                w["keel_history"].bind_visibility_from(w["optimizer"], "value",
+                                                                       lambda x: x in KEEL_ON_A5)
                                 w["keel_lookahead"] = ui.switch("Lookahead", value=d.keel_lookahead) \
                                     .tooltip("The weights that scored a new best likeness become an anchor; after the "
                                              "grace probes without a gain the weights are pulled part of the way "
@@ -26199,6 +26250,7 @@ def build_page(local: bool = True):
                     tiles = {key: stat_tile(label) for key, label in (
                         ("state", "Status"), ("stage", "Stage"), ("step", "Step"), ("loss", "Loss"),
                         ("lr", "Learning rate"), ("eta", "Time left"))}
+                    tiles["lr"][1].style("white-space: pre-line")
                 job_bar = ui.linear_progress(value=0, show_value=False, size="6px").classes("w-full") \
                     .props("rounded")
                 error_box = ui.label("").classes("rz-banner error")
@@ -26531,6 +26583,16 @@ def build_page(local: bool = True):
                         ["raw", "smoothed"])).classes("w-full h-48")
                     charts.append(grad_chart)
                 grad_card.visible = False
+                with section("Learning rate", "The rate the optimizer adapts, read every 20 steps", "insights") \
+                        as lr_card:
+                    lr_hint = hint("")
+                    lr_chart = RzChart(chart_options(
+                        _axis("step", min="dataMin"),
+                        [_axis("learning rate", scale=True, axisLabel={
+                            "color": "#A1A1AA", "hideOverlap": True, ":formatter": SCI_AXIS_LABEL})],
+                        [], [])).classes("w-full h-48")
+                    charts.append(lr_chart)
+                lr_card.visible = False
                 with section("Per-image loss watch", "Verdict per training image", "rule") as lw_exp:
                     lw_label = hint("")
                     lw_table = ui.table(columns=[
@@ -26761,7 +26823,7 @@ def build_page(local: bool = True):
                 for name, members, empty in (
                         ("overview", (queue_exp, near_dup_label, race_exp, probe_exp, loss_exp), ""),
                         ("images", (probe_img_exp, sample_exp), ""),
-                        ("details", (race_held_exp, face_exp, grad_card, lw_exp, rw_exp),
+                        ("details", (race_held_exp, face_exp, lr_card, grad_card, lw_exp, rw_exp),
                          "Nothing here for this run yet. This view fills in with what the run has switched on: the "
                          "samples' identity similarity, the gradient norm, the per-image loss watch and the region "
                          "watch."),
@@ -27058,6 +27120,25 @@ def build_page(local: bool = True):
                     parts.append(f"{bad} not finite")
                 grad_label.text = " · ".join(parts)
 
+            def update_lr_chart(st: dict) -> None:
+                """The adapted learning rate over the run, one line per separate rate (a race: the configuration that
+                trains now, by its own steps)."""
+                lines = lr_pool_series(st)
+                lr_card.visible = bool(lines)
+                if not lines:
+                    return
+                clock = pick_clock(st) if x_mode.value == "time" else None
+                colors = ("#FF3B30", "#F4F4F5", "#F59E0B", "#A1A1AA")
+                lr_chart.options["series"] = [
+                    _line(sr["name"], colors[i % 4], lineStyle={"width": 2, "type": "dashed" if i >= 4 else "solid"})
+                    | {"data": trainclock.remap(sr["data"], clock) if x_mode.value == "time" else sr["data"]}
+                    for i, sr in enumerate(lines)]
+                lr_chart.options["legend"]["data"] = [sr["name"] for sr in lines] if len(lines) > 1 else []
+                lr_chart.update()
+                lr_hint.text = (
+                    "Each line is one of the rates the optimizer adapts on its own; the Learning rate tile shows their "
+                    "average, weighted by size." if len(lines) > 1 else "The rate the optimizer adapts on its own.")
+
             def view_notes():
                 """A view whose sections are all hidden says so instead of showing an empty page."""
                 for _, members, note in view_boxes.values():
@@ -27095,7 +27176,7 @@ def build_page(local: bool = True):
                 mode = x_mode.value
                 clk = pick_clock(st) if mode == "time" else None
                 time_left.clear()
-                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart, race_held_chart,
+                for chart in (probe_chart, loss_chart, grad_chart, lr_chart, face_chart, rs_gap_chart, race_held_chart,
                               *(c for _, c in rs_region.values())):
                     apply_x_mode(chart, mode)
 
@@ -27122,7 +27203,8 @@ def build_page(local: bool = True):
                 show("step", f"{step:,}", f"of {total:,} · {step / total * 100:.0f}% done" if total else "")
                 if loss is not None:
                     show("loss", f"{loss:.4f}", f"average {st.get('avg_loss') or 0:.4f}")
-                show("lr", f"{st['lr']:.2e}" if st.get("lr") is not None else "-", working_rate_text(st))
+                show("lr", f"{st['lr']:.2e}" if st.get("lr") is not None else "-",
+                     working_rate_text(st).replace(" \u00b7 ", "\n"))  # (two rates: a line each)
                 show("eta", eta_text(eta) if running else "-")
                 error_box.text = f"Error: {st['error']}" if st.get("error") else ""
                 error_box.visible = bool(st.get("error"))
@@ -27149,6 +27231,7 @@ def build_page(local: bool = True):
                     job_bar.props(remove="indeterminate")
                     job_bar.value = (step / total) if total else 0
                 job_bar.props(f"color={'primary' if running else 'warning' if st.get('error') else 'positive' if st.get('done') else 'grey-6'}")
+                update_lr_chart(st)
                 losses = st.get("losses") or []
                 if losses:
                     race_own = mode == "time" and st.get("clock_racers") and isinstance(st.get("race_step"), int)
@@ -28141,7 +28224,14 @@ default) equal with it, since the lookahead and the best / stop decisions follow
 `keel3` and `keel3_fb` are the same two on Automagic 3's learning-rate controller instead of Automagic 5's: the
 gauge preconditioner, cautious mask, noise bands, consensus gate, lookahead and token gain are the same, but the step
 and the rate are Automagic 3's (only unanimous sign windows vote the rate up and perfectly alternating ones down).
-Neither family has run on a real model yet: race `keel5` against `keel3` and `adamw8bit` before relying on them.
+Neither family has been raced yet: race `keel5` against `keel3` and `adamw8bit` before relying on them.
+
+*History gate* (`keel5` and `keel5_fb` only, 0 = off, the default) asks the consensus gate's question over the last 64
+steps, so it works at gradient accumulation 1: a weight that keeps moving one way takes its full step, one that flips
+from photo to photo a smaller one. It has not been measured on a real model, and in two small synthetic tests it did not
+help, so race it first. *Separate rates by depth* (Automagic 5, `keel5`, `keel5_fb`, on by default) keeps a rate for
+the early and middle layers and one for the late ones; off, every layer shares one. The Monitor's *Learning rate* tile
+and chart show each rate.
 
 ## Adapters: LoRA, LoKr, OFT, BOFT, LoHa, GLoRA, PSOFT, HRA and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a

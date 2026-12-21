@@ -14,6 +14,7 @@ settings:
 - keel_consensus
 - keel_consensus_power
 - keel_consensus_mode
+- keel_history
 - keel_lookahead
 - keel_lookahead_pullback
 - keel_lookahead_lr
@@ -42,7 +43,7 @@ dropped:
   reason: kept only as mentions of the probes' face and body weights
 summary: 'Keel is Automagic with extra machinery for character LoRAs: gauge preconditioner, noise bands, consensus gate, lookahead and face gain. None of it is proven better than adamw8bit yet.'
 ---
-`keel5` is Keel on [Automagic 5](topic:optimizers-automagic) for character LoRAs: Automagic 5's step and rate, plus the extras below (details in `docs/keel-optimizer.md`). Use it for a person's likeness and race it against `adamw8bit`. It has never run on a real model. The first Keel, on Automagic 4, was measured on one set with two seeds against `adamw8bit`: it showed a repeated face gain (about 5 to 9 FaceNet points) and no repeated body gain. RulZ AI Trainer removed it with Automagic 4 in 4.159.0; a config naming `keel` or `keel_fb` loads as `keel5` or `keel5_fb`.
+`keel5` is Keel on [Automagic 5](topic:optimizers-automagic) for character LoRAs: Automagic 5's step and rate, plus the extras below (details in `docs/keel-optimizer.md`). Use it for a person's likeness and race it against `adamw8bit`. It has trained real LoRAs, but no race has compared its likeness with another optimizer's yet. The first Keel, on Automagic 4, was measured on one set with two seeds against `adamw8bit`: it showed a repeated face gain (about 5 to 9 FaceNet points) and no repeated body gain. RulZ AI Trainer removed it with Automagic 4 in 4.159.0; a config naming `keel` or `keel_fb` loads as `keel5` or `keel5_fb`.
 
 ## The family
 
@@ -50,7 +51,7 @@ summary: 'Keel is Automagic with extra machinery for character LoRAs: gauge prec
 - `keel5_fb`: Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face. See below.
 - `keel3` and `keel3_fb`: the same on Automagic 3's step and learning-rate controller instead of Automagic 5's. The rate follows Automagic 3's extremes-only vote on the update signs.
 
-None of the four has run on a real model: race them against `adamw8bit` before relying on them.
+None of the four has been raced yet: race them against `adamw8bit` before relying on them.
 
 On Automagic 5 two of the extras do less: it divides each tensor's gradient by its own size first, so the noise bands' scaling only matters between the micro-batches of one step, and its step is not sign-preserving, so since 4.160.0 the cautious mask also runs on Automagic 5's final step: no element steps against its gradient. The band weights, the consensus gate, the lookahead and the face gain act as on Automagic 3; a lookahead pull also shrinks Automagic 5's record of recent moves with it.
 
@@ -89,6 +90,14 @@ LoKr, OFT and BOFT have no LoRA pairs, so there the gauge preconditioner has not
 - `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes. Stores 4 bytes per weight for the step.
 - `auto`: sign for `keel5` and `keel3`, magnitude for the `_fb` names.
 
+## History gate
+
+**History gate** (`keel_history`, default 0 = off, range 0 to 1, `keel5` and `keel5_fb` only) asks the consensus gate's question over time, so it also works at gradient accumulation 1. A weight that has kept moving the same way over the last 64 or so photos takes its full step; one that flips from photo to photo takes a smaller one, never less than 1 minus this value. At 0.5, a weight that only follows noise steps at a little over half size.
+
+It starts after 64 steps and reaches full strength at step 128, so short runs hardly see it. It costs no memory, and the log writes its mean every 250 steps.
+
+Try 0.5 in a race before relying on it. In two small synthetic tests it learned a little slower at first, ended level or very slightly worse, and did not reduce memorising: the self-tuned rate rose to make up for the smaller steps. It has not been measured on photos.
+
 ## Lookahead
 
 **Lookahead** (`keel_lookahead`, off) needs likeness probes with face references. The weights that score a new best likeness become an anchor. After the grace probes without a gain, the weights are pulled part of the way back toward the anchor and the learning rate is cut.
@@ -117,7 +126,7 @@ The switches act only with a Keel optimizer and Lookahead on; otherwise they are
 
 In `keel5_fb` and `keel3_fb`, the token gain measures the body's tokens too: the person outside the face box, from the person masks. **Body weight** (`keel_body_weight`, default 1.0, range 0 to 4; 0 = face only) sets their weight against the face's, each region against its own median pair. The consensus gate votes by magnitude, because under the sign vote a face crop's tiny, random-signed gradient for a body-serving weight counts as a full vote against it. The `subject` band weights are its plateau over the face's and the body's noise levels.
 
-The gain is off by default in both, so with the defaults `keel5_fb` differs from `keel5` by the vote alone. Set Face gain (0.5 or 1) to bring the body share in. Set the probes' face and body weights ([Face weight and Body weight](setting:face_weight), `face_weight` and `body_weight`, 0.7 / 0.3 by default) equal with it, since the lookahead and the best and stop decisions follow their combined score. Race it against `keel` with gradient accumulation of 2 or more: not measured yet.
+The gain is off by default in both, so with the defaults `keel5_fb` differs from `keel5` by the vote alone. Set Face gain (0.5 or 1) to bring the body share in. Set the probes' face and body weights ([Face weight and Body weight](setting:face_weight), `face_weight` and `body_weight`, 0.7 / 0.3 by default) equal with it, since the lookahead and the best and stop decisions follow their combined score. Race it against `keel5` with gradient accumulation of 2 or more: not measured yet.
 
 ## What has been tested
 

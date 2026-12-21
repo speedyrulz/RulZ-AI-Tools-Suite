@@ -40,10 +40,10 @@ export const CARD_BLOCKS: Record<string, BlockDef[]> = {
     main(['optimizer', 'weight_decay', 'max_grad_norm', 'prodigyplus_args', 'hull_rho']),
     b('adam', 'Adam', ['adam_beta1', 'adam_beta2', 'adam_eps']),
     b('weight-noise', 'Weight noise', ['weight_noise', 'weight_noise_mode', 'weight_noise_bound_norm']),
-    b('learning-rate-range', 'Learning rate range', ['automagic_min_lr', 'automagic_max_lr', 'automagic_lr_reset', 'automagic_lr_reset_to', 'automagic_groups']),
+    b('learning-rate-range', 'Learning rate range', ['automagic_min_lr', 'automagic_max_lr', 'automagic_lr_reset', 'automagic_lr_reset_to', 'automagic_groups', 'automagic_depth_rates']),
     b('automagic-update', 'Automagic update', ['automagic_polarity_history', 'automagic_clip_threshold']),
     b('keel-gradient', 'Keel gradient', ['keel_gauge', 'keel_gauge_eps', 'keel_cautious', 'keel_pair_sigma', 'keel_bands', 'keel_band_weights']),
-    b('keel-consensus', 'Keel consensus', ['keel_consensus', 'keel_consensus_power', 'keel_consensus_mode']),
+    b('keel-consensus', 'Keel consensus', ['keel_consensus', 'keel_consensus_power', 'keel_consensus_mode', 'keel_history']),
     b('lookahead', 'Lookahead', ['keel_lookahead_pullback', 'keel_lookahead_lr', 'keel_lookahead_lr_to', 'keel_lookahead_lock', 'keel_lookahead_grace', 'keel_lookahead_holdout', 'keel_lookahead_holdout_band', 'keel_lookahead_step_up'], 'keel_lookahead'),
     b('face-and-body-gain', 'Face and body gain', ['keel_face_gain', 'keel_face_gain_max', 'keel_face_gain_beta', 'keel_body_weight']),
     b('hull-regions', 'Hull regions', ['hull_regions', 'hull_gain_body'])

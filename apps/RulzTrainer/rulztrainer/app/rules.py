@@ -31,7 +31,7 @@ from rulztrainer import capabilities
 from rulztrainer import combined as _combined
 from rulztrainer import modellink
 from rulztrainer.config import (ARCH_DEFAULT_TARGETS, ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO_DEFAULT_OFF,
-                                AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, MEGAPIXEL_CHOICES, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
+                                AUTOMAGIC, KEEL, KEEL_FB, KEEL_ON_A3, KEEL_ON_A5, MEGAPIXEL_CHOICES, ON_A5, MODEL_PRESETS, PRESETS, SCHEDULE_FREE, VIDEO_ARCHS,
                                 VIDEO_DATA_PRESETS, WAN22_14B_FAMILIES, TrainConfig, alpha_scale_reason, apply_preset,
                                 detect_video_data_preset, effective_optimizer, sample_size_defaults, video_data_preset,
                                 module_dropout_reason, weight_noise_reason)
@@ -819,6 +819,9 @@ VISIBLE: dict[str, dict] = {
     "hull_gain_body": _ALL(_IN("optimizer", "hull"), _IN("hull_regions", "parts")),
     "prodigyplus_args": _IN("optimizer", *SCHEDULE_FREE),
     **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups")},
+    # Automagic 5's rates by depth, and its recent moves behind Keel 5's history gate (Automagic 3 has neither)
+    "automagic_depth_rates": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *ON_A5)),
+    "keel_history": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_ON_A5)),
     # Automagic 3's sign history and trust region (Automagic 5 and Keel 5 have neither)
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic3", *KEEL_ON_A3)) for k in (
         "automagic_polarity_history", "automagic_clip_threshold")},

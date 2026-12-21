@@ -1117,7 +1117,10 @@ other layers their own rate). Automagic 3 follows the signs of each weight's rec
 (`optimizer: automagic5`, 4.159.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
 rotated out of the way, every tensor's step evened to the same size, and one rate per pool of layers (early, middle and
 late depth, and the 1-D tensors) that rises while the gradient agrees with the recent moves and falls while it does
-not. ai-toolkit marks it experimental, and it has never run on a real model here. **Automagic 4 was removed in
+not. ai-toolkit marks it experimental, and it has not been raced here yet. On a LoRA that makes two rates, the early and
+middle layers' and the late layers'; **Separate rates by depth** (`automagic_depth_rates`, 4.168.0, on by default) off leaves
+one for every layer. The Monitor names the rates on its *Learning rate* tile and draws each in its *Learning rate* chart
+(4.168.0; also for the `by_type` groups), and the log writes them every 100 steps. **Automagic 4 was removed in
 4.159.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
 `keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's own settings (Sensitivity
 quantile, Vote, Max lr change, Compile slabs) are dropped. Since 3.24.0 **Automagic min lr**, the floor for both Automagics
@@ -1238,10 +1241,17 @@ GPU twice per weight matrix, so a `keel5` step costs less than before (still mor
 per weight). Since 4.162.0 Automagic 5 steps all the tensors of one shape together (a LoRA's factors of each size as
 one batch), so a `keel5` or `automagic5` step on a LoRA launches a few hundred GPU operations in all instead of over a
 hundred per tensor. Since 4.163.0 Automagic 3 batches its step the same way, so `keel3` and `automagic3` launch about
-6 and 3 operations per tensor instead of about 55 and 50. Every Keel setting is a race key. It has never
-run on a real model, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
+6 and 3 operations per tensor instead of about 55 and 50. Every Keel setting is a race key. It has trained real LoRAs
+but has not been raced yet, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
 same on Automagic 4; it was removed with Automagic 4 in 4.159.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
 section and `docs/keel-optimizer.md`.
+
+**History gate** (`keel_history`, 4.168.0, `keel5` and `keel5_fb` only, 0 = off, the default) asks the consensus gate's
+question over time instead of within the step, so it also works at gradient accumulation 1: a weight that has kept moving
+the same way over the last 64 or so photos takes its full step, one that flips from photo to photo a smaller one (never
+under 1 minus the value). It starts after 64 steps, is at full strength from step 128, and costs no memory. It has never
+been raced, and in two small synthetic tests it learned a little slower at first, ended level or very slightly worse and
+did not reduce memorising (the self-tuned rate rose to make up for the smaller steps), so race 0.5 before relying on it.
 
 **Keel (face + body)** (`optimizer: keel5_fb`, 4.159.0; `keel_fb` since v2.23.0 on Automagic 4) is the same optimizer, one class, with the body treated as
 the face's equal. Two mechanisms differ. The *consensus vote* weighs each photo's gradient by its size (**Consensus
@@ -1268,7 +1278,7 @@ bands, the consensus gate, the lookahead and the token gain. What changes comes 
 - **Polarity history** and **Clip threshold** apply, as with Automagic 3.
 
 With every Keel switch off, `keel3` is Automagic 3 exactly. A training state resumes between `automagic3`, `keel3`,
-`automagic5` and `keel5`. Not run on a real model yet: race `keel3` against `keel5` and `automagic3` before relying on it.
+`automagic5` and `keel5`. Not raced yet: race `keel3` against `keel5` and `automagic3` before relying on it.
 
 **What real Keel tests have shown so far.** These were run with the first Keel, on Automagic 4, in two races on one small body-only set of generated images,
 on Qwen-Image 2.1 at 1 MP with 8 probe seeds, so read them as a good start and not as settled:
@@ -1377,6 +1387,7 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `automagic_polarity_history` | 8 | Automagic 3 and Keel 3: the sign-history window (2 to 64). |
 | `automagic_clip_threshold` | 1.0 | Automagic 3 and Keel 3: the update's trust region (above 0). |
 | `automagic_groups` | `single` | `single` (one rate) or `by_type` (text, attention, feed-forward and other layers each adapt their own). |
+| `automagic_depth_rates` | on | Automagic 5 and Keel 5: a rate for the early and middle layers and one for the late ones. Off = one for every layer. |
 | `automagic_lr_reset`, `automagic_lr_reset_to` | off, 0 | The saw-tooth reset ([Controlling the self-tuned rate](#controlling-the-self-tuned-rate-4240)). |
 
 **Keel** (all of them race keys):
@@ -1390,6 +1401,7 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `keel_band_weights` | empty | A multiplier per band: empty (all 1), `identity`, `subject`, or one number per band separated by commas. |
 | `keel_consensus`, `keel_consensus_power` | 0.5, 2.0 | The cross-photo consensus gate (0 = off, 1 = a hard AND-mask) and its exponent. |
 | `keel_consensus_mode` | `auto` | `sign`, `magnitude` or `auto` (sign for `keel5` / `keel3`, magnitude for `keel5_fb` / `keel3_fb`). |
+| `keel_history` | 0 | Keel 5: the history gate (0 = off, up to 1), a smaller step for weights whose direction flips from photo to photo. Works at gradient accumulation 1. |
 | `keel_lookahead` | off | The probe-gated lookahead. |
 | `keel_lookahead_pullback` | 0.5 | How far a pull moves the weights back toward the anchor (above 0, at most 1). |
 | `keel_lookahead_lr` | 0.7 | The rate multiplier at each pull (above 0, at most 1). `keel_lookahead_lr_to` (0 = off) sets an absolute rate instead. |

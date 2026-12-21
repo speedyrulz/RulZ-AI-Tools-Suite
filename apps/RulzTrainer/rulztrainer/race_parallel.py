@@ -419,16 +419,20 @@ class RaceParallelMixin:
         self._rp_log(lanes, by_lane, current_lr)
 
     def _rp_log(self, lanes, by_lane, current_lr) -> None:
-        from .trainer import LR_READ_EVERY, format_grad_norm, round_norms
+        from .trainer import LR_READ_EVERY, RateHistory, format_grad_norm, round_norms
 
         elapsed = time.time() - self.rp_t0
         total = self.race.estimate["total"]
         eta = elapsed / max(1, self.rp_done) * max(0, total - self.rp_done)
+        if getattr(self, "rp_rates", None) is None:
+            self.rp_rates = RateHistory()
         for k, (v, reps) in enumerate(lanes):
             st = v.state
             losses = st["losses"]
             avg = sum(losses[-50:]) / len(losses[-50:])
             lr_now = current_lr(st["optimizer"], st["scheduler"])
+            if st["step"] % LR_READ_EVERY == 0 or v.name not in self.rp_rates.runs:
+                self.rp_rates.note(st["optimizer"], st["step"], v.name)
             if st["step"] % LR_READ_EVERY == 0 and effective_optimizer(v.cfg)[0] in AUTOMAGIC and v.cfg.automagic_lr_reset:
                 self._poll_lr_resets(v.cfg, st["optimizer"], who=f"[{v.name}] ")
             if st["step"] % 5 == 0 or self.rp_done <= len(lanes):
@@ -443,7 +447,7 @@ class RaceParallelMixin:
                                    eta=eta, lr=lr_now, losses=losses[-2000:], grad_norm=st["grad_norms"][-1],
                                    grad_norms=round_norms(st["grad_norms"][-2000:]), grad_clip=v.cfg.clip_norm,
                                    step_times=[round(t, 3) for t in self.rp_times[-2000:]], race=self._race_status(),
-                                   race_step=st["step"],
+                                   race_step=st["step"], **self.rp_rates.status(v.name),
                                    **clock_status(getattr(self, "race_clocks", {}), v))
 
     # ------------------------------------------------------------ events of a lane after a step
