@@ -308,6 +308,9 @@ const remoteLoadPatchSchema = z
     draftSampling: z.enum(['auto', 'greedy', 'probabilistic']),
     draftGpu: z.enum(['auto', 'gpu', 'cpu']),
     ngramSuffix: z.boolean(),
+    // 'file' uses the map path saved in the app: a client cannot set a path.
+    decensor: z.enum(['off', 'auto', 'file']),
+    decensorStrength: z.number().min(0.1).max(2),
     draftCacheTypeK: z.enum(KV_CACHE_TYPES as [string, ...string[]]),
     draftCacheTypeV: z.enum(KV_CACHE_TYPES as [string, ...string[]]),
     // null, 'builtin' or the id of one of draft_choices; checked against the library before it is used.
@@ -363,6 +366,8 @@ const REMOTE_LOAD_KEYS = [
   'draftSampling',
   'draftGpu',
   'ngramSuffix',
+  'decensor',
+  'decensorStrength',
   'draftCacheTypeK',
   'draftCacheTypeV',
   'draftFile',

@@ -13,7 +13,7 @@ import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '..
 import type { FillPlan } from '../models/fillSplit'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
-import { engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
+import { checkDecensorFile, engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
 import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
 import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
@@ -972,10 +972,10 @@ export class InstanceManager {
    */
   private async askEngineOptions(cfg: LoadConfig, model: ModelEntry, exe?: string): Promise<EngineOptionsPlan | null> {
     const eo = this.deps.engineOptions
-    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix)) return null
+    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix || (cfg.decensor && cfg.decensor !== 'off'))) return null
     try {
       const path = exe ?? (await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe()))
-      return engineOptionsFor(cfg, model, await eo.support(path), engineEnv())
+      return await checkDecensorFile(engineOptionsFor(cfg, model, await eo.support(path), engineEnv()))
     } catch {
       return null
     }

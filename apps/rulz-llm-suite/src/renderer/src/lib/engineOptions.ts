@@ -1,6 +1,6 @@
 // What the load form says about the options only some llama.cpp builds have, and what the top bar says after Free VRAM.
 // Pure; the hook that asks the build is in useEngineOptions.ts.
-import { moeCacheExtraArg, specTypeExtraArg } from '@shared/engineOptions'
+import { decensorExtraArg, moeCacheExtraArg, specTypeExtraArg } from '@shared/engineOptions'
 import type { EngineOptionSupport, LoadConfig, MoeCacheResult } from '@shared/types'
 import { formatBytes } from './format'
 
@@ -27,6 +27,11 @@ export function moeCacheKeepState(support: EngineOptionSupport | null): Pick<Opt
 
 export function ngramSuffixState(cfg: Pick<LoadConfig, 'extraArgs'>, support: EngineOptionSupport | null): OptionState {
   return { missing: support?.ngramSuffix === 'no', extraArg: specTypeExtraArg(cfg.extraArgs) }
+}
+
+/** The decensor: missing on a build without --decensor; an extra argument that sets or blocks it wins. */
+export function decensorState(cfg: Pick<LoadConfig, 'extraArgs'>, support: EngineOptionSupport | null): OptionState {
+  return { missing: support?.decensor === 'no', extraArg: decensorExtraArg(cfg.extraArgs) }
 }
 
 /** The one extra line under "Automatic GPU cache": what makes the cache small or leaves it out; '' when nothing applies. */

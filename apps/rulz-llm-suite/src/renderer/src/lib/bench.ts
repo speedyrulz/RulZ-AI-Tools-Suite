@@ -377,6 +377,7 @@ export function baseSummary(c: LoadConfig, buildLabels?: Record<string, string>)
     gpus,
     c.moeCache ? 'automatic MoE GPU cache' : c.cpuMoe !== 'off' ? `MoE offload ${c.cpuMoe}` : null,
     c.ngramSuffix ? 'faster repeated text' : null,
+    c.decensor && c.decensor !== 'off' ? `decensor${c.decensorStrength !== 1 ? ` ${c.decensorStrength}` : ''}` : null,
     `context ${c.contextLength ? c.contextLength : 'auto'}`,
     c.cacheTypeK === c.cacheTypeV ? `KV cache ${c.cacheTypeK}` : `KV cache ${c.cacheTypeK}/${c.cacheTypeV}`,
     `flash attention ${c.flashAttention}`,
