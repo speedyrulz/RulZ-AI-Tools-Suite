@@ -16,7 +16,7 @@ replaces:
 - Optimizers
 dropped:
 - item: Automagic 4's settings, speed and measurements
-  reason: Automagic 4 was removed in 4.157.0; Automagic 5 replaces it
+  reason: Automagic 4 was removed in 4.158.0; Automagic 5 replaces it
 summary: Automagic 3 and Automagic 5 tune the learning rate themselves. This page lists their settings and what is known about them.
 ---
 `automagic3` and `automagic5` tune the learning rate themselves. The rate you set is only the start. Use them when you do not want to hunt for a learning rate. Neither has been measured on likeness here, so race them against `adamw8bit`.
@@ -35,7 +35,7 @@ Automagic 5 is ostris's version 5 (ai-toolkit, December 2026). ai-toolkit marks 
 
 It has no sign history and no trust-region clip, so **Polarity history** and **Clip threshold** do not apply to it.
 
-It replaces Automagic 4, which RulZ AI Trainer removed in 4.157.0 after ostris took it out of ai-toolkit's UI as not working right. A config or a training state that names `automagic4` loads as `automagic5`.
+It replaces Automagic 4, which RulZ AI Trainer removed in 4.158.0 after ostris took it out of ai-toolkit's UI as not working right. A config or a training state that names `automagic4` loads as `automagic5`.
 
 ## Automagic 3
 

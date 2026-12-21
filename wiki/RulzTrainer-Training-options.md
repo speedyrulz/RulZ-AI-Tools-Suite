@@ -444,7 +444,7 @@ Which noise levels the model practises on during training. The default (logit_no
   these rules too. Keel and Automagic set their own learning rate for each weight, so with them the half learning rate
   has no effect; since 2.44.1 the log says so at start.
 
-  On MiniMax-H3-Image, which trains only at its 6 fixed noise levels, it is the share of steps at the last level (0.232); the *H3 Image 40* button gives Fizgig's 40% (since 3.11.0). Since 3.15.0 a list with commas gives each epoch its own share, the last held to the end, every epoch at the full learning rate. The *H3 Image likeness* button (shown for MiniMax-H3-Image) sets Fizgig's Likeness optimization, `16.67,75,33.33,75,50,75`, with the rest of its Standard preset: Automagic 4 (Automagic 5 since 4.157.0, which removed Automagic 4) at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP and the reference timesteps. Fizgig trains it for 30 epochs (a run peaked around epoch 15) and reports its best likeness on three people's sets with it; it is not measured here yet.
+  On MiniMax-H3-Image, which trains only at its 6 fixed noise levels, it is the share of steps at the last level (0.232); the *H3 Image 40* button gives Fizgig's 40% (since 3.11.0). Since 3.15.0 a list with commas gives each epoch its own share, the last held to the end, every epoch at the full learning rate. The *H3 Image likeness* button (shown for MiniMax-H3-Image) sets Fizgig's Likeness optimization, `16.67,75,33.33,75,50,75`, with the rest of its Standard preset: Automagic 4 (Automagic 5 since 4.158.0, which removed Automagic 4) at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP and the reference timesteps. Fizgig trains it for 30 epochs (a run peaked around epoch 15) and reports its best likeness on three people's sets with it; it is not measured here yet.
 - **Timestep buckets** (`timestep_buckets`, from musubi-tuner, since 2.26.0; 0 = off): with N buckets the noise levels
   are cut into N equal slices, and every N steps draw one level from each slice in shuffled order, so no slice is
   skipped by chance (10 free draws cover about 6.5 of 10 slices; bucketed, at least 9). The mix of noise levels is the
@@ -1113,11 +1113,11 @@ The optimizer decides how big each training step is. The self-tuning ones (Autom
 AdamW, AdamW 8-bit, Adafactor, Muon, NorMuon, Automagic 3, Automagic 5, Keel, Keel (face + body) and Hull (all below). The two Automagics set their own rate
 (the rate you enter is the start; **Automagic lr groups** `by_type` gives the text-side, attention, feed-forward and
 other layers their own rate). Automagic 3 follows the signs of each weight's recent updates. **Automagic 5**
-(`optimizer: automagic5`, 4.157.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
+(`optimizer: automagic5`, 4.158.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
 rotated out of the way, every tensor's step evened to the same size, and one rate per pool of layers (early, middle and
 late depth, and the 1-D tensors) that rises while the gradient agrees with the recent moves and falls while it does
 not. ai-toolkit marks it experimental, and it has never run on a real model here. **Automagic 4 was removed in
-4.157.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
+4.158.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
 `keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's own settings (Sensitivity
 quantile, Vote, Max lr change, Compile slabs) are dropped. Since 3.24.0 **Automagic min lr**, the floor for both Automagics
 and Keel, is 2e-5 (it was 1e-8, low enough for the rate to sink until learning stopped, as ai-toolkit users reported on
@@ -1219,7 +1219,7 @@ Together they allow "start high, finish low": a start rate and Max lr of 1e-3 wi
 once likeness stops improving (a lookahead pull, which needs probes with face references), a lower rate such as 1e-4
 held to the end.
 
-**Keel** (`optimizer: keel5`, 4.157.0) is Automagic 5 built for character LoRAs: the same rate, groups and state, plus
+**Keel** (`optimizer: keel5`, 4.158.0) is Automagic 5 built for character LoRAs: the same rate, groups and state, plus
 mechanisms aimed at keeping the identity. A *gauge preconditioner* scales each LoRA pair's two matrices so that neither
 takes the whole step; a *cautious mask* drops the elements where that preconditioned step disagrees with the raw
 gradient; *noise bands* give the quiet noise levels, where the face forms, steps as large as the loud ones (**Band
@@ -1232,10 +1232,10 @@ Automagic 5 to the bit, and a Keel state resumes under Automagic 5 and the other
 these do less: it evens each tensor's gradient out first, so the noise bands only matter between the micro-batches of
 one step, and its rotated step can flip a sign after the cautious mask. Every Keel setting is a race key. It has never
 run on a real model, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
-same on Automagic 4; it was removed with Automagic 4 in 4.157.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
+same on Automagic 4; it was removed with Automagic 4 in 4.158.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
 section and `docs/keel-optimizer.md`.
 
-**Keel (face + body)** (`optimizer: keel5_fb`, 4.157.0; `keel_fb` since v2.23.0 on Automagic 4) is the same optimizer, one class, with the body treated as
+**Keel (face + body)** (`optimizer: keel5_fb`, 4.158.0; `keel_fb` since v2.23.0 on Automagic 4) is the same optimizer, one class, with the body treated as
 the face's equal. Two mechanisms differ. The *consensus vote* weighs each photo's gradient by its size (**Consensus
 vote** `magnitude`; `auto` picks it for `keel5_fb` and the equal-vote sign count for `keel5`), so a full-body photo
 outweighs a face close-up on the body's weights instead of each photo getting one vote on weights it knows nothing

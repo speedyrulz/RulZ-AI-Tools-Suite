@@ -6,7 +6,7 @@ every switch off each is its base exactly (test_keel asserts it bitwise).
 
 The mechanisms live in _KeelMixin; Keel5 (optimizer: keel5 / keel5_fb) is the mixin on Automagic 5 and Keel3
 (optimizer: keel3 / keel3_fb) the same mixin on Automagic 3. Everything below applies to both. The first Keel, on
-Automagic 4, was removed in RulZ AI Trainer 4.157.0 with Automagic 4 itself (ostris took Automagic 4 out of
+Automagic 4, was removed in RulZ AI Trainer 4.158.0 with Automagic 4 itself (ostris took Automagic 4 out of
 ai-toolkit's UI as "not working right"); a saved config naming keel / keel_fb / automagic4 loads as keel5 / keel5_fb
 / automagic5 (TrainConfig.upgrade).
 

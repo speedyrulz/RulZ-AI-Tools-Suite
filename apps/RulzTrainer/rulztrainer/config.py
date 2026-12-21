@@ -49,7 +49,7 @@ ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "fl
 OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel5_fb", "keel3",
               "keel3_fb", "hull", "muon", "normuon", "came", "prodigyplus")
 # Optimizers removed from RulZ AI Trainer, and what a saved config naming one loads as (TrainConfig.upgrade): Automagic
-# 4 and the first Keel on it went in 4.157.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
+# 4 and the first Keel on it went in 4.158.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
 # when he published Automagic 5); Automagic 5 and Keel 5 on it replace them.
 REMOVED_OPTIMIZERS = {"automagic4": "automagic5", "keel": "keel5", "keel_fb": "keel5_fb"}
 # Settings that only Automagic 4 read: a saved config that has them loads without them (TrainConfig.upgrade).
@@ -3781,7 +3781,7 @@ class TrainConfig:
     def upgrade(data: dict) -> dict:
         """`data` with the keys of an older version put into this one's: every_unit (until 4.145.0 one unit for the four
         intervals) becomes each interval's own unit, where the data does not give that one already; a removed optimizer
-        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.157.0) becomes its replacement, and the settings only it
+        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.158.0) becomes its replacement, and the settings only it
         read (REMOVED_KEYS) go. A copy when anything changes."""
         if not isinstance(data, dict):
             return data

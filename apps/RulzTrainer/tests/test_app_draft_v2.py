@@ -301,7 +301,7 @@ def test_a_real_version_1_file_from_the_old_draft(tmp_path):
     assert saved["version"] == 2 and saved["engine"]["prodigyplus_held"] == old["prodigyplus_held"]
     # (the snapshot is a TrainConfig's to_dict: every value the file held comes back as it was, and a setting added
     # since the fixture was written, such as 4.79.0's transformer_link, comes with its default)
-    # (4.157.0 removed Automagic 4's four settings: they are dropped, every other value comes back as it was)
+    # (4.158.0 removed Automagic 4's four settings: they are dropped, every other value comes back as it was)
     snap, old_snap = saved["engine"]["preset_snapshot"], old["preset_snapshot"]
     assert set(REMOVED_KEYS) & set(old_snap) and not set(REMOVED_KEYS) & set(snap)
     old_snap = {k: v for k, v in old_snap.items() if k not in REMOVED_KEYS}
