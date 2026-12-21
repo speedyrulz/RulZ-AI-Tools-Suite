@@ -97,6 +97,8 @@ export class World {
   together = false
   /** The engine's keep-awake helper (src/runner/awake.ts); none when null. */
   awake: KeepAwake | null = null
+  /** No command can be started: Windows says this. */
+  noStart: string | null = null
 
   // state.json and events.jsonl are written hundreds of times and read by nobody but the tests, so they stay in memory:
   // on the disk they would slow down every other test file.
@@ -256,6 +258,10 @@ export class World {
       app: (id) => this.missing[id] ?? this.app(id),
       start: (spec) => {
         try {
+          const why = this.noStart
+          if (why !== null) {
+            return point('start', () => ({ pid: null, startedAt: this.now, startedBy: this.now, ended: Promise.resolve({ code: null, last: null, endedAt: this.now, notStarted: why }), letGo: () => undefined, kill: () => undefined }))
+          }
           return point('start', () => this.start(spec, self))
         } catch (e) {
           // (ended: the engine gets a command that nothing is ever heard of)

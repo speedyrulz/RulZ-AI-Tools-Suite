@@ -1,8 +1,8 @@
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
-  CAPTION_MAX, findPicture, folderOf, itemsOf, loadRun, readLog, ResultCache, rowOf, runIdOf, stateOf, type PictureDeps
+  CAPTION_MAX, findPicture, folderOf, itemsOf, loadRun, readLog, ResultCache, rowOf, RunCache, runIdOf, stateOf, ThumbCache, type PictureDeps
 } from '../src/main/flowFiles'
 import { makeRun, picture, PNG, tempDir, type TestRun } from './flowMainRun'
 
@@ -201,14 +201,87 @@ describe('rulz://flow pictures', () => {
       picture(run, 'c3', 'c', 'c3.webp'),
       picture(run, 'd4', 'd', 'd4.JPG')
     ])
+    writeFileSync(join(run.out, 'c3.webp'), Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 ')]))
+    writeFileSync(join(run.out, 'd4.JPG'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]))
     expect(await findPicture(url('a1'), deps())).toEqual({ status: 404 })
     expect(await findPicture(url('b2'), deps())).toEqual({ status: 404 })
     expect(await findPicture(url('c3'), deps())).toMatchObject({ status: 200, type: 'image/webp' })
     expect(await findPicture(url('d4'), deps())).toMatchObject({ status: 200, type: 'image/jpeg' })
   })
 
+  it('is a 404 when the bytes are not of the kind the name says', async () => {
+    run.result([picture(run, 'a1'), picture(run, 'b2', 'b', 'b2.gif'), picture(run, 'c3', 'c', 'c3.bmp'), picture(run, 'd4', 'd', 'd4.webp'), picture(run, 'e5')])
+    // (a page dressed as a picture, a PNG named .gif, a file too short, a RIFF that is not WebP)
+    writeFileSync(join(run.out, 'a1.png'), '<html><script>alert(1)</script></html>')
+    writeFileSync(join(run.out, 'c3.bmp'), 'B')
+    writeFileSync(join(run.out, 'd4.webp'), Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVEfmt ')]))
+    writeFileSync(join(run.out, 'e5.png'), '')
+    for (const id of ['a1', 'b2', 'c3', 'd4', 'e5']) for (const size of ['full', 'thumb'] as const) expect(await findPicture(url(id, size), deps()), id).toEqual({ status: 404 })
+    writeFileSync(join(run.out, 'b2.gif'), 'GIF89a\x01\x00')
+    writeFileSync(join(run.out, 'c3.bmp'), 'BM\x00\x00')
+    expect(await findPicture(url('b2'), deps())).toMatchObject({ status: 200, type: 'image/gif' })
+    expect(await findPicture(url('c3'), deps())).toMatchObject({ status: 200, type: 'image/bmp' })
+  })
+
+  it('reads a run again only when its files changed, with a RunCache', async () => {
+    run.result([picture(run, 'a1')])
+    const loaded = new RunCache()
+    expect(await findPicture(url('a1'), deps({ loaded }))).toMatchObject({ status: 200 })
+    // a new attempt of the step: the old address is gone
+    const state = JSON.parse(readFileSync(join(run.folder, 'state.json'), 'utf8'))
+    state.steps['4-caption'].attempt = 2
+    writeFileSync(join(run.folder, 'state.json'), JSON.stringify(state, null, 2) + '  ')
+    expect(await findPicture(url('a1'), deps({ loaded }))).toEqual({ status: 404 })
+  })
+
   it('is a 404 for a run that is not in the launcher\'s list', async () => {
     run.result([picture(run, 'a1')])
     expect(await findPicture(url('a1'), deps({ runs: async () => [] }))).toEqual({ status: 404 })
+  })
+})
+
+describe('the thumbnail cache', () => {
+  const thumb = (n: number): { type: string; body: Buffer } => ({ type: 'image/png', body: Buffer.alloc(n) })
+
+  it('makes one picture once when two ask for it together', async () => {
+    run.result([picture(run, 'a1')])
+    const file = join(run.out, 'a1.png')
+    const cache = new ThumbCache()
+    let made = 0
+    const make = async (): Promise<{ type: string; body: Buffer }> => {
+      made++
+      await new Promise((r) => setTimeout(r, 10))
+      return thumb(10)
+    }
+    const [a, b] = await Promise.all([cache.get(file, make), cache.get(file, make)])
+    expect(made).toBe(1)
+    expect(a).toBe(b)
+    expect(cache.size).toBe(10)
+    await cache.get(file, make)
+    expect(made).toBe(1)
+  })
+
+  it('makes only a few at a time, and keeps no more than its bytes', async () => {
+    const files = ['a1', 'b2', 'c3', 'd4', 'e5', 'f6']
+    run.result(files.map((id) => picture(run, id)))
+    const cache = new ThumbCache(25, 2)
+    let now = 0
+    let most = 0
+    const make = async (): Promise<{ type: string; body: Buffer }> => {
+      most = Math.max(most, ++now)
+      await new Promise((r) => setTimeout(r, 5))
+      now--
+      return thumb(10)
+    }
+    await Promise.all(files.map((id) => cache.get(join(run.out, `${id}.png`), make)))
+    expect(most).toBe(2)
+    expect(cache.size).toBe(20)
+  })
+
+  it('does not stall on a making that fails', async () => {
+    run.result([picture(run, 'a1'), picture(run, 'b2')])
+    const cache = new ThumbCache(1000, 1)
+    await expect(cache.get(join(run.out, 'a1.png'), () => Promise.reject(new Error('bad')))).rejects.toThrow('bad')
+    expect(await cache.get(join(run.out, 'b2.png'), async () => thumb(3))).toEqual(thumb(3))
   })
 })

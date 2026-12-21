@@ -1,6 +1,6 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RunnerInfo } from '../src/runner/lock'
 import { runIdOf } from '../src/main/flowFiles'
 import { FlowNotices, noticeOf, type Notice } from '../src/main/flowNotices'
@@ -153,5 +153,93 @@ describe('notices', () => {
     await n.tick()
     expect(told).toEqual([])
     expect(noticeOf('x', 'working', null, null)).toBeNull()
+  })
+})
+
+describe('the watches, after review', () => {
+  type Made = { dir: string; gone: () => void; closed: boolean }
+
+  function watcher(over: { runs?: () => Promise<string[]> } = {}): { watch: FlowWatch; made: Made[]; told: Change[] } {
+    const made: Made[] = []
+    const told: Change[] = []
+    const watch = new FlowWatch({
+      userData: join(dir, 'userData'),
+      runs: over.runs ?? (async () => [...runs]),
+      alive: async () => null,
+      emit: (c) => void told.push(c),
+      watchDir: (d, _change, gone) => {
+        const m = { dir: d, gone, closed: false }
+        made.push(m)
+        return { close: () => void (m.closed = true) }
+      },
+      everyMs: 1e9
+    })
+    return { watch, made, told }
+  }
+
+  it('watches nothing more after a stop, also from a look that was under way', async () => {
+    let answer: (v: string[]) => void = () => undefined
+    const { watch, made, told } = watcher({ runs: () => new Promise((r) => (answer = r)) })
+    watch.start()
+    expect(made.map((m) => m.dir)).toEqual([join(dir, 'userData', 'flow')])
+    await new Promise((r) => setTimeout(r, 20))
+    watch.stop()
+    answer([...runs])
+    await watch.tick().catch(() => undefined)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(made).toHaveLength(1)
+    expect(made[0].closed).toBe(true)
+    expect(told).toEqual([])
+  })
+
+  it('makes a watch that broke again at the next look', async () => {
+    const { watch, made } = watcher()
+    watch.start()
+    await watch.tick()
+    const folder = made.find((m) => m.dir === run.folder)!
+    expect(folder).toBeDefined()
+    folder.gone()
+    await watch.tick()
+    expect(made.filter((m) => m.dir === run.folder)).toHaveLength(2)
+    made.find((m) => m.dir === join(dir, 'userData', 'flow'))!.gone()
+    await watch.tick()
+    expect(made.filter((m) => m.dir === join(dir, 'userData', 'flow'))).toHaveLength(2)
+    watch.stop()
+  })
+
+  it('lets no failed look go unhandled', async () => {
+    const failures: unknown[] = []
+    const onFail = (e: unknown): void => void failures.push(e)
+    process.on('unhandledRejection', onFail)
+    try {
+      const { watch } = watcher()
+      vi.spyOn(watch as unknown as { look(): Promise<void> }, 'look').mockRejectedValue(new Error('disk gone'))
+      watch.start()
+      await new Promise((r) => setTimeout(r, 30))
+      watch.stop()
+      expect(failures).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onFail)
+    }
+  })
+})
+
+describe('notices, the first look of each folder', () => {
+  it('announce nothing of a state that was old but could only be read later', async () => {
+    const told: Notice[] = []
+    const n = new FlowNotices({ runs: async () => [...runs], notify: (x) => void told.push(x), everyMs: 1e9 })
+    run.state.status = 'failed'
+    run.save()
+    const good = readFileSync(join(run.folder, 'state.json'))
+    writeFileSync(join(run.folder, 'state.json'), '{ half')
+    await n.tick()
+    writeFileSync(join(run.folder, 'state.json'), good)
+    await n.tick()
+    expect(told).toEqual([])
+    // a change after that is told
+    run.state.status = 'done'
+    run.save()
+    await n.tick()
+    expect(told).toEqual([{ title: 'mira is done', body: 'Open Workflows to see the result.' }])
   })
 })

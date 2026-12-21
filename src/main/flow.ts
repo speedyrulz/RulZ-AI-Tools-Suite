@@ -10,6 +10,7 @@ import { sendPathOk } from '@shared/sendTo'
 import type { CatalogApp, InstalledInfo } from '@shared/types'
 import { realDisk } from '../runner/files'
 import { askRunner, pipeName, type RunnerInfo } from '../runner/lock'
+import { listAll, stillListed, type Proc } from '../runner/processes'
 
 // The launcher's side of the workflow runner (docs/workflow-runner.md): it makes run folders, writes requests, starts the
 // runner, and says whether a workflow uses an app. The runner is a process of its own that outlives the launcher.
@@ -32,14 +33,21 @@ export interface FlowOptions {
   /** Tests only. */
   findApp?(id: string): CatalogApp | undefined
   ask?(): Promise<RunnerInfo | 'unknown' | null>
+  /** The running programs (tests only). */
+  list?(marks: string[]): Promise<Proc[] | null>
   start?(args: string[]): Started
   now?(): number
 }
+
+/** So many of the newest runs are looked at for programs that may still run after a stop or close that was not certain. */
+export const LEFTOVER_RUNS = 20
 
 /** How long a runner may take to answer after its start. */
 const START_MS = 15_000
 /** So long after the runner answered the workflow still counts as one that is being started: it may just give its pipe back. */
 export const SETTLE_MS = 2000
+
+const HELD = 'Wait until the launcher has finished cleaning up, restoring settings or stopping the app, then try again.'
 
 const otherRuns = (r: RunnerInfo): string => `Another workflow is running in ${r.folder}. Stop or close it first.`
 
@@ -69,6 +77,8 @@ export function startDetached(program: string, args: string[], cwd: string): Sta
 export class Flow {
   /** Workflows between the click and the answer of their runner. Set before anything is asked, so that no app changes meanwhile. */
   private readonly starting = new Set<{ name: string; apps: string[] }>()
+  /** Apps whose job command runs outside a workflow now (`options`, for the Workflows window). */
+  private readonly asking = new Set<{ appId: string }>()
   private held = false
   private chain: Promise<unknown> = Promise.resolve()
   private readonly pipe: string
@@ -208,12 +218,12 @@ export class Flow {
       if (this.held) return 'The launcher is being updated. Try again after that.'
       const changing = apps.filter((id) => this.o.isBusy(id))
       if (changing.length) return `Wait until ${changing.map((id) => this.nameOf(id)).join(' and ')} is installed, updated or removed, then try again.`
-      // (marked first, then asked: a Clean up or restore that takes its lock after this sees the mark in blocks(); a
-      // stop or close changes no app)
-      const ends = request.request === 'stop' || request.request === 'close'
-      if (!ends && apps.some((id) => this.o.isHeld?.(id))) return 'Wait until the launcher has finished cleaning up or restoring settings, then try again.'
       const before = await this.alive()
       if (before === 'unknown') return 'A workflow is running that does not answer. Try again in a moment.'
+      // (marked first, then asked: a Clean up, restore or Stop that begins after this sees the mark in blocks(). A stop or
+      // close goes ahead only when this folder's runner is alive: a runner started for it may start the app's command.)
+      const ends = (request.request === 'stop' || request.request === 'close') && before !== null && same(before.folder, folder)
+      if (!ends && apps.some((id) => this.o.isHeld?.(id))) return HELD
       if (before && !same(before.folder, folder)) return otherRuns(before)
       if (!before) {
         // (an interrupted one can always be stopped or closed, also when there are two of them)
@@ -320,9 +330,63 @@ export class Flow {
 
   /** Why an app cannot be changed now (a workflow uses it), or null. Asked while the app is marked as being changed. */
   async blocks(appId: string): Promise<string | null> {
+    const app = this.nameOf(appId)
+    for (const m of this.asking) if (m.appId === appId) return `The Workflows window is asking ${app} for its saved choices. Try again in a moment.`
     const name = await this.workflowUsing(appId)
-    if (name === null) return null
-    return `${name ? `The workflow ${name}` : 'A workflow'} is running and uses ${this.nameOf(appId)}. Stop it or wait until it is finished, then try again.`
+    if (name !== null) return `${name ? `The workflow ${name}` : 'A workflow'} is running and uses ${app}. Stop it or wait until it is finished, then try again.`
+    const left = await this.leftOver(appId)
+    if (!left) return null
+    if (left.programs === null) {
+      return `Programs of the workflow ${left.name} may still be running and use ${app}, and the running programs cannot be listed. Try again in a moment.`
+    }
+    return `Programs of the workflow ${left.name} may still be running and use ${app} (${left.programs.join('; ')}). Wait until they have ended, or end them, then try again.`
+  }
+
+  /**
+   * A workflow (among the newest runs) whose step of this app could not be stopped or closed for certain, while a program it
+   * named may still run: its name and those programs, or null programs when the running programs cannot be listed.
+   */
+  private async leftOver(appId: string): Promise<{ name: string; programs: string[] | null } | null> {
+    let folders: string[]
+    try {
+      folders = await this.runs()
+    } catch {
+      return null
+    }
+    const found: { name: string; programs: { pid: number; program: string; startedAt: number | null }[] }[] = []
+    for (const f of folders.slice(-LEFTOVER_RUNS)) {
+      const run = await this.load(f)
+      if (!run?.state) continue
+      for (const step of run.workflow.steps) {
+        const u = step.type === 'job' && step.app === appId ? run.state.steps[step.id]?.unsure : undefined
+        if (u?.programs.length) found.push({ name: run.workflow.name, programs: u.programs })
+      }
+    }
+    if (!found.length) return null
+    const all = await (this.o.list ?? listAll)([]).catch(() => null)
+    if (!all) return { name: found[0].name, programs: null }
+    for (const f of found) {
+      const alive = f.programs.filter((p) => stillListed(all, p))
+      if (alive.length) return { name: f.name, programs: alive.map((p) => `${p.program || 'a program'}, process ${p.pid}`) }
+    }
+    return null
+  }
+
+  /**
+   * Runs work that uses an app outside a workflow (its `options`, for the Workflows window), marked first so that nothing
+   * changes, cleans up, restores or stops the app meanwhile. A sentence when that is under way already.
+   */
+  async withApp<T>(appId: string, work: () => Promise<T>): Promise<{ ok: T } | { error: string }> {
+    const mark = { appId }
+    this.asking.add(mark)
+    try {
+      if (this.held) return { error: 'The launcher is being updated. Try again after that.' }
+      if (this.o.isBusy(appId)) return { error: `Wait until ${this.nameOf(appId)} is installed, updated or removed, then try again.` }
+      if (this.o.isHeld?.(appId)) return { error: HELD }
+      return { ok: await work() }
+    } finally {
+      this.asking.delete(mark)
+    }
   }
 
   /** The name of the workflow that runs now, for the launcher's own update; empty when it is not known, null when none does. */

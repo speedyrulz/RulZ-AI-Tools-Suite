@@ -22,9 +22,13 @@ export interface NoticeDeps {
 const TOLD: readonly Status[] = ['waiting-for-you', 'done', 'failed']
 
 interface Seen {
+  /** The time and size of state.json when it was read last. */
   file: string
-  key: string
+  /** Its status, step and attempt then; null until it could be read. */
+  key: string | null
   workflow: Workflow | null
+  /** The folder was there at the first look: its first state is only noted, never announced. */
+  quiet: boolean
 }
 
 /** What a notice says of a run that came to this status. */
@@ -82,6 +86,12 @@ export class FlowNotices {
   }
 
   private async lookAt(folder: string, first: boolean): Promise<void> {
+    // A folder that was there at the first look only takes note of the first state it can read, also when that is later.
+    let seen = this.seen.get(folder)
+    if (!seen) {
+      seen = { file: '', key: null, workflow: null, quiet: first }
+      this.seen.set(folder, seen)
+    }
     const file = join(folder, 'state.json')
     let sig: string
     try {
@@ -89,28 +99,27 @@ export class FlowNotices {
       sig = `${st.mtimeMs}:${st.size}`
     } catch {
       // Not begun, or not there now.
-      if (!this.seen.has(folder)) this.seen.set(folder, { file: '', key: '', workflow: null })
       return
     }
-    const was = this.seen.get(folder)
-    if (was?.file === sig) return
-    let workflow = was?.workflow ?? null
+    if (seen.file === sig) return
     let state
     try {
-      workflow ??= readWorkflow(JSON.parse(await readFile(join(folder, 'workflow.json'), 'utf8')))
-      if (!workflow) return
-      const s = readState(JSON.parse(await readFile(file, 'utf8')), workflow)
+      seen.workflow ??= readWorkflow(JSON.parse(await readFile(join(folder, 'workflow.json'), 'utf8')))
+      if (!seen.workflow) return
+      const s = readState(JSON.parse(await readFile(file, 'utf8')), seen.workflow)
       if (typeof s === 'string') return
       state = s
     } catch {
       // (read again on the next look)
       return
     }
+    const workflow = seen.workflow
     const at = state.steps[state.step]
     const key = `${state.status} ${state.step} ${at?.attempt ?? 0}`
-    this.seen.set(folder, { file: sig, key, workflow })
-    // A run seen for the first time after the launcher started is only noted; one made since is new to the user.
-    if ((first && !was) || was?.key === key || !TOLD.includes(state.status)) return
+    const changed = seen.key === null ? !seen.quiet : seen.key !== key
+    seen.file = sig
+    seen.key = key
+    if (!changed || !TOLD.includes(state.status)) return
     const step = workflow.steps.find((x) => x.id === state.step) ?? null
     const notice = noticeOf(workflow.name, state.status, step && { type: step.type, ...(step.type === 'job' ? { kind: step.kind } : {}) }, at?.error?.message ?? null)
     if (notice) this.d.notify(notice)

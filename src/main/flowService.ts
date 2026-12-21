@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import { obj, type Obj } from '@shared/flow/contract'
 import { readRequest, readWorkflow, shownStatus, type FlowRequest, type JobStep, type Workflow } from '@shared/flow/run'
 import {
@@ -24,6 +25,8 @@ export interface FlowPort {
   create(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string>
   send(folder: string, request: FlowRequest): Promise<string | null>
   jobApp(id: string): Promise<Obj>
+  /** Runs work that uses the app outside a workflow, marked so that nothing changes it meanwhile; a sentence when it cannot. */
+  withApp<T>(appId: string, work: () => Promise<T>): Promise<{ ok: T } | { error: string }>
 }
 
 /** A catalog app that has a job command. */
@@ -56,18 +59,34 @@ export interface FlowServiceDeps {
   launch(appId: string): Promise<void>
   onSettings?(s: FlowSettings): void
   log(line: string): void
+  /** Tests only. */
+  now?(): number
 }
 
 export const UNKNOWN_RUN = 'This workflow is not in the list of workflows any more.'
 const NO_STEP = 'There is no such step in this workflow.'
 const PURPOSES: readonly FolderPurpose[] = ['source', 'references', 'runs']
-/** The settings that may hold a folder the user chose, by kind: the path to it in the step's settings (`*` for any item of a list). */
-const FOLDER_SETTINGS: Record<string, string[]> = { crawl: ['source', 'folder'], 'lora-test': ['references', '*'] }
+/**
+ * The settings that may hold a folder the user chose, by kind: the path to it in the step's settings (`*` for any item of a
+ * list), and the purpose its folder was chosen for.
+ */
+const FOLDER_SETTINGS: Record<string, { at: string[]; purpose: FolderPurpose }> = {
+  crawl: { at: ['source', 'folder'], purpose: 'source' },
+  'lora-test': { at: ['references', '*'], purpose: 'references' }
+}
 const TOKENS_MAX = 1000
+/** How long an app's answer to `options` is kept: what is saved in the app later shows after that. */
+export const OPTIONS_KEEP_MS = 60_000
 
-/** A string that names a file or folder of this PC: a drive letter, `\\`, `\` or `/` at the start. */
+/**
+ * A string that may name a file or folder of this PC: a drive letter, `\\`, `\`, `/` or `~` at the start, `.\` `..\` `./`
+ * `../`, a `file:` link, or a variable of Windows (`%NAME%`). Spaces around it do not count. A web address
+ * (http or https) is none, also with %-escapes in it.
+ */
 export function looksLikePath(v: string): boolean {
-  return /^[A-Za-z]:/.test(v) || v.startsWith('\\') || v.startsWith('/')
+  const t = v.trim()
+  if (/^https?:\/\/[^\\]*$/i.test(t)) return false
+  return /^[A-Za-z]:/.test(t) || /^[\\/~]/.test(t) || /^\.\.?[\\/]/.test(t) || /^file:/i.test(t) || /%[A-Za-z_][\w()]*%/.test(t)
 }
 
 const isFolderRef = (v: unknown): v is { folderToken: string } => obj(v) && Object.keys(v).length === 1 && typeof v.folderToken === 'string'
@@ -89,7 +108,7 @@ export class FlowService {
   private readonly tokens = new Map<string, { path: string; purpose: FolderPurpose }>()
   /** The values of saved choices that an app's `options` or a run of this PC gave: they may hold the app's own paths. */
   private readonly knownSaved = new Set<string>()
-  private readonly optionsCache = new Map<string, Promise<Result<Options>>>()
+  private readonly optionsCache = new Map<string, { at: number; answer: Promise<Result<Options>> }>()
   private readonly results: ResultCache
 
   constructor(private readonly d: FlowServiceDeps) {
@@ -197,18 +216,28 @@ export class FlowService {
     if (typeof job.problem === 'string') return { error: job.problem }
     if (!Array.isArray(job.kinds) || !job.kinds.includes(kind)) return { error: `Update ${app.name} first.` }
     const key = JSON.stringify([app.id, job.version ?? null, kind])
-    let answer = this.optionsCache.get(key)
-    if (!answer) {
-      answer = this.d.options({ name: app.name, dir: String(job.dir), program: String(job.program), args: job.args as string[] }, kind).catch((e: unknown) => ({
-        error: `${app.name} could not list its saved choices: ${message(e)}`
-      }))
-      this.optionsCache.set(key, answer)
+    const now = this.d.now?.() ?? Date.now()
+    let kept = this.optionsCache.get(key)
+    if (kept && now - kept.at > OPTIONS_KEEP_MS) {
+      this.optionsCache.delete(key)
+      kept = undefined
+    }
+    if (!kept) {
+      const command = { name: app.name, dir: String(job.dir), program: String(job.program), args: job.args as string[] }
+      // (the app's Python runs from its folder meanwhile: marked in Flow, so that nothing changes, cleans up or stops the app)
+      const answer = this.d.flow
+        .withApp(app.id, () => this.d.options(command, kind))
+        .then((r): Result<Options> => ('error' in r ? r : r.ok))
+        .catch((e: unknown) => ({ error: `${app.name} could not list its saved choices: ${message(e)}` }))
+      const entry = { at: now, answer }
+      this.optionsCache.set(key, entry)
       // (only an answer is kept: a failure is asked again next time)
       void answer.then((a) => {
-        if ('error' in a) this.optionsCache.delete(key)
+        if ('error' in a && this.optionsCache.get(key) === entry) this.optionsCache.delete(key)
       })
+      kept = entry
     }
-    const a = await answer
+    const a = await kept.answer
     if ('ok' in a) for (const list of Object.values(a.ok)) for (const choice of list) this.knownSaved.add(hashOf(choice.value))
     return a
   }
@@ -237,24 +266,34 @@ export class FlowService {
    * back as they are where the contract has a folder.
    */
   private resolveSettings(kind: string, settings: Obj, kept: ReadonlySet<string> = new Set()): Obj {
-    const folderAt = FOLDER_SETTINGS[kind] ?? null
-    const fitsFolder = (at: string[]): boolean => !!folderAt && at.length === folderAt.length && at.every((k, i) => folderAt[i] === '*' || folderAt[i] === k)
+    const slot = FOLDER_SETTINGS[kind] ?? null
+    const fitsFolder = (at: string[]): boolean => !!slot && at.length === slot.at.length && at.every((k, i) => slot.at[i] === '*' || slot.at[i] === k)
+    const PATH = 'A setting names a folder or file of this PC. Choose folders with Browse.'
     const walk = (v: unknown, at: string[]): unknown => {
+      const folder = fitsFolder(at)
       if (isFolderRef(v)) {
-        if (!fitsFolder(at)) throw new Refused('A folder cannot be chosen for that setting.')
+        if (!folder || !slot) throw new Refused('A folder cannot be chosen for that setting.')
         const t = this.tokens.get(v.folderToken)
         if (!t) throw new Refused('A folder you chose is not known any more. Choose it again.')
+        if (t.purpose !== slot.purpose) throw new Refused('That folder was chosen for something else. Choose it again.')
         if (!sendPathOk('folder', t.path)) throw new Refused(`The folder ${t.path} cannot be used by the apps. Choose another one.`)
         return t.path
       }
       if (typeof v === 'string') {
-        if (looksLikePath(v) && !(fitsFolder(at) && kept.has(v.toLowerCase()))) throw new Refused('A setting names a folder or file of this PC. Choose folders with Browse.')
+        // (a folder slot holds a folder chosen with Browse, or for a rerun the one it has now)
+        if (folder ? !kept.has(v.toLowerCase()) : looksLikePath(v)) throw new Refused(PATH)
         return v
       }
       if (Array.isArray(v)) return v.map((x) => walk(x, [...at, '*']))
       if (obj(v)) {
-        if (isSaved(v) && this.knownSaved.has(hashOf(v.value))) return structuredClone(v)
-        return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, [...at, k])]))
+        // A saved choice as the app gave it, only as a whole setting of the step: it may hold the app's own paths.
+        if (at.length === 1 && !folder && isSaved(v) && this.knownSaved.has(hashOf(v.value))) return structuredClone(v)
+        return Object.fromEntries(
+          Object.entries(v).map(([k, x]) => {
+            if (looksLikePath(k)) throw new Refused(PATH)
+            return [k, walk(x, [...at, k])]
+          })
+        )
       }
       return v
     }
@@ -341,6 +380,8 @@ export class FlowService {
       if (!(await insideReal(out, folder))) return 'The result folder of this step is not there, or not inside the folder of the workflow.'
       path = out
     }
+    // (only a folder is opened: Explorer would start a file)
+    if (!(await stat(path).then((st) => st.isDirectory(), () => false))) return 'This folder is not there any more.'
     const error = await this.d.openPath(path).catch((e: unknown) => message(e))
     return error ? error : null
   }
@@ -376,7 +417,7 @@ export class FlowService {
 
   async setRunsFolder(pick: unknown): Promise<string | null> {
     const t = obj(pick) && typeof pick.token === 'string' ? this.tokens.get(pick.token) : undefined
-    if (!t) return 'Choose the folder again.'
+    if (!t || t.purpose !== 'runs') return 'Choose the folder again.'
     if (!sendPathOk('folder', t.path)) return `Workflows cannot be kept in ${t.path}. Choose another folder.`
     try {
       await this.d.settings.setRunsFolder(t.path)
@@ -388,13 +429,19 @@ export class FlowService {
 }
 
 /** The answer to each channel of FLOW_CHANNELS, for the Workflows window only. */
-export type FlowHandler = (event: { sender: unknown }, ...args: unknown[]) => Promise<unknown>
+export type FlowHandler = (event: FlowEvent, ...args: unknown[]) => Promise<unknown>
+
+/** What the handlers look at of an IPC event: who sent it, and from which frame. */
+export interface FlowEvent {
+  sender: unknown
+  senderFrame?: unknown
+}
 
 /**
  * The IPC handlers. `isFlow` says whether a message comes from the Workflows window; any other sender (the launcher's
  * own window, a window opened later) is refused before anything is read.
  */
-export function flowHandlers(s: FlowService, isFlow: (sender: unknown) => boolean): Map<string, FlowHandler> {
+export function flowHandlers(s: FlowService, isFlow: (event: FlowEvent) => boolean): Map<string, FlowHandler> {
   const C = FLOW_CHANNELS
   const calls: [string, (...a: unknown[]) => Promise<unknown>][] = [
     [C.overview, () => s.overview()],
@@ -416,7 +463,7 @@ export function flowHandlers(s: FlowService, isFlow: (sender: unknown) => boolea
     calls.map(([channel, call]) => [
       channel,
       async (event, ...args) => {
-        if (!isFlow(event.sender)) throw new Error('Only the Workflows window may ask this.')
+        if (!isFlow(event)) throw new Error('Only the Workflows window may ask this.')
         return call(...args)
       }
     ])

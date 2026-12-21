@@ -24,6 +24,9 @@ let picks: (string | null)[]
 let optionCalls: string[]
 let optionAnswer: Result<Options>
 let installed: Set<string>
+let marked: string[]
+let withAppRefuses: string | null
+let clock: number
 
 function service(over: Partial<FlowServiceDeps> = {}): FlowService {
   const flow: FlowPort = {
@@ -42,7 +45,16 @@ function service(over: Partial<FlowServiceDeps> = {}): FlowService {
     jobApp: async (id): Promise<Obj> =>
       id === 'trainer'
         ? { dir: 'D:\\apps\\trainer', program: 'D:\\apps\\trainer\\python.exe', args: ['-m', 'jobs'], kinds: ['dataset-check', 'train', 'lora-test'], version: '3.1.0' }
-        : { problem: 'Install it first.' }
+        : { problem: 'Install it first.' },
+    withApp: async (appId, work) => {
+      if (withAppRefuses) return { error: withAppRefuses }
+      marked.push(appId)
+      try {
+        return { ok: await work() }
+      } finally {
+        marked.splice(marked.indexOf(appId), 1)
+      }
+    }
   }
   return new FlowService({
     flow,
@@ -57,7 +69,7 @@ function service(over: Partial<FlowServiceDeps> = {}): FlowService {
     installed: (id) => (installed.has(id) ? ({ version: '3.1.0' } as never) : null),
     isBusy: () => false,
     options: async (app, kind) => {
-      optionCalls.push(`${app.name} ${kind}`)
+      optionCalls.push(`${app.name} ${kind} ${marked.join()}`)
       return optionAnswer
     },
     pickFolder: async () => picks.shift() ?? null,
@@ -67,6 +79,7 @@ function service(over: Partial<FlowServiceDeps> = {}): FlowService {
     },
     launch: async (id) => void launched.push(id),
     log: () => undefined,
+    now: () => clock,
     ...over
   })
 }
@@ -83,6 +96,9 @@ beforeEach(() => {
   optionCalls = []
   optionAnswer = { ok: { configs: [{ name: 'Fast', value: { model: 'D:\\models\\base.safetensors', steps: 10 } }] } }
   installed = new Set(['trainer'])
+  marked = []
+  withAppRefuses = null
+  clock = 1_000_000
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -100,14 +116,18 @@ describe('the IPC of the Workflows window', () => {
   it('answers every channel, and only the Workflows window', async () => {
     const s = service()
     const own = { id: 'flow' }
-    const handlers = flowHandlers(s, (sender) => sender === own)
+    const handlers = flowHandlers(s, (e) => e.sender === own && e.senderFrame === own)
     const channels = Object.entries(FLOW_CHANNELS).filter(([k]) => k !== 'changed').map(([, c]) => c)
     expect([...handlers.keys()].sort()).toEqual(channels.sort())
     const overview = vi.spyOn(s, 'overview')
-    for (const [, handler] of handlers) await expect(handler({ sender: { id: 'launcher' } }, id())).rejects.toThrow('Only the Workflows window')
+    for (const [, handler] of handlers) {
+      await expect(handler({ sender: { id: 'launcher' } }, id())).rejects.toThrow('Only the Workflows window')
+      // (a frame inside the window is not the window)
+      await expect(handler({ sender: own, senderFrame: { id: 'inner' } }, id())).rejects.toThrow('Only the Workflows window')
+    }
     expect(overview).not.toHaveBeenCalled()
     expect(sent).toEqual([])
-    const answer = (await handlers.get(FLOW_CHANNELS.overview)!({ sender: own })) as { runs: { id: string }[] }
+    const answer = (await handlers.get(FLOW_CHANNELS.overview)!({ sender: own, senderFrame: own })) as { runs: { id: string }[] }
     expect(answer.runs.map((r) => r.id)).toEqual([id()])
   })
 })
@@ -171,11 +191,29 @@ describe('checks of what the window sends', () => {
 })
 
 describe('options', () => {
+  it('are kept for a minute at most', async () => {
+    const s = service()
+    await s.options('trainer', 'train')
+    clock += 59_000
+    await s.options('trainer', 'train')
+    expect(optionCalls).toHaveLength(1)
+    clock += 2_000
+    await s.options('trainer', 'train')
+    expect(optionCalls).toHaveLength(2)
+  })
+
+  it('are not asked when Flow refuses to mark the app', async () => {
+    withAppRefuses = 'Wait until the launcher has finished cleaning up, restoring settings or stopping the app, then try again.'
+    expect(await service().options('trainer', 'train')).toEqual({ error: withAppRefuses })
+    expect(optionCalls).toEqual([])
+  })
+
   it('are asked once per app version and kind; a failure is asked again', async () => {
     const s = service()
     expect(await s.options('trainer', 'train')).toEqual(optionAnswer)
     await s.options('trainer', 'train')
-    expect(optionCalls).toEqual(['RulZ AI Trainer train'])
+    // (asked while the app is marked in Flow, so that nothing changes it meanwhile)
+    expect(optionCalls).toEqual(['RulZ AI Trainer train trainer'])
     await s.options('trainer', 'lora-test')
     expect(optionCalls).toHaveLength(2)
     optionAnswer = { error: 'It broke.' }
@@ -357,5 +395,76 @@ describe('opening', () => {
     installed.add('trainer')
     expect(await s.openInApp(id(), '7-train')).toBeNull()
     expect(launched).toEqual(['trainer'])
+  })
+})
+
+describe('the checks of settings, tightened after review', () => {
+  const source = join('C:', 'pictures', 'anna')
+  type Steps = { workflow: { steps: { settings: Record<string, unknown> }[] } }
+
+  it('take these for a path: spaces around, ~, .\\ ..\\ ./ ../, file: and %...%; not a web address', () => {
+    for (const p of ['  C:\\x', '~\\x', '~', '.\\x', '..\\x', './x', '../x', 'file:///C:/x', 'FILE:x', '%USERPROFILE%\\x', 'a %TEMP% b', ' /x']) {
+      expect(looksLikePath(p), p).toBe(true)
+    }
+    for (const p of ['mira, smiling', 'https://example.com/a%20b%20c', 'http://example.com/', '100%', 'a.b', '']) expect(looksLikePath(p), p).toBe(false)
+    // (a variable of Windows is a name between two %: text with percents in it is none)
+    expect(looksLikePath('50% red, 50% blue')).toBe(false)
+    expect(looksLikePath('%ProgramFiles(x86)%\\x')).toBe(true)
+    // (a web address with %-escapes in it is none)
+    expect(looksLikePath('https://example.com/%USERPROFILE%')).toBe(false)
+  })
+
+  it('refuse a path in an object key too', async () => {
+    const s = service()
+    picks = [source, source]
+    const d = (t: string, key: string): Steps => {
+      const x = draft({ folderToken: t }, []) as Steps
+      x.workflow.steps[3].settings.prompt = { [key]: 1 }
+      return x
+    }
+    const a = (await s.chooseFolder('source'))!
+    expect(await s.create(d(a.token, 'C:\\x'))).toEqual({ error: 'A setting names a folder or file of this PC. Choose folders with Browse.' })
+    expect(created).toEqual([])
+    expect(await s.create(d(a.token, 'mine'))).toHaveProperty('ok')
+  })
+
+  it('take a saved choice as it is only as a whole setting, never deeper down', async () => {
+    const s = service()
+    const listed = await s.options('trainer', 'train')
+    const config = (listed as { ok: Options }).ok.configs[0]
+    picks = [source]
+    const a = (await s.chooseFolder('source'))!
+    const d = draft({ folderToken: a.token }, []) as Steps
+    d.workflow.steps[6].settings.config = { deeper: config }
+    expect(await s.create(d)).toEqual({ error: 'A setting names a folder or file of this PC. Choose folders with Browse.' })
+  })
+
+  it('take a folder only for what it was chosen for', async () => {
+    const s = service()
+    picks = [source, source, source]
+    const forSource = (await s.chooseFolder('source'))!
+    const forRefs = (await s.chooseFolder('references'))!
+    const forRuns = (await s.chooseFolder('runs'))!
+    const wrong = 'That folder was chosen for something else. Choose it again.'
+    expect(await s.create(draft({ folderToken: forRefs.token }, []))).toEqual({ error: wrong })
+    expect(await s.create(draft({ folderToken: forSource.token }, [{ folderToken: forSource.token }]))).toEqual({ error: wrong })
+    expect(await s.create(draft({ folderToken: forRuns.token }, []))).toEqual({ error: wrong })
+    expect(await s.setRunsFolder(forSource)).toBe('Choose the folder again.')
+    expect(await s.setRunsFolder(forRefs)).toBe('Choose the folder again.')
+    expect(created).toEqual([])
+    expect(await s.create(draft({ folderToken: forSource.token }, [{ folderToken: forRefs.token }]))).toHaveProperty('ok')
+  })
+
+  it('refuse a plain string in a folder slot', async () => {
+    const s = service()
+    expect(await s.create(draft('pictures', []))).toEqual({ error: 'A setting names a folder or file of this PC. Choose folders with Browse.' })
+  })
+
+  it('open only a folder that is there', async () => {
+    const s = service()
+    rmSync(run.out, { recursive: true })
+    writeFileSync(run.out, 'a file where the folder was')
+    expect(await s.openFolder(id(), '4-caption')).toBe('This folder is not there any more.')
+    expect(opened).toEqual([])
   })
 })

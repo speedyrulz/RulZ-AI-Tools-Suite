@@ -8,7 +8,7 @@ import type { ThemeName } from '@shared/types'
 import { isBackgroundMode, showAtStart } from './backgroundMode'
 import type { Flow } from './flow'
 import { freeMb, GpuFacts } from './flowFacts'
-import { findPicture, ResultCache, ThumbCache, type Picture } from './flowFiles'
+import { findPicture, ResultCache, RunCache, ThumbCache, type Picture } from './flowFiles'
 import { FlowNotices } from './flowNotices'
 import { runOptions } from './flowOptions'
 import { flowHandlers, FlowService, type JobAppEntry } from './flowService'
@@ -64,10 +64,20 @@ async function makeThumb(file: string, type: string): Promise<{ type: string; bo
 
 export function pictureResponse(p: Picture): Response {
   const headers = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600' }
-  if (p.status === 404) return new Response('Not found', { status: 404, headers: { ...headers, 'Content-Type': 'text/plain' } })
+  // (a picture that is not there yet may be there a moment later: a 404 is never kept)
+  if (p.status === 404) return new Response('Not found', { status: 404, headers: { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Content-Type': 'text/plain' } })
   const typed = { ...headers, 'Content-Type': p.type }
   if (p.body) return new Response(new Uint8Array(p.body), { headers: typed })
   return new Response(Readable.toWeb(createReadStream(p.file)) as ReadableStream, { headers: typed })
+}
+
+/** Both addresses are of one origin (scheme, host and port); false when either is not an address. */
+export function sameOrigin(url: string, base: string): boolean {
+  try {
+    return new URL(url).origin === new URL(base).origin
+  } catch {
+    return false
+  }
 }
 
 const FOLDER_TITLES: Record<FolderPurpose, string> = {
@@ -81,6 +91,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
   const settings = new FlowSettingsStore({ userData: o.userData, documents: o.documents })
   const results = new ResultCache()
   const thumbs = new ThumbCache()
+  const loaded = new RunCache()
   const gpus = new GpuFacts()
   let win: BrowserWindow | null = null
   const live = (): BrowserWindow | null => (win && !win.isDestroyed() ? win : null)
@@ -115,9 +126,14 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
     log: o.log
   })
 
-  const isFlow = (sender: unknown): boolean => {
+  // The window's own page only: its main frame, not a frame inside it.
+  const isFlow = (event: { sender: unknown; senderFrame?: unknown }): boolean => {
     const w = live()
-    return !!w && sender === (w.webContents as WebContents)
+    if (!w || event.sender !== (w.webContents as WebContents)) return false
+    // (by the frame's numbers: two WebFrameMain objects may stand for one frame, Electron's docs on routingId)
+    const f = event.senderFrame as { processId?: number; routingId?: number } | null | undefined
+    const main = w.webContents.mainFrame
+    return !!f && f.processId === main.processId && f.routingId === main.routingId
   }
   for (const [channel, handler] of flowHandlers(service, isFlow)) ipcMain.handle(channel, (e, ...args) => handler(e, ...args))
 
@@ -154,7 +170,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
       return { action: 'deny' }
     })
     w.webContents.on('will-navigate', (e, url) => {
-      if (!o.isDev || !url.startsWith(process.env.ELECTRON_RENDERER_URL!)) e.preventDefault()
+      if (!o.isDev || !sameOrigin(url, process.env.ELECTRON_RENDERER_URL!)) e.preventDefault()
     })
     w.webContents.on('before-input-event', (e, input) => {
       if (input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i'))) {
@@ -197,7 +213,7 @@ export function setUpWorkflows(o: WorkflowsOptions): Workflows {
   return {
     open,
     close: () => live()?.close(),
-    picture: async (url) => pictureResponse(await findPicture(new URL(url), { token, runs: () => o.flow.runs(), results, thumb: (file, type) => thumbs.get(file, () => makeThumb(file, type)) })),
+    picture: async (url) => pictureResponse(await findPicture(new URL(url), { token, runs: () => o.flow.runs(), results, loaded, thumb: (file, type) => thumbs.get(file, () => makeThumb(file, type)) })),
     startNotices: () => notices.start(),
     dispose: () => {
       notices.dispose()

@@ -85,6 +85,18 @@ describe('unsure with a long job', () => {
     const long = s.steps['7-train'].unsure?.programs.filter((p) => p.longJob) ?? []
     expect(long).toHaveLength(1)
     expect(long[0]).toMatchObject({ program: 'python.exe', startedAt: expect.any(Number) })
+    // a resume that cannot start the app leaves it: nothing showed that the long job ended
+    s = await click('resume')
+    expect(s.status).toBe('failed')
+    expect(s.steps['7-train'].unsure?.programs.filter((p) => p.longJob)).toHaveLength(1)
+    // nor does one whose command cannot start
+    delete w.missing.trainer
+    w.noStart = 'Access is denied.'
+    s = await click('resume')
+    expect(s.status).toBe('failed')
+    expect(s.steps['7-train'].error?.message).toMatch(/could not be started/)
+    expect(s.steps['7-train'].unsure?.programs.filter((p) => p.longJob)).toHaveLength(1)
+    w.noStart = null
     s = await click('close', { anyway: true })
     expect(s.status).toBe('closed')
     expect(s.steps['7-train'].unsure).toMatchObject({ after: 'close' })

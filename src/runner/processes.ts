@@ -106,6 +106,21 @@ export function remainsOf(all: Proc[], saved: Root[], programs: JobFile['program
 /** The file name of a program's path, such as "python.exe"; empty when Windows does not say. */
 export const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? ''
 
+/**
+ * Whether a program saved as what may still run (`unsure` of a step) is in the list: the same process id, and its start
+ * time and its file name where they are known. Never the id alone: when neither is known, it does not count.
+ */
+export function stillListed(all: Proc[], p: { pid: number; program: string; startedAt: number | null }): boolean {
+  return all.some((x) => {
+    if (x.pid !== p.pid) return false
+    const name = x.path !== '' && p.program !== ''
+    const time = x.created !== '' && p.startedAt !== null
+    if (!name && !time) return false
+    if (name && fileName(x.path).toLowerCase() !== fileName(p.program).toLowerCase()) return false
+    return !time || Math.abs(at(x) - p.startedAt!) <= CLOCK_MS
+  })
+}
+
 /** What `remainsOf` names, as the programs themselves. */
 export function remainingProcs(all: Proc[], saved: Root[], programs: JobFile['programs']): { over: boolean; procs: Proc[] } {
   // (Windows tells its command line, and that is not the command's: another program)

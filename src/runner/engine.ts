@@ -473,8 +473,9 @@ export class Engine {
     if (s.command && !(await this.leftover(LEFTOVER_MS))) {
       return this.fail(step, { code: 'failed', message: `It is not certain that the last try of this step has ended.${this.still(step)} Resume looks again.` })
     }
-    // Nothing of an earlier try runs any more but what this one finds again: what was not certain is settled.
-    delete this.at(step).unsure
+    // Nothing of an earlier try's command runs any more. Its long job may: what was not certain is settled only when none is
+    // open, or once a command of this try has run and none is open after it (below).
+    if (!this.openJob(step)) delete this.at(step).unsure
     if (this.ending()) return true
     const app = this.usable(step)
     if ('code' in app) return this.fail(step, app)
@@ -547,6 +548,9 @@ export class Engine {
 
       // Its word that all is over counts only when job.json says the same.
       const open = this.openJob(step)
+      // A command of this try ran, and no long job is open: nothing of the earlier try runs any more. (A command that could
+      // not start, or a long job still open, leaves what was not certain as it is.)
+      if (!open) delete at.unsure
       if (means === 'done' && open) {
         s.command = null
         return this.fail(step, { code: 'failed', message: `${app.name} says this step is done, but its long job may still run. Resume looks again.` })

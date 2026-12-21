@@ -17,8 +17,8 @@ export interface WatchDeps {
   runs(): Promise<string[]>
   alive(): Promise<RunnerInfo | 'unknown' | null>
   emit(change: Change): void
-  /** Tests give their own; null when the folder cannot be watched. */
-  watchDir?(dir: string, onChange: () => void): { close(): void } | null
+  /** Tests give their own; null when the folder cannot be watched. `onGone`: the watch broke and was closed. */
+  watchDir?(dir: string, onChange: () => void, onGone: () => void): { close(): void } | null
   everyMs?: number
   /** How long after a watch event the files are looked at. */
   settleMs?: number
@@ -28,10 +28,13 @@ export interface WatchDeps {
 const WATCH_MAX = 64
 const FILES = ['state.json', 'events.jsonl', 'workflow.json']
 
-function realWatch(dir: string, onChange: () => void): { close(): void } | null {
+function realWatch(dir: string, onChange: () => void, onGone: () => void): { close(): void } | null {
   try {
     const w: FSWatcher = watch(dir, { persistent: false }, () => onChange())
-    w.on('error', () => w.close())
+    w.on('error', () => {
+      w.close()
+      onGone()
+    })
     return w
   } catch {
     return null
@@ -72,14 +75,19 @@ export class FlowWatch {
 
   start(): void {
     if (this.timer) return
+    // (a look still under way from before the last stop may have noted things: they are taken anew)
     this.first = true
-    this.timer = setInterval(() => void this.tick(), this.d.everyMs ?? 1000)
+    this.seen.clear()
+    this.list = null
+    this.live = null
+    this.timer = setInterval(() => void this.tick().catch(() => undefined), this.d.everyMs ?? 1000)
     this.timer.unref?.()
     this.watchFolder(join(this.d.userData, 'flow'))
-    void this.tick()
+    void this.tick().catch(() => undefined)
   }
 
   stop(): void {
+    this.gen++
     if (this.timer) clearInterval(this.timer)
     if (this.soon) clearTimeout(this.soon)
     this.timer = null
@@ -91,9 +99,20 @@ export class FlowWatch {
     this.live = null
   }
 
+  /** Counts the stops. */
+  private gen = 0
+
   private watchFolder(dir: string): void {
-    if (this.watchers.has(dir)) return
-    const w = (this.d.watchDir ?? realWatch)(dir, () => this.poke())
+    // (not after stop(): a look that was under way then must not watch again)
+    if (!this.timer || this.watchers.has(dir)) return
+    const w = (this.d.watchDir ?? realWatch)(
+      dir,
+      () => this.poke(),
+      // (made again at a later look; the tick sees the changes meanwhile)
+      () => {
+        if (this.watchers.get(dir) === w) this.watchers.delete(dir)
+      }
+    )
     if (w) this.watchers.set(dir, w)
   }
 
@@ -102,7 +121,7 @@ export class FlowWatch {
     if (!this.timer || this.soon) return
     this.soon = setTimeout(() => {
       this.soon = null
-      void this.tick()
+      void this.tick().catch(() => undefined)
     }, this.d.settleMs ?? 150)
   }
 
@@ -127,10 +146,14 @@ export class FlowWatch {
   }
 
   private async look(): Promise<void> {
+    // (a look that was under way at a stop() leaves everything as it is from there on)
+    const gen = this.gen
+    const stale = (): boolean => gen !== this.gen
     const changes: Change[] = []
     let overview = false
     const flowDir = join(this.d.userData, 'flow')
     const list = await signature(flowDir, ['runs.json'])
+    if (stale()) return
     if (list !== null && list !== this.list) {
       if (this.list !== null) overview = true
       this.list = list
@@ -143,6 +166,7 @@ export class FlowWatch {
       return
     }
     const info = await this.d.alive().catch(() => 'unknown' as const)
+    if (stale()) return
     const live = info === null ? '' : info === 'unknown' ? '?' : runIdOf(info.folder)
     const ids = new Set<string>()
     if (this.live !== null && live !== this.live) {
@@ -152,6 +176,7 @@ export class FlowWatch {
     this.live = live
     for (const f of folders) {
       const sig = await signature(f, FILES)
+      if (stale()) return
       if (sig === null) continue
       const id = runIdOf(f)
       const was = this.seen.get(f)
@@ -167,6 +192,8 @@ export class FlowWatch {
         this.watchers.delete(dir)
       }
     }
+    // (a watch that broke is made again here)
+    this.watchFolder(flowDir)
     for (const f of keep) this.watchFolder(f)
     if (this.first) {
       this.first = false

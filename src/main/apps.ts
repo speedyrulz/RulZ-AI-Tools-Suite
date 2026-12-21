@@ -2059,9 +2059,12 @@ export class AppManager {
     this.held = new Set(appIds ?? [])
   }
 
-  /** Clean up or a settings restore is at work, for this app or for all: no workflow may start meanwhile (flow.ts). */
+  /**
+   * Clean up or a settings restore is at work, for this app or for all, or a Stop of this app is under way: no workflow may
+   * start meanwhile (flow.ts). (A Stop is marked before it asks whether a workflow uses the app: one of the two sees the other.)
+   */
   holdsWorkflows(appId: string): boolean {
-    return this.locked !== null || this.held.has(appId)
+    return this.locked !== null || this.held.has(appId) || this.stopRuns.has(appId)
   }
 
   /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */

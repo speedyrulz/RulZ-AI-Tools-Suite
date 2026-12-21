@@ -281,6 +281,8 @@ export interface PictureDeps {
   token: string
   runs(): Promise<string[]>
   results: ResultCache
+  /** The runs read before, by the times of their files; each request reads them anew without it. */
+  loaded?: RunCache
   /** A copy at most 512 pixels on its longer side; null when it cannot be made of this file (the original is sent). */
   thumb(file: string, type: string): Promise<{ type: string; body: Buffer } | null>
 }
@@ -309,7 +311,7 @@ export async function findPicture(url: URL, d: PictureDeps): Promise<Picture> {
     if (!RUN_ID.test(id) || !STEP_ID.test(step) || !/^[1-9]\d{0,5}$/.test(attemptText) || !ITEM_ID.test(item)) return NOT_FOUND
     if (size !== 'thumb' && size !== 'full') return NOT_FOUND
     const folder = folderOf(id, await d.runs())
-    const run = folder ? await loadRun(folder) : null
+    const run = folder ? await (d.loaded ? d.loaded.get(folder) : loadRun(folder)) : null
     if (!run?.state) return NOT_FOUND
     const def = run.workflow.steps.find((x): x is JobStep => x.id === step && x.type === 'job')
     const at = run.state.steps[step]
@@ -322,6 +324,8 @@ export async function findPicture(url: URL, d: PictureDeps): Promise<Picture> {
     const file = realFile(out, found.file)
     const type = file ? PICTURE_TYPES[extname(file).toLowerCase()] : undefined
     if (!file || !type || !PICTURE_TYPES[extname(found.file).toLowerCase()]) return NOT_FOUND
+    // (the bytes must be of the kind the name says: a page never gets anything else under a picture's type)
+    if (!(await looksLike(file, type))) return NOT_FOUND
     if (size === 'full') return { status: 200, type, file }
     const small = await d.thumb(file, type).catch(() => null)
     return small ? { status: 200, type: small.type, file, body: small.body } : { status: 200, type, file }
@@ -330,14 +334,62 @@ export async function findPicture(url: URL, d: PictureDeps): Promise<Picture> {
   }
 }
 
-/** A small cache of the copies made for the grid, by real path, time and size of the file. */
+/** Whether the first bytes of a file are those of a picture of this type. */
+export async function looksLike(file: string, type: string): Promise<boolean> {
+  let head: Buffer
+  try {
+    const f = await open(file, 'r')
+    try {
+      head = Buffer.alloc(12)
+      const { bytesRead } = await f.read(head, 0, 12, 0)
+      head = head.subarray(0, bytesRead)
+    } finally {
+      await f.close()
+    }
+  } catch {
+    return false
+  }
+  const ascii = (from: number, text: string): boolean => head.subarray(from, from + text.length).toString('latin1') === text
+  switch (type) {
+    case 'image/png':
+      return head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    case 'image/jpeg':
+      return head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+    case 'image/gif':
+      return ascii(0, 'GIF87a') || ascii(0, 'GIF89a')
+    case 'image/webp':
+      return ascii(0, 'RIFF') && ascii(8, 'WEBP')
+    case 'image/bmp':
+      return ascii(0, 'BM')
+    default:
+      return false
+  }
+}
+
+type Thumb = { type: string; body: Buffer }
+
+/**
+ * A small cache of the copies made for the grid, by real path, time and size of the file. Two requests for one picture
+ * share one making, and only a few are made at a time: a grid asks for hundreds at once.
+ */
 export class ThumbCache {
-  private readonly kept = new Map<string, { type: string; body: Buffer }>()
+  private readonly kept = new Map<string, Thumb>()
+  private readonly making = new Map<string, Promise<Thumb | null>>()
   private bytes = 0
+  private active = 0
+  private readonly queue: (() => void)[] = []
 
-  constructor(private readonly most = 64 * 1024 * 1024) {}
+  constructor(
+    private readonly most = 64 * 1024 * 1024,
+    private readonly atOnce = 4
+  ) {}
 
-  async get(file: string, make: () => Promise<{ type: string; body: Buffer } | null>): Promise<{ type: string; body: Buffer } | null> {
+  /** The bytes kept now. */
+  get size(): number {
+    return this.bytes
+  }
+
+  async get(file: string, make: () => Promise<Thumb | null>): Promise<Thumb | null> {
     const st = await stat(file)
     const key = `${file.toLowerCase()} ${st.mtimeMs} ${st.size}`
     const was = this.kept.get(key)
@@ -347,8 +399,25 @@ export class ThumbCache {
       this.kept.set(key, was)
       return was
     }
-    const made = await make()
-    if (!made) return null
+    let pending = this.making.get(key)
+    if (!pending) {
+      pending = this.inTurn(make)
+        .then((made) => {
+          if (made) this.keep(key, made)
+          return made
+        })
+        .finally(() => this.making.delete(key))
+      this.making.set(key, pending)
+    }
+    return pending
+  }
+
+  private keep(key: string, made: Thumb): void {
+    const old = this.kept.get(key)
+    if (old) {
+      this.kept.delete(key)
+      this.bytes -= old.body.length
+    }
     this.kept.set(key, made)
     this.bytes += made.body.length
     for (const [k, v] of this.kept) {
@@ -356,7 +425,39 @@ export class ThumbCache {
       this.kept.delete(k)
       this.bytes -= v.body.length
     }
-    return made
+  }
+
+  private async inTurn<T>(work: () => Promise<T>): Promise<T> {
+    // (a place that comes free is handed to the next one waiting)
+    if (this.active >= this.atOnce) await new Promise<void>((go) => this.queue.push(go))
+    else this.active++
+    try {
+      return await work()
+    } finally {
+      const next = this.queue.shift()
+      if (next) next()
+      else this.active--
+    }
+  }
+}
+
+/** The runs read before, each read again only when its workflow.json or state.json changed. */
+export class RunCache {
+  private readonly kept = new Map<string, { key: string; run: LoadedRun | null }>()
+
+  async get(folder: string): Promise<LoadedRun | null> {
+    const parts: string[] = []
+    for (const name of ['workflow.json', 'state.json']) {
+      const st = await stat(join(folder, name)).catch(() => null)
+      parts.push(st ? `${st.mtimeMs}:${st.size}` : '-')
+    }
+    const key = parts.join(' ')
+    const was = this.kept.get(folder)
+    if (was?.key === key) return was.run
+    const run = await loadRun(folder)
+    if (this.kept.size > 100) this.kept.clear()
+    this.kept.set(folder, { key, run })
+    return run
   }
 }
 
