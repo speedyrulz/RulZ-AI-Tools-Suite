@@ -15,7 +15,7 @@ import torch
 from torch import nn
 
 from simgpu import GIB, SimGPU
-from rulztrainer import checkpointing, measured, multigpu, oom_recovery, renderhelper
+from rulztrainer import blockswap, checkpointing, measured, multigpu, oom_recovery, renderhelper
 from rulztrainer.blockswap import BlockSwap
 from rulztrainer.config import TrainConfig
 import webui
@@ -159,9 +159,9 @@ def _pin_env(monkeypatch, available):
 
 def test_low_host_ram_leaves_weights_pageable(monkeypatch, caplog):
     # BlockSwap._enough_ram_to_pin: with 1 GiB available (under the weights plus PIN_HEADROOM_GB) nothing is pinned.
-    # Breaking it (ignoring free RAM) calls pin_memory, which fails this test.
+    # Breaking it (ignoring free RAM) asks for a pinned slab, which fails this test.
     _pin_env(monkeypatch, GIB)
-    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: pytest.fail("low RAM must prevent pinning"))
+    monkeypatch.setattr(blockswap, "_pinned_empty", lambda n: pytest.fail("low RAM must prevent pinning"))
     with SimGPU([("RTX 5060 Ti", 16)]).use(), caplog.at_level("WARNING", logger="rulztrainer"):
         swap = BlockSwap(_swap_model(), [0, 1], "cuda:0", prefetch=False)
     assert swap.bytes == 160 and swap.pinned_bytes == 0 and not swap.pinned
@@ -169,32 +169,35 @@ def test_low_host_ram_leaves_weights_pageable(monkeypatch, caplog):
 
 
 def test_plenty_of_ram_pins_every_swapped_weight_and_makes_the_stream_on_its_card(monkeypatch):
-    # With 64 GiB available all four tensors (2 blocks x weight+bias) are pinned. The prefetch stream is created on the
-    # swap's own card. Breaking it: pinned_bytes short of bytes, or a stream made on card 0 / none.
+    # With 64 GiB available all four tensors (2 blocks x weight+bias) are pinned, in one slab (4 KiB: four tensors
+    # at 1 KiB offsets). The prefetch stream is created on the swap's own card. Breaking it: pinned_bytes short of
+    # bytes, or a stream made on card 0 / none.
     _pin_env(monkeypatch, 64 * GIB)
     pinned = []
-    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: pinned.append(self.numel()) or self)
+    monkeypatch.setattr(blockswap, "_pinned_empty",
+                        lambda n: pinned.append(n) or torch.empty(n, dtype=torch.uint8))
     with SimGPU([("RTX 5060 Ti", 16), ("RTX 5090", 32)]).use():
         swap = BlockSwap(_swap_model(), [0, 1], "cuda:1", prefetch=True)
-    assert len(pinned) == 4 and swap.pinned and swap.pinned_bytes == swap.bytes == 160
+    assert pinned == [4096] and swap.pinned and swap.pinned_bytes == swap.bytes == 160 and swap.locked_bytes == 4096
     assert swap.stream is not None and swap.stream.device == torch.device("cuda:1")
 
 
 def test_pin_failure_falls_back_to_pageable_for_the_rest(monkeypatch, caplog):
-    # The pin_failed RuntimeError fallback: pinning raises on the second tensor, so only the first (64 bytes) counts as
-    # pinned, pin_memory is not retried, every weight still ends up in swap.bytes, pinned is False and a warning is
-    # logged. Breaking it: the RuntimeError escapes, pin_memory is tried again for later tensors (calls == 2), or
-    # pinned wrongly reads True.
+    # The pin_failed RuntimeError fallback: with 1 KiB slabs each tensor has its own, and the second slab fails, so
+    # only the first weight (64 bytes) counts as pinned, no slab is asked for after the failure, every weight still
+    # ends up in swap.bytes, pinned is False and a warning is logged. Breaking it: the RuntimeError escapes, slabs
+    # are asked for again for later tensors (calls != 2), or pinned wrongly reads True.
     _pin_env(monkeypatch, 64 * GIB)
+    monkeypatch.setattr(blockswap, "SLAB_BYTES", 1024)
     calls = []
 
-    def flaky(self):
-        calls.append(1)
+    def flaky(n):
+        calls.append(n)
         if len(calls) > 1:
             raise RuntimeError("CUDA error: out of memory (pinned)")
-        return self
+        return torch.empty(n, dtype=torch.uint8)
 
-    monkeypatch.setattr(torch.Tensor, "pin_memory", flaky)
+    monkeypatch.setattr(blockswap, "_pinned_empty", flaky)
     with SimGPU([("RTX 5060 Ti", 16)]).use(), caplog.at_level("WARNING", logger="rulztrainer"):
         swap = BlockSwap(_swap_model(), [0, 1], "cuda:0", prefetch=False)
     assert len(calls) == 2
@@ -231,17 +234,18 @@ def _chain_step(m):
 def _stream_env(monkeypatch, sim, pin_fail_on=None, oom_on=None, copy_fail_on=None):
     """BlockSwap's CUDA work on CPU tensors under the fake: allocations on a 'cuda' device (empty_like, .to) give CPU
     tensors, and they, the asynchronous copies and record_stream go into sim.log with the stream current at the
-    time: ("alloc", stream, tensor), ("copy", stream, destination), ("record_stream", stream, tensor). pin_memory
-    clones (and fails on call pin_fail_on), empty_like fails on call oom_on, an asynchronous copy_ on call
-    copy_fail_on."""
+    time: ("alloc", stream, tensor), ("copy", stream, destination), ("record_stream", stream, tensor). A pinned slab
+    is ordinary CPU memory, one per block (4 KiB slabs: a block's four tensors at 1 KiB offsets), and the
+    pin_fail_on-th fails; empty_like fails on call oom_on, an asynchronous copy_ on call copy_fail_on."""
     _pin_env(monkeypatch, 64 * GIB)
+    monkeypatch.setattr(blockswap, "SLAB_BYTES", 4096)
     pins, allocs, copies = [], [], []
 
-    def fake_pin(self, *a, **k):
+    def fake_pin(nbytes):
         pins.append(1)
         if pin_fail_on is not None and len(pins) == pin_fail_on:
             raise RuntimeError("cudaHostAlloc failed: out of memory")
-        return self.clone()
+        return torch.empty(nbytes, dtype=torch.uint8)
 
     real_empty_like, real_to, real_copy = torch.empty_like, torch.Tensor.to, torch.Tensor.copy_
 
@@ -270,7 +274,7 @@ def _stream_env(monkeypatch, sim, pin_fail_on=None, oom_on=None, copy_fail_on=No
             sim.log.append(("copy", torch.cuda.current_stream(), self))
         return real_copy(self, src, non_blocking)
 
-    monkeypatch.setattr(torch.Tensor, "pin_memory", fake_pin)
+    monkeypatch.setattr(blockswap, "_pinned_empty", fake_pin)
     monkeypatch.setattr(torch, "empty_like", fake_empty_like)
     monkeypatch.setattr(torch.Tensor, "to", fake_to)
     monkeypatch.setattr(torch.Tensor, "copy_", fake_copy)
@@ -328,9 +332,9 @@ def test_pinned_copies_take_the_compute_streams_memory_and_need_no_record_stream
     assert not swap.ready
 
 
-@pytest.mark.parametrize("pin_fail_on, pinned", [(None, set()), (6, {0})])
+@pytest.mark.parametrize("pin_fail_on, pinned", [(None, set()), (2, {0})])
 def test_blocks_in_pageable_ram_keep_the_side_stream_path(monkeypatch, pin_fail_on, pinned):
-    # pin=False, or pinning that fails on block 1's second tensor (block 0 pinned, blocks 1 and 2 partly or not): a
+    # pin=False, or pinning that fails at block 1's slab (block 0 pinned, blocks 1 and 2 not): a
     # block with any pageable weight is copied as before the fix, allocated on the side stream and tagged with
     # record_stream for the compute stream where it is used (a copy from pageable RAM holds the CPU, so waiting for
     # the compute stream as well would idle the GPU). A fully pinned block takes the new path. Breaking it: the path

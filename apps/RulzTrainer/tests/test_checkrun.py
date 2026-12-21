@@ -123,6 +123,8 @@ MESSAGES = {
     "h3_clips_audio": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
                        '"Clips with sound: %d of %d (they train the sound too; %s)"'],
     "h3_recordings": ['"Sound recordings: %d file%s, %.1f s in all, each a clip of 17n + 5 frames (audio loss only, no "'],
+    "h3_ffn_chunk_rows": ['"ffn_chunk_rows is experimental: the feed-forward of %d main blocks runs %d tokens at a time and "'],
+    "h3_audio_preservation": ['f" | audio keep {sum(self.audio_keep_values) / len(self.audio_keep_values):.4f}"'],
     "run_report": ['"Run report: %s"', '"Run report not written (%s: %s).'],
     "fibo2_edit": ['EDIT_PROBES_NOTE = "Edit training: likeness probes are off; judge the samples"',
                    '"Edit samples: %d pair(s) rendered at every sample point beside the sample prompts (%s)"'],
@@ -441,6 +443,9 @@ LINES = {
                        "Clips with sound: 2 of 3 (they train the sound too; the others have no sound stream)"],
     "h3_recordings": ["Sound recordings: 3 files, 21.4 s in all, each a clip of 17n + 5 frames (audio loss only, no "
                       "picture)"],
+    "h3_ffn_chunk_rows": ["ffn_chunk_rows is experimental: the feed-forward of 25 main blocks runs 2048 tokens at a time "
+                          "and recomputes each piece in the backward; the 25 block-swapped blocks run it whole"],
+    "h3_audio_preservation": ["step 5/30 loss 0.1312 avg 0.1420 lr 1.00e-04 grad 0.0121 | audio keep 0.0004"],
     "run_report": ["Run report: /out/job/report/job_report.png, /out/job/report/job_report.pdf"],
     "fibo2_edit": ["Edit training: likeness probes are off; judge the samples",
                    "Edit samples: 3 pair(s) rendered at every sample point beside the sample prompts (edit_00.png)"],
@@ -824,7 +829,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "20 of 36 cases" in out
+    assert "dry run: nothing is queued" in out and "20 of 38 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out
