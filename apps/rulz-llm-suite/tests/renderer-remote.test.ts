@@ -28,6 +28,7 @@ import {
   maxSessions,
   minVramForModel,
   money,
+  ninferStatsLine,
   perHour,
   ramHint,
   remoteModelSize,
@@ -547,5 +548,17 @@ describe('several models in one run', () => {
     expect(sameGpuWarning([{ name: 'A', cfg: { ...DEFAULT_LOAD_CONFIG, splitMode: 'auto' } }])).toBeNull()
     expect(sameGpuWarning([{ name: 'A', cfg: single(0) }, { name: 'B', cfg: null }])).toBeNull()
     expect(sameGpuWarning([{ name: 'A', cfg: single(1) }, { name: 'B', cfg: single(1) }])).toBe('A and B are both set to GPU 1. They share its memory, which may not fit.')
+  })
+})
+
+describe('NInfer counters on the rental card', () => {
+  const stats = { draftTokens: 900, draftAccepted: 630, promptTokens: 4000, cachedPromptTokens: 2600, completedRequests: 7 }
+  it('says how much of the draft was accepted and how much of the prompt came from the cache', () => {
+    expect(ninferStatsLine(stats)).toBe('Draft: 70% of 900 drafted tokens accepted · prompt cache: 65% of 4,000 prompt tokens reused (since it loaded)')
+    expect(ninferStatsLine({ ...stats, draftTokens: 0, draftAccepted: 0 })).toBe('Draft: nothing drafted yet · prompt cache: 65% of 4,000 prompt tokens reused (since it loaded)')
+  })
+  it('shows nothing before the model has answered, or when the counters were not read', () => {
+    expect(ninferStatsLine(null)).toBeNull()
+    expect(ninferStatsLine({ draftTokens: 0, draftAccepted: 0, promptTokens: 0, cachedPromptTokens: 0, completedRequests: 0 })).toBeNull()
   })
 })

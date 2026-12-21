@@ -6,7 +6,7 @@ import { adapterPathUsable } from '@shared/adapters'
 import { isLocalInstance } from '@shared/cloud'
 import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
-import type { RemoteHost } from '@shared/remote'
+import type { NinferStats, RemoteHost } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
 import type { CloudGateway } from '../cloud/contract'
 import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '../models/estimate'
@@ -309,6 +309,13 @@ export class InstanceManager {
       if (!p.host && !model?.cloud) names.push(model?.name ?? p.modelId)
     }
     return [...new Set(names)]
+  }
+
+  /** A ready NInfer model's counters since it started (its /metrics); null for any other instance or when not read. */
+  ninferStats(instanceId: string): Promise<NinferStats | null> {
+    const info = this.running.get(instanceId)?.info
+    if (!info || info.remoteEngine !== 'ninfer' || info.status !== 'ready') return Promise.resolve(null)
+    return this.ninfer.stats(this.baseUrl(info))
   }
 
   getLog(instanceId: string): string[] {

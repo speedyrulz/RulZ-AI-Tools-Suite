@@ -541,6 +541,13 @@ export interface ApiRequestLog {
   promptTokens?: number
   completionTokens?: number
   tokensPerSecond?: number
+  /** Prompt tokens the model server took from its cache, part of promptTokens. */
+  cachedTokens?: number
+  /** Drafted and accepted tokens, when the request drafted (a draft model or MTP). */
+  draftTokens?: number
+  draftAccepted?: number
+  /** The model server's own id for the request (its x-request-id header; NInfer sends one). */
+  upstreamRequestId?: string
   error?: string
   /** What the server changed in the request before the model got it, in plain words (documents read, for one). */
   notes?: string[]

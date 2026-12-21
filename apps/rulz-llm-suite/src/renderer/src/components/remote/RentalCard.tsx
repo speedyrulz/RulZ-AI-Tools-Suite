@@ -16,8 +16,9 @@ import {
   Timer,
   Trash2
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
-import type { RemoteModelDef, Rental, RentalModel } from '@shared/remote'
+import { useEffect, useState, type ReactNode } from 'react'
+import { engineOfSource, type NinferStats, type RemoteModelDef, type Rental, type RentalModel } from '@shared/remote'
+import { invoke } from '../../lib/api'
 import { cn, formatBytes } from '../../lib/format'
 import {
   autoStopLine,
@@ -29,6 +30,7 @@ import {
   inUseText,
   modelStateWords,
   money,
+  ninferStatsLine,
   perHour,
   rentalActions,
   rentalLabel,
@@ -498,6 +500,32 @@ function ModelRow({
         </div>
       )}
       {state?.state === 'failed' && state.error && <div className="text-[11px] text-danger-text">{state.error}</div>}
+      {engineOfSource(def.source) === 'ninfer' && loadedAs.filter((i) => i.status === 'ready').map((i) => <NinferStatsRow key={i.instanceId} instanceId={i.instanceId} />)}
     </li>
   )
+}
+
+/** How often a loaded NInfer model's counters are read while its card is on screen. */
+const NINFER_STATS_MS = 5000
+
+/** A loaded NInfer model's draft acceptance and prompt cache reuse, read from its /metrics while the card is shown. */
+function NinferStatsRow({ instanceId }: { instanceId: string }) {
+  const [stats, setStats] = useState<NinferStats | null>(null)
+  useEffect(() => {
+    let alive = true
+    const read = (): void => {
+      invoke('instances:ninferStats', instanceId).then(
+        (s) => alive && setStats(s),
+        () => undefined
+      )
+    }
+    read()
+    const timer = setInterval(read, NINFER_STATS_MS)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [instanceId])
+  const line = ninferStatsLine(stats)
+  return line ? <div className="text-[11px] text-muted tabular-nums">{line}</div> : null
 }

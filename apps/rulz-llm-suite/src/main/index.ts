@@ -996,6 +996,7 @@ async function main(): Promise<void> {
     })
   )
   handle('instances:log', (id) => instances.getLog(id))
+  handle('instances:ninferStats', (id) => instances.ninferStats(id))
 
   handle('hardware:snapshot', () => hardware.refresh())
 
