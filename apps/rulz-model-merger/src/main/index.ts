@@ -56,6 +56,8 @@ let quitting = false
 // WSL is no longer installed: the services not yet ported to Windows (Quantize, LoRA tools, Extract, Compare, scores)
 // get a runner that refuses every script with a plain message. The own server and merges run on Windows.
 const wsl = createUnavailableWslRunner()
+/** Quantize runs on Windows from a later release; until then its start-up checks stay off. */
+const QUANTIZE_AVAILABLE = false
 /** Quantize needs WSL until it is ported: its start-type calls and queue jobs refuse with this. */
 const quantOff = (): Promise<never> => Promise.reject(new Error(QUANTIZE_UNAVAILABLE_MESSAGE))
 /** The engine folder (helpers and the quantizer), unpacked next to app.asar in a build. */
@@ -657,7 +659,11 @@ async function main(): Promise<void> {
   registerIpc()
   createWindow()
   // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
-  void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
+  // Not while Quantize is unavailable on Windows: the check needs the WSL run folders, so it would only add an error
+  // to History on every start. Rentals open before WSL was removed are checked in the vast.ai console instead.
+  if (QUANTIZE_AVAILABLE) {
+    void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
+  }
 
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
