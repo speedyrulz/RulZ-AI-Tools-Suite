@@ -13,6 +13,10 @@ quantization the real op does) is timed with CUDA events at the layer's real tok
 from calibration (``bench_tokens``, capped at 16384), ``bench_iters`` iterations after 3 warm-up
 runs. An nvfp4 timing is only taken on a GPU whose real kernel exists (SM 10+); elsewhere it is
 ``null``.
+
+A complete ``calibration/sensitivity.json`` (the model-output test) is merged at the end: per layer
+``error[fmt].model_mse``, ``model_group`` and ``model_status``, and the report's ``sensitivity``
+block (:func:`mqo.sensitivity.merge_into_report`); a missing or incomplete one gives ``null``.
 """
 
 from __future__ import annotations
@@ -88,6 +92,44 @@ def _quantized_output(x, qw, real: bool, call, amax, n_out: int) -> torch.Tensor
         idx = (call == cid).nonzero().flatten()
         out[idx] = fn(x.index_select(0, idx), qw, act_amax=float(amax[idx[0].item()])).float()
     return out
+
+
+def _merge_sensitivity(job: dict, cal_dir: Path, out_layers: list, notes: list):
+    """``(layers, sensitivity block or None)`` from ``calibration/sensitivity.json``.
+
+    Merged only when the job has the test on and the file is complete; a file that cannot be read
+    or merged gives ``None`` and a note, never an error.
+    """
+    from . import sensitivity
+
+    path = Path(cal_dir) / sensitivity.FILE_NAME
+    if not path.is_file():
+        return out_layers, None
+    try:
+        cfg = sensitivity.validate_config(job)
+    except ValueError as e:
+        cfg = None
+        notes.append(f"measure.sensitivity is invalid ({e})")
+    if cfg is None:
+        notes.append("calibration/sensitivity.json was ignored: the job does not have measure.sensitivity on, "
+                     "so the report has no model scores")
+        return out_layers, None
+    try:
+        sens = read_json(path)
+        if not isinstance(sens, dict) or sens.get("kind") != "sensitivity" or sens.get("complete") is not True:
+            notes.append("the model-output test did not complete (calibration/sensitivity.json is incomplete), "
+                         "so the report has no model scores")
+            return out_layers, None
+        why = sensitivity.settings_mismatch(sens, cfg)
+        if why:
+            notes.append(f"calibration/sensitivity.json was made with other model-output test settings than the job "
+                         f"({why}), so the report has no model scores; run calibration again to measure them")
+            return out_layers, None
+        return sensitivity.merge_into_report(out_layers, sens)
+    except Exception as e:
+        notes.append(f"the model-output test file could not be read or merged ({type(e).__name__}: {str(e)[:300]}); "
+                     "the report has no model scores")
+        return out_layers, None
 
 
 def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> Path:
@@ -209,6 +251,7 @@ def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> 
     synthetic = sum(1 for l in out_layers if l["error_source"] == "synthetic")
     if synthetic and cal is not None:
         notes.append(f"{synthetic} layers had no captured input and were measured on synthetic rows")
+    out_layers, sens_summary = _merge_sensitivity(job, cal_dir, out_layers, notes)
 
     gpu = None
     cap = None
@@ -247,6 +290,7 @@ def run_measure(job: dict, job_dir, files: dict, out_dir, *, progress=print) -> 
         "baseline_step_ms": baseline_ms,
         "baseline_offloaded_bytes": offloaded,
         "layers": out_layers,
+        "sensitivity": sens_summary,
         "notes": notes,
     }
     path = out_dir / "report.json"

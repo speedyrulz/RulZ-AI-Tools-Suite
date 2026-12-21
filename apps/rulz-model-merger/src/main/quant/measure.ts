@@ -10,6 +10,7 @@ import {
 } from '@shared/quant'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
 import { bashPath } from '../server/scripts'
+import { namePartProblem } from '../win/paths'
 import { shellQuote } from '../server/wsl'
 import { pythonExpr, START_TIME_OF } from './scripts'
 import { validateVastRequest, vastJobBlocks } from './vast'
@@ -156,11 +157,15 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
   return { files: [...files.values()], unknown: [...unknown] }
 }
 
-/** A name a workflow may use: relative, no "..", no drive or absolute path, no control characters. */
+/**
+ * A name a workflow may use: relative, no "..", no drive or absolute path, no control characters, and every part a name
+ * Windows can hold (no device name such as NUL or COM1 with any extension, no ":" alternate stream, no trailing dot or
+ * space).
+ */
 export function safeModelName(name: string): boolean {
   const n = name.replace(/\\/g, '/')
   if (n === '' || n.startsWith('/') || /^[A-Za-z]:/.test(n) || n.includes('\0') || /[\r\n]/.test(n)) return false
-  return n.split('/').every((p) => p !== '' && p !== '.' && p !== '..')
+  return n.split('/').every((p) => p !== '' && p !== '.' && p !== '..' && namePartProblem(p) === null)
 }
 
 export function baseName(name: string): string {
@@ -249,7 +254,7 @@ export function flattenLoaderNames(workflow: Record<string, unknown>, files: Wor
 
 export interface MeasureJobParts {
   name: string
-  /** Absolute WSL path of the diffusion model. */
+  /** Absolute path of the diffusion model (a Windows path for a local run; a rental's paths are still WSL's). */
   modelPath: string
   modelNode: string
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
@@ -258,13 +263,41 @@ export interface MeasureJobParts {
   customNodePacks?: CustomNodePackSpec[]
   runDir: string
   comfyRoot: string
+  /**
+   * This PC's physical memory in bytes (a local run): the memory cap then never raises the engine guard's limit above its
+   * own default (70 % of it). Unknown: the cap is sent as it is.
+   */
+  totalRamBytes?: number | null
 }
+
+/**
+ * The engine's process limit for a local run (job `local.max_ram_gb`). The memory cap used to be a systemd-run scope in
+ * WSL; on Windows there is no such scope, so the cap goes to the engine's own memory guard instead (exit 86). mqo's
+ * `max_ram_gb` REPLACES the guard's default limit (70 % of the PC's memory), so a cap may only lower that limit, never
+ * raise it: with "Max RAM" set, the smaller of the two; without it, the smaller of the cap and the guard's default
+ * (when this PC's memory is known). null = the guard's own default.
+ */
+export function effectiveMaxRamGb(req: Pick<QuantMeasureRequest, 'maxRamGb' | 'memCapGb'>, totalRamBytes: number | null = null): number | null {
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+  const max = ok(req.maxRamGb) ? req.maxRamGb : null
+  const cap = ok(req.memCapGb) ? req.memCapGb : null
+  if (max !== null) return cap !== null ? Math.min(max, cap) : max
+  if (cap === null) return null
+  if (!ok(totalRamBytes)) return cap
+  // The guard's own default for this PC (mqo ramguard.default_limits), to 0.01 GB below.
+  const guardDefault = Math.floor(((totalRamBytes * GUARD_DEFAULT_FRACTION) / 1024 ** 3) * 100) / 100
+  return cap < guardDefault ? cap : null
+}
+
+/** mqo ramguard.DEFAULT_LIMIT_FRACTION: the guard's process limit is this share of the machine's memory. */
+const GUARD_DEFAULT_FRACTION = 0.7
 
 /** The mqo/1 job file of a measurement (CONTRACTS.md "job.json"). Never holds a secret. */
 export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadCustomNodes: boolean, ignoreMachines: number[] = [], favoriteMachines: number[] = []): Record<string, unknown> {
   const local: Record<string, unknown> = { comfy_root: p.comfyRoot, load_custom_nodes: loadCustomNodes }
   if (req.device?.kind === 'gpu') local.cuda_device = req.device.index
-  if (req.maxRamGb !== null) local.max_ram_gb = req.maxRamGb
+  const maxRam = effectiveMaxRamGb(req, p.totalRamBytes ?? null)
+  if (maxRam !== null) local.max_ram_gb = maxRam
   if (req.minFreeRamGb !== null) local.min_free_ram_gb = req.minFreeRamGb
   const remote = req.target === 'vast'
   return {
@@ -304,7 +337,7 @@ export function measureJobName(source: string): string {
 // run script
 
 export interface MeasureScriptOptions {
-  /** Absolute WSL run folder (holds job.json). */
+  /** Absolute run folder (holds job.json): `<base>\quant\<id>` for a local run. */
   cwd: string
   installDir: string
   device: QuantMeasureRequest['device']
@@ -727,7 +760,8 @@ export interface DeviceFacts {
   computeCaps: Record<number, number>
   /** The own ComfyUI server is starting or running on this GPU index. */
   ownServerGpu: number | null
-  systemdRun: boolean
+  /** Always false on Windows (kept for the vast checks, which do not use it). The memory cap needs no tool now. */
+  systemdRun?: boolean
   lpips: string | null
 }
 
@@ -762,14 +796,7 @@ export function deviceIssues(req: QuantMeasureRequest, f: DeviceFacts): QuantMea
       }
     }
   }
-  if (req.memCapGb !== null && req.memCapGb !== undefined && !f.systemdRun) {
-    out.push({
-      level: 'confirm',
-      code: 'no-mem-cap',
-      message: 'systemd-run is not available in WSL, so the memory cap cannot be set. The RAM guard of mqo still applies.'
-    })
-  }
-  if (!f.lpips) out.push({ level: 'info', code: 'lpips-missing', message: 'The lpips package is not installed. It is only needed for the later image check.' })
+  if (!f.lpips) out.push({ level: 'info', code: 'lpips-missing', message: 'The lpips package is not installed. Measuring does not need it; Verify uses it for its LPIPS score.' })
   return out
 }
 

@@ -1,6 +1,6 @@
 """Command line: ``python -m mqo <command> ...``.
 
-Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``check-sources``.
+Commands: ``inspect``, ``calibrate``, ``measure``, ``build``, ``verify``, ``run``, ``check-sources``, ``app``.
 Paths inside a job.json are relative to the job file.
 """
 
@@ -153,6 +153,14 @@ def cmd_run(args) -> int:
     return 0
 
 
+def cmd_app(args) -> int:
+    from .app import server  # standard library only: the app may run on any Python
+
+    if args.serve:
+        return server.serve(args.port, open_window=not args.no_window)
+    return server.launch(args.port, open_window=not args.no_window)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mqo", description="Model Quantization Optimizer")
     p.add_argument("--version", action="version", version=f"mqo {__version__}")
@@ -201,6 +209,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force-local", action="store_true", help="run locally even if target is vast")
     s.add_argument("--dry-run", action="store_true", help="print the plan without loading models")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("app", help="open RulZ Model Quantization Optimizer, the app that launches and tracks jobs")
+    s.add_argument("--port", type=int, default=8765, help="first port to try (default 8765)")
+    s.add_argument("--no-window", action="store_true", help="do not open a window")
+    s.add_argument("--serve", action="store_true", help="run the server in this process (else it starts in the background)")
+    s.set_defaults(fn=cmd_app)
     return p
 
 
@@ -228,6 +242,16 @@ def _start_ram_guard(args) -> None:
     from . import ramguard
 
     ramguard.start(local)
+
+
+def utf8_output() -> None:
+    """Write UTF-8 everywhere. To a pipe or file Windows would use cp1252: a character outside it would end the run,
+    and the JSON results could not be read back as UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, OSError, ValueError):
+            pass
 
 
 def end_stdout() -> None:

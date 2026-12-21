@@ -29,7 +29,7 @@ import {
   type QueuePlace,
   type QueueTarget
 } from '@shared/queue'
-import { QUANTIZE_UNAVAILABLE_MESSAGE } from '../server/wsl'
+import { QUANT_VAST_UNAVAILABLE } from '@shared/quant'
 import { samePath } from '../win/paths'
 import { BusyError, TargetError } from './busy'
 import type { QueueLoad } from './store'
@@ -295,11 +295,7 @@ export class QueueService {
       const recipe = ad.validate(o.recipe)
       if (legacy) {
         // Version 1 saved the WSL settings (a distro and Linux folders); they mean nothing now. A waiting job gets the
-        // folders of this moment (and a note); a job that ended keeps no folders.
-        if (status === 'waiting' && (rawKind === 'quantize' || rawKind === 'quantMix')) {
-          const ended = { ...base, status: 'error' as QueueStatus, error: QUANTIZE_UNAVAILABLE_MESSAGE, finishedAt: this.now() }
-          return { entry: { ...ended, kind: rawKind, recipe } as QueueEntry, changed: true }
-        }
+        // folders of this moment (and a note); a job that ended keeps no folders. Quantize jobs run on this PC like the rest.
         if (status === 'waiting' && ad.usesLocalFiles(base.target)) {
           base.wsl = this.hostPlace()
           base.note = [base.note, QUEUE_MOVED_NOTE].filter(Boolean).join(' ')
@@ -311,6 +307,11 @@ export class QueueService {
       if (status === 'waiting' && ((ad.needsTarget && !base.target) || (ad.usesLocalFiles(base.target) && !base.wsl))) throw new Error('where it runs is missing.')
       return { entry: { ...base, kind: rawKind, recipe } as QueueEntry, changed }
     } catch (e) {
+      // A Quantize job that asked for a vast.ai rental: it fails with the plain text of the rentals switch, not as an unreadable entry.
+      if (message(e) === QUANT_VAST_UNAVAILABLE) {
+        const failed = { ...base, status: queueEntryEnded(status) ? status : ('error' as QueueStatus), error: queueEntryEnded(status) ? error : QUANT_VAST_UNAVAILABLE }
+        return { entry: { ...failed, kind: 'invalid', rawKind, recipe: o.recipe, finishedAt: failed.finishedAt ?? this.now() } as QueueEntry, changed: true }
+      }
       // Kept for the user to see, never run. Whatever it was, it is an error now.
       return { entry: { ...base, status: 'error', error: `This entry could not be read: ${message(e)}`, kind: 'invalid', rawKind, recipe: o.recipe } as QueueEntry, changed: true }
     }

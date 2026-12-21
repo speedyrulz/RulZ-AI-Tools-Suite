@@ -108,7 +108,13 @@ describe('sidecar', () => {
     // only the names this app gives its outputs: no brackets, always .safetensors
     for (const n of ['my model (v2).safetensors', 'model.sha256.json.tmp', 'x.partial']) expect(safeOutputName(n)).toBe(false)
     expect(safeLinkName('x_mqo_all_int8_convrot.safetensors')).toBe(false)
+    expect(safeLinkName('X_MQO_ALL_INT8_CONVROT.safetensors')).toBe(false) // the same name on Windows
     expect(safeLinkName('x_int8.safetensors')).toBe(true)
+    // Windows device names with any extension are refused (fix round item 7); ':' and a trailing dot or space never pass.
+    for (const bad of ['con.safetensors', 'NUL.safetensors', 'aux.x.safetensors', 'COM1.safetensors', 'lpt9.safetensors', 'prn.safetensors', 'x.safetensors:s', 'x .safetensors.']) {
+      expect(safeLinkName(bad), bad).toBe(false)
+    }
+    for (const good of ['console.safetensors', 'com10.safetensors', 'nul_x.safetensors']) expect(safeLinkName(good), good).toBe(true)
     for (const n of ['', '.x', 'a/b', 'a\\b', 'a\0b', 'a\tb', 'x'.repeat(201), null, 3]) expect(safeOutputName(n)).toBe(false)
   })
   it("names mqo's reference file after the source's stem", () => {
@@ -134,8 +140,16 @@ describe('job.json', () => {
       calibration: { prompts: ['a fox'], steps: 8 },
       verify: { enabled: true, seeds: [11, 12], lpips: true, references: ['int8_convrot'] },
       output: { dir: RUN },
-      local: { comfy_root: '/home/jeff/ComfyUI', load_custom_nodes: false, cuda_device: 0 }
+      // Old: no max_ram_gb (the default memory cap of 48 GiB went to systemd-run). Now the cap goes to the engine's guard.
+      local: { comfy_root: '/home/jeff/ComfyUI', load_custom_nodes: false, cuda_device: 0, max_ram_gb: 48 }
     })
+  })
+  it('the memory cap and Max RAM: the smaller one is the engine guard limit; none set = the guard default', () => {
+    const local = (over: Partial<QuantVerifyRequest>) => (buildVerifyJobJson(req(over), parts, false) as { local: Record<string, unknown> }).local
+    expect(local({ maxRamGb: 40, memCapGb: 48 }).max_ram_gb).toBe(40)
+    expect(local({ maxRamGb: 64, memCapGb: 48 }).max_ram_gb).toBe(48)
+    expect(local({ maxRamGb: null, memCapGb: 30 }).max_ram_gb).toBe(30)
+    expect(local({ maxRamGb: null, memCapGb: null })).not.toHaveProperty('max_ram_gb')
   })
   it('has no reference without the option, no cuda_device on the cpu, and the ram limits when set', () => {
     const j = buildVerifyJobJson(req({ referenceInt8: false, device: { kind: 'cpu' }, maxRamGb: 40, minFreeRamGb: 3 }), { ...parts, lpips: false }, true) as Record<string, Record<string, unknown>>

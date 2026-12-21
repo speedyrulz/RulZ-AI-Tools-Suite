@@ -4,8 +4,9 @@
 import { MEASURE_MAX_PROMPTS, VERIFY_MAX_SEEDS, type QuantRecord, type QuantVerifyModelStats, type QuantVerifyRequest, type QuantVerifyResult, type QuantVerifySample } from '@shared/quant'
 import type { OwnServerSettings } from '@shared/types'
 import { bashPath } from '../server/scripts'
+import { namePartProblem } from '../win/paths'
 import { shellQuote } from '../server/wsl'
-import { baseName, type MeasureJobParts } from './measure'
+import { baseName, effectiveMaxRamGb, type MeasureJobParts } from './measure'
 import { isRunDir, pythonExpr, START_TIME_OF } from './scripts'
 
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v)
@@ -61,7 +62,8 @@ export function safeOutputName(name: unknown): name is string {
 
 /** The link name must also not be a name the engine writes itself in the run folder (an all-<format> reference). */
 export function safeLinkName(name: unknown): name is string {
-  return safeOutputName(name) && !/_mqo_all_[a-z0-9_]+\.safetensors$/.test(name)
+  // namePartProblem: also no Windows device name (con.safetensors, nul.safetensors, com1.x.safetensors ...).
+  return safeOutputName(name) && !/_mqo_all_[a-z0-9_]+\.safetensors$/i.test(name) && namePartProblem(name) === null
 }
 
 export interface SidecarFacts {
@@ -117,7 +119,8 @@ export interface VerifyJobParts extends MeasureJobParts {
 export function buildVerifyJobJson(req: QuantVerifyRequest, p: VerifyJobParts, loadCustomNodes: boolean): Record<string, unknown> {
   const local: Record<string, unknown> = { comfy_root: p.comfyRoot, load_custom_nodes: loadCustomNodes }
   if (req.device.kind === 'gpu') local.cuda_device = req.device.index
-  if (req.maxRamGb !== null) local.max_ram_gb = req.maxRamGb
+  const maxRam = effectiveMaxRamGb(req, p.totalRamBytes ?? null)
+  if (maxRam !== null) local.max_ram_gb = maxRam
   if (req.minFreeRamGb !== null) local.min_free_ram_gb = req.minFreeRamGb
   return {
     schema: 'mqo/1',

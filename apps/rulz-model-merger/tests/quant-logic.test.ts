@@ -8,6 +8,7 @@ import {
   estimateBytes,
   exitMessage,
   LineSplitter,
+  MEMORY_GUARD_NOTE,
   mqoErrorMessage,
   outputStem,
   parseBuildSummary,
@@ -27,6 +28,7 @@ import {
   buildRunDirScript,
   buildStatScript,
   isRunDir,
+  isWinRunDir,
   manifestDigest,
   parseHash,
   parseInstall,
@@ -184,6 +186,18 @@ describe('stop and cleanup scripts', () => {
     expect(isRunDir('/home/j/.rulz-model-merger/quant/q-1/')).toBe(false)
   })
 
+  it('isWinRunDir compares Windows paths without case, after normalizing (fix round item 6)', () => {
+    expect(isWinRunDir('C:\\Base\\quant\\q-1', 'C:\\Base\\quant')).toBe(true)
+    expect(isWinRunDir('c:\\base\\QUANT\\q-1', 'C:\\Base\\quant')).toBe(true)
+    expect(isWinRunDir('C:/Base/quant/q-1/', 'c:\\base\\quant\\')).toBe(true)
+    expect(isWinRunDir('C:\\Base\\quant\\sub\\..\\q-1', 'C:\\BASE\\Quant')).toBe(true)
+    expect(isWinRunDir('C:\\Base\\quant', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('C:\\Base\\quant\\x\\q-1', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('D:\\Base\\quant\\q-1', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('C:\\Base\\quant\\not a job', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('', 'C:\\Base\\quant')).toBe(false)
+  })
+
   it('run folder script', () => {
     expect(buildRunDirScript('q-1-ab')).toContain('$HOME/.rulz-model-merger/quant/q-1-ab')
     expect(() => buildRunDirScript('../x')).toThrow()
@@ -284,6 +298,12 @@ describe('mqo output', () => {
     expect(out.layers).toHaveLength(4)
     expect(out.layers[2].protected).toBe('embedding')
     expect(() => parseInspect('no json here')).toThrow(/no JSON/)
+    // A quick nvfp4 build leaves the layers ComfyUI recognises SDXL by as they are stored.
+    const all = ['bf16', 'int8_convrot', 'nvfp4']
+    const sdxl = parseInspect(JSON.stringify({ layers: ['label_emb.0.0', 'middle_block.1.proj_in'].map((name) => ({ name, shape: [1280, 2816], allowed: all, bytes: { bf16: 8, int8_convrot: 4, nvfp4: 2 } })) }))
+    expect(buildMqoRecipe(sdxl, 'x.safetensors', 'a'.repeat(64), 'nvfp4', 'out').layers).toEqual({ 'middle_block.1.proj_in': 'nvfp4' })
+    expect(estimateBytes(sdxl, 'nvfp4')).toBe(10)
+    expect(Object.keys(buildMqoRecipe(sdxl, 'x.safetensors', 'a'.repeat(64), 'int8_convrot', 'out').layers as object)).toHaveLength(2)
     expect(() => parseInspect('{"x":1}')).toThrow(/unexpected/)
   })
 
@@ -300,7 +320,8 @@ describe('mqo output', () => {
   it('explains exit codes', () => {
     expect(exitMessage(2, 'x\nmqo: error: recipe does not match\n')).toBe('mqo: recipe does not match')
     const ram = exitMessage(86, 'a\nmqo: RAM guard stopped the run (exit 86): over limit\n')
-    expect(ram).toMatch(/^mqo stopped to protect WSL's memory\./)
+    // Old: /^mqo stopped to protect WSL's memory\./ (WSL wording gone; still names the guard and keeps mqo's line).
+    expect(ram).toMatch(/^The memory guard stopped the run before the machine ran out of memory\./)
     expect(ram).toContain('over limit')
     expect(exitMessage(130, '')).toBe('The run was interrupted.')
     const lines = Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n')
@@ -337,16 +358,35 @@ describe('probe parser', () => {
     const p = parseProbe(full, facts)
     expect(p).toMatchObject({ ok: true, python: '3.12.3', torch: '2.8.0', cuda: true, comfyKitchen: '0.2.1', safetensors: '0.6.2', lpips: '0.1.4', systemdRun: true, engineVersion: '0.1.0', installed: true })
     expect(p.problems).toEqual([])
-    expect(p.warnings).toEqual([])
+    // Old: no warning at all (systemd-run was there to cap WSL's memory). On Windows the note on the memory guard is always shown.
+    expect(p.warnings).toEqual([MEMORY_GUARD_NOTE])
   })
 
-  it('warns about lpips and systemd but stays ok', () => {
+  it('the Windows probe: facts from the app, psutil from Python', () => {
+    const win = 'RULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6.2\nRULZ_PSUTIL=7.0.0\nRULZ_KITCHEN=\nRULZ_LPIPS=0.1.4\n'
+    const p = parseProbe(win, { ...facts, comfyDir: true, gpus: ['NVIDIA GeForce RTX 5090'], freeDiskBytes: 5, freeRamBytes: 6 })
+    expect(p).toMatchObject({ ok: true, cuda: true, psutil: '7.0.0', gpus: ['NVIDIA GeForce RTX 5090'], freeDiskBytes: 5, freeRamBytes: 6, systemdRun: false, problems: [] })
+    expect(parseProbe(win, { ...facts, comfyDir: true, gpus: [] }).cuda).toBe(false)
+    expect(parseProbe(win, { ...facts, comfyDir: true, gpus: null }).cuda).toBeNull()
+    const noPsutil = parseProbe(win.replace('RULZ_PSUTIL=7.0.0', "RULZ_PSUTIL_ERR=No module named 'psutil'"), { ...facts, comfyDir: true, gpus: [] })
+    expect(noPsutil.ok).toBe(false)
+    expect(noPsutil.problems).toEqual(["Python has no working psutil, which ComfyUI needs: No module named 'psutil'."])
+    const noFolder = parseProbe(win, { ...facts, comfyDir: false, gpus: [] })
+    expect(noFolder.problems[0]).toMatch(/^The ComfyUI folder was not found/)
+    expect(noFolder.problems[0]).not.toMatch(/WSL/)
+  })
+
+  it('warns about lpips and notes the memory guard but stays ok', () => {
     const p = parseProbe('RULZ_COMFYDIR=1\nRULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6.2\nRULZ_LPIPS=\nRULZ_NVIDIA=0\nRULZ_SYSTEMD=0\n', facts)
     expect(p.ok).toBe(true)
     expect(p.cuda).toBe(false)
     expect(p.lpips).toBeNull()
     expect(p.comfyKitchen).toBeNull()
+    // Old: 2 warnings, lpips and "no systemd-run memory cap". Now: lpips and the memory guard note (no systemd on Windows).
     expect(p.warnings).toHaveLength(2)
+    expect(p.warnings[0]).toMatch(/lpips/)
+    expect(p.warnings[1]).toBe(MEMORY_GUARD_NOTE)
+    expect(p.warnings.join(' ')).not.toMatch(/systemd|WSL/)
   })
 
   it('reports problems when python, torch or the folder are missing', () => {

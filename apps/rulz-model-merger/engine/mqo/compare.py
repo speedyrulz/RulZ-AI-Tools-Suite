@@ -68,7 +68,8 @@ def _plain_name(v, what: str) -> str:
 def validate_compare(job: dict) -> dict:
     """The normalised plan of ``job["compare"]``; raises ``ValueError`` for anything wrong.
 
-    Plan keys: steps, seed, trial_steps, repeat_baseline_scene (or None), lpips_every, models
+    Plan keys: steps, seed, trial_steps, repeat_baseline_scene (or None), floor_scene (or None), floor_seed
+    (an int; ``seed + 1`` unless given), lpips_every, models
     (tag, label, source, name, sha256, required) and scenes (id, prompt, set).
     """
     c = job.get("compare")
@@ -113,6 +114,9 @@ def validate_compare(job: dict) -> dict:
     reserved = (models[0]["tag"] + "_repeat").casefold()
     if reserved in seen:
         raise ValueError(f"model tag {reserved!r} is reserved for the baseline repeat")
+    reserved = (models[0]["tag"] + "_floor").casefold()
+    if reserved in seen:
+        raise ValueError(f"model tag {reserved!r} is reserved for the baseline different-seed floor")
 
     raw_scenes = c.get("scenes")
     if not isinstance(raw_scenes, list) or not raw_scenes or not all(isinstance(s, dict) for s in raw_scenes):
@@ -152,21 +156,42 @@ def validate_compare(job: dict) -> dict:
             raise ValueError(f"compare.repeat_baseline_scene {repeat!r} is not a scene id")
         repeat = match[0]
 
+    floor = c.get("floor_scene")
+    if floor is not None:
+        if not isinstance(floor, str):
+            raise ValueError("compare.floor_scene must be a scene id")
+        match = [s["id"] for s in scenes if s["id"].casefold() == floor.casefold()]
+        if not match:
+            raise ValueError(f"compare.floor_scene {floor!r} is not a scene id")
+        floor = match[0]
+    floor_seed = c.get("floor_seed")
+    if floor_seed is not None:
+        floor_seed = _int(floor_seed, "floor_seed", -(2 ** 63))
+        if floor_seed == seed:
+            raise ValueError("compare.floor_seed must differ from compare.seed")
+    elif floor is not None:
+        floor_seed = seed + 1
+
     if job.get("model") is not None:
         jm = job["model"]
         if not isinstance(jm, dict) or jm.get("source") != models[0]["source"]:
             raise ValueError("job.model must have the same source as the first compare model (or be left out)")
     return {"steps": steps, "seed": seed, "trial_steps": trial_steps, "repeat_baseline_scene": repeat,
-            "lpips_every": lpips_every, "models": models, "scenes": scenes}
+            "floor_scene": floor, "floor_seed": floor_seed, "lpips_every": lpips_every, "models": models, "scenes": scenes}
 
 
 def clip_count(plan: dict) -> int:
-    """Clips a full run renders: models x scenes, plus the baseline repeat."""
-    return len(plan["models"]) * len(plan["scenes"]) + (1 if plan.get("repeat_baseline_scene") else 0)
+    """Clips a full run renders: models x scenes, plus the baseline repeat and the baseline floor clip."""
+    return (len(plan["models"]) * len(plan["scenes"]) + (1 if plan.get("repeat_baseline_scene") else 0)
+            + (1 if plan.get("floor_scene") else 0))
 
 
 def repeat_tag(plan: dict) -> str:
     return plan["models"][0]["tag"] + "_repeat"
+
+
+def floor_tag(plan: dict) -> str:
+    return plan["models"][0]["tag"] + "_floor"
 
 
 def plan_info(job: dict, plan: dict, job_dir) -> dict:
@@ -185,6 +210,7 @@ def plan_info(job: dict, plan: dict, job_dir) -> dict:
                      "check clip and metrics; stop when a required model fails")
     steps.append(f"render {n} clips ({len(plan['models'])} models x {len(plan['scenes'])} scenes"
                  + (f" + {repeat_tag(plan)}" if plan["repeat_baseline_scene"] else "")
+                 + (f" + {floor_tag(plan)} (seed {plan['floor_seed']})" if plan.get("floor_scene") else "")
                  + f") at {plan['steps']} steps, metrics against {plan['models'][0]['tag']}, compare.json after each model")
     return {"models": [m["tag"] for m in plan["models"]], "scenes": [s["id"] for s in plan["scenes"]],
             "clips": n, "steps_per_clip": plan["steps"], "trial_steps": plan["trial_steps"],
@@ -797,7 +823,7 @@ class _Run:
                          "scenes": [{"id": s["id"], "prompt": s["prompt"]} for s in plan["scenes"]]},
             "status": "running", "error": None,
             "models": [self.entries[m["tag"]] for m in self.models],
-            "repeat": None, "trial": None, "notes": [],
+            "repeat": None, "floor": None, "trial": None, "notes": [],
         }
 
     # -- bookkeeping
@@ -958,17 +984,21 @@ class _Run:
         plan, tag = self.plan, m["tag"]
         is_base = tag == self.base_tag
         rtag = repeat_tag(plan)
+        ftag = floor_tag(plan)
         jobs = [{"key": s["id"], "scene": s, "steps": plan["steps"], "seed": plan["seed"]} for s in plan["scenes"]]
         scene_by_id = {s["id"]: s for s in plan["scenes"]}
         if is_base and plan["repeat_baseline_scene"]:
             jobs.append({"key": rtag, "scene": scene_by_id[plan["repeat_baseline_scene"]], "steps": plan["steps"],
                          "seed": plan["seed"]})
+        if is_base and plan.get("floor_scene"):
+            jobs.append({"key": ftag, "scene": scene_by_id[plan["floor_scene"]], "steps": plan["steps"],
+                         "seed": plan["floor_seed"]})
         clips: dict[str, dict] = {}
         done = [0]
 
         def on_clip(job, clip, wall):
             key, scene = job["key"], job["scene"]
-            folder = rtag if key == rtag else tag
+            folder = key if key in (rtag, ftag) else tag
             saved = _save_clip(clip, self.results / folder, scene["id"], self.work / "frames" / folder / scene["id"])
             saved["wall_s"] = round(wall, 2)
             clips[key] = saved
@@ -990,7 +1020,7 @@ class _Run:
             pass
         lp = self.lpips()
         for key, saved in clips.items():
-            if key == rtag:
+            if key in (rtag, ftag):
                 continue
             scene = scene_by_id[key]
             rec = {"files": {k: self.rel(tag, saved[k]) for k in ("video", "audio")}, "wall_s": saved["wall_s"]}
@@ -1006,20 +1036,23 @@ class _Run:
             e["scenes"][key] = rec
         if not is_base:
             e["mean"] = mean_metrics([r["metrics"] for r in e["scenes"].values()])
-        if rtag in clips:
-            saved = clips[rtag]
-            sid = jobs[-1]["scene"]["id"]
+        for xtag, label, doc_key, extra in ((rtag, " (repeat)", "repeat", {}),
+                                            (ftag, " (different-seed floor)", "floor", {"seed": plan.get("floor_seed")})):
+            if xtag not in clips:
+                continue
+            saved = clips[xtag]
+            sid = next(j["scene"]["id"] for j in jobs if j["key"] == xtag)
             base = self.base_clips[sid]
-            self.say(f"{rtag} {sid} metrics")
+            self.say(f"{xtag} {sid} metrics")
             met = clip_metrics(base["frames"], saved["frames"], base["audio_path"], saved["audio_path"],
                                lpips_fn=lp, lpips_every=plan["lpips_every"], device=self.device)
-            rep = _new_entry({"tag": rtag, "label": m["label"] + " (repeat)", "source": m["source"], "required": True})
+            rep = _new_entry({"tag": xtag, "label": m["label"] + label, "source": m["source"], "required": True})
             rep.update(status="done", bytes=e["bytes"], sha256_ok=e["sha256_ok"], step_ms=e["step_ms"],
                        peak_vram_bytes=e["peak_vram_bytes"], sampling_vram=e["sampling_vram"],
-                       scenes={sid: {"files": {"video": self.rel(rtag, saved["video"]), "audio": self.rel(rtag, saved["audio"]),
-                                               "stills": [self.rel(rtag, s) for s in saved["stills"]]},
+                       scenes={sid: {"files": {"video": self.rel(xtag, saved["video"]), "audio": self.rel(xtag, saved["audio"]),
+                                               "stills": [self.rel(xtag, s) for s in saved["stills"]]},
                                      "wall_s": saved["wall_s"], "metrics": met}},
-                       mean=mean_metrics([met]))
-            self.doc["repeat"] = rep
-            self.write_result(rtag, rep)
-            shutil.rmtree(self.work / "frames" / rtag, ignore_errors=True)
+                       mean=mean_metrics([met]), **extra)
+            self.doc[doc_key] = rep
+            self.write_result(xtag, rep)
+            shutil.rmtree(self.work / "frames" / xtag, ignore_errors=True)

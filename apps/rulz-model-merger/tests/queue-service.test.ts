@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QUEUE_INTERRUPTED_TEXT, QUEUE_KINDS, QUEUE_MAX_ENTRIES, QUEUE_RESTART_REASON, QUEUE_VERSION, type QueueAddRequest, type QueueKind, type QueueState } from '@shared/queue'
+import { QUANT_VAST_UNAVAILABLE } from '@shared/quant'
 import { BusyError, TargetError } from '../src/main/queue/busy'
+import { validateMixBuildRequest, validateQuickQuantRecipe } from '../src/main/queue/validate'
 import { QUEUE_MOVED_NOTE, QueueService, type JobView, type PrecheckResult, type QueueAdapter, type QueueHost, type QueueStoreLike, type TargetNow } from '../src/main/queue/service'
 import { QueueStore, type QueueLoad } from '../src/main/queue/store'
 
@@ -1011,7 +1013,10 @@ describe('queue file of version 1 (the WSL days)', () => {
     expect(r.adapters.extract.started).toHaveLength(1)
   })
 
-  it('waiting Quantize and mix-build jobs become errors (Quantize is not available on Windows yet)', async () => {
+  // Old: both waiting jobs became errors ("Quantize is not available on Windows yet") and nothing was started. Now Quantize
+  // runs on this PC: they are kept like the other kinds (the Windows folders and a note) and started. Only a job that
+  // asked for a vast.ai rental fails, with the plain text of the rentals switch.
+  it('waiting Quantize and mix-build jobs are kept, moved to the Windows folders and run', async () => {
     const r = rig()
     r.store.loaded = {
       file: { version: 1, stopOnFailure: true, entries: [entry('q', 'quantize'), entry('mix', 'quantMix'), entry('qd', 'quantize', { status: 'done', jobId: 'j1' })] },
@@ -1020,16 +1025,73 @@ describe('queue file of version 1 (the WSL days)', () => {
     }
     await r.q.load()
     const e = r.q.get().entries
-    expect(e.map((x) => x.status)).toEqual(['error', 'error', 'done'])
+    expect(e.map((x) => x.status)).toEqual(['waiting', 'waiting', 'done'])
     expect(e[0].kind).toBe('quantize')
     expect(e[1].kind).toBe('quantMix')
-    expect(e[0].error).toContain('Quantize is not available on Windows yet')
-    expect(e[1].error).toContain('Quantize is not available on Windows yet')
+    expect(e[0].error).toBeNull()
+    expect(e[0].wsl).toEqual({ comfyDir: 'C:\\ai\\ComfyUI', modelsDir: '' })
+    expect(e[0].note).toBe(QUEUE_MOVED_NOTE)
+    r.q.start()
+    await advance(5000)
+    expect(r.adapters.quantize.started).toHaveLength(1)
+  })
+
+  it('a waiting Quantize job that asked for a vast.ai rental fails with the rentals text and is never started', async () => {
+    const r = rig()
+    r.adapters.quantize.validate = validateQuickQuantRecipe
+    r.adapters.quantMix.validate = validateMixBuildRequest
+    const quick = { source: 's.safetensors', format: 'nvfp4', outputName: 'o' }
+    r.store.loaded = {
+      file: {
+        version: 1,
+        stopOnFailure: false,
+        entries: [
+          entry('v', 'quantize', { recipe: { ...quick, target: 'vast' } }),
+          entry('vm', 'quantMix', { recipe: { reportId: 'r', mixId: 'm', outputName: 'o', target: 'vast' } }),
+          entry('local', 'quantize', { recipe: quick })
+        ]
+      },
+      notice: null,
+      locked: null
+    }
+    await r.q.load()
+    const e = r.q.get().entries
+    expect(e.map((x) => x.status)).toEqual(['error', 'error', 'waiting'])
+    expect(e[0].error).toBe(QUANT_VAST_UNAVAILABLE)
+    expect(e[1].error).toBe(QUANT_VAST_UNAVAILABLE)
+    expect(QUANT_VAST_UNAVAILABLE).toBe('vast.ai rentals are not available on Windows yet.')
     expect(e[0].finishedAt).not.toBeNull()
     r.q.start()
     await advance(5000)
-    expect(r.adapters.quantize.started).toHaveLength(0)
+    expect(r.adapters.quantize.started).toEqual([quick])
     expect(r.adapters.quantMix.started).toHaveLength(0)
+  })
+
+  it('adding a Quantize job that asks for a vast.ai rental is refused with the rentals text', async () => {
+    const r = rig()
+    r.adapters.quantize.validate = validateQuickQuantRecipe
+    await expect(r.q.add({ kind: 'quantize', recipe: { source: 's', format: 'nvfp4', outputName: 'o', target: 'vast' } } as never)).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
+    expect(r.q.get().entries).toHaveLength(0)
+  })
+
+  it('a quantize job whose service says it is busy waits and starts later (never fails)', async () => {
+    const r = rig()
+    let first = true
+    r.adapters.quantize.startImpl = async () => {
+      if (first) {
+        first = false
+        throw new BusyError('A measurement is going.')
+      }
+      return r.adapters.quantize.running('q-1')
+    }
+    await r.q.add(req('quantize', 'a'))
+    r.q.start()
+    await flush()
+    expect(r.q.get().entries[0].status).toBe('checking')
+    expect(r.q.get().entries[0].error).toBeNull()
+    await advance(1000)
+    expect(r.adapters.quantize.started).toHaveLength(2)
+    expect(r.q.get().entries[0].status).toBe('running')
   })
 
   it('jobs that ended or were interrupted keep no folders, and keep their state', async () => {

@@ -56,6 +56,14 @@ const CHECK_SCRIPT = [
 export interface RunResult {
   code: number | null
   output: string
+  /** The runner stopped the process because it ran longer than its time limit. */
+  timedOut?: boolean
+}
+
+/** Why a run that was stopped for taking too long ended: "pip was stopped after 15 minutes ...". */
+function limitText(what: string, ms: number): string {
+  const min = Math.round(ms / 60_000)
+  return `${what} was stopped after ${min} minute${min === 1 ? '' : 's'} because it had not finished.`
 }
 
 /**
@@ -80,9 +88,9 @@ export function withoutPipSettings(base: NodeJS.ProcessEnv = process.env): NodeJ
 }
 
 /** The real runner: through the process host (a job object, so nothing outlives the app), no window. */
-export function hostedRunner(helpersDir: string): LpipsRunner {
+export function hostedRunner(helpersDir: string, start: typeof startHostedProcess = startHostedProcess): LpipsRunner {
   return async (python, args, env, timeoutMs, signal) => {
-    const host = startHostedProcess({ python, helpersDir, target: [python, ...args], env })
+    const host = start({ python, helpersDir, target: [python, ...args], env })
     const onAbort = (): void => void host.stop({ ctrlCTimeoutMs: 0 }).catch(() => undefined)
     if (signal?.aborted) onAbort()
     else signal?.addEventListener('abort', onAbort, { once: true })
@@ -92,7 +100,11 @@ export function hostedRunner(helpersDir: string): LpipsRunner {
     }
     host.on('stdout', add)
     host.on('stderr', add)
-    const timer = setTimeout(() => void host.stop({ ctrlCTimeoutMs: 0 }), timeoutMs)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      void host.stop({ ctrlCTimeoutMs: 0 })
+    }, timeoutMs)
     try {
       const exit = await host.done
       const started = await host.started.then(
@@ -100,7 +112,7 @@ export function hostedRunner(helpersDir: string): LpipsRunner {
         (e: unknown) => e as Error
       )
       if (started) return { code: null, output: `${output}${output ? '\n' : ''}${started.message}` }
-      return { code: exit.code, output }
+      return { code: exit.code, output, ...(timedOut ? { timedOut: true } : {}) }
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
@@ -114,8 +126,10 @@ export interface LpipsDeps {
   dir: string
   /** The folder with winhost.py and ctrlc.py (engine/win). */
   helpersDir: string
-  /** True while the scores are being made (their children may be using the folder). */
+  /** True while the scores are being made or a Quantize verification runs (their children may be using the folder). */
   isBusy?: () => boolean
+  /** What is busy, for the refusal ("Scores are being made", "A Quantize verification is running"); a general text without it. */
+  busyWhat?: () => string | null
   /** How long app quit waits for a running install to stop (default 20 s). */
   disposeWaitMs?: number
   /** Test hooks. */
@@ -125,7 +139,8 @@ export interface LpipsDeps {
 }
 
 const CHECK_TIMEOUT_MS = 180_000
-const PIP_TIMEOUT_MS = 900_000
+/** pip is stopped after this long (15 minutes). */
+export const PIP_TIMEOUT_MS = 900_000
 
 const tail = (text: string, lines = 12): string => text.trim().split(/\r?\n/).slice(-lines).join('\n')
 
@@ -190,7 +205,9 @@ export class LpipsService {
     const run = d.run ?? hostedRunner(d.helpersDir)
     // The folder is deleted and replaced below: only a folder of the app's own name is ever touched.
     if (win32.basename(d.dir).toLowerCase() !== 'lpips') throw new Error('the install folder is not the app’s own')
-    if (d.isBusy?.()) return this.fail('Scores are being made. Wait for them to finish first.')
+    if (d.isBusy?.()) {
+      return this.fail(`${d.busyWhat?.() ?? 'Scores are being made or a Quantize verification is running'}. Wait for it to finish first.`)
+    }
     const python = pythonOf(d.settings())
     if (!(d.pythonExists ?? existsSync)(python)) {
       return this.fail(`ComfyUI’s Python was not found at ${python}. Set the ComfyUI folder and Python on the Server page first.`)
@@ -205,7 +222,8 @@ export class LpipsService {
     if (signal.aborted) return stopped()
     log(`check: exit ${check.code}\n${tail(check.output)}`)
     if (check.code !== 0) {
-      return this.fail(`ComfyUI’s Python could not be used to check for ${LPIPS_NEEDS.join(', ')}: ${tail(check.output, 3) || `exit code ${check.code ?? 'none'}`}`, check.output)
+      const why = check.timedOut ? limitText('The check', CHECK_TIMEOUT_MS) : tail(check.output, 3) || `exit code ${check.code ?? 'none'}`
+      return this.fail(`ComfyUI’s Python could not be used to check for ${LPIPS_NEEDS.join(', ')}: ${why}`, check.output)
     }
     const missing = [...check.output.matchAll(/^RULZ_MISSING=([A-Za-z0-9_]+)\s*$/gm)].map((m) => m[1])
     if (missing.length) {
@@ -241,8 +259,11 @@ export class LpipsService {
         await dropStaging()
         return stopped()
       }
-      if (pip.code !== 0 || !lpipsInstalledIn(staging)) {
+      if (pip.timedOut || pip.code !== 0 || !lpipsInstalledIn(staging)) {
         await dropStaging()
+        if (pip.timedOut) {
+          return this.fail(`pip could not install LPIPS: ${limitText('pip', PIP_TIMEOUT_MS)} Nothing was installed. Check the network connection and press the button again.`, pip.output)
+        }
         const why = pip.code === 0 ? 'pip finished without installing the package' : tail(pip.output, 3) || `exit code ${pip.code ?? 'none'}`
         return this.fail(`pip could not install LPIPS: ${why}`, pip.output)
       }
@@ -257,7 +278,8 @@ export class LpipsService {
       }
       if (imported.code !== 0) {
         await dropStaging()
-        return this.fail(`LPIPS was installed but could not be imported, so it was removed again: ${tail(imported.output, 3) || `exit code ${imported.code ?? 'none'}`}`, imported.output)
+        const why = imported.timedOut ? limitText('The import check', CHECK_TIMEOUT_MS) : tail(imported.output, 3) || `exit code ${imported.code ?? 'none'}`
+        return this.fail(`LPIPS was installed but could not be imported, so it was removed again: ${why}`, imported.output)
       }
     } catch (e) {
       // A crash in a step above: only the staging folder exists, and it goes.
