@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are being built (section 5.7). Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are in 0.93.0 (section 5.7). Upstream was checked again on 2026-12-21 (section 7): the pin is still current. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -441,9 +441,48 @@ free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08
 ## 6. Risks
 
 - **A young project with one main author.** Flags, the artifact format and the HTTP surface may change. Mitigation: the
-  pin, and an args/endpoint check in the install step that fails loudly with the NInfer version.
+  pin, and an args/endpoint check in the install step that fails loudly with the NInfer version. Section 7 lists what
+  the coming `refactor/architecture-v2` branch would break.
 - **Driver availability.** CUDA 13.1 needs a recent driver; fewer vast hosts qualify. The rent dialog shows the count.
 - **Quality differs from the GGUF** because the quantization differs. Phase 0 checks it; the model's name in the app
   says NInfer and the weight format so results are not mixed up with the GGUF.
 - **Fewer controls.** No layer offload, no LoRA, no custom tensor overrides. A model that does not fit on one 5090
   simply cannot load; the dialog says so instead of offering partial offload.
+
+## 7. Upstream check (2026-12-21)
+
+**`master` is unchanged since the pin.** It is still `06013e6` (2026-12-16). The Qwen4-35B-A3B artifact on Hugging Face
+is unchanged too (same size and sha256, container v3), and it is still the file the model card recommends. Nothing to
+update.
+
+**A breaking rewrite is in progress on `refactor/architecture-v2`.** It is 422 commits ahead of `master` (about 5,100
+files changed), worked on daily, and not merged. If it lands, almost every place the app touches NInfer changes:
+
+| What the app uses | Pinned build (`06013e6`) | `refactor/architecture-v2` |
+| --- | --- | --- |
+| Start flags | `--max-concurrency`, `--kv-dtype`, `--model-id`, `--spec dflash2`, `--no-vision`, model path as a plain argument | `--max-batch`, `--kv-quant`, `--model`, `--speculative none\|mtp\|dflash` (plus `--proposal-head`, `--spec-adaptive`), `--vision 0\|1`, `--artifact` |
+| Vision and settings check (3.4, 5.3) | `/monitor/info`, `configuration["model.vision"]` | `/v1/system/info` |
+| Token counting (3.5) | `/v1/messages/count_tokens` | no such route found; only `/v1/responses/input_tokens` |
+| Rental-card counters (5.7) | `ninfer_spec_decode_draft_tokens_total`, `..._accepted_tokens_total`, `ninfer_prompt_tokens_cached_total` | `ninfer_speculative_drafts_proposed_total`, `..._accepted_total`, `ninfer_prompt_tokens_computed_total`, `..._reused_total` |
+| Request-log draft counts (5.7) | `timings.draft_n` / `draft_n_accepted` | `draft_n_accepted` no longer appears |
+
+The pin keeps the app safe: the app installs its own build of the pinned commit (step 1), never upstream's latest. Moving to v2 once it
+reaches `master` is a real step of its own: a new flag builder, a new readiness/vision check, the new metric names,
+another way to count tokens, then the Phase 0 benchmark again on a rental. Until then, leave the pin where it is.
+
+**Smaller findings from the model cards:**
+
+- **Optional n-gram override tables** (Q8 20.35 GiB, BF16 38.15 GiB more download) improve perplexity by under 0.1% by
+  the card's own figures. Not worth offering.
+- **The 28 GB RAM minimum for a rental is enough.** NInfer keeps a 10.7 GiB table in system RAM plus an 8 GiB reserve;
+  both test rentals had over 100 GB.
+- **The draft length already adapts** to low acceptance in the pinned build, so a "turn the draft off" hint for
+  low-acceptance work would help less than it looked in 3.7.
+- **The author's figures agree with ours:** about 1,290 tok/s for one request on structured output and 55-57% draft
+  acceptance on code edits (section 5.7 saw 57% over a mixed set).
+
+**A possible second model.** The `neroued` account has nine NInfer models. Phase 0 measured only Qwen4-35B-A3B and
+Inkling-2-Mini. The next candidate is Qwen3.8-27B NVFP4 (22.09 GiB, `Qwen3_5ForCausalLM`, MTP3 / DFlash2): the author
+reports about 74 tok/s for one request without a draft and 160-230 tok/s with MTP3. llama.cpp can also draft for this
+model, so only a Phase 0-style rental comparing the two (about 20 minutes on an RTX 5090, about $0.25) can show whether
+it is worth adding. GLM-5.3-Flash and Qwen3.8-Flash-Next need more than one RTX 5090 and stay out of scope.
