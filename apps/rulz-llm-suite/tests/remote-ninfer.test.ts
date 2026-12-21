@@ -190,7 +190,8 @@ describe('ninfer-serve arguments', () => {
     expect(value(args({ contextLength: 10_000_000 }), '--max-context')).toBe(String(QWEN4.maxContext))
     expect(value(args({ parallel: 0 }), '--max-concurrency')).toBe('1')
     expect(value(args({ cacheTypeK: 'f16', cacheTypeV: 'bf16' }), '--kv-dtype')).toBe('bf16')
-    expect(value(args({ draftTokens: 4 }), '--draft-tokens')).toBe('4')
+    // llama.cpp's draft length (2 by default) is not NInfer's: the model's own block length is used.
+    expect(value(args({ draftTokens: 2 }), '--draft-tokens')).toBe(String(QWEN4.draftTokens))
   })
 
   it('turns vision, speculation and thinking off when the settings say so', () => {
