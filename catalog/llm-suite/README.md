@@ -427,6 +427,11 @@ Document folders (RAG) and the other features still to come are planned (see [do
     running); Settings, **vast.ai machines**, lists both. A machine ignored after you searched is refused when you
     rent. The lists mark the machine, not the offer, and are shared with every RulZ app that rents on vast.ai
     (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
+  - **NInfer models** (0.91.0): Qwen4-35B-A3B in NInfer's format runs on a rented RTX 5090 with NInfer instead of
+    llama.cpp, reading prompts 5 to 14 times faster and writing about twice as fast, at 2 to 4% higher perplexity.
+    **Set up** installs a NInfer build this repository publishes (checked with its sha256). Context size, vision and
+    token counts after a load are not read from it yet. Plan and measurements:
+    [docs/ninfer-rental-plan.md](docs/ninfer-rental-plan.md).
   - Needs a vast.ai API key (typed in the app and kept encrypted, or taken from `VAST_API_KEY` or the `vastai` CLI) and
     an ssh key in `~/.ssh` that is on the vast.ai account (the app can add it).
   - Design: [docs/vast-design.md](docs/vast-design.md). Not yet tried on a real rental.
