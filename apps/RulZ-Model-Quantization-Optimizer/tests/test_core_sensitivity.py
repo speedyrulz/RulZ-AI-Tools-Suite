@@ -108,6 +108,24 @@ class TestTargets(unittest.TestCase):
         p = S.plan_count(_job({"steps": 3, "runs": 2}), layers)
         self.assertEqual(p, {"targets": 2, "formats": 2, "steps": 3, "runs": 2, "evaluations": (2 + 1) * 3 * 2})
 
+    def test_a_width_layer_does_not_keep_its_group_out_of_nvfp4(self):
+        block = "input_blocks.4.1.transformer_blocks"
+        names = [f"{block}.0.attn2.to_k", f"{block}.0.attn2.to_v", f"{block}.1.attn2.to_k", "label_emb.0.0"]
+        layers = _layers(names)
+        for l in layers:
+            l["allowed"] = ["bf16", "int8_convrot", "nvfp4"]
+        for i in (0, 3):  # as formats.allowed_formats gives them
+            layers[i]["allowed"] = ["bf16", "int8_convrot"]
+        both = ["int8_convrot", "nvfp4"]
+        targets = S.targets_for(layers, "group")
+        self.assertEqual(S.target_layers(layers, targets, both), {
+            "input_blocks.4.1": {"int8_convrot": names[:3], "nvfp4": names[1:3]},
+            "label_emb.0.0": {"int8_convrot": [names[3]]}})  # alone: nothing to test in nvfp4
+        self.assertEqual(S.target_formats(layers, targets, both),
+                         {"input_blocks.4.1": both, "label_emb.0.0": ["int8_convrot"]})
+        layers[2]["allowed"] = ["bf16", "int8_convrot"]  # another reason: still skipped
+        self.assertEqual(S.target_formats(layers, targets, both)["input_blocks.4.1"], ["int8_convrot"])
+
 
 class TestStepsAndParts(unittest.TestCase):
     def test_select_steps(self):
@@ -472,6 +490,36 @@ class TestRunnerWithProbe(unittest.TestCase):
         self.assertEqual(g["blocks.1.mlp"]["not_called_layers"], ["blocks.1.mlp.fc2"])
         self.assertNotIn("not_called_layers", g["blocks.0.mlp"])
         self.assertTrue(any("never ran" in n for n in s["notes"]))
+
+    def test_a_width_layer_stays_unquantized_while_its_group_is_tested(self):
+        held = "blocks.0.mlp.fc2"  # stands in for one of mqo.width_layers
+        body = lambda self, x, t, *a, **k: self.diffusion_model(x)  # noqa: E731
+        got = {}
+        for tag, gran, fmts in (("wl", "linear", ("nvfp4",)), ("wg", "group", ("int8_convrot", "nvfp4")),
+                                ("wn", "group", ("nvfp4",))):
+            test, model, path, mb = self._setup(Net(), body, granularity=gran, steps=1, formats=fmts, tag=tag)
+            layers = [dict(l, allowed=["bf16", "int8_convrot"]) if l["name"] == held else l for l in test.layers]
+            with mock.patch.object(S, "reads_width", lambda n: n == held):
+                test = S.SensitivityTest(test.cfg, layers, 4, test.cal_dir)
+            with self._armed(test, path):
+                self._sample(mb, model, 1)
+            got[tag] = {g["name"]: g for g in test.summary()["groups"]}
+            self.doCleanups()  # the probe and the stand-in model call, before the next setup
+        alone = got["wl"]["blocks.0.mlp.fc1"]["nvfp4"]["rel_l2"]
+        self.assertGreater(alone, 0)
+        for tag in ("wg", "wn"):
+            g = got[tag]["blocks.0.mlp"]
+            self.assertEqual(g["status"], "measured", tag)
+            self.assertEqual(g["nvfp4"]["rel_l2"], alone, tag)  # only fc1 was quantized
+            self.assertNotIn("not_called_layers", g, tag)
+        self.assertIn("int8_convrot", got["wg"]["blocks.0.mlp"])
+        # in the report the whole nvfp4 score goes to the layers that can be nvfp4
+        report = [{"name": "blocks.0.mlp.fc1", "error": {"bf16": {}, "nvfp4": {"rel_mse": 0.01}}},
+                  {"name": held, "error": {"bf16": {}}}]
+        merged, _ = S.merge_into_report(report, {"formats": ["nvfp4"], "steps": [0], "parts": ["output"],
+                                                 "groups": [got["wn"]["blocks.0.mlp"]]})
+        self.assertAlmostEqual(merged[0]["error"]["nvfp4"]["model_mse"], alone ** 2, delta=alone ** 2 * 1e-4)
+        self.assertNotIn("nvfp4", merged[1]["error"])
 
     def _batched_call(self, mb, model, x, cou):
         """One measured call at step 0 (sample_sigmas given) with ``cond_or_uncond`` ``cou``."""

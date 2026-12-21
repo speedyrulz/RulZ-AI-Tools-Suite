@@ -10,6 +10,20 @@ def rel(a, b):
     return float((a.float() - b.float()).norm() / b.float().norm())
 
 
+#: Layers ComfyUI recognises a model by (mqo/width_layers.py): never nvfp4.
+WIDTH_NAMES = (
+    "label_emb.0.0", "input_blocks.4.1.transformer_blocks.0.attn2.to_k",
+    "input_blocks.1.1.transformer_blocks.0.attn2.to_k",
+    "down_blocks.1.attentions.0.transformer_blocks.0.attn2.to_k", "blocks.0.norm1.linear",
+)
+NOT_WIDTH_NAMES = (
+    "label_emb.0.2", "input_blocks.4.1.transformer_blocks.0.attn2.to_v",
+    "input_blocks.4.1.transformer_blocks.1.attn2.to_k", "output_blocks.4.1.transformer_blocks.0.attn2.to_k",
+    "middle_block.1.transformer_blocks.0.attn2.to_k", "blocks.1.norm1.linear", "blocks.10.norm1.linear",
+    "transformer_blocks.0.norm1.linear", "double_blocks.0.img_mlp.0",
+)
+
+
 class TestFormats(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -73,6 +87,56 @@ class TestFormats(unittest.TestCase):
         self.assertEqual(F.allowed_formats("blocks.0.x", (128, 4096)), ["bf16"])  # narrow
         self.assertEqual(F.allowed_formats("final_layer.linear", (4096, 4096), strict=False)[1:],
                          ["int8_convrot", "nvfp4"])
+
+    def test_layers_comfyui_recognises_a_model_by_get_no_nvfp4(self):
+        shape = (1280, 2048)
+        for prefix in ("", "model.diffusion_model.", "diffusion_model."):
+            for strict in (True, False):
+                for name in WIDTH_NAMES:
+                    self.assertEqual(F.allowed_formats(prefix + name, shape, strict=strict),
+                                     ["bf16", "int8_convrot"], (prefix + name, strict))
+                for name in NOT_WIDTH_NAMES:
+                    self.assertEqual(F.allowed_formats(prefix + name, shape, strict=strict),
+                                     ["bf16", "int8_convrot", "nvfp4"], (prefix + name, strict))
+
+    def test_comfyui_recognises_an_sdxl_unet_with_every_allowed_layer_in_nvfp4(self):
+        # ComfyUI's own detection, on shapes only (meta tensors)
+        import logging
+
+        import comfy.ops
+        from comfy import model_detection
+        from comfy.ldm.modules.diffusionmodules.openaimodel import UNetModel
+
+        unet = UNetModel(image_size=32, in_channels=4, model_channels=320, out_channels=4, num_res_blocks=[2, 2, 2],
+                         channel_mult=[1, 2, 4], num_classes="sequential", adm_in_channels=2816, num_head_channels=64,
+                         use_spatial_transformer=True, use_linear_in_transformer=True, context_dim=2048, legacy=False,
+                         transformer_depth=[0, 0, 2, 2, 10, 10], transformer_depth_middle=10,
+                         transformer_depth_output=[0, 0, 0, 2, 2, 2, 10, 10, 10], dtype=torch.float16, device="meta",
+                         operations=comfy.ops.manual_cast)
+        sd = unet.state_dict()
+
+        def built(also=()):
+            out, n = {}, 0
+            for key, t in sd.items():
+                name = key.removesuffix(".weight")
+                if key != name and t.ndim == 2 and (name in also or F.NVFP4 in F.allowed_formats(name, tuple(t.shape))):
+                    n += 1
+                    for suffix, dtype, shp in F.output_spec(tuple(t.shape), F.NVFP4):
+                        out[f"{name}.{suffix}"] = torch.empty(shp, dtype=dtype, device="meta")
+                else:
+                    out[key] = t
+            return out, n
+
+        want = model_detection.detect_unet_config(sd, "")
+        got, n = built()
+        self.assertGreater(n, 700)
+        self.assertEqual(model_detection.detect_unet_config(got, ""), want)
+        self.assertEqual(type(model_detection.model_config_from_unet(got, "")).__name__, "SDXL")
+        # the rule is needed: each of the two layers alone breaks it
+        logging.disable(logging.ERROR)  # ComfyUI logs "no match" as an error
+        self.addCleanup(logging.disable, logging.NOTSET)
+        for name in ("label_emb.0.0", "input_blocks.4.1.transformer_blocks.0.attn2.to_k"):
+            self.assertIsNone(model_detection.model_config_from_unet(built(also=(name,))[0], ""), name)
 
     def test_emulated_matches_comfy_path_int8(self):
         # on CPU ComfyUI's int8 path is the eager kernel: emulation must match it exactly

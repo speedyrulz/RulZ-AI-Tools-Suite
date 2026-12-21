@@ -29,6 +29,8 @@ import math
 import time
 from pathlib import Path
 
+from .width_layers import NVFP4, reads_width
+
 GRANULARITIES = ("group", "linear", "block")
 DEFAULT_STEPS = 4
 DEFAULT_RUNS = 1
@@ -134,18 +136,35 @@ def targets_for(layers, granularity: str) -> dict[str, list[str]]:
     return out
 
 
-def target_formats(layers, targets: dict, fmts) -> dict[str, list[str]]:
-    """Per target, the formats every one of its layers allows (layers without ``allowed`` allow all)."""
+def target_layers(layers, targets: dict, fmts) -> dict[str, dict[str, list[str]]]:
+    """Per target, ``{format: the layers to quantize}`` for the formats the target is tested in.
+
+    A format is tested when every layer of the target allows it (layers without ``allowed`` allow all).
+    A layer that nvfp4 is kept from only because ComfyUI reads its width (:mod:`mqo.width_layers`) does
+    not hold the others back: the target is tested in nvfp4 with that layer left as it is, which is also
+    how a mix can use the target.
+    """
     allowed = {l["name"]: l.get("allowed") for l in layers}
-    return {t: [f for f in fmts if all(allowed.get(n) is None or f in allowed[n] for n in names)]
-            for t, names in targets.items()}
+    out: dict[str, dict[str, list[str]]] = {}
+    for t, names in targets.items():
+        out[t] = {}
+        for f in fmts:
+            use = [n for n in names if allowed.get(n) is None or f in allowed[n]]
+            if use and all(n in use or (f == NVFP4 and reads_width(n)) for n in names):
+                out[t][f] = use
+    return out
+
+
+def target_formats(layers, targets: dict, fmts) -> dict[str, list[str]]:
+    """Per target, the formats it is tested in (see :func:`target_layers`)."""
+    return {t: list(by_fmt) for t, by_fmt in target_layers(layers, targets, fmts).items()}
 
 
 def plan_count(job: dict, layers) -> dict | None:
     """What the test would cost, for the dry-run; ``None`` when it is off.
 
     ``{"targets", "formats", "steps", "runs", "evaluations"}``. ``evaluations`` counts only
-    (target, format) pairs every layer of the target allows, times steps and runs, so it is at
+    (target, format) pairs that are tested (:func:`target_layers`), times steps and runs, so it is at
     most ``targets * formats * steps * runs``. Raises ``ValueError`` like :func:`validate_config`.
     """
     cfg = validate_config(job)
@@ -330,7 +349,8 @@ class SensitivityTest:
         self.layers = list(layers)
         self.targets = targets_for(self.layers, cfg["granularity"])
         self.formats = list(cfg["formats"])
-        self.target_fmts = target_formats(self.layers, self.targets, self.formats)
+        self.target_layers = target_layers(self.layers, self.targets, self.formats)
+        self.target_fmts = {t: list(by_fmt) for t, by_fmt in self.target_layers.items()}
         self.total_cfg = int(total_steps)
         self.cal_dir = Path(cal_dir) if cal_dir is not None else None
         self.total = None
@@ -544,8 +564,8 @@ class SensitivityTest:
             group = self.groups[name]
             weights = None
             try:
-                mods = [modules.get(n) for n in layer_names]
-                if any(m is None for m in mods):
+                mods = {n: modules.get(n) for n in layer_names}
+                if any(m is None for m in mods.values()):
                     raise RuntimeError("its layers were not found among the model's Linear modules")
                 tq = time.perf_counter()
                 weights = {}
@@ -557,12 +577,13 @@ class SensitivityTest:
                 self.quantize_s += time.perf_counter() - tq
                 for fmt in fmts:
                     tq = time.perf_counter()
-                    qws = {n: formats.quantize_weight(weights[n][0], fmt, device).to(device) for n in layer_names}
+                    use = self.target_layers[name][fmt]
+                    qws = {n: formats.quantize_weight(weights[n][0], fmt, device).to(device) for n in use}
                     self.quantize_s += time.perf_counter() - tq
                     te = time.perf_counter()
                     try:
-                        fired, parts = self._evaluate(model, orig, x, t, args, kwargs, dm, mods, layer_names, qws,
-                                                      weights, fmt, mode)
+                        fired, parts = self._evaluate(model, orig, x, t, args, kwargs, dm, [mods[n] for n in use],
+                                                      use, qws, weights, fmt, mode)
                         self.evaluations += 1
                         if not any(fired.values()):
                             # no hook ran: the other formats would not run them either at this step
@@ -668,7 +689,8 @@ class SensitivityTest:
                 status = "not_called" if final else "pending"
             e = {"name": name, "layers": g["layers"], "status": status}
             if measured:
-                unfired = [n for n in g["layers"] if n not in g["fired"]]
+                tested = {n for use in self.target_layers[name].values() for n in use}
+                unfired = [n for n in g["layers"] if n in tested and n not in g["fired"]]
                 if unfired:
                     # their modules never ran during the evaluations: the score is the other layers' only
                     e["not_called_layers"] = unfired
