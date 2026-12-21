@@ -23,6 +23,7 @@ script = here.parent / "src/main/combine/combine_models.py"
 spec = importlib.util.spec_from_file_location("combine_models", script)
 C = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(C)  # hides the GPUs before torch is imported
+real_say = C.say
 C.say = lambda key, value: None
 
 rng = random.Random(20261216)
@@ -520,7 +521,22 @@ def test_non_finite(folder, record=None):
     print("not numbers: ok")
 
 
+def test_say():
+    """The result line keeps the spaces of layer names (json.dumps already makes it one line)."""
+    import contextlib
+    import io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        real_say("RESULT", json.dumps({"nonFinite": [{"tune": 1, "layers": ["a  b\tc"]}]}))
+        real_say("ERROR", "two\nlines  here")
+    result, error = out.getvalue().splitlines()
+    assert json.loads(result[len("RULZ_RESULT="):])["nonFinite"][0]["layers"] == ["a  b\tc"], result
+    assert error == "RULZ_ERROR=two lines here", error
+    print("result line: ok")
+
+
 with tempfile.TemporaryDirectory() as folder:
+    test_say()
     test_threshold()
     test_maths(folder)
     test_stops(folder)

@@ -59,7 +59,10 @@ def app_is_gone(e):
 
 def say(key, value):
     try:
-        print("RULZ_{}={}".format(key, " ".join(str(value).split())), flush=True)
+        # The result is one line of JSON already (json.dumps escapes line breaks): passed as it is, so layer names keep their
+        # spaces. Every other value is made one line.
+        text = str(value) if key == "RESULT" else " ".join(str(value).split())
+        print("RULZ_{}={}".format(key, text), flush=True)
     except OSError as e:
         if app_is_gone(e):
             os._exit(4)

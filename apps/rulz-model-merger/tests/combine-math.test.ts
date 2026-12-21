@@ -119,6 +119,13 @@ describe('DARE', () => {
 })
 
 describe('stored types', () => {
+  it('does not accept a difference too large for float32, which the script refuses too', () => {
+    // 3e38 - (-3e38) is more than a float32 can hold; the fine-tune alone would otherwise be taken whole.
+    const tune = { ...stored([3e38, 1]), weight: 1 }
+    const plain = { ...stored([0, 1]), weight: 1 }
+    expect(checkLayer(NAME, dare(0), stored([-3e38, 1]), [tune, plain], stored([3e38, 1]))).toMatchObject({ differsAt: 0 })
+  })
+
   it('does not accept infinity, also when the file holds the same', () => {
     // 2 * 3e38 is more than a float32 can hold.
     const big = stored([3e38])

@@ -205,8 +205,12 @@ export function checkLayer(name: string, r: CombineNumbers, a: Stored, tunes: Ar
           if (bad < 0) bad = first + j
         } else {
           numbers = true
-          // Two float32 values differ exactly when their difference is not 0.
-          if (f32(m - av[j]) !== 0) changed = true
+          // Two float32 values differ exactly when their difference is not 0. A difference too large for float32 is refused,
+          // as the script refuses it ("too far from the base model").
+          const diff = f32(m - av[j])
+          if (!Number.isFinite(diff)) {
+            if (bad < 0) bad = first + j
+          } else if (diff !== 0) changed = true
         }
       }
       if (numbers && bad >= 0) return bad
