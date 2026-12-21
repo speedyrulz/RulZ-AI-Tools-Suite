@@ -15,9 +15,11 @@ import {
   markCompleteScript,
   modelStateScript,
   ninferInstallScript,
+  ninferQualityScript,
   onstartScript,
   parseComplete,
   parseProbe,
+  parseQuality,
   PORT_PLACEHOLDER,
   probeScript,
   removeModelScript,
@@ -190,6 +192,7 @@ const builders: Array<[string, string]> = [
   ['server log tail', serverLogScript('abc-123', -4000)],
   ['server stop', serverStopScript('abc-123')],
   ['launch check', launchCheckScript({ id: 'abc-123', tag: 'b12407', slug: 'my-model' })],
+  ['ninfer quality', ninferQualityScript({ tag: 'n06013e643f84', slug: 'my-model', file: 'qwen4_35b_a3b.ninfer' })],
   ['watchdog', WATCHDOG_PROGRAM]
 ]
 
@@ -990,6 +993,91 @@ describe.skipIf(!hasBash)('bash: NInfer engine install', () => {
       expect(bad.code).toBe(20)
       expect(marker(bad.stdout, 'ERR')).toContain('checksum')
       expect(box.sh(`ls "$RZ_ROOT/engine/${TAG}/.ok" 2>&1 | grep -c "No such"`)).toBe('1')
+    } finally {
+      box.cleanup()
+    }
+  })
+})
+
+describe.skipIf(!hasBash)('bash: NInfer quality check', () => {
+  const TAG = 'n06013e643f84'
+  const FILE = 'qwen4_35b_a3b.ninfer'
+  /** An installed engine whose ninfer-perplexity prints the summary of the pinned build (apps/perplexity/report.cpp). */
+  const setup = (box: Sandbox, o: { exit?: number } = {}): void => {
+    box.put('bin/curl', FAKE_CURL, true)
+    box.sh(
+      `E="$RZ_ROOT/engine/${TAG}"; mkdir -p "$E/bin" "$RZ_ROOT/models/my-model" "$RZ_ROOT/run"; touch "$E/.ok" "$RZ_ROOT/models/my-model/${FILE}"; ` +
+        `printf 'RZ_SERVER=%q\n' "$E/bin/ninfer-serve" >"$E/run-env"; printf 'one ' >"$T/srv/00.txt"; printf 'two' >"$T/srv/01.txt"`
+    )
+    box.put(
+      `root/engine/${TAG}/bin/ninfer-perplexity`,
+      bash`#!/bin/bash
+printf '%s\n' "$@" >"$T/ppl.argv"
+cat "@{3}" >"$T/ppl.text"
+o=; while [ $# -gt 0 ]; do [ "$1" = --output ] && o=$2; shift; done
+[ -e "$o" ] && { echo "output exists" >&2; exit 2; }
+mkdir -p "$o"; echo '{}' >"$o/report.json"
+echo "loading weights | 20.2 GiB" >&2
+${o.exit ? `echo "scoring failed: out of memory" >&2; exit ${o.exit}` : ''}
+printf 'Perplexity result\nartifact: Qwen4-35B-A3B\n\n'
+printf '%-24s%16s%16s%16s\n' domain tokens mean_nll ppl
+printf '%-24s%16s%16s%16s\n' text 120534 2.210935 9.123390
+printf '%-24s%16s%16s%16s\n' overall 120534 2.210935 9.123390`,
+      true
+    )
+  }
+  const text = (sha: string) => ({ urls: ['https://raw.githubusercontent.com/Neroued/ninfer/abc/00.txt', 'https://raw.githubusercontent.com/Neroued/ninfer/abc/01.txt'], sha256: sha, context: 4096, stride: 2048, kv: 'fp8' })
+
+  bashIt('downloads the text once, checks it, runs ninfer-perplexity on the model and reads the overall row', () => {
+    const box = new Sandbox()
+    try {
+      setup(box)
+      const sha = box.sh('printf "one two" | sha256sum | cut -c1-64')
+      const script = ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) })
+      const r = box.run(script)
+      expect(r.code, r.stdout + r.stderr).toBe(0)
+      expect(parseQuality(r.stdout)).toMatchObject({ perplexity: 9.12339, scoredTokens: 120534 })
+      expect(box.sh('cat "$T/ppl.text"')).toBe('one two')
+      const argv = box.sh('cat "$T/ppl.argv"').split('\n')
+      expect(argv[0]).toMatch(new RegExp(`/models/my-model/${FILE}$`))
+      expect(argv.slice(1, 3)).toEqual(['--text', argv[2]])
+      expect(argv.slice(3)).toEqual(['--context', '4096', '--stride', '2048', '--kv-dtype', 'fp8', '--output', expect.stringMatching(/\/quality\/report-\d+$/)])
+      // The report folder is removed; the text stays for the next check, which does not download it again.
+      expect(box.sh('ls "$RZ_ROOT/quality" | tr "\\n" " "')).not.toContain('report-')
+      box.sh('rm -f "$T/curl.log"')
+      expect(box.run(script).code).toBe(0)
+      expect(box.sh('cat "$T/curl.log" 2>/dev/null')).toBe('')
+    } finally {
+      box.cleanup()
+    }
+  })
+
+  bashIt('refuses a wrong text, a loaded server and a missing model, and says why ninfer-perplexity failed', () => {
+    const box = new Sandbox()
+    try {
+      setup(box, { exit: 3 })
+      const wrong = box.run(ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text('0'.repeat(64)) }))
+      expect(wrong.code).toBe(66)
+      expect(marker(wrong.stdout, 'ERR')).toContain('not the expected one')
+      expect(box.sh('ls "$RZ_ROOT/quality"')).toBe('')
+
+      const sha = box.sh('printf "one two" | sha256sum | cut -c1-64')
+      // One of our servers is alive: the check needs the GPU.
+      const busy = box.run(
+        `mkdir -p "$RZ_ROOT/run/s1"; cp /bin/bash "$RZ_ROOT/engine/${TAG}/bin/ninfer-serve"; "$RZ_ROOT/engine/${TAG}/bin/ninfer-serve" -c "sleep 300; :" >/dev/null 2>&1 </dev/null & echo $! >"$RZ_ROOT/run/s1/pid"; sleep 0.3\n` +
+          ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) })
+      )
+      expect(marker(busy.stdout, 'ERR')).toContain('Eject it first')
+      box.sh(`pkill -f "engine/${TAG}/bin/ninfer-serve"; rm -rf "$RZ_ROOT/run/s1"`)
+
+      const failed = box.run(ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) }))
+      expect(failed.code).toBe(67)
+      expect(marker(failed.stdout, 'ERR')).toBe('ninfer-perplexity stopped with exit code 3.')
+      expect(Buffer.from(marker(failed.stdout, 'LOG') ?? '', 'base64').toString()).toContain('out of memory')
+      expect(parseQuality(failed.stdout)).toBeNull()
+
+      box.sh(`rm "$RZ_ROOT/models/my-model/${FILE}"`)
+      expect(marker(box.run(ninferQualityScript({ tag: TAG, slug: 'my-model', file: FILE, text: text(sha) })).stdout, 'ERR')).toContain('not on the instance')
     } finally {
       box.cleanup()
     }

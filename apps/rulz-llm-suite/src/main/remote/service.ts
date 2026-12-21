@@ -2,8 +2,9 @@
 // manager does, when the window asks or a limit is reached (docs/vast-design.md, section 2).
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { isRemoteModelId, type RemoteGpu, type RemoteHost, type RemoteState } from '@shared/remote'
+import { isRemoteModelId, NINFER_TAG, ninferArtifactOf, type RemoteGpu, type RemoteHost, type RemoteState } from '@shared/remote'
 import type { AdapterEntry, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
+import type { NinferCapacityReport } from '../engine/instances'
 import type { RemoteLauncher } from '../engine/serverHandle'
 import { estimateMemory } from '../models/estimate'
 import { parseLoadConfig } from '../settings/schema'
@@ -11,12 +12,13 @@ import { writeJsonAtomic } from '../util/jsonFile'
 import type { RentalDirectory } from './contract'
 import { remoteHandlers, type RemoteHandlers } from './ipc'
 import { readHfArchitecture } from './hfArch'
-import { archSourceKey, hfUrl, RemoteModelStore, toModelEntry, type RemoteModelInput } from './models'
+import { archSourceKey, hfUrl, RemoteModelStore, slugOf, toModelEntry, type RemoteModelInput } from './models'
 import { SshRentalOps } from './ops'
 import { createRemoteLauncher } from './remoteServer'
 import { RentalManager } from './rentals'
 import { SecretStore } from './secrets'
-import { SshRunner, sshKeyInfo } from './ssh'
+import { ninferQualityScript, parseQuality, QUALITY_TIMEOUT_SECONDS } from './scripts'
+import { marker, SshRunner, sshKeyInfo } from './ssh'
 import { readMachines } from './ignoredMachines'
 import { VastApi } from './vastApi'
 
@@ -42,6 +44,8 @@ export interface RemoteServiceDeps {
   /** InstanceManager's, read when called (it is made after this service). */
   loadOn: (host: RemoteHost, modelId: string, config: LoadConfig | null) => Promise<LoadedInstance>
   isLoaded: (modelId: string) => boolean
+  /** Whether a model is loaded (or loading) on a rental. */
+  isLoadedOn?: (rentalId: number) => boolean
   /**
    * The model gate for a load from the window `owner` (src/main/gateIpc.ts, guardLoad): throws who holds the model when
    * a job holds it and `gateToken` is not that job's token from that window; outside any job it holds the gate itself
@@ -59,7 +63,7 @@ export interface RemoteServiceDeps {
   fetch?: typeof fetch
 }
 
-type Channel = keyof RemoteHandlers | 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel'
+type Channel = keyof RemoteHandlers | 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel' | 'remote:ninferQuality'
 
 export interface RemoteService {
   rentals: RentalManager
@@ -75,6 +79,8 @@ export interface RemoteService {
   scrub: (err: unknown) => string
   /** The Hugging Face token (saved in the app or from the environment), or null. */
   hfToken: () => Promise<string | null>
+  /** Keeps what a NInfer load said about its room for context with the model (InstanceManager's onNinferCapacity). */
+  recordCapacity: (report: NinferCapacityReport) => Promise<void>
 }
 
 export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
@@ -185,6 +191,10 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     if (!m) throw new Error('That remote model is not saved any more.')
     return m
   }
+  /** Rentals where a quality check runs: no load starts there meanwhile, and no second check. */
+  const checking = new Set<number>()
+  const gpuOf = (rentalId: number): string => manager.state().rentals.find((x) => x.id === rentalId)?.gpuName?.trim() || 'unknown GPU'
+
   const changed = (): RemoteState => {
     deps.onModels()
     const state = manager.state()
@@ -206,6 +216,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         const run = async (): Promise<LoadedInstance> => {
           const model = remoteModel(modelId)
           const where = host(rentalId)
+          if (checking.has(rentalId)) throw new Error('A quality check is running on this instance. Load the model when it is done.')
           // Loading takes minutes and no request runs meanwhile: without this the idle limit could fall into it.
           const release = manager.use(rentalId, 'loading a model', 'window')
           try {
@@ -228,6 +239,39 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         if (saved.source.kind === 'hf' && !saved.arch) void readArch(saved.id, true)
         return changed()
       },
+      'remote:ninferQuality': async (rentalId: number, modelId: string) => {
+        const def = typeof modelId === 'string' && isRemoteModelId(modelId) ? store.get(modelId) : undefined
+        if (!def) throw new Error('That remote model is not saved any more.')
+        if (typeof rentalId !== 'number' || !Number.isSafeInteger(rentalId) || rentalId <= 0) throw new Error('That instance is not valid.')
+        const artifact = ninferArtifactOf(def.source)
+        if (def.engine !== 'ninfer' || !artifact) throw new Error('The quality check is for NInfer models only.')
+        host(rentalId)
+        const rental = manager.state().rentals.find((x) => x.id === rentalId)
+        if (rental?.models.find((m) => m.modelId === def.id)?.state !== 'ready') throw new Error(`Set ${def.name} up on this instance first.`)
+        if (deps.isLoadedOn?.(rentalId)) throw new Error('Eject the models loaded on this instance first: the check needs the whole GPU.')
+        if (checking.has(rentalId)) throw new Error('A quality check is already running on this instance.')
+        checking.add(rentalId)
+        // It runs for minutes with nothing else going on: without this the idle limit could stop the instance under it.
+        const release = manager.use(rentalId, 'quality check', 'window')
+        const startedAt = Date.now()
+        try {
+          manager.note(rentalId, `Quality check of ${def.name} started.`)
+          const res = await ssh.run(rentalId, ninferQualityScript({ tag: NINFER_TAG, slug: slugOf(def.id), file: artifact.file }), { timeoutMs: (QUALITY_TIMEOUT_SECONDS + 300) * 1000 })
+          const q = parseQuality(res.stdout)
+          if (res.code !== 0 || !q) {
+            const tail = Buffer.from(marker(res.stdout, 'LOG') ?? '', 'base64').toString('utf8').trim().split(/\r?\n/).slice(-3).join(' | ')
+            const why = marker(res.stdout, 'ERR') ?? `The check gave no result (exit ${res.code}).`
+            manager.note(rentalId, `Quality check failed: ${why}${tail ? ` ${tail}` : ''}`)
+            throw new Error(why)
+          }
+          await store.addQuality(def.id, { gpu: gpuOf(rentalId), perplexity: q.perplexity, scoredTokens: q.scoredTokens, seconds: Math.max(1, Math.round((Date.now() - startedAt) / 1000)), at: Date.now() })
+          manager.note(rentalId, `Quality check of ${def.name}: perplexity ${q.perplexity} over ${q.scoredTokens} tokens (${q.seconds} s on the instance).`)
+        } finally {
+          release()
+          checking.delete(rentalId)
+        }
+        return changed()
+      },
       'remote:deleteModel': async (modelId: string) => {
         const model = remoteModel(modelId)
         if (deps.isLoaded(model.id)) throw new Error('Eject the model before deleting it.')
@@ -236,6 +280,13 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         return changed()
       }
     } as RemoteService['handlers'],
+    recordCapacity: async (r) => {
+      try {
+        if (await store.addCapacity(r.modelId, { gpu: gpuOf(r.host.rentalId), kv: r.kv, vision: r.vision, draft: r.draft, parallel: r.parallel, maxContext: r.maxContext, tokens: r.tokens, at: Date.now() })) deps.onModels()
+      } catch (err) {
+        console.warn(`Could not keep the context room of ${r.modelId}: ${(err as Error).message}`)
+      }
+    },
     load: async () => {
       await store.load()
       for (const d of store.list()) if (d.source.kind === 'hf' && !d.arch) void readArch(d.id)

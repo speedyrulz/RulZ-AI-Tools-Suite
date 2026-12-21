@@ -440,7 +440,9 @@ Document folders (RAG) and the other features still to come are planned (see [do
     llama.cpp, reading prompts 5 to 14 times faster and writing about twice as fast, at 2 to 4% higher perplexity.
     **Set up** installs a NInfer build this repository publishes (checked with its sha256). After a load the context
     size and vision come from NInfer and Chat counts tokens with NInfer's own counter (0.92.0). The rental card shows
-    the share of drafted tokens accepted and of the prompt reused from cache (0.93.0). Plan and measurements:
+    the share of drafted tokens accepted and of the prompt reused from cache (0.93.0). Loads show NInfer's own stages,
+    the card shows its room for context (kept per GPU and memory settings and shown in the load settings), and
+    **Check quality** runs NInfer's perplexity test against the score measured for the file (0.95.0). Plan and measurements:
     [docs/ninfer-rental-plan.md](docs/ninfer-rental-plan.md).
   - Needs a vast.ai API key (typed in the app and kept encrypted, or taken from `VAST_API_KEY` or the `vastai` CLI) and
     an ssh key in `~/.ssh` that is on the vast.ai account (the app can add it).

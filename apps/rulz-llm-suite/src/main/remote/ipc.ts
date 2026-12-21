@@ -6,7 +6,7 @@ import { cleanAutoStop, type RentalManager } from './rentals'
 import { cleanOfferFilter } from './vastApi'
 import { addFavorite, addIgnored, machineKey, readMachines, removeFavorite, removeIgnored } from './ignoredMachines'
 
-type Handled = 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel'
+type Handled = 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel' | 'remote:ninferQuality'
 export type RemoteChannel = Exclude<keyof RemoteIpcInvoke, Handled>
 
 /** The same functions as the contract, each possibly async. */

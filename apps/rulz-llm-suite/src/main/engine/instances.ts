@@ -16,13 +16,15 @@ import type { EngineService } from './engine'
 import { checkDecensorFile, engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
 import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
-import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
+import { creepProgress, creeps, LogLineSplitter, nextProgress, progressFromDots, type LoadProgress } from './progress'
 import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
 import { effortCapsOf } from '../server/requestFixes'
 import { NinferApi, readNinferProps } from '../remote/ninferApi'
 
 const MAX_LOG_LINES = 3000
+/** How often the load bar creeps through NInfer's silent stages. */
+const CREEP_TICK_MS = 500
 const LOAD_TIMEOUT_MS = 20 * 60 * 1000
 /** A big model can take long to read from a rental's disk, and a dropped tunnel is waited out. */
 const REMOTE_LOAD_TIMEOUT_MS = 60 * 60 * 1000
@@ -142,6 +144,18 @@ const gb = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
 /** "a", "a and b", "a, b and c". */
 const andList = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
 
+/** What a NInfer load reported about its room for context, with the settings that decide it. */
+export interface NinferCapacityReport {
+  modelId: string
+  host: RemoteHost
+  kv: string
+  vision: boolean
+  draft: boolean
+  parallel: number
+  maxContext: number
+  tokens: number
+}
+
 export interface InstanceManagerDeps {
   engine: EngineService
   getModel: (id: string) => ModelEntry | undefined
@@ -173,6 +187,8 @@ export interface InstanceManagerDeps {
   onError: (event: InstanceErrorEvent) => void
   /** Called once an instance's process is gone, so per-instance caches elsewhere can be dropped. */
   onGone?: (instanceId: string) => void
+  /** A NInfer model on a rental is ready and said how much context its memory holds (kept with the model). */
+  onNinferCapacity?: (report: NinferCapacityReport) => void
   /** Starts llama-server; injectable for tests. */
   spawnServer?: (exe: string, args: string[]) => ChildProcess
   /** Kills a server's process tree (`force` = synchronous); injectable for tests. */
@@ -1233,6 +1249,22 @@ export class InstanceManager {
   private attachHandle(run: Running, handle: ServerHandle): void {
     const splitter = new LogLineSplitter()
     let lastEmit = 0
+    // Where the log last moved the bar, and when: NInfer's silent stages creep on from there (progress.ts).
+    let anchor: { at: number; from: LoadProgress } | null = null
+    let creepTimer: ReturnType<typeof setInterval> | null = null
+    const stopCreep = (): void => {
+      if (creepTimer) clearInterval(creepTimer)
+      creepTimer = null
+    }
+    const creep = (): void => {
+      if (run.exited || run.info.status !== 'loading' || !anchor || !creeps(anchor.from)) return stopCreep()
+      const value = creepProgress(anchor.from, Date.now() - anchor.at)
+      if (value > run.info.progress + 0.002) {
+        run.info.progress = value
+        lastEmit = Date.now()
+        this.emit()
+      }
+    }
     const onData = (chunk: string): void => {
       const { lines, dots } = splitter.push(chunk)
       let p = { progress: run.info.progress, stage: run.info.stage }
@@ -1250,6 +1282,11 @@ export class InstanceManager {
       if (run.info.status === 'loading' && p.progress !== run.info.progress) {
         run.info.progress = p.progress
         run.info.stage = p.stage
+        anchor = { at: Date.now(), from: p }
+        if (creeps(p) && !creepTimer) {
+          creepTimer = setInterval(creep, CREEP_TICK_MS)
+          creepTimer.unref?.()
+        }
         const now = Date.now()
         if (now - lastEmit > 150) {
           lastEmit = now
@@ -1259,6 +1296,7 @@ export class InstanceManager {
     }
     handle.onOutput(onData)
     handle.onExit((exit) => {
+      stopCreep()
       run.log.push(...splitter.flush())
       if (exit.reason) run.log.push(`[${exit.reason}]`)
       this.onExit(run, exit.code, exit.reason, exit.assumed)
@@ -1313,7 +1351,24 @@ export class InstanceManager {
       const p = await readNinferProps(base, (u, i) => fetch(u, i), REMOTE_HEALTH_TIMEOUT_MS)
       run.info.contextLength = p.contextLength
       run.info.hasVision = p.hasVision ?? false
+      run.info.tokenCapacity = p.tokenCapacity
       if (p.contextLength === null) run.log.push('[ninfer] The context size could not be read (GET /v1/models)')
+      if (p.tokenCapacity !== null && p.kv && p.contextLength !== null && run.host) {
+        try {
+          this.deps.onNinferCapacity?.({
+            modelId: run.info.modelId,
+            host: run.host,
+            kv: p.kv,
+            vision: p.hasVision ?? false,
+            draft: run.info.config.useDraft,
+            parallel: Math.max(1, Math.round(run.info.config.parallel || 1)),
+            maxContext: p.contextLength,
+            tokens: p.tokenCapacity
+          })
+        } catch {
+          // Only a record for the load settings: the load itself went well.
+        }
+      }
     } else {
       await this.readProps(run, base, remote)
     }

@@ -45,6 +45,10 @@ export interface RemoteModelDef {
   arch?: RemoteModelArch
   /** The engine that runs it; absent = llama-server. Follows from the source (a `.ninfer` file), never set on its own. */
   engine?: 'ninfer'
+  /** NInfer models only: the room for context its loads reported, newest first (see NinferCapacity). Never set by the window. */
+  ninferCapacity?: NinferCapacity[]
+  /** NInfer models only: the last quality check per GPU, newest first. Never set by the window. */
+  ninferQuality?: NinferQuality[]
 }
 
 // ---------- NInfer (docs/ninfer-rental-plan.md) ----------
@@ -76,6 +80,11 @@ export interface NinferArtifact {
   vision: boolean
   /** The longest context the model takes (NInfer's per-request limit can be set lower). */
   maxContext: number
+  /**
+   * Perplexity of this file on NINFER_QUALITY_TEXT (fp8 KV cache, 4096-token windows, stride 2048) as Phase 0 measured
+   * it on an RTX 5090, and of the GGUF it was compared with on llama.cpp (plan, section 2.1). Lower is better.
+   */
+  referencePerplexity?: { ninfer: number; gguf: number; ggufName: string }
 }
 
 /** The NInfer models the app offers. Qwen4-35B-A3B first (owner, 2026-12-21); measured in the plan's section 2.1. */
@@ -96,7 +105,8 @@ export const NINFER_ARTIFACTS: readonly NinferArtifact[] = [
     proposalHead: 'full',
     draftTokens: 7,
     vision: true,
-    maxContext: 262144
+    maxContext: 262144,
+    referencePerplexity: { ninfer: 9.12339, gguf: 8.7842, ggufName: 'Q4_K_XL GGUF' }
   }
 ]
 
@@ -104,6 +114,65 @@ export const NINFER_FILE = /\.ninfer$/i
 
 /** GPU memory NInfer keeps free beyond what it plans (its default headroom, 512 MiB). */
 export const NINFER_HEADROOM_BYTES = 512 * 1048576
+
+/**
+ * Room for context a load of a NInfer model reported (`/monitor/info`, model.context_token_capacity_estimate): the
+ * tokens of every conversation and the prefix cache together, in GPU and host memory. NInfer plans it at start from
+ * what is left after the weights, so it goes with the GPU and the settings that take memory, kept as the key.
+ */
+export interface NinferCapacity {
+  /** The rental's GPU, as vast.ai names it. */
+  gpu: string
+  /** NInfer's KV cache type: 'fp8' or 'bf16'. */
+  kv: string
+  vision: boolean
+  draft: boolean
+  /** Conversations at once (--max-concurrency). */
+  parallel: number
+  /** The context of that load (--max-context). */
+  maxContext: number
+  tokens: number
+  at: number
+}
+
+/** Context when the load settings leave it to the engine: what Phase 0 measured with (plan, section 2.1). */
+export const NINFER_DEFAULT_CONTEXT = 131072
+
+/** At most this many capacity records per model. */
+export const NINFER_CAPACITY_KEEP = 12
+
+/** The key settings of a capacity record: a newer record with the same key replaces the older one. */
+export const ninferCapacityKey = (c: Pick<NinferCapacity, 'gpu' | 'kv' | 'vision' | 'draft' | 'parallel'>): string =>
+  JSON.stringify([c.gpu, c.kv, c.vision, c.draft, c.parallel])
+
+/** Adds a record: it replaces one with the same key, newest first, at most NINFER_CAPACITY_KEEP. */
+export function withCapacity(list: readonly NinferCapacity[] | undefined, rec: NinferCapacity): NinferCapacity[] {
+  const key = ninferCapacityKey(rec)
+  return [rec, ...(list ?? []).filter((c) => ninferCapacityKey(c) !== key)].slice(0, NINFER_CAPACITY_KEEP)
+}
+
+/** NInfer's KV cache type for llama.cpp's K and V types of the load settings; null = NInfer has none for them. */
+export function ninferKvOf(k: string, v: string): 'bf16' | 'fp8' | null {
+  const half = (t: string): boolean => t === 'f16' || t === 'bf16' || t === 'f32'
+  if (half(k) && half(v)) return 'bf16'
+  if (k === 'q8_0' && v === 'q8_0') return 'fp8'
+  return null
+}
+
+/** A quality check of a NInfer model on a rental: `ninfer-perplexity` on NINFER_QUALITY_TEXT. */
+export interface NinferQuality {
+  gpu: string
+  perplexity: number
+  scoredTokens: number
+  /** The whole check, download and load included. */
+  seconds: number
+  at: number
+}
+
+/** The last check per GPU, newest first. */
+export function withQuality(list: readonly NinferQuality[] | undefined, rec: NinferQuality): NinferQuality[] {
+  return [rec, ...(list ?? []).filter((q) => q.gpu !== rec.gpu)].slice(0, NINFER_CAPACITY_KEEP)
+}
 
 /**
  * What a loaded NInfer model has done since it started, from its /metrics counters: drafted tokens (its own MTP draft)
@@ -128,6 +197,20 @@ export const NINFER_TAG = `n${NINFER_ENGINE.commit.slice(0, 12)}`
 export const NINFER_RELEASE_REPO = 'speedyrulz/RulZ-AI-Tools-Suite'
 export const ninferReleaseTag = (commit: string = NINFER_ENGINE.commit): string => `ninfer-engine-${commit.slice(0, 12)}`
 export const ninferAssetName = (commit: string = NINFER_ENGINE.commit, target: string = NINFER_ENGINE.target): string => `ninfer-${commit.slice(0, 12)}-linux-x64-${target}.tar.gz`
+
+/**
+ * The text of the quality check: PG-19 streams 00 and 01 of NInfer's own perplexity corpus at the pinned commit
+ * (eval/corpora/perplexity-1m, public-domain books), joined as Phase 0 joined them. The instance downloads them from
+ * GitHub and checks the joined text against `sha256`.
+ */
+export const NINFER_QUALITY_TEXT = {
+  urls: ['00', '01'].map((n) => `https://raw.githubusercontent.com/Neroued/ninfer/${NINFER_ENGINE.commit}/eval/corpora/perplexity-1m/data/pg19/${n}.txt`),
+  bytes: 502_369,
+  sha256: '05488c586d76d4fc727b30fc85699a6265d3cd75cbfc8eeef4137e4ef8294100',
+  context: 4096,
+  stride: 2048,
+  kv: 'fp8'
+} as const
 
 /** The engine a source needs: a Hugging Face `.ninfer` file runs on NInfer, everything else on llama-server. */
 export function engineOfSource(src: RemoteModelSource): RemoteEngine {
@@ -482,6 +565,11 @@ export interface RemoteIpcInvoke {
   'remote:cancelSetup': (rentalId: number) => RemoteState
   /** Deletes a model's files on the instance. */
   'remote:removeModelFiles': (rentalId: number, modelId: string) => RemoteState
+  /**
+   * Runs NInfer's quality check (ninfer-perplexity on NINFER_QUALITY_TEXT) for a set-up NInfer model on a rental where no
+   * model is loaded, and keeps the result on the model (ninferQuality). Takes a few minutes; the window waits for it.
+   */
+  'remote:ninferQuality': (rentalId: number, modelId: string) => RemoteState
   /** The rental's setup and connection log, newest last. */
   'remote:log': (rentalId: number) => string[]
 

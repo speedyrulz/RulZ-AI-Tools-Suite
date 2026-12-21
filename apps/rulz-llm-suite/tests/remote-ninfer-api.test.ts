@@ -86,9 +86,23 @@ describe('readNinferProps', () => {
   it('reads max_model_len and model.vision, and null for what is missing or not a number', async () => {
     const reply = (models: unknown, info: unknown) => async (url: string) =>
       String(url).endsWith('/v1/models') ? Response.json(models) : String(url).endsWith('/monitor/info') ? Response.json(info) : new Response('', { status: 404 })
-    expect(await readNinferProps(BASE, reply({ data: [{ max_model_len: 262144 }] }, { configuration: { 'model.vision': true } }), 1000)).toEqual({ contextLength: 262144, hasVision: true })
-    expect(await readNinferProps(BASE, reply({ data: [{ max_model_len: '8k' }] }, { configuration: {} }), 1000)).toEqual({ contextLength: null, hasVision: null })
-    expect(await readNinferProps(BASE, async () => { throw new Error('tunnel down') }, 1000)).toEqual({ contextLength: null, hasVision: null })
+    const none = { tokenCapacity: null, kv: null }
+    expect(await readNinferProps(BASE, reply({ data: [{ max_model_len: 262144 }] }, { configuration: { 'model.vision': true } }), 1000)).toEqual({ contextLength: 262144, hasVision: true, ...none })
+    expect(await readNinferProps(BASE, reply({ data: [{ max_model_len: '8k' }] }, { configuration: {} }), 1000)).toEqual({ contextLength: null, hasVision: null, ...none })
+    expect(await readNinferProps(BASE, async () => { throw new Error('tunnel down') }, 1000)).toEqual({ contextLength: null, hasVision: null, ...none })
+  })
+
+  it('reads the room for context and the KV type from /monitor/info model (as the pinned build sends them)', async () => {
+    const reply = (info: unknown) => async (url: string) =>
+      String(url).endsWith('/v1/models') ? Response.json({ data: [{ max_model_len: 131072 }] }) : Response.json(info)
+    const info = { configuration: { 'model.vision': true }, model: { max_context: 131072, kv_cache: 'fp8', context_token_capacity_estimate: 507904 } }
+    expect(await readNinferProps(BASE, reply(info), 1000)).toEqual({ contextLength: 131072, hasVision: true, tokenCapacity: 507904, kv: 'fp8' })
+    // Not a whole positive number, or a KV name that is not a plain word: not read.
+    for (const [tokens, kv] of [[0, 'FP8!'], [1.5, ''], ['507904', 7]] as const) {
+      const got = await readNinferProps(BASE, reply({ model: { kv_cache: kv, context_token_capacity_estimate: tokens } }), 1000)
+      expect(got.tokenCapacity).toBeNull()
+      expect(got.kv).toBeNull()
+    }
   })
 })
 

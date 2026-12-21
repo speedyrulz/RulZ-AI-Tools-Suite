@@ -45,7 +45,7 @@ class FakeHandle implements ServerHandle {
     readonly port: number,
     readonly host: RemoteHost
   ) {}
-  onOutput(): void {}
+  onOutput(_fn: (chunk: string) => void): void {}
   onExit(fn: (e: ServerExit) => void): void {
     if (this.exited) fn(this.exited)
     else this.exitFns.push(fn)
@@ -693,6 +693,71 @@ describe('a NInfer model on a rental', () => {
     const inst = await r.mgr.load('vast/q4', null, hostA)
     expect(inst).toMatchObject({ status: 'ready', contextLength: 131072, hasVision: true, remoteEngine: 'ninfer' })
     expect(calls).not.toContain('GET /props')
+    await r.mgr.unloadAll()
+  })
+
+  it('reports the room for context NInfer planned, with the settings that decide it, and keeps it on the instance', async () => {
+    const calls: string[] = []
+    ninferFetch(calls, { info: { configuration: { 'model.vision': true }, model: { kv_cache: 'fp8', context_token_capacity_estimate: 507904 } } })
+    const reports: unknown[] = []
+    const r = rig({ getModel: ninferModel, getDefaults: () => ({ ...DEFAULT_LOAD_CONFIG, useDraft: true, parallel: 2 }), onNinferCapacity: (x) => reports.push(x) })
+    const inst = await r.mgr.load('vast/q4', null, hostA)
+    expect(inst.tokenCapacity).toBe(507904)
+    expect(reports).toEqual([{ modelId: 'vast/q4', host: hostA, kv: 'fp8', vision: true, draft: true, parallel: 2, maxContext: 131072, tokens: 507904 }])
+    await r.mgr.unloadAll()
+
+    // Without the room or the context size nothing is reported, and a throwing listener does not fail the load.
+    ninferFetch(calls)
+    const quiet = rig({ getModel: ninferModel, onNinferCapacity: () => reports.push('called') })
+    expect((await quiet.mgr.load('vast/q4', null, hostA)).tokenCapacity).toBeNull()
+    await quiet.mgr.unloadAll()
+    ninferFetch(calls, { info: { model: { kv_cache: 'fp8', context_token_capacity_estimate: 9 } } })
+    const loud = rig({ getModel: ninferModel, onNinferCapacity: () => { throw new Error('disk full') } })
+    expect(await loud.mgr.load('vast/q4', null, hostA)).toMatchObject({ status: 'ready', tokenCapacity: 9 })
+    await loud.mgr.unloadAll()
+    expect(reports).toHaveLength(1)
+  })
+
+  it("moves the bar on through NInfer's silent GPU setup, and the next log line takes over", async () => {
+    const calls: string[] = []
+    let up = false
+    ninferFetch(calls)
+    const plain = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
+      !up && new URL(String(url)).pathname === '/health' ? new Response('{"status":"loading"}', { status: 503 }) : plain(url, init)
+    )
+    /** A handle whose output the test writes. */
+    class Talking extends FakeHandle {
+      out: ((s: string) => void) | null = null
+      override onOutput(fn: (chunk: string) => void): void {
+        this.out = fn
+      }
+    }
+    const handles: Talking[] = []
+    const r = rig({
+      getModel: ninferModel,
+      launcher: {
+        start: async (_rentalId) => {
+          const h = new Talking(41000, hostA)
+          handles.push(h)
+          return h
+        }
+      }
+    })
+    const loading = r.mgr.load('vast/q4', null, hostA)
+    await vi.waitFor(() => expect(handles[0]?.out).toBeTruthy())
+    const progress = (): number => r.mgr.list()[0].progress
+    handles[0].out!('2026-12-21 21:07:48.133  INFO  weights ready | 20.2 GiB | 6.5s | 3.10 GiB/s\n')
+    expect(progress()).toBe(0.3)
+    await vi.waitFor(() => expect(progress()).toBeGreaterThan(0.3), { timeout: 3000 })
+    expect(progress()).toBeLessThan(0.5)
+    expect(r.mgr.list()[0].stage).toBe('Preparing the GPU')
+    handles[0].out!('2026-12-21 21:08:09.535  INFO  CUDA graph memory calibrated | 7.4s\n')
+    expect(progress()).toBe(0.82)
+    await new Promise((res) => setTimeout(res, 700))
+    expect(progress()).toBe(0.82)
+    up = true
+    expect(await loading).toMatchObject({ status: 'ready', progress: 1 })
     await r.mgr.unloadAll()
   })
 
