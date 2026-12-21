@@ -395,8 +395,16 @@ branch's source and run against ninfer-serve through a stand-in for the ssh tunn
 | A 150-token budget (the llama rule) | 400 "at least 1024", as read in the source | same |
 | Chat window request | **400 "top_k must be in [0,20]"** (default top_k 40) | same |
 
-The last row is fixed (sampling ranges in 5.5) and covered by tests; the fixed chat path has not run on a rental yet.
-Cost: one rental, about 6 minutes, about $0.08.
+The last row is fixed (sampling ranges in 5.5). A second rental (New Jersey, the merged 0.92.0 code, the 131072 load)
+ran the chat window's path through `ChatService.start`:
+
+| Chat request | Result |
+| --- | --- |
+| Default sampling (top_k 40 sent as 20), thinking on | Streamed; 523 characters of reasoning, then the answer; 163 tokens at 562 tokens/s, first token 45 ms |
+| Default sampling, thinking off (`enable_thinking: false`, `reasoning_effort: "none"`) | Streamed; no reasoning, "Red, blue, yellow."; 7 tokens |
+| top_k -1, temperature 2.5, top_p 1.5, min_p -0.2, presence 3, an avoided word, 5 stop strings, token probabilities | Accepted after fitting; the answer streamed, without token probabilities, and the avoided word was not avoided (as documented) |
+
+Everything else in the table above gave the same answers. Cost: two rentals of about 6 minutes each, about $0.16.
 
 ## 6. Risks
 
