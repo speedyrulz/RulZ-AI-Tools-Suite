@@ -3,7 +3,7 @@
 Merges image models with ComfyUI: checkpoint with checkpoint, LoRA with LoRA, and LoRA into a checkpoint, with sample
 grids at different mixes so you can compare results before you save one.
 
-It runs everything through ComfyUI in WSL: its own server on a GPU you pick, or one you already run.
+It runs everything through ComfyUI on Windows: its own server on a GPU you pick, or one you already run.
 
 <details>
 <summary>Everything it does</summary>
@@ -19,17 +19,19 @@ workflow, compares them on a Results page, runs jobs one after another from a qu
 
 ## What it does
 
-It starts its own ComfyUI in WSL (or uses one you already run), checks memory, ports and GPUs first, and never touches your other servers' queues.
+It starts its own ComfyUI on Windows (or uses one you already run), checks memory, ports and GPUs first, and never touches your other servers' queues.
 
 <details>
 <summary>More details</summary>
 
-- **Its own ComfyUI (default):** the app starts a ComfyUI inside WSL from your ComfyUI folder, on a GPU you pick or on
-  the CPU. It reads your models but keeps its own output, input and user folders, listens on `127.0.0.1` only, and uses
-  the first free port from 8288. Your other ComfyUI servers and their queues are not touched. Closing the app stops it.
+- **Its own ComfyUI (default):** the app starts ComfyUI on Windows from your Windows ComfyUI folder, with its venv
+  Python, on a GPU you pick or on the CPU. It reads your models but keeps its own output, input and user folders,
+  listens on `127.0.0.1` only, and uses the first free port from 8288 (the port 8188 is never used). Your other ComfyUI
+  servers and their queues are not touched. After the start the app checks that the server reports the card you chose.
+  Closing or killing the app, even from Task Manager, ends its ComfyUI and every script it started.
 - **Or a server you already run:** enter its address. Before the first job the app asks once whether it may put jobs in
   that server's queue. It never clears that queue, cancels other jobs or unloads its models.
-- **Checks before starting:** free WSL memory, a free port (checked on Windows and in WSL), which GPUs your other
+- **Checks before starting:** free memory, a free port, which GPUs your other
   ComfyUI servers use, and whether the folders and Python exist. Anything that needs your OK has to be ticked first.
 - **GPU picker** with memory and load, a live server log, and a summary of what the server can do (models found, merge
   and save nodes, per-model block merge nodes).
@@ -47,8 +49,8 @@ Install it from the launcher, open the **Server** page, pick a GPU or the CPU, c
 <summary>Show the steps</summary>
 
 1. Install it from the launcher, under **ComfyUI**.
-2. Open the **Server** page. The defaults expect ComfyUI in `~/ComfyUI` of the `Ubuntu-24.04` distro, with its Python in
-   `venv/bin/python`. Change them if yours differ.
+2. Open the **Server** page. The defaults expect your Windows ComfyUI in `C:\ai\ComfyUI`, with its Python in
+   `venv\Scripts\python.exe`. Change them if yours differ.
 3. Pick **CPU** or a GPU, click **Check**, tick anything that needs your OK, then **Start server**. The top bar shows
    **Connected** when it is ready.
 
@@ -59,14 +61,13 @@ The **Own server** card has these fields (they are locked while the server runs)
 
 | Field | Meaning |
 | --- | --- |
-| WSL distro | The distro ComfyUI lives in (default `Ubuntu-24.04`). |
-| ComfyUI folder | The folder in WSL that holds `main.py` (default `~/ComfyUI`; `~` is your home folder there). |
-| Python | The interpreter that runs it: relative to the ComfyUI folder, or a full path (default `venv/bin/python`). |
-| Base folder | Where the own server keeps its `output`, `input`, `user` and `custom_nodes` folders (default `~/.rulz-model-merger/comfy`). |
+| ComfyUI folder | The Windows folder that holds `main.py` (default `C:\ai\ComfyUI`). |
+| Python | The interpreter that runs it: relative to the ComfyUI folder, or a full path (default `venv\Scripts\python.exe`). |
+| Base folder | Where the own server keeps its `output`, `input`, `user` and `custom_nodes` folders (default: a `comfy` folder in the app's own data folder). It must be outside the ComfyUI folder. |
 | Models folder | The models it reads. Empty means the `models` folder inside your ComfyUI folder. |
 | First port | The first free port at or above this one is used (default 8288). |
 | Extra options | Added to the ComfyUI command line, split on spaces. |
-| Minimum free memory (GiB) | Below this much free WSL memory you must confirm before starting (default 24). |
+| Minimum free memory (GiB) | Below this much free memory you must confirm before starting (default 24). |
 | Stop wait (seconds) | The time between Ctrl+C and forcing the server to stop (default 20). |
 
 The **Device** picker below them chooses the GPU or the CPU (the CPU is the default).
@@ -94,7 +95,7 @@ The **Merge** page merges two models through the connected ComfyUI and saves the
    connected server's model folders.
 2. The check panel reads the files' headers (the weights are not loaded) and blocks the merge if A and B are different
    model types or have layers of different shapes. It also shows whether the files are quantized and how much memory
-   the merge needs against what is free in WSL.
+   the merge needs against what is free.
 3. Set the mix (the multiplier slider of add difference goes up to 2), pick the **Precision** (diffusion models
    only: **Same as the files**, or `fp8_e4m3fn`, `fp8_e4m3fn_fast`, `fp8_e5m2`, which halve the file and lose some
    detail), name the result (**Output name**: letters, digits, spaces and `- _ .` only; ComfyUI saves it as
@@ -102,7 +103,8 @@ The **Merge** page merges two models through the connected ComfyUI and saves the
    only this merge, also on a server you share.
 4. On the own server, **Move into models** puts the file into `models/diffusion_models/merged/` or
    `models/checkpoints/merged/` so ComfyUI lists it. An existing file is never overwritten; the new one is named `-2`,
-   `-3`... instead.
+   `-3`... instead. Moving needs a drive that supports hard links (NTFS). If a file or folder cannot be cleaned up, the
+   job message names it.
 
 - **Quantized files** (int8, fp8, nvfp4) can be merged: ComfyUI unpacks the weights, merges them and saves the result in
   A's format again, which adds a little loss. Merging the bf16 originals is best when you have them.
@@ -249,6 +251,8 @@ in percent and the cosine similarity. Click a block to see its layers.
 ## Quantizing
 
 Makes a smaller copy of a model (int8, nvfp4 or a mix of both) that ComfyUI loads as it is. Your original is never changed.
+
+**Not available in 0.27.0.** Quantize (local and on vast.ai), with Measure and Verify, still needs WSL, so it is off in this version on Windows and returns in a later version. The page says so. The text below describes how it worked before.
 
 <details>
 <summary>More details</summary>
@@ -502,7 +506,7 @@ sweep. The **Queue** page runs the added jobs one after another.
   file of a sweep or a saved mix changed since you added the job, that job fails and you add it again. Model files are used as
   they are when the job starts.
 - **A failed job stops the queue,** with the reason. Turn off **Stop the queue when a job fails** to go on with the next one.
-- **The server has to be the same one.** If ComfyUI cannot be reached, or you chose another server or other WSL folders since
+- **The server has to be the same one.** If ComfyUI cannot be reached, or you chose another server or other folders since
   you added the job, the queue pauses and the job keeps waiting.
 - **Jobs you start by hand go first:** the queue waits until they are done.
 - **Memory:** before each job the app asks its own ComfyUI server to unload its models, when nothing runs on it. It never does
@@ -539,7 +543,8 @@ image; it uses no merge, so **Save this mix** is not offered for it.
     the connected ComfyUI server, one image per prompt or seed, only when you click. Model file sweeps do not have it.
   - With int8 files even a mix of 100% model A scores a little under 1.0, because ComfyUI rounds the weights of a merged
     model again.
-  - Without the `lpips` package or its weights you get SSIM only, and the page says what is missing.
+  - Without the `lpips` package or its weights you get SSIM only, and the page says what is missing. **Install lpips**
+    installs the package into the app's own folder; its weights download the first time it is used.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
@@ -570,7 +575,7 @@ Filter by kind or search by name.
 
 ## Good to know
 
-Notes on the app's own server: GPU numbers, custom node packs, WSL memory, extra options and how it stops.
+Notes on the app's own server: GPU numbers, custom node packs, memory, extra options and how it stops.
 
 <details>
 <summary>More details</summary>
@@ -580,27 +585,38 @@ Notes on the app's own server: GPU numbers, custom node packs, WSL memory, extra
   second server on it can run out of memory and slow its renders down.
 - **Node packs:** the own server loads none by default. Turn on **Load my custom nodes** for models whose loaders come
   from a node pack.
-- **Memory:** a second ComfyUI that loads large models can use up WSL's memory, which stops the whole WSL machine. The
-  app asks you to confirm when free memory is below the minimum you set (24 GiB by default).
+- **Memory:** a second ComfyUI that loads large models can use up the memory of your PC. The
+  app asks you to confirm when free memory is below the minimum you set (24 GiB by default). The app's own CPU scripts
+  (LoRA tools, extract, compare, scores) run with a memory cap, so they fail cleanly instead of freezing Windows.
 - **Extra options** may not repeat the flags the app sets itself (port, listen, base or models folder, GPU, CPU).
 - **How it runs:** your ComfyUI's `main.py` is started with `--base-directory`, `--models-directory`, `--port`,
-  `--listen 127.0.0.1` and `--cuda-device` or `--cpu`; the app writes the process number to `server.pid` in the base
-  folder. If the app was closed without stopping its server (a crash, for example), the next start finds the old server
-  by that file and stops it first.
-- **Stopping:** the app sends Ctrl+C, then forces the server to stop after the wait you set. It only ever signals its
-  own server, recognised by its base folder and start time, never one you started yourself.
+  `--listen 127.0.0.1` and `--cuda-device` or `--cpu`, by the venv Python of your Windows ComfyUI; the app writes the
+  process number and start time to `server.json` in the base folder. If the app was closed without stopping its server,
+  the next start finds the old server by that file and stops it first.
+- **Stopping:** the app sends Ctrl+C, then forces the server to stop after the wait you set. If the app is closed or
+  killed, even from Task Manager, Windows ends its ComfyUI and every script it started. It only ever stops processes it
+  started itself, recognised by their start time, never one you started yourself.
 
 </details>
 
 ## Requirements
 
-- Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI. The app installs neither.
+- Windows 10 or 11 with a Windows ComfyUI install that has its venv. No WSL is needed. The app does not install ComfyUI.
 - The NVIDIA driver on Windows (for `nvidia-smi`) to run the server on a GPU.
-- For rented GPUs: `ssh`, `scp`, `ssh-agent` and `ssh-add` in WSL (`sudo apt install openssh-client`) and the
-  `requests` package in your ComfyUI Python; the check before a rental says what is missing.
+- The LPIPS score needs the `lpips` package: the **Install lpips** button puts it into the app's own folder (never into
+  your ComfyUI venv) and needs internet once. Its weights (about 233 MB) download the first time LPIPS is used.
+- Rented GPUs on vast.ai (`ssh`, `scp`, `ssh-agent` and `ssh-add` in WSL) are only needed for Quantize, which is not
+  available in 0.27.0.
 
 ## Recent versions
 
+- **0.27.0:** The app runs on plain Windows now: WSL is no longer needed. It starts ComfyUI from your Windows ComfyUI
+  folder (default `C:\ai\ComfyUI`) with its venv Python, and the **WSL distro** setting is gone. Settings from an older
+  version are converted once on the first start (the old file is kept as `settings.json.wsl.bak`); waiting queue jobs get
+  the Windows folders and a note, and a waiting Quantize job becomes an error. If the app is closed or killed, its
+  ComfyUI and every script it started end with it. Merges, LoRA tools, extract, compare, scores and the queue run on
+  Windows. Quantize (also on vast.ai) and its Measure and Verify runs are not in this version: they still need WSL and
+  come back later.
 - **0.26.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
   usual way, nothing changes.
