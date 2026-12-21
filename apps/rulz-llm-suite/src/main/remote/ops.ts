@@ -1,7 +1,7 @@
 // The ssh side of a rental as the rental manager uses it (RentalOps, contract.ts): probe, watchdog, engine,
 // model files, keepalive. Everything it talks to is injected, so tests need neither ssh nor the network.
 import type { AutoStop, RemoteModelDef } from '@shared/remote'
-import { REMOTE_MODEL_PREFIX } from '@shared/remote'
+import { NINFER_ENGINE, NINFER_RELEASE_REPO, NINFER_TAG, ninferAssetName, ninferReleaseTag, REMOTE_MODEL_PREFIX } from '@shared/remote'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import type { ProbeResult, RentalDirectory, RentalOps, Secrets, TransferProgress } from './contract'
 import { fileList, recordedComplete, slugOf, type FileListDeps, type RemoteFile } from './models'
@@ -15,13 +15,15 @@ import {
   keepaliveLoopScript,
   markCompleteScript,
   modelStateScript,
+  ninferInstallScript,
   onstartScript,
   parseComplete,
   parseProbe,
   probeScript,
   removeModelScript,
   touchScript,
-  type EngineInstallInput
+  type EngineInstallInput,
+  type NinferInstallInput
 } from './scripts'
 import { marker, markers, type RunResult, type ScriptRunner, type SshProcess } from './ssh'
 import { cachedHash, localSource, sharedHashCache, uploadFile, type HashCache } from './transfer'
@@ -102,6 +104,7 @@ export class SshRentalOps implements RentalOps {
   private readonly keeps = new Map<number, KeepAlive>()
   private readonly running = new Map<number, Set<AbortController>>()
   private readonly digests = new Map<string, EngineInstallInput>()
+  private ninferInput: NinferInstallInput | null = null
 
   constructor(private readonly deps: OpsDeps) {
     this.fetchFn = deps.fetch ?? ((...a) => fetch(...a))
@@ -219,18 +222,59 @@ export class SshRentalOps implements RentalOps {
     return input
   }
 
+  /** The NInfer build this app version pins (NINFER_ENGINE), with the sha256 digest the release API reports. */
+  async ninferRelease(): Promise<NinferInstallInput> {
+    if (this.ninferInput) return this.ninferInput
+    const rel = ninferReleaseTag()
+    let res: Response
+    try {
+      res = await this.fetchFn(`https://api.github.com/repos/${NINFER_RELEASE_REPO}/releases/tags/${rel}`, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'rulz-llm-suite', 'X-GitHub-Api-Version': '2022-11-28' }
+      })
+    } catch (err) {
+      throw new Error(`Could not reach GitHub to look up the NInfer build: ${(err as Error).message}`)
+    }
+    if (res.status === 404) throw new Error(`The NInfer build ${NINFER_ENGINE.commit.slice(0, 12)} is not published yet, so it cannot be installed. Update LLM Suite or try again later.`)
+    if (res.status === 403 || res.status === 429) throw new Error('GitHub refused the lookup of the NInfer build (rate limit). Try again in a few minutes.')
+    if (!res.ok) throw new Error(`GitHub answered ${res.status} for the NInfer build.`)
+    const body = (await res.json()) as { assets?: Array<{ name?: string; digest?: string | null; size?: number }> }
+    const name = ninferAssetName()
+    const a = body.assets?.find((x) => x.name === name)
+    if (!a) throw new Error(`The NInfer release has no package ${name}.`)
+    const m = /^sha256:([0-9a-f]{64})$/.exec(a.digest ?? '')
+    if (!m) throw new Error(`GitHub gives no sha256 digest for ${name}, so the download could not be checked.`)
+    this.ninferInput = {
+      tag: NINFER_TAG,
+      url: `https://github.com/${NINFER_RELEASE_REPO}/releases/download/${rel}/${name}`,
+      sha256: m[1],
+      size: Number.isSafeInteger(a.size) ? (a.size as number) : 0
+    }
+    return this.ninferInput
+  }
+
   async installEngine(rentalId: number, tag: string, onProgress: (p: TransferProgress) => void, signal: AbortSignal): Promise<void> {
     const end = this.deps.directory.use(rentalId, 'setup', 'window')
     const t = this.track(rentalId, signal)
     try {
-      onProgress({ stage: 'Looking up the llama.cpp release', bytesDone: 0, bytesTotal: 0 })
-      const input = await this.releaseDigests(tag)
-      const total = input.llama.size + input.cudart.size
+      const ninfer = tag.startsWith('n')
+      if (ninfer && tag !== NINFER_TAG) throw new Error(`This version of LLM Suite installs NInfer ${NINFER_TAG}, not ${tag}.`)
+      onProgress({ stage: ninfer ? 'Looking up the NInfer build' : 'Looking up the llama.cpp release', bytesDone: 0, bytesTotal: 0 })
+      let script: string
+      let total: number
+      if (ninfer) {
+        const input = await this.ninferRelease()
+        script = ninferInstallScript(input)
+        total = input.size
+      } else {
+        const input = await this.releaseDigests(tag)
+        script = engineInstallScript(input)
+        total = input.llama.size + input.cudart.size
+      }
       const done = new Map<string, number>()
       let stage = 'Installing the engine'
       const report = (): void => onProgress({ stage, bytesDone: [...done.values()].reduce((a, b) => a + b, 0), bytesTotal: total })
       report()
-      const res = await this.deps.ssh.run(rentalId, engineInstallScript(input), {
+      const res = await this.deps.ssh.run(rentalId, script, {
         timeoutMs: 45 * 60_000,
         signal: t.ctl.signal,
         onLine: (line) => {

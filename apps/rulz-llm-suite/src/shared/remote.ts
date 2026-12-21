@@ -98,6 +98,18 @@ export const NINFER_ARTIFACTS: readonly NinferArtifact[] = [
 
 export const NINFER_FILE = /\.ninfer$/i
 
+/**
+ * The NInfer build the app installs on a rental: built by .github/workflows/ninfer-engine.yml from the pin in
+ * resources/ninfer-engine.json (a test keeps the two equal) and published as the release `ninfer-engine-<12 hex>`.
+ */
+export const NINFER_ENGINE = { commit: '06013e643f84b02ed73b3b01a21ff26dfb3aa224', target: 'rtx5090' } as const
+/** The engine folder name on the instance, beside llama.cpp's `b<number>` folders. */
+export const NINFER_TAG = `n${NINFER_ENGINE.commit.slice(0, 12)}`
+/** Where the build is published (this repository's releases). */
+export const NINFER_RELEASE_REPO = 'speedyrulz/RulZ-AI-Tools-Suite'
+export const ninferReleaseTag = (commit: string = NINFER_ENGINE.commit): string => `ninfer-engine-${commit.slice(0, 12)}`
+export const ninferAssetName = (commit: string = NINFER_ENGINE.commit, target: string = NINFER_ENGINE.target): string => `ninfer-${commit.slice(0, 12)}-linux-x64-${target}.tar.gz`
+
 /** The engine a source needs: a Hugging Face `.ninfer` file runs on NInfer, everything else on llama-server. */
 export function engineOfSource(src: RemoteModelSource): RemoteEngine {
   return src.kind === 'hf' && NINFER_FILE.test(src.file.trim()) ? 'ninfer' : 'llama'
