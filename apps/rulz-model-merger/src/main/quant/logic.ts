@@ -208,6 +208,8 @@ export interface ProbeFacts {
   gpus?: string[] | null
   freeDiskBytes?: number | null
   freeRamBytes?: number | null
+  /** The lpips version in the app's own folder (what Verify uses); absent: a RULZ_LPIPS line. */
+  lpips?: string | null
 }
 
 /** What the probe says about memory on Windows, where WSL's kernel cap (systemd-run) no longer exists. */
@@ -224,7 +226,7 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   const python = val('PYTHON')
   const torch = val('TORCH')
   const safetensors = val('SAFETENSORS')
-  const lpips = val('LPIPS')
+  const lpips = facts.lpips !== undefined ? facts.lpips : val('LPIPS')
   const psutil = val('PSUTIL')
   const psutilErr = val('PSUTIL_ERR')
   const comfyDir = facts.comfyDir ?? val('COMFYDIR') === '1'
@@ -238,7 +240,7 @@ export function parseProbe(stdout: string, facts: ProbeFacts): QuantProbe {
   if (python && !safetensors) problems.push(`Python has no working safetensors: ${val('SAFETENSORS_ERR') ?? 'import failed'}.`)
   // Only a probe that asked (the Windows one prints PSUTIL or PSUTIL_ERR): the memory guard cannot start without it.
   if (python && !psutil && psutilErr) problems.push(`Python has no working psutil, which the memory guard needs: ${psutilErr}.`)
-  if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; only the image check of a later version will.')
+  if (!lpips) warnings.push('The lpips package is not installed. Quantizing and measuring do not need it; Verify uses it for its LPIPS score. Install lpips adds it to a folder of this app.')
   warnings.push(MEMORY_GUARD_NOTE)
   const ok = !!python && !!torch && !!safetensors && comfyDir && !facts.installError && !(psutilErr && !psutil)
   const cuda = facts.gpus !== undefined ? (facts.gpus === null ? null : facts.gpus.length > 0) : val('NVIDIA') === null ? null : val('NVIDIA') === '1'

@@ -20,8 +20,9 @@
 //   know, or the guard did not start.
 // - Every run gets HF_HUB_OFFLINE=1 (no downloads), RULZ_MQO_USER_DIR=<job folder>\comfy-user (ComfyUI's user folder,
 //   never the one in the ComfyUI install) and the ComfyUI folder. A CPU run hides every GPU. A GPU run sets
-//   RULZ_EXPECT_GPU to the exact name the app lists for the chosen card; the wrapper compares it with what torch reports
-//   and exits 87 before any model loads.
+//   RULZ_EXPECT_GPU to the exact name the app lists for the chosen card and, when nvidia-smi gave it, the card's UUID in
+//   RULZ_EXPECT_GPU_UUID (two cards of the same model have the same name); the wrapper compares them with what torch
+//   reports and exits 87 before any model loads.
 import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import { win32 } from 'node:path'
@@ -53,19 +54,30 @@ export const EXIT_MEMORY_GUARD = 86
 export const EXIT_WRONG_GPU = 87
 export const EXIT_ENGINE_CHANGED = 88
 
-export type EngineDevice = { kind: 'cpu' } | { kind: 'gpu'; index: number; name: string }
+export type EngineDevice = { kind: 'cpu' } | { kind: 'gpu'; index: number; name: string; uuid?: string | null }
+
+/** `nvidia-smi --query-gpu=index,uuid --format=csv,noheader` rows -> { index: 'GPU-...' }; bad rows are skipped. */
+export function parseGpuUuids(csv: string): Record<number, string> {
+  const out: Record<number, string> = {}
+  for (const line of csv.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s*,\s*(GPU-[0-9A-Fa-f-]{32,40})\s*$/.exec(line)
+    if (m) out[Number(m[1])] = m[2]
+  }
+  return out
+}
 
 /**
  * The GPU device of a run: the card with this nvidia-smi index and its exact name. Fails closed: a card that is not in
  * the list (or has no name) is refused, never run without the name check.
  */
-export function gpuDevice(index: number, gpus: ReadonlyArray<{ index: number; name: string }>): EngineDevice {
+export function gpuDevice(index: number, gpus: ReadonlyArray<{ index: number; name: string }>, uuids: Record<number, string> = {}): EngineDevice {
   const g = Number.isInteger(index) ? gpus.find((x) => x.index === index) : undefined
   const name = g?.name?.trim()
   if (!g || !name) {
     throw new Error(`GPU ${index} is not in the list of this PC's NVIDIA cards, so the run was not started: its name is needed to check that the engine uses that very card.`)
   }
-  return { kind: 'gpu', index, name }
+  const uuid = typeof uuids[index] === 'string' && uuids[index].trim() ? uuids[index].trim() : null
+  return { kind: 'gpu', index, name, uuid }
 }
 
 export interface EngineSpecOptions {
@@ -110,6 +122,8 @@ export function engineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o:
         CUDA_VISIBLE_DEVICES: gpu ? undefined : '-1',
         // Only a GPU run asks the wrapper to check the card's name; an inherited value never reaches a CPU run.
         RULZ_EXPECT_GPU: gpu ? gpu.name.trim() : undefined,
+        // Also the card's UUID when nvidia-smi gave it; never inherited (a CPU run or a card without one has none).
+        RULZ_EXPECT_GPU_UUID: gpu?.uuid ? gpu.uuid : undefined,
         ...(o.extraPythonPath ? { PYTHONPATH: withLpipsPath(envValue(base ?? process.env, 'PYTHONPATH'), o.extraPythonPath) } : {})
       },
       base

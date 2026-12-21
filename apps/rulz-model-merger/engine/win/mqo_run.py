@@ -13,7 +13,8 @@ The engine (engine/mqo, hash-pinned, never edited) was written for Linux. This w
    running guard it prints one line on STDERR, "RULZ_GUARD_OK limit=<bytes> floor=<bytes>" (the app accepts nothing
    else, so model output on stdout cannot pass for it). And for a command that loads models (calibrate, measure,
    verify, build, run; not --dry-run, and for run not target vast without --force-local, as cli.py _start_ram_guard
-   decides) a CLI that ends without the guard having started ends with exit 88 instead of its own code.
+   decides) a CLI that claims success (exit 0) without the guard having started ends with exit 88 instead. A CLI
+   that failed by itself (a malformed job, say: exit 2 with its message) keeps its own code and message.
    * Total RAM: psutil's total physical memory.
    * Process usage: psutil memory_info().private (the process's commit charge, PrivateUsage). Measured on this PC
      (psutil 7.2.2, process holding 2 GB of touched private memory plus a 2 GB file mapped with mmap and read):
@@ -29,7 +30,9 @@ The engine (engine/mqo, hash-pinned, never edited) was written for Linux. This w
      (8 failed polls in a row, or at once for the first check) applies.
 2. GPU check. With RULZ_EXPECT_GPU set and a GPU device, right after comfy_env.setup returns (before any model is
    loaded) torch's name for cuda:0 must equal RULZ_EXPECT_GPU; otherwise "mqo_run: wrong GPU: expected <x>, got <y>"
-   and exit 87. A CPU run is not checked.
+   and exit 87. With RULZ_EXPECT_GPU_UUID set too (nvidia-smi's "GPU-..."), torch's
+   get_device_properties(0).uuid must be that card (compared as 32 hex digits), so two cards of one model are told
+   apart; a torch without .uuid falls back to the name check and says so on stderr. A CPU run is not checked.
 3. ComfyUI user folder. With RULZ_MQO_USER_DIR set, comfy_env.setup gets ``--user-directory <dir>`` as an extra
    argument (the folder is created), so ComfyUI and custom nodes never write into the install's own user folder.
 4. Ctrl+C: the console handler that winhost.py leaves "ignore Ctrl+C" is switched back on, so ctrlc.py's Ctrl+C
@@ -47,6 +50,7 @@ import ctypes
 import io
 import json
 import os
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -221,26 +225,71 @@ def is_cpu(device) -> bool:
     return device is None or str(device).strip().lower() in ("cpu", "")
 
 
-def check_gpu(expected: str) -> None:
-    """Exit 87 unless torch's name for cuda:0 equals ``expected`` (after CUDA_VISIBLE_DEVICES was applied)."""
+def uuid_key(value) -> str | None:
+    """A card's UUID as 32 lower-case hex digits: nvidia-smi's "GPU-xxxxxxxx-xxxx-...", torch's uuid (its text form,
+    or 16 raw bytes). None when it is not one."""
+    if value is None:
+        return None
+    raw = getattr(value, "bytes", None)  # torch's _CUuuid has .bytes (16; bytes or a list of ints) and a str() form
+    if raw is not None and not isinstance(raw, (str, int)):
+        try:
+            raw = bytes(raw)
+        except (TypeError, ValueError):
+            raw = None
+        if raw is not None and len(raw) == 16:
+            value = raw
+    if isinstance(value, (bytes, bytearray)):
+        text = bytes(value).hex() if len(value) == 16 else bytes(value).decode("ascii", "replace")
+    else:
+        text = str(value)
+    text = text.strip().lower()
+    if text.startswith("gpu-"):
+        text = text[4:]
+    if not re.fullmatch(r"[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}", text):
+        return None
+    return text.replace("-", "")
+
+
+def _wrong_gpu(expected: str, got: str) -> None:
+    print(f"mqo_run: wrong GPU: expected {expected}, got {got}", file=sys.stderr, flush=True)
+    try:
+        sys.stdout.flush()
+    finally:
+        os._exit(EXIT_WRONG_GPU)
+
+
+def check_gpu(expected: str, expected_uuid: str | None = None) -> None:
+    """Exit 87 unless torch's name for cuda:0 equals ``expected`` (after CUDA_VISIBLE_DEVICES was applied) and, when
+    ``expected_uuid`` is given (two cards of one model share a name), its UUID is that one. A torch that cannot report
+    the UUID falls back to the name check, and says so on stderr."""
     expected = expected.strip()
     got = "no CUDA device"
+    got_uuid = None
     try:
         import torch
 
         if torch.cuda.is_available():
             got = str(torch.cuda.get_device_name(0)).strip()
+            if expected_uuid:
+                try:
+                    got_uuid = getattr(torch.cuda.get_device_properties(0), "uuid", None)
+                except Exception:  # an older torch: no properties or no uuid; the name check below still holds
+                    got_uuid = None
     except Exception as exc:  # torch missing or broken: nothing to compare, so the run must not go on
         got = f"no CUDA device ({type(exc).__name__}: {exc})"
     if got != expected:
-        print(f"mqo_run: wrong GPU: expected {expected}, got {got}", file=sys.stderr, flush=True)
-        try:
-            sys.stdout.flush()
-        finally:
-            os._exit(EXIT_WRONG_GPU)
+        _wrong_gpu(expected, got)
+    if not expected_uuid:
+        return
+    want, have = uuid_key(expected_uuid), uuid_key(got_uuid)
+    if want is None or have is None:
+        print("mqo_run: this torch does not report the card's UUID; the GPU was checked by its name only", file=sys.stderr, flush=True)
+        return
+    if want != have:
+        _wrong_gpu(f"{expected} ({expected_uuid.strip()})", f"{got} (GPU-{have[:8]}-{have[8:12]}-{have[12:16]}-{have[16:20]}-{have[20:]})")
 
 
-def install_comfy_env(expect_gpu: str | None, user_dir: str | None) -> None:
+def install_comfy_env(expect_gpu: str | None, user_dir: str | None, expect_uuid: str | None = None) -> None:
     """Wrap mqo.comfy_env.setup: add ``--user-directory`` and check the GPU right after the original setup."""
     if not expect_gpu and not user_dir:
         return
@@ -264,7 +313,7 @@ def install_comfy_env(expect_gpu: str | None, user_dir: str | None) -> None:
         result = original(*args, **kwargs)
         device = kwargs["device"] if "device" in kwargs else (args[1] if len(args) > 1 else "cpu")
         if expect_gpu and not is_cpu(device):
-            check_gpu(expect_gpu)
+            check_gpu(expect_gpu, expect_uuid)
         return result
 
     setup.__wrapped__ = original
@@ -302,14 +351,16 @@ def main(argv: list[str] | None = None) -> int:
         sys.path.insert(0, engine)
     install_ramguard()
     required = guard_required(args)
-    install_comfy_env(os.environ.get("RULZ_EXPECT_GPU"), os.environ.get("RULZ_MQO_USER_DIR"))
+    install_comfy_env(os.environ.get("RULZ_EXPECT_GPU"), os.environ.get("RULZ_MQO_USER_DIR"), os.environ.get("RULZ_EXPECT_GPU_UUID"))
     sys.argv = ["mqo", *args]
     code: object = 0
     try:
         runpy.run_module("mqo", run_name="__main__", alter_sys=True)  # mqo/__main__.py ends with sys.exit(code)
     except SystemExit as exc:
         code = exc.code
-    if required and not guard_started:
+    # Only a claimed success needs the witness: a CLI that failed by itself keeps its own code and message.
+    succeeded = code is None or code == 0
+    if required and not guard_started and succeeded:
         print(f"mqo_run: {GUARD_NOT_STARTED} (the engine ended with exit code {code})", file=sys.stderr, flush=True)
         return EXIT_ENGINE_CHANGED
     raise SystemExit(code)

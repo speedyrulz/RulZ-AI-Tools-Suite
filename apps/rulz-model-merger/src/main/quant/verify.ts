@@ -4,6 +4,7 @@
 import { MEASURE_MAX_PROMPTS, VERIFY_MAX_SEEDS, type QuantRecord, type QuantVerifyModelStats, type QuantVerifyRequest, type QuantVerifyResult, type QuantVerifySample } from '@shared/quant'
 import type { OwnServerSettings } from '@shared/types'
 import { bashPath } from '../server/scripts'
+import { namePartProblem } from '../win/paths'
 import { shellQuote } from '../server/wsl'
 import { baseName, effectiveMaxRamGb, type MeasureJobParts } from './measure'
 import { isRunDir, pythonExpr, START_TIME_OF } from './scripts'
@@ -61,7 +62,8 @@ export function safeOutputName(name: unknown): name is string {
 
 /** The link name must also not be a name the engine writes itself in the run folder (an all-<format> reference). */
 export function safeLinkName(name: unknown): name is string {
-  return safeOutputName(name) && !/_mqo_all_[a-z0-9_]+\.safetensors$/.test(name)
+  // namePartProblem: also no Windows device name (con.safetensors, nul.safetensors, com1.x.safetensors ...).
+  return safeOutputName(name) && !/_mqo_all_[a-z0-9_]+\.safetensors$/.test(name) && namePartProblem(name) === null
 }
 
 export interface SidecarFacts {

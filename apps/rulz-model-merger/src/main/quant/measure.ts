@@ -10,6 +10,7 @@ import {
 } from '@shared/quant'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
 import { bashPath } from '../server/scripts'
+import { namePartProblem } from '../win/paths'
 import { shellQuote } from '../server/wsl'
 import { pythonExpr, START_TIME_OF } from './scripts'
 import { validateVastRequest, vastJobBlocks } from './vast'
@@ -156,11 +157,15 @@ export function workflowFiles(nodes: Nodes, skipId: string): { files: WorkflowFi
   return { files: [...files.values()], unknown: [...unknown] }
 }
 
-/** A name a workflow may use: relative, no "..", no drive or absolute path, no control characters. */
+/**
+ * A name a workflow may use: relative, no "..", no drive or absolute path, no control characters, and every part a name
+ * Windows can hold (no device name such as NUL or COM1 with any extension, no ":" alternate stream, no trailing dot or
+ * space).
+ */
 export function safeModelName(name: string): boolean {
   const n = name.replace(/\\/g, '/')
   if (n === '' || n.startsWith('/') || /^[A-Za-z]:/.test(n) || n.includes('\0') || /[\r\n]/.test(n)) return false
-  return n.split('/').every((p) => p !== '' && p !== '.' && p !== '..')
+  return n.split('/').every((p) => p !== '' && p !== '.' && p !== '..' && namePartProblem(p) === null)
 }
 
 export function baseName(name: string): string {

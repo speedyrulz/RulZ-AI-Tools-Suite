@@ -12,7 +12,9 @@ import {
   type QuantReportMeta
 } from '@shared/quant'
 import type { GpuInfo } from '@shared/types'
-import type { QuantOptimizerApi, QuantReportsApi } from '../src/main/quant/service'
+import { createServer, type AddressInfo } from 'node:net'
+import { safeModelName } from '../src/main/quant/measure'
+import { askComfyServerStats, type QuantOptimizerApi, type QuantReportsApi } from '../src/main/quant/service'
 import { GUARD_MISSING_MESSAGE } from '../src/main/quant/winEngine'
 import { pythonOf } from '../src/main/server/launch'
 import { ENGINE_GUARD, GPUS, GUARD, HELPERS, SHA, engineRun, putLpips, setupWin, tick, until, type WinFake } from './quant-win-fakes'
@@ -316,14 +318,24 @@ describe('checkMeasure', () => {
     expect(f.svc.measureJobs()).toHaveLength(0)
     f.serverStats = { gpuIndexes: [1] }
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
+    // null: nothing listens on 8188 (the connection was refused), so there is no server to share the card with.
     f.serverStats = null
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
-    // A server that cannot be asked is no reason to refuse.
+    // Old: a server that throws was no reason to refuse. Now a throw means the server is there but its card is unknown
+    // (a timeout, a reply that is not OK or not ComfyUI's): a GPU run is blocked.
+    const unknown = 'Your ComfyUI server on port 8188 did not answer in time, so the card it uses is unknown. Try again, or choose another card or the CPU.'
     const d = (f.svc as unknown as { d: { comfyServerStats: () => Promise<unknown> } }).d
     d.comfyServerStats = async () => {
-      throw new Error('ECONNREFUSED')
+      throw new Error('The operation was aborted due to timeout')
     }
-    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
+    const blocked = await f.svc.checkMeasure(mreq())
+    expect(codes(blocked)).toEqual(['block:gpu-comfy-server'])
+    expect(blocked.issues[0].message).toBe(unknown)
+    await expect(f.svc.startMeasure(mreq())).rejects.toThrow(unknown)
+    expect(engineRun(f, 'run')).toBeNull()
+    expect(existsSync(f.runDir)).toBe(false)
+    // ... and a CPU run is not asked, so it goes on.
+    expect(codes(await f.svc.checkMeasure(mreq({ device: { kind: 'cpu' } })))).toEqual(['confirm:cpu-slow'])
     // The CPU does not ask the server at all.
     let asked = 0
     d.comfyServerStats = async () => {
@@ -711,5 +723,61 @@ describe('reports and mixes', () => {
   it('the page cannot start a build with format mix through quant:start', async () => {
     const f = setup()
     await expect(f.svc.start({ source: 'x.safetensors', format: 'mix', outputName: 'o' })).rejects.toThrow(/int8_convrot or nvfp4/)
+  })
+})
+
+describe('askComfyServerStats: only a refused connection means no server (fix round item 1)', () => {
+  const ok = (body: unknown, status = 200): typeof fetch =>
+    (async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })) as unknown as typeof fetch
+  const stats = { system: { argv: ['main.py'] }, devices: [{ name: 'cuda:0 NVIDIA GeForce RTX 3090 : cudaMallocAsync' }] }
+
+  it('a ComfyUI reply gives the cards it uses', async () => {
+    expect(await askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: ok(stats) })).toEqual({ gpuIndexes: [1] })
+  })
+
+  it('a refused connection (as undici reports it, also as an AggregateError) is null', async () => {
+    const refused = (err: unknown): typeof fetch => (async () => {
+      throw err
+    }) as unknown as typeof fetch
+    const one = new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8188'), { code: 'ECONNREFUSED' }) })
+    const both = new TypeError('fetch failed', {
+      cause: Object.assign(new AggregateError([Object.assign(new Error('a'), { code: 'ECONNREFUSED' }), Object.assign(new Error('b'), { code: 'ECONNREFUSED' })]), { code: undefined })
+    })
+    expect(await askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: refused(one) })).toBeNull()
+    expect(await askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: refused(both) })).toBeNull()
+  })
+
+  it('a real port with nothing listening is refused, so null (a free local port, never 8188)', async () => {
+    const srv = createServer()
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()))
+    const port = (srv.address() as AddressInfo).port
+    await new Promise<void>((r) => srv.close(() => r()))
+    expect(port).not.toBe(8188)
+    // At the app's own timeout (1500 ms): a refused loopback connect was measured at 1-24 ms here.
+    expect(await askComfyServerStats(`http://127.0.0.1:${port}`, GPUS)).toBeNull()
+  })
+
+  it('a timeout, a reply that is not OK, not JSON or not ComfyUI throws (the card is unknown)', async () => {
+    const hang = (async (_u: unknown, init?: RequestInit) =>
+      new Promise((_r, reject) => init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))))) as unknown as typeof fetch
+    await expect(askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: hang, timeoutMs: 20 })).rejects.toThrow()
+    await expect(askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: ok('busy', 503) })).rejects.toThrow(/HTTP 503/)
+    await expect(askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: ok('<html>') })).rejects.toThrow()
+    await expect(askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: ok({ hello: 1 }) })).rejects.toThrow(/not a ComfyUI reply/)
+    const reset = (async () => {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) })
+    }) as unknown as typeof fetch
+    await expect(askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: reset })).rejects.toThrow()
+  })
+})
+
+describe('safeModelName: names Windows cannot hold (fix round item 7)', () => {
+  it('refuses device names with any extension, ":" streams and a trailing dot or space', () => {
+    for (const bad of ['con.safetensors', 'NUL.safetensors', 'sub/aux.x.safetensors', 'com1.safetensors', 'LPT9.safetensors', 'prn', 'a.safetensors:evil', 'x.safetensors.', 'x.safetensors ', 'dir./x.safetensors', 'dir /x.safetensors']) {
+      expect(safeModelName(bad), bad).toBe(false)
+    }
+    for (const good of ['x.safetensors', 'sub/x.safetensors', 'console.safetensors', 'com10.safetensors', '..x.safetensors', 'my model.safetensors']) {
+      expect(safeModelName(good), good).toBe(true)
+    }
   })
 })

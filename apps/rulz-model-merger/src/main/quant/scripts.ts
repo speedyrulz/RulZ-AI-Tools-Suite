@@ -407,5 +407,6 @@ export function isWinRunDir(p: string, root: string): boolean {
   const r = win32.resolve(root)
   const d = win32.resolve(p)
   if (win32.dirname(d).toLowerCase() !== r.toLowerCase()) return false
-  return isJobId(win32.basename(d)) && d === win32.join(r, win32.basename(d))
+  // Windows paths compare without case (as the folder test above): `C:\Base\quant\q-1` is the folder `c:\base\quant\q-1`.
+  return isJobId(win32.basename(d)) && d.toLowerCase() === win32.join(r, win32.basename(d)).toLowerCase()
 }

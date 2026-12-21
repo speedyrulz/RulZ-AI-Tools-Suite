@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from pathlib import Path
 
@@ -259,6 +260,18 @@ class GuardWitnessTests(unittest.TestCase):
         self.assertEqual(r.returncode, 88, r.stderr)
         self.assertIn("mqo_run: memory guard did not start (the engine ended with exit code 0)", r.stderr)
 
+    def test_a_cli_that_failed_by_itself_keeps_its_code_and_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text("{ not json", encoding="utf-8")
+            r = self.drive(tmp, "", ["run", str(bad)])
+            failed = self.drive(tmp, "cli._start_ram_guard = lambda args: None\ncli.cmd_run = lambda args: 3\n", ["run", self.job(tmp)])
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("mqo: error:", r.stderr)
+        self.assertNotIn("memory guard did not start", r.stderr)
+        self.assertEqual(failed.returncode, 3, failed.stderr)
+        self.assertNotIn("memory guard did not start", failed.stderr)
+
     def test_a_fake_guard_line_on_stdout_gives_no_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             setup = ("cli._start_ram_guard = lambda args: None\n"
@@ -317,13 +330,25 @@ class ComfyEnvTests(unittest.TestCase):
 
         comfy_env.setup = original
         name = os.environ.get("FAKE_GPU_NAME")
+        uuid = os.environ.get("FAKE_GPU_UUID")
+
+        class FakeUuid:  # torch's uuid object prints as the bare hex form
+            def __str__(self):
+                return uuid
+
+        def props(i):
+            if uuid == "NO_PROPS":
+                raise AttributeError("get_device_properties")
+            return types.SimpleNamespace(name=name) if uuid in (None, "NO_ATTR") else types.SimpleNamespace(name=name, uuid=FakeUuid())
+
         torch = types.ModuleType("torch")
         torch.cuda = types.SimpleNamespace(
             is_available=lambda: name is not None,
             get_device_name=lambda i: name + "  ",
+            get_device_properties=props,
         )
         sys.modules["torch"] = torch
-        mqo_run.install_comfy_env(os.environ.get("RULZ_EXPECT_GPU"), os.environ.get("RULZ_MQO_USER_DIR"))
+        mqo_run.install_comfy_env(os.environ.get("RULZ_EXPECT_GPU"), os.environ.get("RULZ_MQO_USER_DIR"), os.environ.get("RULZ_EXPECT_GPU_UUID"))
         comfy_env.setup("root", %s, extra_args=["--x"])
         print(json.dumps(calls))
     """
@@ -347,6 +372,39 @@ class ComfyEnvTests(unittest.TestCase):
         r = self.drive(RULZ_EXPECT_GPU="  NVIDIA GeForce RTX 5060 Ti ", FAKE_GPU_NAME="NVIDIA GeForce RTX 5060 Ti")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)[0]["device"], "0")
+
+    def test_same_name_other_card_is_told_apart_by_uuid(self):
+        want = "GPU-11111111-2222-3333-4444-555555555555"
+        same = self.drive(RULZ_EXPECT_GPU="RTX 3090", RULZ_EXPECT_GPU_UUID=want, FAKE_GPU_NAME="RTX 3090",
+                          FAKE_GPU_UUID="11111111-2222-3333-4444-555555555555")
+        other = self.drive(RULZ_EXPECT_GPU="RTX 3090", RULZ_EXPECT_GPU_UUID=want, FAKE_GPU_NAME="RTX 3090",
+                           FAKE_GPU_UUID="66666666-7777-8888-9999-aaaaaaaaaaaa")
+        self.assertEqual(same.returncode, 0, same.stderr)
+        self.assertNotIn("name only", same.stderr)
+        self.assertEqual(other.returncode, 87, other.stderr)
+        self.assertIn("mqo_run: wrong GPU: expected RTX 3090 (" + want + "), got RTX 3090 (GPU-66666666-7777-8888-9999-aaaaaaaaaaaa)", other.stderr)
+        self.assertEqual(other.stdout.strip(), "")
+
+    def test_a_torch_without_uuid_falls_back_to_the_name_and_says_so(self):
+        for fake in ("NO_ATTR", "NO_PROPS", "<torch._C._CUuuid object at 0x1>"):
+            r = self.drive(RULZ_EXPECT_GPU="RTX 3090", RULZ_EXPECT_GPU_UUID="GPU-11111111-2222-3333-4444-555555555555",
+                           FAKE_GPU_NAME="RTX 3090", FAKE_GPU_UUID=fake)
+            self.assertEqual(r.returncode, 0, (fake, r.stderr))
+            self.assertIn("mqo_run: this torch does not report the card's UUID; the GPU was checked by its name only", r.stderr)
+        # the name is still checked
+        r = self.drive(RULZ_EXPECT_GPU="RTX 3090", RULZ_EXPECT_GPU_UUID="GPU-11111111-2222-3333-4444-555555555555",
+                       FAKE_GPU_NAME="RTX 4090", FAKE_GPU_UUID="NO_ATTR")
+        self.assertEqual(r.returncode, 87, r.stderr)
+
+    def test_uuid_key_forms(self):
+        k = "11111111222233334444555555555555"
+        self.assertEqual(mqo_run.uuid_key("GPU-11111111-2222-3333-4444-555555555555"), k)
+        self.assertEqual(mqo_run.uuid_key(" 11111111-2222-3333-4444-555555555555 "), k)
+        self.assertEqual(mqo_run.uuid_key(bytes.fromhex(k)), k)
+        self.assertEqual(mqo_run.uuid_key(types.SimpleNamespace(bytes=bytes.fromhex(k))), k)  # torch's _CUuuid
+        self.assertEqual(mqo_run.uuid_key(types.SimpleNamespace(bytes=list(bytes.fromhex(k)))), k)  # .bytes as ints
+        self.assertIsNone(mqo_run.uuid_key("GPU-xyz"))
+        self.assertIsNone(mqo_run.uuid_key(None))
 
     def test_cpu_run_is_not_checked(self):
         r = self.drive(device="'cpu'", RULZ_EXPECT_GPU="NVIDIA GeForce RTX 5060 Ti", FAKE_GPU_NAME="something else")

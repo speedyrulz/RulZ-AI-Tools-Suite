@@ -109,6 +109,11 @@ describe('sidecar', () => {
     for (const n of ['my model (v2).safetensors', 'model.sha256.json.tmp', 'x.partial']) expect(safeOutputName(n)).toBe(false)
     expect(safeLinkName('x_mqo_all_int8_convrot.safetensors')).toBe(false)
     expect(safeLinkName('x_int8.safetensors')).toBe(true)
+    // Windows device names with any extension are refused (fix round item 7); ':' and a trailing dot or space never pass.
+    for (const bad of ['con.safetensors', 'NUL.safetensors', 'aux.x.safetensors', 'COM1.safetensors', 'lpt9.safetensors', 'prn.safetensors', 'x.safetensors:s', 'x .safetensors.']) {
+      expect(safeLinkName(bad), bad).toBe(false)
+    }
+    for (const good of ['console.safetensors', 'com10.safetensors', 'nul_x.safetensors']) expect(safeLinkName(good), good).toBe(true)
     for (const n of ['', '.x', 'a/b', 'a\\b', 'a\0b', 'a\tb', 'x'.repeat(201), null, 3]) expect(safeOutputName(n)).toBe(false)
   })
   it("names mqo's reference file after the source's stem", () => {

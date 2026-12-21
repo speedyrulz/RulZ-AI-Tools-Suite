@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { totalmem } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -53,7 +53,7 @@ import type {
 } from '@shared/quant'
 import type { MixAssignment, MixEstimate } from '@shared/quantOptimizer'
 import * as realOptimizer from '@shared/quantOptimizer'
-import { probeServer } from '../comfy/client'
+import { matchGpuIndexes, parseSystemStats } from '../comfy/parse'
 import { minKnown } from '../extract/scripts'
 import { buildMeasureWorkflow, inspectTemplate } from '../grid/template'
 import {
@@ -195,6 +195,7 @@ import {
   engineQuickFailure,
   engineSpec,
   gpuDevice,
+  parseGpuUuids,
   runEngine,
   sha256File,
   verifyEngineFiles,
@@ -215,6 +216,12 @@ export interface MachineLists {
 }
 
 /** What a short Python call (the probe) printed. `code` is null when it could not start or ran out of time. */
+export interface PythonRunOptions {
+  cwd?: string
+  env: NodeJS.ProcessEnv
+  timeoutMs: number
+}
+
 export interface PythonResult {
   code: number | null
   stdout: string
@@ -246,7 +253,10 @@ export interface QuantServiceDeps {
   verifyEngine?: (engineDir: string, manifest: EngineManifest, helpersDir: string) => Promise<void>
   /** sha256 of a file (default: read in Node; stops when the signal fires). */
   hashFile?: (path: string, signal?: AbortSignal) => Promise<string>
-  /** Runs `python <args>` hidden and waits (the probe). */
+  /**
+   * Runs `python <args>` hidden and waits (the probe, the reuse check). Default: through the process host (a job object),
+   * tracked so a cancel and dispose() stop it and dispose() waits for it.
+   */
   runPython?: (python: string, args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<PythonResult>
   moveFile?: typeof moveWin
   /** Free bytes of the drive holding a folder. */
@@ -261,7 +271,9 @@ export interface QuantServiceDeps {
   linkFile?: (existing: string, newPath: string) => Promise<void>
   /**
    * What the ComfyUI server on 127.0.0.1:8188 reports (GET /system_stats, short timeout): the indexes of the cards it
-   * uses, matched by name. null when nothing answers. Default: probeServer. A GPU run on such a card is refused.
+   * uses, matched by name. null only when nothing listens there (connection refused); throws when the server is there
+   * but its card is unknown (timeout, a reply that is not OK or not ComfyUI's). Default: askComfyServerStats. A GPU run
+   * on such a card, or while the card is unknown, is refused.
    */
   comfyServerStats?: (gpus: GpuInfo[]) => Promise<{ gpuIndexes: number[] } | null>
   /** The folder the app installs lpips into (lpipsDirOf(userData)); verifications put it at the end of PYTHONPATH. */
@@ -301,6 +313,11 @@ export interface QuantServiceDeps {
   listGpus?: () => Promise<GpuInfo[]>
   /** Compute capability per GPU index; missing = unknown. */
   computeCaps?: () => Promise<Record<number, number>>
+  /**
+   * The UUID of each NVIDIA card by index (`nvidia-smi --query-gpu=index,uuid`, read-only; default: that query, {} when
+   * it fails). A GPU run passes the chosen card's UUID to the wrapper, which tells two cards of the same model apart.
+   */
+  gpuUuids?: () => Promise<Record<number, string>>
   /** Index of the GPU the app's own ComfyUI server is starting or running on, or null. */
   ownServerGpu?: () => number | null
   /** Reads a Windows file as text; throws a plain Error when it is too large or unreadable. */
@@ -459,9 +476,52 @@ const LPIPS_JOB_ID = 'lpips-install'
 /** The ComfyUI server a GPU run must not share a card with. */
 const COMFY_SERVER_URL = 'http://127.0.0.1:8188'
 const COMFY_SERVER_SAME_CARD = 'Your ComfyUI server on port 8188 uses this card. Choose another card or the CPU.'
+const COMFY_SERVER_UNKNOWN =
+  'Your ComfyUI server on port 8188 did not answer in time, so the card it uses is unknown. Try again, or choose another card or the CPU.'
+
+/** True when a fetch failed because nothing listens on the port (ECONNREFUSED, also inside undici's cause or an AggregateError). */
+function connectionRefused(e: unknown, depth = 0): boolean {
+  if (!e || typeof e !== 'object' || depth > 4) return false
+  const x = e as { code?: unknown; cause?: unknown; errors?: unknown }
+  if (x.code === 'ECONNREFUSED') return true
+  if (Array.isArray(x.errors) && x.errors.length > 0 && x.errors.every((y) => connectionRefused(y, depth + 1))) return true
+  return connectionRefused(x.cause, depth + 1)
+}
+
+/**
+ * What the ComfyUI server at `url` reports (GET /system_stats): the indexes of the cards it uses. null ONLY when nothing
+ * listens on the port (the connection was refused). Throws for everything else that leaves the card unknown: a timeout,
+ * a reply that is not OK, a reply that is not ComfyUI's system_stats.
+ */
+export async function askComfyServerStats(
+  url: string,
+  gpus: GpuInfo[],
+  opts: { fetch?: typeof fetch; timeoutMs?: number } = {}
+): Promise<{ gpuIndexes: number[] } | null> {
+  const f = opts.fetch ?? ((input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init))
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 1500)
+  let raw: unknown
+  try {
+    let res: Response
+    try {
+      res = await f(`${url.replace(/\/+$/, '')}/system_stats`, { signal: ctrl.signal })
+    } catch (e) {
+      if (connectionRefused(e)) return null
+      throw e
+    }
+    if (!res.ok) throw new Error(`system_stats answered HTTP ${res.status}`)
+    raw = await res.json()
+  } finally {
+    clearTimeout(timer)
+  }
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  if (!r.system || typeof r.system !== 'object' || !Array.isArray(r.devices)) throw new Error('system_stats is not a ComfyUI reply')
+  return { gpuIndexes: matchGpuIndexes(parseSystemStats(raw).devices, gpus) }
+}
 const LPIPS_BUSY = 'lpips is being installed. Wait for it to finish.'
 /** fs.link errors that mean "no hard link here": another drive, or a drive without hard links (FAT, exFAT, some shares). */
-const NO_HARD_LINK = new Set(['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'UNKNOWN', 'EINVAL'])
+const NO_HARD_LINK = new Set(['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'UNKNOWN', 'EINVAL', 'EISDIR'])
 
 interface Proc {
   pid: number | null
@@ -567,7 +627,20 @@ interface VerifyLink {
   path: string
   dev: bigint
   ino: bigint
+  /** The quantized file's own path (realpath: a symbolic link or junction to it resolved), another name of the same file. */
+  target?: string
+  /** The file was read-only when it was linked (the attribute is the file's, so all its names share it). */
+  readOnly?: boolean
 }
+
+/** A file mqo left under the link's name in the run folder: not the quantized file (another file id). */
+interface LinkLeftover {
+  path: string
+  bytes: number
+}
+
+const leftoverNote = (l: LinkLeftover): string =>
+  `The engine left a new file under the link's name: ${l.path} (${l.bytes} bytes). It is not the quantized file; Delete files removes it.`
 
 /** The same file (volume serial and file id from a bigint stat); never decided by name. */
 async function sameFile(path: string, id: { dev: bigint; ino: bigint }): Promise<boolean> {
@@ -592,19 +665,20 @@ async function isComfyFolder(dir: string): Promise<boolean> {
   return (await stat(win32.join(dir, 'comfy')).catch(() => null))?.isDirectory() ?? false
 }
 
-/** Runs `python <args>` hidden and waits, at most `timeoutMs`. Never throws. */
-const defaultRunPython: NonNullable<QuantServiceDeps['runPython']> = (python, args, opts) =>
+/** The UUID of each NVIDIA card by index, read with nvidia-smi (no work on the GPU); {} when it cannot be read. */
+const defaultGpuUuids = (): Promise<Record<number, string>> =>
   new Promise((resolve) => {
-    execFile(python, args, { cwd: opts.cwd, env: opts.env, windowsHide: true, timeout: opts.timeoutMs, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
-      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? ((err as { code: number }).code as number) : null) : 0
-      resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') || (err && code === null ? err.message : '') })
+    execFile('nvidia-smi.exe', ['--query-gpu=index,uuid', '--format=csv,noheader'], { windowsHide: true, timeout: 10000 }, (err, stdout) => {
+      resolve(err ? {} : parseGpuUuids(String(stdout ?? '')))
     })
   })
 
 /** A relative name below `dir` with "/" separators (as ComfyUI lists models), or null when `p` is not inside it. */
-function relName(dir: string, p: string): string | null {
+export function relName(dir: string, p: string): string | null {
   const rel = win32.relative(dir, p)
-  return rel && !rel.startsWith('..') && !win32.isAbsolute(rel) ? rel.split('\\').join('/') : null
+  // Only a ".." part leads out: "..x.safetensors" is a name inside the folder.
+  const out = rel === '..' || rel.startsWith('..\\') || rel.startsWith('../')
+  return rel && !out && !win32.isAbsolute(rel) ? rel.split('\\').join('/') : null
 }
 
 export class QuantService extends EventEmitter {
@@ -765,6 +839,39 @@ export class QuantService extends EventEmitter {
     return p
   }
 
+  /** Short Python children that are no job's process (the probe, `mqo inspect`, the reuse check), for dispose(). */
+  private readonly side = new Set<{ state: ChildState; done: Promise<void> }>()
+
+  /** Runs `work` (one process with `state`) tracked; after dispose() it starts nothing (the state is cancelled first). */
+  private async tracked<T>(state: ChildState, work: () => Promise<T>): Promise<T> {
+    if (this.disposed) state.cancelled = true
+    const p = work()
+    const entry = { state, done: p.then(() => undefined, () => undefined) }
+    this.side.add(entry)
+    try {
+      return await p
+    } finally {
+      this.side.delete(entry)
+    }
+  }
+
+  /**
+   * Runs `python <args>` through the process host (hidden, in a job object, so its whole tree ends with a stop), tracked
+   * for dispose(); `state` lets a run's cancel stop it too. Never throws: a run that did not end or answer has code null.
+   */
+  private async hostedPython(python: string, args: string[], o: PythonRunOptions, state: ChildState = { proc: null, cancelled: false }): Promise<PythonResult> {
+    return this.tracked(state, async () => {
+      try {
+        const r = await runEngine(state, this.winCtx(), { python, args, cwd: o.cwd, env: o.env }, { command: 'python', timeoutMs: o.timeoutMs })
+        if (r.lost) return { code: null, stdout: r.stdout, stderr: 'The process did not end when it was stopped.' }
+        if (r.timedOut) return { code: null, stdout: r.stdout, stderr: 'It did not answer in time.' }
+        return { code: r.code, stdout: r.stdout, stderr: r.lines.join('\n') }
+      } catch (e) {
+        return { code: null, stdout: '', stderr: (e as Error).message }
+      }
+    })
+  }
+
   private winCtx(): ChildContext {
     return { helpersDir: this.helpersDir(), killMs: this.d.killMs ?? 5000, start: this.d.start }
   }
@@ -834,7 +941,7 @@ export class QuantService extends EventEmitter {
     }
     const comfy = comfyDirOf(s)
     const comfyDir = await isComfyFolder(comfy)
-    const run = this.d.runPython ?? defaultRunPython
+    const run = this.d.runPython ?? ((py: string, args: string[], o: PythonRunOptions) => this.hostedPython(py, args, o))
     const py = await run(pythonOf(s), ['-c', WIN_PROBE_PY], {
       cwd: comfyDir ? comfy : undefined,
       env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }),
@@ -860,7 +967,9 @@ export class QuantService extends EventEmitter {
       comfyDir,
       gpus,
       freeDiskBytes: await this.diskFree(modelsAbs, s),
-      freeRamBytes: this.memoryFree()
+      freeRamBytes: this.memoryFree(),
+      // Verify uses lpips from the app's own folder, not ComfyUI's Python.
+      lpips: await this.lpipsVersion()
     })
   }
 
@@ -918,8 +1027,11 @@ export class QuantService extends EventEmitter {
     let error: string | null = null
     try {
       const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: root, args: ['inspect', file, '--json'], device: { kind: 'cpu' } })
-      const r = await runEngine({ proc: null, cancelled: false }, this.winCtx(), spec, { command: 'inspect', timeoutMs: 180000 })
-      if (r.lost) error = 'The engine did not end after its check, so the file was not checked.'
+      // Tracked: dispose() stops it and waits for it (it is no job's process).
+      const state: ChildState = { proc: null, cancelled: false }
+      const r = await this.tracked(state, () => runEngine(state, this.winCtx(), spec, { command: 'inspect', timeoutMs: 180000 }))
+      if (state.cancelled && this.disposed) error = 'The app is closing.'
+      else if (r.lost) error = 'The engine did not end after its check, so the file was not checked.'
       else if (r.guardFailure) error = r.guardFailure
       else if (r.timedOut) error = 'The engine did not answer within 3 minutes.'
       else if (r.code === 0) insp = parseInspect(r.stdout)
@@ -1211,16 +1323,18 @@ export class QuantService extends EventEmitter {
 
   /**
    * A GPU run must not share its card with the ComfyUI server on port 8188 (GET /system_stats, short timeout): a block
-   * when that server reports the chosen card. A server that does not answer is no reason to refuse.
+   * when that server reports the chosen card, and a block when it is there but did not tell which card it uses (a
+   * timeout, a reply that is not OK or not ComfyUI's). Only a refused connection (nothing listening) means no server.
+   * A CPU run never asks.
    */
   private async comfyServerIssue(device: { kind?: string; index?: number } | null | undefined, gpus: GpuInfo[]): Promise<QuantMeasureIssue | null> {
     if (device?.kind !== 'gpu' || typeof device.index !== 'number') return null
-    const ask = this.d.comfyServerStats ?? ((g: GpuInfo[]) => probeServer(COMFY_SERVER_URL, g, { timeoutMs: 1500 }))
+    const ask = this.d.comfyServerStats ?? ((g: GpuInfo[]) => askComfyServerStats(COMFY_SERVER_URL, g, { timeoutMs: 1500 }))
     let stats: { gpuIndexes: number[] } | null = null
     try {
       stats = await ask(gpus)
     } catch {
-      stats = null
+      return { level: 'block', code: 'gpu-comfy-server', message: COMFY_SERVER_UNKNOWN }
     }
     return stats?.gpuIndexes.includes(device.index) ? { level: 'block', code: 'gpu-comfy-server', message: COMFY_SERVER_SAME_CARD } : null
   }
@@ -1234,7 +1348,13 @@ export class QuantService extends EventEmitter {
     } catch {
       gpus = []
     }
-    return gpuDevice(device.index as number, gpus)
+    let uuids: Record<number, string> = {}
+    try {
+      uuids = await (this.d.gpuUuids ?? defaultGpuUuids)()
+    } catch {
+      uuids = {}
+    }
+    return gpuDevice(device.index as number, gpus, uuids)
   }
 
   /** A text file of a local run or the models folder, at most `maxBytes` (looked at before it is read). */
@@ -2502,9 +2622,12 @@ export class QuantService extends EventEmitter {
   private async linkTarget(target: string, runDir: string, name: string): Promise<VerifyLink> {
     if (!safeLinkName(name)) throw new Error('The output name in the recipe file is not a plain file name.')
     const path = win32.join(runDir, name)
-    const id = await stat(target, { bigint: true })
+    // A model reached through a symbolic link or junction: link the file itself (a hard link to a symbolic link would be
+    // a second symbolic link, not the file).
+    const real = await realpath(target)
+    const id = await stat(real, { bigint: true })
     try {
-      await (this.d.linkFile ?? link)(target, path)
+      await (this.d.linkFile ?? link)(real, path)
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code ?? ''
       if (NO_HARD_LINK.has(code)) {
@@ -2514,25 +2637,49 @@ export class QuantService extends EventEmitter {
       }
       throw new Error(`The quantized file could not be linked into the run folder: ${(e as Error).message}`)
     }
-    const made = { path, dev: id.dev, ino: id.ino }
+    const made: VerifyLink = { path, dev: id.dev, ino: id.ino, target: real, readOnly: (Number(id.mode) & 0o200) === 0 }
     if (!(await sameFile(path, made))) {
-      // Something else is there under that name: never ours to remove; the run must not use it either.
+      // The run must not use it. The name did not exist before (a link never replaces a name), so the entry there is the
+      // one just made: remove it, so no stray link stays and the run folder can go. Never the target itself.
+      const st = await lstat(path, { bigint: true }).catch(() => null)
+      const isTarget = !!st && st.dev === id.dev && st.ino === id.ino
+      if (st && !st.isDirectory() && !isTarget && win32.resolve(path).toLowerCase() !== win32.resolve(real).toLowerCase()) {
+        await (this.d.unlinkFile ?? unlinkWithRetry)(path).catch(() => undefined)
+      }
       throw new Error('The link in the run folder is not the quantized file, so the verification was not started.')
     }
     return made
   }
 
-  /** Removes a verification's hard link, only when it is still the very file it was made to (identity, never the name). */
-  private async unlinkOwnLink(l: VerifyLink, note: (text: string) => void): Promise<void> {
+  /**
+   * Removes a verification's hard link, only when it is still the very file it was made to (identity, never the name).
+   * When the name holds another plain file now (mqo built the target again and replaced the name), that file is returned
+   * as a leftover with its size; it stays here (Delete files removes it). A read-only quantized file stays read-only:
+   * measured with Node 24 / Electron 44 (libuv 1.52.1), unlinking one name of a read-only file leaves the attribute on
+   * the other names, so this only puts it back if a runtime ever clears it.
+   */
+  private async unlinkOwnLink(l: VerifyLink, note: (text: string) => void): Promise<LinkLeftover | null> {
     if (!(await sameFile(l.path, l))) {
-      if (await lstat(l.path).catch(() => null)) note(`${win32.basename(l.path)} in the run folder is not the quantized file any more, so it was left there.`)
-      return
+      const st = await lstat(l.path).catch(() => null)
+      if (!st) return null
+      note(`${win32.basename(l.path)} in the run folder is not the quantized file any more, so it was left there.`)
+      return st.isFile() && !st.isSymbolicLink() ? { path: l.path, bytes: st.size } : null
     }
     try {
       await (this.d.unlinkFile ?? unlinkWithRetry)(l.path)
     } catch (e) {
       note(`The link ${l.path} could not be removed (${(e as Error).message}). It is a second name of the quantized file, not a copy: delete it by hand.`)
+      return null
     }
+    if (l.readOnly && l.target) {
+      try {
+        const t = await stat(l.target, { bigint: true })
+        if (t.dev === l.dev && t.ino === l.ino && (Number(t.mode) & 0o200) !== 0) await chmod(l.target, 0o444)
+      } catch {
+        // The attribute is the user's; nothing else to do when the file cannot be read.
+      }
+    }
+    return null
   }
 
   async startVerify(req: QuantVerifyRequest): Promise<QuantVerifyJob> {
@@ -2735,9 +2882,18 @@ export class QuantService extends EventEmitter {
     }
     if (linkName && typeof job.request?.target === 'string') {
       try {
-        const target = sourcePathWin(await resolveModelsWin(s), 'diffusion', job.request.target)
+        const target = await realpath(sourcePathWin(await resolveModelsWin(s), 'diffusion', job.request.target))
         const id = await stat(target, { bigint: true })
-        await this.unlinkOwnLink({ path: win32.join(runDir, linkName), dev: id.dev, ino: id.ino }, () => undefined)
+        const l: VerifyLink = { path: win32.join(runDir, linkName), dev: id.dev, ino: id.ino, target, readOnly: (Number(id.mode) & 0o200) === 0 }
+        const leftover = await this.unlinkOwnLink(l, () => undefined)
+        if (leftover) {
+          // A file mqo wrote under the link's name: a plain file in this app's own run folder that is NOT the quantized
+          // file (another volume or file id, checked again right before it goes).
+          const st = await lstat(leftover.path, { bigint: true })
+          if (st.isFile() && !st.isSymbolicLink() && !(st.dev === id.dev && st.ino === id.ino) && win32.dirname(leftover.path) === runDir) {
+            await (this.d.unlinkFile ?? unlinkWithRetry)(leftover.path)
+          }
+        }
       } catch {
         // The quantized file is not there to compare with: whatever has that name stays (it may be the only copy).
       }
@@ -2958,6 +3114,22 @@ export class QuantService extends EventEmitter {
   /** Cancels the running quantize or measurement (if any) and waits until it has cleaned up. */
   async dispose(): Promise<void> {
     this.disposed = true
+    // The short children that are no job's process (probe, inspect, reuse check): stopped now, waited for at the end.
+    const side = Promise.all(
+      [...this.side].map(async (x) => {
+        x.state.cancelled = true
+        await stopChild(x.state, this.winCtx())
+        await x.done
+      })
+    )
+    try {
+      await this.disposeActive()
+    } finally {
+      await side
+    }
+  }
+
+  private async disposeActive(): Promise<void> {
     const a = this.active
     if (!a) return
     if (!a.moving) {
@@ -3704,12 +3876,13 @@ export class QuantService extends EventEmitter {
    * Asks the engine (engine/win/verify_reuse.py: mqo's own _up_to_date) whether `mqo verify` will use the linked file as
    * it is. true only on a clear yes; false when the file does not match its recipe; null when it could not be answered.
    */
-  private async reuseCheck(s: OwnServerSettings, runDir: string, linkName: string, modelSha: string): Promise<boolean | null> {
-    const run = this.d.runPython ?? defaultRunPython
+  private async reuseCheck(s: OwnServerSettings, runDir: string, linkName: string, modelSha: string, state: ChildState): Promise<boolean | null> {
+    // The run's own state: a cancel (terminate -> stopChild) stops the check, and a run cancelled before it starts nothing.
+    const run = this.d.runPython ?? ((py: string, args: string[], o: PythonRunOptions) => this.hostedPython(py, args, o, state))
     try {
       const r = await run(pythonOf(s), [win32.join(this.helpersDir(), VERIFY_REUSE), runDir, linkName, modelSha, 'recipe.json'], {
         cwd: runDir,
-        env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', HF_HUB_OFFLINE: '1', RULZ_EXPECT_GPU: undefined }),
+        env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', HF_HUB_OFFLINE: '1', RULZ_EXPECT_GPU: undefined, RULZ_EXPECT_GPU_UUID: undefined }),
         timeoutMs: 180000
       })
       return r.code === 0 ? parseUpToDate(r.stdout) : null
@@ -3760,7 +3933,7 @@ export class QuantService extends EventEmitter {
         throw new Error(`The original model (${facts.source}) is not the file this one was made from: its checksum differs from the one in the recipe file.`)
       }
       // mqo's own check, so a target that does not match its recipe is found before anything is built.
-      const upToDate = await this.reuseCheck(s, runDir, facts.outputName, sha.toLowerCase())
+      const upToDate = await this.reuseCheck(s, runDir, facts.outputName, sha.toLowerCase(), win)
       ensureNotCancelled()
       if (upToDate === false) throw new Error(MISMATCH_MESSAGE)
       // Fail closed: without a clear "up to date" mqo could start building the target again (minutes, GBs), so a check
@@ -3871,7 +4044,11 @@ export class QuantService extends EventEmitter {
     if (!lost) {
       if (job.referenceBytes === null) job.referenceBytes = await this.referenceBytes(runDir, refName)
       const notes: string[] = []
-      if (v.link) await this.unlinkOwnLink(v.link, (t) => notes.push(t))
+      const leftover = v.link ? await this.unlinkOwnLink(v.link, (t) => notes.push(t)) : null
+      if (leftover) {
+        notes.push(leftoverNote(leftover))
+        if (job.status !== 'done') job.error = withNote(job.error ?? '', leftoverNote(leftover)).trim()
+      }
       // A run that did not finish: only mqo's unfinished `.partial` files (a finished reference file stays for re-use).
       if (job.status !== 'done') {
         for (const name of [facts.outputName, refName]) {

@@ -235,8 +235,9 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: Quan
     wsl,
     // These tests drive the rental code itself: rentals are switched on (the app's default is off).
     vastAvailable: true,
-    // Never the real ComfyUI server on port 8188.
+    // Never the real ComfyUI server on port 8188, nor the real nvidia-smi.
     comfyServerStats: async () => null,
+    gpuUuids: async () => ({}),
     machineLists: () => f.machineLists ?? { ignored: [], favorites: [], error: null },
     settings: () => ({ ...DEFAULT_SETTINGS.ownServer, ...(f.distroSeq ? { distro: f.distroSeq() } : {}), comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
     appVersion: '9.9.9',

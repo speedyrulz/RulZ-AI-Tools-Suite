@@ -15,6 +15,7 @@ import {
   engineQuickFailure,
   engineSpec,
   gpuDevice,
+  parseGpuUuids,
   runEngine,
   sha256File,
   verifyEngineFiles
@@ -63,6 +64,19 @@ describe('engineSpec: what every engine run starts', () => {
     expect(spec.env?.RULZ_MQO_USER_DIR).toBe('C:\\base\\quant\\q-1\\comfy-user')
     // mqo picks the card by index itself; an inherited value is not passed on.
     expect(spec.env).not.toHaveProperty('CUDA_VISIBLE_DEVICES')
+  })
+
+  it('a GPU run also passes the card UUID nvidia-smi gave (cards of one model share a name); none without one, none on the CPU', () => {
+    const uuids = parseGpuUuids('0, GPU-11111111-2222-3333-4444-555555555555\r\n1, GPU-66666666-7777-8888-9999-AAAAAAAAAAAA\r\nbad line\r\n')
+    expect(uuids).toEqual({ 0: 'GPU-11111111-2222-3333-4444-555555555555', 1: 'GPU-66666666-7777-8888-9999-AAAAAAAAAAAA' })
+    const two = [GPUS[1], { ...GPUS[1], index: 0 }]
+    const spec = engineSpec(settings, { helpersDir: 'C:\\h', cwd: JOB, args: ['run'], device: gpuDevice(1, two, uuids) }, { RULZ_EXPECT_GPU_UUID: 'GPU-inherited' })
+    expect(spec.env?.RULZ_EXPECT_GPU).toBe('NVIDIA GeForce RTX 3090')
+    expect(spec.env?.RULZ_EXPECT_GPU_UUID).toBe('GPU-66666666-7777-8888-9999-AAAAAAAAAAAA')
+    const noUuid = engineSpec(settings, { helpersDir: 'C:\\h', cwd: JOB, args: ['run'], device: gpuDevice(1, two) }, { rulz_expect_gpu_uuid: 'GPU-inherited' })
+    expect(Object.keys(noUuid.env ?? {}).filter((k) => k.toUpperCase() === 'RULZ_EXPECT_GPU_UUID')).toEqual([])
+    const cpu = engineSpec(settings, { helpersDir: 'C:\\h', cwd: JOB, args: ['run'], device: { kind: 'cpu' } }, { RULZ_EXPECT_GPU_UUID: 'GPU-inherited' })
+    expect(Object.keys(cpu.env ?? {}).filter((k) => k.toUpperCase() === 'RULZ_EXPECT_GPU_UUID')).toEqual([])
   })
 
   it('refuses a GPU that is not in the list, or has no name (fails closed)', () => {

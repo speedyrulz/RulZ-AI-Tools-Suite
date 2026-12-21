@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, win32 } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -7,7 +7,7 @@ import { DEFAULT_MEASURE, DEFAULT_VERIFY, type QuantRecord, type QuantVerifyJob,
 import { QuantService, type QuantServiceDeps } from '../src/main/quant/service'
 import { pythonOf } from '../src/main/server/launch'
 import { ENGINE_GUARD, GUARD, HELPERS, SHA, engineRun, manifest, putLpips, setupWin, tick, until, type WinFake } from './quant-win-fakes'
-import type { FakeHosted } from './fixtures/fakeHosted'
+import { CTRL_C_EXIT, type FakeHosted } from './fixtures/fakeHosted'
 
 // Verifying on Windows: the quantized file is hard-linked into the run folder, the engine (mqo_run.py through the process
 // host, nothing started for real) renders, and the results are stored. The user's model files are only ever read.
@@ -332,6 +332,8 @@ describe('startVerify', () => {
     expect(m.spec.cwd).toBe(f.runDir)
     expect(m.spec.env?.CUDA_VISIBLE_DEVICES).toBeUndefined()
     expect(m.spec.env?.RULZ_EXPECT_GPU).toBe('NVIDIA GeForce RTX 5090')
+    // The card's UUID from nvidia-smi goes along (two cards of one model have the same name).
+    expect(m.spec.env?.RULZ_EXPECT_GPU_UUID).toBe('GPU-11111111-2222-3333-4444-555555555555')
     // The app's lpips folder comes last on PYTHONPATH (nothing of ComfyUI's is shadowed).
     const pp = (m.spec.env?.PYTHONPATH ?? '').split(';')
     expect(pp[pp.length - 1]).toBe(f.lpipsDir)
@@ -406,7 +408,8 @@ describe('startVerify', () => {
   })
 
   it('refuses a target on another drive than the run folder (no hard link), leaving nothing behind', async () => {
-    for (const code of ['EXDEV', 'EPERM']) {
+    // EISDIR: what fs.link gives on FAT/exFAT (as merge/modelFiles.ts treats it).
+    for (const code of ['EXDEV', 'EPERM', 'EISDIR']) {
       const f = setup()
       f.linkError = Object.assign(new Error(`${code}: cannot link`), { code })
       await expect(f.svc.startVerify(vreq())).rejects.toThrow(/another drive than the base folder, or its drive does not support hard links/)
@@ -597,7 +600,7 @@ describe("the user's model files are never changed", () => {
     expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
   })
 
-  it('a link name that holds another file at the end (mqo replaced it) is never deleted', async () => {
+  it('a link name that holds another file at the end (mqo replaced it) is reported as a leftover; Delete files removes only it', async () => {
     const f = setup()
     const before = both(f)
     const m = await toMqo(f)
@@ -609,11 +612,89 @@ describe("the user's model files are never changed", () => {
     await until(() => lastV(f).status === 'error', 'end')
     expect(readFileSync(runFile(f, OUT_NAME), 'utf8')).toBe('rebuilt')
     expect(f.svc.log('q-test-1')).toContain(`${OUT_NAME} in the run folder is not the quantized file any more, so it was left there.`)
+    // The job's message names the leftover with its path and size.
+    const note = `The engine left a new file under the link's name: ${runFile(f, OUT_NAME)} (7 bytes). It is not the quantized file; Delete files removes it.`
+    expect(lastV(f).error).toBe(`The target was built again instead of reused; its recipe no longer matches the file. ${note}`)
     expect(both(f)).toEqual(before)
-    // deleteVerifyFiles leaves it too.
+    // Old: deleteVerifyFiles left it too. Now it deletes that file (another file id than the quantized file), and only it.
     await f.svc.deleteVerifyFiles('q-test-1')
-    expect(readFileSync(runFile(f, OUT_NAME), 'utf8')).toBe('rebuilt')
+    expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
     expect(both(f)).toEqual(before)
+  })
+
+  it('a read-only quantized file stays read-only after a verification, a cancel and Delete files', async () => {
+    const readOnly = (p: string): boolean => (statSync(p).mode & 0o200) === 0
+    const f = setup()
+    chmodSync(f.target, 0o444)
+    try {
+      const m = await toMqo(f)
+      expect(isLinkToTarget(f)).toBe(true)
+      finishVerify(f, m)
+      await until(() => lastV(f).status === 'done', 'done')
+      expect(readOnly(f.target)).toBe(true)
+      await f.svc.deleteVerifyFiles('q-test-1')
+      expect(readOnly(f.target)).toBe(true)
+    } finally {
+      chmodSync(f.target, 0o666)
+    }
+    const g = setup()
+    chmodSync(g.target, 0o444)
+    try {
+      const m = await toMqo(g)
+      m.err(`${GUARD}\n[mqo] verify bf16 seed=11\n`)
+      await tick()
+      g.svc.cancelVerify('q-test-1')
+      await until(() => lastV(g).status === 'cancelled', 'cancelled')
+      expect(existsSync(runFile(g, OUT_NAME))).toBe(false)
+      expect(readOnly(g.target)).toBe(true)
+    } finally {
+      chmodSync(g.target, 0o666)
+    }
+    // A runtime that cleared the attribute while unlinking (not what Node 24 / Electron 44 do): it is put back.
+    const h = setup({
+      unlinkFile: async (p) => {
+        chmodSync(p, 0o666)
+        unlinkSync(p)
+      }
+    })
+    chmodSync(h.target, 0o444)
+    try {
+      const m = await toMqo(h)
+      finishVerify(h, m)
+      await until(() => lastV(h).status === 'done', 'done')
+      expect(existsSync(runFile(h, OUT_NAME))).toBe(false)
+      expect(readOnly(h.target)).toBe(true)
+    } finally {
+      chmodSync(h.target, 0o666)
+    }
+  })
+
+  it('links the file itself when the model is reached through a junction (realpath)', async () => {
+    const f = setup()
+    const via = win32.join(f.models, 'diffusion_models', 'via')
+    symlinkSync(win32.dirname(f.target), via, 'junction')
+    const m = await toMqo(f, vreq({ target: 'via/x_int8.safetensors' }))
+    expect(f.links).toEqual([{ from: f.target, to: runFile(f, OUT_NAME) }])
+    expect(isLinkToTarget(f)).toBe(true)
+    finishVerify(f, m)
+    await until(() => lastV(f).status === 'done', 'done')
+    expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
+  })
+
+  it('a link whose identity check fails is removed again, so no stray name or run folder stays', async () => {
+    const f = setup({
+      // A link that is not the file (as a hard link to a symbolic link would be): another file under the name.
+      linkFile: async (_from, to) => {
+        await writeFile(to, 'not the quantized file')
+      }
+    })
+    const before = fingerprint(f.target)
+    await expect(f.svc.startVerify(vreq())).rejects.toThrow('The link in the run folder is not the quantized file, so the verification was not started.')
+    expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
+    expect(existsSync(f.runDir)).toBe(false)
+    expect(fingerprint(f.target)).toEqual(before)
+    expect(f.host.runs).toHaveLength(0)
+    expect(f.svc.isBusy()).toBe(false)
   })
 })
 
@@ -702,7 +783,7 @@ describe('stored verifications', () => {
     expect(f.wslScripts).toEqual([])
   })
 
-  it('deleteVerifyFiles refuses a reference file that is a link, and keeps a link name that is not the quantized file', async () => {
+  it('deleteVerifyFiles refuses a reference file that is a link; a plain file under the link name that is not the quantized file goes, a folder or a possible only copy stays', async () => {
     const f = setup()
     await finished(f)
     rmSync(runFile(f, REF_NAME))
@@ -719,9 +800,22 @@ describe('stored verifications', () => {
       expect(readFileSync(elsewhere, 'utf8')).toBe('keep')
       rmSync(runFile(f, REF_NAME))
     }
+    // Old: a plain file under the link name that is not the quantized file was kept. Now it is deleted (it is in this
+    // app's run folder and has another file id than the quantized file); the quantized file stays.
     writeFileSync(runFile(f, OUT_NAME), 'another file')
     await f.svc.deleteVerifyFiles('q-test-1')
-    expect(readFileSync(runFile(f, OUT_NAME), 'utf8')).toBe('another file')
+    expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
+    expect(existsSync(f.target)).toBe(true)
+    // A folder under that name is never removed; and with the quantized file gone, whatever has the name stays (it may
+    // be the only copy).
+    mkdirSync(runFile(f, OUT_NAME))
+    await f.svc.deleteVerifyFiles('q-test-1')
+    expect(existsSync(runFile(f, OUT_NAME))).toBe(true)
+    rmSync(runFile(f, OUT_NAME), { recursive: true })
+    writeFileSync(runFile(f, OUT_NAME), 'only copy')
+    renameSync(f.target, `${f.target}.moved`)
+    await f.svc.deleteVerifyFiles('q-test-1')
+    expect(readFileSync(runFile(f, OUT_NAME), 'utf8')).toBe('only copy')
   })
 
   it('deleteVerifyFiles on a stored run of an earlier session works from job.json and announces nothing', async () => {
@@ -896,3 +990,59 @@ async function toMqoStarted(f: Fake): Promise<FakeHosted> {
   await until(() => engineRun(f, 'verify') !== null, 'mqo verify')
   return engineRun(f, 'verify')!
 }
+
+describe('the reuse check runs through the process host (fix round item 8)', () => {
+  const hostedReuse = (f: Fake): FakeHosted | null => f.host.runs.find((r) => /verify_reuse\.py$/i.test(r.spec.target[1] ?? '')) ?? null
+  const useHost = (f: Fake): void => {
+    ;(f.svc as unknown as { d: QuantServiceDeps }).d.runPython = undefined
+  }
+
+  it('a clear yes from the hosted check goes on to mqo verify', async () => {
+    const f = setup()
+    useHost(f)
+    await f.svc.startVerify(vreq())
+    await until(() => hostedReuse(f) !== null, 'reuse check')
+    const r = hostedReuse(f)!
+    expect(r.spec.target).toEqual([pythonOf(f.tree.settings), win32.join(HELPERS, 'verify_reuse.py'), f.runDir, OUT_NAME, SHA, 'recipe.json'])
+    expect(r.spec.env?.CUDA_VISIBLE_DEVICES).toBe('-1')
+    r.say('RULZ_UPTODATE=1\n')
+    r.exit(0)
+    await until(() => engineRun(f, 'verify') !== null, 'mqo verify')
+    finishVerify(f, engineRun(f, 'verify')!)
+    await until(() => lastV(f).status === 'done', 'done')
+  })
+
+  it('cancel stops a running reuse check; mqo verify never starts and the link goes', async () => {
+    const f = setup()
+    useHost(f)
+    await f.svc.startVerify(vreq())
+    await until(() => hostedReuse(f) !== null, 'reuse check')
+    const r = hostedReuse(f)!
+    f.svc.cancelVerify('q-test-1')
+    await until(() => lastV(f).status === 'cancelled', 'cancelled')
+    expect(r.stops).toHaveLength(1)
+    expect(r.hasExited()).toBe(true)
+    expect(engineRun(f, 'verify')).toBeNull()
+    expect(existsSync(runFile(f, OUT_NAME))).toBe(false)
+    expect(existsSync(f.target)).toBe(true)
+  })
+
+  it('dispose() during the reuse check stops it and waits for it', async () => {
+    const f = setup()
+    useHost(f)
+    await f.svc.startVerify(vreq())
+    await until(() => hostedReuse(f) !== null, 'reuse check')
+    const r = hostedReuse(f)!
+    r.onStop = (x) =>
+      new Promise((resolve) =>
+        setTimeout(() => {
+          x.exit(CTRL_C_EXIT)
+          resolve({ exited: true, step: 'ctrl-c' })
+        }, 30)
+      )
+    await f.svc.dispose()
+    expect(r.stops.length).toBeGreaterThanOrEqual(1)
+    expect(r.hasExited()).toBe(true)
+    expect(engineRun(f, 'verify')).toBeNull()
+  })
+})

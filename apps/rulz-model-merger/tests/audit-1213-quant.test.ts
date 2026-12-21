@@ -175,6 +175,8 @@ function setup(over: Partial<QuantServiceDeps> = {}): Fake {
     progressMs: 0,
     listGpus: async () => [{ index: 1, name: 'NVIDIA GeForce RTX 5090', busId: '0000:01:00.0', memoryUsedMiB: 500, memoryTotalMiB: 32000, utilizationPct: 0, temperatureC: 40 }],
     computeCaps: async () => ({}),
+    // Never the real nvidia-smi.
+    gpuUuids: async () => ({}),
     ownServerGpu: () => null,
     // Never the real ComfyUI server on port 8188.
     comfyServerStats: async () => null,

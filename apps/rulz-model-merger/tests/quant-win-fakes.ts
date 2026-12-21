@@ -24,6 +24,8 @@ export const GPUS: GpuInfo[] = [
   { index: 0, name: 'NVIDIA GeForce RTX 5090', busId: '00000000:01:00.0', memoryUsedMiB: 0, memoryTotalMiB: 32607, utilizationPct: 0, temperatureC: 40 },
   { index: 1, name: 'NVIDIA GeForce RTX 3090', busId: '00000000:02:00.0', memoryUsedMiB: 0, memoryTotalMiB: 24576, utilizationPct: 0, temperatureC: 40 }
 ]
+/** nvidia-smi's UUIDs of GPUS (index 0 and 1). */
+export const GPU_UUIDS: Record<number, string> = { 0: 'GPU-11111111-2222-3333-4444-555555555555', 1: 'GPU-66666666-7777-8888-9999-aaaaaaaaaaaa' }
 export const PROBE_OUT = 'RULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6\nRULZ_PSUTIL=7.0.0\nRULZ_KITCHEN=\nRULZ_LPIPS=\n'
 
 export const inspectData = (over: Partial<QuantInspect> = {}): QuantInspect => ({
@@ -68,6 +70,8 @@ export interface WinFake {
   /** `mqo inspect`'s answer. */
   inspectJson: string
   inspectCode: number
+  /** Leave `mqo inspect` running (no answer) until the test ends it. */
+  holdInspect: boolean
   /** The checksum: waits for `hashGate` (when set), then throws `hashError` or returns `hash`. */
   hash: string
   hashError: Error | null
@@ -115,6 +119,7 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
     linkError: null,
     inspectJson: JSON.stringify({ ...inspectData(), metadata: { huge: 'x' } }),
     inspectCode: 0,
+    holdInspect: false,
     hash: SHA,
     hashError: null,
     hashGate: null,
@@ -145,7 +150,7 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
     f.host.holdName = f.holdBuildName && spec.target[2] === 'build'
     const h = f.host.start(spec) as unknown as FakeHosted
     f.host.holdName = false
-    if (spec.target.includes('inspect')) {
+    if (spec.target.includes('inspect') && !f.holdInspect) {
       setTimeout(() => {
         if (f.inspectCode === 0) h.say(`${f.inspectJson}\n`)
         else h.err('mqo: error: not a safetensors file\n')
@@ -212,6 +217,7 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
     },
     verifyDir: win32.join(tree.dir, 'verify-store'),
     listGpus: async () => GPUS,
+    gpuUuids: async () => ({ ...GPU_UUIDS }),
     freeSpace: async () => 999999999999,
     freeMemory: () => 64 * 1024 ** 3,
     // 128 GiB: the guard's default limit (89.6 GB) is above the default memory cap of 48 GiB.

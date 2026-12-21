@@ -2,10 +2,11 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_MEASURE, QUANT_VAST_UNAVAILABLE, type QuantKeysStatus, type QuantMeasureRequest, type QuantMix, type QuantReport, type QuantReportMeta } from '@shared/quant'
-import type { QuantOptimizerApi, QuantReportsApi } from '../src/main/quant/service'
+import { relName, type QuantOptimizerApi, type QuantReportsApi, type QuantServiceDeps } from '../src/main/quant/service'
+import { CTRL_C_EXIT, type FakeHosted } from './fixtures/fakeHosted'
 import { MEMORY_GUARD_NOTE } from '../src/main/quant/logic'
 import { pythonOf } from '../src/main/server/launch'
-import { GPUS, HELPERS, SHA, engineRun, finishBuild, lastJob, setupWin, until, type WinFake } from './quant-win-fakes'
+import { GPUS, HELPERS, PROBE_OUT, SHA, engineRun, finishBuild, lastJob, putLpips, setupWin, until, type WinFake } from './quant-win-fakes'
 
 // The Windows parts of the Quantize service besides the quick build (quant-service.test.ts): the probe, the model list,
 // the engine check, the report's source, mix builds, and the refusal of vast.ai rentals.
@@ -136,6 +137,22 @@ describe('probe on Windows', () => {
     expect(f.pythonCalls[0].args[0]).toBe('-c')
     expect(f.pythonCalls[0].args[1]).toContain('import psutil')
     expect(f.pythonCalls[0].env.CUDA_VISIBLE_DEVICES).toBe('-1')
+  })
+
+  it("lpips is read from the app's own folder (what Verify uses), not ComfyUI's Python (item 11)", async () => {
+    const f = setup()
+    const LPIPS_NOTE = 'The lpips package is not installed. Quantizing and measuring do not need it; Verify uses it for its LPIPS score. Install lpips adds it to a folder of this app.'
+    // ComfyUI's Python has lpips, the app folder has not: the warning shows.
+    f.python = { code: 0, stdout: PROBE_OUT.replace('RULZ_LPIPS=\n', 'RULZ_LPIPS=0.1.4\n'), stderr: '' }
+    const none = await f.svc.probe()
+    expect(none.lpips).toBeNull()
+    expect(none.warnings).toContain(LPIPS_NOTE)
+    // The app folder has it, ComfyUI's Python has not: no warning, and its version.
+    f.python = { code: 0, stdout: PROBE_OUT, stderr: '' }
+    putLpips(f, '0.1.5')
+    const there = await f.svc.probe()
+    expect(there.lpips).toBe('0.1.5')
+    expect(there.warnings.join(' ')).not.toMatch(/lpips/)
   })
 
   it('a Python without psutil, a missing ComfyUI folder and a broken engine are problems', async () => {
@@ -285,5 +302,84 @@ describe('vast.ai rentals are refused on Windows', () => {
     const f = setup()
     const check = await f.svc.checkMeasure({ ...vastReq(), target: 'local' } as QuantMeasureRequest)
     expect(check.issues.map((i) => i.code)).not.toContain('vast-unavailable')
+  })
+})
+
+describe('relName: only a ".." part is outside (fix round item 7)', () => {
+  it('keeps names that only start with two dots', () => {
+    const d = 'C:\\m\\diffusion_models'
+    expect(relName(d, 'C:\\m\\diffusion_models\\..x.safetensors')).toBe('..x.safetensors')
+    expect(relName(d, 'C:\\m\\diffusion_models\\sub\\..a.safetensors')).toBe('sub/..a.safetensors')
+    expect(relName(d, 'C:\\m\\x.safetensors')).toBeNull()
+    expect(relName(d, 'C:\\m')).toBeNull()
+    expect(relName(d, 'C:\\other\\x.safetensors')).toBeNull()
+    expect(relName(d, 'D:\\m\\diffusion_models\\x.safetensors')).toBeNull()
+    expect(relName(d, d)).toBeNull()
+  })
+})
+
+describe('children that are no job process are stopped and waited for (fix round item 8)', () => {
+  /** A stop that ends the program only after a moment, so a dispose() that does not wait would return first. */
+  const slowStop = (h: FakeHosted): void => {
+    h.onStop = (x) =>
+      new Promise((resolve) =>
+        setTimeout(() => {
+          x.exit(CTRL_C_EXIT)
+          resolve({ exited: true, step: 'ctrl-c' })
+        }, 30)
+      )
+  }
+
+  it('dispose() stops the mqo inspect of a quantize that is starting, waits for it, and starts no build', async () => {
+    const f = setup()
+    f.holdInspect = true
+    const starting = f.svc.start({ source: 'x.safetensors', format: 'nvfp4', outputName: 'o' }).then(
+      () => null,
+      (e: Error) => e
+    )
+    await until(() => engineRun(f, 'inspect') !== null, 'inspect')
+    const h = engineRun(f, 'inspect')!
+    slowStop(h)
+    await f.svc.dispose()
+    expect(h.stops).toHaveLength(1)
+    expect(h.hasExited()).toBe(true)
+    expect(await starting).toBeInstanceOf(Error)
+    expect(f.host.runs.filter((r) => r !== h)).toHaveLength(0)
+  })
+
+  it('the probe runs through the process host (no GPU); dispose() stops it and waits for it', async () => {
+    const f = setup()
+    ;(f.svc as unknown as { d: QuantServiceDeps }).d.runPython = undefined
+    const probing = f.svc.probe()
+    await until(() => f.host.runs.some((r) => r.spec.target[1] === '-c'), 'probe')
+    const h = f.host.runs.find((r) => r.spec.target[1] === '-c')!
+    expect(h.spec.target[0]).toBe(pythonOf(f.tree.settings))
+    expect(h.spec.env?.CUDA_VISIBLE_DEVICES).toBe('-1')
+    slowStop(h)
+    await f.svc.dispose()
+    expect(h.stops).toHaveLength(1)
+    expect(h.hasExited()).toBe(true)
+    expect((await probing).ok).toBe(false)
+  })
+
+  it('the probe through the process host reads what the program printed', async () => {
+    const f = setup()
+    ;(f.svc as unknown as { d: QuantServiceDeps }).d.runPython = undefined
+    const probing = f.svc.probe()
+    await until(() => f.host.runs.some((r) => r.spec.target[1] === '-c'), 'probe')
+    const h = f.host.runs.find((r) => r.spec.target[1] === '-c')!
+    h.say(f.python.stdout)
+    h.exit(0)
+    const p = await probing
+    expect(p.python).not.toBeNull()
+    expect(h.stops).toHaveLength(0)
+  })
+
+  it('after dispose() no probe child is started', async () => {
+    const f = setup()
+    ;(f.svc as unknown as { d: QuantServiceDeps }).d.runPython = undefined
+    await f.svc.dispose()
+    await f.svc.probe()
+    expect(f.host.runs).toHaveLength(0)
   })
 })

@@ -28,6 +28,7 @@ import {
   buildRunDirScript,
   buildStatScript,
   isRunDir,
+  isWinRunDir,
   manifestDigest,
   parseHash,
   parseInstall,
@@ -183,6 +184,18 @@ describe('stop and cleanup scripts', () => {
     expect(() => buildCleanupScript('/home/j/.rulz-model-merger/quant/q-1', '../x', true)).toThrow(/output name/)
     expect(isRunDir('/home/j/.rulz-model-merger/quant/q-1')).toBe(true)
     expect(isRunDir('/home/j/.rulz-model-merger/quant/q-1/')).toBe(false)
+  })
+
+  it('isWinRunDir compares Windows paths without case, after normalizing (fix round item 6)', () => {
+    expect(isWinRunDir('C:\\Base\\quant\\q-1', 'C:\\Base\\quant')).toBe(true)
+    expect(isWinRunDir('c:\\base\\QUANT\\q-1', 'C:\\Base\\quant')).toBe(true)
+    expect(isWinRunDir('C:/Base/quant/q-1/', 'c:\\base\\quant\\')).toBe(true)
+    expect(isWinRunDir('C:\\Base\\quant\\sub\\..\\q-1', 'C:\\BASE\\Quant')).toBe(true)
+    expect(isWinRunDir('C:\\Base\\quant', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('C:\\Base\\quant\\x\\q-1', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('D:\\Base\\quant\\q-1', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('C:\\Base\\quant\\not a job', 'C:\\Base\\quant')).toBe(false)
+    expect(isWinRunDir('', 'C:\\Base\\quant')).toBe(false)
   })
 
   it('run folder script', () => {
