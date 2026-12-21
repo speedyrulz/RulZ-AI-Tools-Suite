@@ -73,7 +73,12 @@ describe('engineSpec: what every engine run starts', () => {
     const spec = engineSpec(settings, { helpersDir: 'C:\\h', cwd: JOB, args: ['run'], device: gpuDevice(1, two, uuids) }, { RULZ_EXPECT_GPU_UUID: 'GPU-inherited' })
     expect(spec.env?.RULZ_EXPECT_GPU).toBe('NVIDIA GeForce RTX 3090')
     expect(spec.env?.RULZ_EXPECT_GPU_UUID).toBe('GPU-66666666-7777-8888-9999-AAAAAAAAAAAA')
-    const noUuid = engineSpec(settings, { helpersDir: 'C:\\h', cwd: JOB, args: ['run'], device: gpuDevice(1, two) }, { rulz_expect_gpu_uuid: 'GPU-inherited' })
+    expect(spec.env?.RULZ_GPU_NAME_SHARED).toBe('1')
+    // Two cards with one name and no UUID: the name check proves nothing, so the run is refused.
+    expect(() => gpuDevice(1, two)).toThrow(/more than one NVIDIA GeForce RTX 3090, and the ID that tells them apart could not be read/)
+    // Cards with their own names: the name is enough without a UUID.
+    const noUuid = engineSpec(settings, { helpersDir: 'C:\\h', cwd: JOB, args: ['run'], device: gpuDevice(1, GPUS) }, { rulz_expect_gpu_uuid: 'GPU-inherited', RULZ_GPU_NAME_SHARED: '1' })
+    expect(noUuid.env).not.toHaveProperty('RULZ_GPU_NAME_SHARED')
     expect(Object.keys(noUuid.env ?? {}).filter((k) => k.toUpperCase() === 'RULZ_EXPECT_GPU_UUID')).toEqual([])
     const cpu = engineSpec(settings, { helpersDir: 'C:\\h', cwd: JOB, args: ['run'], device: { kind: 'cpu' } }, { RULZ_EXPECT_GPU_UUID: 'GPU-inherited' })
     expect(Object.keys(cpu.env ?? {}).filter((k) => k.toUpperCase() === 'RULZ_EXPECT_GPU_UUID')).toEqual([])

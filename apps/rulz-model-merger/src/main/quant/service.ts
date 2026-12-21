@@ -492,7 +492,7 @@ function connectionRefused(e: unknown, depth = 0): boolean {
 /**
  * What the ComfyUI server at `url` reports (GET /system_stats): the indexes of the cards it uses. null ONLY when nothing
  * listens on the port (the connection was refused). Throws for everything else that leaves the card unknown: a timeout,
- * a reply that is not OK, a reply that is not ComfyUI's system_stats.
+ * a reply that is not OK, a reply that is not ComfyUI's system_stats, a device that is neither a CPU nor a listed card.
  */
 export async function askComfyServerStats(
   url: string,
@@ -518,7 +518,11 @@ export async function askComfyServerStats(
   }
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   if (!r.system || typeof r.system !== 'object' || !Array.isArray(r.devices)) throw new Error('system_stats is not a ComfyUI reply')
-  return { gpuIndexes: matchGpuIndexes(parseSystemStats(raw).devices, gpus) }
+  // Every device it reports must be known: a CPU, or a card of this PC's list. Anything else leaves its card unknown.
+  const names = parseSystemStats(raw).devices
+  const known = (d: string): boolean => /^\s*cpu\b/i.test(d) || matchGpuIndexes([d], gpus).length > 0
+  if (names.length === 0 || names.length !== r.devices.length || !names.every(known)) throw new Error('system_stats names a device that is not in the list of cards')
+  return { gpuIndexes: matchGpuIndexes(names, gpus) }
 }
 const LPIPS_BUSY = 'lpips is being installed. Wait for it to finish.'
 /** fs.link errors that mean "no hard link here": another drive, or a drive without hard links (FAT, exFAT, some shares). */

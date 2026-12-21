@@ -20,7 +20,8 @@ The engine (engine/mqo, hash-pinned, never edited) is run from the outside with 
    loaded) torch's name for cuda:0 must equal RULZ_EXPECT_GPU; otherwise "mqo_run: wrong GPU: expected <x>, got <y>"
    and exit 87. With RULZ_EXPECT_GPU_UUID set too (nvidia-smi's "GPU-..."), torch's
    get_device_properties(0).uuid must be that card (compared as 32 hex digits), so two cards of one model are told
-   apart; a torch without .uuid falls back to the name check and says so on stderr. A CPU run is not checked.
+   apart; a torch without .uuid falls back to the name check and says so on stderr, unless RULZ_GPU_NAME_SHARED=1
+   (another card has this name, so the name proves nothing): then exit 87. A CPU run is not checked.
 3. ComfyUI user folder. With RULZ_MQO_USER_DIR set, comfy_env.setup gets ``--user-directory <dir>`` as an extra
    argument (the folder is created), so ComfyUI and custom nodes never write into the install's own user folder.
 4. Ctrl+C: the console handler that winhost.py leaves "ignore Ctrl+C" is switched back on, so ctrlc.py's Ctrl+C
@@ -194,6 +195,8 @@ def check_gpu(expected: str, expected_uuid: str | None = None) -> None:
     if not expected_uuid:
         return
     want, have = uuid_key(expected_uuid), uuid_key(got_uuid)
+    if (want is None or have is None) and os.environ.get("RULZ_GPU_NAME_SHARED") == "1":
+        _wrong_gpu(f"{expected} ({expected_uuid.strip()})", f"{got}, a name two cards share, without the ID that tells them apart")
     if want is None or have is None:
         print("mqo_run: this torch does not report the card's UUID; the GPU was checked by its name only", file=sys.stderr, flush=True)
         return

@@ -30,7 +30,7 @@ import mqo_run  # noqa: E402
 
 def child_env(**extra) -> dict:
     env = dict(os.environ)
-    for key in ("RULZ_EXPECT_GPU", "RULZ_MQO_USER_DIR"):
+    for key in ("RULZ_EXPECT_GPU", "RULZ_EXPECT_GPU_UUID", "RULZ_GPU_NAME_SHARED", "RULZ_MQO_USER_DIR"):
         env.pop(key, None)
     env.update(CUDA_VISIBLE_DEVICES="-1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     env.update(extra)
@@ -380,6 +380,16 @@ class ComfyEnvTests(unittest.TestCase):
         r = self.drive(RULZ_EXPECT_GPU="RTX 3090", RULZ_EXPECT_GPU_UUID="GPU-11111111-2222-3333-4444-555555555555",
                        FAKE_GPU_NAME="RTX 4090", FAKE_GPU_UUID="NO_ATTR")
         self.assertEqual(r.returncode, 87, r.stderr)
+
+    def test_a_torch_without_uuid_is_refused_when_two_cards_share_the_name(self):
+        want = "GPU-11111111-2222-3333-4444-555555555555"
+        r = self.drive(RULZ_EXPECT_GPU="RTX 3090", RULZ_EXPECT_GPU_UUID=want, RULZ_GPU_NAME_SHARED="1",
+                       FAKE_GPU_NAME="RTX 3090", FAKE_GPU_UUID="NO_ATTR")
+        self.assertEqual(r.returncode, 87, r.stderr)
+        self.assertIn("got RTX 3090, a name two cards share, without the ID that tells them apart", r.stderr)
+        ok = self.drive(RULZ_EXPECT_GPU="RTX 3090", RULZ_EXPECT_GPU_UUID=want, RULZ_GPU_NAME_SHARED="1",
+                        FAKE_GPU_NAME="RTX 3090", FAKE_GPU_UUID=want)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
 
     def test_uuid_key_forms(self):
         k = "11111111222233334444555555555555"

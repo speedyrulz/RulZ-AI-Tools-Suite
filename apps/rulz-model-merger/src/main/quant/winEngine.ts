@@ -21,8 +21,8 @@
 // - Every run gets HF_HUB_OFFLINE=1 (no downloads), RULZ_MQO_USER_DIR=<job folder>\comfy-user (ComfyUI's user folder,
 //   never the one in the ComfyUI install) and the ComfyUI folder. A CPU run hides every GPU. A GPU run sets
 //   RULZ_EXPECT_GPU to the exact name the app lists for the chosen card and, when nvidia-smi gave it, the card's UUID in
-//   RULZ_EXPECT_GPU_UUID (two cards of the same model have the same name); the wrapper compares them with what torch
-//   reports and exits 87 before any model loads.
+//   RULZ_EXPECT_GPU_UUID (two cards of the same model have the same name: RULZ_GPU_NAME_SHARED=1, and then a run
+//   without the UUID is refused); the wrapper compares them with what torch reports and exits 87 before any model loads.
 import { createHash } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import { win32 } from 'node:path'
@@ -54,7 +54,8 @@ export const EXIT_MEMORY_GUARD = 86
 export const EXIT_WRONG_GPU = 87
 export const EXIT_ENGINE_CHANGED = 88
 
-export type EngineDevice = { kind: 'cpu' } | { kind: 'gpu'; index: number; name: string; uuid?: string | null }
+/** `nameShared`: another card of this PC has the same name, so only the UUID tells which one the engine got. */
+export type EngineDevice = { kind: 'cpu' } | { kind: 'gpu'; index: number; name: string; uuid?: string | null; nameShared?: boolean }
 
 /** `nvidia-smi --query-gpu=index,uuid --format=csv,noheader` rows -> { index: 'GPU-...' }; bad rows are skipped. */
 export function parseGpuUuids(csv: string): Record<number, string> {
@@ -77,7 +78,11 @@ export function gpuDevice(index: number, gpus: ReadonlyArray<{ index: number; na
     throw new Error(`GPU ${index} is not in the list of this PC's NVIDIA cards, so the run was not started: its name is needed to check that the engine uses that very card.`)
   }
   const uuid = typeof uuids[index] === 'string' && uuids[index].trim() ? uuids[index].trim() : null
-  return { kind: 'gpu', index, name, uuid }
+  const nameShared = gpus.some((x) => x.index !== index && x.name?.trim().toLowerCase() === name.toLowerCase())
+  if (nameShared && !uuid) {
+    throw new Error(`This PC has more than one ${name}, and the ID that tells them apart could not be read, so the run was not started: it could use the wrong card.`)
+  }
+  return { kind: 'gpu', index, name, uuid, nameShared }
 }
 
 export interface EngineSpecOptions {
@@ -124,6 +129,8 @@ export function engineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o:
         RULZ_EXPECT_GPU: gpu ? gpu.name.trim() : undefined,
         // Also the card's UUID when nvidia-smi gave it; never inherited (a CPU run or a card without one has none).
         RULZ_EXPECT_GPU_UUID: gpu?.uuid ? gpu.uuid : undefined,
+        // Two cards with this name: the name alone proves nothing, so the wrapper must be able to read the UUID.
+        RULZ_GPU_NAME_SHARED: gpu?.nameShared ? '1' : undefined,
         ...(o.extraPythonPath ? { PYTHONPATH: withLpipsPath(envValue(base ?? process.env, 'PYTHONPATH'), o.extraPythonPath) } : {})
       },
       base

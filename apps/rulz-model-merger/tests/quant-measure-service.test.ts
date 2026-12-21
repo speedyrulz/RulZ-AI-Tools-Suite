@@ -735,6 +735,14 @@ describe('askComfyServerStats: only a refused connection means no server (fix ro
     expect(await askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: ok(stats) })).toEqual({ gpuIndexes: [1] })
   })
 
+  it('a device that is neither a CPU nor a listed card leaves the card unknown (throws)', async () => {
+    const ask = (devices: unknown[]) => askComfyServerStats('http://127.0.0.1:8188', GPUS, { fetch: ok({ system: {}, devices }) })
+    expect(await ask([{ name: 'cpu' }])).toEqual({ gpuIndexes: [] })
+    for (const bad of [[], [{ name: 'cuda:0 Unknown GPU' }], [{}], [{ name: 'cpu' }, { name: 'cuda:1 Unknown GPU' }], [{ name: 'cuda:0 NVIDIA GeForce RTX 3090' }, 7]]) {
+      await expect(ask(bad), JSON.stringify(bad)).rejects.toThrow(/not in the list of cards/)
+    }
+  })
+
   it('a refused connection (as undici reports it, also as an AggregateError) is null', async () => {
     const refused = (err: unknown): typeof fetch => (async () => {
       throw err
