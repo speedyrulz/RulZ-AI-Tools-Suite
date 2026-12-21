@@ -1,15 +1,23 @@
 // Screens 5 and 6: look at the pictures (untick what does not belong) and at the captions (correct them). The same screen
 // also answers a dataset check that said "look" or "stop". What the user did is sent only by the button at the bottom.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { offersOf } from '@shared/flow/view'
 import { nextStep, type FlowRequest } from '@shared/flow/run'
 import type { ItemView, RunId, RunView } from '@shared/flow/window'
 import { useData, useItems, useRun } from '../data'
 import { go } from '../nav'
-import { corrections, matchOf, problemsOfItem } from '../model'
+import { corrections, matchOf, problemsOfItem, readDraft, reviewKey, shouldReset, writeDraft, type DraftStore } from '../model'
 import { Badge, Chip, PageHead, StatusLine } from '../ui/parts'
 import * as I from '../ui/icons'
 import { Loading } from './Loading'
+
+const store = (): DraftStore | null => {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
 
 type Filter = 'all' | 'left' | 'low' | 'problems'
 const LOW_MATCH = 60
@@ -71,11 +79,23 @@ export function ReviewPictures({ id, step }: { id: RunId; step: string }): React
 
 function Pictures({ view, step, t, items }: { view: RunView; step: string; t: ReturnType<typeof target>; items: ItemView[] }): React.JSX.Element {
   const pictures = useMemo(() => items.filter((i) => i.state === 'done'), [items])
-  const first = useMemo(() => new Set(view.state.corrections[t.itemsOf ?? '']?.leaveOut ?? []), [view, t.itemsOf])
-  const [out, setOut] = useState<Set<string>>(first)
+  const key = reviewKey(view.id, step, t.attempt)
+  const start = (): Set<string> => new Set(readDraft(store(), key).out ?? view.state.corrections[t.itemsOf ?? '']?.leaveOut ?? [])
+  const [out, setOut] = useState<Set<string>>(start)
+  const shownKey = useRef<string | null>(key)
   const [filter, setFilter] = useState<Filter>('all')
   const { busy, error, send } = useSend(view)
-  useEffect(() => setOut(first), [first])
+  // a refresh of the same review keeps what the user ticked; only another review starts again
+  useEffect(() => {
+    if (shouldReset(shownKey.current, key)) {
+      shownKey.current = key
+      setOut(start())
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  useEffect(() => {
+    if (t.editable) writeDraft(store(), key, { out: [...out], typed: {} })
+  }, [key, out, t.editable])
   const hasMatch = pictures.some((p) => matchOf(p) !== null)
   const low = pictures.filter((p) => (matchOf(p) ?? 100) < LOW_MATCH)
   const shown = pictures.filter((p) => filter === 'all' || (filter === 'left' ? out.has(p.id) : low.includes(p)))
@@ -158,35 +178,20 @@ export function ReviewCaptions({ id, step }: { id: RunId; step: string }): React
   return <Captions view={run.load.data} step={step} t={t} items={items.load.data} />
 }
 
-const draftKey = (id: string, step: string, attempt: number): string => `fl-captions:${id}:${step}:${attempt}`
-
-function readDraft(key: string): Record<string, string> {
-  try {
-    const v: unknown = JSON.parse(sessionStorage.getItem(key) ?? '{}')
-    return typeof v === 'object' && v !== null ? (v as Record<string, string>) : {}
-  } catch {
-    return {}
-  }
-}
-
 function Captions({ view, step, t, items }: { view: RunView; step: string; t: ReturnType<typeof target>; items: ItemView[] }): React.JSX.Element {
   const pictures = useMemo(() => items.filter((i) => i.state === 'done'), [items])
-  const key = draftKey(view.id, step, t.attempt)
-  const [typed, setTyped] = useState<Record<string, string>>(() => readDraft(key))
-  const [out, setOut] = useState<Set<string>>(new Set())
+  const key = reviewKey(view.id, step, t.attempt)
+  const [typed, setTyped] = useState<Record<string, string>>(() => readDraft(store(), key).typed)
+  const [out, setOut] = useState<Set<string>>(() => new Set(readDraft(store(), key).out ?? []))
   const flagged = useMemo(() => pictures.filter((p) => problemsOfItem(p).length > 0), [pictures])
   const [filter, setFilter] = useState<Filter>(flagged.length > 0 ? 'problems' : 'all')
   const { busy, error, send } = useSend(view)
   const check = t.kind === 'check'
   const verdict = view.state.steps[step]?.verdict ?? null
-  // what you type is kept as you go, so leaving this page loses nothing
+  // what you type and leave out is kept as you go, so leaving this page loses nothing
   useEffect(() => {
-    try {
-      sessionStorage.setItem(key, JSON.stringify(typed))
-    } catch {
-      /* a browser with no storage keeps it in memory only */
-    }
-  }, [key, typed])
+    if (t.editable) writeDraft(store(), key, { out: [...out], typed })
+  }, [key, typed, out, t.editable])
   const c = corrections(pictures, out, typed)
   const fixes = c.leaveOut.length + Object.keys(c.captions).length
   const shown = pictures.filter((p) => filter === 'all' || problemsOfItem(p).length > 0)

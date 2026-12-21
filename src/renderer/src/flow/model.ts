@@ -472,3 +472,46 @@ export function howItWent(view: RunView, saves: number): { label: string; text: 
   if (ms !== null) rows.push({ label: 'Total time', text: duration(ms) })
   return rows
 }
+
+// ---------- what the user did on a review screen, kept until they press the button ----------
+
+/** The identity of one review: a new run, step or attempt is a new review with a fresh selection. */
+export const reviewKey = (run: string, step: string, attempt: number): string => `fl-review:${run}:${step}:${attempt}`
+
+/** The part of `Storage` the drafts need (a test gives it a map). */
+export interface DraftStore {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
+
+export interface Draft {
+  /** The ids left out; null when the user has not touched the selection yet. */
+  out: string[] | null
+  typed: Record<string, string>
+}
+
+export function readDraft(store: DraftStore | null, key: string): Draft {
+  const none: Draft = { out: null, typed: {} }
+  try {
+    const v: unknown = JSON.parse(store?.getItem(key) ?? 'null')
+    if (typeof v !== 'object' || v === null) return none
+    const o = v as { out?: unknown; typed?: unknown }
+    const out = Array.isArray(o.out) && o.out.every((x) => typeof x === 'string') ? (o.out as string[]) : null
+    const typed: Record<string, string> = {}
+    if (typeof o.typed === 'object' && o.typed !== null) for (const [k, t] of Object.entries(o.typed)) if (typeof t === 'string') typed[k] = t
+    return { out, typed }
+  } catch {
+    return none
+  }
+}
+
+export function writeDraft(store: DraftStore | null, key: string, d: Draft): void {
+  try {
+    store?.setItem(key, JSON.stringify(d))
+  } catch {
+    /* no storage: the draft lives in memory only */
+  }
+}
+
+/** Whether the selection must be started again: only when the review itself is another one, never on a refresh of the same. */
+export const shouldReset = (shownKey: string | null, key: string): boolean => shownKey !== key

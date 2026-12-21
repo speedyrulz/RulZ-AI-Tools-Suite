@@ -39,8 +39,18 @@ export function FlowProvider({ flow, children }: { flow: FlowApi; children: Reac
   const listeners = useRef(new Set<(c: Change) => void>())
   const next = useRef(1)
 
+  // an older answer never replaces a newer one, and nothing arrives after the provider is gone
+  const seq = useRef(0)
   const loadOverview = useCallback(() => {
-    flow.overview().then((o) => setOverview({ state: 'ready', data: o }), (e) => setOverview((was) => (was.state === 'ready' ? was : { state: 'error', message: sentence(e) })))
+    const mine = ++seq.current
+    flow.overview().then(
+      (o) => {
+        if (mine === seq.current) setOverview({ state: 'ready', data: o })
+      },
+      (e) => {
+        if (mine === seq.current) setOverview((was) => (was.state === 'ready' ? was : { state: 'error', message: sentence(e) }))
+      }
+    )
   }, [flow])
   const reloadFacts = useCallback(() => {
     flow.facts().then(setFacts, () => undefined)
@@ -62,6 +72,7 @@ export function FlowProvider({ flow, children }: { flow: FlowApi; children: Reac
     document.addEventListener('visibilitychange', back)
     window.addEventListener('focus', back)
     return () => {
+      seq.current++
       off()
       document.removeEventListener('visibilitychange', back)
       window.removeEventListener('focus', back)

@@ -38,3 +38,45 @@ describe('words and numbers', () => {
     expect(scoreText(78.44)).toBe('78.4')
   })
 })
+
+import { readDraft, reviewKey, shouldReset, writeDraft, type DraftStore } from '../src/renderer/src/flow/model'
+
+function memory(): DraftStore & { map: Map<string, string> } {
+  const map = new Map<string, string>()
+  return { map, getItem: (k) => map.get(k) ?? null, setItem: (k, v) => void map.set(k, v) }
+}
+
+describe('what the user did on a review screen', () => {
+  it('the key tells one review from another', () => {
+    expect(reviewKey(ID, 'look-pictures', 1)).not.toBe(reviewKey(ID, 'look-pictures', 2))
+    expect(reviewKey(ID, 'look-pictures', 1)).not.toBe(reviewKey(ID, 'look-captions', 1))
+  })
+  it('the selection is reset only for another review, never on a refresh of the same one', () => {
+    const k = reviewKey(ID, 'look-pictures', 1)
+    expect(shouldReset(k, k)).toBe(false)
+    expect(shouldReset(k, reviewKey(ID, 'look-pictures', 2))).toBe(true)
+    expect(shouldReset(null, k)).toBe(true)
+  })
+  it('a draft is written and read back, left-out pictures and captions both', () => {
+    const s = memory()
+    const k = reviewKey(ID, 'look-captions', 1)
+    expect(readDraft(s, k)).toEqual({ out: null, typed: {} })
+    writeDraft(s, k, { out: ['a', 'b'], typed: { a: 'text' } })
+    expect(readDraft(s, k)).toEqual({ out: ['a', 'b'], typed: { a: 'text' } })
+    expect(readDraft(s, reviewKey(ID, 'look-captions', 2))).toEqual({ out: null, typed: {} })
+  })
+  it('an empty selection is a draft too (the user ticked everything again)', () => {
+    const s = memory()
+    writeDraft(s, 'k', { out: [], typed: {} })
+    expect(readDraft(s, 'k').out).toEqual([])
+  })
+  it('damaged or missing storage gives no draft and does not throw', () => {
+    const s = memory()
+    s.map.set('k', '{not json')
+    expect(readDraft(s, 'k')).toEqual({ out: null, typed: {} })
+    s.map.set('k', JSON.stringify({ out: [1], typed: { a: 2, b: 'x' } }))
+    expect(readDraft(s, 'k')).toEqual({ out: null, typed: { b: 'x' } })
+    expect(readDraft(null, 'k')).toEqual({ out: null, typed: {} })
+    expect(() => writeDraft(null, 'k', { out: [], typed: {} })).not.toThrow()
+  })
+})
