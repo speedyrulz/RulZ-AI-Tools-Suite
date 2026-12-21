@@ -4,7 +4,7 @@ import { useKept } from './kept'
 import { buildOption } from './chartOptions'
 import {
   bleedRows, Column, configLabel, gradSpecs, gradSummary, identityChips, identitySpecs, Left, likenessSpecs, LOSS_WATCH_COLUMNS, lossSpecs, lossWatchLine, Metric,
-  pageOf, peopleRows, placeSpecs, probeChips, raceGapSpecs, raceHeldSpecs, raceKindOf, REGION_LABEL, REGION_WATCH_COLUMNS, sortRows, Spec, sweepConfigs, sweepGapSpecs,
+  pageOf, peopleRows, placeSpecs, probeChips, raceGapSpecs, raceHeldSpecs, raceKindOf, rateSpecs, REGION_LABEL, REGION_WATCH_COLUMNS, sortRows, Spec, sweepConfigs, sweepGapSpecs,
   SweepRegion, sweepRegionSpecs, SweepSource, SWEEP_REGIONS, TableRow, timeNotes
 } from './chartsModel'
 import * as I from './icons'
@@ -44,7 +44,7 @@ export function readSmooth(): number {
   }
 }
 
-function SeriesChart(props: { label: string; specs: Spec[]; mode: XMode; y?: { min?: number; max?: number; decimals?: number; suffix?: string }; xFromZero?: boolean; empty: string }) {
+function SeriesChart(props: { label: string; specs: Spec[]; mode: XMode; y?: { min?: number; max?: number; decimals?: number; suffix?: string; sci?: boolean }; xFromZero?: boolean; empty: string }) {
   const has = props.specs.some((s) => s.data.length > 0)
   if (!has) return <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{props.empty}</span></div>
   return <Chart className="cv-chart" label={props.label} deps={[props.specs, props.mode]} make={(c) => buildOption({ specs: props.specs, mode: props.mode, y: props.y, xFromZero: props.xFromZero }, c)} />
@@ -188,6 +188,7 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
   }
   const lossP = useMemo(() => place(lossSpecs(st, smooth, mode)), [st?.losses, st?.id_losses, st?.step, st?.race_step, st?.clock, st?.clock_racers, smooth, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const gradP = useMemo(() => place(gradSpecs(st, smooth, mode)), [st?.grad_norms, st?.grad_clip, st?.step, st?.race_step, st?.clock, st?.clock_racers, smooth, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const rateP = useMemo(() => place(rateSpecs(st)), [st?.lr_pools, st?.clock, st?.clock_racers, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const likeP = useMemo(() => place(likenessSpecs(st, record, metrics, true)), [st?.probes, st?.likeness, st?.race?.names, st?.clock, st?.clock_racers, record, metrics, mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const identP = useMemo((): Placed => {
     if (mode === 'time' && st?.clock_racers && Object.keys(st.clock_racers as object).length) {
@@ -218,6 +219,7 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
   const people = peopleRows(st, job)
   const bleed = bleedRows([...probes].reverse().find((p) => p.bleed))
   const gs = gradSummary(st)
+  const rateCount = rateSpecs(st).length
   const lw = st?.loss_watch as { rows?: TableRow[]; epoch?: number } | null | undefined
   const rw = st?.region_watch as { rows?: TableRow[]; epoch?: number; step?: number } | null | undefined
   const ba = st?.block_audit as { step?: number; line?: string } | null | undefined
@@ -227,7 +229,7 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
   const like = likeP.specs
   const ident = identP.specs
   const sweepGap = sweepP.specs
-  const left = mergeLeft([lossP.left, gradP.left, likeP.left, identP.left, sweepP.left, raceHeldP.left, ...regionCharts.map((r) => r.left)])
+  const left = mergeLeft([lossP.left, gradP.left, rateP.left, likeP.left, identP.left, sweepP.left, raceHeldP.left, ...regionCharts.map((r) => r.left)])
   const hasLoss = loss.some((s) => s.data.length)
   const hasAny = !!(st?.losses?.length || probes.length || record?.probes || st?.face_scores || gs || lw || rw || chosen)
   const racers = st?.race?.names ?? []
@@ -312,6 +314,15 @@ export function ChartsView({ answer, job, state = null, reload }: { answer: Stat
         <Section title="Identity similarity" sub="Likeness per sample prompt: the mean over the prompts, and each prompt's combined score.">
           <Chips list={idChips} />
           <SeriesChart label="Identity similarity" specs={ident} mode={mode} y={{ min: 0, max: 100, decimals: 0 }} xFromZero empty={mode === 'time' && racedClocks ? 'Identity similarity of a race is left out in Time mode.' : noClockText(true) || 'No identity scores yet.'} />
+        </Section>
+      )}
+
+      {st && rateCount > 0 && (
+        <Section
+          title="Learning rate"
+          sub={rateCount > 1 ? 'Each line is one of the rates the optimizer adapts on its own, read every 20 steps. The Overview shows their average, weighted by size.' : 'The rate the optimizer adapts on its own, read every 20 steps.'}
+        >
+          <SeriesChart label="Learning rate" specs={rateP.specs} mode={mode} y={{ sci: true }} empty={noClockText(true) || 'No learning rates yet.'} />
         </Section>
       )}
 

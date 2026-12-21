@@ -78,6 +78,13 @@
    "optimizers"
   ]
  },
+ "automagic_depth_rates": {
+  "long": "Automagic 5 and Keel 5 only. On (default), the optimizer adapts one learning rate for about the first 7/8 of the layers and another for the last 1/8 (more parts on a fine-tune), as in ai-toolkit. Off, it adapts a single rate for every layer (or one per layer type, with [Automagic lr groups](setting:automagic_groups) at `by_type`). The Monitor's Learning rate tile and chart show each rate. Which of the two trains a better LoRA has not been measured. You can change it when you resume a run: each part then starts at the middle of its layers' saved rates.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
  "automagic_groups": {
   "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03). Automagic 5 and `keel5` split each group further into pools of layers with a rate each.",
   "topics": [
@@ -1061,6 +1068,13 @@
    "optimizers"
   ]
  },
+ "keel_history": {
+  "long": "Keel 5 only (`keel5`, `keel5_fb`). Default `0` (off). It asks the [consensus gate](setting:keel_consensus)'s question over the last steps instead of inside one, so it also works at gradient accumulation 1: a weight whose updates kept pointing one way over about the last 64 steps takes its full step, and one that keeps flipping from photo to photo takes a smaller one, down to about 1 minus 0.9 times this value. It uses no extra memory. It is off for the first 64 steps, reaches full strength at step 128, and starts over after a lookahead pull. The log shows the mean gate every 250 steps. Not measured on a real model: in two small synthetic tests it learned a little slower at first and ended level, so race it against 0 before you rely on it. 0.5 is a start.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
  "keel_lookahead": {
   "long": "Anchors the weights when a probe's smoothed score beats the anchor's by more than the noise band. After the grace probes without such a gain, the weights are pulled part of the way back toward the anchor and the learning rate is changed (by the rate factor, or set to the pull-to rate); no pull happens while the score is rising. It needs likeness probes with face references. Off by default. The settings that follow it (grace, pull-back, rate factor, pull to lr, lock) only matter while it is on.",
   "topics": [
@@ -1679,7 +1693,7 @@
   ]
  },
  "optimizer": {
-  "long": "Picks the optimizer: the rule that decides how far each weight moves on every step. The starting choice is `adamw8bit` (AdamW with 8-bit state). A config that names no optimizer uses `adamw`, which keeps full-precision state. Others: `adafactor` (smaller state, the fine-tune choice), `came`, `muon`, `normuon`, `automagic3`, `automagic5`, `keel5`, `keel5_fb`, `keel3`, `keel3_fb`, `hull` and `prodigyplus`. The self-tuning ones find their own learning rate. Which one reaches likeness first is not measured for most of them, so race them (not `prodigyplus`, which cannot be raced). `normuon` is experimental and untested, `came` has not run in real training, and `automagic5` (experimental in ai-toolkit too), `keel5`, `keel5_fb`, `keel3` and `keel3_fb` have never run on a real model. `automagic4`, `keel` and `keel_fb` were removed in 4.159.0: a config naming one loads as `automagic5`, `keel5` or `keel5_fb`. `keel5_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B.",
+  "long": "Picks the optimizer: the rule that decides how far each weight moves on every step. The starting choice is `adamw8bit` (AdamW with 8-bit state). A config that names no optimizer uses `adamw`, which keeps full-precision state. Others: `adafactor` (smaller state, the fine-tune choice), `came`, `muon`, `normuon`, `automagic3`, `automagic5`, `keel5`, `keel5_fb`, `keel3`, `keel3_fb`, `hull` and `prodigyplus`. The self-tuning ones find their own learning rate. Which one reaches likeness first is not measured for most of them, so race them (not `prodigyplus`, which cannot be raced). `normuon` is experimental and untested, `came` has not run in real training, and `automagic5` (experimental in ai-toolkit too), `keel5`, `keel5_fb`, `keel3` and `keel3_fb` have not been raced yet. `automagic4`, `keel` and `keel_fb` were removed in 4.159.0: a config naming one loads as `automagic5`, `keel5` or `keel5_fb`. `keel5_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B.",
   "topics": [
    "optimizers"
   ]

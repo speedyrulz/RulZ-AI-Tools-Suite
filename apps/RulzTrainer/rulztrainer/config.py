@@ -107,6 +107,7 @@ KEEL = ("keel5", "keel5_fb", "keel3", "keel3_fb")  # Keel and its face-and-body 
 #                             body share in the token gain and the magnitude vote in the consensus gate
 KEEL_FB = ("keel5_fb", "keel3_fb")  # the face-and-body versions
 KEEL_ON_A3 = ("keel3", "keel3_fb")  # Keel on Automagic 3
+KEEL_ON_A5 = ("keel5", "keel5_fb")  # Keel on Automagic 5: the history gate (keel_history) reads its recent moves
 ON_A5 = ("automagic5", "keel5", "keel5_fb")  # Automagic 5's step: no sign history (automagic_polarity_history) and no
 #                                              trust-region clip (automagic_clip_threshold)
 KEEL_CONSENSUS_MODES = ("auto", "sign", "magnitude")
@@ -1569,7 +1570,7 @@ class TrainConfig:
     #                           | keel5 (Keel on Automagic 5, for character LoRAs: docs/keel-optimizer.md) | keel5_fb
     #                           (Keel for the face and the body alike: the body share in the token gain, the magnitude
     #                           vote in the consensus gate) | keel3 / keel3_fb (the same two on Automagic 3's lr
-    #                           controller; 3.27.0, never run on a real model)
+    #                           controller; 3.27.0, not raced yet)
     #                           | hull | muon (orthogonalized momentum, step matched to AdamW's: AdamW's rates apply)
     #                           | normuon (muon with each row's step evened out; experimental, untested)
     weight_decay: float = 0.01
@@ -1602,6 +1603,8 @@ class TrainConfig:
     automagic_clip_threshold: float = 1.0  # automagic3 and keel3: update trust region
     automagic_groups: str = "single"  # automagic3/5 and keel: single (one adaptive lr) | by_type (text / attention / feed-forward
     #                                   / other layers each adapt their own; Fizgig's setup for Krea 2's text fusion)
+    automagic_depth_rates: bool = True  # automagic5 and keel5: an lr each for the first ~7/8 of a group's layers and
+    #                                     for the last ~1/8 (more parts on a fine-tune), as upstream; False = one
     keel_gauge: bool = True  # keel: the r x r gauge preconditioner on each LoRA pair's gradient (lora_up by the down's
     #                          Gram, lora_down by the up's), so neither factor takes the whole update
     keel_gauge_eps: float = 0.01  # keel: the preconditioner's floor as a fraction of the larger Gram's mean diagonal
@@ -1621,6 +1624,9 @@ class TrainConfig:
     #                                   byte per weight for the step) | magnitude (each weighted by its size, |sum g|
     #                                   / sum |g|, so a photo that says little about a weight barely votes; 4 bytes
     #                                   per weight) | auto (sign for keel5 / keel3, magnitude for the _fb ones)
+    keel_history: float = 0.0  # keel5: the history gate, 0 = off .. 1: each element's step scaled by how consistent its
+    #                            own last ~64 updates were, down to about 1 - 0.9 x this on pure noise. The consensus
+    #                            gate's question at gradient accumulation 1; off for 64 steps, full from 128
     keel_lookahead: bool = False  # keel: probe-gated lookahead: the weights that beat the anchor's smoothed likeness
     #                               score by the noise band become the anchor, and after keel_lookahead_grace probes
     #                               without a gain the weights are pulled back toward it (needs likeness probes)
@@ -3025,6 +3031,8 @@ class TrainConfig:
         if self.keel_consensus_power <= 0:
             raise ValueError("keel_consensus_power must be above 0")
         keel_consensus_mode(self.keel_consensus_mode, self.optimizer)  # raises on a bad spec
+        if not 0 <= self.keel_history <= 1:
+            raise ValueError("keel_history must be between 0 and 1")
         if not 0 < self.keel_lookahead_pullback <= 1:
             raise ValueError("keel_lookahead_pullback must be above 0 and at most 1")
         if not 0 < self.keel_lookahead_lr <= 1:

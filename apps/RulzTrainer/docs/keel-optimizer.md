@@ -9,8 +9,8 @@
 > matter only between the micro-batches of a step; its rotated step is not sign-preserving, so since 4.160.0 Keel5
 > runs the cautious mask a second time, on Automagic 5's final update direction (`Automagic5._sign_mask`). A
 > lookahead pull also shrinks Automagic 5's recent moves by the pull and drops its bf16 rounding remainder, and
-> Automagic 5's stochastic rounding draws from its own generator (the run's seed), not the global one. Nothing on
-> Automagic 5 has run on a real model yet.
+> Automagic 5's stochastic rounding draws from its own generator (the run's seed), not the global one. Keel on
+> Automagic 5 has trained real LoRAs since, but nothing on it has been raced yet.
 
 Status: milestones 1 to 5 built (`rulztrainer/optimizers/keel.py`: E, F, B with paired sigma, A with the
 accumulation hook and `gather()`, D with `on_probe`, and C with the LoRA face tap, `optimizer: keel`), plus the
@@ -131,6 +131,23 @@ carries the ratio forward to `|S + g| / (M + |g|)` with `M` recovered as `|S| / 
 exactly 0). `auto` is `sign` for `keel` and `magnitude` for `keel_fb`; plain Keel keeps the sign vote so the R3
 race compares against what was built. The gain is off by default in both, so with the defaults `keel_fb` differs
 from `keel` by the vote alone.
+
+**History gate (as built, `keel_history`, `keel5` / `keel5_fb` only, 4.168.0).** The gate above needs K >= 2. At K = 1
+the same question can be asked of time: does this element keep moving one way from photo to photo? Automagic 5 already
+stores the answer, `m`, the average of each element's last ~64 unit-RMS moves (decay `d` = 63/64, 1 byte per weight, what
+its lr vote reads). `a = min(1, |m| / (3 sigma_m))`, with `m` this step's (updated first) and
+`sigma_m = sqrt((1 - d) / (1 + d) * (1 - d^(2 age)))` the spread of `m` under random unit-RMS moves after `age` steps
+(0.089 once full);
+`gate = (1 - c) + c a^2`, `c = keel_history * clamp(age / 64 - 1, 0, 1)`: nothing for 64 steps, all of it from 128.
+Under pure noise the mean of `a^2` is 0.11, so the gate's mean there is `1 - 0.89 c`, and no element goes under
+`1 - c`. It is a step size only, applied after `m` is updated: `m` and the lr vote see the ungated move, or an element
+once gated would look quieter still and never come back. A lookahead pull by `b` shrinks `m` by `1 - b`, so `age` becomes
+the age at which `m` would have that spread. It runs in the eager, the batched and the fused step alike (tests compare
+them), costs no memory, and 0 is bit for bit the step without it. What two synthetic CPU tests (a shared target plus a
+part of its own per photo, K = 1, 3 seeds each, the second with room to memorise) showed: with the gate a run is
+slightly slower at first and level or very slightly worse at the end, and it memorises the same amount. The smaller
+steps make the lr controller raise the rate, which gives most of the difference back. So it is off by default, and a
+race on photos decides.
 
 **Paired sigma.** Sign disagreement between micro-batches at different noise levels is mostly the noise
 level, not the content. With `keel_pair_sigma` the step draws one sigma per step
@@ -412,6 +429,7 @@ optimizer: keel                 # Automagic 4 + the switches below; automagic_* 
 keel_consensus: 0.5             # 0 = off .. 1 = hard AND-mask; gate = (1 - c) + c * agree^power
 keel_consensus_power: 2.0
 keel_consensus_mode: auto       # sign | magnitude | auto (sign for keel, magnitude for keel_fb)
+keel_history: 0.0               # 0 = off .. 1; the history gate (keel5 / keel5_fb), works at gradient_accumulation 1
 keel_pair_sigma: true           # one sigma per step for all of its micro-batches
 keel_bands: 8                   # noise bands (logit sigma); 1 = band normalisation off
 keel_band_weights: ""           # "" = flat | identity | subject | 8 numbers

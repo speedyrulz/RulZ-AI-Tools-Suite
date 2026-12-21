@@ -8,7 +8,7 @@ log instead of stdout.
 
 
 import logging
-from typing import List
+from typing import List, Optional
 import torch
 
 log = logging.getLogger("rulztrainer")
@@ -824,6 +824,25 @@ class Automagic3(torch.optim.Optimizer):
     def get_avg_learning_rate(self) -> float:
         lrs = self.get_learning_rates()
         return sum(lrs) / len(lrs) if lrs else float(self.defaults["lr"])
+
+    # RulzTrainer: what the trainer calls the param groups (build_optimizer), for pool_rates; None = unnamed
+    group_names: Optional[List[str]] = None
+    depth_ordered = True  # the parameters run in layer order (not all lora_down, then all lora_up)
+
+    def _rate_label(self, gi: int, part: str = "") -> str:
+        """The name of a rate: its param group (when there are several) and `part`, the place within it."""
+        name = ""
+        if len(self.param_groups) > 1:
+            names = self.group_names or []
+            name = names[gi] if gi < len(names) else f"group {gi + 1}"
+        return " ".join(x for x in (name, part) if x) or "all layers"
+
+    def pool_rates(self) -> list:
+        """RulzTrainer: one {"label", "lr", "share", "group"} per adapted lr (here one per param group), in order."""
+        sizes = [sum(p.numel() for p in g["params"]) for g in self.param_groups]
+        total = max(1, sum(sizes))
+        return [{"label": self._rate_label(gi), "lr": lr, "share": n / total, "group": gi}
+                for gi, (lr, n) in enumerate(zip(self.get_learning_rates(), sizes))]
 
     def _saved_fp32(self, state_dict, key: str) -> dict:
         # {param: saved state[key] as fp32}, read before the parent's load

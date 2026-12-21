@@ -289,11 +289,12 @@ class _HostReads(TorchDispatchMode):
         return func(*args, **(kwargs or {}))
 
 
-@pytest.mark.parametrize("name", ["automagic5", "keel5", "automagic3", "keel3"])
-def test_a_step_reads_nothing_back_from_the_gpu(name):
+@pytest.mark.parametrize("name,history", [("automagic5", 0.0), ("keel5", 0.0), ("keel5", 0.5), ("automagic3", 0.0),
+                                          ("keel3", 0.0)])
+def test_a_step_reads_nothing_back_from_the_gpu(name, history):
     """Upstream's unfused step added each matrix's new direction with alpha=<a 0-dim tensor>, which reads the tensor
     back to the host: two GPU syncs per matrix per step. A step (not one that writes the periodic log) reads none,
-    Automagic 3's with its sign window full and voting too."""
+    Automagic 3's with its sign window full and voting too, and Keel 5's with its history gate past the warm-up."""
     g = torch.Generator().manual_seed(0)
     params, pairs = [], []
     for _ in range(4):
@@ -301,7 +302,8 @@ def test_a_step_reads_nothing_back_from_the_gpu(name):
         u = torch.nn.Parameter(torch.randn(32, 4, generator=g).to(torch.bfloat16) * 0.02)
         params += [d, u]
         pairs.append((d, u))
-    opt = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-4, steps=100), params, pairs=pairs)
+    opt = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-4, steps=100, keel_history=history), params,
+                          pairs=pairs)
 
     def step(seed):
         gg = torch.Generator().manual_seed(seed)
@@ -315,14 +317,19 @@ def test_a_step_reads_nothing_back_from_the_gpu(name):
 
     for i in range(9):  # past Automagic 3's window of 8: the lr vote runs
         step(i)
+    if history:
+        for i, p in enumerate(params):  # (the tensors at different ages, one of them warming up)
+            opt.state[p]["step"] = 200 if i else 20
     with _HostReads() as reads:
         step(9)
     assert reads.n == 0
+    if history:
+        assert opt._hist_n == sum(p.numel() for p in params[1:])
 
 
 def test_the_fused_step_matches_the_unfused_one_with_keels_hooks():
     """tests/interp_automagic5.py: the fused Triton step against the unfused PyTorch step with an element gain (one
-    value, one per element), an update gain and the final sign mask, in fp32 (one step, float order only), bf16 with
+    value, one per element), an update gain, the final sign mask and the history gate, in fp32 (one step, float order only), bf16 with
     each Kahan width and fp16 (five steps, stochastic rounding apart). Exit 3 = the interpreter cannot run here."""
     env = dict(os.environ, TRITON_INTERPRET="1", CUDA_VISIBLE_DEVICES="")
     res = subprocess.run([sys.executable, str(ROOT / "tests" / "interp_automagic5.py")], cwd=ROOT, env=env,

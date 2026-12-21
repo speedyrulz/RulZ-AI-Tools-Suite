@@ -458,7 +458,7 @@ Settings that help the LoRA learn the person rather than the background: more we
 - **Weight average (`lora_ema`)** makes checkpoints and probes use a smoothed copy of the LoRA.
 - **Keel optimizer** (`optimizer: keel5`, 4.159.0) is Automagic 5 with identity mechanisms built in: a LoRA gauge
   preconditioner, a cautious mask, noise bands, a cross-photo consensus gate, a probe-gated lookahead and a face-token
-  gain; see [Training options](RulzTrainer-Training-options). It has never run on a real model. The first Keel
+  gain; see [Training options](RulzTrainer-Training-options). It has trained real LoRAs but has not been raced yet. The first Keel
   (`keel`, v2.22.0, on Automagic 4, removed in 4.159.0) repeated a face gain on two seeds of one small Krea 2 set, but
   not a body gain.
 - **Keel (face + body)** (`optimizer: keel5_fb`; `keel_fb` since v2.23.0) is the same optimizer with the body treated as the face's

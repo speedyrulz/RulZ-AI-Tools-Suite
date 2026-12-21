@@ -1,6 +1,6 @@
 """Automagic 5's fused Triton step against its unfused PyTorch step, on the CPU through triton's interpreter, with the
 hooks Keel 5 sets (an element gain of one value or one per element, an update gain, the sign mask on the final
-direction) and without them. Not a test file itself: tests/test_automagic5.py runs it in a subprocess with
+direction, the history gate) and without them. Not a test file itself: tests/test_automagic5.py runs it in a subprocess with
 TRITON_INTERPRET=1 (read when the kernels are decorated, so before automagic5 is imported).
 
 Exit 0: in fp32 every weight within 1e-7 of the unfused step's after one step (the paths differ only in float order),
@@ -38,9 +38,10 @@ if not A5._probe_triton_device(torch.device("cpu")):
 class Hooked(A5.Automagic5):
     """Automagic 5 with fixed hooks, as Keel 5 sets them, and the mask counts kept."""
 
-    def __init__(self, *a, gains=None, ug=None, mask=False, **k):
+    def __init__(self, *a, gains=None, ug=None, mask=False, history=0.0, **k):
         super().__init__(*a, **k)
-        self.gains, self.mask, self.counts = gains or {}, mask, []
+        self.gains, self.mask, self.counts, self.gate = gains or {}, mask, [], []
+        self.history = history
         self.update_gain = ug
 
     def _element_gain(self, p, i0=0, i1=None):
@@ -52,11 +53,14 @@ class Hooked(A5.Automagic5):
     def _note_sign_mask(self, kept, seen):
         self.counts.append((float(kept), float(seen)))
 
+    def _note_history(self, gate_sum, count):
+        self.gate.append(float(gate_sum) / count)
+
 
 SHAPES = [(16, 96), (96, 16), (40,), (1, 24), (8, 8, 3)]  # a LoRA pair, a vector, a 1-row matrix, a 3-d stack
 
 
-def run(fused, dtype, gain_kind, ug, mask, steps=1, kahan_bits=8):
+def run(fused, dtype, gain_kind, ug, mask, steps=1, kahan_bits=8, history=0.0):
     torch.manual_seed(0)
     ps = [torch.nn.Parameter((torch.randn(*sh) * 0.05).to(dtype)) for sh in SHAPES]
     g = torch.Generator().manual_seed(1)
@@ -67,7 +71,14 @@ def run(fused, dtype, gain_kind, ug, mask, steps=1, kahan_bits=8):
         elif gain_kind == "all":
             gains[id(p)] = torch.rand(p.shape, generator=g) + 0.25
     opt = Hooked(ps, lr=1e-3, fused=False, use_triton=fused, gains=gains, ug=ug, mask=mask, kahan_bits=kahan_bits,
-                 seed=3, weight_decay=0.01)
+                 seed=3, weight_decay=0.01, history=history)
+    if history:  # a run some way in: recent moves of about twice what noise leaves, past the gate's warm-up
+        for i, p in enumerate(ps):
+            opt._init_state(p, opt.param_groups[0])
+            st = opt.state[p]
+            st["step"] = 100 + 20 * i  # (the first ones inside the warm-up's ramp)
+            st["recent_move"].copy_(torch.randint(-127, 128, p.shape, generator=g))
+            st["move_scale"].fill_(0.3 / 127)
     for st in range(steps):
         gg = torch.Generator().manual_seed(100 + st)
         for p in ps:
@@ -101,6 +112,22 @@ for gk in (None, "one", "all"):
                 failures.append(f"fp32 gain={gk} ug={ug} mask={mask}: counts {oa.counts} vs {ob.counts}")
             checked += 1
 
+for gk, ug, mask in ((None, None, False), ("all", 0.5, True)):  # the history gate alone, and with every other hook
+    a, oa = run(False, torch.float32, gk, ug, mask, history=0.7)
+    b, ob = run(True, torch.float32, gk, ug, mask, history=0.7)
+    plain, _ = run(True, torch.float32, gk, ug, mask, history=1e-9)
+    for x, y, z in zip(a, b, plain):
+        dw = (x - y).abs().max().item()
+        if dw > 1e-7:
+            failures.append(f"fp32 history gain={gk} ug={ug} mask={mask} {tuple(x.shape)}: |dw| {dw:.2e}")
+        if (y - z).abs().max().item() < 1e-6:
+            failures.append(f"the fused step ignored the history gate (gain={gk}) {tuple(x.shape)}")
+    if len(oa.gate) != len(SHAPES) or any(abs(p - q) > 1e-5 for p, q in zip(oa.gate, ob.gate)):
+        failures.append(f"fp32 history gain={gk}: gate means {oa.gate} vs {ob.gate}")
+    if not all(0.3 < m < 0.95 for m in ob.gate):
+        failures.append(f"fp32 history gain={gk}: gate means {ob.gate} are not between the floor and 1")
+    checked += 1
+
 base, _ = run(True, torch.float32, None, None, False)
 for gk, ug, mask in (("one", None, False), ("all", None, False), (None, 0.5, False), (None, None, True)):
     x, _ = run(True, torch.float32, gk, ug, mask)
@@ -110,8 +137,8 @@ for gk, ug, mask in (("one", None, False), ("all", None, False), (None, 0.5, Fal
 
 for dtype, kb in ((torch.bfloat16, 8), (torch.bfloat16, 4), (torch.bfloat16, 16), (torch.bfloat16, 0),
                   (torch.float16, 8)):
-    a, oa = run(False, dtype, "all", 0.5, True, steps=5, kahan_bits=kb)
-    b, ob = run(True, dtype, "all", 0.5, True, steps=5, kahan_bits=kb)
+    a, oa = run(False, dtype, "all", 0.5, True, steps=5, kahan_bits=kb, history=0.7)
+    b, ob = run(True, dtype, "all", 0.5, True, steps=5, kahan_bits=kb, history=0.7)
     for x, y in zip(a, b):
         ulp = (x.float().abs().max() * (2.0 ** -7 if dtype == torch.bfloat16 else 2.0 ** -10)).item()
         dw = (x.float() - y.float()).abs().max().item()
@@ -123,6 +150,8 @@ for dtype, kb in ((torch.bfloat16, 8), (torch.bfloat16, 4), (torch.bfloat16, 16)
     for (ka, sa), (kb_, sb) in zip(oa.counts, ob.counts):
         if sa != sb or abs(ka - kb_) > 0.05 * sa + 2:
             failures.append(f"{dtype} kahan {kb}: mask counts ({ka}, {sa}) vs ({kb_}, {sb})")
+    if len(oa.gate) != 5 * len(SHAPES) or any(abs(p - q) > 0.03 for p, q in zip(oa.gate, ob.gate)):
+        failures.append(f"{dtype} kahan {kb}: history gate means apart: {oa.gate} vs {ob.gate}")
     checked += 1
 
 if failures:
