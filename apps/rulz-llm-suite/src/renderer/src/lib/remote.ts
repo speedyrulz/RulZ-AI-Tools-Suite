@@ -8,11 +8,15 @@ import {
   MAX_SESSIONS_PER_HOST,
   OFFER_SORTS,
   isRemoteModelId,
+  NINFER_DEFAULT_CONTEXT,
   ninferArtifactOf,
+  ninferKvOf,
   ninferSourceProblem,
   type AutoStop,
   type BatchHost,
   type BatchTarget,
+  type NinferCapacity,
+  type NinferQuality,
   type NinferStats,
   type OfferFilter,
   type OfferSort,
@@ -720,4 +724,69 @@ export function ninferStatsLine(s: NinferStats | null): string | null {
   parts.push(s.draftTokens > 0 ? `Draft: ${pct(s.draftAccepted, s.draftTokens)} of ${s.draftTokens.toLocaleString('en-US')} drafted tokens accepted` : 'Draft: nothing drafted yet')
   if (s.promptTokens > 0) parts.push(`prompt cache: ${pct(s.cachedPromptTokens, s.promptTokens)} of ${s.promptTokens.toLocaleString('en-US')} prompt tokens reused`)
   return `${parts.join(' · ')} (since it loaded)`
+}
+
+const tokens = (n: number): string => n.toLocaleString('en-US')
+
+/**
+ * The room for context NInfer reported at the last load with the same memory settings (KV type, vision, draft,
+ * conversations at once), on any GPU, for the load settings form. `warn`: the chosen context times the conversations
+ * at once is more than that room. Null when no load with these settings was recorded or the KV type has no NInfer match.
+ */
+export function ninferCapacityNote(
+  records: readonly NinferCapacity[] | undefined,
+  config: LoadConfig,
+  model: { maxContext: number; vision: boolean }
+): { text: string; warn: boolean } | null {
+  const kv = ninferKvOf(config.cacheTypeK, config.cacheTypeV)
+  if (!kv || !records?.length) return null
+  const parallel = Math.max(1, Math.round(config.parallel || 1))
+  const vision = model.vision && config.useMmproj
+  const rec = records.find((c) => c.kv === kv && c.vision === vision && c.draft === config.useDraft && c.parallel === parallel)
+  if (!rec) return null
+  const ctx = Math.min(config.contextLength ?? NINFER_DEFAULT_CONTEXT, model.maxContext)
+  const need = ctx * parallel
+  const room = `At the last load with these settings on ${rec.gpu}, NInfer had room for about ${tokens(rec.tokens)} tokens of context (all conversations and its prompt cache together).`
+  if (need <= rec.tokens) return { text: room, warn: false }
+  const what = parallel > 1 ? `${parallel} conversations of ${tokens(ctx)} tokens need ${tokens(need)}` : `a conversation of ${tokens(ctx)} tokens needs more`
+  return { text: `${room} ${what[0].toUpperCase()}${what.slice(1)}, so the longest ones may not fit. A smaller context or the fp8 cache (q8_0) leaves more room.`, warn: true }
+}
+
+/** The room for context of a loaded NInfer model, for its row on the rental card; null when it was not read. */
+export function ninferRoomLine(tokenCapacity: number | null | undefined, contextLength: number | null | undefined): string | null {
+  if (!tokenCapacity) return null
+  const per = contextLength ? ` (${(tokenCapacity / contextLength).toFixed(1)} × its ${tokens(contextLength)}-token context)` : ''
+  return `Room for about ${tokens(tokenCapacity)} tokens of context${per}`
+}
+
+/** The last quality check of a NInfer model on a GPU, with what Phase 0 measured for the same file and text. */
+export function ninferQualityLine(def: RemoteModelDef, gpu: string): { text: string; tone: 'ok' | 'warn' } | null {
+  const q = def.ninferQuality?.find((x) => x.gpu === gpu) ?? def.ninferQuality?.[0]
+  if (!q) return null
+  return qualityWords(q, ninferArtifactOf(def.source)?.referencePerplexity)
+}
+
+/** Within this share of Phase 0's value, a check reads as the same result (the scores are deterministic up to kernels). */
+export const QUALITY_TOLERANCE = 0.02
+
+export function qualityWords(q: NinferQuality, ref: { ninfer: number; gguf: number; ggufName: string } | undefined): { text: string; tone: 'ok' | 'warn' } {
+  const when = new Date(q.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const head = `Quality check (${when}, ${q.gpu}): perplexity ${q.perplexity.toFixed(3)} over ${tokens(q.scoredTokens)} tokens`
+  if (!ref) return { text: `${head}. Lower is better.`, tone: 'ok' }
+  const off = (q.perplexity - ref.ninfer) / ref.ninfer
+  const refs = `Phase 0 measured ${ref.ninfer.toFixed(3)} for this file, and ${ref.gguf.toFixed(3)} for the ${ref.ggufName} on llama.cpp; lower is better`
+  if (Math.abs(off) <= QUALITY_TOLERANCE) return { text: `${head}, as expected (${refs}).`, tone: 'ok' }
+  return {
+    text: `${head}, ${Math.abs(off * 100).toFixed(1)}% ${off > 0 ? 'higher' : 'lower'} than expected (${refs}). The file or the NInfer build may not be the one measured.`,
+    tone: off > 0 ? 'warn' : 'ok'
+  }
+}
+
+/** The known NInfer model a list entry stands for (its path is `hf:<repo>/<file>`), if it is one. */
+export function ninferArtifactOfEntry(model: Pick<ModelEntry, 'remoteEngine' | 'path'> | null | undefined): ReturnType<typeof ninferArtifactOf> {
+  if (model?.remoteEngine !== 'ninfer' || !model.path.startsWith('hf:')) return undefined
+  const rest = model.path.slice(3)
+  const cut = rest.lastIndexOf('/')
+  if (cut <= 0) return undefined
+  return ninferArtifactOf({ kind: 'hf', repo: rest.slice(0, cut), bucket: false, revision: 'main', file: rest.slice(cut + 1), mmproj: '' })
 }

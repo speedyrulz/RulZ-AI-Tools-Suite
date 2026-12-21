@@ -1,6 +1,6 @@
 // llama-server arguments for a rental (docs/vast-design.md, section 7): paths on the instance, nothing that only means
 // something on this PC. Built from the same pieces as a local load (buildServerArgs), then fixed up.
-import type { NinferArtifact } from '@shared/remote'
+import { NINFER_DEFAULT_CONTEXT, ninferKvOf, type NinferArtifact } from '@shared/remote'
 import type { LoadConfig, ModelEntry, SidecarFile } from '@shared/types'
 import { buildServerArgs } from '../engine/args'
 import { splitArgs } from '../engine/process'
@@ -103,8 +103,7 @@ export function buildRemoteArgs({ model, config, port, alias, paths, draft, gpus
 
 // ---------- NInfer (docs/ninfer-rental-plan.md, section 3.4) ----------
 
-/** Context when the load settings leave it to the engine: what Phase 0 measured with (section 2.1). */
-export const NINFER_DEFAULT_CONTEXT = 131072
+export { NINFER_DEFAULT_CONTEXT }
 /** NInfer's prefill chunk in Phase 0 (a positive multiple of 128). */
 const NINFER_PREFILL_CHUNK = 4096
 
@@ -131,10 +130,9 @@ export interface NinferArgsInput {
 
 /** The KV cache type NInfer gets for the load settings' K and V types. */
 function ninferKv(k: string, v: string): string {
-  const half = (t: string): boolean => t === 'f16' || t === 'bf16' || t === 'f32'
-  if (half(k) && half(v)) return 'bf16'
-  if (k === 'q8_0' && v === 'q8_0') return 'fp8'
-  throw new Error(`NInfer has no KV cache type for ${k}/${v}. Set the KV cache to f16 or q8_0 (both K and V) in the load settings.`)
+  const kv = ninferKvOf(k, v)
+  if (!kv) throw new Error(`NInfer has no KV cache type for ${k}/${v}. Set the KV cache to f16 or q8_0 (both K and V) in the load settings.`)
+  return kv
 }
 
 /**

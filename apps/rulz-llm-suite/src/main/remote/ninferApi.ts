@@ -31,6 +31,10 @@ const LLAMA_ONLY = new Set([
 export interface NinferProps {
   contextLength: number | null
   hasVision: boolean | null
+  /** model.context_token_capacity_estimate of /monitor/info: room for context in GPU and host memory, in tokens. */
+  tokenCapacity: number | null
+  /** model.kv_cache of /monitor/info ('fp8', 'bf16'). */
+  kv: string | null
 }
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>
@@ -42,8 +46,9 @@ export const ninferMissing = (path: string): Response =>
   json({ error: { code: 404, type: 'not_found_error', message: `This model runs on NInfer, which has no ${path}.` } }, 404)
 
 /**
- * Reads the context size (`GET /v1/models`, max_model_len) and whether vision is on (`GET /monitor/info`,
- * configuration "model.vision") of a ninfer-serve that is up. Either is null when it cannot be read.
+ * Reads the context size (`GET /v1/models`, max_model_len), whether vision is on (`GET /monitor/info`, configuration
+ * "model.vision"), the room for context and the KV cache type (`/monitor/info`, model) of a ninfer-serve that is up.
+ * Each is null when it cannot be read.
  */
 export async function readNinferProps(base: string, fetchFn: Fetch, timeoutMs: number): Promise<NinferProps> {
   const read = async (path: string): Promise<unknown> => {
@@ -57,10 +62,15 @@ export async function readNinferProps(base: string, fetchFn: Fetch, timeoutMs: n
   const [models, info] = await Promise.all([read('/v1/models'), read('/monitor/info')])
   const first = (models as { data?: { max_model_len?: unknown }[] } | null)?.data?.[0]
   const len = first?.max_model_len
-  const vision = (info as { configuration?: Record<string, unknown> } | null)?.configuration?.['model.vision']
+  const about = info as { configuration?: Record<string, unknown>; model?: Record<string, unknown> } | null
+  const vision = about?.configuration?.['model.vision']
+  const tokens = about?.model?.context_token_capacity_estimate
+  const kv = about?.model?.kv_cache
   return {
     contextLength: typeof len === 'number' && Number.isInteger(len) && len > 0 ? len : null,
-    hasVision: typeof vision === 'boolean' ? vision : null
+    hasVision: typeof vision === 'boolean' ? vision : null,
+    tokenCapacity: typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : null,
+    kv: typeof kv === 'string' && /^[a-z0-9_]{1,16}$/.test(kv) ? kv : null
   }
 }
 

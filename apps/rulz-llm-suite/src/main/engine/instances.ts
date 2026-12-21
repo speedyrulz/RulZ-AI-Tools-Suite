@@ -142,6 +142,18 @@ const gb = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
 /** "a", "a and b", "a, b and c". */
 const andList = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
 
+/** What a NInfer load reported about its room for context, with the settings that decide it. */
+export interface NinferCapacityReport {
+  modelId: string
+  host: RemoteHost
+  kv: string
+  vision: boolean
+  draft: boolean
+  parallel: number
+  maxContext: number
+  tokens: number
+}
+
 export interface InstanceManagerDeps {
   engine: EngineService
   getModel: (id: string) => ModelEntry | undefined
@@ -173,6 +185,8 @@ export interface InstanceManagerDeps {
   onError: (event: InstanceErrorEvent) => void
   /** Called once an instance's process is gone, so per-instance caches elsewhere can be dropped. */
   onGone?: (instanceId: string) => void
+  /** A NInfer model on a rental is ready and said how much context its memory holds (kept with the model). */
+  onNinferCapacity?: (report: NinferCapacityReport) => void
   /** Starts llama-server; injectable for tests. */
   spawnServer?: (exe: string, args: string[]) => ChildProcess
   /** Kills a server's process tree (`force` = synchronous); injectable for tests. */
@@ -1313,7 +1327,24 @@ export class InstanceManager {
       const p = await readNinferProps(base, (u, i) => fetch(u, i), REMOTE_HEALTH_TIMEOUT_MS)
       run.info.contextLength = p.contextLength
       run.info.hasVision = p.hasVision ?? false
+      run.info.tokenCapacity = p.tokenCapacity
       if (p.contextLength === null) run.log.push('[ninfer] The context size could not be read (GET /v1/models)')
+      if (p.tokenCapacity !== null && p.kv && p.contextLength !== null && run.host) {
+        try {
+          this.deps.onNinferCapacity?.({
+            modelId: run.info.modelId,
+            host: run.host,
+            kv: p.kv,
+            vision: p.hasVision ?? false,
+            draft: run.info.config.useDraft,
+            parallel: Math.max(1, Math.round(run.info.config.parallel || 1)),
+            maxContext: p.contextLength,
+            tokens: p.tokenCapacity
+          })
+        } catch {
+          // Only a record for the load settings: the load itself went well.
+        }
+      }
     } else {
       await this.readProps(run, base, remote)
     }

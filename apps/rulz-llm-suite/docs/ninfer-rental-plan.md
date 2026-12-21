@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are in 0.93.0 (section 5.7). Upstream was checked again on 2026-12-21 (section 7): the pin is still current. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are in 0.93.0 (section 5.7) and 0.94.0 (section 5.8, with the load stages and the room for context left over from steps 3 and 4). Upstream was checked again on 2026-12-21 (section 7): the pin is still current. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -66,7 +66,7 @@ the GPU. Settings, as close as the engines allow:
 | Decode, 1 request (range) | 129–201 | 103–153 | | 277–322 | 136–181 | |
 | Decode, 4 at once (total tokens/s) | 361 | failed* | | 670 | 255 | 2.6× |
 | Draft tokens accepted / drafted | 32% | 23% | | 34% | 16% | |
-| Perplexity, PG-19 800 KB, 4K window | 7.007 | 6.854 | +2.2% | 9.123 | 8.784 | +3.9% |
+| Perplexity, PG-19 500 KB (streams 00 and 01), 4K window | 7.007 | 6.854 | +2.2% | 9.123 | 8.784 | +3.9% |
 | Start to first answer, from log times (warm-up included) | under 18 s | about 21 s | | about 22 s | about 12 s | |
 
 \* llama.cpp's four Inkling requests at once all returned at once without tokens (0.4 s); the error text was in a
@@ -303,7 +303,7 @@ Multi-part artifacts and the 3.7 items come after.
   NInfer's `listening on http://...` line, never reads NInfer's log as llama.cpp's (no "this llama.cpp build does not support
   the model type" message), and says `ninfer-serve` in its messages. `/props` does not exist there, so the context size and
   vision flag stay unknown after a load until step 4.
-- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is), and everything of section 3.5.
+- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is; done in 0.94.0, section 5.8), and everything of section 3.5.
 - Tests: `tests/remote-ninfer.test.ts` (arguments, the pin), `tests/remote-scripts.test.ts` (the install script in real bash:
   install, glibc too old, no ninfer-serve, wrong digest), `tests/remote-server.test.ts` (start through the launcher, the
   release lookup), `tests/remote-rentals.test.ts` (setup installs the NInfer build).
@@ -371,7 +371,7 @@ Read against NInfer's source at the pinned commit, then run on a rental (5.6).
   20.2 GiB for Qwen4); with 512 MiB headroom it is checked against the free memory of GPU 0 (NInfer uses one GPU).
   Refused on an attached instance, a warning on an app rental, as for llama-server models.
 - **Not done:** the cloud gateway row of 3.5 (it serves OpenRouter models only, never a rental); the token capacity
-  from NInfer's log is shown in the log as it is, not kept per model and GPU; the 3.7 items (section 5.7).
+  from NInfer's log is shown in the log as it is, not kept per model and GPU (done in 0.94.0, section 5.8); the 3.7 items (section 5.7).
 - Tests: `tests/remote-ninfer-api.test.ts`, the NInfer parts of `tests/instances-remote.test.ts`,
   `tests/request-fixes.test.ts` and `tests/remote-server.test.ts`.
 
@@ -416,7 +416,7 @@ Everything else in the table above gave the same answers. Cost: two rentals of a
 - **Request log:** NInfer's `timings` use llama-server's names, so prompt and completion tokens and speed were already
   read. Now `cache_n`, `draft_n` and `draft_n_accepted` are kept too (for llama-server models that draft as well), and
   the `x-request-id` NInfer sends on OpenAI paths is shown as the server's id.
-- **Not done:** the `ninfer-perplexity` button; it needs a rental to test, with the owner's go-ahead.
+- **Not done in 0.93.0:** the `ninfer-perplexity` button; it is in 0.94.0 (section 5.8).
 
 On a rented RTX 5090 (vast.ai, California, driver 610.57.04, 2026-12-21), the 131072-context load with the draft
 (`--spec dflash2 --draft-tokens 7`) and the app's `InstanceManager`, `UsageReader`, `requestIdOf` and
@@ -437,6 +437,38 @@ The Anthropic stream first read 6 prompt tokens: NInfer, like Anthropic, leaves 
 4,914 of 7,505 prompt tokens cached, equal to the raw `/metrics`: "Draft: 57% of 761 drafted tokens accepted · prompt
 cache: 65% of 7,505 prompt tokens reused (since it loaded)". The draft pays off on counting (97%) and much less on
 free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08.
+
+### 5.8 Load stages, room for context and the quality check (0.94.0)
+
+- **Load stages** (left out of step 3): `nextProgress` (`src/main/engine/progress.ts`) also reads ninfer-serve's start
+  log, the phases of `src/product/logging/startup_log.cpp` at the pin: starting engine, loading weights (and its
+  periodic `loading weights NN.N%` lines, which a non-interactive log gets for longer loads), weights ready, the CUDA
+  graph phases, initializing runtime, pinning host context, runtime initialized, calibrating speculative execution,
+  engine ready, listening. The values follow the times of the 5.4 rental: weights 0.05 to 0.30, the silent GPU setup
+  after them (about 20 s) up to 0.82, the rest to 0.98. A `[rank r/node n]` or `[attempt n]` prefix still counts. Before
+  this the bar did not move from the start note to ready.
+- **Room for context** (left out of step 4): ninfer-serve's `/monitor/info` has
+  `model.context_token_capacity_estimate` (the `KV ~507,904 tokens` of the start log) and `model.kv_cache`, so
+  `readNinferProps` reads them at ready instead of parsing the log. The instance gets `tokenCapacity`, the rental card
+  shows "Room for about 507,904 tokens of context (3.9 × its 131,072-token context)", and `onNinferCapacity` keeps a
+  record on the model (`RemoteModelDef.ninferCapacity`, by `RemoteModelStore.addCapacity`): GPU (the rental's vast.ai
+  name), KV type, vision, draft and parallel requests are the key, the newest record per key, at most 12. A save of the
+  model keeps them while the file is the same, and never takes them from the window. The load settings form shows the
+  record that matches its settings under **Context length**, and warns when context × parallel is more than the room.
+- **Quality check**: **Check quality** on the rental card (a set-up NInfer model, nothing loaded on that rental) calls
+  `remote:ninferQuality`. `ninferQualityScript` downloads PG-19 streams 00 and 01 of NInfer's own corpus at the pinned
+  commit from raw.githubusercontent.com once (502,369 bytes, checked against its sha256, kept in `$R/quality`), refuses
+  while one of our servers is alive, runs `ninfer-perplexity <model> --text ... --context 4096 --stride 2048
+  --kv-dtype fp8` under a 20-minute limit and reads the `overall` row of its summary. That is exactly Phase 0's text
+  and settings, so the card compares the score with 9.123 (and the GGUF's 8.784): within 2% reads as expected, more
+  than 2% higher as "the file or the NInfer build may not be the one measured". The last check per GPU is kept on the
+  model (`ninferQuality`). The rental counts as in use while it runs, and no load starts there meanwhile.
+- Correction: Phase 0's text was PG-19 streams 00 and 01 whole (`head -c 500000` of a 253,868-byte file), 502 KB, not
+  800 KB; the table in 2.1 now says so.
+- Tests: `tests/engine.test.ts` (the stages, on the 5.4 log), `tests/remote-ninfer-api.test.ts` (`/monitor/info`),
+  `tests/instances-remote.test.ts` (the report at ready), `tests/remote-models.test.ts` (records kept, cleaned and
+  ordered), `tests/remote-scripts.test.ts` (the check in real bash: download once, digest, busy GPU, a failing run),
+  `tests/renderer-remote.test.ts` (the words and the 2% rule).
 
 ## 6. Risks
 

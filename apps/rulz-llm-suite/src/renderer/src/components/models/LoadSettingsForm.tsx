@@ -12,6 +12,7 @@ import { invoke } from '../../lib/api'
 import { moeCacheAdvice, moeCacheKeepState, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
 import { useEngineOptions } from '../../lib/useEngineOptions'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
+import { ninferArtifactOfEntry, ninferCapacityNote } from '../../lib/remote'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
@@ -68,7 +69,9 @@ export function LoadSettingsForm({
   const kvAll = (t: KvCacheType): boolean =>
     config.cacheTypeK === t && config.cacheTypeV === t && config.draftCacheTypeK === t && config.draftCacheTypeV === t
 
-  const maxCtx = model?.info?.contextLength ?? 131072
+  // A NInfer file has no GGUF metadata: its longest context comes from the app's own table.
+  const ninfer = ninferArtifactOfEntry(model)
+  const maxCtx = model?.info?.contextLength ?? ninfer?.maxContext ?? 131072
   const layers = model?.info?.blockCount ?? 0
   const gpus = engine?.devices.length
     ? engine.devices.map((d, i) => ({ index: i, name: d.name }))
@@ -83,12 +86,14 @@ export function LoadSettingsForm({
   // On a rental the cache is never used, whatever the settings hold.
   const cacheOn = config.moeCache && !remote
   const canDraft = model === null || !!model.draft || !!model.info?.mtpLayers || otherDrafts.length > 0
+  // NInfer on a rental: the room for context its last load with these memory settings reported.
+  const room = ninfer ? ninferCapacityNote(model?.ninferCapacity, config, ninfer) : null
 
   return (
     <div className="space-y-4">
       <Field
         label="Context length"
-        hint={model?.info?.contextLength ? `Model supports ${formatTokens(model.info.contextLength)} tokens` : undefined}
+        hint={model?.info?.contextLength || ninfer ? `Model supports ${formatTokens(maxCtx)} tokens` : undefined}
       >
         <div className="flex items-center gap-3">
           <Slider
@@ -118,6 +123,7 @@ export function LoadSettingsForm({
             </PresetChip>
           ))}
         </div>
+        {room && <p className={cn('text-[11px]', room.warn ? 'text-warn' : 'text-faint')}>{room.text}</p>}
       </Field>
 
       <Field label="GPU offload" hint={layers ? `${layers} layers` : undefined}>

@@ -696,6 +696,28 @@ describe('a NInfer model on a rental', () => {
     await r.mgr.unloadAll()
   })
 
+  it('reports the room for context NInfer planned, with the settings that decide it, and keeps it on the instance', async () => {
+    const calls: string[] = []
+    ninferFetch(calls, { info: { configuration: { 'model.vision': true }, model: { kv_cache: 'fp8', context_token_capacity_estimate: 507904 } } })
+    const reports: unknown[] = []
+    const r = rig({ getModel: ninferModel, getDefaults: () => ({ ...DEFAULT_LOAD_CONFIG, useDraft: true, parallel: 2 }), onNinferCapacity: (x) => reports.push(x) })
+    const inst = await r.mgr.load('vast/q4', null, hostA)
+    expect(inst.tokenCapacity).toBe(507904)
+    expect(reports).toEqual([{ modelId: 'vast/q4', host: hostA, kv: 'fp8', vision: true, draft: true, parallel: 2, maxContext: 131072, tokens: 507904 }])
+    await r.mgr.unloadAll()
+
+    // Without the room or the context size nothing is reported, and a throwing listener does not fail the load.
+    ninferFetch(calls)
+    const quiet = rig({ getModel: ninferModel, onNinferCapacity: () => reports.push('called') })
+    expect((await quiet.mgr.load('vast/q4', null, hostA)).tokenCapacity).toBeNull()
+    await quiet.mgr.unloadAll()
+    ninferFetch(calls, { info: { model: { kv_cache: 'fp8', context_token_capacity_estimate: 9 } } })
+    const loud = rig({ getModel: ninferModel, onNinferCapacity: () => { throw new Error('disk full') } })
+    expect(await loud.mgr.load('vast/q4', null, hostA)).toMatchObject({ status: 'ready', tokenCapacity: 9 })
+    await loud.mgr.unloadAll()
+    expect(reports).toHaveLength(1)
+  })
+
   it('loads with an unknown context when ninfer-serve does not say, and without vision when it is off', async () => {
     const calls: string[] = []
     ninferFetch(calls, { models: { data: [] }, info: { configuration: { 'model.vision': false } } })

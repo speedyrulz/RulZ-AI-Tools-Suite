@@ -1,7 +1,7 @@
 // Types shared by the main process, the preload bridge and the renderer.
 import type { CloudModelTag } from './cloud'
 import type { EngineBuildRecord } from './engineUpdate'
-import type { RemoteHost } from './remote'
+import type { NinferCapacity, RemoteHost } from './remote'
 import type { WebToolSettings } from './web'
 import type { PythonToolSettings } from './python'
 import type { RagSettings, RagSource } from './rag'
@@ -785,6 +785,8 @@ export interface ModelEntry {
   remoteArch?: { architecture: string; name?: string }
   /** A remote model that runs on NInfer instead of llama-server (docs/ninfer-rental-plan.md). */
   remoteEngine?: 'ninfer'
+  /** NInfer models: the room for context earlier loads reported, newest first. */
+  ninferCapacity?: NinferCapacity[]
   /** An OpenRouter model (docs/cloud-design.md): not a file, no load settings; never set together with `remote`. */
   cloud?: CloudModelTag
 }
@@ -928,6 +930,8 @@ export interface LoadedInstance {
   host?: RemoteHost
   /** Runs on NInfer instead of llama-server (a rental only): /props, /tokenize and the like are answered by the app. */
   remoteEngine?: 'ninfer'
+  /** NInfer: the tokens of context its memory holds (all conversations and the prefix cache), from /monitor/info; null = not read. */
+  tokenCapacity?: number | null
   /** The connection to the rental is being re-made; the model is still loaded. */
   reconnecting?: boolean
   /** A connected OpenRouter model: no process, no port (0), no GPU; requests go through InstanceManager.fetch. */

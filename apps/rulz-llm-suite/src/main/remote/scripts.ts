@@ -2,7 +2,7 @@
 // Each is sent on stdin to `bash -s` (see frameScript in ssh.ts) and reports with `@rz KEY=VALUE` marker lines, so
 // banners or noise printed by the image's shell cannot be mistaken for an answer. Scripts exit with codes under 100
 // (255 is ssh's own). Every value that comes from TypeScript goes through shq() or is checked to be a whole number.
-import type { RemoteGpu } from '@shared/remote'
+import { NINFER_QUALITY_TEXT, type RemoteGpu } from '@shared/remote'
 import { assertFileName, assertInstanceId, assertSha256, assertSlug, assertTag, marker, markers, shq } from './ssh'
 
 /**
@@ -1024,6 +1024,79 @@ if gone; then rm -f "$D/pid"; emit STOPPED 1; exit 0; fi
 emit ERR "The server (pid $p) is still running on the instance."
 exit 50
 `
+}
+
+/** The text of a quality check: where to get it, its digest, and how it is scored (NINFER_QUALITY_TEXT; tests pass their own). */
+export interface QualityText {
+  urls: readonly string[]
+  sha256: string
+  context: number
+  stride: number
+  kv: string
+}
+
+/** How long ninfer-perplexity may run on the instance (Phase 0: about 30 s to load Qwen4, 25 s to score). */
+export const QUALITY_TIMEOUT_SECONDS = 1200
+
+/**
+ * NInfer's quality check (docs/ninfer-rental-plan.md, section 3.7): ninfer-perplexity on NINFER_QUALITY_TEXT, which is
+ * downloaded once into $R/quality and checked against its digest. Refused while one of our servers runs (it needs the
+ * GPU). Reports PPL and TOKENS (the "overall" row of its summary) and SECONDS, or ERR (with LOG, base64).
+ */
+export function ninferQualityScript(input: { tag: string; slug: string; file: string; text?: QualityText }): string {
+  const tag = assertTag(input.tag)
+  const slug = assertSlug(input.slug)
+  const file = assertFileName(input.file)
+  const t = input.text ?? NINFER_QUALITY_TEXT
+  assertSha256(t.sha256)
+  for (const u of t.urls) if (!/^https:\/\/[^\s'"]+$/.test(u)) throw new Error('Not a download address.')
+  return bash`
+set -u
+${PRELUDE}
+${STATUS_FN}
+E="$R/engine/"${shq(tag)}
+[ -f "$E/.ok" ] || { emit ERR "NInfer is not installed on the instance. Set the model up there first."; exit 60; }
+unset HF_TOKEN HUGGING_FACE_HUB_TOKEN HUGGINGFACE_TOKEN
+. "$E/run-env" || { emit ERR "The engine's environment file is broken."; exit 61; }
+X="$E/bin/ninfer-perplexity"
+[ -x "$X" ] || { emit ERR "ninfer-perplexity is not in the NInfer build on the instance."; exit 62; }
+M="$R/models/"${shq(slug)}/${shq(file)}
+[ -f "$M" ] || { emit ERR "The model file is not on the instance. Set the model up there first."; exit 63; }
+for d in "$R"/run/*/; do [ -d "$d" ] || continue; o=$(rzs "$(basename "$d")"); case "$o" in *"@rz ALIVE=1"*) emit ERR "A model is loaded on this instance. Eject it first: the check needs the whole GPU."; exit 64;; esac; done
+Q="$R/quality"; mkdir -p "$Q"
+H=${shq(t.sha256)}
+TX="$Q/text-@{H:0:16}.txt"
+if [ "$(sha256sum "$TX" 2>/dev/null | cut -c1-64)" != "$H" ]; then
+rm -f "$TX.part"
+for u in ${t.urls.map((u) => shq(u)).join(' ')}; do
+rm -f "$TX.dl"
+curl -fsSL --retry 3 -m 120 -o "$TX.dl" "$u" && cat "$TX.dl" >>"$TX.part" || { rm -f "$TX.part" "$TX.dl"; emit ERR "The test text could not be downloaded from GitHub."; exit 65; }
+done
+rm -f "$TX.dl"
+[ "$(sha256sum "$TX.part" | cut -c1-64)" = "$H" ] || { rm -f "$TX.part"; emit ERR "The downloaded test text is not the expected one."; exit 66; }
+mv -f "$TX.part" "$TX"
+fi
+O="$Q/report-$$"; rm -rf "$O"
+s=$(date +%s)
+timeout ${QUALITY_TIMEOUT_SECONDS} "$X" "$M" --text "$TX" --context ${intIn(t.context, 128, 1 << 20, 'The window')} --stride ${intIn(t.stride, 1, 1 << 20, 'The stride')} --kv-dtype ${shq(t.kv)} --output "$O" >"$Q/out.txt" 2>"$Q/log.txt" </dev/null
+c=$?
+emit SECONDS $(( $(date +%s) - s ))
+rm -rf "$O"
+row=$(awk '$1=="overall" && NF>=4 {print $2" "$4}' "$Q/out.txt" | tail -1)
+if [ "$c" -eq 0 ] && [ -n "$row" ]; then emit TOKENS "@{row% *}"; emit PPL "@{row#* }"; exit 0; fi
+emit LOG "$(tail -c 3000 "$Q/log.txt" 2>/dev/null | base64 -w0)"
+if [ "$c" -eq 124 ]; then emit ERR "The check ran longer than ${QUALITY_TIMEOUT_SECONDS / 60} minutes and was stopped."; else emit ERR "ninfer-perplexity stopped with exit code $c."; fi
+exit 67
+`
+}
+
+/** Reads the answer of ninferQualityScript; null when it has no result. */
+export function parseQuality(out: string): { perplexity: number; scoredTokens: number; seconds: number } | null {
+  const perplexity = Number(marker(out, 'PPL'))
+  const scoredTokens = Number(marker(out, 'TOKENS'))
+  const seconds = Number(marker(out, 'SECONDS'))
+  if (!Number.isFinite(perplexity) || perplexity <= 0 || !Number.isSafeInteger(scoredTokens) || scoredTokens <= 0) return null
+  return { perplexity, scoredTokens, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 1 }
 }
 
 /** Everything a load needs to know before it starts: engine, model files, GPUs, foreign processes, the run folder. */
