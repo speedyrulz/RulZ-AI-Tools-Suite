@@ -1,7 +1,10 @@
 """Automagic 5 (rulztrainer.optimizers.automagic5, ported from ai-toolkit) and Keel 5 on it: the vote pools, the lr
 controller's direction on agreeing and alternating gradients, the gain hooks Keel 5 uses, the state round trip, the
 per-pool lr reset, and the removal of Automagic 4 / Keel / keel_fb (a saved config or training state naming one loads
-as its replacement). CPU only: the fused Triton kernels need CUDA, so these run the unfused PyTorch path."""
+as its replacement). CPU only: these run the unfused PyTorch path; the fused Triton kernels run through triton's
+interpreter in a child process (tests/interp_automagic5.py) against it."""
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,6 +18,9 @@ from rulztrainer.config import (AUTOMAGIC, KEEL, KEEL_FB, ON_A5, OPTIMIZERS, REM
 from rulztrainer.optimizers.automagic5 import Automagic5  # noqa: E402
 from rulztrainer.optimizers.keel import Keel5  # noqa: E402
 from rulztrainer.trainer import build_optimizer, reset_lr_at_ceiling  # noqa: E402
+from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _params(shapes, seed=0, dtype=torch.float32):
@@ -268,3 +274,59 @@ def test_a_lookahead_pull_shrinks_the_recent_moves_and_drops_the_bf16_remainder(
     w.grad = torch.ones_like(w)
     opt.step()  # the next step starts a new remainder
     assert "kahan_rem" in st
+
+
+class _HostReads(TorchDispatchMode):
+    """Counts the reads of a tensor's value back to the host (each one waits for the GPU)."""
+
+    def __init__(self):
+        super().__init__()
+        self.n = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func.overloadpacket is torch.ops.aten._local_scalar_dense:
+            self.n += 1
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize("name", ["automagic5", "keel5"])
+def test_a_step_reads_nothing_back_from_the_gpu(name):
+    """Upstream's unfused step added each matrix's new direction with alpha=<a 0-dim tensor>, which reads the tensor
+    back to the host: two GPU syncs per matrix per step. A step (not one that writes the periodic log) reads none."""
+    g = torch.Generator().manual_seed(0)
+    params, pairs = [], []
+    for _ in range(4):
+        d = torch.nn.Parameter(torch.randn(4, 32, generator=g).to(torch.bfloat16) * 0.02)
+        u = torch.nn.Parameter(torch.randn(32, 4, generator=g).to(torch.bfloat16) * 0.02)
+        params += [d, u]
+        pairs.append((d, u))
+    opt = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-4, steps=100), params, pairs=pairs)
+
+    def step(seed):
+        gg = torch.Generator().manual_seed(seed)
+        for p in params:
+            p.grad = (torch.randn(p.shape, generator=gg) * 1e-3).to(p.dtype)
+        if hasattr(opt, "observe"):
+            opt.observe(torch.tensor([0.5]))
+        if hasattr(opt, "gather"):
+            opt.gather()
+        opt.step()
+
+    for i in range(3):
+        step(i)
+    with _HostReads() as reads:
+        step(3)
+    assert reads.n == 0
+
+
+def test_the_fused_step_matches_the_unfused_one_with_keels_hooks():
+    """tests/interp_automagic5.py: the fused Triton step against the unfused PyTorch step with an element gain (one
+    value, one per element), an update gain and the final sign mask, in fp32 (one step, float order only), bf16 with
+    each Kahan width and fp16 (five steps, stochastic rounding apart). Exit 3 = the interpreter cannot run here."""
+    env = dict(os.environ, TRITON_INTERPRET="1", CUDA_VISIBLE_DEVICES="")
+    res = subprocess.run([sys.executable, str(ROOT / "tests" / "interp_automagic5.py")], cwd=ROOT, env=env,
+                         capture_output=True, text=True, timeout=900)
+    if res.returncode == 3:
+        pytest.skip(res.stdout.strip() or "the triton interpreter is not available")
+    assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-3000:]
+    assert res.stdout.strip().startswith("OK:")
