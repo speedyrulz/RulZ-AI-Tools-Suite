@@ -154,10 +154,13 @@ export function capture(file: string, args: string[], timeoutMs = 8000, env?: Re
  */
 export const TREE_LIST_TIMEOUT_MS = 20_000
 
-/** The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be listed. */
+/**
+ * The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be
+ * listed (also when WMI fails: an empty answer then would wrongly say there is nothing below).
+ */
 export function descendantPids(pid: number): Promise<number[] | null> {
   const script =
-    "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId; $out = @(); $todo = @(" +
+    "$all = Get-CimInstance -ErrorAction Stop Win32_Process | Select-Object ProcessId, ParentProcessId; $out = @(); $todo = @(" +
     pid +
     "); while ($todo.Count) { $next = @(); foreach ($p in $todo) { foreach ($c in ($all | Where-Object { $_.ParentProcessId -eq $p })) { $out += $c.ProcessId; $next += $c.ProcessId } }; $todo = $next }; $out -join ','"
   return new Promise((resolve) => {
