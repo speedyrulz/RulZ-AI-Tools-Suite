@@ -37,6 +37,12 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class Site(http.server.ThreadingHTTPServer):
+    """The test website. Python's default waiting line of 5 connections overflows when the crawls below all ask at
+    once on a slow machine (CI), and Windows then refuses the connection: the crawl reports pages it could not read."""
+    request_queue_size = 128
+
+
 # ---- helpers -------------------------------------------------------------------------------------------------------
 
 
@@ -78,7 +84,8 @@ class Cmd:
             args += ["--request", str(path)]
         if out is not None:
             args += ["--out", str(out), "--watch-stdin"]
-        self.log = open(tmp / f"{tag}.log", "wb")
+        self.log_path = tmp / f"{tag}.log"
+        self.log = open(self.log_path, "wb")
         self.began = time.monotonic()
         self.p = subprocess.Popen(args, cwd=APP, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
         self.events: list[dict] = []
@@ -265,7 +272,7 @@ def batch(tmp_path_factory):
     before = app_files()
     root = tmp / "site"
     gallery(root)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
+    server = Site(("127.0.0.1", 0), functools.partial(Quiet, directory=str(root)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     results: dict = {"site": root}
     site = {"website": f"http://127.0.0.1:{server.server_address[1]}/"}
@@ -357,7 +364,7 @@ def n_is_red(f: Path) -> bool:
 
 
 def finished_ok(c: Cmd) -> None:
-    assert c.code == 0, (c.code, c.raw[-3:])
+    assert c.code == 0, (c.code, c.raw[-3:], c.log_path.read_bytes()[-2000:])  # the step's own log says why
     assert c.last == {"event": "done"}
     assert (c.out / "result.json").is_file()
     assert not (c.out / ".work").exists()
