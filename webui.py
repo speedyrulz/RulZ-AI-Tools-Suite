@@ -2276,7 +2276,7 @@ def second_gpu_text(sg: dict | None, running: bool, now: float) -> dict | None:
 
 def working_rate_text(st: dict) -> str:
     """Automagic 4's working rate (the raw rate x its mean brake) for the Monitor's lr tile, e.g. "working 1.2e-04
-    (18% braked)"; "" when the status has none (every run since 4.156.0, which removed Automagic 4: a status from an
+    (18% braked)"; "" when the status has none (every run since 4.157.0, which removed Automagic 4: a status from an
     older run can still carry it)."""
     try:
         w = st.get("lr_working")
@@ -28082,7 +28082,7 @@ each LoRA pair's step by how much of its gradient comes from the face's tokens, 
 weights that serve the face move more and the background's less; it needs region maps with faces. *Consensus vote*
 picks how the step's gradients vote: by sign (one vote each) or by magnitude (each weighted by its size, so a photo
 that says little about a weight barely votes). Whether Keel beats adamw8bit on the likeness probes is not measured
-yet: race them. Tested so far on the first Keel (on Automagic 4, removed in 4.156.0: a config naming `keel` loads as
+yet: race them. Tested so far on the first Keel (on Automagic 4, removed in 4.157.0: a config naming `keel` loads as
 `keel5`; `docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
 beat *by_type* by 4.4 body points, *Max lr* at 1e-3, 5e-4 and 3e-4 tied at 1000 steps, and every run was still rising
 at the end. Use one rate and plan on more than 1000 steps.
