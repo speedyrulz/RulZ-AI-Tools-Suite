@@ -1118,7 +1118,7 @@ other layers their own rate). Automagic 3 follows the signs of each weight's rec
 rotated out of the way, every tensor's step evened to the same size, and one rate per pool of layers (early, middle and
 late depth, and the 1-D tensors) that rises while the gradient agrees with the recent moves and falls while it does
 not. ai-toolkit marks it experimental, and it has not been raced here yet. On a LoRA that makes two rates, the early and
-middle layers' and the late layers'; **One rate per depth** (`automagic_depth_rates`, 4.168.0, on by default) off leaves
+middle layers' and the late layers'; **Separate rates by depth** (`automagic_depth_rates`, 4.168.0, on by default) off leaves
 one for every layer. The Monitor names the rates on its *Learning rate* tile and draws each in its *Learning rate* chart
 (4.168.0; also for the `by_type` groups), and the log writes them every 100 steps. **Automagic 4 was removed in
 4.159.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,

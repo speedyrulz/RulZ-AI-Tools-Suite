@@ -28229,7 +28229,7 @@ Neither family has been raced yet: race `keel5` against `keel3` and `adamw8bit` 
 *History gate* (`keel5` and `keel5_fb` only, 0 = off, the default) asks the consensus gate's question over the last 64
 steps, so it works at gradient accumulation 1: a weight that keeps moving one way takes its full step, one that flips
 from photo to photo a smaller one. It has not been measured on a real model, and in two small synthetic tests it did not
-help, so race it first. *One rate per depth* (Automagic 5, `keel5`, `keel5_fb`, on by default) keeps a learning rate for
+help, so race it first. *Separate rates by depth* (Automagic 5, `keel5`, `keel5_fb`, on by default) keeps a rate for
 the early and middle layers and one for the late ones; off, every layer shares one. The Monitor's *Learning rate* tile
 and chart show each rate.
 

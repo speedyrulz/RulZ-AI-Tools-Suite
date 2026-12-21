@@ -2104,10 +2104,10 @@ multiplier stay Python constants instead of becoming CPU tensors (which would ma
 "InvalidCxxCompiler: cl is not found" on a machine without MSVC on PATH), and the fused W8A8 kernels run eagerly
 behind a graph break, so int8 layers keep their fused triton path inside compiled blocks.
 
-**Learning rate** (since 4.168.0). With an optimizer that adapts more than one rate (Automagic 5 and Keel 5: one per
-depth; any Automagic or Keel with `automagic_groups: by_type`: one per group), the *Learning rate* chart draws a line for
-each, read every 20 steps, and the tile names them. With one rate there is no chart. A race shows them for the
-configuration it is training.
+**Learning rate** (since 4.168.0). With a self-tuning optimizer (any Automagic or Keel) the *Learning rate* chart draws
+the rate over the run, read every 20 steps. When the optimizer adapts more than one (Automagic 5 and Keel 5: one for the
+early and middle layers and one for the late ones; any of them with `automagic_groups: by_type`: one per group), there is
+a line for each and the tile names them. A race shows the configuration it is training.
 
 **Gradient norm** (after musubi-tuner's `--log_grad_metrics`). Every step's gradient norm before clipping goes to the
 log line (`grad 0.412`, or `grad 3.2 (clipped)` above `max_grad_norm`) and to the Monitor's *Gradient norm* chart, with
@@ -2780,14 +2780,14 @@ from a random stream of its own, seeded from the run's `seed`, so an Automagic 5
 draws (timesteps, noise) where a run with any other optimizer and the same seed has them: optimizer races compare like
 with like.
 
-**One rate per depth** (`automagic_depth_rates`, on by default, since 4.168.0; Automagic 5, `keel5` and `keel5_fb`):
+**Separate rates by depth** (`automagic_depth_rates`, on by default, since 4.168.0; Automagic 5, `keel5` and `keel5_fb`):
 Automagic 5 gives the matrices of a param group one learning rate per vote pool, and a LoRA has enough of them for two:
 the early and middle layers (0-88% of the depth) and the late ones (88-100%). Off, every layer shares one rate, voted
 on by all of them, as Automagic 3 does. Which is better is not measured; it can be raced. A resume with the switch
 flipped starts each new rate at the median of the saved ones. The Monitor shows the rates apart: the *Learning rate*
 tile names both, the *Learning rate* chart draws a line for each (also with `by_type` groups; up to 8 lines, one per
 group when there are more rates than that), and the log writes them every 100 steps (`learning rates: layers 0-88%
-2.31e-04, layers 88-100% 1.12e-04`). The tile's main number stays their mean, weighted by tensor count.
+2.31e-04, layers 88-100% 1.12e-04`). The tile's main number stays their mean, weighted by size.
 
 **Automagic 4 is gone** (4.159.0): ostris took it out of ai-toolkit's UI as not working right, and this port's fixed
 controller did not rescue it in practice. A config naming `automagic4` loads as `automagic5` (and `keel` / `keel_fb` as

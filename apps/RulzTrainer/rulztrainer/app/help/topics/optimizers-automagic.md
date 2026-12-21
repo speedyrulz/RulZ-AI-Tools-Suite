@@ -46,7 +46,7 @@ Automagic 3's rate follows an extremes-only vote on each weight's recent update 
 
 **Automagic lr groups** (`automagic_groups`, default `single`): `single` gives every layer one learning rate. `by_type` gives text-side layers (Krea's text fusion), attention, feed-forward and the rest each their own rate, so a small, slower group is not outvoted by the large ones. Fizgig trains Krea 2 this way, with a polarity history of 16. With [Keel](topic:optimizers-keel), use one rate: the first Keel beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03). Automagic 5 splits each group further into its pools.
 
-**One rate per depth** (`automagic_depth_rates`, on, Automagic 5, `keel5` and `keel5_fb` only): a LoRA gets two learning rates, one for the early and middle layers (0-88% of the depth) and one for the late ones. Off, every layer shares one rate, as with Automagic 3. Which is better has not been measured: race the two. A resume with the switch changed starts at the median of the saved rates.
+**Separate rates by depth** (`automagic_depth_rates`, on, Automagic 5, `keel5` and `keel5_fb` only): a LoRA gets two learning rates, one for the early and middle layers (0-88% of the depth) and one for the late ones. Off, every layer shares one rate, as with Automagic 3. Which is better has not been measured: race the two. A resume with the switch changed starts at the median of the saved rates.
 
 **Polarity history** (`automagic_polarity_history`, default 8, range 2 to 64, Automagic 3 only): how many steps of update signs the optimizer remembers.
 
@@ -58,4 +58,4 @@ Automagic 3's rate follows an extremes-only vote on each weight's recent update 
 
 ## Seeing the rates
 
-When the optimizer runs more than one rate, Monitor's **Learning rate** tile names them (`layers 0-88% 2.3e-04 · 88-100% 1.1e-04`), the **Learning rate** chart draws a line for each, and the log writes them every 100 steps. With `by_type` groups the lines carry the groups' names; above 8 rates there is one line per group. The tile's main number is their average. With one rate there is no chart.
+When the optimizer runs more than one rate, Monitor's **Learning rate** tile names them (`layers 0-88% 2.3e-04 · 88-100% 1.1e-04`), the **Learning rate** chart draws a line for each, and the log writes them every 100 steps. With `by_type` groups the lines carry the groups' names; above 8 rates there is one line per group. The tile's main number is their average. With one rate the chart has the one line.
