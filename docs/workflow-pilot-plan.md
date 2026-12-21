@@ -101,7 +101,8 @@ Each stage is shipped by itself and useful by itself.
 Stages 2 and 3 can run side by side after stage 1.
 
 Stage 3 also needs a control that the drawings do not have: **Close anyway**, for a workflow of which it is not certain that all has
-ended. Without it such a workflow keeps every other one from starting. The owner approves its drawing first.
+ended. Without it such a workflow keeps every other one from starting. The owner approves its drawing first: it is screen 8
+of the workflow drawings, drawn on 2026-12-21.
 
 ## Decisions
 
@@ -110,6 +111,11 @@ Decided by the owner on 2026-12-20:
 - The eight native apps get web screens, and everything new uses the new look.
 - The single app is called **RulZ AI Studio**. Today's RulZ Studio is renamed **RulZ Render**, so that the two are not
   mixed up. Until that rename is done, this document and the contract use the old name for the app as it is today.
+
+Decided by the owner on 2026-12-21:
+
+- The PC is kept from going to sleep while a workflow works, from stage 3 on, with a switch to turn that off. Nothing does
+  this today, in any app.
 
 Open, each with what happens if nobody changes it:
 
@@ -120,7 +126,6 @@ Open, each with what happens if nobody changes it:
 | 3 | Own window in the new look, while the launcher keeps the old look for now? | Yes |
 | 4 | Which steps may use vast.ai? | Caption, train and test. Collecting and preparing stay on this PC |
 | 5 | May a workflow delete a *stopped* machine that still holds files it could not fetch? | No. It shows the price per day and asks you |
-| 6 | Keep the PC from going to sleep while a workflow works? Nothing does that today, in any app | Yes, from stage 3, with a switch |
 
 ## What this means for the eight native apps
 

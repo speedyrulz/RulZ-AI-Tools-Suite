@@ -210,7 +210,8 @@ parent, since Windows hands process ids out again. Each is ended by id, start ti
 - **The launcher's Clean up, its restore of settings and its Stop button** do not know a running workflow yet. They only matter
   once an app has a job command: stage 2 adds that.
 - **Notices** ("finished", "waits for you") come with the window, in stage 3.
-- **Keeping the PC awake.** Neither the runner nor any app prevents sleep today. Open decision in the plan.
+- **Keeping the PC awake.** Neither the runner nor any app prevents sleep today. Decided on 2026-12-21: stage 3 keeps the PC
+  awake while a workflow works, with a switch to turn that off.
 
 ## Tests
 
