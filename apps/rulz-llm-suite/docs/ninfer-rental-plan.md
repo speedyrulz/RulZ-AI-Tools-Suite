@@ -509,6 +509,9 @@ free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08
 is unchanged too (same size and sha256, container v3), and it is still the file the model card recommends. Nothing to
 update.
 
+Rechecked the same evening, after 0.95.0: `master` still `06013e6`, `refactor/architecture-v2` still at `aad07b9`
+(422 commits ahead). Nothing changed.
+
 **A breaking rewrite is in progress on `refactor/architecture-v2`.** It is 422 commits ahead of `master` (about 5,100
 files changed), worked on daily, and not merged. If it lands, almost every place the app touches NInfer changes:
 
@@ -540,3 +543,29 @@ Inkling-2-Mini. The next candidate is Qwen3.8-27B NVFP4 (22.09 GiB, `Qwen3_5ForC
 reports about 74 tok/s for one request without a draft and 160-230 tok/s with MTP3. llama.cpp can also draft for this
 model, so only a Phase 0-style rental comparing the two (about 20 minutes on an RTX 5090, about $0.25) can show whether
 it is worth adding. GLM-5.3-Flash and Qwen3.8-Flash-Next need more than one RTX 5090 and stay out of scope.
+
+### 7.1 Qwen3.8-27B measured (2026-12-21, one RTX 5090, about 11 minutes, about $0.13)
+
+Phase 0's bench on one rental: the app's own NInfer package (the pin, `06013e6`; the artifact needs at least
+`98dada0`, an ancestor of it) and llama.cpp `b13571`. NInfer: `qwen3_8_27b_nvfp4.ninfer` (23,719,715,844 bytes,
+sha256 checked), `--max-context 131072 --max-concurrency 4 --kv-dtype fp8 --prefill-chunk 4096`. llama.cpp:
+`Qwen3.8-27B-UD-Q4_K_XL.gguf` with unsloth's `mtp-Qwen3.8-27B-Q4_0.gguf` (`--spec-type draft-mtp
+--spec-draft-n-max 3`), `-c 147456 -np 4 --kv-unified`, q8_0 cache. Thinking on, temperature 0.
+
+| | NInfer MTP3 | NInfer DFlash2 K=7 | llama.cpp MTP3 | best NInfer / llama.cpp |
+| --- | --- | --- | --- | --- |
+| Prefill, 8k prompt (tok/s) | 12,813 | 12,708 | 2,995 | 4.3× |
+| Prefill, 64k prompt (tok/s) | 8,102 | 8,164 | 2,552 | 3.2× |
+| Decode, one request, median of 3 (tok/s) | 88.6 (85.7–121.3) | 108.7 (104.3–134.1) | 101.0 (96.2–118.0) | 1.08× |
+| Draft acceptance | 35–64% | 23–34% (of 7) | 43–61% | |
+| Decode, 4 requests at once (tok/s, total) | 319.9 | 351.8 | 246.0 | 1.43× |
+| Ready after start (s, with warm-up) | about 22 | about 22 | about 14 | |
+| Perplexity, the quality-check text | 7.7107 | | 7.4904 | +2.9% |
+
+**Verdict: not worth adding now.** Single-request decode, what chat mostly feels, is a tie: DFlash2 is 8% faster
+than llama.cpp's MTP draft, and NInfer's own MTP3 is 12% slower. That misses Phase 0's 1.5× bar, which Qwen4-35B-A3B
+cleared with 2× decode. NInfer wins on long prompts (3 to 4× prefill: a 64k-token prompt takes 8 s instead of 26 s)
+and with several requests at once (1.4×). Its file scores 2.9% worse perplexity than the GGUF (Qwen4: 3.9%). Revisit
+if long-document work on rentals becomes the main use, or after NInfer's v2 rewrite lands and is benchmarked anyway.
+If it is added then, the default should be DFlash2 K=7 with the optimized proposal head (the model card's
+recommendation, and the faster of the two here), and the quality check's reference would be 7.7107.
