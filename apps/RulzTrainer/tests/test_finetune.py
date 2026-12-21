@@ -240,7 +240,7 @@ def test_trainer_rotation_and_save_cadence(tmp_path, monkeypatch):
     assert tr.save({}, 4 * n, final=True) == tmp_path / "ft.safetensors"
 
 
-@pytest.mark.parametrize("name", ["keel", "automagic4", "automagic3", "adafactor"])
+@pytest.mark.parametrize("name", ["keel5", "automagic5", "automagic3", "adafactor"])
 def test_a_released_optimizer_lets_its_window_go_without_gc(name):
     """A fine-tune window's optimizer must free the window's weights, gradients and state as soon as the trainer drops
     it. Keel's (and Automagic 3's) gradient hooks made a parameter -> hook -> optimizer -> parameter cycle that only a
@@ -278,22 +278,18 @@ def test_a_released_optimizer_lets_its_window_go_without_gc(name):
         nxt.inherit_reference(carry)  # the carry stands in for the old optimizer
 
 
-@pytest.mark.parametrize("name", ["keel", "keel_fb", "automagic4", "keel3", "automagic3"])
-def test_a_finetune_gets_bigger_row_slabs_and_lora_keeps_4m(name):
-    """A fine-tune's Automagic 4 / Keel step works in 16M-element row slabs (fewer kernel launches); a LoRA keeps 4M.
-    Keel 3 and Automagic 3 have no slabs and must still build."""
-    from rulztrainer.optimizers.automagic4 import FINETUNE_BUCKET_ELEMS
+@pytest.mark.parametrize("name", ["keel5", "keel5_fb", "automagic5", "keel3", "automagic3"])
+def test_every_automagic_kind_builds_for_a_finetune_and_a_lora(name):
+    """Every Automagic kind builds for a fine-tune's named groups and for a LoRA's plain parameter list (the row
+    slabs of the removed Automagic 4 are gone: none of them has a bucket size)."""
     from rulztrainer.trainer import build_optimizer
 
     w = nn.Parameter(torch.randn(8, 8))
     ft = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-3, finetune=True, weight_decay=0.0),
                          [{"params": [w], "lr": 1e-3, "name": "finetune"}])
     lo = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-3), [nn.Parameter(torch.randn(8, 8))])
-    if hasattr(lo, "bucket_elems"):
-        assert ft.bucket_elems == FINETUNE_BUCKET_ELEMS == 16_000_000
-        assert lo.bucket_elems == 4_000_000
-    else:
-        assert name in ("keel3", "automagic3")
+    assert hasattr(ft, "get_avg_learning_rate") and hasattr(lo, "get_avg_learning_rate")
+    assert not hasattr(ft, "bucket_elems") and not hasattr(lo, "bucket_elems")
 
 
 def _replan_slots(n=8, numel=100):

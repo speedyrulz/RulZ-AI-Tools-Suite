@@ -2,7 +2,7 @@
 compares runs checkpoint by checkpoint.
 
     python -m rulztrainer.score_folders --face-refs <folder> --body-refs <folder> --baseline <folder>
-        --run "keel_fb=<folder>" --run "ai-toolkit=<folder>" [--out likeness.xlsx]
+        --run "keel5_fb=<folder>" --run "ai-toolkit=<folder>" [--out likeness.xlsx]
 
 Runs. Each run is a folder of pictures, sub-folders included: one per checkpoint, or several seeds per checkpoint.
     kind   a picture whose own name or a sub-folder name below the run folder says "face" is a face picture (scored for

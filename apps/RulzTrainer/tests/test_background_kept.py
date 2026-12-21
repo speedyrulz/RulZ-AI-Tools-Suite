@@ -339,7 +339,7 @@ def test_all_passes_everything_and_the_default_is_all():
     ({"attn_localize": True}, "attn_localize: false"),
     ({"id_align": True}, "id_align: false"),
     ({"body_align": True}, "body_align: false"),
-    ({"optimizer": "keel", "keel_face_gain": 0.5}, "keel_face_gain: 0"),
+    ({"optimizer": "keel5", "keel_face_gain": 0.5}, "keel_face_gain: 0"),
     ({"region_weights": True, "optimizer": "hull", "hull_regions": "parts"}, "hull_regions: off"),
     ({"id_loss_weight": 0.1}, "id_loss_weight: 0"),
     ({"region_watch": True}, "region_watch: false"),

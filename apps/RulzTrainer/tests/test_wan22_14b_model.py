@@ -828,9 +828,9 @@ def test_capabilities_switch_off_what_the_pair_cannot_do():
         refused = caps.violations(family, off)
         assert set(refused) == set(off), set(off) ^ set(refused)
         assert caps.violations(family, TrainConfig(model_arch=family)) == {}  # a fresh config trips none
-        assert caps.violations(family, {"multi_gpu": "model_split"}) and caps.violations(family, {"optimizer": "keel_fb"})
+        assert caps.violations(family, {"multi_gpu": "model_split"}) and caps.violations(family, {"optimizer": "keel5_fb"})
         assert caps.violations(family, {"compile_model": "auto", "block_swap": 0, "checkpoint_keep_blocks": -1,
-                                        "optimizer": "keel", "keel_face_gain": 0.0}) == {}
+                                        "optimizer": "keel5", "keel_face_gain": 0.0}) == {}
         # settings the run skips for the pair are not refused (their defaults are on)
         assert caps.violations(family, {"lora_ema": 0.98, "remote_render": "auto", "max_token_length": 77}) == {}
         for key in ("lora_ema", "remote_render"):

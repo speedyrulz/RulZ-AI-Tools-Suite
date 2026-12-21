@@ -271,7 +271,7 @@ def test_reset_notices_name_the_settings_labels_in_the_pages_order():
     assert rules.setting_label("race_configs") == "Race configurations"
     assert rules.setting_label("not_a_setting") == "not_a_setting"  # (a name the list does not hold: kept)
     f = webui.headless_form()
-    f.from_config(TrainConfig(model_path="stabilityai/stable-diffusion-xl-base-1.0", optimizer="keel",
+    f.from_config(TrainConfig(model_path="stabilityai/stable-diffusion-xl-base-1.0", optimizer="keel5",
                               keel_face_gain=0.5, finetune=True))
     assert [text for text, _ in f.notices] == [
         "Fine-tune the whole model, then extract a LoRA; Face gain reset: not available for SDXL"]

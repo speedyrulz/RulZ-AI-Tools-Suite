@@ -25,7 +25,7 @@ Krea-2-Turbo) keep your ticks, and loading a config or a previous run brings its
 - **Refused** settings would make the run fail or train something else: they are put back to their default (once, with
   a message naming them), and a list loses the values the model refuses. For SDXL these are training maps, activation
   offload, keeping attention outputs (`checkpoint_save_attention`), block swap, model split, kept blocks above 0,
-  trigger attention, identity alignment and body alignment, the keel_fb, keel3_fb and hull optimizers, a Keel face
+  trigger attention, identity alignment and body alignment, the keel5_fb, keel3_fb and hull optimizers, a Keel face
   gain with a Keel optimizer, nvfp4 (for the model and for the sampling model), loss types other than mse, sigma_sqrt
   weighting, fine-tuning, network types other than lora, psoft and hra, DoRA, the text embedder, and a sampling LoRA or
   training adapter. Anima refuses a full fine-tune, the text embedder, a quantized text encoder, DoRA and network
@@ -445,7 +445,7 @@ Which noise levels the model practises on during training. The default (logit_no
   these rules too. Keel and Automagic set their own learning rate for each weight, so with them the half learning rate
   has no effect; since 2.44.1 the log says so at start.
 
-  On MiniMax-H3-Image, which trains only at its 6 fixed noise levels, it is the share of steps at the last level (0.232); the *H3 Image 40* button gives Fizgig's 40% (since 3.11.0). Since 3.15.0 a list with commas gives each epoch its own share, the last held to the end, every epoch at the full learning rate. The *H3 Image likeness* button (shown for MiniMax-H3-Image) sets Fizgig's Likeness optimization, `16.67,75,33.33,75,50,75`, with the rest of its Standard preset: Automagic 4 at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP and the reference timesteps. Fizgig trains it for 30 epochs (a run peaked around epoch 15) and reports its best likeness on three people's sets with it; it is not measured here yet.
+  On MiniMax-H3-Image, which trains only at its 6 fixed noise levels, it is the share of steps at the last level (0.232); the *H3 Image 40* button gives Fizgig's 40% (since 3.11.0). Since 3.15.0 a list with commas gives each epoch its own share, the last held to the end, every epoch at the full learning rate. The *H3 Image likeness* button (shown for MiniMax-H3-Image) sets Fizgig's Likeness optimization, `16.67,75,33.33,75,50,75`, with the rest of its Standard preset: Automagic 4 (Automagic 5 since 4.159.0, which removed Automagic 4) at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP and the reference timesteps. Fizgig trains it for 30 epochs (a run peaked around epoch 15) and reports its best likeness on three people's sets with it; it is not measured here yet.
 - **Timestep buckets** (`timestep_buckets`, from musubi-tuner, since 2.26.0; 0 = off): with N buckets the noise levels
   are cut into N equal slices, and every N steps draw one level from each slice in shuffled order, so no slice is
   skipped by chance (10 free draws cover about 6.5 of 10 slices; bucketed, at least 9). The mix of noise levels is the
@@ -540,7 +540,7 @@ What the Wizard suggests for a person and why, including when it recommends OFT 
 For a person on Krea 2 the Wizard recommends **OFT**, the one confirmed gain in RulZ AI Trainer's tests (one small set, two seeds). It is a recommendation, not a starting value: the Wizard starts on a LoRA, because OFT files load in ComfyUI but not diffusers. OFT has not been tested together with the identity recipe the Wizard turns on, so check the pictures and the copy score. On Qwen-Image 2.1 OFT at the same lr 1e-4 overtrained (v2.47.3, one run each with AdamW 8-bit and Muon): fast early gains, then the face drifted away from the subject, training-photo backgrounds showed up in the test pictures and the copy score passed 0.6 by step 200. At half the rate, 5e-5 (v2.47.4, AdamW 8-bit), it held the face, was second only to Keel on likeness, and was the only run whose full-body test picture kept its framing and the outfit asked for. So on Qwen-Image 2.1 start OFT at about half Krea 2's rate; since v2.48.0 the Wizard suggests 5e-5 for OFT on Qwen-Image 2.1. With OFT chosen on Krea 2 the Wizard stops recommending LoRA Isolation, which added no likeness there and went over the copy limit on one seed; turn it on if other people pick up the subject's face.
 
 Besides memory and speed settings, the Wizard starts a character from rank/alpha 32, AdamW 8-bit and a learning rate of 1e-4, and recommends: a learning rate of 1e-5 with adafactor for a full fine-tune
-(and no rate for automagic3, automagic4, keel, keel_fb, keel3 or keel3_fb, which set their own); LoRA for a character (it reached likeness sooner than
+(and no rate for automagic3, automagic5, keel5, keel5_fb, keel3 or keel3_fb, which set their own); LoRA for a character (it reached likeness sooner than
 LoKr in RulZ AI Trainer's tests); no rank or alpha for LoKr or a fine-tune; the `logsnr` noise mode for a style; and a step count of about 100 epochs, counting repeats and crop images.
 Since 4.61.0 a style trains on **CAME at a fixed 5e-5** on MOSS-Image, Anima, Qwen-Image 2.1, FLUX 3 Klein, Krea 2, Z-Image Turbo, SDXL, MiniMax H3 Image and MiniMax H3, after Fizgig's Style presets: on an 8-picture papercut set, Muon at 5e-5 learned no style on MOSS-Image in 50 epochs while CAME had it by epoch 20, and on H3 Image and H3 CAME brought people into the style where Automagic v3 left them nearly photographic. Z-Image Base keeps Muon at 1.5e-4, where CAME learned no style. Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the Wizard's earlier style pick), and CAME has not run on a real model in RulZ AI Trainer yet. Other models keep their earlier style picks.
 A fine-tune or block swap is recommended one GPU, since neither runs data parallel.
@@ -1106,22 +1106,26 @@ Two or three seeds make a credit a rough number: read the ranking over several a
 
 ## Learning rate and optimizers
 
-The optimizer decides how big each training step is. The self-tuning ones (Automagic 3 and 4, Keel) find the learning rate themselves; AdamW and the others use the rate you set.
+The optimizer decides how big each training step is. The self-tuning ones (Automagic 3 and 5, Keel) find the learning rate themselves; AdamW and the others use the rate you set.
 
 <details>
 <summary>More details</summary>
 
-AdamW, AdamW 8-bit, Adafactor, Muon, NorMuon, Automagic 3, Automagic 4, Keel, Keel (face + body) and Hull (all below). The two Automagics set their own rate from the weights'
-update directions (the rate you enter is the start; **Automagic lr groups** `by_type` gives the text-side, attention,
-feed-forward and other layers their own rate). Automagic 4 also takes a smaller step for the most sensitive weights
-(**Sensitivity quantile**) and holds its rate on a noisy loss instead of drifting up: ai-toolkit's v4 raised the rate
-1.6% a step on gradient noise (doubling every 44 to 100 steps) until the LoRA turned to noise, which RulZ AI Trainer's port
-fixes (**Vote** graded, **Max lr change** 5% a step). Since 3.24.0 **Automagic min lr**, the floor for both Automagics
+AdamW, AdamW 8-bit, Adafactor, Muon, NorMuon, Automagic 3, Automagic 5, Keel, Keel (face + body) and Hull (all below). The two Automagics set their own rate
+(the rate you enter is the start; **Automagic lr groups** `by_type` gives the text-side, attention, feed-forward and
+other layers their own rate). Automagic 3 follows the signs of each weight's recent updates. **Automagic 5**
+(`optimizer: automagic5`, 4.159.0) is ai-toolkit's newest: an Adafactor step with each matrix's strongest direction
+rotated out of the way, every tensor's step evened to the same size, and one rate per pool of layers (early, middle and
+late depth, and the 1-D tensors) that rises while the gradient agrees with the recent moves and falls while it does
+not. ai-toolkit marks it experimental, and it has never run on a real model here. **Automagic 4 was removed in
+4.159.0** (ostris took it out of ai-toolkit as not working right): a config or training state naming `automagic4`,
+`keel` or `keel_fb` loads as `automagic5`, `keel5` or `keel5_fb`, and Automagic 4's own settings (Sensitivity
+quantile, Vote, Max lr change, Compile slabs) are dropped. Since 3.24.0 **Automagic min lr**, the floor for both Automagics
 and Keel, is 2e-5 (it was 1e-8, low enough for the rate to sink until learning stopped, as ai-toolkit users reported on
 several models); a floor at or above the start rate drops to a fifth of it, and the log warns once when the rate has
-sat on its floor for 100 steps. Since 3.35.0 Automagic 4 and Keel also show their *working rate* (the rate times the mean brake their sensitivity balance applies, and the share of weights braked) in the log and on the Monitor's lr tile; with LoRA Isolation an Automagic or Keel pick trains with AdamW. Picking Automagic 4 logs that its ai-toolkit author advises Automagic 3 for now. On a rank-16 LoRA its step is as fast as AdamW 8-bit's (about 3x
-slower at rank 64; Automagic 3's is about 10x slower than Automagic 4's), its state 1 byte per weight at the default **Polarity history** 8, and a full fine-tune's step no longer
-needs gigabytes of scratch memory. LoRA+ trains the up matrices faster (AdamW-style optimizers only). The likeness controller
+sat on its floor for 100 steps. With LoRA Isolation an Automagic or Keel pick trains with AdamW. Both Automagics keep
+about 1 byte of state per weight (Automagic 3 at the default **Polarity history** 8; Polarity history and Clip threshold
+apply to Automagic 3 only). LoRA+ trains the up matrices faster (AdamW-style optimizers only). The likeness controller
 can hill-climb a rate multiplier for you. See also the **per-image loss watch**, which flags images that stop teaching
 the model and can throttle or exclude them. Since 3.7.1 a picture is only called *stuck* when it is an outlier of the
 dataset (`loss_watch_fence`, 1.5; 0 is the old rule) and the throttle stops at x0.25: late in a run few pictures
@@ -1189,7 +1193,7 @@ Limits for the self-tuning optimizers: the lowest and highest learning rate they
 <details>
 <summary>More details</summary>
 
-For Automagic 3, Automagic 4 and every Keel variant, the Optimization section shows one row: **Min lr**, **Start lr**
+For Automagic 3, Automagic 5 and every Keel variant, the Optimization section shows one row: **Min lr**, **Start lr**
 (the same value as **Learning rate**, step 1 starts there), **Max lr** and **Reset to**, with a **Reset lr at Max lr**
 switch. They are race keys; none has been measured on a real run yet. **Min lr** (`automagic_min_lr`) is 2e-5 and **Max lr**
 (`automagic_max_lr`) 1e-3 unless you change them (Min lr must not be above Max lr); the reset and the Keel pull are off by default.
@@ -1197,7 +1201,7 @@ switch. They are race keys; none has been measured on a real run yet. **Min lr**
 - **Reset lr at Max lr** (`automagic_lr_reset`): each time the rate reaches Max lr it drops back to **Reset to**
   (`automagic_lr_reset_to`; 0 = the start rate) and training goes on, a saw-tooth. Any value below Max lr works, also
   below the start rate; below Min lr it lands on Min lr. With **Automagic lr groups** `by_type`, only the group that
-  reached the ceiling drops. The log notes each reset and the run's total.
+  reached the ceiling drops (with Automagic 5, only the pool). The log notes each reset and the run's total.
 - **Pull to lr** (`keel_lookahead_lr_to`, Keel's lookahead): at each pull the rate is set to this value instead of
   multiplied by **Pull lr factor** (0 = multiply as before).
 - **Step up resolution at each pull** (`keel_lookahead_step_up`, since 4.126.0): with Resolution step-up and the
@@ -1216,7 +1220,7 @@ Together they allow "start high, finish low": a start rate and Max lr of 1e-3 wi
 once likeness stops improving (a lookahead pull, which needs probes with face references), a lower rate such as 1e-4
 held to the end.
 
-**Keel** (`optimizer: keel`, v2.22.0) is Automagic 4 built for character LoRAs: the same rate, groups and state, plus
+**Keel** (`optimizer: keel5`, 4.159.0) is Automagic 5 built for character LoRAs: the same rate, groups and state, plus
 mechanisms aimed at keeping the identity. A *gauge preconditioner* scales each LoRA pair's two matrices so that neither
 takes the whole step; a *cautious mask* drops the elements where that preconditioned step disagrees with the raw
 gradient; *noise bands* give the quiet noise levels, where the face forms, steps as large as the loud ones (**Band
@@ -1225,14 +1229,16 @@ agree on its direction (it needs a gradient accumulation of 2 or more); a *probe
 anchors the weights at each probe that sets a new best likeness and, after a few probes without a gain, pulls the
 weights part of the way back toward the anchor and cuts the rate; and a *face-token gain* (off by default) moves the
 weights that serve the face's tokens more than the background's (it needs face detection). With every switch off it is
-Automagic 4 to the bit, and a Keel state resumes under Automagic 4 and the other way round. Every Keel setting is a
-race key. Whether it reaches likeness before Automagic 4 or AdamW 8-bit is not measured yet, so the Wizard still
-recommends AdamW 8-bit: race them. The design, the measurements to run and every option are in the README's *Keel*
+Automagic 5 to the bit, and a Keel state resumes under Automagic 5 and the other way round. On Automagic 5 two of
+these do less: it evens each tensor's gradient out first, so the noise bands only matter between the micro-batches of
+one step, and its rotated step can flip a sign after the cautious mask. Every Keel setting is a race key. It has never
+run on a real model, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
+same on Automagic 4; it was removed with Automagic 4 in 4.159.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
 section and `docs/keel-optimizer.md`.
 
-**Keel (face + body)** (`optimizer: keel_fb`, v2.23.0) is the same optimizer, one class, with the body treated as
+**Keel (face + body)** (`optimizer: keel5_fb`, 4.159.0; `keel_fb` since v2.23.0 on Automagic 4) is the same optimizer, one class, with the body treated as
 the face's equal. Two mechanisms differ. The *consensus vote* weighs each photo's gradient by its size (**Consensus
-vote** `magnitude`; `auto` picks it for `keel_fb` and the equal-vote sign count for `keel`), so a full-body photo
+vote** `magnitude`; `auto` picks it for `keel5_fb` and the equal-vote sign count for `keel5`), so a full-body photo
 outweighs a face close-up on the body's weights instead of each photo getting one vote on weights it knows nothing
 about. The *token gain* adds a *body share* next to the face's (**Body weight**, default 1): the person's tokens
 outside the face box, each region's share measured against its own typical value because the body covers far more
@@ -1243,24 +1249,21 @@ the vote alone, since the gain is off in both: set **Face gain** to 0.5 or 1 to 
 needs person masks (SAM 3 or MediaPipe), so region maps cached before they were needed give a one-time note in the log
 and the face share alone until they are rebuilt. The vote costs 4 bytes per weight during the step instead of 1. The
 probes' combined likeness score that the lookahead and the best checkpoint follow is still weighted toward the face,
-so set the probes' face and body weights equal when you race it. Not measured yet: race `keel` against `keel_fb` with
+so set the probes' face and body weights equal when you race it. Not measured yet: race `keel5` against `keel5_fb` with
 gradient accumulation of 2 or more, or the vote has nothing to compare.
 
 **Keel on Automagic 3** (`optimizer: keel3` and `optimizer: keel3_fb`, v3.27.0) puts Keel and Keel (face + body) on
-Automagic 3's learning-rate controller instead of Automagic 4's. Automagic 4 is unstable on some models, and ostris
-advises Automagic 3. Everything Keel adds works the same way: the gauge preconditioner, the cautious mask, the noise
+Automagic 3's step and learning-rate controller instead of Automagic 5's. Everything Keel adds works the same way: the gauge preconditioner, the cautious mask, the noise
 bands, the consensus gate, the lookahead and the token gain. What changes comes from Automagic 3:
 
 - The rate follows Automagic 3's extremes-only vote: only a window of signs that all agree votes up, and only a
   perfectly alternating one votes down.
-- There is no cap on the steps of the most sensitive weights.
-- The **Sensitivity quantile**, **Vote** and **Max lr change** settings do not apply, and the WebUI hides them.
-- The step is slower than Automagic 4's.
+- **Polarity history** and **Clip threshold** apply, as with Automagic 3.
 
 With every Keel switch off, `keel3` is Automagic 3 exactly. A training state resumes between `automagic3`, `keel3`,
-`automagic4` and `keel`. Not run on a real model yet: race `keel3` against `keel` and `automagic3` before relying on it.
+`automagic5` and `keel5`. Not run on a real model yet: race `keel3` against `keel5` and `automagic3` before relying on it.
 
-**What real Keel tests have shown so far.** These come from two races on one small body-only set of generated images,
+**What real Keel tests have shown so far.** These were run with the first Keel, on Automagic 4, in two races on one small body-only set of generated images,
 on Qwen-Image 2.1 at 1 MP with 8 probe seeds, so read them as a good start and not as settled:
 
 | Setting | Tested | Result | Recommendation |
@@ -1270,7 +1273,7 @@ on Qwen-Image 2.1 at 1 MP with 8 probe seeds, so read them as a good start and n
 | Steps | 1000 and 2000 | Still improving near the end of both | Plan on more than 1000 |
 | Body probe | one like the data, one in a new pose and scene | Only the new pose showed the body carrying over | Use a probe unlike your data as well |
 
-Keel against AdamW 8-bit, `keel_fb`, the face gain, the consensus gate, the lookahead and the band weights have no
+Keel against AdamW 8-bit, the face-and-body version, the face gain, the consensus gate, the lookahead and the band weights have no
 results yet, so the Wizard still recommends AdamW 8-bit. Leave them at their defaults unless you are racing them.
 
 When you compare runs, use 8 probe seeds and turn the copy check on. Reference races between Hull and AdamW 8-bit at
@@ -1357,20 +1360,16 @@ Every setting of the self-tuning optimizers and of Hull with its default and lim
 <details>
 <summary>More details</summary>
 
-The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafactor`, `came`, `automagic3`, `automagic4`, `keel`, `keel_fb`, `keel3`, `keel3_fb`, `hull`, `muon`, `normuon` and `prodigyplus`. With LoRA Isolation on, an Automagic or Keel pick trains with AdamW instead (at your rate when it is between 1e-6 and 1e-3, else 2e-4) unless `isolation_keep_optimizer` is on (off by default, untested): DOP's every-other-step pull-back drove Automagic's rate to its floor.
+The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafactor`, `came`, `automagic3`, `automagic5`, `keel5`, `keel5_fb`, `keel3`, `keel3_fb`, `hull`, `muon`, `normuon` and `prodigyplus`. With LoRA Isolation on, an Automagic or Keel pick trains with AdamW instead (at your rate when it is between 1e-6 and 1e-3, else 2e-4) unless `isolation_keep_optimizer` is on (off by default, untested): DOP's every-other-step pull-back drove Automagic's rate to its floor.
 
-**Automagic 3, Automagic 4 and Keel** (`automagic_*`):
+**Automagic 3, Automagic 5 and Keel** (`automagic_*`):
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `automagic_min_lr`, `automagic_max_lr` | 2e-5, 1e-3 | Floor and ceiling of the self-set rate. |
-| `automagic_polarity_history` | 8 | The sign-history window (2 to 64). |
-| `automagic_clip_threshold` | 1.0 | The update's trust region (above 0). |
+| `automagic_polarity_history` | 8 | Automagic 3 and Keel 3: the sign-history window (2 to 64). |
+| `automagic_clip_threshold` | 1.0 | Automagic 3 and Keel 3: the update's trust region (above 0). |
 | `automagic_groups` | `single` | `single` (one rate) or `by_type` (text, attention, feed-forward and other layers each adapt their own). |
-| `automagic_sensitivity_quantile` | 0.9 | Automagic 4: weights more sensitive than this share take a smaller step (above 0, at most 1). |
-| `automagic_vote` | `graded` | Automagic 4: `graded` or `extremes` (Automagic 3's rule, a third of the gain). |
-| `automagic_max_lr_change` | 0.05 | Automagic 4: the rate moves at most this share per step. |
-| `automagic_compile_slabs` | off | Full fine-tunes with Automagic 4 or Keel (not Keel 3, not LoRA): compile the large-weight update with torch.compile. On an RTX 5090 that update took about half the time, with a few seconds of compiling on the first steps. Same results. Needs CUDA and Triton; otherwise it runs uncompiled. Since 4.80.0. |
 | `automagic_lr_reset`, `automagic_lr_reset_to` | off, 0 | The saw-tooth reset ([Controlling the self-tuned rate](#controlling-the-self-tuned-rate-4240)). |
 
 **Keel** (all of them race keys):
@@ -1383,7 +1382,7 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `keel_bands` | 8 | Noise bands (1 to 64; 1 = off). |
 | `keel_band_weights` | empty | A multiplier per band: empty (all 1), `identity`, `subject`, or one number per band separated by commas. |
 | `keel_consensus`, `keel_consensus_power` | 0.5, 2.0 | The cross-photo consensus gate (0 = off, 1 = a hard AND-mask) and its exponent. |
-| `keel_consensus_mode` | `auto` | `sign`, `magnitude` or `auto` (sign for `keel`, magnitude for `keel_fb`). |
+| `keel_consensus_mode` | `auto` | `sign`, `magnitude` or `auto` (sign for `keel5` / `keel3`, magnitude for `keel5_fb` / `keel3_fb`). |
 | `keel_lookahead` | off | The probe-gated lookahead. |
 | `keel_lookahead_pullback` | 0.5 | How far a pull moves the weights back toward the anchor (above 0, at most 1). |
 | `keel_lookahead_lr` | 0.7 | The rate multiplier at each pull (above 0, at most 1). `keel_lookahead_lr_to` (0 = off) sets an absolute rate instead. |
@@ -1395,7 +1394,7 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `keel_lookahead_stage1_min`, `keel_lookahead_stage2_min` | 0 | Steps the 1st and the 2nd timestep type run before a pull can happen (0 = no limit) |
 | `keel_lookahead_stage1_max`, `keel_lookahead_stage2_max` | 0 | Steps after which that type is switched even while the score improves (0 = no limit; not below the minimum) |
 | `keel_face_gain` | 0 | The face-token gain (0 = off; needs face detection). `keel_face_gain_max` (2.0) bounds it to 1 / max to max; `keel_face_gain_beta` (0.9) smooths it. Refused with DeLoRA, PSOFT and on SDXL, LTX and Wan 2.2 A14B. |
-| `keel_body_weight` | 1.0 | `keel_fb` and `keel3_fb`: the body tokens' weight against the face's in the gain (0 = face only). |
+| `keel_body_weight` | 1.0 | `keel5_fb` and `keel3_fb`: the body tokens' weight against the face's in the gain (0 = face only). |
 
 **Hull** (`hull_rho` is required and above 0; there is no default step):
 
@@ -1551,13 +1550,13 @@ Text-to-video and image-to-video LoRAs for Wan-AI's Wan 2.2 A14B (Apache-2.0, no
 - **Files.** Single files from Comfy-Org/Wan_2.2_ComfyUI_Repackaged (`split_files/`): the high-noise expert in **High-noise expert file** (`transformer_file`) and the low-noise one in **Low-noise expert file** (`transformer_file_2`), `wan2.2_{t2v|i2v}_{high|low}_noise_14B_fp8_scaled` (14.3 GB each, default) or `_fp16` (28.6 GB each). Give both or neither: the expert you do not train still renders its half of every sample. The VAE is the Wan 2.1 VAE (`wan_2.1_vae`, 254 MB), not the one TI2V-5B and PAN 2 share, so its latent cache is separate; the text encoder is TI2V-5B's UMT5-XXL. Or the diffusers folders Wan-AI/Wan2.2-T2V-A14B-Diffusers and Wan2.2-I2V-A14B-Diffusers (`model_source: hf`): their experts are fp32 on disk, about 57 GB each, and are read shard by shard. Wan 2.1, Fun, VACE, Animate, S2V and Camera files are refused before anything loads.
 - **Two experts in one run.** **Experts to train** (`wan_experts`): `both` (default) keeps a LoRA for each expert and alternates them every **Switch experts every** (`expert_switch_every`, default 10) optimizer steps, so each expert gets about half the run's steps; `high` or `low` trains one alone. Only one expert is on the GPU at a time: on a switch the other expert's weights go to system RAM (about 15 GB free RAM needed at int8). The expert that is not training stays exactly as it was.
 - **Noise levels.** Drawn evenly inside the training expert's range (ai-toolkit's method). `timestep_sampling`, the shift and the sigma bounds are ignored; the run's log names any you set.
-- **Optimizer.** adamw8bit is ai-toolkit's choice, and the Wizard and the Optimizer recommend it. Keel and Automagic 4 can be used too: since 4.29.0 they keep a separate sensitivity reference for each expert (the waiting expert's stays untouched, and each expert's first step only measures). Not yet tried on A14B; the effect on likeness is unmeasured.
+- **Optimizer.** adamw8bit is ai-toolkit's choice, and the Wizard and the Optimizer recommend it. Keel and Automagic can be used too: each expert's weights are their own parameter groups, so Automagic 5's rate pools never mix the two experts, and the waiting expert's state stays untouched. Not yet tried on A14B; the effect on likeness is unmeasured.
 - **Image-to-video.** Each clip's first frame is its start picture; a picture trains with itself as the start picture (as ai-toolkit). **Sample start pictures** (`sample_start_images`) sets one per sample prompt; left empty, the first frames of the first 3 training clips are used.
 - **Clips.** 16 frames per second, 4k + 1 frames (33 is 2 seconds), sizes multiples of 16. Suggested starting points (ai-toolkit's example, not set for you): rank 32 with alpha 32, learning rate 1e-4, training resolution 512, samples 832 x 480 with 33 frames.
 - **Samples.** With **Turbo LoRA** on *auto*, samples use the lightx2v/Wan2.2-Lightning LoRA pair (Apache-2.0, 1.23 GB per expert; **Turbo LoRA** is the high-noise file, **Low-noise Turbo LoRA** the low-noise one): 4 steps, CFG 1, samples only, never merged into your LoRAs. With Turbo LoRA off: 40 steps; T2V shift 12, CFG 4 (high) / 3 (low); I2V shift 5, CFG 3.5 / 3.5.
 - **Saved LoRAs.** `<name>_high_noise.safetensors` and `<name>_low_noise.safetensors` (for example `job_000200_high_noise.safetensors`), in ComfyUI's format: in a Wan 2.2 workflow load each onto its own expert. A one-expert run saves only its own file. The two files of a save are written together and stamped as one pair, and pruning, best saves, resume, **Previous Runs**, **Copy to ComfyUI** (both files, **Keep both** numbers the pair as `<name>_2_high_noise` / `<name>_2_low_noise`) and Fleet downloads treat a pair as one checkpoint. Not yet tried in ComfyUI.
 - **Resume.** A saved state records a fingerprint of each expert's content, so a run moves between this PC and a vast.ai instance; another expert file, or another choice of experts, is refused even with `resume_force`.
-- **Not available for A14B** (greyed out in the WebUI): block swap, compile, kept blocks, model split, data parallel, races, remote render, background probes, EMA, fine-tune, LoRA Isolation, block audit, activation offload, self-training, a separate sampling model, region weights / class weights / watch / steering / sweeps, element boost, held-out photos, the identity loss and alignment, attention localization, training maps, Keel's face gain, `keel_fb` / `keel3_fb` / Hull, reward steps and text-embedder training. **Test LoRAs**, **Seed soup**, **Post-hoc EMA** and the **Probe noise check** do not take A14B LoRA pairs yet.
+- **Not available for A14B** (greyed out in the WebUI): block swap, compile, kept blocks, model split, data parallel, races, remote render, background probes, EMA, fine-tune, LoRA Isolation, block audit, activation offload, self-training, a separate sampling model, region weights / class weights / watch / steering / sweeps, element boost, held-out photos, the identity loss and alignment, attention localization, training maps, Keel's face gain, `keel5_fb` / `keel3_fb` / Hull, reward steps and text-embedder training. **Test LoRAs**, **Seed soup**, **Post-hoc EMA** and the **Probe noise check** do not take A14B LoRA pairs yet.
 - **Memory** numbers in [Models and memory](RulzTrainer-Models-and-memory) are estimates.
 
 </details>
@@ -1576,7 +1575,7 @@ Text-to-video LoRAs with sound for Lightricks' 22B audio-video models: 48 blocks
 - **Clips and sound.** Clips run at 24 frames per second with 8k + 1 frames (rounded down; 49 is 2 seconds); sizes are multiples of 32. A clip with a sound track trains voice and sound together with the video: the loss is the video loss plus **Audio loss weight** (`audio_loss_weight`, default 1.0, in the Dataset / video section) times the sound loss. Pictures, clips without sound, clips in *Spread over the whole video* mode and a weight of 0 train video only, and the sound layers are left untouched on those batches. The dataset log says how many clips have sound. A clip whose file holds fewer frames than its header says is refused rather than trained stretched.
 - **Training.** 17 LoRA target groups: the video and audio layers, the cross attention between them, and the gates. The noise levels follow Lightricks' own trainer. Suggested starting points (Lightricks' trainer defaults, not set for you): training resolution 512, samples 768 x 512 with 49 frames, rank 32 with alpha 32, learning rate 1e-4.
 - **Samples.** With **Turbo LoRA** on *auto*, samples use Lightricks' distilled LoRA (2.3: 7.6 GB; 2.5: 9.7 GB, downloaded once): 8 steps, CFG 1, for samples only, never merged into your LoRA. With Turbo LoRA off: 30 steps, CFG 3 (sound CFG 7). Clip samples are saved as an MP4 with sound beside the animated WebP, and the **Samples** tab plays the MP4.
-- **Turned off for LTX.** Region weights, region class weights, element boost, watch, steering and sweeps, held-out photos, the identity loss and alignment, attention localization, training maps, Keel's face gain, `keel_fb` / `keel3_fb` / Hull, reward steps and text-embedder training. `max_token_length` is fixed at 1024.
+- **Turned off for LTX.** Region weights, region class weights, element boost, watch, steering and sweeps, held-out photos, the identity loss and alignment, attention localization, training maps, Keel's face gain, `keel5_fb` / `keel3_fb` / Hull, reward steps and text-embedder training. `max_token_length` is fixed at 1024.
 - **ComfyUI.** LoRAs are saved in Lightricks' own LoRA format (`diffusion_model.<name>.lora_A/B`), which ComfyUI's LTX-2 workflows load. Not yet tried there.
 - **Licences.** LTX-2.3 is under the LTX-2 Community License Agreement and LTX-2.5 under the LTX-2.x Community License Agreement. Both are free under $10M yearly revenue; a company at $10M or more needs a paid licence from Lightricks. Trained LoRAs are derivatives and fall under the same licence. For 2.5, when you give a LoRA to anyone you must tell them in writing that it is under that licence. Every saved LoRA carries its licence in its metadata.
 - **Memory** numbers in [Models and memory](RulzTrainer-Models-and-memory) are estimates.

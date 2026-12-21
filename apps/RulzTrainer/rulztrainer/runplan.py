@@ -229,9 +229,11 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
 #   adamw8bit  bitsandbytes AdamW8bit: two 8-bit moments (its block scales, a few % more, are left out)     2
 #   adafactor  transformers Adafactor without beta1: factored row + column second moments for a matrix,
 #              a vanishing share of its elements                                                            0
-#   automagic3 / automagic4 / keel / keel_fb / keel3 / keel3_fb: the sign history, polarity_history bits per element
+#   automagic3 / keel3 / keel3_fb: the sign history, polarity_history bits per element
 #              (H / 8 bytes), plus factored row / column moments                                     history / 8
-#   keel / keel_fb / keel3 / keel3_fb with keel_lookahead: plus an fp32 anchor copy of the weights                             +4
+#   automagic5 / keel5 / keel5_fb: the recent moves, int8 per element (a bf16 weight adds its int8 rounding
+#              remainder, not saved), plus factored row / column moments and two direction vectors          1
+#   any Keel with keel_lookahead: plus an fp32 anchor copy of the weights                                  +4
 #   hull       fp32 momentum "m" per element (per-channel "v" left out)                                     4
 #   muon / normuon: fp32 momentum buffer (normuon's per-row second moment left out)                         4
 #   came       fp32 first moment per element (the factored row / column statistics, a vanishing share, left out) 4
@@ -239,7 +241,9 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
 #              Prodigy's bf16 start point and running sum on every 11th element (2 x 2 / 11)                    4.4
 OPTIMIZER_STATE_BYTES = {"adamw": 8.0, "adamw8bit": 2.0, "adafactor": 0.0, "hull": 4.0, "muon": 4.0, "normuon": 4.0,
                          "came": 4.0, "prodigyplus": 4.4}
-_AUTOMAGIC = ("automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb")
+_AUTOMAGIC = ("automagic3", "keel3", "keel3_fb")  # the sign history's size follows polarity_history
+_AUTOMAGIC5 = ("automagic5", "keel5", "keel5_fb")
+_KEEL = ("keel5", "keel5_fb", "keel3", "keel3_fb")
 WEIGHT_BYTES, GRAD_BYTES, EMA_BYTES = 4.0, 4.0, 4.0  # fp32 adapter weight, its gradient, the average's fp32 shadow
 
 # The run the flat step allowance (webui.STEP_HEADROOM_GB) was set for: TrainConfig's defaults
@@ -249,9 +253,9 @@ BASE_RANK, BASE_OPTIMIZER, BASE_EMA = 16, "adamw", True
 def optimizer_state_bytes(optimizer: str, polarity_history: int = 8, lookahead: bool = False) -> float:
     """Bytes of optimizer state per trainable parameter (OPTIMIZER_STATE_BYTES; unknown names count as AdamW's 8)."""
     name = str(optimizer or "adamw").lower()
-    if name in _AUTOMAGIC:
-        state = max(1, int(polarity_history or 8)) / 8.0
-        return state + (4.0 if lookahead and name in ("keel", "keel_fb", "keel3", "keel3_fb") else 0.0)
+    if name in _AUTOMAGIC or name in _AUTOMAGIC5:
+        state = 1.0 if name in _AUTOMAGIC5 else max(1, int(polarity_history or 8)) / 8.0
+        return state + (4.0 if lookahead and name in _KEEL else 0.0)
     return OPTIMIZER_STATE_BYTES.get(name, 8.0)
 
 

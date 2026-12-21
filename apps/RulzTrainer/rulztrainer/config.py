@@ -46,8 +46,14 @@ MODEL_PRESETS = {
 }
 ARCH_NAMES = ("moss_image", "fibo2", "krea2", "qwen_image21", "flux3_klein", "flux2_klein", "flux2_klein4b",
               "minimax_h3")
-OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic4", "keel", "keel_fb", "keel3",
+OPTIMIZERS = ("adamw", "adamw8bit", "adafactor", "automagic3", "automagic5", "keel5", "keel5_fb", "keel3",
               "keel3_fb", "hull", "muon", "normuon", "came", "prodigyplus")
+# Optimizers removed from RulZ AI Trainer, and what a saved config naming one loads as (TrainConfig.upgrade): Automagic
+# 4 and the first Keel on it went in 4.159.0 (ostris took Automagic 4 out of ai-toolkit's UI as "not working right"
+# when he published Automagic 5); Automagic 5 and Keel 5 on it replace them.
+REMOVED_OPTIMIZERS = {"automagic4": "automagic5", "keel": "keel5", "keel_fb": "keel5_fb"}
+# Settings that only Automagic 4 read: a saved config that has them loads without them (TrainConfig.upgrade).
+REMOVED_KEYS = ("automagic_sensitivity_quantile", "automagic_vote", "automagic_max_lr_change", "automagic_compile_slabs")
 SCHEDULE_FREE = ("prodigyplus",)  # Prodigy + Schedule-Free (optimizers/prodigy_plus.py): finds its own rate (the learning
 #                                   rate field is a multiplier, 1.0) and trains on weights that are not the ones to
 #                                   save: saves, samples and probes use its average (trainer._averaged, schedulefree.py)
@@ -94,13 +100,15 @@ def parse_prodigyplus_args(text: str) -> dict:
 # Layer groups Muon's authors, Moonshot and OneTrainer keep on AdamW (embedders, modulation, text projection, final
 # layer): RulZ AI Trainer's muon / normuon orthogonalize them too and warn when they are trained.
 MUON_EDGE_TARGETS = ("embed", "modulation", "text_in")
-AUTOMAGIC = ("automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb")  # self-tuning lr: no schedule, no LoRA+,
-#                                                                                   no per-image lr
-KEEL = ("keel", "keel_fb", "keel3", "keel3_fb")  # Keel and its face-and-body version, on Automagic 4 (keel, keel_fb) or
-#                             Automagic 3 (keel3, keel3_fb): one mixin (optimizers/keel.py), the _fb names with the
+AUTOMAGIC = ("automagic3", "automagic5", "keel5", "keel5_fb", "keel3", "keel3_fb")  # self-tuning lr: no schedule, no
+#                                                                                   LoRA+, no per-image lr
+KEEL = ("keel5", "keel5_fb", "keel3", "keel3_fb")  # Keel and its face-and-body version, on Automagic 5 (keel5, keel5_fb)
+#                             or Automagic 3 (keel3, keel3_fb): one mixin (optimizers/keel.py), the _fb names with the
 #                             body share in the token gain and the magnitude vote in the consensus gate
-KEEL_FB = ("keel_fb", "keel3_fb")  # the face-and-body versions
-KEEL_ON_A3 = ("keel3", "keel3_fb")  # Keel on Automagic 3: no sensitivity balance, no vote setting, no max lr change
+KEEL_FB = ("keel5_fb", "keel3_fb")  # the face-and-body versions
+KEEL_ON_A3 = ("keel3", "keel3_fb")  # Keel on Automagic 3
+ON_A5 = ("automagic5", "keel5", "keel5_fb")  # Automagic 5's step: no sign history (automagic_polarity_history) and no
+#                                              trust-region clip (automagic_clip_threshold)
 KEEL_CONSENSUS_MODES = ("auto", "sign", "magnitude")
 DELORA_REFUSED_OPTIMIZERS = {}  # optimizer -> why it is refused with network_type delora (see config.validate_delora)
 
@@ -344,7 +352,7 @@ def keel_band_weights(spec: str, bands: int) -> list[float] | None:
 
 
 def keel_consensus_mode(spec: str, optimizer: str) -> str:
-    """keel_consensus_mode resolved for an optimizer: auto = sign for keel / keel3, magnitude for keel_fb / keel3_fb. Raises ValueError
+    """keel_consensus_mode resolved for an optimizer: auto = sign for keel5 / keel3, magnitude for keel5_fb / keel3_fb. Raises ValueError
     on a bad spec."""
     s = (spec or "auto").strip().lower()
     if s not in KEEL_CONSENSUS_MODES:
@@ -1556,11 +1564,12 @@ class TrainConfig:
     batch_size: int = 1
     gradient_accumulation: int = 1
     learning_rate: float = 1e-4
-    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | came | automagic3 | automagic4 | keel (Automagic 4 for
-    #                           character LoRAs: docs/keel-optimizer.md) | keel_fb (Keel for the face and the body
-    #                           alike: the body share in the token gain, the magnitude vote in the consensus gate)
-    #                           | keel3 / keel3_fb (the same two on Automagic 3's lr controller, the stabler one: its
-    #                           extremes-only vote, no sensitivity balance; 3.27.0, never run on a real model)
+    optimizer: str = "adamw"  # adamw | adamw8bit | adafactor | came | automagic3 | automagic5 (ostris's v5: a
+    #                           Householder-rotated Adafactor and a pooled cosine lr controller; experimental upstream)
+    #                           | keel5 (Keel on Automagic 5, for character LoRAs: docs/keel-optimizer.md) | keel5_fb
+    #                           (Keel for the face and the body alike: the body share in the token gain, the magnitude
+    #                           vote in the consensus gate) | keel3 / keel3_fb (the same two on Automagic 3's lr
+    #                           controller; 3.27.0, never run on a real model)
     #                           | hull | muon (orthogonalized momentum, step matched to AdamW's: AdamW's rates apply)
     #                           | normuon (muon with each row's step evened out; experimental, untested)
     weight_decay: float = 0.01
@@ -1579,30 +1588,19 @@ class TrainConfig:
     weight_noise_mode: str = "relative"  # relative: sigma x each tensor's own RMS (a zero LoRA-up gets none until it
     #                                      learns) | absolute: sigma as it is
     weight_noise_bound_norm: bool = False  # scale each tensor back to its pre-noise norm, so the noise cannot grow it
-    automagic_min_lr: float = 2e-5  # automagic3/4 and keel: hard floor for the adapted lr. Was 1e-8 before 3.24.0:
+    automagic_min_lr: float = 2e-5  # automagic3/5 and keel: hard floor for the adapted lr. Was 1e-8 before 3.24.0:
     #                                 the community saw Automagic's lr sink to 1e-5 and below and learning stop
     #                                 (ostris; Qwen-Image 2.1, FLUX.3, MOSS, FIBO 2, Ideogram), fixed with a floor of
     #                                 2e-5 to 3e-5. A floor at or above learning_rate drops to a fifth of it
-    automagic_max_lr: float = 1e-3  # automagic3/4: hard ceiling for the adapted lr (about 10x the start lr)
-    automagic_lr_reset: bool = False  # automagic3/4 and keel: drop the adapted lr back to automagic_lr_reset_to (or
+    automagic_max_lr: float = 1e-3  # automagic3/5 and keel: hard ceiling for the adapted lr (about 10x the start lr)
+    automagic_lr_reset: bool = False  # automagic3/5 and keel: drop the adapted lr back to automagic_lr_reset_to (or
     #                                   learning_rate) each time a group reaches automagic_max_lr (a saw-tooth)
-    automagic_lr_reset_to: float = 0.0  # automagic3/4 and keel: rate to reset to when automagic_lr_reset is on;
+    automagic_lr_reset_to: float = 0.0  # automagic3/5 and keel: rate to reset to when automagic_lr_reset is on;
     #                                     0 = learning_rate (any non-negative value below automagic_max_lr is allowed)
-    automagic_polarity_history: int = 8  # automagic3/4: sign-history window (2-64)
-    automagic_clip_threshold: float = 1.0  # automagic3/4: update trust region
-    automagic_groups: str = "single"  # automagic3/4: single (one adaptive lr) | by_type (text / attention / feed-forward
+    automagic_polarity_history: int = 8  # automagic3 and keel3: sign-history window (2-64)
+    automagic_clip_threshold: float = 1.0  # automagic3 and keel3: update trust region
+    automagic_groups: str = "single"  # automagic3/5 and keel: single (one adaptive lr) | by_type (text / attention / feed-forward
     #                                   / other layers each adapt their own; Fizgig's setup for Krea 2's text fusion)
-    automagic_sensitivity_quantile: float = 0.9  # automagic4: weights more sensitive (gradient power) than this share
-    #                                              of the LoRA's elements take a smaller step, (0, 1]
-    automagic_vote: str = "graded"  # automagic4: graded (mean update sign squared minus the flip rate, zero on noise;
-    #                                 raises the lr on a trend, lowers it on overshoot) | extremes (Automagic 3's rule,
-    #                                 a third of the gain)
-    automagic_max_lr_change: float = 0.05  # automagic4: the lr moves at most this fraction per step (0.05 = 5%): bounds
-    #                                        the climb over the sign window's lag
-    automagic_compile_slabs: bool = False  # fine-tunes with automagic4 / keel / keel_fb: the large-weight update
-    #                                        through torch.compile, the same results; about twice as fast on that part
-    #                                        (-49 to -53% on an RTX 5090), a few seconds of compiling at the start,
-    #                                        about 90 MB more GPU memory. Needs Triton; without it (or a GPU) eager
     keel_gauge: bool = True  # keel: the r x r gauge preconditioner on each LoRA pair's gradient (lora_up by the down's
     #                          Gram, lora_down by the up's), so neither factor takes the whole update
     keel_gauge_eps: float = 0.01  # keel: the preconditioner's floor as a fraction of the larger Gram's mean diagonal
@@ -1621,7 +1619,7 @@ class TrainConfig:
     keel_consensus_mode: str = "auto"  # keel: how the step's gradients vote on an element: sign (one vote each; 1
     #                                   byte per weight for the step) | magnitude (each weighted by its size, |sum g|
     #                                   / sum |g|, so a photo that says little about a weight barely votes; 4 bytes
-    #                                   per weight) | auto (sign for keel, magnitude for keel_fb)
+    #                                   per weight) | auto (sign for keel5 / keel3, magnitude for the _fb ones)
     keel_lookahead: bool = False  # keel: probe-gated lookahead: the weights that beat the anchor's smoothed likeness
     #                               score by the noise band become the anchor, and after keel_lookahead_grace probes
     #                               without a gain the weights are pulled back toward it (needs likeness probes)
@@ -1672,7 +1670,7 @@ class TrainConfig:
     #                            has its excess multiplied by this; it never rises
     hull_ns_iters: int = 30  # hull: Newton-Schulz iterations per matrix root
     hull_damping: float = 1e-6  # hull: the Grams' damping, as a fraction of their mean eigenvalue
-    keel_body_weight: float = 1.0  # keel_fb: the body tokens' weight against the face's in the token gain (the
+    keel_body_weight: float = 1.0  # keel5_fb / keel3_fb: the body tokens' weight against the face's in the token gain (the
     #                                 person's cells outside the face box: needs person masks); 1 = equal, 0 = face only
     lr_scheduler: str = "constant"  # constant | cosine | linear | rex | cosine_restarts
     warmup_steps: int = 50
@@ -1765,7 +1763,7 @@ class TrainConfig:
     body_weight: float = 0.3
     # --- per-image loss watch ---
     loss_watch: bool = False  # track every image's timestep-normalised loss and give epoch verdicts
-    per_image_lr: bool = False  # act on verdicts: stuck x0.5 then x0.25, exhausted x0.6 (not with automagic3/4)
+    per_image_lr: bool = False  # act on verdicts: stuck x0.5 then x0.25, exhausted x0.6 (not with automagic3/5 or keel)
     loss_watch_buckets: int = 40  # sigma buckets for loss normalisation
     loss_watch_beta: float = 0.9  # per-image residual EMA
     loss_watch_high: float = 1.3  # residual above median x this = hard
@@ -1847,7 +1845,7 @@ class TrainConfig:
     sigma_min: float = 0.0  # training sigma range (rescaled after timestep_shift; 0..1)
     sigma_max: float = 1.0
     # --- identity training: LoRA+ ---
-    lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/4
+    lora_plus_ratio: float = 0.0  # lr of lora_up = lr x ratio (0/1 = off, 16 = LoRA+ paper); not with automagic3/5 or keel
     network_type: str = "lora"  # lora | lokr (LyCORIS Kronecker factors: w1 up to lokr_factor square, w2 the rest) |
     #                             oft (orthogonal fine-tuning: each layer's output channels rotated in blocks) |
     #                             boft (butterfly OFT: oft in boft_stages stages) |
@@ -3016,12 +3014,6 @@ class TrainConfig:
             raise ValueError("automagic_polarity_history must be between 2 and 64")
         if self.automagic_clip_threshold <= 0:
             raise ValueError("automagic_clip_threshold must be above 0")
-        if not 0.0 < self.automagic_sensitivity_quantile <= 1.0:
-            raise ValueError("automagic_sensitivity_quantile must be above 0 and at most 1")
-        if self.automagic_vote not in ("graded", "extremes"):
-            raise ValueError(f"automagic_vote must be graded or extremes, got {self.automagic_vote!r}")
-        if self.automagic_max_lr_change <= 0:
-            raise ValueError("automagic_max_lr_change must be above 0")
         if self.keel_gauge_eps <= 0:
             raise ValueError("keel_gauge_eps must be above 0")
         if not 1 <= self.keel_bands <= 64:
@@ -3820,13 +3812,24 @@ class TrainConfig:
     @staticmethod
     def upgrade(data: dict) -> dict:
         """`data` with the keys of an older version put into this one's: every_unit (until 4.145.0 one unit for the four
-        intervals) becomes each interval's own unit, where the data does not give that one already. A copy."""
-        if not isinstance(data, dict) or "every_unit" not in data:
+        intervals) becomes each interval's own unit, where the data does not give that one already; a removed optimizer
+        (REMOVED_OPTIMIZERS: automagic4, keel, keel_fb until 4.159.0) becomes its replacement, and the settings only it
+        read (REMOVED_KEYS) go. A copy when anything changes."""
+        if not isinstance(data, dict):
+            return data
+        opt = data.get("optimizer")
+        renamed = isinstance(opt, str) and opt.strip().lower() in REMOVED_OPTIMIZERS
+        if "every_unit" not in data and not renamed and not any(k in data for k in REMOVED_KEYS):
             return data
         out = dict(data)
-        old = out.pop("every_unit")
-        for unit in EVERY_KEYS.values():
-            out.setdefault(unit, old if old is not None else "steps")
+        if "every_unit" in out:
+            old = out.pop("every_unit")
+            for unit in EVERY_KEYS.values():
+                out.setdefault(unit, old if old is not None else "steps")
+        if renamed:
+            out["optimizer"] = REMOVED_OPTIMIZERS[opt.strip().lower()]
+        for k in REMOVED_KEYS:
+            out.pop(k, None)
         return out
 
     @classmethod

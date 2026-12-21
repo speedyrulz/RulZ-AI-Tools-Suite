@@ -151,11 +151,11 @@ _SDXL = [
                       "that way", False),
     _only("body_align", "it reads the transformer blocks' attention and states, which SDXL's UNet does not expose "
                         "that way", False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains of the transformer "
-                         "blocks; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains of the transformer "
+                         "blocks; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain hooks the transformer blocks' outputs, which SDXL does not have in "
-                            "that form", 0.0, when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+                            "that form", 0.0, when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("training_maps", "its attention heat maps are read inside the transformer blocks, which SDXL's UNet does "
                            "not expose that way", False),
     _only("transformer_quant", "nvfp4 is not available for SDXL's UNet; use auto, none, int8 or int8_convrot (the "
@@ -214,11 +214,11 @@ _LTX2 = [
     _only("id_align", _LTX_TAPS, False),
     _only("body_align", _LTX_TAPS, False),
     _only("training_maps", _LTX_TAPS, False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which LTX-2.3 does not "
-                         "have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains, which LTX-2.3 does not "
+                         "have; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain needs the taps' token layout, which LTX-2.3 does not set", 0.0,
-          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+          when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("id_loss_weight", f"the identity loss needs a face region map and a differentiable decode: {_LTX_CELLS}",
           0.0),
     _only("region_weights", _LTX_CELLS, False),
@@ -260,11 +260,11 @@ _WAN22_14B = [
     _only("id_align", _WAN14_TAPS, False),
     _only("body_align", _WAN14_TAPS, False),
     _only("training_maps", _WAN14_TAPS, False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which Wan 2.2 A14B does "
-                         "not have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains, which Wan 2.2 A14B does "
+                         "not have; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain needs the taps' token layout, which Wan 2.2 A14B does not set", 0.0,
-          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+          when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("id_loss_weight", f"the identity loss needs a face region map and a differentiable decode: {_WAN14_CELLS}",
           0.0),
     _only("region_weights", _WAN14_CELLS, False),
@@ -368,11 +368,11 @@ _MGIT = [
     _only("attn_localize", _MGIT_TAPS, False),
     _only("id_align", _MGIT_TAPS, False),
     _only("body_align", _MGIT_TAPS, False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which Ostris MGIT does not "
-                         "have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains, which Ostris MGIT does not "
+                         "have; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain needs the taps' hidden states, which Ostris MGIT's model does not "
-                            "record", 0.0, when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+                            "record", 0.0, when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("loss_type", "the band loss splits the noise and the picture into frequency bands, and Ostris MGIT's loss is the "
                        "cross-entropy on the hidden codes; use mse", "mse"),
     _only("loss_weighting", "min_snr and sigma_sqrt weight a step by its noise level, which means nothing for a loss on "

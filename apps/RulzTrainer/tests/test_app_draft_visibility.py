@@ -141,7 +141,7 @@ def test_a_key_the_order_puts_before_the_one_that_shows_it_is_taken_on_the_secon
     """Each table entry that reads a key the PATCH order applies after it: put aside, tried again after the others."""
     d = make()
     assert position("automagic_lr_reset_to") < position("automagic_lr_reset")
-    out = ch(d, {"optimizer": "automagic4", "automagic_lr_reset": True, "automagic_lr_reset_to": 0.5})
+    out = ch(d, {"optimizer": "automagic5", "automagic_lr_reset": True, "automagic_lr_reset_to": 0.5})
     assert out["skipped"] == [] and out["values"]["automagic_lr_reset_to"] == 0.5
     assert out["fields"]["automagic_lr_reset_to"]["yours"]
 
@@ -179,7 +179,7 @@ def test_keys_put_aside_come_last_in_skipped_and_a_refused_value_is_not_tried_ag
     assert d._order({"seed": None, "model_path": None}) == ["model_path", "seed"]  # (its turn comes before seed's)
     out = ch(d, {"model_path": "me/x", "seed": "many"})  # (the path field shows with Custom only)
     assert out["skipped"] == [{"key": "seed", "reason": "not a number"}, {"key": "model_path", "reason": "hidden"}]
-    out = ch(d, {"optimizer": "automagic4", "automagic_lr_reset_to": "x"})  # (hidden too, but the value's check first)
+    out = ch(d, {"optimizer": "automagic5", "automagic_lr_reset_to": "x"})  # (hidden too, but the value's check first)
     assert out["skipped"] == [{"key": "automagic_lr_reset_to", "reason": "not a number"}]
 
 

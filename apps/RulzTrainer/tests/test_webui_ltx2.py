@@ -110,7 +110,7 @@ def test_capabilities_ui_reasons_for_ltx2():
         "training_maps": Box(True),
         "train_text_embedder": Box(True),
         "max_token_length": Box(512),
-        "optimizer": Box("hull", ["adamw8bit", "keel", "keel_fb", "keel3_fb", "hull"]),
+        "optimizer": Box("hull", ["adamw8bit", "keel5", "keel5_fb", "keel3_fb", "hull"]),
     }
     notes = {}
     for k in ("region_weights", "id_loss_weight", "training_maps", "train_text_embedder", "max_token_length", "optimizer"):
@@ -125,7 +125,7 @@ def test_capabilities_ui_reasons_for_ltx2():
     assert f.w["train_text_embedder"].value is False and not f.w["train_text_embedder"].enabled
     assert f.w["max_token_length"].value == 512 and not f.w["max_token_length"].enabled  # ignored, not reset
     assert f.w["optimizer"].value == "adamw8bit"
-    assert set(f.w["optimizer"].options) == {"adamw8bit", "keel"}
+    assert set(f.w["optimizer"].options) == {"adamw8bit", "keel5"}
     for k, note in notes.items():
         assert note.visible and note.text == capabilities.reason("ltx2", k)
 
