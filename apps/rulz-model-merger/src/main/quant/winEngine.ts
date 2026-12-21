@@ -8,11 +8,16 @@
 // job, then ending the host (childRun.stopChild).
 //
 // Rules (common to quantize, mix builds and, later, measuring and verifying):
+// - The wrapper is the authority on the guard: once mqo's guard has started it prints one line on STDERR,
+//   "RULZ_GUARD_OK limit=<bytes> floor=<bytes>"; when the guard does not start (or a command that loads models ends
+//   without having started it) the wrapper itself exits 88. Only that marker on stderr counts here: never a line on
+//   stdout (model or node output) and never the engine's own wording.
 // - A run fails ("The memory guard did not start, so the run was stopped.") when its stderr says "RAM guard is off",
-//   or when a command that loads models (calibrate, measure, verify, build, run) shows its first progress line, or
-//   ends with exit 0, without having printed the guard's "RAM guard: stop at" line. Such a run is stopped at once.
-// - Exit 86: the guard stopped it (the message names the limit line it printed). Exit 87: the GPU the engine sees is
-//   not the chosen one (expected and reported names). Exit 88: the wrapper refused an engine whose guard it does not know.
+//   or when a command that loads models (calibrate, measure, verify, build, run) shows a progress line on stderr, or
+//   ends with exit 0, without the marker before it. Such a run is stopped at once.
+// - Exit 86: the guard stopped it (the message names the limit the marker gave). Exit 87: the GPU the engine sees is
+//   not the chosen one (expected and reported names). Exit 88: the wrapper refused an engine whose guard it does not
+//   know, or the guard did not start.
 // - Every run gets HF_HUB_OFFLINE=1 (no downloads), RULZ_MQO_USER_DIR=<job folder>\comfy-user (ComfyUI's user folder,
 //   never the one in the ComfyUI install) and the ComfyUI folder. A CPU run hides every GPU. A GPU run sets
 //   RULZ_EXPECT_GPU to the exact name the app lists for the chosen card; the wrapper compares it with what torch reports
@@ -23,6 +28,7 @@ import { win32 } from 'node:path'
 import type { OwnServerSettings } from '@shared/types'
 import { hostedSpecOf, ranOutOfMemory, stopChild, type ChildContext, type ChildSpec, type ChildState, type Proc } from '../proc/childRun'
 import { comfyDirOf, pythonOf } from '../server/launch'
+import { withLpipsPath } from '../lpips/lpips'
 import { pythonEnv } from '../win/env'
 import { startHostedProcess, type HostedProcess } from '../win/processHost'
 import { LineSplitter, mqoErrorMessage } from './logic'
@@ -30,12 +36,15 @@ import type { EngineManifest } from './scripts'
 
 /** The wrapper in the helpers folder (engine/win) that runs mqo's command line on Windows. */
 export const MQO_WRAPPER = 'mqo_run.py'
+/** The script that asks the engine whether a verification may reuse the linked file (engine/win). */
+export const VERIFY_REUSE = 'verify_reuse.py'
 /** The helpers every engine run needs (engine/win). */
-export const ENGINE_HELPERS = [MQO_WRAPPER, 'winhost.py', 'ctrlc.py'] as const
+export const ENGINE_HELPERS = [MQO_WRAPPER, 'winhost.py', 'ctrlc.py', VERIFY_REUSE] as const
 
 export const GUARD_MISSING_MESSAGE = 'The memory guard did not start, so the run was stopped.'
-/** Part of the line the guard prints once it runs ("[mqo] RAM guard: stop at 30.0 GB used by mqo or under ..."). */
-export const GUARD_LINE = 'RAM guard: stop at'
+/** The marker mqo_run.py prints on stderr once the engine's guard runs: "RULZ_GUARD_OK limit=<bytes> floor=<bytes>". */
+export const GUARD_OK = 'RULZ_GUARD_OK'
+const GUARD_OK_RE = /^RULZ_GUARD_OK limit=(\d+) floor=(\d+)$/
 /** Part of the warning mqo prints when it cannot start the guard. */
 export const GUARD_OFF = 'RAM guard is off'
 /** The commands that load models: mqo starts its memory guard for these. */
@@ -43,8 +52,6 @@ export const GUARDED_COMMANDS: ReadonlySet<string> = new Set(['calibrate', 'meas
 export const EXIT_MEMORY_GUARD = 86
 export const EXIT_WRONG_GPU = 87
 export const EXIT_ENGINE_CHANGED = 88
-/** How long a progress line on stdout may wait for the guard line on stderr (two pipes: their order is not certain). */
-export const STDOUT_GUARD_GRACE_MS = 2000
 
 export type EngineDevice = { kind: 'cpu' } | { kind: 'gpu'; index: number; name: string }
 
@@ -69,6 +76,14 @@ export interface EngineSpecOptions {
   /** Exactly the arguments of `python -m mqo`. */
   args: string[]
   device: EngineDevice
+  /** A folder put at the END of PYTHONPATH (the app's own lpips folder for a verification), so nothing is shadowed. */
+  extraPythonPath?: string | null
+}
+
+/** A variable of an environment, its name matched without regard to case (as Windows does). */
+function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase())
+  return key === undefined ? undefined : env[key]
 }
 
 /** The ComfyUI user folder of a run (RULZ_MQO_USER_DIR). */
@@ -94,7 +109,8 @@ export function engineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o:
         // order, CUDA_DEVICE_ORDER from pythonEnv, so the index is nvidia-smi's), and the wrapper checks its name.
         CUDA_VISIBLE_DEVICES: gpu ? undefined : '-1',
         // Only a GPU run asks the wrapper to check the card's name; an inherited value never reaches a CPU run.
-        RULZ_EXPECT_GPU: gpu ? gpu.name.trim() : undefined
+        RULZ_EXPECT_GPU: gpu ? gpu.name.trim() : undefined,
+        ...(o.extraPythonPath ? { PYTHONPATH: withLpipsPath(envValue(base ?? process.env, 'PYTHONPATH'), o.extraPythonPath) } : {})
       },
       base
     )
@@ -106,15 +122,14 @@ export function engineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o:
  * at the moment the run must be stopped.
  */
 export class GuardWatch {
+  /** The wrapper's RULZ_GUARD_OK marker, once seen on stderr. */
   guardLine: string | null = null
   failure: string | null = null
-  private timer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly command: string,
     private readonly isProgress: (line: string) => boolean,
-    private readonly onViolation: (message: string) => void,
-    private readonly graceMs: number = STDOUT_GUARD_GRACE_MS
+    private readonly onViolation: (message: string) => void
   ) {}
 
   /** The command loads models, so mqo must start its guard. */
@@ -124,37 +139,26 @@ export class GuardWatch {
 
   line(line: string, stream: 'out' | 'err'): void {
     if (this.failure) return
-    if (stream === 'err' && line.includes(GUARD_OFF)) return this.fail()
-    if (line.includes(GUARD_LINE)) {
-      this.guardLine ??= line.trim()
-      this.clear()
+    // Everything the rule looks at comes on stderr: stdout carries model and node output, which could imitate it.
+    // mqo_run.py exits 88 by itself when the guard does not start, so stdout progress needs no timing guess.
+    if (stream !== 'err') return
+    if (line.includes(GUARD_OFF)) return this.fail()
+    if (!this.guardLine && GUARD_OK_RE.test(line.trim())) {
+      this.guardLine = line.trim()
       return
     }
-    if (!this.guarded || this.guardLine || !this.isProgress(line)) return
-    // The guard line comes on stderr: a progress line on the same pipe proves it was not printed first.
-    if (stream === 'err') return this.fail()
-    // A progress line on stdout may overtake the guard line on the other pipe: wait a moment for it.
-    this.timer ??= setTimeout(() => {
-      this.timer = null
-      if (!this.guardLine) this.fail()
-    }, this.graceMs)
+    // The marker comes on stderr: a progress line on the same pipe proves it was not printed first.
+    if (this.guarded && !this.guardLine && this.isProgress(line)) this.fail()
   }
 
-  /** After the process ended: a guarded command that exited 0 without the guard line failed too. */
+  /** After the process ended: a guarded command that exited 0 without the marker failed too. */
   end(code: number | null): string | null {
-    this.clear()
     if (!this.failure && this.guarded && code === 0 && !this.guardLine) this.failure = GUARD_MISSING_MESSAGE
     return this.failure
   }
 
-  private clear(): void {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
-  }
-
   private fail(): void {
     if (this.failure) return
-    this.clear()
     this.failure = GUARD_MISSING_MESSAGE
     this.onViolation(this.failure)
   }
@@ -178,7 +182,9 @@ export function engineExitMessage(code: number | null, lines: string[], guardLin
   const text = lines.join('\n')
   if (code === EXIT_MEMORY_GUARD) {
     const breach = lastMatch(lines, /RAM guard stopped the run \(exit 86\):\s*(.*)$/)?.[1]?.trim()
-    const limit = guardLine ? guardLine.replace(/^.*?RAM guard:\s*/, '').trim() : null
+    const m = guardLine ? GUARD_OK_RE.exec(guardLine.trim()) : null
+    const gb = (n: string): string => `${(Number(n) / 1024 ** 3).toFixed(1)} GB`
+    const limit = m ? `stop at ${gb(m[1])} used by mqo or under ${gb(m[2])} available` : null
     return limit
       ? `The memory guard stopped the run before this PC ran out of memory (its limit: ${limit}).${breach ? ` ${breach}.` : ''} Close other programs and try again.`
       : `The memory guard stopped the run before it began${breach ? `: ${breach}.` : '.'} Close other programs and try again.`
@@ -192,6 +198,9 @@ export function engineExitMessage(code: number | null, lines: string[], guardLin
   if (code === EXIT_ENGINE_CHANGED) {
     // mqo_run.py: the engine's guard is not the one it knows, or psutil (which the guard needs) is missing.
     const why = lastMatch(lines, /mqo_run:\s*(.*)$/)?.[1]?.trim()
+    // A checked engine error (a bad job file, say) ended the command before it started the guard: that is the problem.
+    const checked = mqoErrorMessage(text)
+    if (checked) return `mqo: ${checked}`
     return `The memory guard could not be set up, so the run was refused${why ? `: ${why}` : ''}. Check that ComfyUI's Python has psutil, or reinstall the app.`
   }
   const mqo = mqoErrorMessage(text)
@@ -225,8 +234,6 @@ export interface EngineRunHooks {
   mask?: (text: string) => string
   /** Stops the run after this long (then `timedOut`). */
   timeoutMs?: number
-  /** Test hook: STDOUT_GUARD_GRACE_MS. */
-  graceMs?: number
 }
 
 export interface EngineOutcome {
@@ -272,7 +279,7 @@ export async function runEngine(state: ChildState, ctx: ChildContext, spec: Chil
   const mask = h.mask ?? ((t: string) => t)
   let stdout = ''
   const lines: string[] = []
-  const guard = new GuardWatch(h.command, h.isProgress ?? (() => false), () => void stopChild(state, ctx), h.graceMs)
+  const guard = new GuardWatch(h.command, h.isProgress ?? (() => false), () => void stopChild(state, ctx))
   const handle = (raw: string, stream: 'out' | 'err'): void => {
     const line = mask(raw.replace(/\0/g, ''))
     if (stream === 'out' && stdout.length < MAX_STDOUT) stdout += `${line}\n`

@@ -3,7 +3,8 @@
 // answers by itself; a build is driven by the test (guard line, progress, summary, exit).
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { win32 } from 'node:path'
-import type { QuantInspect, QuantJob, QuantLogEvent, QuantMeasureJob } from '@shared/quant'
+import type { QuantInspect, QuantJob, QuantLogEvent, QuantMeasureJob, QuantVerifyJob } from '@shared/quant'
+import type { LpipsInstallResult } from '@shared/scores'
 import type { GpuInfo } from '@shared/types'
 import { moveNoOverwrite } from '../src/main/merge/modelFiles'
 import { QuantService, type PythonResult, type QuantServiceDeps } from '../src/main/quant/service'
@@ -15,7 +16,10 @@ import { makeModelsTree, type ModelsTree } from './fixtures/modelsTree'
 export const SHA = 'a'.repeat(64)
 export const HELPERS = 'C:\\app\\engine\\win'
 export const manifest = { commit: 'abcdef0123456789abcdef0123456789abcdef01', version: '0.1.0', files: { 'mqo/a.py': 'b'.repeat(64) } }
-export const GUARD = '[mqo] RAM guard: stop at 30.0 GB used by mqo or under 4.0 GB available (total 64.0 GB)'
+/** The engine's own line (text only: the app never trusts it). */
+export const ENGINE_GUARD = '[mqo] RAM guard: stop at 30.0 GB used by mqo or under 4.0 GB available (total 64.0 GB)'
+/** mqo_run.py's marker on stderr once the guard runs (30 GiB limit, 4 GiB floor). */
+export const GUARD = 'RULZ_GUARD_OK limit=32212254720 floor=4294967296'
 export const GPUS: GpuInfo[] = [
   { index: 0, name: 'NVIDIA GeForce RTX 5090', busId: '00000000:01:00.0', memoryUsedMiB: 0, memoryTotalMiB: 32607, utilizationPct: 0, temperatureC: 40 },
   { index: 1, name: 'NVIDIA GeForce RTX 3090', busId: '00000000:02:00.0', memoryUsedMiB: 0, memoryTotalMiB: 24576, utilizationPct: 0, temperatureC: 40 }
@@ -46,7 +50,21 @@ export interface WinFake {
   specs: HostedSpec[]
   jobs: QuantJob[]
   measureJobs: QuantMeasureJob[]
+  verifyJobs: QuantVerifyJob[]
   logs: QuantLogEvent[]
+  /** What the ComfyUI server on 8188 reports (default: nothing answers); every ask is counted. Never the real server. */
+  serverStats: { gpuIndexes: number[] } | null
+  serverCalls: number
+  /** verify_reuse.py's answer, and its calls (`python`, args, env). */
+  reuseOut: string
+  reuseCalls: Array<{ python: string; args: string[]; env: NodeJS.ProcessEnv }>
+  /** The app's lpips folder (empty at first) and its installer: the result, the calls, and what an ok install puts there. */
+  lpipsDir: string
+  lpipsResult: LpipsInstallResult
+  lpipsCalls: number
+  /** Hard links made (the real fs.link runs unless `linkError` is set). */
+  links: Array<{ from: string; to: string }>
+  linkError: NodeJS.ErrnoException | null
   /** `mqo inspect`'s answer. */
   inspectJson: string
   inspectCode: number
@@ -84,7 +102,17 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
     specs: [],
     jobs: [],
     measureJobs: [],
+    verifyJobs: [],
     logs: [],
+    serverStats: null,
+    serverCalls: 0,
+    reuseOut: 'RULZ_UPTODATE=1\n',
+    reuseCalls: [],
+    lpipsDir: win32.join(tree.dir, 'userData', 'python-libs', 'lpips'),
+    lpipsResult: { ok: true, message: 'LPIPS was installed.', missing: [], output: 'Successfully installed lpips-0.1.4\n' },
+    lpipsCalls: 0,
+    links: [],
+    linkError: null,
     inspectJson: JSON.stringify({ ...inspectData(), metadata: { huge: 'x' } }),
     inspectCode: 0,
     hash: SHA,
@@ -155,12 +183,39 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
       return f.hash
     },
     runPython: async (python, args, o) => {
+      if (/verify_reuse\.py$/i.test(args[0] ?? '')) {
+        f.reuseCalls.push({ python, args, env: o.env })
+        return { code: 0, stdout: f.reuseOut, stderr: '' }
+      }
       f.pythonCalls.push({ python, args, env: o.env, timeoutMs: o.timeoutMs })
       return f.python
     },
+    comfyServerStats: async () => {
+      f.serverCalls++
+      return f.serverStats
+    },
+    lpipsDir: f.lpipsDir,
+    installLpips: async () => {
+      f.lpipsCalls++
+      if (f.lpipsResult.ok) {
+        mkdirSync(win32.join(f.lpipsDir, 'lpips'), { recursive: true })
+        writeFileSync(win32.join(f.lpipsDir, 'lpips', '__init__.py'), '')
+        mkdirSync(win32.join(f.lpipsDir, 'lpips-0.1.4.dist-info'), { recursive: true })
+      }
+      return f.lpipsResult
+    },
+    linkFile: async (from, to) => {
+      f.links.push({ from, to })
+      if (f.linkError) throw f.linkError
+      const { link } = await import('node:fs/promises')
+      await link(from, to)
+    },
+    verifyDir: win32.join(tree.dir, 'verify-store'),
     listGpus: async () => GPUS,
     freeSpace: async () => 999999999999,
     freeMemory: () => 64 * 1024 ** 3,
+    // 128 GiB: the guard's default limit (89.6 GB) is above the default memory cap of 48 GiB.
+    totalMemory: () => 128 * 1024 ** 3,
     unlinkFile: async (p) => {
       f.unlinked.push(p)
       const { rm } = await import('node:fs/promises')
@@ -176,8 +231,16 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
   })
   f.svc.on('job', (j: QuantJob) => f.jobs.push(j))
   f.svc.on('measureJob', (j: QuantMeasureJob) => f.measureJobs.push(j))
+  f.svc.on('verifyJob', (j: QuantVerifyJob) => f.verifyJobs.push(j))
   f.svc.on('log', (e: QuantLogEvent) => f.logs.push(e))
   return f
+}
+
+/** lpips as the app's installer leaves it in its own folder (the package and pip's dist-info folder). */
+export function putLpips(f: WinFake, version = '0.1.4'): void {
+  mkdirSync(win32.join(f.lpipsDir, 'lpips'), { recursive: true })
+  writeFileSync(win32.join(f.lpipsDir, 'lpips', '__init__.py'), '')
+  mkdirSync(win32.join(f.lpipsDir, `lpips-${version}.dist-info`), { recursive: true })
 }
 
 export const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -200,7 +263,7 @@ export const lastJob = (f: WinFake): QuantJob => f.jobs[f.jobs.length - 1]
 
 /** The build ends well: guard line, progress, the built file, the summary, exit 0. */
 export function finishBuild(f: WinFake, h: FakeHosted, stem = 'out', summary = '{\n "out": "x", "bytes": 3333, "layers": {"nvfp4": 2, "bf16": 1}\n}\n'): void {
-  h.err(`${GUARD}\n`)
+  h.err(`${ENGINE_GUARD}\n${GUARD}\n`)
   h.err('[mqo] quantized 1/2 layers\n[mqo] quantized 2/2 layers\n')
   writeFileSync(win32.join(f.runDir, `${stem}.safetensors`), Buffer.alloc(3333))
   h.say(summary)

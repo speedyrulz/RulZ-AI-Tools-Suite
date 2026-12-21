@@ -5,7 +5,7 @@ import { MEASURE_MAX_PROMPTS, VERIFY_MAX_SEEDS, type QuantRecord, type QuantVeri
 import type { OwnServerSettings } from '@shared/types'
 import { bashPath } from '../server/scripts'
 import { shellQuote } from '../server/wsl'
-import { baseName, type MeasureJobParts } from './measure'
+import { baseName, effectiveMaxRamGb, type MeasureJobParts } from './measure'
 import { isRunDir, pythonExpr, START_TIME_OF } from './scripts'
 
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v)
@@ -117,7 +117,8 @@ export interface VerifyJobParts extends MeasureJobParts {
 export function buildVerifyJobJson(req: QuantVerifyRequest, p: VerifyJobParts, loadCustomNodes: boolean): Record<string, unknown> {
   const local: Record<string, unknown> = { comfy_root: p.comfyRoot, load_custom_nodes: loadCustomNodes }
   if (req.device.kind === 'gpu') local.cuda_device = req.device.index
-  if (req.maxRamGb !== null) local.max_ram_gb = req.maxRamGb
+  const maxRam = effectiveMaxRamGb(req, p.totalRamBytes ?? null)
+  if (maxRam !== null) local.max_ram_gb = maxRam
   if (req.minFreeRamGb !== null) local.min_free_ram_gb = req.minFreeRamGb
   return {
     schema: 'mqo/1',

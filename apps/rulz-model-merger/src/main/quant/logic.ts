@@ -161,7 +161,7 @@ export function exitMessage(code: number | null, log: string): string {
   if (code === 2) return mqo ? `mqo: ${mqo}` : 'mqo stopped with a checked error.'
   if (code === 86) {
     const last = lastLines(log, 1)[0]
-    return `mqo stopped to protect WSL's memory.${last ? ` ${last}` : ''}`
+    return `The memory guard stopped the run before the machine ran out of memory.${last ? ` ${last}` : ''}`
   }
   if (code === 130) return 'The run was interrupted.'
   const tail = lastLines(log, 40).join('\n')
@@ -173,7 +173,7 @@ export function exitMessage(code: number | null, log: string): string {
 export function quickFailure(code: number | null, stderr: string, stdout = ''): string {
   const mqo = mqoErrorMessage(stderr)
   if (mqo) return mqo
-  if (code === null) return stderr.trim() || 'WSL did not answer in time.'
+  if (code === null) return stderr.trim() || 'The engine did not answer in time.'
   const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)
   if (err) return err[1]
   const tail = lastLines(stderr, 6).join('\n')

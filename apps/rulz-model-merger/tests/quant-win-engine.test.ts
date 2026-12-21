@@ -21,7 +21,7 @@ import {
 } from '../src/main/quant/winEngine'
 import { pythonOf } from '../src/main/server/launch'
 import { startHostedProcess } from '../src/main/win/processHost'
-import { GPUS, GUARD } from './quant-win-fakes'
+import { ENGINE_GUARD, GPUS, GUARD } from './quant-win-fakes'
 
 const ENGINE = join(__dirname, '..', 'engine')
 const settings = { ...DEFAULT_SETTINGS.ownServer, comfyDir: 'C:\\ai\\ComfyUI' }
@@ -75,7 +75,7 @@ describe('engineSpec: what every engine run starts', () => {
 })
 
 describe('GuardWatch: the memory-guard rule', () => {
-  it('the guard line first: progress is fine, and exit 0 counts', () => {
+  it('the wrapper marker on stderr first: progress is fine, and exit 0 counts', () => {
     const stop = vi.fn()
     const g = new GuardWatch('build', isProgress, stop)
     g.line(GUARD, 'err')
@@ -101,22 +101,30 @@ describe('GuardWatch: the memory-guard rule', () => {
     expect(g.failure).toBe(GUARD_MISSING_MESSAGE)
   })
 
-  it('progress on stdout gets a short grace for the guard line on the other pipe', () => {
-    vi.useFakeTimers()
+  it('only the marker on stderr counts: a guard line or marker on stdout, or the engine wording, never does', () => {
     const stop = vi.fn()
-    const ok = new GuardWatch('run', isProgress, stop, 2000)
+    const faked = new GuardWatch('run', isProgress, stop)
+    faked.line(GUARD, 'out')
+    faked.line(ENGINE_GUARD, 'out')
+    faked.line(ENGINE_GUARD, 'err')
+    faked.line(`noise ${GUARD}`, 'err')
+    expect(faked.guardLine).toBeNull()
+    expect(faked.end(0)).toBe(GUARD_MISSING_MESSAGE)
+
+    // Progress first on stdout, then the marker on stderr: the wrapper guarantees the guard started before any model
+    // loaded (it exits 88 otherwise), so no timing guess is made across the two pipes.
+    const ok = new GuardWatch('run', isProgress, stop)
     ok.line('[mqo] quantized 1/2 layers', 'out')
-    vi.advanceTimersByTime(1500)
     ok.line(GUARD, 'err')
-    vi.advanceTimersByTime(5000)
     expect(stop).not.toHaveBeenCalled()
     expect(ok.end(0)).toBeNull()
 
-    const late = new GuardWatch('run', isProgress, stop, 2000)
-    late.line('[mqo] quantized 1/2 layers', 'out')
-    vi.advanceTimersByTime(2001)
-    expect(stop).toHaveBeenCalledWith(GUARD_MISSING_MESSAGE)
-    expect(late.end(1)).toBe(GUARD_MISSING_MESSAGE)
+    // "RAM guard is off" on stdout is model output, not the engine's warning.
+    const out = new GuardWatch('run', isProgress, stop)
+    out.line(GUARD, 'err')
+    out.line('so the RAM guard is off', 'out')
+    expect(out.end(0)).toBeNull()
+    expect(stop).not.toHaveBeenCalled()
   })
 
   it('a guarded command that exits 0 without the guard line failed; a failed exit keeps its own message', () => {
@@ -135,9 +143,9 @@ describe('GuardWatch: the memory-guard rule', () => {
 
 describe('engineExitMessage', () => {
   it('exit 86 names the limit line the guard printed and what it saw', () => {
-    const lines = [GUARD, 'mqo: RAM guard stopped the run (exit 86): only 3.9 GB available (floor 4.0 GB)']
+    const lines = [ENGINE_GUARD, GUARD, 'mqo: RAM guard stopped the run (exit 86): only 3.9 GB available (floor 4.0 GB)']
     expect(engineExitMessage(86, lines, GUARD)).toBe(
-      'The memory guard stopped the run before this PC ran out of memory (its limit: stop at 30.0 GB used by mqo or under 4.0 GB available (total 64.0 GB)). only 3.9 GB available (floor 4.0 GB). Close other programs and try again.'
+      'The memory guard stopped the run before this PC ran out of memory (its limit: stop at 30.0 GB used by mqo or under 4.0 GB available). only 3.9 GB available (floor 4.0 GB). Close other programs and try again.'
     )
     // A stop at the guard's first check comes before its limit line.
     expect(engineExitMessage(86, ['mqo: RAM guard stopped the run (exit 86): only 1.0 GB available'], null)).toBe(
@@ -155,6 +163,11 @@ describe('engineExitMessage', () => {
   it('exit 88: the wrapper refused to set up the guard', () => {
     expect(engineExitMessage(88, ['mqo_run: engine ramguard changed, refusing to run'], null)).toBe(
       'The memory guard could not be set up, so the run was refused: engine ramguard changed, refusing to run. Check that ComfyUI\'s Python has psutil, or reinstall the app.'
+    )
+    // The guard never started because the command stopped on a checked error first: that error is the message.
+    expect(engineExitMessage(88, ['mqo: error: job.local must be an object', 'mqo_run: memory guard did not start (the engine ended with exit code 2)'], null)).toBe('mqo: job.local must be an object')
+    expect(engineExitMessage(88, ['mqo_run: memory guard did not start'], null)).toBe(
+      'The memory guard could not be set up, so the run was refused: memory guard did not start. Check that ComfyUI\'s Python has psutil, or reinstall the app.'
     )
   })
 

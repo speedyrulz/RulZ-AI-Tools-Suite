@@ -14,10 +14,12 @@ import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { totalmem } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { GridTemplateInfo } from '@shared/grid'
+import type { LpipsInstallResult } from '@shared/scores'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
 import { DEFAULT_MEASURE, QUANT_KEY_NAMES, QUANT_VAST_UNAVAILABLE } from '@shared/quant'
 import type {
@@ -51,6 +53,7 @@ import type {
 } from '@shared/quant'
 import type { MixAssignment, MixEstimate } from '@shared/quantOptimizer'
 import * as realOptimizer from '@shared/quantOptimizer'
+import { probeServer } from '../comfy/client'
 import { minKnown } from '../extract/scripts'
 import { buildMeasureWorkflow, inspectTemplate } from '../grid/template'
 import {
@@ -61,6 +64,7 @@ import {
 } from '../merge/modelFiles'
 import { resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
 import { stopChild, type ChildContext, type ChildState } from '../proc/childRun'
+import { lpipsInstalledIn } from '../lpips/lpips'
 import { BusyError } from '../queue/busy'
 import { baseDirOf, comfyDirOf, pythonOf } from '../server/launch'
 import { shellQuote, toWslPath, type WslOptions, type WslRunner } from '../server/wsl'
@@ -103,12 +107,11 @@ import {
 import {
   baseName,
   buildCaptureSizeScript,
-  buildCheckEnvScript,
   buildDeleteCapturesScript,
+  CAPTURE_DIR,
   buildFindFilesScript,
   buildFindInputFilesScript,
   buildJobJson,
-  buildMeasureScript,
   buildNodePacksScript,
   buildSourceCheckScript,
   deviceIssues,
@@ -124,7 +127,6 @@ import {
   nameClashes,
   NODE_PACKS_MAX_BYTES,
   parseCaptureSize,
-  parseCheckEnv,
   parseFoundFiles,
   parseFoundInputFiles,
   parseMeasureLine,
@@ -139,18 +141,9 @@ import {
   type WorkflowFile
 } from './measure'
 import {
-  buildDeleteVerifyFilesScript,
-  buildLinkScript,
-  buildListSidecarsScript,
-  buildLpipsInstallScript,
-  buildRefSizeScript,
-  buildUpToDateScript,
-  buildVerifyCleanupScript,
   buildVerifyJobJson,
   mapVerifyJson,
-  parseRefSize,
   parseSidecar,
-  parseSidecarList,
   parseUpToDate,
   parseVerifyLine,
   MISMATCH_MESSAGE,
@@ -177,7 +170,6 @@ import {
   quickFailure
 } from './logic'
 import {
-  buildHashScript,
   buildInstallScript,
   buildMqoScript,
   buildQuantStopScript,
@@ -188,7 +180,6 @@ import {
   isWinRunDir,
   manifestDigest,
   parseComfyRoot,
-  parseHash,
   parseInstall,
   parseManifest,
   parseRunDir,
@@ -203,26 +194,18 @@ import {
   engineExitMessage,
   engineQuickFailure,
   engineSpec,
+  gpuDevice,
   runEngine,
   sha256File,
   verifyEngineFiles,
+  VERIFY_REUSE,
+  type EngineDevice,
   type EngineOutcome
 } from './winEngine'
 
 export const LOG_MAX_LINES = 2000
 const LOGS_KEPT = 20
 
-/**
- * vast.ai rentals are off in this release: every rental, SSH-key and dry-run entry point answers QUANT_VAST_UNAVAILABLE
- * before it reaches WSL, SSH or the vast.ai API. The rental code stays and compiles, for a later release; the tests that
- * drive it (quant-vast-service.test.ts) cannot pass while this is false.
- */
-const VAST_RENTALS_ENABLED: boolean = false
-
-/** Throws QUANT_VAST_UNAVAILABLE while rentals are off. */
-function refuseVast(): void {
-  if (!VAST_RENTALS_ENABLED) throw new Error(QUANT_VAST_UNAVAILABLE)
-}
 
 /** The ignored and favorite vast.ai machine ids (one read); `error` is set when the list file could not be read. */
 export interface MachineLists {
@@ -240,9 +223,9 @@ export interface PythonResult {
 
 export interface QuantServiceDeps {
   /**
-   * WSL, only for measuring and verifying until they are ported (their bash builders; on Windows the app passes a
-   * runner that refuses every script). Quick quantize, mix builds, the probe, the model list, the source check and the
-   * report's source check never use it.
+   * WSL, only for the vast.ai rental code until it is ported (its bash builders; on Windows the app passes a runner
+   * that refuses every script). Quick quantize, mix builds, local measuring and verifying, the probe, the model list,
+   * the source check and the report's source check never use it.
    */
   wsl: WslRunner
   settings: () => OwnServerSettings
@@ -251,6 +234,12 @@ export interface QuantServiceDeps {
   engineDir: () => string
   /** engine/win: mqo_run.py, winhost.py and ctrlc.py (default `<engineDir>\win`). */
   helpersDir?: string
+  /**
+   * vast.ai rentals (default false: off in this release). Off, every rental, SSH-key and dry-run entry point answers
+   * QUANT_VAST_UNAVAILABLE before it reaches WSL, SSH or the vast.ai API. On, the rental code runs as it is (still on
+   * the WSL layer until it is ported); its tests turn it on.
+   */
+  vastAvailable?: boolean
   /** Windows test hooks: starts an engine process (default: the process host), and the rest of the Windows layer. */
   start?: ChildContext['start']
   /** Checks the bundled engine files against the manifest (default verifyEngineFiles + checkEngineHelpers). */
@@ -264,8 +253,26 @@ export interface QuantServiceDeps {
   freeSpace?: (dir: string) => Promise<number | null>
   /** Memory free for new programs, in bytes. */
   freeMemory?: () => number | null
+  /** This PC's physical memory in bytes (default: os.totalmem()); a memory cap never raises the guard's limit above 70 % of it. */
+  totalMemory?: () => number | null
   /** Deletes one of a run's own files (default: unlink, retried while locked; a missing file counts as deleted). */
   unlinkFile?: (path: string) => Promise<void>
+  /** Makes a hard link `newPath` to `existing` (default fs.link): a verification's view of the quantized file. */
+  linkFile?: (existing: string, newPath: string) => Promise<void>
+  /**
+   * What the ComfyUI server on 127.0.0.1:8188 reports (GET /system_stats, short timeout): the indexes of the cards it
+   * uses, matched by name. null when nothing answers. Default: probeServer. A GPU run on such a card is refused.
+   */
+  comfyServerStats?: (gpus: GpuInfo[]) => Promise<{ gpuIndexes: number[] } | null>
+  /** The folder the app installs lpips into (lpipsDirOf(userData)); verifications put it at the end of PYTHONPATH. */
+  lpipsDir?: string
+  /** Installs lpips into lpipsDir (the app's LpipsService.install); never into ComfyUI's venv. */
+  installLpips?: () => Promise<LpipsInstallResult>
+  /**
+   * True while the app's lpips installer works on lpipsDir for another page (LpipsService.status().busy): a verification,
+   * which puts that folder on PYTHONPATH, does not start then.
+   */
+  lpipsBusy?: () => boolean
   /** Where notes about files a run could not remove go (default: the run's log). */
   log?: (text: string) => void
   /** The ignored and favorite vast.ai machine ids for job.json from ONE read (default: the shared list file). */
@@ -303,14 +310,12 @@ export interface QuantServiceDeps {
   pickSave?: (defaultName: string) => Promise<string | null>
   /** Writes a Windows file (utf8). */
   writeLocal?: (path: string, text: string) => Promise<void>
-  /** Reads a WSL file as text (the finished report). Default: through the UNC path, then `cat` in WSL. */
+  /** Reads a WSL file as text (a vast run's report). Default: through the UNC path, then `cat` in WSL. */
   readText?: (uncPath: string) => Promise<string>
   /** Windows folder of the stored verifications (<userData>/quant/verify); calls that need it fail when it is missing. */
   verifyDir?: string
-  /** Reads a WSL file as bytes (a verification's images), through the UNC path by default. */
-  readBinary?: (uncPath: string) => Promise<Buffer>
-  /** Milliseconds before the lpips install is stopped. Default 15 minutes. */
-  lpipsTimeoutMs?: number
+  /** Reads a verification's image as bytes (default readFile). */
+  readBinary?: (path: string) => Promise<Buffer>
   /** Q5: the encrypted key store (src/main/keys.ts). Values stay in the main process. */
   keys?: QuantKeysApi
   /** Q5: HTTPS for the vast.ai account calls (adding the app SSH key). Default: fetch. */
@@ -431,7 +436,6 @@ export interface QuantOptimizerApi {
 
 const WORKFLOW_MAX_BYTES = 5 * 1024 * 1024
 const REPORT_MAX_BYTES = 64 * 1024 * 1024
-const ENV_CACHE_MS = 60000
 const SOURCE_OK_MS = 10 * 60000
 const SOURCE_BAD_MS = 45000
 
@@ -451,8 +455,13 @@ async function writeTextAtomic(path: string, text: string): Promise<void> {
     throw e
   }
 }
-const LPIPS_INSTALL_MS = 15 * 60 * 1000
 const LPIPS_JOB_ID = 'lpips-install'
+/** The ComfyUI server a GPU run must not share a card with. */
+const COMFY_SERVER_URL = 'http://127.0.0.1:8188'
+const COMFY_SERVER_SAME_CARD = 'Your ComfyUI server on port 8188 uses this card. Choose another card or the CPU.'
+const LPIPS_BUSY = 'lpips is being installed. Wait for it to finish.'
+/** fs.link errors that mean "no hard link here": another drive, or a drive without hard links (FAT, exFAT, some shares). */
+const NO_HARD_LINK = new Set(['EXDEV', 'EPERM', 'ENOSYS', 'ENOTSUP', 'UNKNOWN', 'EINVAL'])
 
 interface Proc {
   pid: number | null
@@ -505,12 +514,15 @@ interface Active {
   insp: QuantInspect | null
   /** A saved mix: its mqo recipe and the checksum the source file must have. */
   mixPlan: { recipe: Record<string, unknown>; modelSha256: string } | null
-  /** A measurement: the settings of its script. */
-  measure: { req: QuantMeasureRequest; systemdRun: boolean; installDir: string; vast: VastRun | null } | null
+  /** A measurement: its request, the device of a local run (Windows) and, for a rental, its state. */
+  measure: { req: QuantMeasureRequest; systemdRun: boolean; installDir: string; vast: VastRun | null; device: EngineDevice | null } | null
   /** Hides every line that holds a key; applied to each output line before it is kept or logged. */
   mask: (text: string) => string
-  /** A verification: its request, the sidecar facts and the settings of its script. */
-  verify: { req: QuantVerifyRequest; prep: VerifyPrep; installDir: string; images: number } | null
+  /**
+   * A verification: its request, the sidecar facts, its device and the hard link to the quantized file in the run
+   * folder (with the file's identity, so only that very file's link is ever removed).
+   */
+  verify: { req: QuantVerifyRequest; prep: VerifyPrep; installDir: string; images: number; device: EngineDevice; link: VerifyLink | null } | null
   /** A WSL run's process (measuring, verifying). */
   proc: Proc | null
   /** A Windows run (quick quantize, mix build): its engine process and the stop of its checksum. */
@@ -548,6 +560,19 @@ class Cancelled extends Error {
   constructor() {
     super('The run was cancelled.')
   }
+}
+
+/** The hard link a verification made: its path and the identity (volume and file id) of the quantized file. */
+interface VerifyLink {
+  path: string
+  dev: bigint
+  ino: bigint
+}
+
+/** The same file (volume serial and file id from a bigint stat); never decided by name. */
+async function sameFile(path: string, id: { dev: bigint; ino: bigint }): Promise<boolean> {
+  const st = await lstat(path, { bigint: true }).catch(() => null)
+  return !!st && st.isFile() && st.dev === id.dev && st.ino === id.ino && st.ino !== 0n
 }
 
 /** A Windows run's engine process (childRun's state, so stopChild can end it) and the stop of its checksum. */
@@ -595,11 +620,26 @@ export class QuantService extends EventEmitter {
   }
 
   private installingLpips = false
+  /** startVerify is between its checks and launch (the run is not `active` yet). */
+  private verifyStarting = false
 
   /** A quantize, mix build, measurement, verification or lpips install is starting or running. The flag is cleared after the
    *  last job event, so an event is not proof that the service is free. */
   isBusy(): boolean {
     return this.busy
+  }
+
+  /**
+   * A verification is starting or running: it reads the app's lpips folder, so the app's lpips installer must not replace
+   * that folder now (LpipsService's isBusy in index.ts). This service's own lpips install is not counted.
+   */
+  usesLpipsFolder(): boolean {
+    return this.busy && !this.installingLpips && (this.verifyStarting || this.active?.job.kind === 'verify')
+  }
+
+  /** Throws QUANT_VAST_UNAVAILABLE while rentals are off (deps.vastAvailable). */
+  private refuseVast(): void {
+    if (!this.d.vastAvailable) throw new Error(QUANT_VAST_UNAVAILABLE)
   }
 
   private busyText(): string {
@@ -758,6 +798,15 @@ export class QuantService extends EventEmitter {
       root = null
     }
     return minKnown(await Promise.all([modelsAbs ? free(modelsAbs) : null, root ? free(root) : null]))
+  }
+
+  private totalMemory(): number | null {
+    try {
+      const n = (this.d.totalMemory ?? totalmem)()
+      return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
+    } catch {
+      return null
+    }
   }
 
   private memoryFree(): number | null {
@@ -974,6 +1023,13 @@ export class QuantService extends EventEmitter {
     if (problem) throw new Error(`The name "${stem}" cannot be used as a file name on Windows: ${problem}.`)
   }
 
+  /** A local start that failed after its run folder was made: removes the files it wrote there, then the empty folder. */
+  private async dropRunDirWin(dir: string | null, names: string[]): Promise<void> {
+    if (!dir) return
+    for (const n of names) await unlinkWithRetry(win32.join(dir, n)).catch(() => undefined)
+    await this.dropEmptyRunDir(dir)
+  }
+
   /** A start that failed after its (still empty) run folder was made removes that folder again. */
   private async dropEmptyRunDir(dir: string | null): Promise<void> {
     if (dir) await rmdirWithRetry(dir).catch(() => undefined)
@@ -1129,20 +1185,101 @@ export class QuantService extends EventEmitter {
     return info
   }
 
-  private envCache: { key: string; at: number; value: { systemdRun: boolean; lpips: string | null } } | null = null
-
-  private async envFacts(s: OwnServerSettings): Promise<{ systemdRun: boolean; lpips: string | null }> {
-    const key = `${s.distro}|${s.comfyDir}|${s.python}`
-    if (this.envCache && this.envCache.key === key && this.now() - this.envCache.at < ENV_CACHE_MS) return this.envCache.value
-    let value = { systemdRun: false, lpips: null as string | null }
+  /**
+   * The lpips package in the app's own folder (lpipsDir, where the Engine card and the Sweep page install it): its
+   * version from the dist-info folder pip leaves, "installed" when only the package is there, null when it is not.
+   * Read each time (a folder listing): an install from the Sweep page is seen at once. ComfyUI's venv is never looked at.
+   */
+  private async lpipsVersion(): Promise<string | null> {
+    const dir = this.d.lpipsDir
+    if (!dir || !lpipsInstalledIn(dir)) return null
     try {
-      const r = await this.d.wsl.run(s.distro, buildCheckEnvScript(s), { timeoutMs: 30000 })
-      value = parseCheckEnv(r.stdout)
+      for (const name of await readdir(dir)) {
+        const m = /^lpips-([0-9][A-Za-z0-9.+_-]*)\.dist-info$/i.exec(name)
+        if (m) return m[1]
+      }
     } catch {
-      // WSL did not answer: treat the tools as missing.
+      // The package is there; its version is only informational.
     }
-    this.envCache = { key, at: this.now(), value }
-    return value
+    return 'installed'
+  }
+
+  /** What a local run needs from this PC besides the files: no systemd-run any more (the memory cap goes to the engine's guard). */
+  private async envFacts(): Promise<{ systemdRun: boolean; lpips: string | null }> {
+    return { systemdRun: false, lpips: await this.lpipsVersion() }
+  }
+
+  /**
+   * A GPU run must not share its card with the ComfyUI server on port 8188 (GET /system_stats, short timeout): a block
+   * when that server reports the chosen card. A server that does not answer is no reason to refuse.
+   */
+  private async comfyServerIssue(device: { kind?: string; index?: number } | null | undefined, gpus: GpuInfo[]): Promise<QuantMeasureIssue | null> {
+    if (device?.kind !== 'gpu' || typeof device.index !== 'number') return null
+    const ask = this.d.comfyServerStats ?? ((g: GpuInfo[]) => probeServer(COMFY_SERVER_URL, g, { timeoutMs: 1500 }))
+    let stats: { gpuIndexes: number[] } | null = null
+    try {
+      stats = await ask(gpus)
+    } catch {
+      stats = null
+    }
+    return stats?.gpuIndexes.includes(device.index) ? { level: 'block', code: 'gpu-comfy-server', message: COMFY_SERVER_SAME_CARD } : null
+  }
+
+  /** The device a local run uses: the CPU, or the chosen card with the exact name the engine must report (fails closed). */
+  private async runDevice(device: { kind?: string; index?: number } | null | undefined): Promise<EngineDevice> {
+    if (device?.kind !== 'gpu') return { kind: 'cpu' }
+    let gpus: GpuInfo[] = []
+    try {
+      gpus = await (this.d.listGpus ?? (async () => []))()
+    } catch {
+      gpus = []
+    }
+    return gpuDevice(device.index as number, gpus)
+  }
+
+  /** A text file of a local run or the models folder, at most `maxBytes` (looked at before it is read). */
+  private async readLocalText(path: string, maxBytes: number): Promise<string> {
+    const st = await stat(path)
+    if (!st.isFile()) throw new Error(`${path} is not a file.`)
+    if (st.size > maxBytes) throw new Error(`${path} is too large.`)
+    const text = await readFile(path, 'utf8')
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  }
+
+  /** Model files a workflow loads, found below the models folder (Windows): candidate index -> absolute path. */
+  private async findModelFilesWin(modelsAbs: string, wanted: string[][]): Promise<Map<number, string>> {
+    const out = new Map<number, string>()
+    for (let i = 0; i < wanted.length; i++) {
+      for (const c of wanted[i]) {
+        const p = win32.join(modelsAbs, ...c.split(/[\\/]+/))
+        if (relName(modelsAbs, p) === null) continue
+        if ((await stat(p).catch(() => null))?.isFile()) {
+          out.set(i, p)
+          break
+        }
+      }
+    }
+    return out
+  }
+
+  /**
+   * Input files a workflow reads from ComfyUI's folders (Windows). A file counts only when its real path (links and
+   * junctions followed) stays inside its real ComfyUI folder, so a link in ComfyUI\input never sends a file from elsewhere.
+   * The real path is reported.
+   */
+  private async findInputFilesWin(files: Array<{ path: string; base: string }>): Promise<Map<number, string>> {
+    const out = new Map<number, string>()
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i]
+      try {
+        if (!(await stat(f.path)).isFile()) continue
+        const [real, realBase] = await Promise.all([realpath(f.path), realpath(f.base)])
+        if (relName(realBase, real) !== null) out.set(i, real)
+      } catch {
+        // Not there or not readable: not found.
+      }
+    }
+    return out
   }
 
   /** The workflow of a measurement or verification: read, pruned, and the model files it loads looked up in the models folder. */
@@ -1153,7 +1290,9 @@ export class QuantService extends EventEmitter {
     modelsAbs: string | null,
     add: (level: QuantMeasureIssue['level'], code: string, message: string) => void,
     /** A rental: "<comfyFolder>/<name as the workflow has it>" -> a remote source; such files need not be on this PC. */
-    remoteSources: Record<string, string> | null = null
+    remoteSources: Record<string, string> | null = null,
+    /** A local run: the files are looked up on Windows. A rental (still on the WSL layer) looks them up in WSL. */
+    win = false
   ): Promise<{
     workflow: Record<string, unknown> | null
     modelNode: string | null
@@ -1193,7 +1332,12 @@ export class QuantService extends EventEmitter {
         if (badName) add('block', 'file-name', `The workflow names a model file ("${badName.name}") that is not inside the models folder.`)
         else if (clashes.length) add('block', 'name-clash', `The workflow loads two different files named ${clashes.join(', ')}. Give them different names.`)
         else {
-          const locations = found.files.length && modelsAbs ? parseFoundFiles((await this.d.wsl.run(s.distro, buildFindFilesScript(modelsAbs, found.files.map((f) => f.candidates)), { timeoutMs: 30000 })).stdout) : new Map<number, string>()
+          const wanted = found.files.map((f) => f.candidates)
+          const locations = !found.files.length || !modelsAbs
+            ? new Map<number, string>()
+            : win
+              ? await this.findModelFilesWin(modelsAbs, wanted)
+              : parseFoundFiles((await this.d.wsl.run(s.distro, buildFindFilesScript(modelsAbs, wanted), { timeoutMs: 30000 })).stdout)
           found.files.forEach((f: WorkflowFile, i) => {
             const at = locations.get(i)
             const remote = remoteSources?.[`${f.comfyFolder}/${f.name}`]
@@ -1206,9 +1350,23 @@ export class QuantService extends EventEmitter {
           const inputs = workflowInputFiles(pruned as never)
           const badInput = inputs.find((f) => !safeModelName(f.relativePath) || /[\x00-\x1f]/.test(f.relativePath))
           if (badInput) add('block', 'input-name', `The workflow names an input file ("${badInput.relativePath}") that is not inside a ComfyUI folder.`)
-          else if (inputs.length) {
+          else if (inputs.length && win) {
+            const root = comfyDirOf(s)
+            if (!(await isComfyFolder(root))) throw new Error(`The ComfyUI folder was not found at ${root}. Set it on the Server page.`)
+            const paths = inputs.map((f) => {
+              const base = win32.join(root, f.folder)
+              return { base, path: win32.join(base, ...f.relativePath.split(/[\\/]+/)) }
+            })
+            const locations = await this.findInputFilesWin(paths)
+            inputs.forEach((f, i) => {
+              const source = locations.get(i)
+              if (source) inputFiles.push({ source, name: f.name })
+              else add('block', 'input-missing', `The workflow reads ${f.relativePath} from ComfyUI's ${f.folder} folder, which was not found.`)
+            })
+            workflow = flattenInputNames(workflow, inputs)
+          } else if (inputs.length) {
             const root = parseComfyRoot((await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })).stdout)
-            if (!root) throw new Error('The ComfyUI folder was not found in WSL.')
+            if (!root) throw new Error('The ComfyUI folder was not found.')
             const paths = inputs.map((f) => {
               const base = `${root.replace(/\/+$/, '')}/${f.folder}`
               return { base, path: `${base}/${f.relativePath.replace(/\\/g, '/')}` }
@@ -1265,7 +1423,7 @@ export class QuantService extends EventEmitter {
     if (!valid) return { check: { issues, extraFiles, workflowWarnings, runs }, prep: null }
     if (req.target === 'vast') {
       // No rental is checked, planned or started in this release; the vast checks stay for a later one.
-      if (!VAST_RENTALS_ENABLED) {
+      if (!this.d.vastAvailable) {
         add('block', 'vast-unavailable', QUANT_VAST_UNAVAILABLE)
         return { check: { issues, extraFiles, workflowWarnings, runs }, prep: null }
       }
@@ -1278,7 +1436,7 @@ export class QuantService extends EventEmitter {
     let modelPath: string | null = null
     if (typeof req.source === 'string' && req.source.trim() !== '') {
       try {
-        const checked = await this.inspectFull(req.source, s)
+        const checked = await this.inspectWin(req.source, s)
         modelsAbs = checked.modelsAbs
         modelPath = checked.file
         for (const m of checked.info.problems) add('block', 'source', m)
@@ -1289,24 +1447,26 @@ export class QuantService extends EventEmitter {
     }
     if (!modelsAbs) {
       try {
-        modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+        modelsAbs = await resolveModelsWin(s)
       } catch {
         modelsAbs = null
       }
     }
 
     // workflow and the files it loads
-    const wf = await this.checkWorkflow(s, req.workflowPath, req.prompts, modelsAbs, add)
+    const wf = await this.checkWorkflow(s, req.workflowPath, req.prompts, modelsAbs, add, null, true)
     workflowWarnings = wf.workflowWarnings
     extraFiles.push(...wf.extraFiles)
     const { workflow, modelNode, resolved } = wf
 
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
-    const env = await this.envFacts(s)
-    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, systemdRun: env.systemdRun, lpips: env.lpips })) {
+    const env = await this.envFacts()
+    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips: env.lpips })) {
       issues.push(i)
     }
+    const server = await this.comfyServerIssue(req.device, gpus)
+    if (server) issues.push(server)
 
     const blocked = issues.some((i) => i.level === 'block')
     const prep: MeasurePrep | null =
@@ -1715,7 +1875,7 @@ export class QuantService extends EventEmitter {
 
   /** What `mqo run job.json --dry-run` would rent now. Rents nothing; the real start searches again (the cap binds). */
   async vastDryRun(raw: QuantMeasureRequest): Promise<QuantVastOffer> {
-    refuseVast()
+    this.refuseVast()
     if (!raw || typeof raw !== 'object' || raw.target !== 'vast') throw new Error('The dry run is for a measurement on vast.ai.')
     const req = normalized(raw)
     if (this.disposed) throw new Error('The app is closing.')
@@ -1779,7 +1939,7 @@ export class QuantService extends EventEmitter {
    *  (it lived in WSL) and shows as not made; the key status itself still answers. */
   async keysStatus(): Promise<QuantKeysStatus> {
     const st = this.keysApi().status()
-    if (!VAST_RENTALS_ENABLED) {
+    if (!this.d.vastAvailable) {
       st.sshKey = { exists: false, publicKey: null, fingerprint: null }
       return st
     }
@@ -1792,14 +1952,14 @@ export class QuantService extends EventEmitter {
   }
 
   async createSshKey(): Promise<QuantKeysStatus> {
-    refuseVast()
+    this.refuseVast()
     const sshKey = await this.sshKey(true)
     return { ...this.keysApi().status(), sshKey }
   }
 
   /** Adds the app SSH public key to the vast.ai account (on the user's click); nothing when it is listed already. */
   async addSshKeyToVast(): Promise<QuantKeysStatus> {
-    refuseVast()
+    this.refuseVast()
     const apiKey = this.keysApi().get('VAST_API_KEY')
     if (!apiKey) throw new Error('Set the vast.ai API key first.')
     const sshKey = await this.sshKey(false)
@@ -1840,7 +2000,7 @@ export class QuantService extends EventEmitter {
 
   /** Asks vast.ai whether the rental of a measurement (this or an earlier session) is gone; updates the job. */
   async checkRental(jobId: string): Promise<QuantRentalCheck> {
-    refuseVast()
+    this.refuseVast()
     if (typeof jobId !== 'string' || !ID_RULE.test(jobId)) throw new Error('That measurement is not known.')
     let job: QuantMeasureJob | null = this.jobs_.find((j): j is QuantMeasureJob => j.kind === 'measure' && j.id === jobId) ?? null
     const own = !!job
@@ -1879,7 +2039,7 @@ export class QuantService extends EventEmitter {
    */
   async checkEarlierRentals(): Promise<void> {
     // Refused before anything is listed: no error job is added to History on every start.
-    refuseVast()
+    this.refuseVast()
     const listed = await this.listOpenRentalDirs()
     // A failed scan still checks the folders it did list (one bad folder must not hide the others), and warns.
     if (listed.failed !== null) this.warnRentalsUnchecked(listed.failed)
@@ -1987,10 +2147,11 @@ export class QuantService extends EventEmitter {
   }
 
   async startMeasure(raw: QuantMeasureRequest): Promise<QuantMeasureJob> {
-    if (raw && typeof raw === 'object' && raw.target === 'vast') refuseVast()
+    if (raw && typeof raw === 'object' && raw.target === 'vast') this.refuseVast()
     if (this.busy) throw new BusyError(this.busyText())
     this.busy = true
     let a: Active
+    let madeRunDir: string | null = null
     try {
       const req = normalized(raw)
       const { check, prep } = await this.checkInternal(req, true)
@@ -2023,14 +2184,16 @@ export class QuantService extends EventEmitter {
         }
       }
       const id = this.newJobId()
-      const runDir = await this.makeRunDir(s, id)
-      const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
+      // A local run: its device (a card is checked by its exact name before the run starts) and ComfyUI's folder.
+      const device = vast ? null : await this.runDevice(req.device)
       let comfyRoot = ''
       if (!vast) {
-        const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
-        comfyRoot = parseComfyRoot(rc.stdout) ?? ''
-        if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
+        comfyRoot = comfyDirOf(s)
+        if (!(await isComfyFolder(comfyRoot))) throw new Error(`The ComfyUI folder was not found at ${comfyRoot}. Set it on the Server page.`)
       }
+      const runDir = vast ? await this.makeRunDir(s, id) : await this.makeRunDirWin(s, id)
+      if (!vast) madeRunDir = runDir
+      const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
       const jobJson = buildJobJson(
         req,
         {
@@ -2041,14 +2204,20 @@ export class QuantService extends EventEmitter {
           inputFiles: prep.inputFiles,
           customNodePacks: prep.customNodePacks,
           runDir,
-          comfyRoot
+          comfyRoot,
+          totalRamBytes: vast ? null : this.totalMemory()
         },
         s.loadCustomNodes,
         lists.ignored,
         lists.favorites
       )
-      await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
-      await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
+      if (vast) {
+        await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
+        await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
+      } else {
+        await writeFileAtomic(win32.join(runDir, 'workflow.json'), `${JSON.stringify(prep.workflow, null, 2)}\n`)
+        await writeFileAtomic(win32.join(runDir, 'job.json'), `${JSON.stringify(jobJson, null, 2)}\n`)
+      }
       const job: QuantMeasureJob = {
         id,
         kind: 'measure',
@@ -2066,7 +2235,8 @@ export class QuantService extends EventEmitter {
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
       if (lists.error) this.addLog(a, `${lists.error}. This run ignores the ignored and favorite machine lists.`)
-      a.measure = { req: job.request, systemdRun: prep.systemdRun, installDir: '', vast: null }
+      a.measure = { req: job.request, systemdRun: false, installDir: '', vast: null, device }
+      if (!vast) a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (keys) {
         a.mask = makeMasker(Object.values(keys))
         a.measure.vast = {
@@ -2087,6 +2257,7 @@ export class QuantService extends EventEmitter {
       }
       if (this.disposed) throw new Error('The app is closing.')
     } catch (e) {
+      await this.dropRunDirWin(madeRunDir, ['workflow.json', 'job.json'])
       this.busy = false
       throw e
     }
@@ -2106,15 +2277,66 @@ export class QuantService extends EventEmitter {
     const job = this.jobs_.find((j): j is QuantMeasureJob => j.kind === 'measure' && j.id === jobId)
     if (!job) throw new Error('That measurement is not known.')
     if (job.status === 'running') throw new Error('The measurement is still running.')
-    if (!job.runDir || !isRunDir(job.runDir)) throw new Error('This measurement has no run folder of this app.')
     const s = this.d.settings()
-    const r = await this.d.wsl.run(s.distro, buildDeleteCapturesScript(job.runDir), { timeoutMs: 300000 })
-    const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
-    if (err) throw new Error(err[1])
-    if (r.code !== 0 || !/RULZ_DELETED=1/.test(r.stdout)) throw new Error(`The captures were not deleted: ${r.stderr.trim() || 'WSL did not answer'}`)
+    if (job.rental && job.runDir && isRunDir(job.runDir)) {
+      // A rental's run folder (the vast.ai code, still on the WSL layer).
+      const r = await this.d.wsl.run(s.distro, buildDeleteCapturesScript(job.runDir), { timeoutMs: 300000 })
+      const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
+      if (err) throw new Error(err[1])
+      if (r.code !== 0 || !/RULZ_DELETED=1/.test(r.stdout)) throw new Error(`The captures were not deleted: ${r.stderr.trim() || 'the delete did not answer'}`)
+    } else {
+      const runDir = await this.ownRunDirWin(job.runDir, s)
+      if (!runDir) throw new Error('This measurement has no run folder of this app.')
+      const dir = win32.join(runDir, CAPTURE_DIR)
+      const st = await lstat(dir).catch(() => null)
+      if (st?.isSymbolicLink()) throw new Error('The captures folder is a link and was left alone.')
+      if (st?.isDirectory()) {
+        try {
+          // rm does not follow links or junctions inside the folder: only this run's own capture files go.
+          await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        } catch (e) {
+          throw new Error(`The captures could not be deleted: ${(e as Error).message}`)
+        }
+      }
+    }
     job.captureBytes = 0
     this.emit('measureJob', { ...job })
     return { ...job }
+  }
+
+  /**
+   * A run folder of this app on Windows (`<base>\quant\<id>`), reached as it is: refused when it is a WSL path of an
+   * earlier version, outside the run folders, or reached through a link or junction (its real path differs). Null then.
+   */
+  private async ownRunDirWin(runDir: string | null, s: OwnServerSettings): Promise<string | null> {
+    if (!runDir || !win32.isAbsolute(runDir) || !/^[A-Za-z]:\\/.test(runDir)) return null
+    let root: string
+    try {
+      root = this.quantRoot(s)
+    } catch {
+      return null
+    }
+    if (!isWinRunDir(runDir, root)) return null
+    try {
+      const real = await realpath(runDir)
+      if (win32.resolve(real).toLowerCase() !== win32.resolve(runDir).toLowerCase()) return null
+    } catch {
+      return null
+    }
+    return runDir
+  }
+
+  /** Bytes of a run's layer captures (`<run>\calibration`); 0 when there are none, null when they cannot be counted. */
+  private async captureBytesWin(runDir: string): Promise<number | null> {
+    const dir = win32.join(runDir, CAPTURE_DIR)
+    const st = await lstat(dir).catch(() => null)
+    if (!st) return 0
+    if (!st.isDirectory()) return null
+    try {
+      return (await walkFiles(dir)).reduce((n, f) => n + f.sizeBytes, 0)
+    } catch {
+      return null
+    }
   }
 
   // ---- verifying ----
@@ -2147,19 +2369,26 @@ export class QuantService extends EventEmitter {
   /** Quantized files this app built (a valid sidecar next to them), relative to diffusion_models, sorted. */
   async verifiableFiles(): Promise<string[]> {
     const s = this.d.settings()
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const r = await this.d.wsl.run(s.distro, buildListSidecarsScript(modelsAbs), { timeoutMs: 30000 })
-    if (r.code !== 0) throw new Error(`Could not list the diffusion models folder: ${r.stderr.trim() || 'WSL did not answer'}`)
-    const out: string[] = []
-    for (const name of parseSidecarList(r.stdout)) {
+    const modelsAbs = await resolveModelsWin(s)
+    const diffusion = win32.join(modelsAbs, 'diffusion_models')
+    let files: Awaited<ReturnType<typeof walkFiles>>
+    try {
+      files = await walkFiles(diffusion, { include: (_rel, name) => /\.safetensors$/i.test(name) })
+    } catch (e) {
+      throw new Error(`Could not list the diffusion models folder: ${(e as Error).message}`)
+    }
+    const out = new Set<string>()
+    for (const f of files) {
+      // eslint-disable-next-line no-control-regex
+      if (/[\x00-\x1f]/.test(f.rel)) continue
       try {
-        const text = await this.readWslText(s, `${modelsAbs.replace(/\/+$/, '')}/diffusion_models/${name}.recipe.json`)
-        if (!('error' in parseSidecar(text))) out.push(name)
+        const text = await this.readLocalText(`${f.path}.recipe.json`, SIDECAR_MAX_BYTES)
+        if (!('error' in parseSidecar(text))) out.add(f.rel.split('\\').join('/'))
       } catch {
         // No readable sidecar: not verifiable.
       }
     }
-    return out
+    return [...out].sort()
   }
 
   /** The checks of quant:checkVerify; `prep` is set when nothing blocks. */
@@ -2180,12 +2409,13 @@ export class QuantService extends EventEmitter {
       prep
     })
     if (!ignoreBusy && this.busy) add('block', 'busy', this.busyText())
+    else if (this.d.lpipsBusy?.()) add('block', 'busy', LPIPS_BUSY)
     if (!valid) return done(null)
 
     const s = structuredClone(this.d.settings())
     let modelsAbs: string | null = null
     try {
-      modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+      modelsAbs = await resolveModelsWin(s)
     } catch (e) {
       add('block', 'models-folder', (e as Error).message)
     }
@@ -2196,15 +2426,14 @@ export class QuantService extends EventEmitter {
     let sourceAbs: string | null = null
     if (modelsAbs && typeof req.target === 'string' && /\.safetensors$/i.test(req.target.trim())) {
       try {
-        const tp = sourcePath(modelsAbs, 'diffusion', req.target)
-        const st = parseStat((await this.d.wsl.run(s.distro, buildStatScript(tp, modelsAbs), { timeoutMs: 20000 })).stdout)
-        if (st.sizeBytes === null) add('block', 'target-missing', 'The quantized file was not found in the diffusion models folder.')
+        const tp = sourcePathWin(modelsAbs, 'diffusion', req.target)
+        if (!(await stat(tp).catch(() => null))?.isFile()) add('block', 'target-missing', 'The quantized file was not found in the diffusion models folder.')
         else {
           targetPath = tp
           const name = baseName(req.target)
           let text: string | null = null
           try {
-            text = await this.readWslText(s, `${tp}.recipe.json`)
+            text = await this.readLocalText(`${tp}.recipe.json`, SIDECAR_MAX_BYTES)
           } catch {
             text = null
           }
@@ -2224,9 +2453,8 @@ export class QuantService extends EventEmitter {
       targetLabel = facts.label
       if (modelsAbs) {
         try {
-          sourceAbs = sourcePath(modelsAbs, 'diffusion', facts.source)
-          const st = parseStat((await this.d.wsl.run(s.distro, buildStatScript(sourceAbs, modelsAbs), { timeoutMs: 20000 })).stdout)
-          if (st.sizeBytes === null) {
+          sourceAbs = sourcePathWin(modelsAbs, 'diffusion', facts.source)
+          if (!(await stat(sourceAbs).catch(() => null))?.isFile()) {
             add('block', 'source-missing', `The original model (${facts.source}) was not found in the diffusion models folder. It is needed to compare against.`)
             sourceAbs = null
           }
@@ -2238,25 +2466,27 @@ export class QuantService extends EventEmitter {
     }
 
     // workflow and the files it loads
-    const wf = await this.checkWorkflow(s, req.workflowPath, req.prompts, modelsAbs, add)
+    const wf = await this.checkWorkflow(s, req.workflowPath, req.prompts, modelsAbs, add, null, true)
     workflowWarnings = wf.workflowWarnings
     extraFiles.push(...wf.extraFiles)
 
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
-    const env = await this.envFacts(s)
-    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, systemdRun: env.systemdRun, lpips: env.lpips }
+    const env = await this.envFacts()
+    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips: env.lpips }
     for (const i of deviceIssues({ device: req.device, memCapGb: req.memCapGb, benchmark: false } as never, facts_)) {
       if (i.code === 'lpips-missing') continue
       issues.push({ ...i, message: i.message.replace('Measuring on the CPU takes hours and gives no speed numbers.', 'Verifying on the CPU takes hours and gives no speed numbers.').replace('the measurement may run out of memory', 'the verification may run out of memory').replace('The measurement may run out of memory.', 'The verification may run out of memory.') })
     }
+    const server = await this.comfyServerIssue(req.device, gpus)
+    if (server) issues.push(server)
     if (!env.lpips) add('info', 'lpips-missing', 'LPIPS will be empty: install lpips on the Engine card.')
 
     const blocked = issues.some((i) => i.level === 'block')
     const prep: VerifyPrep | null =
       blocked || !modelsAbs || !targetPath || !sourceAbs || !facts || !wf.workflow || !wf.modelNode
         ? null
-        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun, lpips: !!env.lpips }
+        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: false, lpips: !!env.lpips }
     return done(prep)
   }
 
@@ -2264,10 +2494,55 @@ export class QuantService extends EventEmitter {
     return (await this.checkVerifyInternal(req, false)).check
   }
 
+  /**
+   * Makes the quantized file visible in the run folder under its output name, as mqo verify expects: a HARD link (same
+   * file, no copy, no symlink rights needed), so it must be on the same drive as the run folder. Returns the link with
+   * the file's identity. Refuses with a plain message when the drive cannot hold a hard link to it.
+   */
+  private async linkTarget(target: string, runDir: string, name: string): Promise<VerifyLink> {
+    if (!safeLinkName(name)) throw new Error('The output name in the recipe file is not a plain file name.')
+    const path = win32.join(runDir, name)
+    const id = await stat(target, { bigint: true })
+    try {
+      await (this.d.linkFile ?? link)(target, path)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? ''
+      if (NO_HARD_LINK.has(code)) {
+        throw new Error(
+          `The quantized file cannot be linked into the run folder (${code}): it is on another drive than the base folder, or its drive does not support hard links. Set the base folder on the drive of the models folder and try again.`
+        )
+      }
+      throw new Error(`The quantized file could not be linked into the run folder: ${(e as Error).message}`)
+    }
+    const made = { path, dev: id.dev, ino: id.ino }
+    if (!(await sameFile(path, made))) {
+      // Something else is there under that name: never ours to remove; the run must not use it either.
+      throw new Error('The link in the run folder is not the quantized file, so the verification was not started.')
+    }
+    return made
+  }
+
+  /** Removes a verification's hard link, only when it is still the very file it was made to (identity, never the name). */
+  private async unlinkOwnLink(l: VerifyLink, note: (text: string) => void): Promise<void> {
+    if (!(await sameFile(l.path, l))) {
+      if (await lstat(l.path).catch(() => null)) note(`${win32.basename(l.path)} in the run folder is not the quantized file any more, so it was left there.`)
+      return
+    }
+    try {
+      await (this.d.unlinkFile ?? unlinkWithRetry)(l.path)
+    } catch (e) {
+      note(`The link ${l.path} could not be removed (${(e as Error).message}). It is a second name of the quantized file, not a copy: delete it by hand.`)
+    }
+  }
+
   async startVerify(req: QuantVerifyRequest): Promise<QuantVerifyJob> {
     if (this.busy) throw new BusyError(this.busyText())
+    if (this.d.lpipsBusy?.()) throw new BusyError(LPIPS_BUSY)
     this.busy = true
+    this.verifyStarting = true
     let a: Active
+    let madeRunDir: string | null = null
+    let made: VerifyLink | null = null
     try {
       const { check, prep } = await this.checkVerifyInternal(req, true)
       const blocks = check.issues.filter((i) => i.level === 'block')
@@ -2277,24 +2552,22 @@ export class QuantService extends EventEmitter {
       if (unconfirmed.length) throw new Error(`Confirm first: ${unconfirmed.map((i) => i.message).join(' ')}`)
       if (!prep) throw new Error('The verification cannot start.')
       const s = structuredClone(prep.settings)
+      const device = await this.runDevice(req.device)
+      const comfyRoot = comfyDirOf(s)
+      if (!(await isComfyFolder(comfyRoot))) throw new Error(`The ComfyUI folder was not found at ${comfyRoot}. Set it on the Server page.`)
       const id = this.newJobId()
-      const runDir = await this.makeRunDir(s, id)
-      const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
-      const comfyRoot = parseComfyRoot(rc.stdout)
-      if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
+      const runDir = await this.makeRunDirWin(s, id)
+      madeRunDir = runDir
       const jobJson = buildVerifyJobJson(
         req,
-        { name: verifyJobName(req.target), modelPath: prep.sourcePath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot, lpips: prep.lpips },
+        { name: verifyJobName(req.target), modelPath: prep.sourcePath, modelNode: prep.modelNode, extraFiles: prep.extraFiles, inputFiles: prep.inputFiles, runDir, comfyRoot, lpips: prep.lpips, totalRamBytes: this.totalMemory() },
         s.loadCustomNodes
       )
-      await this.writeText(s.distro, `${runDir}/workflow.json`, `${JSON.stringify(prep.workflow, null, 2)}\n`)
-      await this.writeText(s.distro, `${runDir}/job.json`, `${JSON.stringify(jobJson, null, 2)}\n`)
+      await writeFileAtomic(win32.join(runDir, 'workflow.json'), `${JSON.stringify(prep.workflow, null, 2)}\n`)
+      await writeFileAtomic(win32.join(runDir, 'job.json'), `${JSON.stringify(jobJson, null, 2)}\n`)
       // The sidecar's mqo recipe as it is: its canonical hash (mqo's recipe_sha256) is what the target's header holds.
-      await this.writeText(s.distro, `${runDir}/recipe.json`, `${JSON.stringify(prep.facts.record.mqoRecipe, null, 2)}\n`)
-      const ln = await this.d.wsl.run(s.distro, buildLinkScript(runDir, prep.facts.outputName, prep.targetPath), { timeoutMs: 20000 })
-      const lnErr = /RULZ_ERR=([^\r\n]*)/.exec(ln.stdout)
-      if (lnErr) throw new Error(lnErr[1])
-      if (ln.code !== 0 || !/RULZ_LINKED=1/.test(ln.stdout)) throw new Error(`The quantized file could not be linked into the run folder: ${ln.stderr.trim() || 'WSL did not answer'}`)
+      await writeFileAtomic(win32.join(runDir, 'recipe.json'), `${JSON.stringify(prep.facts.record.mqoRecipe, null, 2)}\n`)
+      made = await this.linkTarget(prep.targetPath, runDir, prep.facts.outputName)
       const job: QuantVerifyJob = {
         id,
         kind: 'verify',
@@ -2312,12 +2585,18 @@ export class QuantService extends EventEmitter {
         result: null
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
-      a.verify = { req: job.request, prep, installDir: '', images: check.images }
+      a.verify = { req: job.request, prep, installDir: '', images: check.images, device, link: made }
+      a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (this.disposed) throw new Error('The app is closing.')
     } catch (e) {
+      // Nothing ran: the link (only if it is still the quantized file) and the files written go, then the empty folder.
+      if (made) await this.unlinkOwnLink(made, () => undefined)
+      await this.dropRunDirWin(madeRunDir, ['workflow.json', 'job.json', 'recipe.json'])
+      this.verifyStarting = false
       this.busy = false
       throw e
     }
+    this.verifyStarting = false
     this.launch(a, (x) => this.executeVerify(x))
     return { ...(a.job as QuantVerifyJob) }
   }
@@ -2419,28 +2698,50 @@ export class QuantService extends EventEmitter {
   }
 
   /**
-   * Deletes the all-int8 reference file a verification left in its run folder, and the link to the quantized file
-   * (the link only). The results stay.
+   * Deletes the all-int8 reference file a verification left in its run folder (plain files only), and the hard link to
+   * the quantized file when one is still there: only when it is that very file now (same volume and file id), so a
+   * name that holds anything else is never deleted. The quantized file itself and the results stay.
    */
   async deleteVerifyFiles(jobId: string): Promise<QuantVerifyJob> {
     if (typeof jobId !== 'string' || !ID_RULE.test(jobId)) throw new Error('That verification is not known.')
     const job = await this.findVerifyJob(jobId)
     if (!job) throw new Error('That verification is not known.')
     if (job.status === 'running') throw new Error('The verification is still running.')
-    if (!job.runDir || !isRunDir(job.runDir)) throw new Error('This verification has no run folder of this app.')
-    if (!job.source) throw new Error('This verification does not say which model it was made from.')
     const s = this.d.settings()
+    const runDir = await this.ownRunDirWin(job.runDir, s)
+    if (!runDir) throw new Error('This verification has no run folder of this app.')
+    if (!job.source) throw new Error('This verification does not say which model it was made from.')
+    const refName = referenceFileName(job.source)
+    for (const name of [refName, `${refName}.partial`]) {
+      const p = win32.join(runDir, name)
+      const st = await lstat(p).catch(() => null)
+      if (!st) continue
+      if (st.isSymbolicLink() || !st.isFile()) {
+        if (name === refName) throw new Error('The reference file is a link and was left alone.')
+        continue
+      }
+      try {
+        await (this.d.unlinkFile ?? unlinkWithRetry)(p)
+      } catch (e) {
+        throw new Error(`The reference file could not be deleted: ${(e as Error).message}`)
+      }
+    }
     let linkName: string | null = null
     try {
-      const rec = JSON.parse(await this.readWslText(s, `${job.runDir}/recipe.json`)) as { output_name?: unknown }
+      const rec = JSON.parse(await this.readLocalText(win32.join(runDir, 'recipe.json'), SIDECAR_MAX_BYTES)) as { output_name?: unknown }
       if (safeLinkName(rec.output_name)) linkName = rec.output_name
     } catch {
       linkName = null
     }
-    const r = await this.d.wsl.run(s.distro, buildDeleteVerifyFilesScript(job.runDir, referenceFileName(job.source), linkName), { timeoutMs: 300000 })
-    const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
-    if (err) throw new Error(err[1])
-    if (r.code !== 0 || !/RULZ_DELETED=1/.test(r.stdout)) throw new Error(`The files were not deleted: ${r.stderr.trim() || 'WSL did not answer'}`)
+    if (linkName && typeof job.request?.target === 'string') {
+      try {
+        const target = sourcePathWin(await resolveModelsWin(s), 'diffusion', job.request.target)
+        const id = await stat(target, { bigint: true })
+        await this.unlinkOwnLink({ path: win32.join(runDir, linkName), dev: id.dev, ino: id.ino }, () => undefined)
+      } catch {
+        // The quantized file is not there to compare with: whatever has that name stays (it may be the only copy).
+      }
+    }
     job.referenceBytes = null
     // Keep the stored copy in step (only when the verification is stored: a run that did not finish has no folder).
     if (this.d.verifyDir) {
@@ -2459,18 +2760,22 @@ export class QuantService extends EventEmitter {
   // ---- lpips ----
 
   async lpipsStatus(): Promise<QuantLpipsStatus> {
-    const env = await this.envFacts(structuredClone(this.d.settings()))
-    return { installed: !!env.lpips, version: env.lpips }
+    const version = await this.lpipsVersion()
+    return { installed: !!version, version }
   }
 
   /**
-   * Runs `<python> -m pip install lpips` in the ComfyUI folder, only on this explicit call and never while a quantize
-   * run goes. Streams pip's lines to the log of 'lpips-install'. Resolves with the new status; rejects with pip's last
-   * lines on failure. Installs nothing else.
+   * Installs lpips into the app's own folder (lpipsDir) with the app's installer (the one the Sweep page's scores use:
+   * `pip install --target`, never into ComfyUI's venv). Only on this explicit call and never while a quantize run goes;
+   * no run starts while it installs. The installer's output goes to the log of 'lpips-install'. Resolves with the new
+   * status; rejects with the installer's message and the last lines of its output on failure. The installer has its
+   * own time limit and stops pip itself.
    */
   async installLpips(): Promise<QuantLpipsStatus> {
     if (this.busy) throw new BusyError(this.busyText())
     if (this.disposed) throw new Error('The app is closing.')
+    const install = this.d.installLpips
+    if (!install || !this.d.lpipsDir) throw new Error('The lpips installer is not available.')
     this.busy = true
     this.installingLpips = true
     const s = structuredClone(this.d.settings())
@@ -2499,24 +2804,20 @@ export class QuantService extends EventEmitter {
     a.finished = new Promise<void>((r) => {
       release = r
     })
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      a.cancelled = true
-      void this.terminate(a)
-    }, this.d.lpipsTimeoutMs ?? LPIPS_INSTALL_MS)
     try {
-      const r = await this.runTracked(a, buildLpipsInstallScript(s), () => undefined)
+      let r: LpipsInstallResult
+      try {
+        r = await install()
+      } catch (e) {
+        r = { ok: false, message: (e as Error).message, missing: [], output: '' }
+      }
+      for (const line of r.output.split(/\r?\n/)) if (line.trim()) this.addLog(a, line)
       const tail = (): string => a.logLines.slice(-20).join('\n')
-      if (timedOut) throw new Error('pip did not finish within 15 minutes and was stopped.')
-      if (a.cancelled) throw new Error('The install was stopped.')
-      if (r.code !== 0) throw new Error(`pip could not install lpips (exit code ${r.code ?? 'none'}).${tail() ? `\n${tail()}` : ''}`)
-      this.envCache = null
-      const env = await this.envFacts(s)
-      if (!env.lpips) throw new Error(`pip finished but lpips still cannot be found in the ComfyUI Python.${tail() ? `\n${tail()}` : ''}`)
-      return { installed: true, version: env.lpips }
+      if (!r.ok) throw new Error(`${r.message}${tail() ? `\n${tail()}` : ''}`)
+      const version = await this.lpipsVersion()
+      if (!version) throw new Error(`The install finished but lpips still cannot be found in the app's lpips folder.${tail() ? `\n${tail()}` : ''}`)
+      return { installed: true, version }
     } finally {
-      clearTimeout(timer)
       this.flushLog(a)
       this.active = null
       this.busy = false
@@ -3047,60 +3348,79 @@ export class QuantService extends EventEmitter {
     }
   }
 
+  /**
+   * A local measurement on Windows: check the engine, run `mqo run job.json` in the run folder (CPU or the chosen card,
+   * memory guard), follow its stages, store report.json in the report store, count the captures and write run.log.
+   * The run folder stays (captures are deleted on the user's click); nothing outside it is written.
+   */
   private async executeMeasure(a: Active): Promise<void> {
     const job = a.job as QuantMeasureJob
     const m = a.measure as NonNullable<Active['measure']>
     if (m.vast) return this.executeMeasureVast(a, m.vast)
     const { s } = a
+    const win = a.win as WinRun
     const runDir = job.runDir as string
     const ensureNotCancelled = (): void => {
       if (a.cancelled) throw new Cancelled()
     }
+    let lost = false
     try {
-      const { dir: installDir } = await this.ensureInstalled(s.distro)
-      m.installDir = installDir
+      await this.ensureEngine()
       ensureNotCancelled()
 
       this.setStage(a, 'prepare')
-      const script = buildMeasureScript(s, {
-        cwd: runDir,
-        installDir,
-        device: m.req.device,
-        memCapGb: m.req.memCapGb,
-        systemdRun: m.systemdRun,
-        args: ['run', 'job.json']
-      })
-      const r = await this.runTracked(a, script, (line) => {
-        const p = parseMeasureLine(line)
-        if (!p) return
-        if (job.stage !== p.stage) {
-          job.progress = null
-          this.setStage(a, p.stage)
-        }
-        this.onProgress(a, p.done, p.total)
-      })
+      const spec = engineSpec(s, { helpersDir: this.helpersDir(), cwd: runDir, args: ['run', 'job.json'], device: m.device ?? { kind: 'cpu' } })
+      let r: EngineOutcome
+      try {
+        r = await runEngine(win, this.winCtx(), spec, {
+          command: 'run',
+          mask: a.mask,
+          isProgress: (line) => parseMeasureLine(line) !== null,
+          onLine: (line) => {
+            this.addLog(a, line)
+            const p = parseMeasureLine(line)
+            if (!p) return
+            if (job.stage !== p.stage) {
+              job.progress = null
+              this.setStage(a, p.stage)
+            }
+            this.onProgress(a, p.done, p.total)
+          }
+        })
+      } catch (e) {
+        ensureNotCancelled()
+        throw e
+      }
+      if (r.lost) {
+        lost = true
+        throw new StopUnconfirmedError()
+      }
       ensureNotCancelled()
-      if (r.code !== 0) throw new Error(exitMessage(r.code, `${r.stderr}${r.stdout}`))
+      if (r.guardFailure) throw new Error(r.guardFailure)
+      if (r.code !== 0) throw new Error(engineExitMessage(r.code, r.lines, r.guardLine))
 
       // The engine is done: from here the run only stores its report, so a cancel no longer applies (as for a move).
       a.moving = true
-
+      const reportPath = win32.join(runDir, 'report.json')
       let text: string
       try {
-        text = await this.readReport(a, runDir)
+        text = await this.readLocalText(reportPath, REPORT_MAX_BYTES)
       } catch (e) {
-        throw new Error(`The measurement finished but its report could not be read: ${(e as Error).message} It is in ${runDir}/report.json.`)
+        throw new Error(`The measurement finished but its report could not be read: ${(e as Error).message} It is in ${reportPath}.`)
       }
       try {
         const meta = await this.reportStore().add(text, { origin: 'measured', source: m.req.source, measureJobId: job.id })
         job.reportId = meta.id
         this.emit('reportsChanged')
       } catch (e) {
-        throw new Error(`The measurement finished but its report could not be stored: ${(e as Error).message} It is in ${runDir}/report.json.`)
+        throw new Error(`The measurement finished but its report could not be stored: ${(e as Error).message} It is in ${reportPath}.`)
       }
       job.status = 'done'
     } catch (e) {
-      if (e instanceof Cancelled) {
+      if (e instanceof StopUnconfirmedError) {
+        job.status = 'error'
+        job.error = withNote(e.message, `The run folder ${runDir} was kept because the process may still be running.`)
+      } else if (e instanceof Cancelled) {
         job.status = 'cancelled'
         job.error = null
       } else {
@@ -3109,15 +3429,10 @@ export class QuantService extends EventEmitter {
       }
     }
     job.finishedAt = this.now()
-    try {
-      const r = await this.d.wsl.run(s.distro, buildCaptureSizeScript(runDir), { timeoutMs: 120000 })
-      job.captureBytes = parseCaptureSize(r.stdout)
-    } catch {
-      job.captureBytes = null
-    }
+    job.captureBytes = lost ? null : await this.captureBytesWin(runDir)
     this.flushLog(a)
     try {
-      await this.writeText(s.distro, `${runDir}/run.log`, `${a.logLines.join('\n')}\n`)
+      await writeFileAtomic(win32.join(runDir, 'run.log'), `${a.logLines.join('\n')}\n`)
     } catch {
       // The log file is a convenience.
     }
@@ -3362,26 +3677,20 @@ export class QuantService extends EventEmitter {
     this.emitJob(a)
   }
 
-  /** Bytes of the all-int8 reference file in the run folder; null when none is there or WSL did not answer. */
-  private async referenceBytes(s: OwnServerSettings, runDir: string, refName: string): Promise<number | null> {
-    try {
-      const r = await this.d.wsl.run(s.distro, buildRefSizeScript(runDir, refName), { timeoutMs: 30000 })
-      const n = parseRefSize(r.stdout)
-      return n && n > 0 ? n : null
-    } catch {
-      return null
-    }
+  /** Bytes of the all-int8 reference file in the run folder (a plain file only); null when none is there. */
+  private async referenceBytes(runDir: string, refName: string): Promise<number | null> {
+    const st = await lstat(win32.join(runDir, refName)).catch(() => null)
+    return st && st.isFile() && st.size > 0 ? st.size : null
   }
 
   /** Copies the images a result names into <verifyDir>/<id>/ and writes the final job.json last (atomically). */
-  private async storeVerification(s: OwnServerSettings, final: QuantVerifyJob): Promise<void> {
+  private async storeVerification(final: QuantVerifyJob): Promise<void> {
     const dir = this.verifyFolder(final.id)
     const result = final.result as NonNullable<QuantVerifyJob['result']>
     await mkdir(dir, { recursive: true })
     try {
       for (const name of resultImages(result)) {
-        const unc = this.unc(s.distro, `${final.runDir}/verify/${name}`)
-        const bytes = await (this.d.readBinary ?? ((p) => readFile(p)))(unc)
+        const bytes = await (this.d.readBinary ?? ((p) => readFile(p)))(win32.join(final.runDir as string, 'verify', name))
         await writeFile(join(dir, name), bytes)
       }
       await this.writeJsonAtomic(join(dir, 'job.json'), final)
@@ -3391,40 +3700,67 @@ export class QuantService extends EventEmitter {
     }
   }
 
+  /**
+   * Asks the engine (engine/win/verify_reuse.py: mqo's own _up_to_date) whether `mqo verify` will use the linked file as
+   * it is. true only on a clear yes; false when the file does not match its recipe; null when it could not be answered.
+   */
+  private async reuseCheck(s: OwnServerSettings, runDir: string, linkName: string, modelSha: string): Promise<boolean | null> {
+    const run = this.d.runPython ?? defaultRunPython
+    try {
+      const r = await run(pythonOf(s), [win32.join(this.helpersDir(), VERIFY_REUSE), runDir, linkName, modelSha, 'recipe.json'], {
+        cwd: runDir,
+        env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', HF_HUB_OFFLINE: '1', RULZ_EXPECT_GPU: undefined }),
+        timeoutMs: 180000
+      })
+      return r.code === 0 ? parseUpToDate(r.stdout) : null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * A verification on Windows: check the engine, checksum the original (it must be the file the target was made from),
+   * ask the engine whether it reuses the linked target (fail closed), run `mqo verify` (CPU or the chosen card, memory
+   * guard, the app's lpips folder at the end of PYTHONPATH), map verify.json and store the images. Afterwards, once the
+   * engine's process tree has ended, the hard link to the target is removed (only while it is still that very file),
+   * and a run that did not finish removes mqo's `.partial` files. The quantized file and the original are only read.
+   */
   private async executeVerify(a: Active): Promise<void> {
     const job = a.job as QuantVerifyJob
     const v = a.verify as NonNullable<Active['verify']>
     const { s } = a
+    const win = a.win as WinRun
     const runDir = job.runDir as string
     const { facts } = v.prep
     const refName = referenceFileName(facts.source)
     const ensureNotCancelled = (): void => {
       if (a.cancelled) throw new Cancelled()
     }
+    const sameName = (p: string, name: string): boolean => {
+      const n = p.trim().replace(/\\/g, '/').toLowerCase()
+      return n === win32.join(runDir, name).replace(/\\/g, '/').toLowerCase() || n.endsWith(`/${name.toLowerCase()}`) || n === name.toLowerCase()
+    }
     let rebuilt = false
-    let refChecked = false
+    let lost = false
     try {
-      const { dir: installDir } = await this.ensureInstalled(s.distro)
-      v.installDir = installDir
+      await this.ensureEngine()
       ensureNotCancelled()
 
       this.setStage(a, 'prepare')
       // The original must be the file the target was made from (the sidecar holds its checksum).
-      const h = await this.runTracked(a, buildHashScript(v.prep.sourcePath), () => undefined)
+      let sha: string
+      try {
+        sha = await (this.d.hashFile ?? sha256File)(v.prep.sourcePath, win.abort.signal)
+      } catch (e) {
+        ensureNotCancelled()
+        throw new Error(`The original model could not be read for its checksum: ${(e as Error).message}`)
+      }
       ensureNotCancelled()
-      const sha = parseHash(h.stdout)
-      if (h.code !== 0 || !sha) throw new Error(`The original model could not be read for its checksum: ${h.stderr.trim() || `exit code ${h.code}`}`)
       if (sha.toLowerCase() !== facts.sourceSha256) {
         throw new Error(`The original model (${facts.source}) is not the file this one was made from: its checksum differs from the one in the recipe file.`)
       }
       // mqo's own check, so a target that does not match its recipe is found before anything is built.
-      let upToDate: boolean | null = null
-      try {
-        const u = await this.d.wsl.run(s.distro, buildUpToDateScript(s, { runDir, installDir, linkName: facts.outputName, modelSha: sha.toLowerCase() }), { timeoutMs: 180000 })
-        upToDate = parseUpToDate(u.stdout)
-      } catch {
-        upToDate = null
-      }
+      const upToDate = await this.reuseCheck(s, runDir, facts.outputName, sha.toLowerCase())
       ensureNotCancelled()
       if (upToDate === false) throw new Error(MISMATCH_MESSAGE)
       // Fail closed: without a clear "up to date" mqo could start building the target again (minutes, GBs), so a check
@@ -3434,53 +3770,74 @@ export class QuantService extends EventEmitter {
       }
 
       let rendered = 0
-      const script = buildMeasureScript(s, {
+      const spec = engineSpec(s, {
+        helpersDir: this.helpersDir(),
         cwd: runDir,
-        installDir,
-        device: v.req.device,
-        memCapGb: v.req.memCapGb,
-        systemdRun: v.prep.systemdRun,
-        args: ['verify', 'job.json', '--recipe', 'recipe.json']
+        args: ['verify', 'job.json', '--recipe', 'recipe.json'],
+        device: v.device,
+        extraPythonPath: v.prep.lpips && this.d.lpipsDir ? this.d.lpipsDir : null
       })
-      const r = await this.runTracked(a, script, (line) => {
-        const p = parseVerifyLine(line)
-        if (!p) return
-        if (p.stage === 'reference') {
-          if (job.stage !== 'reference') {
-            job.progress = null
-            this.setStage(a, 'reference')
+      let r: EngineOutcome
+      try {
+        r = await runEngine(win, this.winCtx(), spec, {
+          command: 'verify',
+          mask: a.mask,
+          isProgress: (line) => {
+            const p = parseVerifyLine(line)
+            return !!p && p.stage !== 'wrote'
+          },
+          onLine: (line) => {
+            this.addLog(a, line)
+            const p = parseVerifyLine(line)
+            if (!p) return
+            if (p.stage === 'reference') {
+              if (job.stage !== 'reference') {
+                job.progress = null
+                this.setStage(a, 'reference')
+              }
+              this.onProgress(a, p.done, p.total)
+            } else if (p.stage === 'render') {
+              rendered++
+              if (job.stage !== 'render') {
+                job.progress = { done: 0, total: v.images }
+                this.setStage(a, 'render')
+              }
+              // A line means that image has just begun, so the ones before it are done.
+              this.onProgress(a, Math.min(Math.max(0, rendered - 1), v.images), v.images)
+            } else if (!rebuilt && sameName(p.path, facts.outputName)) {
+              // mqo wrote the target itself: it did not count the linked file as built from this recipe. It writes a
+              // temp file and replaces the link's name, never the file behind it, but the run is not a verification of
+              // that file.
+              rebuilt = true
+              a.cancelled = true
+              void this.terminate(a)
+            }
           }
-          this.onProgress(a, p.done, p.total)
-        } else if (p.stage === 'render') {
-          rendered++
-          if (job.stage !== 'render') {
-            job.progress = { done: 0, total: v.images }
-            this.setStage(a, 'render')
-          }
-          // A line means that image has just begun, so the ones before it are done.
-          this.onProgress(a, Math.min(Math.max(0, rendered - 1), v.images), v.images)
-        } else if (p.path === `${runDir}/${facts.outputName}` || p.path.endsWith(`/${facts.outputName}`)) {
-          // mqo wrote the target itself: it did not count the linked file as built from this recipe. It writes a
-          // temp file and replaces the link, never the file behind it, but the run is not a verification of that file.
-          rebuilt = true
-          a.cancelled = true
-          void this.terminate(a)
-        }
-      })
-      job.referenceBytes = await this.referenceBytes(s, runDir, refName)
-      refChecked = true
+        })
+      } catch (e) {
+        if (rebuilt) throw new Error(REBUILT_MESSAGE)
+        ensureNotCancelled()
+        throw e
+      }
+      if (r.lost) {
+        lost = true
+        throw new StopUnconfirmedError()
+      }
+      job.referenceBytes = await this.referenceBytes(runDir, refName)
       if (rebuilt) throw new Error(REBUILT_MESSAGE)
       ensureNotCancelled()
-      if (r.code !== 0) throw new Error(exitMessage(r.code, `${r.stderr}${r.stdout}`))
+      if (r.guardFailure) throw new Error(r.guardFailure)
+      if (r.code !== 0) throw new Error(engineExitMessage(r.code, r.lines, r.guardLine))
 
       // The engine is done: from here the run only stores its result, so a cancel no longer applies (as for a move).
       a.moving = true
       this.setStage(a, 'score')
       job.progress = { done: v.images, total: v.images }
       this.emitJob(a)
+      const verifyJson = win32.join(runDir, 'verify.json')
       let text: string
       try {
-        text = await this.readWslText(s, `${runDir}/verify.json`)
+        text = await this.readLocalText(verifyJson, SIDECAR_MAX_BYTES)
       } catch (e) {
         throw new Error(`The verification finished but verify.json could not be read: ${(e as Error).message}`)
       }
@@ -3488,18 +3845,21 @@ export class QuantService extends EventEmitter {
       try {
         result = mapVerifyJson(text, { original: 'Original', target: job.targetLabel || baseName(v.req.target) })
       } catch (e) {
-        throw new Error(`The verification finished but ${(e as Error).message} It is in ${runDir}/verify.json.`)
+        throw new Error(`The verification finished but ${(e as Error).message} It is in ${verifyJson}.`)
       }
       job.finishedAt = this.now()
       try {
-        await this.storeVerification(s, { ...job, status: 'done', progress: null, error: null, result })
+        await this.storeVerification({ ...job, status: 'done', progress: null, error: null, result })
       } catch (e) {
-        throw new Error(`The verification finished but its results could not be stored: ${(e as Error).message} They are in ${runDir}/verify.json.`)
+        throw new Error(`The verification finished but its results could not be stored: ${(e as Error).message} They are in ${verifyJson}.`)
       }
       job.result = result
       job.status = 'done'
     } catch (e) {
-      if (e instanceof Cancelled) {
+      if (e instanceof StopUnconfirmedError) {
+        job.status = 'error'
+        job.error = withNote(e.message, `The run folder ${runDir} was kept, with the link to the quantized file, because the process may still be running. Delete that folder by hand once it has ended.`)
+      } else if (e instanceof Cancelled) {
         job.status = 'cancelled'
         job.error = null
       } else {
@@ -3507,21 +3867,31 @@ export class QuantService extends EventEmitter {
         job.error = (e as Error).message
       }
     }
-    if (!refChecked) job.referenceBytes = await this.referenceBytes(s, runDir, refName)
-    // Cleanup: only mqo's unfinished `.partial` files in this run's folder (a finished reference file stays for re-use).
-    if (job.status !== 'done') {
-      try {
-        const r = await this.d.wsl.run(s.distro, buildVerifyCleanupScript(runDir, [facts.outputName, refName]), { timeoutMs: 60000 })
-        if (r.code !== 0) this.addLog(a, `Could not remove the partial files: ${r.stderr.trim() || `exit code ${r.code}`}`)
-      } catch (e) {
-        this.addLog(a, `Could not remove the partial files: ${(e as Error).message}`)
+    // Only once the engine's process tree has ended (runEngine returned without `lost`): nothing may still read the link.
+    if (!lost) {
+      if (job.referenceBytes === null) job.referenceBytes = await this.referenceBytes(runDir, refName)
+      const notes: string[] = []
+      if (v.link) await this.unlinkOwnLink(v.link, (t) => notes.push(t))
+      // A run that did not finish: only mqo's unfinished `.partial` files (a finished reference file stays for re-use).
+      if (job.status !== 'done') {
+        for (const name of [facts.outputName, refName]) {
+          const p = win32.join(runDir, `${name}.partial`)
+          const st = await lstat(p).catch(() => null)
+          if (!st?.isFile()) continue
+          try {
+            await (this.d.unlinkFile ?? unlinkWithRetry)(p)
+          } catch (e) {
+            notes.push(`Could not remove the partial file ${p}: ${(e as Error).message}`)
+          }
+        }
       }
+      for (const n of notes) this.addLog(a, n)
     }
     if (job.finishedAt === null) job.finishedAt = this.now()
     job.progress = job.status === 'done' ? null : job.progress
     this.flushLog(a)
     try {
-      await this.writeText(s.distro, `${runDir}/run.log`, `${a.logLines.join('\n')}\n`)
+      await writeFileAtomic(win32.join(runDir, 'run.log'), `${a.logLines.join('\n')}\n`)
     } catch {
       // The log file is a convenience.
     }

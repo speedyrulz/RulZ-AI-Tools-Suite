@@ -301,7 +301,8 @@ describe('mqo output', () => {
   it('explains exit codes', () => {
     expect(exitMessage(2, 'x\nmqo: error: recipe does not match\n')).toBe('mqo: recipe does not match')
     const ram = exitMessage(86, 'a\nmqo: RAM guard stopped the run (exit 86): over limit\n')
-    expect(ram).toMatch(/^mqo stopped to protect WSL's memory\./)
+    // Old: /^mqo stopped to protect WSL's memory\./ (WSL wording gone; still names the guard and keeps mqo's line).
+    expect(ram).toMatch(/^The memory guard stopped the run before the machine ran out of memory\./)
     expect(ram).toContain('over limit')
     expect(exitMessage(130, '')).toBe('The run was interrupted.')
     const lines = Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n')

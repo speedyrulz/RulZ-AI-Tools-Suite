@@ -13,7 +13,8 @@ import { QuantService, type QuantServiceDeps } from '../src/main/quant/service'
 import { MoveUnfinishedError } from '../src/main/merge/modelFiles'
 import { createWslRunner, type WslRunner } from '../src/main/server/wsl'
 import { startHostedProcess } from '../src/main/win/processHost'
-import { engineRun, finishBuild, lastJob, setupWin, type WinFake } from './quant-win-fakes'
+import { pythonOf } from '../src/main/server/launch'
+import { GPUS, engineRun, finishBuild, lastJob, setupWin, type WinFake } from './quant-win-fakes'
 
 const fsState = vi.hoisted(() => ({ failWrite: false }))
 const cp = vi.hoisted(() => ({ children: [] as unknown[] }))
@@ -175,6 +176,8 @@ function setup(over: Partial<QuantServiceDeps> = {}): Fake {
     listGpus: async () => [{ index: 1, name: 'NVIDIA GeForce RTX 5090', busId: '0000:01:00.0', memoryUsedMiB: 500, memoryTotalMiB: 32000, utilizationPct: 0, temperatureC: 40 }],
     computeCaps: async () => ({}),
     ownServerGpu: () => null,
+    // Never the real ComfyUI server on port 8188.
+    comfyServerStats: async () => null,
     readFileText: async (p) => {
       if (p === WF_PATH) return JSON.stringify(workflow())
       throw new Error('ENOENT')
@@ -294,21 +297,46 @@ describe('B1 multi-byte characters split across pipe chunks', () => {
 })
 
 describe('B2 a run uses the settings its checks used', () => {
-  it('a measurement started while settings change keeps the checked distro', async () => {
-    const f = setup()
-    f.gate = { on: 'RULZ_SIZE', hit: false, release: () => undefined }
-    const started = f.svc.startMeasure(mreq())
-    await until(() => f.gate!.hit, 'check held')
-    f.cfg.distro = 'New-Distro'
-    f.gate.release()
-    await started
-    await until(() => f.spawned.length === 1, 'spawn')
-    const after = f.runs.slice(f.runs.findIndex((r) => r.script.includes('RULZ_SIZE')) + 1)
-    expect(after.some((r) => r.script.includes('RULZ_RUNDIR'))).toBe(true)
-    expect(after.some((r) => r.distro === 'New-Distro')).toBe(false)
-    expect(f.spawned[0].distro).toBe('Old-Distro')
-    f.spawned[0].close(2)
-    await tick(20)
+  it('a measurement started while settings change keeps the checked Python, models folder and base folder', async () => {
+    // Old: the WSL distro changed while the check ran, and every later script and the run kept 'Old-Distro'. Now the
+    // settings that name places on this PC: ComfyUI's Python, the models folder and the base folder of the run folders.
+    let release!: () => void
+    let held = false
+    const gate = new Promise<void>((r) => (release = r))
+    const f = win({
+      readFileText: async (p) => {
+        if (p === WF_PATH) return JSON.stringify(workflow())
+        throw new Error('ENOENT')
+      },
+      listGpus: async () => {
+        held = true
+        await gate
+        return GPUS
+      }
+    })
+    for (const rel of ['text_encoders/enc.safetensors', 'vae/sub/vae.safetensors']) {
+      const p = win32.join(f.models, ...rel.split('/'))
+      mkdirSync(win32.dirname(p), { recursive: true })
+      writeFileSync(p, '')
+    }
+    const python = pythonOf(f.tree.settings)
+    const started = f.svc.startMeasure(mreq({ device: { kind: 'gpu', index: 0 } }))
+    await until(() => held, 'check held')
+    f.tree.settings.python = 'C:\\elsewhere\\python.exe'
+    f.tree.settings.modelsDir = 'C:\\elsewhere\\models'
+    f.tree.settings.baseDir = 'C:\\elsewhere\\base'
+    release()
+    const job = await started
+    expect(job.runDir).toBe(f.runDir)
+    await until(() => engineRun(f, 'run') !== null, 'engine run')
+    const run = engineRun(f, 'run')!
+    expect(run.spec.target[0]).toBe(python)
+    expect(run.spec.cwd).toBe(f.runDir)
+    const jobJson = JSON.parse(readFileSync(win32.join(f.runDir, 'job.json'), 'utf8'))
+    expect(jobJson.model.source).toBe(f.source)
+    expect(JSON.stringify(jobJson)).not.toContain('elsewhere')
+    run.exit(2)
+    await until(() => f.measureJobs[f.measureJobs.length - 1]?.status === 'error', 'end')
   })
 })
 

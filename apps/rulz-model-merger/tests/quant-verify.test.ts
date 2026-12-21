@@ -134,8 +134,16 @@ describe('job.json', () => {
       calibration: { prompts: ['a fox'], steps: 8 },
       verify: { enabled: true, seeds: [11, 12], lpips: true, references: ['int8_convrot'] },
       output: { dir: RUN },
-      local: { comfy_root: '/home/jeff/ComfyUI', load_custom_nodes: false, cuda_device: 0 }
+      // Old: no max_ram_gb (the default memory cap of 48 GiB went to systemd-run). Now the cap goes to the engine's guard.
+      local: { comfy_root: '/home/jeff/ComfyUI', load_custom_nodes: false, cuda_device: 0, max_ram_gb: 48 }
     })
+  })
+  it('the memory cap and Max RAM: the smaller one is the engine guard limit; none set = the guard default', () => {
+    const local = (over: Partial<QuantVerifyRequest>) => (buildVerifyJobJson(req(over), parts, false) as { local: Record<string, unknown> }).local
+    expect(local({ maxRamGb: 40, memCapGb: 48 }).max_ram_gb).toBe(40)
+    expect(local({ maxRamGb: 64, memCapGb: 48 }).max_ram_gb).toBe(48)
+    expect(local({ maxRamGb: null, memCapGb: 30 }).max_ram_gb).toBe(30)
+    expect(local({ maxRamGb: null, memCapGb: null })).not.toHaveProperty('max_ram_gb')
   })
   it('has no reference without the option, no cuda_device on the cpu, and the ram limits when set', () => {
     const j = buildVerifyJobJson(req({ referenceInt8: false, device: { kind: 'cpu' }, maxRamGb: 40, minFreeRamGb: 3 }), { ...parts, lpips: false }, true) as Record<string, Record<string, unknown>>

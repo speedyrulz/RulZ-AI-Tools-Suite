@@ -233,6 +233,10 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: Quan
   }
   f.svc = new QuantService({
     wsl,
+    // These tests drive the rental code itself: rentals are switched on (the app's default is off).
+    vastAvailable: true,
+    // Never the real ComfyUI server on port 8188.
+    comfyServerStats: async () => null,
     machineLists: () => f.machineLists ?? { ignored: [], favorites: [], error: null },
     settings: () => ({ ...DEFAULT_SETTINGS.ownServer, ...(f.distroSeq ? { distro: f.distroSeq() } : {}), comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
     appVersion: '9.9.9',
@@ -326,6 +330,30 @@ async function startRun(f: Fake, over: Partial<QuantMeasureRequest> = {}): Promi
   p.out('RULZ_PID=4242\nRULZ_START=99\n')
   return p
 }
+
+describe('vastAvailable off (the app default)', () => {
+  it('every rental entry point refuses before any WSL script, upload, HTTP call or job', async () => {
+    const f = setup()
+    ;(f.svc as unknown as { d: { vastAvailable?: boolean } }).d.vastAvailable = undefined
+    const refused = 'vast.ai rentals are not available on Windows yet.'
+    await expect(f.svc.startMeasure(vreq())).rejects.toThrow(refused)
+    await expect(f.svc.vastDryRun(vreq())).rejects.toThrow(refused)
+    await expect(f.svc.checkRental('q-vast-1')).rejects.toThrow(refused)
+    await expect(f.svc.checkEarlierRentals()).rejects.toThrow(refused)
+    await expect(f.svc.createSshKey()).rejects.toThrow(refused)
+    await expect(f.svc.addSshKeyToVast()).rejects.toThrow(refused)
+    const check = await f.svc.checkMeasure(vreq())
+    expect(codes(check)).toEqual(['block:vast-unavailable'])
+    const keys = await f.svc.keysStatus()
+    expect(keys.sshKey).toEqual({ exists: false, publicKey: null, fingerprint: null })
+    expect(f.runs).toEqual([])
+    expect(f.spawned).toEqual([])
+    expect(f.written).toEqual([])
+    expect(f.http).toEqual([])
+    expect(f.mjobs).toEqual([])
+    expect(f.svc.isBusy()).toBe(false)
+  })
+})
 
 describe('checkMeasure on vast.ai', () => {
   it('a good request: no device or memory checks, the token note to confirm, upload bytes, no spawn', async () => {

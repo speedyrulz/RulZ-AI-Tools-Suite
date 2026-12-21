@@ -8,6 +8,12 @@ The engine (engine/mqo, hash-pinned, never edited) was written for Linux. This w
    readers (proc_available, read_total, sample) with Windows ones, so the engine's own guard starts, prints its
    "RAM guard: stop at ..." line and ends the run with exit 86. If one of those names is gone (a future engine sync
    changed the guard) the wrapper refuses to run: "mqo_run: engine ramguard changed, refusing to run", exit 88.
+   The wrapper is also the app's only witness that the guard runs. It wraps mqo.ramguard.start: when the engine's
+   start returns None (guard off) it prints "mqo_run: memory guard did not start" and exits 88; when it returns a
+   running guard it prints one line on STDERR, "RULZ_GUARD_OK limit=<bytes> floor=<bytes>" (the app accepts nothing
+   else, so model output on stdout cannot pass for it). And for a command that loads models (calibrate, measure,
+   verify, build, run; not --dry-run, and for run not target vast without --force-local, as cli.py _start_ram_guard
+   decides) a CLI that ends without the guard having started ends with exit 88 instead of its own code.
    * Total RAM: psutil's total physical memory.
    * Process usage: psutil memory_info().private (the process's commit charge, PrivateUsage). Measured on this PC
      (psutil 7.2.2, process holding 2 GB of touched private memory plus a 2 GB file mapped with mmap and read):
@@ -29,13 +35,17 @@ The engine (engine/mqo, hash-pinned, never edited) was written for Linux. This w
 4. Ctrl+C: the console handler that winhost.py leaves "ignore Ctrl+C" is switched back on, so ctrlc.py's Ctrl+C
    reaches Python as KeyboardInterrupt (the engine exits 130). stdout and stderr are unbuffered UTF-8.
 
-Exit codes of its own: 86 (from the engine's guard), 87 wrong GPU, 88 engine changed / psutil missing.
+Exit codes of its own: 86 (from the engine's guard), 87 wrong GPU, 88 engine changed / psutil missing / guard did not
+start.
 Limit: the guard is a polled soft cap (a thread, every 0.25 s). A native call that holds the GIL, or a machine that
 is already thrashing, can delay it. Standard library plus psutil.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
+import io
+import json
 import os
 import runpy
 import sys
@@ -45,6 +55,11 @@ EXIT_WRONG_GPU = 87
 EXIT_ENGINE_CHANGED = 88
 ENGINE_DIR = Path(__file__).resolve().parent.parent  # <app>/engine
 RAMGUARD_NAMES = ("proc_available", "read_total", "sample")
+GUARD_OK = "RULZ_GUARD_OK"
+GUARD_NOT_STARTED = "memory guard did not start"
+
+# Set once the engine's guard runs (the marker has been printed).
+guard_started = False
 
 
 # --- Windows memory numbers ----------------------------------------------------------------------------------
@@ -130,9 +145,76 @@ def install_ramguard() -> None:
         _refuse("engine ramguard changed, refusing to run")
     if not all(callable(getattr(ramguard, name, None)) for name in RAMGUARD_NAMES):
         _refuse("engine ramguard changed, refusing to run")
+    if not callable(getattr(ramguard, "start", None)):
+        _refuse("engine ramguard changed, refusing to run")
     ramguard.proc_available = proc_available
     ramguard.read_total = read_total
     ramguard.sample = sample
+    install_guard_marker(ramguard)
+
+
+def _exit_now(code: int) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):
+            pass
+    os._exit(code)
+
+
+def install_guard_marker(ramguard) -> None:
+    """Wrap ramguard.start: exit 88 when the guard does not start; print the RULZ_GUARD_OK marker when it does."""
+    original = ramguard.start
+    if getattr(original, "__rulz_marker__", False):
+        return
+
+    def start(*args, **kwargs):
+        global guard_started
+        g = original(*args, **kwargs)
+        if g is None:
+            print(f"mqo_run: {GUARD_NOT_STARTED}", file=sys.stderr, flush=True)
+            _exit_now(EXIT_ENGINE_CHANGED)
+        # A first check that failed has called on_breach (by default: exit 86); a guard with a breach never counts.
+        if not guard_started and getattr(g, "breach", None) is None and g.is_alive():
+            guard_started = True
+            print(f"{GUARD_OK} limit={int(g.limit)} floor={int(g.floor)}", file=sys.stderr, flush=True)
+        return g
+
+    start.__wrapped__ = original
+    start.__rulz_marker__ = True
+    ramguard.start = start
+
+
+def guard_required(argv: list[str]) -> bool:
+    """Whether this command line must start the guard: the same decision as cli.py's _start_ram_guard.
+
+    A command line the parser refuses, --help and --version load no model (the CLI answers them itself): False. A job
+    that cannot be read counts as needing the guard (the CLI reports it; the run fails either way).
+    """
+    try:
+        from mqo import cli
+    except ImportError:
+        _refuse("engine cli changed, refusing to run")
+    guarded = getattr(cli, "GUARDED", None)
+    build = getattr(cli, "build_parser", None)
+    if not isinstance(guarded, tuple) or not callable(build):
+        _refuse("engine cli changed, refusing to run")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            args = build().parse_args(argv)
+    except SystemExit:
+        return False
+    command = getattr(args, "command", None)
+    if command not in guarded or getattr(args, "dry_run", False):
+        return False
+    if command == "run" and not getattr(args, "force_local", False):
+        try:
+            job = json.loads(Path(args.job).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError):
+            return True
+        if isinstance(job, dict) and job.get("target") == "vast":
+            return False
+    return True
 
 
 def is_cpu(device) -> bool:
@@ -219,10 +301,18 @@ def main(argv: list[str] | None = None) -> int:
     if engine not in sys.path:
         sys.path.insert(0, engine)
     install_ramguard()
+    required = guard_required(args)
     install_comfy_env(os.environ.get("RULZ_EXPECT_GPU"), os.environ.get("RULZ_MQO_USER_DIR"))
     sys.argv = ["mqo", *args]
-    runpy.run_module("mqo", run_name="__main__", alter_sys=True)  # mqo/__main__.py ends with sys.exit(code)
-    return 0
+    code: object = 0
+    try:
+        runpy.run_module("mqo", run_name="__main__", alter_sys=True)  # mqo/__main__.py ends with sys.exit(code)
+    except SystemExit as exc:
+        code = exc.code
+    if required and not guard_started:
+        print(f"mqo_run: {GUARD_NOT_STARTED} (the engine ended with exit code {code})", file=sys.stderr, flush=True)
+        return EXIT_ENGINE_CHANGED
+    raise SystemExit(code)
 
 
 if __name__ == "__main__":

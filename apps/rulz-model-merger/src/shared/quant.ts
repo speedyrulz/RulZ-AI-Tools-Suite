@@ -121,7 +121,7 @@ export interface QuantProbe {
   comfyKitchen: string | null
   safetensors: string | null
   lpips: string | null
-  /** Always false on Windows (the WSL kernel cap through systemd-run). Runs are guarded by the engine's memory guard. */
+  /** Always false on Windows (there is no systemd-run). Runs are guarded by the engine's memory guard. */
   systemdRun: boolean
   /** psutil in ComfyUI's Python (the memory guard needs it); null when it is missing or not checked. */
   psutil?: string | null
@@ -185,7 +185,11 @@ export interface QuantMeasureRequest {
   /** mqo RAM guard (local.max_ram_gb / local.min_free_ram_gb); null = mqo's own default. */
   maxRamGb: number | null
   minFreeRamGb: number | null
-  /** Kernel memory cap through systemd-run (GiB), used when the probe found systemd-run; null = no cap. */
+  /**
+   * Memory cap in GiB for the engine's process. On Windows it goes to the engine's memory guard (job local.max_ram_gb) and
+   * only ever lowers its limit: with maxRamGb set, the smaller of the two; without it, the cap only when it is below the
+   * guard's default (70 % of the PC's memory). Both null = the guard's own default. The run stops with exit 86 above it.
+   */
   memCapGb: number | null
   /** Issue codes from quant:checkMeasure the user confirmed (e.g. the own server uses the same GPU). */
   confirmed: string[]
@@ -256,7 +260,7 @@ export interface QuantMeasureJob {
   /** calibrate: runs done/total ("[mqo] calibration run i/n"); measure: layers ("[mqo] measured i/n layers"). */
   progress: { done: number; total: number } | null
   error: string | null
-  /** WSL run folder (job.json, workflow.json, calibration captures, report.json, run.log). */
+  /** Run folder (job.json, workflow.json, calibration captures, report.json, run.log): `<base>\quant\<id>` on Windows. */
   runDir: string | null
   /** Bytes of the calibration captures still in the run folder (null = unknown). */
   captureBytes: number | null

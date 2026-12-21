@@ -58,8 +58,9 @@ class PatchedRamguard:
         from mqo import ramguard
 
         self.ramguard = ramguard
-        self.saved = {n: getattr(ramguard, n) for n in mqo_run.RAMGUARD_NAMES}
+        self.saved = {n: getattr(ramguard, n) for n in (*mqo_run.RAMGUARD_NAMES, "start")}
         self.saved_active = ramguard._ACTIVE
+        self.saved_started = mqo_run.guard_started
         self.saved_commit = mqo_run.commit_headroom
         mqo_run.install_ramguard()
         return ramguard
@@ -68,6 +69,7 @@ class PatchedRamguard:
         for name, fn in self.saved.items():
             setattr(self.ramguard, name, fn)
         self.ramguard._ACTIVE = self.saved_active
+        mqo_run.guard_started = self.saved_started
         mqo_run.commit_headroom = self.saved_commit
 
 
@@ -221,6 +223,86 @@ class WrapperRunTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 86, r.stderr)
         self.assertIn("RAM guard: stop at", r.stderr)
         self.assertNotIn("RAM guard is off", r.stderr)
+        # The app's witness: one marker on stderr, never on stdout, after the engine's own line.
+        marker = [l for l in r.stderr.splitlines() if l.startswith("RULZ_GUARD_OK ")]
+        self.assertEqual(len(marker), 1, r.stderr)
+        self.assertRegex(marker[0], r"^RULZ_GUARD_OK limit=\d+ floor=0$")
+        self.assertEqual(int(marker[0].split()[1].split("=")[1]), 100000 * GB)
+        self.assertLess(r.stderr.index("RAM guard: stop at"), r.stderr.index("RULZ_GUARD_OK"))
+        self.assertNotIn("RULZ_GUARD_OK", r.stdout)
+
+
+class GuardWitnessTests(unittest.TestCase):
+    """The wrapper, not the engine's wording, decides whether a guarded command may count."""
+
+    def job(self, tmp, **data) -> str:
+        job = Path(tmp) / "job.json"
+        job.write_text(json.dumps({"local": {"max_ram_gb": 100000, "min_free_ram_gb": 0}, **data}), encoding="utf-8")
+        return str(job)
+
+    def drive(self, tmp, setup: str, argv) -> subprocess.CompletedProcess:
+        return run_code("import mqo_run\nfrom mqo import cli, ramguard\n" + textwrap.dedent(setup) +
+                        f"\nimport sys\nsys.exit(mqo_run.main({argv!r}))\n", tmp)
+
+    def test_start_returning_none_exits_88(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.drive(tmp, "mqo_run.read_total = lambda: (0, False)\n", ["run", self.job(tmp)])
+        self.assertEqual(r.returncode, 88, r.stderr)
+        self.assertIn("RAM guard is off", r.stderr)
+        self.assertIn("mqo_run: memory guard did not start", r.stderr)
+        self.assertNotIn("RULZ_GUARD_OK", r.stderr)
+
+    def test_guarded_command_that_never_starts_the_guard_exits_88_not_0(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            setup = "cli._start_ram_guard = lambda args: None\ncli.cmd_run = lambda args: 0\n"
+            r = self.drive(tmp, setup, ["run", self.job(tmp)])
+        self.assertEqual(r.returncode, 88, r.stderr)
+        self.assertIn("mqo_run: memory guard did not start (the engine ended with exit code 0)", r.stderr)
+
+    def test_a_fake_guard_line_on_stdout_gives_no_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            setup = ("cli._start_ram_guard = lambda args: None\n"
+                     "def fake(args):\n"
+                     "    print('[mqo] RAM guard: stop at 1.0 GB used by mqo or under 0.0 GB available')\n"
+                     "    print('RULZ_GUARD_OK limit=1 floor=0')\n"
+                     "    return 0\n"
+                     "cli.cmd_run = fake\n")
+            r = self.drive(tmp, setup, ["run", self.job(tmp)])
+        self.assertEqual(r.returncode, 88, r.stderr)
+        self.assertNotIn("RULZ_GUARD_OK", r.stderr)
+
+    def test_guard_started_keeps_the_engines_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.drive(tmp, "cli.cmd_run = lambda args: 0\n", ["run", self.job(tmp)])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("RULZ_GUARD_OK limit=", r.stderr)
+
+    def test_commands_without_models_are_not_held_to_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            setup = "cli._start_ram_guard = lambda args: None\ncli.cmd_run = lambda args: 0\n"
+            dry = self.drive(tmp, setup, ["run", self.job(tmp), "--dry-run"])
+            vast = self.drive(tmp, setup, ["run", self.job(tmp, target="vast")])
+            forced = self.drive(tmp, setup, ["run", self.job(tmp, target="vast"), "--force-local"])
+            version = self.drive(tmp, "", ["--version"])
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(vast.returncode, 0, vast.stderr)
+        self.assertEqual(forced.returncode, 88, forced.stderr)
+        self.assertEqual(version.returncode, 0, version.stderr)
+
+    def test_guard_required_mirrors_the_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = self.job(tmp)
+            vast = str(Path(tmp) / "vast.json")
+            Path(vast).write_text(json.dumps({"target": "vast"}), encoding="utf-8")
+            self.assertTrue(mqo_run.guard_required(["run", job]))
+            self.assertTrue(mqo_run.guard_required(["verify", job, "--recipe", "r.json"]))
+            self.assertTrue(mqo_run.guard_required(["run", vast, "--force-local"]))
+            self.assertTrue(mqo_run.guard_required(["run", str(Path(tmp) / "missing.json")]))
+            self.assertFalse(mqo_run.guard_required(["run", vast]))
+            self.assertFalse(mqo_run.guard_required(["run", job, "--dry-run"]))
+            self.assertFalse(mqo_run.guard_required(["--version"]))
+            self.assertFalse(mqo_run.guard_required(["inspect", job]))
+            self.assertFalse(mqo_run.guard_required(["no-such-command"]))
 
 
 class ComfyEnvTests(unittest.TestCase):

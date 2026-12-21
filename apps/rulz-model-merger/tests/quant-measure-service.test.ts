@@ -1,6 +1,6 @@
-import { EventEmitter } from 'node:events'
-import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/types'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { win32 } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_MEASURE,
   type QuantInspect,
@@ -11,14 +11,16 @@ import {
   type QuantReport,
   type QuantReportMeta
 } from '@shared/quant'
-import { QuantService, type QuantOptimizerApi, type QuantReportsApi } from '../src/main/quant/service'
-import type { WslRunner } from '../src/main/server/wsl'
+import type { GpuInfo } from '@shared/types'
+import type { QuantOptimizerApi, QuantReportsApi } from '../src/main/quant/service'
+import { GUARD_MISSING_MESSAGE } from '../src/main/quant/winEngine'
+import { pythonOf } from '../src/main/server/launch'
+import { ENGINE_GUARD, GPUS, GUARD, HELPERS, SHA, engineRun, putLpips, setupWin, tick, until, type WinFake } from './quant-win-fakes'
+import type { FakeHosted } from './fixtures/fakeHosted'
 
-const MODELS = '/home/jeff/ComfyUI/models'
-const INSTALL = '/home/jeff/.rulz-model-merger/mqo/abcdef012345'
-const RUNDIR = '/home/jeff/.rulz-model-merger/quant/q-test-1'
-const SHA = 'a'.repeat(64)
-const manifest = { commit: 'abcdef0123456789abcdef0123456789abcdef01', version: '0.1.0', files: { 'mqo/a.py': 'b'.repeat(64) } }
+// The local measurement on Windows (the engine through mqo_run.py and the process host, nothing started for real) and the
+// report store. Rentals are in quant-vast-service.test.ts. Each test has its own temp folder (ComfyUI, models, base).
+
 const WF_PATH = 'C:\\w\\flow.json'
 
 const workflow = (): Record<string, unknown> => ({
@@ -117,159 +119,60 @@ const fakeOptimizer: QuantOptimizerApi = {
   makeRecipe: (_r, reportSha, settings, _a, stem) => ({ schema: 'mqo/1', kind: 'recipe', layers: { l0: 'nvfp4' }, report_sha256: reportSha, mode: settings.mode, output_name: `${stem}.safetensors`, model: { name: 'x.safetensors', sha256: SHA } })
 }
 
-interface Spawned {
-  script: string
-  out: (t: string) => void
-  err: (t: string) => void
-  close: (code: number | null) => void
-}
-
-interface Fake {
-  svc: QuantService
+interface Fake extends WinFake {
   reports: ReturnType<typeof fakeReports>
-  scripts: string[]
-  spawned: Spawned[]
-  written: Array<{ path: string; text: string }>
-  jobs: QuantJob[]
-  mjobs: QuantMeasureJob[]
-  events: string[]
-  present: Set<string>
-  inspectJson: string
-  systemd: string
-  duOut: string
-  statOut: string
-  hashOut: string
   files: Record<string, string>
-  reportText: string | null
   saved: Array<{ path: string; text: string }>
   picks: { open: string | null; save: string | null }
-  gpus: Array<{ index: number; name: string; busId: string; memoryUsedMiB: number; memoryTotalMiB: number; utilizationPct: number; temperatureC: number | null }>
+  gpus: GpuInfo[]
   ownGpu: number | null
+  events: string[]
 }
 
+const made: Fake[] = []
+afterEach(async () => {
+  for (const f of made.splice(0)) {
+    await f.svc.dispose()
+    f.tree.cleanup()
+  }
+})
+
+/** The Windows fake with the workflow's extra files in the models folder and lpips in the app's folder. */
 function setup(): Fake {
-  const f = {} as Fake
-  f.reports = fakeReports()
-  f.scripts = []
-  f.spawned = []
-  f.written = []
-  f.jobs = []
-  f.mjobs = []
-  f.events = []
-  f.saved = []
-  f.picks = { open: null, save: null }
-  f.present = new Set([`${MODELS}/text_encoders/enc.safetensors`, `${MODELS}/vae/sub/vae.safetensors`])
+  const reports = fakeReports()
+  const files: Record<string, string> = { [WF_PATH]: JSON.stringify(workflow()) }
+  const saved: Array<{ path: string; text: string }> = []
+  const picks: Fake['picks'] = { open: null, save: null }
+  // Card 0 is a Blackwell card, so a GPU run raises no speed note.
+  const gpus: GpuInfo[] = GPUS.map((g) => ({ ...g }))
+  let f!: Fake
+  f = setupWin({
+    files: ['text_encoders/enc.safetensors', 'vae/sub/vae.safetensors'],
+    over: {
+      reports,
+      optimizer: fakeOptimizer,
+      listGpus: async () => gpus,
+      computeCaps: async () => ({}),
+      ownServerGpu: () => f.ownGpu,
+      readFileText: async (p) => {
+        if (p in files) return files[p]
+        throw new Error('ENOENT: no such file')
+      },
+      pickOpen: async () => picks.open,
+      pickSave: async () => picks.save,
+      writeLocal: async (path, text) => {
+        saved.push({ path, text })
+      }
+    }
+  }) as Fake
+  Object.assign(f, { reports, files, saved, picks, gpus, ownGpu: null, events: [] })
   f.inspectJson = JSON.stringify({ ...inspectData(), metadata: {} })
-  f.systemd = 'RULZ_CHK_SYSTEMD=1\nRULZ_CHK_LPIPS=0.1.4\n'
-  f.duOut = 'RULZ_DU=4096\n'
-  f.statOut = 'RULZ_SIZE=4000\nRULZ_AVAIL=999999999999\n'
-  f.hashOut = `${SHA}  x\n`
-  f.files = { [WF_PATH]: JSON.stringify(workflow()) }
-  f.reportText = JSON.stringify(reportObj())
-  f.gpus = [{ index: 1, name: 'NVIDIA GeForce RTX 5090', busId: '0000:01:00.0', memoryUsedMiB: 500, memoryTotalMiB: 32000, utilizationPct: 0, temperatureC: 40 }]
-  f.ownGpu = null
-  const wsl: WslRunner = {
-    run: async (_d, script) => {
-      f.scripts.push(script)
-      if (script.includes('RULZ_RUNDIR')) return { code: 0, stdout: `RULZ_RUNDIR=${RUNDIR}\n`, stderr: '' }
-      if (script.includes('RULZ_INSTALLED')) return { code: 0, stdout: `RULZ_INSTALL=${INSTALL}\nRULZ_INSTALLED=skip\n`, stderr: '' }
-      if (script.includes('RULZ_COMFYROOT')) return { code: 0, stdout: 'RULZ_COMFYROOT=/home/jeff/ComfyUI\n', stderr: '' }
-      if (script.includes('RULZ_CHK_')) return { code: 0, stdout: f.systemd, stderr: '' }
-      if (script.includes('RULZ_XFILE')) {
-        const out: string[] = []
-        script.split('\n').forEach((line) => {
-          // input files: P=<path>; B=<folder>; ... (a present path is inside its folder in these fakes)
-          const input = /^P='([^']*)'; B='[^']*';.*RULZ_XFILE\|(\d+)\|/.exec(line)
-          if (input) {
-            if (f.present.has(input[1])) out.push(`RULZ_XFILE|${input[2]}|${input[1]}`)
-            return
-          }
-          const m = /^for P in (.*); do if/.exec(line)
-          if (!m) return
-          const idx = /RULZ_XFILE\|(\d+)\|/.exec(line)![1]
-          const cands = [...m[1].matchAll(/'([^']*)'/g)].map((x) => x[1])
-          const hit = cands.find((c) => f.present.has(c))
-          if (hit) out.push(`RULZ_XFILE|${idx}|${hit}`)
-        })
-        return { code: 0, stdout: `${out.join('\n')}\n`, stderr: '' }
-      }
-      if (script.includes('RULZ_SIZE')) return { code: 0, stdout: f.statOut, stderr: '' }
-      if (script.includes('-m mqo')) return { code: 0, stdout: f.inspectJson, stderr: '' }
-      if (script.includes('RULZ_DU=')) return { code: 0, stdout: f.duOut, stderr: '' }
-      if (script.includes('RULZ_DELETED')) return { code: 0, stdout: 'RULZ_DELETED=1\n', stderr: '' }
-      // The move script names its part file with sha256sum: route it before the hash check.
-      if (script.includes('mv -n')) {
-        return { code: 0, stdout: `RULZ_SIDECAR=${MODELS}/diffusion_models/quantized/out.safetensors.recipe.json\nRULZ_MOVED=${MODELS}/diffusion_models/quantized/out.safetensors\n`, stderr: '' }
-      }
-      if (script.includes('sha256sum')) return { code: 0, stdout: f.hashOut, stderr: '' }
-      if (script.startsWith('cat -- ')) return { code: 0, stdout: f.reportText ?? '', stderr: '' }
-      if (script.includes('RULZ_GONE') || script.includes('rm -f --')) return { code: 0, stdout: '', stderr: '' }
-      return { code: 0, stdout: `${MODELS}\n`, stderr: '' }
-    },
-    spawn: (_d, script) => {
-      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
-      f.spawned.push({
-        script,
-        out: (t) => child.stdout.emit('data', Buffer.from(t)),
-        err: (t) => child.stderr.emit('data', Buffer.from(t)),
-        close: (code) => child.emit('close', code)
-      })
-      return child as never
-    }
-  }
-  f.svc = new QuantService({
-    wsl,
-    settings: () => ({ ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
-    appVersion: '9.9.9',
-    engineDir: () => 'C:\\app\\engine',
-    readManifest: () => JSON.stringify(manifest),
-    newId: () => 'q-test-1',
-    now: () => 1000,
-    toUnc: (_d, p) => `UNC:${p}`,
-    writeText: async (path, text) => {
-      f.written.push({ path, text })
-    },
-    killMs: 20,
-    logMs: 5,
-    progressMs: 0,
-    reports: f.reports,
-    optimizer: fakeOptimizer,
-    listGpus: async () => f.gpus,
-    computeCaps: async () => ({}),
-    ownServerGpu: () => f.ownGpu,
-    readFileText: async (p) => {
-      if (p in f.files) return f.files[p]
-      throw new Error('ENOENT: no such file')
-    },
-    readText: async () => {
-      if (f.reportText === null) throw new Error('nope')
-      return f.reportText
-    },
-    pickOpen: async () => f.picks.open,
-    pickSave: async () => f.picks.save,
-    writeLocal: async (path, text) => {
-      f.saved.push({ path, text })
-    }
-  })
-  f.svc.on('job', (j: QuantJob) => {
-    f.jobs.push(j)
-    f.events.push(`job:${j.status}`)
-  })
-  f.svc.on('measureJob', (j: QuantMeasureJob) => {
-    f.mjobs.push(j)
-    f.events.push(`measureJob:${j.status}`)
-  })
+  putLpips(f)
+  f.svc.on('job', (j: QuantJob) => f.events.push(`job:${j.status}`))
+  f.svc.on('measureJob', (j: QuantMeasureJob) => f.events.push(`measureJob:${j.status}`))
   f.svc.on('reportsChanged', () => f.events.push('reportsChanged'))
+  made.push(f)
   return f
-}
-
-const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms))
-async function until(cond: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (cond()) return
-    await tick(5)
-  }
-  throw new Error(`timed out waiting for ${label}`)
 }
 
 const mreq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => ({
@@ -278,11 +181,33 @@ const mreq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => (
   workflowPath: WF_PATH,
   prompts: ['a red fox', 'a cat'],
   seeds: [1, 2, 3],
-  device: { kind: 'gpu', index: 1 },
+  device: { kind: 'gpu', index: 0 },
   ...over
 })
-const lastM = (f: Fake): QuantMeasureJob => f.mjobs[f.mjobs.length - 1]
+const lastM = (f: Fake): QuantMeasureJob => f.measureJobs[f.measureJobs.length - 1]
 const codes = (c: { issues: Array<{ level: string; code: string }> }): string[] => c.issues.map((i) => `${i.level}:${i.code}`)
+const runFile = (f: Fake, name: string): string => win32.join(f.runDir, name)
+const modelFile = (f: Fake, rel: string): string => win32.join(f.models, ...rel.split('/'))
+
+/** The engine run of the measurement (`mqo run job.json`), once it was started. */
+async function measuring(f: Fake): Promise<FakeHosted> {
+  await until(() => engineRun(f, 'run') !== null, 'engine run')
+  return engineRun(f, 'run')!
+}
+
+/** What mqo leaves in the run folder: layer captures of 4096 bytes and, unless told otherwise, report.json. */
+function leaveFiles(f: Fake, report: string | null = JSON.stringify(reportObj())): void {
+  mkdirSync(runFile(f, 'calibration'), { recursive: true })
+  writeFileSync(win32.join(runFile(f, 'calibration'), 'l0.pt'), Buffer.alloc(4096))
+  if (report !== null) writeFileSync(runFile(f, 'report.json'), report)
+}
+
+/** The run ends well: the guard's line and the wrapper's marker on stderr, the files, exit 0. */
+function finishMeasure(f: Fake, h: FakeHosted): void {
+  h.err(`${ENGINE_GUARD}\n${GUARD}\n`)
+  leaveFiles(f)
+  h.exit(0)
+}
 
 describe('loadWorkflow', () => {
   it('reads a workflow like the Sweep page and rewords its warnings', async () => {
@@ -332,20 +257,23 @@ describe('checkMeasure', () => {
       { comfyFolder: 'text_encoders', name: 'enc.safetensors', found: true },
       { comfyFolder: 'vae', name: 'sub/vae.safetensors', found: true }
     ])
-    // The check never starts anything and a local measure never runs node-packs.
-    expect(f.spawned).toHaveLength(0)
-    expect(f.scripts.some((s) => s.includes('node-packs'))).toBe(false)
+    // The check starts nothing but `mqo inspect` of the source, asks WSL nothing, and a local measure never runs node-packs.
+    // Old: no spawn, and no script with node-packs.
+    expect(f.host.runs.map((r) => r.spec.target[2])).toEqual(['inspect'])
+    expect(f.wslScripts).toEqual([])
+    expect(existsSync(f.runDir)).toBe(false)
   })
 
   it('blocks an invalid request, a missing file, an unreadable workflow and a quantized source', async () => {
     const f = setup()
     expect(codes(await f.svc.checkMeasure(mreq({ prompts: [] })))).toContain('block:invalid-request')
-    f.present.delete(`${MODELS}/vae/sub/vae.safetensors`)
+    const vae = modelFile(f, 'vae/sub/vae.safetensors')
+    rmSync(vae)
     const missing = await f.svc.checkMeasure(mreq())
     expect(codes(missing)).toEqual(['block:file-missing'])
     expect(missing.issues[0].message).toContain('sub/vae.safetensors')
     expect(missing.extraFiles[1].found).toBe(false)
-    f.present.add(`${MODELS}/vae/sub/vae.safetensors`)
+    writeFileSync(vae, '')
     expect(codes(await f.svc.checkMeasure(mreq({ workflowPath: 'C:\\gone.json' })))).toEqual(['block:workflow'])
     f.inspectJson = JSON.stringify(inspectData({ already_quantized: true }))
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['block:source'])
@@ -353,36 +281,67 @@ describe('checkMeasure', () => {
 
   it('finds a text encoder in the older clip folder', async () => {
     const f = setup()
-    f.present.delete(`${MODELS}/text_encoders/enc.safetensors`)
-    f.present.add(`${MODELS}/clip/enc.safetensors`)
+    rmSync(modelFile(f, 'text_encoders/enc.safetensors'))
+    mkdirSync(modelFile(f, 'clip'), { recursive: true })
+    writeFileSync(modelFile(f, 'clip/enc.safetensors'), '')
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
   })
 
-  it('asks for a confirmation on cpu, own server, a busy card and a missing memory cap, and shows info', async () => {
+  it('asks for a confirmation on cpu, own server and a busy card, and shows info', async () => {
     const f = setup()
     expect(codes(await f.svc.checkMeasure(mreq({ device: { kind: 'cpu' } })))).toEqual(['confirm:cpu-slow'])
-    f.ownGpu = 1
+    f.ownGpu = 0
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['confirm:gpu-own-server'])
     f.ownGpu = null
     f.gpus[0].memoryUsedMiB = 30000
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['confirm:gpu-busy'])
-    f.gpus[0].memoryUsedMiB = 500
-    f.systemd = 'RULZ_CHK_SYSTEMD=0\nRULZ_CHK_LPIPS=\n'
-    // the tool check is cached for a minute, so the next case uses a fresh service
-    const g = setup()
-    g.systemd = 'RULZ_CHK_SYSTEMD=0\nRULZ_CHK_LPIPS=\n'
-    g.gpus[0].name = 'NVIDIA GeForce RTX 4090'
-    expect(codes(await g.svc.checkMeasure(mreq()))).toEqual(['info:no-nvfp4-speed', 'confirm:no-mem-cap', 'info:lpips-missing'])
+    f.gpus[0].memoryUsedMiB = 0
+    // Old: no systemd-run with a memory cap asked to confirm 'no-mem-cap', and the tool check was cached for a minute.
+    // Now the cap always goes to the engine's guard (no confirm), and the lpips folder is read on every check.
+    rmSync(f.lpipsDir, { recursive: true, force: true })
+    f.gpus[0].name = 'NVIDIA GeForce RTX 4090'
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['info:no-nvfp4-speed', 'info:lpips-missing'])
+    expect(codes(await f.svc.checkMeasure(mreq({ memCapGb: null })))).toEqual(['info:no-nvfp4-speed', 'info:lpips-missing'])
+  })
+
+  it('blocks a card the ComfyUI server on port 8188 uses; another card, no server and the CPU are fine', async () => {
+    const f = setup()
+    f.serverStats = { gpuIndexes: [0] }
+    const c = await f.svc.checkMeasure(mreq())
+    expect(codes(c)).toEqual(['block:gpu-comfy-server'])
+    expect(c.issues[0].message).toBe('Your ComfyUI server on port 8188 uses this card. Choose another card or the CPU.')
+    await expect(f.svc.startMeasure(mreq())).rejects.toThrow('Your ComfyUI server on port 8188 uses this card. Choose another card or the CPU.')
+    expect(engineRun(f, 'run')).toBeNull()
+    expect(existsSync(f.runDir)).toBe(false)
+    expect(f.svc.measureJobs()).toHaveLength(0)
+    f.serverStats = { gpuIndexes: [1] }
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
+    f.serverStats = null
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
+    // A server that cannot be asked is no reason to refuse.
+    const d = (f.svc as unknown as { d: { comfyServerStats: () => Promise<unknown> } }).d
+    d.comfyServerStats = async () => {
+      throw new Error('ECONNREFUSED')
+    }
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
+    // The CPU does not ask the server at all.
+    let asked = 0
+    d.comfyServerStats = async () => {
+      asked++
+      return { gpuIndexes: [0, 1] }
+    }
+    expect(codes(await f.svc.checkMeasure(mreq({ device: { kind: 'cpu' } })))).toEqual(['confirm:cpu-slow'])
+    expect(asked).toBe(0)
   })
 
   it('blocks while another run is going', async () => {
     const f = setup()
     await f.svc.startMeasure(mreq())
-    await until(() => f.spawned.length === 1, 'spawn')
+    const h = await measuring(f)
     expect(codes(await f.svc.checkMeasure(mreq()))).toContain('block:busy')
     f.svc.cancelMeasure('q-test-1')
-    f.spawned[0].close(130)
     await until(() => lastM(f).status === 'cancelled', 'cancel')
+    expect(h.stops).toHaveLength(1)
   })
 })
 
@@ -395,19 +354,24 @@ describe('startMeasure', () => {
     wf['12'].inputs.image = ['21', 0]
     wf['12'].inputs.other = ['22', 0]
     f.files[WF_PATH] = JSON.stringify(wf)
-    f.present.add('/home/jeff/ComfyUI/input/pasted/x.png')
-    f.present.add('/home/jeff/ComfyUI/output/x.png')
+    const inPasted = win32.join(f.tree.comfy, 'input', 'pasted', 'x.png')
+    const inOutput = win32.join(f.tree.comfy, 'output', 'x.png')
+    mkdirSync(win32.dirname(inPasted), { recursive: true })
+    mkdirSync(win32.dirname(inOutput), { recursive: true })
+    writeFileSync(inPasted, 'png')
+    writeFileSync(inOutput, 'png')
     await f.svc.startMeasure(mreq())
-    const job = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/job.json`)!.text)
+    // Old: the WSL paths /home/jeff/ComfyUI/input/pasted/x.png and .../output/x.png. Now the real Windows paths.
+    const job = JSON.parse(readFileSync(runFile(f, 'job.json'), 'utf8'))
     expect(job.input_files).toEqual([
-      { source: '/home/jeff/ComfyUI/input/pasted/x.png', name: 'x.png' },
-      { source: '/home/jeff/ComfyUI/output/x.png', name: '2_x.png' }
+      { source: inPasted, name: 'x.png' },
+      { source: inOutput, name: '2_x.png' }
     ])
-    const saved = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/workflow.json`)!.text)
+    const saved = JSON.parse(readFileSync(runFile(f, 'workflow.json'), 'utf8'))
     expect(saved['21'].inputs.image).toBe('x.png')
     expect(saved['22'].inputs.image).toBe('2_x.png')
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.spawned[0].close(2)
+    const h = await measuring(f)
+    h.exit(2)
     await until(() => lastM(f).status === 'error', 'end')
   })
   it('refuses a block and an unconfirmed confirm code, accepts a confirmed one', async () => {
@@ -415,67 +379,76 @@ describe('startMeasure', () => {
     await expect(f.svc.startMeasure(mreq({ prompts: [] }))).rejects.toThrow(/prompts/)
     await expect(f.svc.startMeasure(mreq({ device: { kind: 'cpu' } }))).rejects.toThrow(/Confirm first: Measuring on the CPU/)
     expect(f.svc.measureJobs()).toHaveLength(0)
+    expect(existsSync(f.runDir)).toBe(false)
     // the failed starts released the run slot
     const job = await f.svc.startMeasure(mreq({ device: { kind: 'cpu' }, confirmed: ['cpu-slow'] }))
     expect(job.kind).toBe('measure')
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.spawned[0].close(2)
+    const h = await measuring(f)
+    // A CPU run sees no GPU and is not asked to check one.
+    expect(h.spec.env?.CUDA_VISIBLE_DEVICES).toBe('-1')
+    expect(Object.keys(h.spec.env ?? {}).some((k) => k.toUpperCase() === 'RULZ_EXPECT_GPU')).toBe(false)
+    expect(JSON.parse(readFileSync(runFile(f, 'job.json'), 'utf8')).local).not.toHaveProperty('cuda_device')
+    h.exit(2)
     await until(() => lastM(f).status === 'error', 'end')
   })
 
   it('writes workflow.json and job.json, runs mqo, follows the stages, stores the report and measures the captures', async () => {
     const f = setup()
     const job = await f.svc.startMeasure(mreq())
-    expect(job).toMatchObject({ id: 'q-test-1', kind: 'measure', status: 'running', stage: 'install', runDir: RUNDIR, reportId: null, captureBytes: null })
+    expect(job).toMatchObject({ id: 'q-test-1', kind: 'measure', status: 'running', stage: 'install', runDir: f.runDir, reportId: null, captureBytes: null })
 
-    const wf = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/workflow.json`)!.text) as Record<string, { class_type: string; inputs: Record<string, unknown> }>
+    const wf = JSON.parse(readFileSync(runFile(f, 'workflow.json'), 'utf8')) as Record<string, { class_type: string; inputs: Record<string, unknown> }>
     expect(wf['13'].class_type).toBe('PreviewImage')
     expect(wf['3'].inputs.vae_name).toBe('vae.safetensors')
     expect(wf['4'].inputs.text).toBe('a red fox')
-    const jobJson = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/job.json`)!.text)
+    const jobJson = JSON.parse(readFileSync(runFile(f, 'job.json'), 'utf8'))
     expect(jobJson).not.toHaveProperty('input_files')
     expect(jobJson).not.toHaveProperty('custom_node_packs')
-    expect(f.scripts.some((s) => s.includes('node-packs'))).toBe(false)
     expect(jobJson).toMatchObject({
       schema: 'mqo/1',
       kind: 'job',
       target: 'local',
-      model: { source: `${MODELS}/diffusion_models/x.safetensors` },
+      model: { source: f.source },
       workflow: 'workflow.json',
       model_node: '1',
       extra_files: [
-        { comfy_folder: 'text_encoders', name: 'enc.safetensors', source: `${MODELS}/text_encoders/enc.safetensors` },
-        { comfy_folder: 'vae', name: 'vae.safetensors', source: `${MODELS}/vae/sub/vae.safetensors` }
+        { comfy_folder: 'text_encoders', name: 'enc.safetensors', source: modelFile(f, 'text_encoders/enc.safetensors') },
+        { comfy_folder: 'vae', name: 'vae.safetensors', source: modelFile(f, 'vae/sub/vae.safetensors') }
       ],
       calibration: { prompts: ['a red fox', 'a cat'], seeds: [1, 2, 3], steps: 8, max_tokens_per_layer: 512, timestep_samples: 4 },
-      output: { dir: RUNDIR },
-      local: { comfy_root: '/home/jeff/ComfyUI', cuda_device: 1, load_custom_nodes: false }
+      output: { dir: f.runDir }
     })
+    // Old: `systemd-run --user --scope` with MemoryMax around mqo. Now the memory cap is the engine guard's limit.
+    expect(jobJson.local).toEqual({ comfy_root: f.tree.comfy, cuda_device: 0, load_custom_nodes: false, max_ram_gb: 48 })
     expect(JSON.stringify(jobJson)).not.toMatch(/hf_token|secret|password|api_key/i)
 
-    await until(() => f.spawned.length === 1, 'spawn')
-    const sc = f.spawned[0].script
-    expect(sc).toContain(`cd -- '${RUNDIR}'`)
-    expect(sc).toContain(`-m mqo 'run' 'job.json'`)
-    expect(sc).toContain('systemd-run --user --scope')
-    expect(sc).not.toContain('CUDA_VISIBLE_DEVICES')
+    const p = await measuring(f)
+    // Old: `cd -- '<run>'` and `-m mqo 'run' 'job.json'` in a bash script. Now the wrapper with the run folder as cwd.
+    expect(p.spec.target).toEqual([pythonOf(f.tree.settings), win32.join(HELPERS, 'mqo_run.py'), 'run', 'job.json'])
+    expect(p.spec.cwd).toBe(f.runDir)
+    expect(p.spec.memLimitBytes ?? 0).toBe(0)
+    // Old: no CUDA_VISIBLE_DEVICES in the script. Now none either, and the wrapper checks the card's name.
+    expect(p.spec.env?.CUDA_VISIBLE_DEVICES).toBeUndefined()
+    expect(p.spec.env).toMatchObject({ RULZ_EXPECT_GPU: 'NVIDIA GeForce RTX 5090', HF_HUB_OFFLINE: '1', RULZ_MQO_USER_DIR: runFile(f, 'comfy-user') })
+    expect(f.verifyCalls).toHaveLength(1)
 
-    const p = f.spawned[0]
-    p.out('RULZ_PID=222\nRULZ_START=6000\n')
-    p.out('[mqo] 300 quantizable layers in x.safetensors\n[mqo] calibration run 1/3 seed=1\n')
+    p.err(`${ENGINE_GUARD}\n${GUARD}\n`)
+    p.err('[mqo] 300 quantizable layers in x.safetensors\n[mqo] calibration run 1/3 seed=1\n')
     await until(() => lastM(f).stage === 'calibrate', 'calibrate stage')
     expect(lastM(f).progress).toEqual({ done: 0, total: 3 })
-    p.out('[mqo] calibration run 3/3 seed=3\n')
+    p.err('[mqo] calibration run 3/3 seed=3\n')
     await until(() => lastM(f).progress?.done === 2, 'run 3')
-    p.out('[mqo] measured 10/300 layers\n')
+    p.err('[mqo] measured 10/300 layers\n')
     await until(() => lastM(f).stage === 'measure', 'measure stage')
     expect(lastM(f).progress).toEqual({ done: 10, total: 300 })
-    p.out('[mqo] done: /x\n')
-    p.close(0)
+    p.err('[mqo] done: x\n')
+    leaveFiles(f)
+    p.exit(0)
     await until(() => lastM(f).status === 'done', 'done')
 
     const done = lastM(f)
     expect(done.reportId).toBe('r-1')
+    // Old: the size came from `du` in WSL (RULZ_DU=4096). Now the calibration folder is counted on Windows.
     expect(done.captureBytes).toBe(4096)
     expect(done.error).toBeNull()
     expect(f.reports.added).toHaveLength(1)
@@ -485,9 +458,34 @@ describe('startMeasure', () => {
     expect(f.svc.measureJobs()).toHaveLength(1)
     expect(f.svc.jobs()).toHaveLength(0)
     expect(f.svc.log('q-test-1')).toContain('[mqo] measured 10/300 layers')
-    expect(f.written.some((w) => w.path === `UNC:${RUNDIR}/run.log`)).toBe(true)
-    // calibration folder size was asked for
-    expect(f.scripts.some((s) => s.includes('RULZ_DU=') && s.includes(`${RUNDIR}/calibration`))).toBe(true)
+    expect(readFileSync(runFile(f, 'run.log'), 'utf8')).toContain('[mqo] measured 10/300 layers')
+    expect(f.wslScripts).toEqual([])
+  })
+
+  it('on a PC with little memory the default memory cap is not sent, so the guard keeps its own lower limit', async () => {
+    const f = setup()
+    // 32 GiB: the guard's default (70 %, 22.4 GB) is below the default cap of 48 GiB, which would have raised it.
+    ;(f.svc as unknown as { d: { totalMemory: () => number } }).d.totalMemory = () => 32 * 1024 ** 3
+    await f.svc.startMeasure(mreq())
+    expect(JSON.parse(readFileSync(runFile(f, 'job.json'), 'utf8')).local).not.toHaveProperty('max_ram_gb')
+    const h = await measuring(f)
+    h.exit(2)
+    await until(() => lastM(f).status === 'error', 'end')
+    const g = setup()
+    ;(g.svc as unknown as { d: { totalMemory: () => number } }).d.totalMemory = () => 32 * 1024 ** 3
+    await g.svc.startMeasure(mreq({ memCapGb: 16 }))
+    expect(JSON.parse(readFileSync(runFile(g, 'job.json'), 'utf8')).local.max_ram_gb).toBe(16)
+    const k = await measuring(g)
+    k.exit(2)
+    await until(() => lastM(g).status === 'error', 'end')
+  })
+
+  it('a GPU run is refused when the card is not in the list of cards (its name is needed)', async () => {
+    const f = setup()
+    // checkMeasure blocks a missing card; startMeasure must also never start a GPU run without the card's name.
+    await expect(f.svc.startMeasure(mreq({ device: { kind: 'gpu', index: 7 } }))).rejects.toThrow()
+    expect(engineRun(f, 'run')).toBeNull()
+    expect(existsSync(f.runDir)).toBe(false)
   })
 
   it('one run at a time across quick, mix and measure', async () => {
@@ -496,71 +494,122 @@ describe('startMeasure', () => {
     await expect(f.svc.start({ source: 'x.safetensors', format: 'nvfp4', outputName: 'o' })).rejects.toThrow(/already going/)
     await expect(f.svc.startMeasure(mreq())).rejects.toThrow(/already going/)
     await expect(f.svc.buildMix({ reportId: 'r', mixId: 'm', outputName: 'o' })).rejects.toThrow(/already going/)
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.spawned[0].close(2)
+    const h = await measuring(f)
+    h.exit(2)
     await until(() => lastM(f).status === 'error', 'end')
   })
 
   it('turns exit codes into plain messages and still measures the captures', async () => {
     const f = setup()
     await f.svc.startMeasure(mreq())
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.spawned[0].err('mqo: RAM guard stopped the run (exit 86): out of memory\n')
-    f.spawned[0].close(86)
+    const h = await measuring(f)
+    h.err(`${ENGINE_GUARD}\n${GUARD}\n`)
+    leaveFiles(f, null)
+    h.err('mqo: RAM guard stopped the run (exit 86): out of memory\n')
+    h.exit(86)
     await until(() => lastM(f).status === 'error', 'end')
-    expect(lastM(f).error).toMatch(/^mqo stopped to protect WSL's memory\./)
+    // Old: /^mqo stopped to protect WSL's memory\./. Now the guard's limit from the wrapper's marker.
+    expect(lastM(f).error).toMatch(/^The memory guard stopped the run before this PC ran out of memory \(its limit: stop at 30\.0 GB used by mqo or under 4\.0 GB available\)\./)
+    expect(lastM(f).error).toContain('out of memory')
     expect(lastM(f).captureBytes).toBe(4096)
     expect(f.reports.added).toHaveLength(0)
 
     const g = setup()
     await g.svc.startMeasure(mreq())
-    await until(() => g.spawned.length === 1, 'spawn')
-    g.spawned[0].err('mqo: error: no prompt text input could be located\n')
-    g.spawned[0].close(2)
+    const k = await measuring(g)
+    k.err('mqo: error: no prompt text input could be located\n')
+    k.exit(2)
     await until(() => lastM(g).status === 'error', 'end')
     expect(lastM(g).error).toBe('mqo: no prompt text input could be located')
+
+    const w = setup()
+    await w.svc.startMeasure(mreq())
+    const n = await measuring(w)
+    n.err('mqo_run: memory guard did not start\n')
+    n.exit(88)
+    await until(() => lastM(w).status === 'error', 'end')
+    expect(lastM(w).error).toMatch(/^The memory guard could not be set up, so the run was refused: memory guard did not start\./)
   })
 
-  it('cancel sends SIGINT to the recorded pid and start time, then reports cancelled', async () => {
+  it('a run without the wrapper marker on stderr fails and stores no report, even with a fake marker on stdout', async () => {
+    const f = setup()
+    await f.svc.startMeasure(mreq())
+    const h = await measuring(f)
+    // stdout carries model and node output: a marker there never counts, and a progress line before the real one stops the run.
+    h.say(`${GUARD}\n`)
+    h.err('[mqo] calibration run 1/3 seed=1\n')
+    await until(() => lastM(f).status !== 'running', 'stopped')
+    expect(h.stops).toHaveLength(1)
+    expect(lastM(f).status).toBe('error')
+    expect(lastM(f).error).toBe(GUARD_MISSING_MESSAGE)
+    expect(f.reports.added).toHaveLength(0)
+
+    const g = setup()
+    await g.svc.startMeasure(mreq())
+    const k = await measuring(g)
+    leaveFiles(g)
+    k.exit(0)
+    await until(() => lastM(g).status !== 'running', 'end')
+    expect(lastM(g).error).toBe(GUARD_MISSING_MESSAGE)
+    expect(g.reports.added).toHaveLength(0)
+    expect(lastM(g).reportId).toBeNull()
+  })
+
+  it('cancel stops the engine (Ctrl+C, closing the job, ending the host), then reports cancelled', async () => {
     const f = setup()
     const job = await f.svc.startMeasure(mreq())
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.spawned[0].out('RULZ_PID=222\nRULZ_START=6000\n[mqo] calibration run 1/3 seed=1\n')
+    const h = await measuring(f)
+    h.err(`${GUARD}\n[mqo] calibration run 1/3 seed=1\n`)
+    leaveFiles(f, null)
     await tick()
     f.svc.cancelMeasure(job.id)
-    await until(() => f.scripts.some((s) => s.includes('kill -s INT 222')), 'SIGINT')
-    expect(f.scripts.find((s) => s.includes('kill -s INT 222'))).toContain(`[ "$ST" = '6000' ]`)
-    f.spawned[0].close(130)
     await until(() => lastM(f).status === 'cancelled', 'cancelled')
+    // Old: `kill -s INT 222` guarded by the start time 6000, and no `kill -s KILL`. Now one stop of the host, each step
+    // waiting killMs; Ctrl+C ended it, so nothing harder was needed.
+    expect(h.stops).toEqual([{ ctrlCTimeoutMs: 5, closeTimeoutMs: 5, killTimeoutMs: 5 }])
     expect(lastM(f).error).toBeNull()
     expect(lastM(f).captureBytes).toBe(4096)
-    expect(f.scripts.some((s) => s.includes('kill -s KILL'))).toBe(false)
     expect(() => f.svc.cancel(job.id)).toThrow(/measurement/)
+  })
+
+  it('a stop Windows does not confirm keeps the run folder and says so', async () => {
+    const f = setup()
+    const job = await f.svc.startMeasure(mreq())
+    const h = await measuring(f)
+    h.onStop = () => ({ exited: false, step: 'taskkill' })
+    h.err(`${GUARD}\n`)
+    f.svc.cancelMeasure(job.id)
+    await until(() => lastM(f).status !== 'running', 'end')
+    expect(lastM(f).status).toBe('error')
+    expect(lastM(f).error).toContain(`The run folder ${f.runDir} was kept because the process may still be running.`)
+    expect(lastM(f).captureBytes).toBeNull()
+    expect(existsSync(runFile(f, 'job.json'))).toBe(true)
   })
 
   it('keeps the way to report.json when the report cannot be stored or read', async () => {
     const f = setup()
     f.reports.failAdd = true
     await f.svc.startMeasure(mreq())
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.spawned[0].close(0)
+    finishMeasure(f, await measuring(f))
     await until(() => lastM(f).status === 'error', 'end')
     expect(lastM(f).error).toContain('could not be stored: disk full')
-    expect(lastM(f).error).toContain(`${RUNDIR}/report.json`)
+    expect(lastM(f).error).toContain(runFile(f, 'report.json'))
     expect(lastM(f).reportId).toBeNull()
   })
 
-  it('reads the report through WSL when the UNC path cannot be read', async () => {
+  it('a report that is not there is an error that names its path; nothing is asked of WSL', async () => {
+    // Old: 'reads the report through WSL when the UNC path cannot be read' (`cat -- <run>/report.json`). Now the run
+    // folder is on Windows: the report is read from it directly, and a missing one says where it was expected.
     const f = setup()
-    const svc = f.svc as unknown as { d: { readText: () => Promise<string> } }
-    svc.d.readText = async () => {
-      throw new Error('no unc')
-    }
     await f.svc.startMeasure(mreq())
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.spawned[0].close(0)
-    await until(() => lastM(f).status === 'done', 'done')
-    expect(f.scripts.some((s) => s.startsWith(`cat -- '${RUNDIR}/report.json'`))).toBe(true)
+    const h = await measuring(f)
+    h.err(`${GUARD}\n`)
+    leaveFiles(f, null)
+    h.exit(0)
+    await until(() => lastM(f).status === 'error', 'end')
+    expect(lastM(f).error).toMatch(/^The measurement finished but its report could not be read: /)
+    expect(lastM(f).error).toContain(`It is in ${runFile(f, 'report.json')}.`)
+    expect(f.wslScripts).toEqual([])
   })
 })
 
@@ -568,22 +617,43 @@ describe('deleteCaptures', () => {
   it('deletes only the calibration folder of a finished measurement of this session', async () => {
     const f = setup()
     await f.svc.startMeasure(mreq())
-    await until(() => f.spawned.length === 1, 'spawn')
+    const h = await measuring(f)
     await expect(f.svc.deleteCaptures('q-test-1')).rejects.toThrow(/still running/)
-    f.spawned[0].close(0)
+    finishMeasure(f, h)
     await until(() => lastM(f).status === 'done', 'done')
     await expect(f.svc.deleteCaptures('nope')).rejects.toThrow(/not known/)
     const j = await f.svc.deleteCaptures('q-test-1')
     expect(j.captureBytes).toBe(0)
     expect(lastM(f).captureBytes).toBe(0)
-    const del = f.scripts.filter((s) => s.includes('RULZ_DELETED'))
-    expect(del).toHaveLength(1)
-    expect(del[0]).toContain(`'${RUNDIR}/calibration'`)
-    expect(del[0]).not.toContain('report.json')
+    // Old: one `RULZ_DELETED` script naming '<run>/calibration' and not report.json. Now the folder itself is removed.
+    expect(existsSync(runFile(f, 'calibration'))).toBe(false)
+    expect(existsSync(runFile(f, 'report.json'))).toBe(true)
+    expect(existsSync(runFile(f, 'job.json'))).toBe(true)
+    expect(existsSync(runFile(f, 'workflow.json'))).toBe(true)
+    expect(f.wslScripts).toEqual([])
+  })
+
+  it('a calibration folder that is a link (junction) is refused, and what it points to stays', async () => {
+    const f = setup()
+    await f.svc.startMeasure(mreq())
+    const h = await measuring(f)
+    h.err(`${GUARD}\n`)
+    leaveFiles(f)
+    rmSync(runFile(f, 'calibration'), { recursive: true, force: true })
+    const elsewhere = win32.join(f.tree.dir, 'elsewhere')
+    mkdirSync(elsewhere, { recursive: true })
+    writeFileSync(win32.join(elsewhere, 'keep.bin'), 'keep')
+    symlinkSync(elsewhere, runFile(f, 'calibration'), 'junction')
+    h.exit(0)
+    await until(() => lastM(f).status === 'done', 'done')
+    await expect(f.svc.deleteCaptures('q-test-1')).rejects.toThrow(/is a link/)
+    expect(readFileSync(win32.join(elsewhere, 'keep.bin'), 'utf8')).toBe('keep')
   })
 })
 
 describe('reports and mixes', () => {
+  // setReportSource and buildMix (the checksum, the build and the mix sidecar) run on Windows and are tested in
+  // quant-win-service.test.ts ('report source and mix builds on Windows').
   it('imports a report (dialog or path), marks it imported and broadcasts', async () => {
     const f = setup()
     expect(await f.svc.importReport()).toBeNull()
@@ -611,23 +681,6 @@ describe('reports and mixes', () => {
     expect(f.reports.added).toHaveLength(0)
   })
 
-  it('sets the source only when the file exists and its sha256 matches', async () => {
-    const f = setup()
-    const meta = await f.svc.importReport('C:\\r\\x.json').catch(() => null)
-    expect(meta).toBeNull()
-    f.files['C:\\r\\x.json'] = JSON.stringify(reportObj())
-    const m = (await f.svc.importReport('C:\\r\\x.json'))!
-    f.hashOut = `${'b'.repeat(64)}  x\n`
-    await expect(f.svc.setReportSource(m.id, 'x.safetensors')).rejects.toThrow(/checksum differs/)
-    f.hashOut = `${SHA}  x\n`
-    f.statOut = ''
-    await expect(f.svc.setReportSource(m.id, 'x.safetensors')).rejects.toThrow(/not found/)
-    f.statOut = 'RULZ_SIZE=4000\n'
-    await expect(f.svc.setReportSource(m.id, '../x.safetensors')).rejects.toThrow(/not a name inside/)
-    const next = await f.svc.setReportSource(m.id, 'sub//x.safetensors')
-    expect(next.source).toBe('sub/x.safetensors')
-  })
-
   const withMix = async (f: Fake, source: string | null = 'x.safetensors'): Promise<{ meta: QuantReportMeta; mix: QuantMix }> => {
     f.files['C:\\r\\x.json'] = JSON.stringify(reportObj())
     const meta = (await f.svc.importReport('C:\\r\\x.json'))!
@@ -653,47 +706,6 @@ describe('reports and mixes', () => {
     expect(recipe).toMatchObject({ kind: 'recipe', report_sha256: 'c'.repeat(64), output_name: 'x_Small.safetensors' })
     expect(f.saved[0].text.endsWith('}\n')).toBe(true)
     await expect(f.svc.exportRecipe(meta.id, 'nope')).rejects.toThrow(/not known/)
-  })
-
-  it('buildMix refuses a report without a source, then builds the recipe the main process made', async () => {
-    const f = setup()
-    const { meta } = await withMix(f, null)
-    await expect(f.svc.buildMix({ reportId: meta.id, mixId: 'm-1', outputName: 'out' })).rejects.toThrow('Pick the model file this report was measured on first.')
-    await expect(f.svc.buildMix({ reportId: meta.id, mixId: 'nope', outputName: 'out' })).rejects.toThrow(/not known/)
-    await f.reports.setSource(meta.id, 'x.safetensors')
-
-    const job = await f.svc.buildMix({ reportId: meta.id, mixId: 'm-1', outputName: 'out' })
-    expect(job).toMatchObject({
-      kind: 'mix',
-      recipe: { source: 'x.safetensors', format: 'mix', outputName: 'out' },
-      mix: { reportId: meta.id, mixId: 'm-1', mixName: 'Small', estimate: { bytes: 1234, stepMs: 7, sumRelMse: 0.02 } }
-    })
-    await until(() => f.spawned.length === 1, 'hash spawn')
-    f.spawned[0].out(`RULZ_PID=1\nRULZ_START=5\n${SHA}  x\n`)
-    f.spawned[0].close(0)
-    await until(() => f.spawned.length === 2, 'build spawn')
-    const written = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/recipe.json`)!.text)
-    expect(written).toMatchObject({ layers: { l0: 'nvfp4' }, output_name: 'out.safetensors', report_sha256: 'c'.repeat(64) })
-    f.spawned[1].err('[mqo] quantized 1/1 layers\n')
-    f.spawned[1].out('{"bytes": 999, "layers": {"nvfp4": 1}}\n')
-    f.spawned[1].close(0)
-    await until(() => f.jobs[f.jobs.length - 1].status === 'done', 'done')
-    const side = JSON.parse(f.written.find((w) => w.path === `UNC:${RUNDIR}/out.safetensors.recipe.json`)!.text)
-    expect(side).toMatchObject({ kind: 'mix-quantize', mix: { mixId: 'm-1', mixName: 'Small' }, sourceSha256: SHA })
-    expect(side.mqoRecipe.layers).toEqual({ l0: 'nvfp4' })
-    expect(f.jobs[f.jobs.length - 1].output?.modelName).toBe('quantized/out.safetensors')
-  })
-
-  it('buildMix stops before building when the source file is not the measured one', async () => {
-    const f = setup()
-    const { meta } = await withMix(f)
-    await f.svc.buildMix({ reportId: meta.id, mixId: 'm-1', outputName: 'out' })
-    await until(() => f.spawned.length === 1, 'hash spawn')
-    f.spawned[0].out(`${'d'.repeat(64)}  x\n`)
-    f.spawned[0].close(0)
-    await until(() => f.jobs[f.jobs.length - 1].status === 'error', 'error')
-    expect(f.jobs[f.jobs.length - 1].error).toMatch(/not the one this report was measured on/)
-    expect(f.spawned).toHaveLength(1)
   })
 
   it('the page cannot start a build with format mix through quant:start', async () => {
