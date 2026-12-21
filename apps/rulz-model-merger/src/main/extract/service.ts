@@ -6,7 +6,7 @@
 // is saved too. The finished file and its `.recipe.json` sidecar are moved without overwriting into
 // `<models>\loras\extracted\`. The service only ever deletes its own named files in that folder, then the empty folder.
 import { EventEmitter } from 'node:events'
-import { mkdir, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { win32 } from 'node:path'
 import {
   EXTRACT_SUBFOLDER,
@@ -22,11 +22,13 @@ import { resolveStagingDir } from '../loras/files'
 import { BusyError } from '../queue/busy'
 import { sanitizeOutputName } from '../merge/graph'
 import { describeModelFile } from '../merge/inspect'
-import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath } from '../merge/modelFiles'
+import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sidecarKeptNote, sourcePath } from '../merge/modelFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
 import { baseDirOf } from '../server/launch'
+import { Leftovers, withNote } from '../win/leftovers'
 import { namePartProblem } from '../win/paths'
+import { rmdirWithRetry } from '../win/retry'
 import { freeMemoryBytes, freeSpaceBytes } from '../win/system'
 import { checkExtract, isExtractRank, RANK_PROBLEM, type ExtractSource } from './check'
 import pythonScript from './extract_lora.py?raw'
@@ -66,6 +68,8 @@ export interface ExtractServiceDeps {
   unlinkFile?: (path: string) => Promise<void>
   removeDir?: (path: string) => Promise<void>
   makeDir?: (path: string) => Promise<void>
+  /** Where notes about leftover files go (default: the console). */
+  log?: (text: string) => void
 }
 
 interface Active {
@@ -89,14 +93,6 @@ interface Prepared {
 class StopUnconfirmedError extends Error {
   constructor() {
     super('The extract was cancelled, but Windows did not confirm that its process ended. It may go on using the processor and memory for a while; nothing will be saved.')
-  }
-}
-
-const quietly = async (fn: () => Promise<void>): Promise<void> => {
-  try {
-    await fn()
-  } catch {
-    // Already gone: nothing else to do for a file of this job.
   }
 }
 
@@ -226,10 +222,15 @@ export class ExtractService extends EventEmitter {
     const results = [`${outPath}.partial`, outPath, `${outPath}.recipe.json`]
     // Only a folder this job made itself is ever written to or cleaned.
     let ownsDir = false
-    const remove = async (paths: string[]): Promise<void> => {
-      if (!ownsDir) return
-      for (const p of paths) await quietly(() => (this.d.unlinkFile ?? unlink)(p))
-      await quietly(() => (this.d.removeDir ?? rmdir)(jobDir))
+    // Only a file or folder that is already gone is silent; anything else that stays is logged and named in the job's message.
+    const left = new Leftovers(this.d.log)
+    /** Removes these files and then the folder (unless `keepFolder`); returns one sentence naming what could not go, or null. */
+    const remove = async (paths: string[], keepFolder = false): Promise<string | null> => {
+      if (!ownsDir) return null
+      for (const p of paths) await left.attempt(p, () => (this.d.unlinkFile ?? unlink)(p))
+      // A file that stays keeps its folder from going: the file is named, not the folder as well.
+      if (!keepFolder && !left.any) await left.attempt(jobDir, () => (this.d.removeDir ?? ((p: string) => rmdirWithRetry(p)))(jobDir))
+      return left.sentence()
     }
     // Set when the move into loras/ failed: the finished LoRA then stays in the job's folder.
     let keepResult = false
@@ -260,8 +261,7 @@ export class ExtractService extends EventEmitter {
 
       const summary = a.cancelled ? null : await this.compute(a, buildExtractSpec(s, { jobDir, scriptPath, jobPath, memCapBytes }))
       if (a.cancelled || !summary) {
-        await remove([...helpers, ...results])
-        this.end(job, 'cancelled', null)
+        this.end(job, 'cancelled', await remove([...helpers, ...results]))
         return
       }
 
@@ -281,7 +281,8 @@ export class ExtractService extends EventEmitter {
         if (e instanceof MoveUnfinishedError) throw e
         throw new Error(`${(e as Error).message} The extracted LoRA was kept at ${outPath}.`)
       }
-      await remove(helpers)
+      // The finished file is in its place; the job's scripts and folder go (a recipe file that stayed behind keeps the folder).
+      const leftNote = await remove(helpers)
       // The name ComfyUI lists the LoRA by: below the loras folder, with "/" separators.
       const rel = win32.relative(lorasDir, moved.path)
       const name = rel && !rel.startsWith('..') && !win32.isAbsolute(rel) ? rel.split('\\').join('/') : `${EXTRACT_SUBFOLDER}/${win32.basename(moved.path)}`
@@ -296,14 +297,20 @@ export class ExtractService extends EventEmitter {
         unmatchedSample: summary.unmatchedSample,
         kept: summary.kept,
         quantized: summary.quantized,
-        verify: { ok: true, message: verifyMessage(summary) + (moved.sourceKept ? ` ${moved.sourceKept}` : '') + (moved.leftover ? ` ${moved.leftover}` : '') },
+        verify: { ok: true, message: [verifyMessage(summary), moved.sourceKept, moved.leftover, sidecarKeptNote(moved), leftNote].filter(Boolean).join(' ') },
         sidecarPath: moved.sidecar
       }
       this.end(job, 'done', null)
     } catch (e) {
-      await remove(keepResult ? helpers : [...helpers, ...results])
-      if (a.cancelled && !(e instanceof StopUnconfirmedError)) this.end(job, 'cancelled', null)
-      else this.end(job, 'error', (e as Error).message || 'The extract failed.')
+      if (e instanceof StopUnconfirmedError) {
+        // The process may still be running and holding these files: nothing is deleted.
+        this.end(job, 'error', withNote(e.message, ownsDir ? `The job files were kept in ${jobDir} because the process may still be running. Delete that folder by hand once it has ended.` : null))
+        return
+      }
+      // After a failed move the finished LoRA stays in the job's folder, so the folder stays too.
+      const note = await remove(keepResult ? helpers : [...helpers, ...results], keepResult)
+      if (a.cancelled) this.end(job, 'cancelled', note)
+      else this.end(job, 'error', withNote((e as Error).message || 'The extract failed.', note))
     }
   }
 

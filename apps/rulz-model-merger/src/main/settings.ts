@@ -8,6 +8,10 @@ import { renameWithRetry } from './win/retry'
 /** Where a settings file from the WSL days is copied before it is first replaced (an existing copy is kept). */
 export const LEGACY_BACKUP_SUFFIX = '.wsl.bak'
 
+/** Said (and logged) when settings.json was saved by a newer version of the app. */
+export const NEWER_SETTINGS_TEXT =
+  'The settings file was saved by a newer version of the app, so it is not changed. Its settings that this version understands are used for this session only; changes made now are not saved. Update the app to keep changes.'
+
 const PATH_FIELDS = ['comfyDir', 'python', 'baseDir', 'modelsDir'] as const
 
 /** A path that only makes sense inside WSL: `~...`, `/...`, or with a `/bin/` part (venv/bin/python). */
@@ -21,10 +25,17 @@ function isLinuxPath(v: unknown): boolean {
  */
 export function isLegacySettings(raw: unknown): boolean {
   if (!isRecord(raw)) return false
+  // A file of a newer app version is not from the WSL days: it must never be migrated (and so overwritten).
+  if (isNewerSettings(raw)) return false
   if (raw.settingsVersion !== SETTINGS_VERSION) return true
   const o = isRecord(raw.ownServer) ? raw.ownServer : {}
   if (Object.prototype.hasOwnProperty.call(o, 'distro')) return true
   return PATH_FIELDS.some((k) => isLinuxPath(o[k]))
+}
+
+/** The file was saved by a newer version of the app (a `settingsVersion` above this one's). */
+export function isNewerSettings(raw: unknown): boolean {
+  return isRecord(raw) && typeof raw.settingsVersion === 'number' && Number.isFinite(raw.settingsVersion) && raw.settingsVersion > SETTINGS_VERSION
 }
 
 /** A path setting as stored: `~` expanded to the home folder and `/` turned into `\`, so it never reads as a Linux path. */
@@ -139,6 +150,8 @@ export class SettingsStore {
   private readFailed = false
   /** Set when the loaded file was from the WSL days (and was migrated). */
   private migratedFrom: string | null = null
+  /** Set when the loaded file was saved by a newer app version: it is used in memory only and never written. */
+  private newerNotice: string | null = null
 
   /** `userData`: the app's data folder (default: the settings file's folder); the default base folder is in it. */
   constructor(
@@ -156,6 +169,11 @@ export class SettingsStore {
   /** The backup of a migrated WSL-era settings file, or null when the loaded file needed no migration. */
   migratedBackup(): string | null {
     return this.migratedFrom
+  }
+
+  /** Why settings.json is not written (it was saved by a newer version of the app), or null. */
+  newerVersionNotice(): string | null {
+    return this.newerNotice
   }
 
   /** Runs a job after every earlier job has finished, whether or not they failed. */
@@ -193,6 +211,14 @@ export class SettingsStore {
         // keep going with defaults
       }
       this.current = this.cloneDefaults()
+      return this.get()
+    }
+    if (isNewerSettings(raw)) {
+      // Like the queue file of a newer version: left exactly as it is. What this version understands is read (so the
+      // app still works with the user's folders); changes last for this session only, as after an unreadable file.
+      this.current = normalizeSettings(raw, this.defaults)
+      this.readFailed = true
+      this.newerNotice = NEWER_SETTINGS_TEXT
       return this.get()
     }
     if (!isLegacySettings(raw)) {

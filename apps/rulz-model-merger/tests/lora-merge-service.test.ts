@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LORA_MERGE_RECIPE, type LoraMergeJob, type LoraMergeRecipe } from '@shared/loraMerge'
-import { LoraMergeService, type WorkerHandle } from '../src/main/loras/service'
+import { LoraMergeService, type LoraMergeServiceDeps, type WorkerHandle } from '../src/main/loras/service'
 import type { LoraWorkerMessage, LoraWorkerRequest } from '../src/main/loras/workerTypes'
 import { makeLoraEnv, type LoraEnv } from './lora-env'
 
@@ -58,11 +58,15 @@ const doneMsg = (over: Partial<Extract<LoraWorkerMessage, { type: 'done' }>> = {
 })
 
 const envs: LoraEnv[] = []
-afterEach(() => {
+// Every service setup() made: stopped (its worker and files let go) before its folder is removed, so a merge still
+// running at the end of a test cannot hold a file open while Windows deletes the tree.
+const services: LoraMergeService[] = []
+afterEach(async () => {
+  for (const s of services.splice(0)) await s.dispose().catch(() => undefined)
   for (const e of envs.splice(0)) e.cleanup()
 })
 
-function setup(extra: { unlinkFile?: (p: string) => Promise<void> } = {}): Fake {
+function setup(extra: Partial<LoraMergeServiceDeps> = {}): Fake {
   const f = {} as Fake
   f.env = makeLoraEnv()
   envs.push(f.env)
@@ -110,6 +114,7 @@ function setup(extra: { unlinkFile?: (p: string) => Promise<void> } = {}): Fake 
     }
   })
   f.svc.on('job', (j: LoraMergeJob) => f.events.push(j))
+  services.push(f.svc)
   return f
 }
 
@@ -440,5 +445,162 @@ describe('a merge', () => {
     f.clock.t += 5000
     await f.svc.start(recipe())
     expect(f.svc.jobs().map((j) => j.id)).toEqual(['j2', 'j1'])
+  })
+})
+
+describe('review fixes: after the merged file is complete, and what cleanup leaves behind', () => {
+  const ioError = (code: string, message = code): Error => Object.assign(new Error(message), { code })
+
+  it('a recipe file that cannot be written keeps the finished merge in the staging folder and says where it is', async () => {
+    const f = setup({
+      writeText: async () => {
+        throw ioError('ENOSPC', 'ENOSPC: no space left on device')
+      }
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await ended(f)
+    const job = f.svc.jobs()[0]
+    const staged = join(f.env.staging, 'job1', 'my merge.safetensors')
+    expect(job.status).toBe('error')
+    expect(job.error).toBe(`The recipe file could not be written (ENOSPC: no space left on device). The merged LoRA was kept at ${staged}.`)
+    expect(readFileSync(staged, 'utf8')).toBe('LORA-BYTES')
+    expect(existsSync(join(f.env.loras, 'merged'))).toBe(false)
+    // the service is free again
+    await expect(f.svc.start(recipe())).resolves.toBeDefined()
+  })
+
+  it('a failure after the worker finished and before the move also keeps the file (the staging folder is not cleaned)', async () => {
+    const f = setup({
+      moveFile: async () => {
+        throw new Error('The move failed.')
+      }
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await ended(f)
+    const staged = join(f.env.staging, 'job1', 'my merge.safetensors')
+    expect(f.svc.jobs()[0].error).toBe(`The move failed. The merged LoRA was kept at ${staged}.`)
+    expect(readFileSync(staged, 'utf8')).toBe('LORA-BYTES')
+    expect(readFileSync(`${staged}.recipe.json`, 'utf8')).toContain('lora-merge')
+  })
+
+  it('a file that is already gone is not a leftover (ENOENT is silent)', async () => {
+    const log: string[] = []
+    const f = setup({
+      log: (t) => log.push(t),
+      unlinkFile: async () => {
+        throw ioError('ENOENT')
+      },
+      removeDir: async () => {
+        throw ioError('ENOENT')
+      }
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish({ type: 'error', message: 'Out of memory.' })
+    await ended(f)
+    expect(f.svc.jobs()[0]).toMatchObject({ status: 'error', error: 'Out of memory.' })
+    expect(log).toEqual([])
+  })
+
+  it('a file that cannot be deleted is named in the job error and logged; its folder is not tried', async () => {
+    const log: string[] = []
+    const removed: string[] = []
+    const f = setup({
+      log: (t) => log.push(t),
+      unlinkFile: async (p) => {
+        if (p.endsWith('.recipe.json')) throw ioError('EBUSY')
+      },
+      removeDir: async (p) => void removed.push(p)
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish({ type: 'error', message: 'Out of memory.' })
+    await ended(f)
+    const job = f.svc.jobs()[0]
+    const left = join(f.env.staging, 'job1', 'my merge.safetensors.recipe.json')
+    expect(job.status).toBe('error')
+    expect(job.error).toBe(`Out of memory. Could not remove a leftover file or folder of this job: ${left} (EBUSY). Delete it by hand.`)
+    expect(removed).toEqual([])
+    expect(log).toEqual([`Could not remove ${left} (EBUSY).`])
+  })
+
+  it('a job folder that is not empty is named too', async () => {
+    const f = setup({
+      removeDir: async () => {
+        throw ioError('ENOTEMPTY')
+      }
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish({ type: 'error', message: 'boom' })
+    await ended(f)
+    expect(f.svc.jobs()[0].error).toBe(`boom Could not remove a leftover file or folder of this job: ${join(f.env.staging, 'job1')} (ENOTEMPTY). Delete it by hand.`)
+  })
+
+  it('the real folder removal waits for a stray file of someone else, then names the folder (nothing of theirs is deleted)', async () => {
+    const f = setup()
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    const stray = join(f.env.staging, 'job1', 'not-mine.txt')
+    writeFileSync(stray, 'keep me')
+    f.worker.finish({ type: 'error', message: 'boom' })
+    await ended(f)
+    expect(readFileSync(stray, 'utf8')).toBe('keep me')
+    expect(f.svc.jobs()[0].error).toContain(`${join(f.env.staging, 'job1')} (ENOTEMPTY)`)
+  })
+
+  it('a done job whose staging folder could not be removed says so in the verify message', async () => {
+    const f = setup({
+      removeDir: async () => {
+        throw ioError('EBUSY')
+      }
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await ended(f)
+    const job = f.svc.jobs()[0]
+    expect(job.status).toBe('done')
+    expect(job.error).toBeNull()
+    expect(job.output?.verify).toEqual({
+      ok: true,
+      message: `ok Could not remove a leftover file or folder of this job: ${join(f.env.staging, 'job1')} (EBUSY). Delete it by hand.`
+    })
+  })
+
+  it('a cancelled job whose file could not be deleted carries the sentence in its error', async () => {
+    const f = setup({
+      unlinkFile: async (p) => {
+        if (p.endsWith('my merge.safetensors')) throw ioError('EPERM')
+      }
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    const job = await f.svc.cancel('job1')
+    expect(job.status).toBe('cancelled')
+    expect(job.error).toContain(`${join(f.env.staging, 'job1', 'my merge.safetensors')} (EPERM)`)
+  })
+
+  it('a recipe file that stayed behind is said in the verify message', async () => {
+    const f = setup({
+      moveFile: async (from, toDir) => {
+        const path = join(toDir, 'my merge.safetensors')
+        mkdirSync(toDir, { recursive: true })
+        writeFileSync(path, readFileSync(from))
+        return { path, sidecar: null, sourceKept: null, sidecarKept: `${from}.recipe.json` }
+      }
+    })
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await ended(f)
+    const job = f.svc.jobs()[0]
+    expect(job.status).toBe('done')
+    expect(job.output?.sidecarPath).toBeNull()
+    expect(job.output?.verify.message).toContain(`The recipe file could not be moved next to the model (the name was taken or the copy failed), so it is still at ${join(f.env.staging, 'job1', 'my merge.safetensors.recipe.json')}.`)
   })
 })

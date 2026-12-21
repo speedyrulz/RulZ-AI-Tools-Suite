@@ -132,6 +132,20 @@ export interface MoveResult {
    * the file. The moved file itself is complete either way.
    */
   leftover?: string
+  /**
+   * Set (only) when the file's recipe file (`<name>.recipe.json`) did not end up moved: the path of the recipe at the
+   * source. `sidecar` is null then (the name was taken, the link or the copy failed) or, when the recipe was copied
+   * but its original could not be deleted, still set. Use sidecarKeptNote() for the sentence.
+   */
+  sidecarKept?: string
+}
+
+/** A sentence for the user about a recipe file that stayed at the source (MoveResult.sidecarKept), or null. */
+export function sidecarKeptNote(r: Pick<MoveResult, 'sidecar' | 'sidecarKept'>): string | null {
+  if (!r.sidecarKept) return null
+  return r.sidecar
+    ? `The recipe file was copied next to the model, but the original could not be deleted, so it is still at ${r.sidecarKept} as well.`
+    : `The recipe file could not be moved next to the model (the name was taken or the copy failed), so it is still at ${r.sidecarKept}.`
 }
 
 /** Ways the move reaches the disk; replaced in tests (a lock, a second drive, a failing copy). */
@@ -293,6 +307,7 @@ export async function moveNoOverwrite(from: string, toDir: string, opts: MoveOpt
   const side = await moveSidecar(mfs, sideSrc, `${target}.recipe.json`, sameVolume, opts)
   if (side.leftover) leftovers.push(side.leftover)
   const result: MoveResult = { path: target, sidecar: side.path, sourceKept }
+  if (side.kept) result.sidecarKept = sideSrc
   if (leftovers.length) result.leftover = leftovers.join(' ')
   return result
 }
@@ -415,15 +430,18 @@ async function moveSidecar(
   to: string,
   sameVolume: boolean,
   opts: MoveOptions
-): Promise<{ path: string | null; leftover: string | null }> {
+): Promise<{ path: string | null; leftover: string | null; kept: boolean }> {
   const retry = opts.retry
-  if (!(await lexists(from)) || (await lexists(to))) return { path: null, leftover: null }
+  // No recipe file at the source: nothing to move, nothing left behind.
+  if (!(await lexists(from))) return { path: null, leftover: null, kept: false }
+  // The name is taken: the recipe stays at the source (kept).
+  if (await lexists(to)) return { path: null, leftover: null, kept: true }
   let leftover: string | null = null
   if (sameVolume) {
     try {
       await retryOnLock(() => mfs.link(from, to), retry)
     } catch {
-      return { path: null, leftover: null }
+      return { path: null, leftover: null, kept: true }
     }
   } else {
     const part = win32.join(win32.dirname(to), partFileName(from, opts.partId?.()))
@@ -431,8 +449,8 @@ async function moveSidecar(
       await mfs.copyFile(from, part)
     } catch (e) {
       // EEXIST: the name is another file's, not this move's; anything else may have left a partial copy of ours.
-      if ((e as NodeJS.ErrnoException).code === 'EEXIST') return { path: null, leftover: null }
-      return { path: null, leftover: await removeOwnPart(mfs, part, retry) }
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') return { path: null, leftover: null, kept: true }
+      return { path: null, leftover: await removeOwnPart(mfs, part, retry), kept: true }
     }
     let placed = false
     try {
@@ -442,8 +460,12 @@ async function moveSidecar(
       // taken meanwhile, or no hard links: the recipe stays at the source
     }
     leftover = await removeOwnPart(mfs, part, retry)
-    if (!placed) return { path: null, leftover }
+    if (!placed) return { path: null, leftover, kept: true }
   }
-  await unlinkVia(mfs, from, retry).catch(() => undefined)
-  return { path: to, leftover }
+  // Placed under its final name: when the original cannot be deleted, both exist (kept says so).
+  const deleted = await unlinkVia(mfs, from, retry).then(
+    () => true,
+    () => false
+  )
+  return { path: to, leftover, kept: !deleted }
 }

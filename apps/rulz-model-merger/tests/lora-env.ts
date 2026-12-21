@@ -31,6 +31,6 @@ export function makeLoraEnv(): LoraEnv {
     base,
     staging: join(base, 'lora-merge'),
     settings: () => settings,
-    cleanup: () => rmSync(dir, { recursive: true, force: true })
+    cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }

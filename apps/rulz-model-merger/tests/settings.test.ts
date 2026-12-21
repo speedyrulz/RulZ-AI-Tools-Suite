@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { defaultSettingsFor, isLegacySettings, SettingsStore } from '../src/main/settings'
+import { defaultSettingsFor, isLegacySettings, isNewerSettings, NEWER_SETTINGS_TEXT, SettingsStore } from '../src/main/settings'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 
 let dir: string
@@ -11,7 +11,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'merger-settings-'))
   file = join(dir, 'sub', 'settings.json')
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
 describe('SettingsStore', () => {
   it('returns defaults when the file is missing', async () => {
@@ -207,5 +207,69 @@ describe('settings from the WSL version', () => {
     expect(s.migratedBackup()).toBe(f + '.wsl.bak')
     expect(got.ownServer.comfyDir).toBe('C:\\ai\\ComfyUI')
     expect(got.theme).toBe('light')
+  })
+})
+
+describe('settings saved by a newer version of the app', () => {
+  const newerFile = { settingsVersion: 3, theme: 'light', somethingNew: { a: 1 }, ownServer: { comfyDir: 'D:\\Comfy', modelsDir: 'D:\\models', newField: true } }
+  const writeNewer = (name: string): { f: string; text: string } => {
+    const f = join(dir, name)
+    const text = `${JSON.stringify(newerFile)}\n`
+    writeFileSync(f, text)
+    return { f, text }
+  }
+
+  it('a settingsVersion above this one is not a WSL-era file', () => {
+    expect(isNewerSettings(newerFile)).toBe(true)
+    expect(isLegacySettings(newerFile)).toBe(false)
+    expect(isLegacySettings({ settingsVersion: 3, ownServer: { distro: 'Ubuntu', comfyDir: '~/x' } })).toBe(false)
+    expect(isNewerSettings({ settingsVersion: 2 })).toBe(false)
+    expect(isNewerSettings({ settingsVersion: '3' })).toBe(false)
+    expect(isNewerSettings(null)).toBe(false)
+    // the other kinds stay what they were
+    expect(isLegacySettings({ settingsVersion: 1 })).toBe(true)
+    expect(isLegacySettings({})).toBe(true)
+  })
+
+  it('is read for this session but never changed, copied or replaced on disk', async () => {
+    const { f, text } = writeNewer('newer.json')
+    const s = new SettingsStore(f)
+    const got = await s.load()
+    // what this version understands is used
+    expect(got.theme).toBe('light')
+    expect(got.ownServer.comfyDir).toBe('D:\\Comfy')
+    expect(got.ownServer.modelsDir).toBe('D:\\models')
+    // and the file is exactly as it was: no migration, no backup, no rewrite
+    expect(readFileSync(f, 'utf8')).toBe(text)
+    expect(existsSync(f + '.wsl.bak')).toBe(false)
+    expect(existsSync(f + '.bak')).toBe(false)
+    expect(s.migratedBackup()).toBeNull()
+    expect(s.newerVersionNotice()).toBe(NEWER_SETTINGS_TEXT)
+    expect(NEWER_SETTINGS_TEXT).toContain('newer version')
+  })
+
+  it('refuses to save: a change lasts for the session only and the file stays as it is', async () => {
+    const { f, text } = writeNewer('newer2.json')
+    const s = new SettingsStore(f)
+    await s.load()
+    const got = await s.set({ theme: 'dark' })
+    expect(got.theme).toBe('dark')
+    expect(s.get().theme).toBe('dark')
+    expect(readFileSync(f, 'utf8')).toBe(text)
+    expect(existsSync(f + '.wsl.bak')).toBe(false)
+    expect(readdirSync(dir).filter((n) => n.includes('.tmp'))).toEqual([])
+    // a reload reads the file again, as it is
+    const again = new SettingsStore(f)
+    expect((await again.load()).theme).toBe('light')
+  })
+
+  it('a file of this version, and a normal one, are still written', async () => {
+    const f = join(dir, 'now.json')
+    writeFileSync(f, JSON.stringify({ settingsVersion: 2, theme: 'light' }))
+    const s = new SettingsStore(f)
+    await s.load()
+    expect(s.newerVersionNotice()).toBeNull()
+    await s.set({ theme: 'dark' })
+    expect(JSON.parse(readFileSync(f, 'utf8')).theme).toBe('dark')
   })
 })

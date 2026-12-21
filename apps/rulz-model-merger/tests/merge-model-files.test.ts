@@ -1,6 +1,6 @@
 // merge/modelFiles.ts on real temp folders: the models folder, the output listing and the never-overwrite move.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -12,6 +12,7 @@ import {
   MoveUnfinishedError,
   partFileName,
   resolveModelsDir,
+  sidecarKeptNote,
   sourcePath,
   subfolderOf,
   toUncPath
@@ -21,7 +22,7 @@ let dir: string
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'rulz-mf-'))
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
 const fast = { attempts: 3, delayMs: 1 }
 const settings = (p: Partial<typeof DEFAULT_SETTINGS.ownServer>) => ({ ...DEFAULT_SETTINGS.ownServer, ...p })
@@ -355,5 +356,94 @@ describe('moveNoOverwrite', () => {
     const same = await moveNoOverwrite(s, join(dir, 'src', 'output'))
     expect(same).toEqual({ path: s, sidecar: null, sourceKept: null })
     expect(existsSync(s)).toBe(true)
+  })
+})
+
+describe('a recipe file that did not move is reported (MoveResult.sidecarKept)', () => {
+  const src = (): string => file(join(dir, 'src', 'output', 'merged_00001_.safetensors'), 'MODEL')
+  const dst = (): string => join(dir, 'dst', 'models', 'diffusion_models', 'merged')
+
+  it('no recipe file at the source: nothing was left behind, nothing is said', async () => {
+    const s = src()
+    const r = await moveNoOverwrite(s, dst())
+    expect(r.sidecar).toBeNull()
+    expect(r.sidecarKept).toBeUndefined()
+    expect(sidecarKeptNote(r)).toBeNull()
+  })
+
+  it('a recipe that moved along is not reported', async () => {
+    const s = src()
+    file(`${s}.recipe.json`, '{"r":1}')
+    const r = await moveNoOverwrite(s, dst())
+    expect(r.sidecar).toBe(join(dst(), 'merged_00001_.safetensors.recipe.json'))
+    expect(r.sidecarKept).toBeUndefined()
+    expect(sidecarKeptNote(r)).toBeNull()
+  })
+
+  it('the recipe name taken at the last moment: the recipe stays at the source and the result names it', async () => {
+    const s = src()
+    file(`${s}.recipe.json`, '{"r":1}')
+    const r = await moveNoOverwrite(s, dst(), {
+      fs: {
+        link: async (a, b) => {
+          await promises.link(a, b)
+          if (!b.endsWith('.recipe.json')) writeFileSync(`${b}.recipe.json`, 'RACE')
+        }
+      }
+    })
+    expect(r.sidecar).toBeNull()
+    expect(r.sidecarKept).toBe(`${s}.recipe.json`)
+    expect(readFileSync(`${s}.recipe.json`, 'utf8')).toBe('{"r":1}')
+    expect(readFileSync(`${r.path}.recipe.json`, 'utf8')).toBe('RACE')
+    expect(sidecarKeptNote(r)).toBe(`The recipe file could not be moved next to the model (the name was taken or the copy failed), so it is still at ${s}.recipe.json.`)
+  })
+
+  it('other drive: a failed copy of the recipe is reported', async () => {
+    const s = src()
+    file(`${s}.recipe.json`, '{"r":1}')
+    const r = await moveNoOverwrite(s, dst(), {
+      fs: {
+        ...crossVolume,
+        copyFile: async () => {
+          throw Object.assign(new Error('disk error'), { code: 'EIO' })
+        }
+      }
+    })
+    expect(r.sidecar).toBeNull()
+    expect(r.sidecarKept).toBe(`${s}.recipe.json`)
+  })
+
+  it('a link that fails for the recipe (same drive) is reported', async () => {
+    const s = src()
+    file(`${s}.recipe.json`, '{"r":1}')
+    const r = await moveNoOverwrite(s, dst(), {
+      retry: fast,
+      fs: {
+        link: async (a, b) => {
+          if (b.endsWith('.recipe.json')) throw Object.assign(new Error('nope'), { code: 'EIO' })
+          await promises.link(a, b)
+        }
+      }
+    })
+    expect(r.sidecar).toBeNull()
+    expect(r.sidecarKept).toBe(`${s}.recipe.json`)
+  })
+
+  it('a recipe placed under its final name whose original cannot be deleted: both exist, and the result says so', async () => {
+    const s = src()
+    file(`${s}.recipe.json`, '{"r":1}')
+    const r = await moveNoOverwrite(s, dst(), {
+      retry: fast,
+      fs: {
+        unlink: async (p) => {
+          if (p.endsWith('.recipe.json')) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+          await promises.unlink(p)
+        }
+      }
+    })
+    expect(r.sidecar).toBe(`${r.path}.recipe.json`)
+    expect(r.sidecarKept).toBe(`${s}.recipe.json`)
+    expect(existsSync(`${s}.recipe.json`)).toBe(true)
+    expect(sidecarKeptNote(r)).toBe(`The recipe file was copied next to the model, but the original could not be deleted, so it is still at ${s}.recipe.json as well.`)
   })
 })

@@ -2,7 +2,7 @@ import { win32 } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { DiffJob, DiffLayer, DiffRecipe, DiffSummary } from '../src/shared/diffmap'
 import { DEFAULT_EXTRACT_RECIPE } from '../src/shared/extract'
-import { DiffService, type FileStat } from '../src/main/diffmap/service'
+import { DiffService, type DiffServiceDeps, type FileStat } from '../src/main/diffmap/service'
 import { checkDiff } from '../src/main/diffmap/check'
 import { describeModelFile } from '../src/main/merge/inspect'
 import { DiffStore } from '../src/main/diffmap/store'
@@ -62,10 +62,10 @@ function storeDir(): string {
   return d
 }
 afterAll(() => {
-  for (const d of cleanups) rmSync(d, { recursive: true, force: true })
+  for (const d of cleanups) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
-function setup(): Fake {
+function setup(over: Partial<DiffServiceDeps> = {}): Fake {
   const f: Omit<Fake, 'svc'> = {
     host: new FakeHostFactory(),
     events: [],
@@ -105,7 +105,9 @@ function setup(): Fake {
     writeText: async (p, t) => void f.written.set(p, t),
     unlinkFile: async (p) => void f.unlinked.push(p),
     removeDir: async (p) => void f.rmdirs.push(p),
-    makeDir: async () => undefined
+    makeDir: async () => undefined,
+    log: () => undefined,
+    ...over
   })
   const write = f.store.write.bind(f.store)
   f.store.write = async (...args) => {
@@ -476,6 +478,9 @@ describe('cancel', () => {
     expect(j.error).toMatch(/did not confirm/)
     expect(j.error).not.toMatch(/wsl/i)
     expect(f.host.last.stdinClosed).toBe(1)
+    // The process may still be running and holding the job's files: none of them is deleted, and the message says where they are.
+    expect([f.unlinked, f.rmdirs]).toEqual([[], []])
+    expect(j.error).toContain(`The job files were kept in ${JOB} because the process may still be running.`)
   })
 
   it('does not know another id; dispose cancels a running one and refuses new ones', async () => {
@@ -485,5 +490,85 @@ describe('cancel', () => {
     await f.svc.dispose()
     expect(f.svc.state()?.status).toBe('cancelled')
     await expect(f.svc.start(recipe())).rejects.toThrow('closing')
+  })
+})
+
+describe('review fixes: leftovers and an unconfirmed stop', () => {
+  const ioError = (code: string): Error => Object.assign(new Error(code), { code })
+
+  it('a job file that cannot be deleted is named in the error and logged; its folder is not tried', async () => {
+    const log: string[] = []
+    const unlinked: string[] = []
+    const rmdirs: string[] = []
+    const f = setup({
+      log: (t) => log.push(t),
+      unlinkFile: async (p) => {
+        unlinked.push(p)
+        if (p.endsWith('job.json')) throw ioError('EBUSY')
+      },
+      removeDir: async (p) => void rmdirs.push(p)
+    })
+    await start(f)
+    f.host.last.say('RULZ_ERR=Not enough memory.\n')
+    f.host.last.exit(3)
+    await settle()
+    const j = f.svc.state() as DiffJob
+    const left = win32.join(JOB, 'job.json')
+    expect(j.status).toBe('error')
+    expect(j.error).toBe(`Not enough memory. Could not remove a leftover file or folder of this job: ${left} (EBUSY). Delete it by hand.`)
+    expect(unlinked).toEqual(FILES)
+    expect(rmdirs).toEqual([])
+    expect(log).toEqual([`Could not remove ${left} (EBUSY).`])
+  })
+
+  it('a file or folder that is already gone (ENOENT) stays silent', async () => {
+    const log: string[] = []
+    const f = setup({
+      log: (t) => log.push(t),
+      unlinkFile: async () => {
+        throw ioError('ENOENT')
+      },
+      removeDir: async () => {
+        throw ioError('ENOENT')
+      }
+    })
+    await start(f)
+    f.host.last.say('RULZ_ERR=Not enough memory.\n')
+    f.host.last.exit(3)
+    await settle()
+    expect(f.svc.state()).toMatchObject({ status: 'error', error: 'Not enough memory.' })
+    expect(log).toEqual([])
+  })
+
+  it('a finished comparison keeps its result and says in its note which file or folder could not be removed', async () => {
+    const f = setup({
+      removeDir: async () => {
+        throw ioError('ENOTEMPTY')
+      }
+    })
+    await start(f)
+    emitLayers(f)
+    await finish(f)
+    const j = f.svc.state() as DiffJob
+    expect(j.status).toBe('done')
+    expect(j.error).toBeNull()
+    expect(j.result).toEqual({ summary, layers })
+    expect(j.note).toBe(`Could not remove a leftover file or folder of this job: ${JOB} (ENOTEMPTY). Delete it by hand.`)
+  })
+
+  it('a cancelled comparison whose file could not be deleted carries the sentence in its error', async () => {
+    const f = setup({
+      unlinkFile: async (p) => {
+        if (p.endsWith('diff_models.py')) throw ioError('EPERM')
+      }
+    })
+    await start(f)
+    f.host.last.onStop = (h) => {
+      h.exit(1)
+      return { exited: true, step: 'ctrl-c' }
+    }
+    const j = await f.svc.cancel('job1')
+    expect(j.status).toBe('cancelled')
+    expect(j.error).toContain(`${win32.join(JOB, 'diff_models.py')} (EPERM)`)
   })
 })

@@ -2,7 +2,7 @@ import { win32 } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { DEFAULT_EXTRACT_RECIPE, type ExtractJob, type ExtractRecipe } from '@shared/extract'
 import type { ExtractSummary } from '../src/main/extract/scripts'
-import { ExtractService } from '../src/main/extract/service'
+import { ExtractService, type ExtractServiceDeps } from '../src/main/extract/service'
 import type { MoveResult } from '../src/main/merge/modelFiles'
 import type { SafetensorsHeader } from '../src/main/models/safetensors'
 import { BusyError } from '../src/main/queue/busy'
@@ -76,7 +76,7 @@ interface Fake {
   tree: ModelsTree
 }
 
-function setup(): Fake {
+function setup(over: Partial<ExtractServiceDeps> = {}): Fake {
   const f: Omit<Fake, 'svc'> = {
     host: new FakeHostFactory(),
     events: [],
@@ -142,7 +142,9 @@ function setup(): Fake {
     removeDir: async (p) => void f.rmdirs.push(p),
     makeDir: async (p) => {
       if (f.dirExists) throw new Error(`EEXIST: ${p}`)
-    }
+    },
+    log: () => undefined,
+    ...over
   })
   svc.on('job', (j: ExtractJob) => f.events.push(j))
   return Object.assign(f, { svc })
@@ -417,7 +419,10 @@ describe('cancel and quit', () => {
     expect(c).toMatchObject({ status: 'error', error: expect.stringContaining('did not confirm'), output: null })
     expect(c.error).not.toMatch(/wsl/i)
     expect(g.host.last.stdinClosed).toBe(1)
-    expect(g.unlinked).toEqual(ALL_FILES)
+    // The process may still be running and holding the job's files: none of them is deleted, and the message says where they are.
+    expect(g.unlinked).toEqual([])
+    expect(g.rmdirs).toEqual([])
+    expect(c.error).toContain(`The job files were kept in ${JOB} because the process may still be running.`)
     // The next extract can start.
     await g.svc.start(recipe())
   })
@@ -498,5 +503,122 @@ describe('what the job queue relies on', () => {
     expect(f.svc.jobs()[0].status).toBe('done')
     expect(busyAt).toEqual([true])
     expect(f.svc.isBusy).toBe(false)
+  })
+})
+
+describe('review fixes: leftovers, an unconfirmed stop, a recipe that stayed behind', () => {
+  const ioError = (code: string): Error => Object.assign(new Error(code), { code })
+  const only = (name: string, code: string) => async (p: string): Promise<void> => {
+    if (p.endsWith(name)) throw ioError(code)
+  }
+
+  it('a job file that cannot be deleted is named in the error and logged; its folder is not tried', async () => {
+    const log: string[] = []
+    const unlinked: string[] = []
+    const rmdirs: string[] = []
+    const f = setup({
+      log: (t) => log.push(t),
+      unlinkFile: async (p) => {
+        unlinked.push(p)
+        await only('job.json', 'EBUSY')(p)
+      },
+      removeDir: async (p) => void rmdirs.push(p)
+    })
+    await start(f)
+    f.host.last.say('RULZ_ERR=Nothing to extract: B has the same weights as A. Nothing was saved.\n')
+    f.host.last.exit(3)
+    await settle()
+    const j = f.svc.jobs()[0]
+    const left = win32.join(JOB, 'job.json')
+    expect(j.status).toBe('error')
+    expect(j.error).toBe(`Nothing to extract: B has the same weights as A. Nothing was saved. Could not remove a leftover file or folder of this job: ${left} (EBUSY). Delete it by hand.`)
+    // every file is still tried, the folder is not (it cannot go while a file is in it)
+    expect(unlinked).toEqual(ALL_FILES)
+    expect(rmdirs).toEqual([])
+    expect(log).toEqual([`Could not remove ${left} (EBUSY).`])
+  })
+
+  it('a file or folder that is already gone (ENOENT) stays silent', async () => {
+    const log: string[] = []
+    const f = setup({
+      log: (t) => log.push(t),
+      unlinkFile: async () => {
+        throw ioError('ENOENT')
+      },
+      removeDir: async () => {
+        throw ioError('ENOENT')
+      }
+    })
+    await start(f)
+    f.host.last.say('RULZ_ERR=Nothing to extract: same.\n')
+    f.host.last.exit(3)
+    await settle()
+    expect(f.svc.jobs()[0]).toMatchObject({ status: 'error', error: 'Nothing to extract: same.' })
+    expect(log).toEqual([])
+  })
+
+  it('a finished extract whose folder could not be removed says so in the verify message', async () => {
+    const f = setup({
+      removeDir: async () => {
+        throw ioError('ENOTEMPTY')
+      }
+    })
+    await start(f)
+    await finish(f)
+    const j = f.svc.jobs()[0]
+    expect(j.status).toBe('done')
+    expect(j.error).toBeNull()
+    expect(j.output?.verify.message).toBe(`Read back and complete: 1 layer and 1 small weight. Could not remove a leftover file or folder of this job: ${JOB} (ENOTEMPTY). Delete it by hand.`)
+  })
+
+  it('a cancelled extract whose file could not be deleted carries the sentence in its error', async () => {
+    const f = setup({ unlinkFile: only('extract_lora.py', 'EPERM') })
+    await start(f)
+    f.host.last.onStop = (h) => {
+      h.exit(1)
+      return { exited: true, step: 'ctrl-c' }
+    }
+    const j = await f.svc.cancel('job1')
+    expect(j.status).toBe('cancelled')
+    expect(j.error).toContain(`${win32.join(JOB, 'extract_lora.py')} (EPERM)`)
+  })
+
+  it('a failed move keeps the finished LoRA and the folder: the folder is not removed, so nothing is called a leftover', async () => {
+    const rmdirs: string[] = []
+    const f = setup({ removeDir: async (p) => void rmdirs.push(p) })
+    f.move.error = new Error('The move failed.')
+    await start(f)
+    await finish(f)
+    const j = f.svc.jobs()[0]
+    expect(j.error).toBe(`The move failed. The extracted LoRA was kept at ${OUT}.`)
+    expect(rmdirs).toEqual([])
+  })
+
+  it('an extract whose process cannot be confirmed ended keeps its job files and names their folder', async () => {
+    const f = setup()
+    await start(f)
+    f.host.last.onStop = () => ({ exited: false, step: 'taskkill' })
+    const j = await f.svc.cancel('job1')
+    expect(j.status).toBe('error')
+    expect(j.error).toContain('did not confirm')
+    expect(j.error).toContain(JOB)
+    expect([f.unlinked, f.rmdirs]).toEqual([[], []])
+  })
+
+  it('says when the recipe file stayed behind after the move', async () => {
+    const f = setup({
+      moveFile: async (from, toDir): Promise<MoveResult> => ({
+        path: win32.join(toDir, win32.basename(from)),
+        sidecar: null,
+        sourceKept: null,
+        sidecarKept: `${from}.recipe.json`
+      })
+    })
+    await start(f)
+    await finish(f)
+    const j = f.svc.jobs()[0]
+    expect(j.status).toBe('done')
+    expect(j.output?.sidecarPath).toBeNull()
+    expect(j.output?.verify.message).toContain(`so it is still at ${OUT}.recipe.json.`)
   })
 })

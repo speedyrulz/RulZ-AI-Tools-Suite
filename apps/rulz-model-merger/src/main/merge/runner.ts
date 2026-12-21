@@ -30,6 +30,7 @@ import {
   listOutputCandidates,
   moveNoOverwrite,
   resolveModelsDir,
+  sidecarKeptNote,
   sourcePath,
   subfolderOf,
   type ModelKind,
@@ -707,6 +708,8 @@ export class MergeRunner extends EventEmitter {
       if (r.sidecar) out.sidecarPath = r.sidecar
       if (r.sourceKept && out.verify) out.verify.message += ` ${r.sourceKept}`
       if (r.leftover && out.verify) out.verify.message += ` ${r.leftover}`
+      const sideNote = sidecarKeptNote(r)
+      if (sideNote && out.verify) out.verify.message += ` ${sideNote}`
       this.emitJob(ctx)
       return structuredClone(job)
     } finally {

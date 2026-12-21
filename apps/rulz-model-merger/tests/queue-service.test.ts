@@ -1081,7 +1081,7 @@ describe('queue file of version 1 (the WSL days)', () => {
       expect(JSON.stringify(saved)).not.toContain('Ubuntu')
       await q.dispose()
     } finally {
-      rmSync(d, { recursive: true, force: true })
+      rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })

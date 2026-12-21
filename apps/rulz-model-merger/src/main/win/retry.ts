@@ -15,6 +15,8 @@ export interface RetryOptions {
   delayMs?: number
   /** Test hook. */
   sleep?: (ms: number) => Promise<void>
+  /** More error codes (besides LOCK_CODES) that count as "try again in a moment". */
+  also?: readonly string[]
 }
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -32,10 +34,30 @@ export async function retryOnLock<T>(fn: () => Promise<T>, opts: RetryOptions = 
     try {
       return await fn()
     } catch (e) {
-      if (i >= attempts || !isLockError(e)) throw e
+      const code = (e as NodeJS.ErrnoException | null)?.code
+      if (i >= attempts || !(isLockError(e) || (typeof code === 'string' && opts.also?.includes(code)))) throw e
       await sleep(opts.delayMs ?? 300)
     }
   }
+}
+
+/**
+ * Removes an (empty) folder; a missing folder counts as removed. Retried while it is locked, and while it reports
+ * ENOTEMPTY: on Windows a file that was just deleted can stay "delete pending" for a moment (a virus scanner or the
+ * indexer holds it open), and the folder cannot go before it does. A few tries only (6, 250 ms apart): a folder that
+ * still holds a file of someone else is not worth a long wait.
+ */
+export async function rmdirWithRetry(path: string, opts?: RetryOptions): Promise<void> {
+  await retryOnLock(
+    async () => {
+      try {
+        await fs.rmdir(path)
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+      }
+    },
+    { attempts: 6, delayMs: 250, ...opts, also: ['ENOTEMPTY'] }
+  )
 }
 
 /** Deletes a file; a missing file counts as deleted. */

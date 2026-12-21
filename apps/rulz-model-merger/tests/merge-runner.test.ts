@@ -561,6 +561,18 @@ describe('moveToModels', () => {
     expect(j.output!.movedTo).toBe(`${MODELS}\\diffusion_models\\merged\\merged_00001_.safetensors`)
     expect(j.output!.verify!.message).toContain('could not be deleted (EBUSY)')
   })
+  it('says so when the recipe file stayed at the source, so it is not a silent leak', async () => {
+    const f = setup()
+    f.moveReply = {
+      path: `${MODELS}\\diffusion_models\\merged\\merged_00001_.safetensors`,
+      sidecar: null,
+      sourceKept: null,
+      sidecarKept: `${BASE}\\output\\diffusion_models\\merged_00001_.safetensors.recipe.json`
+    }
+    await finished(f)
+    const j = await f.runner.moveToModels('job-1')
+    expect(j.output!.verify!.message).toContain(`so it is still at ${BASE}\\output\\diffusion_models\\merged_00001_.safetensors.recipe.json.`)
+  })
   it('refuses before the merge is done and for a URL server', async () => {
     const f = setup()
     await f.runner.start(recipe)

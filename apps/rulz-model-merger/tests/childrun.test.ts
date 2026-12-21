@@ -195,7 +195,7 @@ const PYTHON = process.env.RULZ_TEST_PYTHON || 'python'
 const pythonWorks = process.platform === 'win32' && spawnSync(PYTHON, ['-c', 'print(1)'], { windowsHide: true }).status === 0
 const tmp: string[] = []
 afterEach(() => {
-  for (const d of tmp.splice(0)) rmSync(d, { recursive: true, force: true })
+  for (const d of tmp.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 describe.runIf(pythonWorks)('a real process through winhost', () => {

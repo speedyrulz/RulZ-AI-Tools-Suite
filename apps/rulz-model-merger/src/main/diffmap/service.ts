@@ -6,7 +6,7 @@
 // folder `<baseDir>\lora-merge\<jobId>\`. The service only ever deletes its own named files in that folder, then the
 // empty folder. The result is kept in the app's data folder (store.ts) under the identity of the two files.
 import { EventEmitter } from 'node:events'
-import { mkdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { win32 } from 'node:path'
 import {
   DIFF_FORMAT,
@@ -26,6 +26,8 @@ import { describeModelFile } from '../merge/inspect'
 import { resolveModelsDir, sourcePath } from '../merge/modelFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
+import { Leftovers, withNote } from '../win/leftovers'
+import { rmdirWithRetry } from '../win/retry'
 import { freeMemoryBytes } from '../win/system'
 import type { ExtractSource } from '../extract/check'
 import extractPython from '../extract/extract_lora.py?raw'
@@ -73,6 +75,8 @@ export interface DiffServiceDeps {
   unlinkFile?: (path: string) => Promise<void>
   removeDir?: (path: string) => Promise<void>
   makeDir?: (path: string) => Promise<void>
+  /** Where notes about leftover files go (default: the console). */
+  log?: (text: string) => void
 }
 
 interface Active {
@@ -97,14 +101,6 @@ interface Prepared {
 class StopUnconfirmedError extends Error {
   constructor() {
     super('The comparison was cancelled, but Windows did not confirm that its process ended. It may go on using the processor and memory for a while.')
-  }
-}
-
-const quietly = async (fn: () => Promise<void>): Promise<void> => {
-  try {
-    await fn()
-  } catch {
-    // Already gone: nothing else to do for a file of this job.
   }
 }
 
@@ -242,10 +238,15 @@ export class DiffService extends EventEmitter {
     const files = [win32.join(jobDir, 'diff_models.py'), win32.join(jobDir, 'extract_lora.py'), win32.join(jobDir, 'job.json')]
     // Only a folder this job made itself is ever written to or cleaned.
     let ownsDir = false
-    const clean = async (): Promise<void> => {
-      if (!ownsDir) return
-      for (const p of files) await quietly(() => (this.d.unlinkFile ?? unlink)(p))
-      await quietly(() => (this.d.removeDir ?? rmdir)(jobDir))
+    // Only a file or folder that is already gone is silent; anything else that stays is logged and named in the job's message.
+    const left = new Leftovers(this.d.log)
+    /** Removes the job's files and folder; returns one sentence naming what could not go, or null. */
+    const clean = async (): Promise<string | null> => {
+      if (!ownsDir) return null
+      for (const p of files) await left.attempt(p, () => (this.d.unlinkFile ?? unlink)(p))
+      // A file that stays keeps its folder from going: the file is named, not the folder as well.
+      if (!left.any) await left.attempt(jobDir, () => (this.d.removeDir ?? ((p: string) => rmdirWithRetry(p)))(jobDir))
+      return left.sentence()
     }
     try {
       await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(jobDir)
@@ -258,16 +259,14 @@ export class DiffService extends EventEmitter {
 
       const result = a.cancelled ? null : await this.compute(a, buildDiffSpec(s, { jobDir, scriptPath: files[0], jobPath: files[2], memCapBytes }))
       if (a.cancelled || !result) {
-        await clean()
-        this.end(job, 'cancelled', null)
+        this.end(job, 'cancelled', await clean())
         return
       }
       // The files must still be the ones that were compared.
       const after = await Promise.all([recipe.a, recipe.b].map((n) => (this.d.statFile ?? defaultStat)(sourcePath(a.modelsAbs, recipe.kind, n))))
       // A cancel that came during the stats ends the job as cancelled and stores nothing. From the write on, it is done.
       if (a.cancelled) {
-        await clean()
-        this.end(job, 'cancelled', null)
+        this.end(job, 'cancelled', await clean())
         return
       }
       if (!sameStat(after[0], identity.a) || !sameStat(after[1], identity.b)) {
@@ -279,12 +278,19 @@ export class DiffService extends EventEmitter {
       } catch (e) {
         job.note = `The result could not be kept for later: ${(e as Error).message}`
       }
-      await clean()
+      const note = await clean()
+      // A result that is kept and shown is never an error: a file that could not be removed is said in the job's note.
+      if (note) job.note = withNote(job.note ?? '', note).trim()
       this.end(job, 'done', null)
     } catch (e) {
-      await clean()
-      if (a.cancelled && !(e instanceof StopUnconfirmedError)) this.end(job, 'cancelled', null)
-      else this.end(job, 'error', (e as Error).message || 'The comparison failed.')
+      if (e instanceof StopUnconfirmedError) {
+        // The process may still be running and holding these files: nothing is deleted.
+        this.end(job, 'error', withNote(e.message, ownsDir ? `The job files were kept in ${jobDir} because the process may still be running. Delete that folder by hand once it has ended.` : null))
+        return
+      }
+      const note = await clean()
+      if (a.cancelled) this.end(job, 'cancelled', note)
+      else this.end(job, 'error', withNote((e as Error).message || 'The comparison failed.', note))
     }
   }
 

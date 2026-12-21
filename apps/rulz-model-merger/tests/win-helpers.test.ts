@@ -21,7 +21,7 @@ let dir: string
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'rulz-win-'))
 })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
 describe('pythonEnv', () => {
   it('adds the base variables, drops __PYVENV_LAUNCHER__ and matches names without case', () => {

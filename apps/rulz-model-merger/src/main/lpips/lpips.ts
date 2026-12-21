@@ -58,13 +58,34 @@ export interface RunResult {
   output: string
 }
 
-/** Runs ComfyUI's Python with these arguments (no window) and returns its exit code and output. */
-export type LpipsRunner = (python: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) => Promise<RunResult>
+/**
+ * Runs ComfyUI's Python with these arguments (no window) and returns its exit code and output. When `signal` aborts, the
+ * process is stopped through its host (and the result is whatever it had by then).
+ */
+export type LpipsRunner = (python: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, signal?: AbortSignal) => Promise<RunResult>
+
+/**
+ * `base` without every pip setting (`PIP_*`, whatever the case) and without PYTHONUSERBASE: an inherited PIP_TARGET,
+ * PIP_USER, PIP_INDEX_URL or the like would send the install somewhere else, or to another index. The app passes its own
+ * settings on the pip command line.
+ */
+export function withoutPipSettings(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(base)) {
+    const u = k.toUpperCase()
+    if (u.startsWith('PIP_') || u === 'PYTHONUSERBASE') continue
+    env[k] = v
+  }
+  return env
+}
 
 /** The real runner: through the process host (a job object, so nothing outlives the app), no window. */
 export function hostedRunner(helpersDir: string): LpipsRunner {
-  return async (python, args, env, timeoutMs) => {
+  return async (python, args, env, timeoutMs, signal) => {
     const host = startHostedProcess({ python, helpersDir, target: [python, ...args], env })
+    const onAbort = (): void => void host.stop({ ctrlCTimeoutMs: 0 }).catch(() => undefined)
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener('abort', onAbort, { once: true })
     let output = ''
     const add = (t: string): void => {
       output = (output + t).slice(-64_000)
@@ -82,6 +103,7 @@ export function hostedRunner(helpersDir: string): LpipsRunner {
       return { code: exit.code, output }
     } finally {
       clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
     }
   }
 }
@@ -94,6 +116,8 @@ export interface LpipsDeps {
   helpersDir: string
   /** True while the scores are being made (their children may be using the folder). */
   isBusy?: () => boolean
+  /** How long app quit waits for a running install to stop (default 20 s). */
+  disposeWaitMs?: number
   /** Test hooks. */
   run?: LpipsRunner
   pythonExists?: (path: string) => boolean
@@ -107,8 +131,33 @@ const tail = (text: string, lines = 12): string => text.trim().split(/\r?\n/).sl
 
 export class LpipsService {
   private installing = false
+  /** Set when the app quits: no install starts, and a running one is stopped. */
+  private disposed = false
+  private readonly stopRun = new AbortController()
+  /** The install that is running (settles when it has ended and cleaned up). */
+  private running: Promise<unknown> | null = null
 
   constructor(private readonly d: LpipsDeps) {}
+
+  /**
+   * For app quit: no install starts any more, and one that is running is stopped through its process host (pip and the
+   * checks end), its staging folder removed. Never holds the quit for longer than disposeWaitMs.
+   */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.stopRun.abort()
+    const run = this.running
+    if (!run) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      run.catch(() => undefined),
+      new Promise<void>((r) => {
+        timer = setTimeout(r, this.d.disposeWaitMs ?? 20_000)
+        timer.unref?.()
+      })
+    ])
+    clearTimeout(timer)
+  }
 
   status(): LpipsStatus {
     return { installed: lpipsInstalledIn(this.d.dir), busy: this.installing }
@@ -120,14 +169,18 @@ export class LpipsService {
 
   /** Installs the package. One at a time; never throws for a failed install. */
   async install(): Promise<LpipsInstallResult> {
+    if (this.disposed) return this.fail('The app is closing.')
     if (this.installing) return this.fail('LPIPS is already being installed.')
     this.installing = true
     try {
-      return await this.installInner()
+      const run = this.installInner()
+      this.running = run
+      return await run
     } catch (e) {
       return this.fail(`LPIPS could not be installed: ${(e as Error).message}`)
     } finally {
       this.installing = false
+      this.running = null
     }
   }
 
@@ -146,7 +199,10 @@ export class LpipsService {
 
     // 1. What LPIPS needs must already be there: read only, nothing is installed.
     const env = pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' })
-    const check = await run(python, ['-c', CHECK_SCRIPT], env, CHECK_TIMEOUT_MS)
+    const signal = this.stopRun.signal
+    const stopped = (): LpipsInstallResult => this.fail('The install was stopped because the app is closing. Press the button again next time.')
+    const check = await run(python, ['-c', CHECK_SCRIPT], env, CHECK_TIMEOUT_MS, signal)
+    if (signal.aborted) return stopped()
     log(`check: exit ${check.code}\n${tail(check.output)}`)
     if (check.code !== 0) {
       return this.fail(`ComfyUI’s Python could not be used to check for ${LPIPS_NEEDS.join(', ')}: ${tail(check.output, 3) || `exit code ${check.code ?? 'none'}`}`, check.output)
@@ -161,41 +217,62 @@ export class LpipsService {
       )
     }
 
-    // 2. pip builds the install in a folder of its own next to the final one, then it takes the place of the final one.
+    // 2. pip builds the install in a folder of its own next to the final one. The final folder is only made from it once
+    // the package has imported (step 3), so a stop or crash in between never leaves a folder that counts as installed.
     const staging = lpipsStagingOf(d.dir)
     await fs.rm(staging, { recursive: true, force: true })
     await fs.mkdir(win32.dirname(staging), { recursive: true })
-    // pip may reach the network here (the app's Python environment otherwise forbids it).
-    const pipEnv = pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', PIP_NO_INDEX: undefined })
-    const pip = await run(
-      python,
-      ['-m', 'pip', 'install', '--target', staging, '--no-deps', '--disable-pip-version-check', '--no-input', '--no-warn-script-location', 'lpips'],
-      pipEnv,
-      PIP_TIMEOUT_MS
-    )
-    log(`pip: exit ${pip.code}\n${tail(pip.output, 40)}`)
-    if (pip.code !== 0 || !lpipsInstalledIn(staging)) {
-      await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined)
-      const why = pip.code === 0 ? 'pip finished without installing the package' : tail(pip.output, 3) || `exit code ${pip.code ?? 'none'}`
-      return this.fail(`pip could not install LPIPS: ${why}`, pip.output)
+    const dropStaging = (): Promise<void> => fs.rm(staging, { recursive: true, force: true }).catch(() => undefined)
+    let pipOutput = ''
+    try {
+      // pip may reach the network here (the app's Python environment otherwise forbids it). No PIP_* setting or user base
+      // of the user's environment reaches it: a PIP_TARGET or PIP_USER there would install somewhere else.
+      const pipEnv = pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', PIP_NO_INDEX: undefined }, withoutPipSettings())
+      const pip = await run(
+        python,
+        ['-m', 'pip', 'install', '--target', staging, '--no-deps', '--disable-pip-version-check', '--no-input', '--no-warn-script-location', 'lpips'],
+        pipEnv,
+        PIP_TIMEOUT_MS,
+        signal
+      )
+      pipOutput = pip.output
+      log(`pip: exit ${pip.code}\n${tail(pip.output, 40)}`)
+      if (signal.aborted) {
+        await dropStaging()
+        return stopped()
+      }
+      if (pip.code !== 0 || !lpipsInstalledIn(staging)) {
+        await dropStaging()
+        const why = pip.code === 0 ? 'pip finished without installing the package' : tail(pip.output, 3) || `exit code ${pip.code ?? 'none'}`
+        return this.fail(`pip could not install LPIPS: ${why}`, pip.output)
+      }
+
+      // 3. The package must import with ComfyUI's Python and the staging folder at the end of PYTHONPATH.
+      const importEnv = pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', PYTHONPATH: withLpipsPath(process.env.PYTHONPATH, staging) })
+      const imported = await run(python, ['-c', 'import lpips'], importEnv, CHECK_TIMEOUT_MS, signal)
+      log(`import: exit ${imported.code}\n${tail(imported.output)}`)
+      if (signal.aborted) {
+        await dropStaging()
+        return stopped()
+      }
+      if (imported.code !== 0) {
+        await dropStaging()
+        return this.fail(`LPIPS was installed but could not be imported, so it was removed again: ${tail(imported.output, 3) || `exit code ${imported.code ?? 'none'}`}`, imported.output)
+      }
+    } catch (e) {
+      // A crash in a step above: only the staging folder exists, and it goes.
+      await dropStaging()
+      throw e
     }
-    // A folder left by an earlier half-made install (no package inside) is the app's own and is replaced.
+    // Checked: the staging folder takes the place of the final one. A folder left by an earlier half-made install (no
+    // package inside) is the app's own and is replaced.
     await fs.rm(d.dir, { recursive: true, force: true })
     await renameWithRetry(staging, d.dir)
-
-    // 3. The package must import with ComfyUI's Python and the new folder at the end of PYTHONPATH.
-    const importEnv = pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', PYTHONPATH: withLpipsPath(process.env.PYTHONPATH, d.dir) })
-    const imported = await run(python, ['-c', 'import lpips'], importEnv, CHECK_TIMEOUT_MS)
-    log(`import: exit ${imported.code}\n${tail(imported.output)}`)
-    if (imported.code !== 0) {
-      await fs.rm(d.dir, { recursive: true, force: true }).catch(() => undefined)
-      return this.fail(`LPIPS was installed but could not be imported, so it was removed again: ${tail(imported.output, 3) || `exit code ${imported.code ?? 'none'}`}`, imported.output)
-    }
     return {
       ok: true,
       message: 'LPIPS is installed. Its weights (AlexNet, about 233 MB) are downloaded the first time scores are made with it. Score again to add LPIPS.',
       missing: [],
-      output: tail(pip.output, 12)
+      output: tail(pipOutput, 12)
     }
   }
 }

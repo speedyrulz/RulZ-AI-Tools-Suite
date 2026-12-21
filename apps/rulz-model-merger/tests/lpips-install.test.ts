@@ -1,12 +1,12 @@
 // The LPIPS install (lpips/lpips.ts) with a fake runner: nothing is installed and no Python is started. Also what the
 // scoring script gets to see of the lpips folder (PYTHONPATH, at the end) and the bundled engine folder.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { buildScoreSpec } from '../src/main/grid/scoreScripts'
-import { LpipsService, lpipsDirOf, lpipsInstalledIn, lpipsStagingOf, withLpipsPath, type LpipsRunner, type RunResult } from '../src/main/lpips/lpips'
+import { LpipsService, lpipsDirOf, lpipsInstalledIn, lpipsStagingOf, withLpipsPath, withoutPipSettings, type LpipsRunner, type RunResult } from '../src/main/lpips/lpips'
 
 let root: string
 let dir: string
@@ -14,7 +14,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'rulz-lpips-'))
   dir = join(root, 'python-libs', 'lpips')
 })
-afterEach(() => rmSync(root, { recursive: true, force: true }))
+afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
 const settings = { ...DEFAULT_SETTINGS.ownServer, comfyDir: 'C:\\Comfy' }
 const PYTHON = 'C:\\Comfy\\venv\\Scripts\\python.exe'
@@ -89,9 +89,9 @@ describe('install', () => {
     expect(Object.keys(pip.env).filter((k) => k.toLowerCase() === 'pip_no_index')).toEqual([])
     expect(f.calls[0].env.PIP_NO_INDEX).toBe('1')
     for (const c of f.calls) expect(c.env.CUDA_VISIBLE_DEVICES).toBe('-1')
-    // the import is tried with the folder at the end of PYTHONPATH
+    // the import is tried with the folder pip built (staging) at the end of PYTHONPATH, before it takes the place of the final one
     expect(f.calls[2].args).toEqual(['-c', 'import lpips'])
-    expect(f.calls[2].env.PYTHONPATH?.endsWith(dir)).toBe(true)
+    expect(f.calls[2].env.PYTHONPATH?.endsWith(lpipsStagingOf(dir))).toBe(true)
   })
 
   it('says which of torchvision, scipy and tqdm are missing, and installs nothing', async () => {
@@ -197,5 +197,150 @@ describe('what the scoring script gets', () => {
     expect(spec).toMatchObject({ python: PYTHON, args: ['D:\\j\\score_images.py', 'D:\\j\\job.json', 'C:\\Comfy'], cwd: 'D:\\j' })
     expect(spec.env).toMatchObject({ CUDA_VISIBLE_DEVICES: '-1', PYTHONDONTWRITEBYTECODE: '1', PIP_NO_INDEX: '1' })
     expect(win32.isAbsolute(spec.python)).toBe(true)
+  })
+})
+
+describe('review fixes: the check comes before the folder is put in place', () => {
+  it('imports from the staging folder first; the final folder does not exist while the check runs, and only then replaces a half-made one', async () => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'half-made.txt'), 'x')
+    const seen: Array<{ dirExists: boolean; stagingHasPackage: boolean; pythonPath: string | undefined }> = []
+    const inner = fake()
+    const run: LpipsRunner = async (python, args, env, ms, signal) => {
+      if (args[0] === '-c' && args[1] === 'import lpips') {
+        seen.push({ dirExists: lpipsInstalledIn(dir), stagingHasPackage: lpipsInstalledIn(lpipsStagingOf(dir)), pythonPath: env.PYTHONPATH })
+      }
+      return inner.run(python, args, env, ms, signal)
+    }
+    const r = await service(run).install()
+    expect(r.ok).toBe(true)
+    expect(seen).toEqual([{ dirExists: false, stagingHasPackage: true, pythonPath: expect.stringMatching(/\.installing$/) }])
+    expect(lpipsInstalledIn(dir)).toBe(true)
+    expect(existsSync(join(dir, 'half-made.txt'))).toBe(false)
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+  })
+
+  it('a package that does not import never becomes the installed folder, and an earlier half-made folder is left alone', async () => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'half-made.txt'), 'x')
+    const r = await service(fake({ importCode: 1 }).run).install()
+    expect(r.ok).toBe(false)
+    expect(lpipsInstalledIn(dir)).toBe(false)
+    expect(existsSync(join(dir, 'half-made.txt'))).toBe(true)
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+  })
+
+  it('a crash in the middle of the check (the runner throws) leaves no folder that counts as installed and no staging folder', async () => {
+    const inner = fake()
+    const run: LpipsRunner = async (python, args, env, ms, signal) => {
+      if (args[0] === '-c' && args[1] === 'import lpips') throw new Error('the process host crashed')
+      return inner.run(python, args, env, ms, signal)
+    }
+    const svc = service(run)
+    const r = await svc.install()
+    expect(r).toMatchObject({ ok: false })
+    expect(r.message).toContain('the process host crashed')
+    expect(lpipsInstalledIn(dir)).toBe(false)
+    expect(existsSync(dir)).toBe(false)
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+    expect(svc.status()).toEqual({ installed: false, busy: false })
+  })
+})
+
+describe('review fixes: the environment of the pip call', () => {
+  it('withoutPipSettings drops every PIP_* variable (any case) and PYTHONUSERBASE, and nothing else', () => {
+    const env = withoutPipSettings({ PIP_TARGET: 'C:\\x', pip_index_url: 'http://evil', Pip_User: '1', PYTHONUSERBASE: 'C:\\u', pythonuserbase: 'C:\\v', PATH: 'C:\\p', PYTHONPATH: 'C:\\q', PIPELINE: 'keep' })
+    expect(env).toEqual({ PATH: 'C:\\p', PYTHONPATH: 'C:\\q', PIPELINE: 'keep' })
+  })
+
+  it('pip gets none of the inherited PIP_* settings or the user base; the check and the import keep their environment', async () => {
+    vi.stubEnv('PIP_TARGET', 'C:\\somewhere-else')
+    vi.stubEnv('PIP_USER', '1')
+    vi.stubEnv('PIP_INDEX_URL', 'http://example.invalid/simple')
+    vi.stubEnv('PYTHONUSERBASE', 'C:\\userbase')
+    try {
+      const f = fake()
+      expect((await service(f.run).install()).ok).toBe(true)
+      const pip = f.calls[1].env
+      const names = Object.keys(pip).map((k) => k.toUpperCase())
+      expect(names.filter((k) => k.startsWith('PIP_') || k === 'PYTHONUSERBASE')).toEqual([])
+      expect(pip.CUDA_VISIBLE_DEVICES).toBe('-1')
+      expect(pip.PYTHONUTF8).toBe('1')
+      // the other two steps are not pip: they get the app's own base environment (PIP_NO_INDEX) as before
+      expect(f.calls[0].env.PIP_NO_INDEX).toBe('1')
+      expect(f.calls[2].env.PIP_NO_INDEX).toBe('1')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
+describe('review fixes: stopping an install when the app quits', () => {
+  /** A runner whose pip call waits until it is stopped, like a real pip being ended through its host. */
+  function hanging(): { run: LpipsRunner; calls: string[]; pipStarted: Promise<void>; pipSignal: () => AbortSignal | undefined } {
+    const calls: string[] = []
+    let signal: AbortSignal | undefined
+    let started!: () => void
+    const pipStarted = new Promise<void>((r) => (started = r))
+    const inner = fake()
+    const run: LpipsRunner = async (python, args, env, ms, sig) => {
+      if (args[0] !== '-m') {
+        calls.push(args[1] === 'import lpips' ? 'import' : 'check')
+        return inner.run(python, args, env, ms, sig)
+      }
+      calls.push('pip')
+      // the staging folder pip is working in
+      const target = args[args.indexOf('--target') + 1]
+      mkdirSync(join(target, 'lpips'), { recursive: true })
+      writeFileSync(join(target, 'lpips', '__init__.py'), '')
+      signal = sig
+      started()
+      await new Promise<void>((resolve) => sig?.addEventListener('abort', () => resolve(), { once: true }))
+      return { code: null, output: 'stopped' }
+    }
+    return { run, calls, pipStarted, pipSignal: () => signal }
+  }
+
+  it('dispose stops a running install through the runner, removes its staging folder and puts nothing in place', async () => {
+    const h = hanging()
+    const svc = service(h.run)
+    const install = svc.install()
+    await h.pipStarted
+    expect(svc.status().busy).toBe(true)
+    expect(h.pipSignal()?.aborted).toBe(false)
+    await svc.dispose()
+    expect(h.pipSignal()?.aborted).toBe(true)
+    const r = await install
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('app is closing')
+    expect(h.calls).toEqual(['check', 'pip'])
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+    expect(existsSync(dir)).toBe(false)
+    expect(svc.status()).toEqual({ installed: false, busy: false })
+  })
+
+  it('after dispose no install starts, and dispose with nothing running returns at once', async () => {
+    const f = fake()
+    const svc = service(f.run)
+    await svc.dispose()
+    const r = await svc.install()
+    expect(r).toMatchObject({ ok: false, message: 'The app is closing.' })
+    expect(f.calls).toEqual([])
+  })
+
+  it('dispose does not wait for ever for a runner that never ends', async () => {
+    const svc = service(() => new Promise<RunResult>(() => undefined), { disposeWaitMs: 30 })
+    void svc.install()
+    await new Promise((r) => setTimeout(r, 5))
+    const t = Date.now()
+    await svc.dispose()
+    expect(Date.now() - t).toBeLessThan(2000)
+  })
+
+  it('the quit order in index.ts stops LPIPS together with the other services', () => {
+    const src = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    const quit = src.slice(src.indexOf("app.on('before-quit'"))
+    const all = quit.slice(quit.indexOf('Promise.all(['), quit.indexOf(']', quit.indexOf('Promise.all([')))
+    for (const s of ['ownServer', 'quant', 'loraMerge', 'extract', 'diff', 'scores', 'lpips']) expect(all).toContain(`${s}.dispose()`)
   })
 })

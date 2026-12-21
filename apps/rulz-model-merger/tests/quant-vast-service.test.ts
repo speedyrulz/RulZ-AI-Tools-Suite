@@ -1368,7 +1368,7 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
         return { store: new KeyStore(join(root, 'userData'), fakeEncryption(), { home, env }), home }
       })
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   }
   const tokenFile = (home: string, text: string): void => {

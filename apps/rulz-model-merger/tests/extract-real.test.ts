@@ -58,7 +58,7 @@ describe.runIf(real)('the real scripts on two tiny models', () => {
     })
     if (made.status !== 0) throw new Error(`the tiny models could not be made: ${made.stderr}`)
   }, 180_000)
-  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
   it('extracts a LoRA: the script runs, the file is read back and moved into loras\\extracted', async () => {
     const svc = new ExtractService({ settings, appVersion: 'test', helpersDir: HELPERS, progressMs: 0 })

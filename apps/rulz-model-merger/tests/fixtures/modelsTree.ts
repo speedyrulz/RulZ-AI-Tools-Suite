@@ -37,6 +37,6 @@ export function makeModelsTree(files: string[] = []): ModelsTree {
     base,
     staging: win32.join(base, 'lora-merge'),
     settings: { ...DEFAULT_SETTINGS.ownServer, comfyDir: comfy, modelsDir: models, baseDir: base },
-    cleanup: () => rmSync(dir, { recursive: true, force: true })
+    cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }

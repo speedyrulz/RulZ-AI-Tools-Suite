@@ -437,6 +437,8 @@ async function main(): Promise<void> {
   await settings.load()
   const migrated = settings.migratedBackup()
   if (migrated) console.log(`Settings from the WSL version were reset to Windows paths; the old file is kept as ${migrated}.`)
+  const newerSettings = settings.newerVersionNotice()
+  if (newerSettings) console.warn(newerSettings)
   applyTheme(settings.get().theme)
 
   ownServer = new OwnServer({
@@ -678,7 +680,8 @@ async function main(): Promise<void> {
     // A merge or sweep whose checks are still running must not reach a server after this either.
     mergeRunner.close()
     grids.close()
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), diff.dispose(), scores.dispose()])
+    // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
+    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()])
       .catch(() => undefined)
       .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved]))
       .catch(() => undefined)
