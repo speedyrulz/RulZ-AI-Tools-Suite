@@ -934,10 +934,20 @@ describe('runPythonProbe', () => {
   })
 
   it('leaves nothing hanging when the program rejects the probe at once', async () => {
-    const r = await runPythonProbe(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), 300)
-    expect(r).toBeNull()
-    // On a busy runner ping may not have exited within the 300 ms; its tree is then ended, which can take KILL_BUDGET_MS.
-  }, KILL_BUDGET_MS)
+    // The probe's timer is a fake one that never runs out, so only the program's own exit can settle the probe: with a
+    // real 300 ms timer a slow start of PING.EXE on a busy CI runner let the timer win, and the test then waited on a
+    // real kill instead (2026-12-21). The kill must not be asked for, and the probe's timer must be cleared.
+    const kill = vi.fn(async () => true)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const r = await runPythonProbe(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), 300, undefined, kill)
+      expect(r).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(kill).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('waits for the kill: the probe is stuck when the tree could not be ended, whatever the child does', async () => {
     const ping = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE')
