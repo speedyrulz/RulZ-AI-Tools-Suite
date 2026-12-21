@@ -8,8 +8,9 @@
 // its `<stem>.safetensors.recipe.json`, and only once the engine's process tree has ended; it never touches the models folder except for the move. It never
 // talks to a ComfyUI server.
 //
-// Measuring and verifying still use the WSL path (the `wsl` dependency, the bash builders of measure.ts / verify.ts)
-// until they are ported. vast.ai rentals are refused in this release (QUANT_VAST_UNAVAILABLE).
+// Measuring and verifying run through the same layer, on the CPU or on a chosen GPU (checked by name and UUID; never the
+// card the ComfyUI server on port 8188 uses). Only the vast.ai code still uses the WSL path (the `wsl` dependency, the
+// bash builders); rentals are refused in this release (QUANT_VAST_UNAVAILABLE).
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'

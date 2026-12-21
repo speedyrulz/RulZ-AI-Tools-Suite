@@ -24,7 +24,7 @@ function versions(p: QuantProbe): string {
     .join(', ')
 }
 
-/** Adds the lpips package to the ComfyUI Python, only when the user asks. Shown while lpips is missing. */
+/** Adds the lpips package to a folder of this app, only when the user asks. Shown while lpips is missing. */
 function LpipsInstall() {
   const lpips = useQuant((s) => s.lpips)
   const installing = useQuant((s) => s.lpipsInstalling)
@@ -51,7 +51,7 @@ function LpipsInstall() {
           <span className="min-w-0 flex-1 text-xs text-faint">
             {busy && !installing
               ? 'A quantize, measure or verify run is going. Install lpips when it ends.'
-              : 'Adds the lpips package to a folder of this app so verify can score LPIPS. Needs the internet once.'}
+              : 'Adds the lpips package to a folder of this app so verify can score LPIPS. Needs the internet; the first score also downloads its weights (about 233 MB).'}
           </span>
         </div>
       )}
