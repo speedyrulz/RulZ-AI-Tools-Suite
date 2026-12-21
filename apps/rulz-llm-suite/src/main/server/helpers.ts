@@ -69,6 +69,17 @@ export interface UsageInfo {
   promptTokens?: number
   completionTokens?: number
   tokensPerSecond?: number
+  /** Prompt tokens taken from the server's cache (timings.cache_n), part of promptTokens. */
+  cachedTokens?: number
+  /** Drafted and accepted tokens of a request that drafted (timings.draft_n / draft_n_accepted; llama-server and NInfer). */
+  draftTokens?: number
+  draftAccepted?: number
+}
+
+/** A model server's request id as the log keeps it: one printable header value, at most 200 characters. */
+export function requestIdOf(v: string | string[] | undefined): string | undefined {
+  const id = (Array.isArray(v) ? v[0] : v)?.trim()
+  return id && id.length <= 200 && /^[\x21-\x7e]+$/.test(id) ? id : undefined
 }
 
 /** Non-streamed bodies are kept up to this size to read usage and error messages from. */
@@ -78,13 +89,15 @@ const MAX_SSE_LINE_CHARS = 8 * 1024 * 1024
 
 type UsageFields = { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number }
 
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+
 function applyUsage(out: UsageInfo, j: unknown): void {
   const o = j as {
     usage?: UsageFields
     // Responses API `response.completed` and Anthropic `message_start` nest it one level down.
     response?: { usage?: UsageFields }
     message?: { usage?: UsageFields }
-    timings?: { prompt_n?: number; predicted_n?: number; predicted_per_second?: number; cache_n?: number }
+    timings?: { prompt_n?: number; predicted_n?: number; predicted_per_second?: number; cache_n?: number; draft_n?: number; draft_n_accepted?: number }
   }
   if (!o || typeof o !== 'object') return
   for (const u of [o.response?.usage, o.message?.usage, o.usage]) {
@@ -93,9 +106,15 @@ function applyUsage(out: UsageInfo, j: unknown): void {
     out.completionTokens = u.completion_tokens ?? u.output_tokens ?? out.completionTokens
   }
   if (o.timings) {
-    if (o.timings.prompt_n !== undefined) out.promptTokens = o.timings.prompt_n + (o.timings.cache_n ?? 0)
+    if (o.timings.prompt_n !== undefined) out.promptTokens = o.timings.prompt_n + (count(o.timings.cache_n) ? o.timings.cache_n : 0)
     if (o.timings.predicted_n !== undefined) out.completionTokens = o.timings.predicted_n
     if (o.timings.predicted_per_second !== undefined) out.tokensPerSecond = o.timings.predicted_per_second
+    if (count(o.timings.cache_n)) out.cachedTokens = o.timings.cache_n
+    // Both servers leave the draft counts out when the request drafted nothing.
+    if (count(o.timings.draft_n) && o.timings.draft_n > 0 && count(o.timings.draft_n_accepted)) {
+      out.draftTokens = o.timings.draft_n
+      out.draftAccepted = Math.min(o.timings.draft_n_accepted, o.timings.draft_n)
+    }
   }
 }
 

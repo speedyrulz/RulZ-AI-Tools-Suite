@@ -29,6 +29,7 @@ import {
   pickModel,
   publicModelId,
   remoteLoadView,
+  requestIdOf,
   resolveModel,
   type RemoteLoadPatch,
   SAMPLING_PATHS,
@@ -1008,6 +1009,8 @@ export class ApiServer {
           // Which model answered, and whether that is a rented computer (the caller may not want its text to go there).
           if (publicId) out['x-rulz-model'] = headerSafe(publicId)
           if (inst.host) out['x-rulz-rental'] = '1'
+          const upstreamId = requestIdOf(ures.headers['x-request-id'])
+          if (upstreamId) entry.upstreamRequestId = upstreamId
           res.writeHead(ures.statusCode ?? 502, out)
           // What the model server sent decides how usage is read: an error to a streamed request is plain JSON.
           const sse = /text\/event-stream/i.test(String(ures.headers['content-type'] ?? ''))

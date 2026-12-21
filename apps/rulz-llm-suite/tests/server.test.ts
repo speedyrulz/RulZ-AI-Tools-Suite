@@ -5,7 +5,7 @@ import { ApiServer } from '../src/main/server/apiServer'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import http from 'node:http'
 import { parseLoadConfig } from '../src/main/settings/schema'
-import { applyRemoteLoadPatch, authorized, overrideSampling, draftChoices, draftFileFromRemote, hoistSystemMessages, parseRemoteLoadPatch, parseUsage, pickModel, publicModelId, remoteLoadView, resolveModel, UsageReader } from '../src/main/server/helpers'
+import { applyRemoteLoadPatch, authorized, overrideSampling, draftChoices, draftFileFromRemote, hoistSystemMessages, requestIdOf, parseRemoteLoadPatch, parseUsage, pickModel, publicModelId, remoteLoadView, resolveModel, UsageReader } from '../src/main/server/helpers'
 
 /** A port the OS says is free right now (random ones sometimes clash with something already listening). */
 const freePort = async (): Promise<number> => {
@@ -89,7 +89,18 @@ describe('parseUsage', () => {
   })
   it('reads the last data chunk of a stream, ignoring a cut-off first line', () => {
     const tail = 'oken":"x"}]}\ndata: {"choices":[],"timings":{"prompt_n":7,"cache_n":1,"predicted_n":20,"predicted_per_second":30}}\n\ndata: [DONE]\n'
-    expect(parseUsage(tail, true)).toEqual({ promptTokens: 8, completionTokens: 20, tokensPerSecond: 30 })
+    expect(parseUsage(tail, true)).toEqual({ promptTokens: 8, completionTokens: 20, tokensPerSecond: 30, cachedTokens: 1 })
+  })
+
+  it('reads the cache and draft counts of llama-server and NInfer timings', () => {
+    // NInfer's final chunk (src/serve/openai_chat_response.cpp): llama-server's names, the draft counts only when it drafted.
+    const ninfer = 'data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30},"timings":{"cache_n":80,"prompt_n":40,"prompt_ms":12.5,"predicted_n":30,"predicted_ms":60,"predicted_per_second":483.3,"draft_n":24,"draft_n_accepted":18}}\n\n'
+    expect(parseUsage(ninfer, true)).toEqual({ promptTokens: 120, completionTokens: 30, tokensPerSecond: 483.3, cachedTokens: 80, draftTokens: 24, draftAccepted: 18 })
+    // No draft counts when nothing was drafted; nonsense counts are not kept.
+    expect(parseUsage('{"timings":{"prompt_n":5,"cache_n":0,"predicted_n":2}}', false)).toEqual({ promptTokens: 5, completionTokens: 2, cachedTokens: 0 })
+    expect(parseUsage('{"timings":{"prompt_n":5,"predicted_n":2,"draft_n":0,"draft_n_accepted":0}}', false)).toEqual({ promptTokens: 5, completionTokens: 2 })
+    expect(parseUsage('{"timings":{"prompt_n":5,"predicted_n":2,"draft_n":4,"draft_n_accepted":9}}', false)).toMatchObject({ draftTokens: 4, draftAccepted: 4 })
+    expect(parseUsage('{"timings":{"prompt_n":5,"predicted_n":2,"cache_n":-1,"draft_n":4,"draft_n_accepted":"x"}}', false)).toEqual({ promptTokens: 5, completionTokens: 2 })
   })
 
   it('reads a streamed Responses API response.completed event', () => {
@@ -642,5 +653,17 @@ describe('API server requests and model lifetimes', () => {
     await internals.unloadIdle()
     expect(unloaded).toEqual(['i1'])
     expect(server.getStatus().jitInstances).toEqual([])
+  })
+})
+
+describe('requestIdOf', () => {
+  it('keeps one printable id and drops anything else', () => {
+    expect(requestIdOf('req_abc123')).toBe('req_abc123')
+    expect(requestIdOf(['req_1', 'req_2'])).toBe('req_1')
+    expect(requestIdOf(' req_x ')).toBe('req_x')
+    expect(requestIdOf(undefined)).toBeUndefined()
+    expect(requestIdOf('')).toBeUndefined()
+    expect(requestIdOf('a b')).toBeUndefined()
+    expect(requestIdOf('x'.repeat(201))).toBeUndefined()
   })
 })

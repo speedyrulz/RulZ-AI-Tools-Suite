@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6). Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are being built (section 5.7). Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -371,7 +371,7 @@ Read against NInfer's source at the pinned commit, then run on a rental (5.6).
   20.2 GiB for Qwen4); with 512 MiB headroom it is checked against the free memory of GPU 0 (NInfer uses one GPU).
   Refused on an attached instance, a warning on an app rental, as for llama-server models.
 - **Not done:** the cloud gateway row of 3.5 (it serves OpenRouter models only, never a rental); the token capacity
-  from NInfer's log is shown in the log as it is, not kept per model and GPU; the 3.7 items.
+  from NInfer's log is shown in the log as it is, not kept per model and GPU; the 3.7 items (section 5.7).
 - Tests: `tests/remote-ninfer-api.test.ts`, the NInfer parts of `tests/instances-remote.test.ts`,
   `tests/request-fixes.test.ts` and `tests/remote-server.test.ts`.
 
@@ -405,6 +405,18 @@ ran the chat window's path through `ChatService.start`:
 | top_k -1, temperature 2.5, top_p 1.5, min_p -0.2, presence 3, an avoided word, 5 stop strings, token probabilities | Accepted after fitting; the answer streamed, without token probabilities, and the avoided word was not avoided (as documented) |
 
 Everything else in the table above gave the same answers. Cost: two rentals of about 6 minutes each, about $0.16.
+
+### 5.7 The 3.7 extras (0.93.0)
+
+- **Rental card:** a loaded NInfer model's row reads `/metrics` every 5 s while the card is shown
+  (`instances:ninferStats`, `NinferApi.stats`, `parseNinferMetrics`) and shows the share of drafted tokens accepted
+  (`ninfer_spec_decode_accepted_tokens_total / ninfer_spec_decode_draft_tokens_total`) and of prompt tokens reused
+  from the prefix cache (`ninfer_prompt_tokens_cached_total / ninfer_prompt_tokens_total`), since the model loaded.
+  NInfer always serves `/metrics`; no flag is needed.
+- **Request log:** NInfer's `timings` use llama-server's names, so prompt and completion tokens and speed were already
+  read. Now `cache_n`, `draft_n` and `draft_n_accepted` are kept too (for llama-server models that draft as well), and
+  the `x-request-id` NInfer sends on OpenAI paths is shown as the server's id.
+- **Not done:** the `ninfer-perplexity` button; it needs a rental to test, with the owner's go-ahead.
 
 ## 6. Risks
 
