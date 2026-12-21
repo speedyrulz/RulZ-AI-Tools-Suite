@@ -831,6 +831,8 @@ def build_optimizer(cfg: TrainConfig, params, pairs=None, ref_norms=None, scales
                   weight_decay=cfg.weight_decay, fused=False)
         if not on_a5:  # Automagic 3's sign history and trust region (Automagic 5 has neither)
             kw.update(polarity_history=cfg.automagic_polarity_history, clip_threshold=cfg.automagic_clip_threshold)
+        else:  # Automagic 5's stochastic rounding: its own stream from the run's seed, not the global one
+            kw.update(seed=int(cfg.seed))
         if name in KEEL:
             from .optimizers.keel import Keel3, Keel5
 
