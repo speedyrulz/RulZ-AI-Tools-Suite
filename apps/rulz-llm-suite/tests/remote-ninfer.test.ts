@@ -1,13 +1,14 @@
-// NInfer models on rentals, step 2 of docs/ninfer-rental-plan.md: definitions, file lists, offer searches, and that
-// llama-server is never handed a .ninfer file.
-import { mkdtempSync } from 'node:fs'
+// NInfer models on rentals (docs/ninfer-rental-plan.md): definitions, file lists and offer searches (step 2), the
+// ninfer-serve arguments and the pinned build (step 3), and that llama-server is never handed a .ninfer file.
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import { DEFAULT_OFFER_FILTER, engineOfSource, NINFER_ARTIFACTS, ninferArtifactOf, ninferSourceProblem, type RemoteModelDef } from '@shared/remote'
+import { DEFAULT_OFFER_FILTER, engineOfSource, NINFER_ARTIFACTS, NINFER_ENGINE, NINFER_TAG, ninferArtifactOf, ninferAssetName, ninferReleaseTag, ninferSourceProblem, type RemoteModelDef } from '@shared/remote'
 import { fileList, RemoteModelStore, toModelEntry, validateSource } from '../src/main/remote/models'
-import { buildRemoteArgs } from '../src/main/remote/remoteArgs'
+import { buildNinferArgs, buildRemoteArgs, NINFER_DEFAULT_CONTEXT } from '../src/main/remote/remoteArgs'
+import { TAG_RE } from '../src/main/remote/ssh'
 import { cleanOfferFilter, offerSearchBody } from '../src/main/remote/vastApi'
 import { defaultModelName, offerFilterForModel, validateRemoteSource } from '../src/renderer/src/lib/remote'
 
@@ -97,7 +98,7 @@ describe('a saved NInfer model', () => {
   it('is never started with llama-server', () => {
     const model = toModelEntry(defOf(ninfer(), 'ninfer'), () => undefined)
     expect(() => buildRemoteArgs({ model, config: DEFAULT_LOAD_CONFIG, port: 8080, alias: 'm', paths: { main: '/w/models/q4/qwen4_35b_a3b.ninfer', adapters: [] } })).toThrow(
-      /NInfer.*cannot load yet/
+      /runs on NInfer, not llama-server/
     )
   })
 })
@@ -140,5 +141,88 @@ describe('the add-model dialog', () => {
     expect(defaultModelName(ninfer(), [])).toBe(QWEN4.name)
     expect(validateRemoteSource(ninfer())).toBeNull()
     expect(validateRemoteSource(ninfer({ file: 'x.ninfer' }))).toMatch(/not supported yet/)
+  })
+})
+
+describe('the NInfer build', () => {
+  it('is the commit the CI workflow builds, under a folder name the scripts accept', () => {
+    const pin = JSON.parse(readFileSync(resolve(__dirname, '../resources/ninfer-engine.json'), 'utf8')) as { commit: string; target: string }
+    expect(NINFER_ENGINE.commit).toBe(pin.commit)
+    expect(NINFER_ENGINE.target).toBe(pin.target)
+    expect(NINFER_TAG).toBe(`n${pin.commit.slice(0, 12)}`)
+    expect(TAG_RE.test(NINFER_TAG)).toBe(true)
+    expect(TAG_RE.test('b12407')).toBe(true)
+    expect(TAG_RE.test('n06013e643f8')).toBe(false)
+    expect(TAG_RE.test('nXYZ013e643f84')).toBe(false)
+    // The names pack_ninfer.sh and ninfer-engine.yml give the release and its package.
+    expect(ninferReleaseTag()).toBe('ninfer-engine-06013e643f84')
+    expect(ninferAssetName()).toBe('ninfer-06013e643f84-linux-x64-rtx5090.tar.gz')
+  })
+})
+
+describe('ninfer-serve arguments', () => {
+  const model = toModelEntry(defOf(ninfer(), 'ninfer'), () => undefined)
+  const PATH = '/w/rulz-llm/models/q4/qwen4_35b_a3b.ninfer'
+  const args = (over: Partial<typeof DEFAULT_LOAD_CONFIG> = {}): string[] =>
+    buildNinferArgs({ model, config: { ...DEFAULT_LOAD_CONFIG, ...over }, port: '@RZ_PORT@', alias: 'qwen4', modelPath: PATH, artifact: QWEN4 })
+  const value = (a: string[], flag: string): string | undefined => (a.includes(flag) ? a[a.indexOf(flag) + 1] : undefined)
+
+  it('maps the load settings that have a NInfer counterpart, as Phase 0 ran it', () => {
+    const a = args({ contextLength: 65536, parallel: 4, cacheTypeK: 'q8_0', cacheTypeV: 'q8_0', useDraft: true, draftTokens: null, useMmproj: true })
+    expect(a[0]).toBe(PATH)
+    expect(value(a, '--host')).toBe('127.0.0.1')
+    expect(value(a, '--port')).toBe('@RZ_PORT@')
+    expect(value(a, '--model-id')).toBe('qwen4')
+    expect(value(a, '--max-context')).toBe('65536')
+    expect(value(a, '--max-concurrency')).toBe('4')
+    expect(value(a, '--kv-dtype')).toBe('fp8')
+    expect(value(a, '--prefill-chunk')).toBe('4096')
+    expect(a).toContain('--vision')
+    expect(value(a, '--spec')).toBe('dflash2')
+    expect(value(a, '--draft-tokens')).toBe('7')
+    expect(value(a, '--proposal-head')).toBe('full')
+    // Nothing of llama-server's.
+    for (const f of ['-c', '-ngl', '--n-gpu-layers', '-np', '-fa', '--flash-attn', '-ctk', '--mmproj', '--alias', '--threads', '--model']) expect(a, f).not.toContain(f)
+  })
+
+  it('fills in what the settings leave open and keeps within the model', () => {
+    expect(value(args({ contextLength: null }), '--max-context')).toBe(String(NINFER_DEFAULT_CONTEXT))
+    expect(value(args({ contextLength: 10_000_000 }), '--max-context')).toBe(String(QWEN4.maxContext))
+    expect(value(args({ parallel: 0 }), '--max-concurrency')).toBe('1')
+    expect(value(args({ cacheTypeK: 'f16', cacheTypeV: 'bf16' }), '--kv-dtype')).toBe('bf16')
+    expect(value(args({ draftTokens: 4 }), '--draft-tokens')).toBe('4')
+  })
+
+  it('turns vision, speculation and thinking off when the settings say so', () => {
+    const a = args({ useMmproj: false, useDraft: false, thinking: 'off', thinkingBudget: 512, seed: 7 })
+    expect(a).toContain('--no-vision')
+    expect(value(a, '--spec')).toBe('none')
+    expect(a).not.toContain('--draft-tokens')
+    expect(a).toContain('--no-thinking')
+    expect(a).not.toContain('--thinking-budget')
+    expect(value(a, '--seed')).toBe('7')
+    const on = args({ thinking: 'on', thinkingBudget: 512, seed: -1 })
+    expect(on).toContain('--thinking')
+    expect(value(on, '--thinking-budget')).toBe('512')
+    expect(on).not.toContain('--seed')
+  })
+
+  it('passes extra arguments through, after its own', () => {
+    const a = args({ extraArgs: '--memory-headroom 1GiB --no-prefix-reuse' })
+    expect(a.slice(-3)).toEqual(['--memory-headroom', '1GiB', '--no-prefix-reuse'])
+  })
+
+  it('refuses settings that would do something else on NInfer, with a sentence', () => {
+    expect(() => args({ adapters: [{ id: 'a', scale: 1 }] as never })).toThrow(/LoRA adapters/)
+    expect(() => args({ chatTemplateFile: 'C:\\t.jinja' })).toThrow(/chat template/)
+    expect(() => args({ overrideTensors: 'exps=CPU' })).toThrow(/tensor placement/)
+    expect(() => args({ cacheTypeK: 'q4_0', cacheTypeV: 'q4_0' })).toThrow(/no KV cache type for q4_0\/q4_0/)
+    expect(() => args({ cacheTypeK: 'q8_0', cacheTypeV: 'f16' })).toThrow(/KV cache/)
+    for (const bad of ['--port 9', '--host=0.0.0.0', '--model-id x', '--api-key k', '--config c.toml', '--chat-template t.jinja']) expect(() => args({ extraArgs: bad }), bad).toThrow()
+    expect(() => args({ extraArgs: '--ngram-table C:\\x.bin' })).toThrow(/path on this PC/)
+  })
+
+  it('ignores the GPU layout settings of llama.cpp instead of refusing a load over them', () => {
+    expect(() => args({ gpuLayers: 20, splitMode: 'custom', tensorSplit: '3,1', cpuMoe: 'all', flashAttention: 'off', batchSize: 512, useMmap: false, threads: 8 })).not.toThrow()
   })
 })

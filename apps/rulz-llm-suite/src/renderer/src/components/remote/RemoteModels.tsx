@@ -162,7 +162,8 @@ function ModelDefDialog({ def, onClose }: { def: RemoteModelDef | null; onClose:
             <p className="text-xs text-muted">
               Downloaded from {artifact.repo}. It runs on NInfer instead of llama.cpp: on one {artifact.gpuName} it read prompts 5 to 14 times faster and
               wrote about twice as fast in our test, with slightly lower quality (perplexity 2 to 4% higher). It needs a rental with one {artifact.gpuName} and a CUDA{' '}
-              {artifact.minCuda} driver. Setting it up on a rental works in this version; loading it comes in a later one.
+              {artifact.minCuda} driver. Of the load settings it uses context, parallel requests, KV cache (f16 or q8_0), vision and the draft; llama.cpp&apos;s GPU
+              layout settings do not apply, and LoRA adapters cannot be used.
             </p>
           </>
         ) : src.kind === 'local' ? (

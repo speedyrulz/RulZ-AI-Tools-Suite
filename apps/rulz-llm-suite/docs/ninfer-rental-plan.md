@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: being built, Qwen4-35B-A3B first. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3), not yet run on a rental. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -257,6 +257,56 @@ Multi-part artifacts and the 3.7 items come after.
 - Loading one is refused with a sentence before any ssh, and `buildRemoteArgs` refuses it too, so llama-server is never
   handed a `.ninfer` file. Step 3 replaces that refusal.
 - Tests: `tests/remote-ninfer.test.ts`.
+
+### 5.3 Step 3 as built
+
+- **The pin in code.** `NINFER_ENGINE` (`src/shared/remote.ts`) holds the commit and target of
+  `resources/ninfer-engine.json`; a test keeps the two equal. The engine folder on the instance is `engine/n<12 hex>`
+  (`NINFER_TAG`, `n06013e643f84`) beside llama.cpp's `engine/b<number>`; the scripts accept both forms of tag, the
+  settings' "llama.cpp build" field still only `b<number>`.
+- **Install.** `installEngine` with a NInfer tag asks GitHub for the release `ninfer-engine-<12 hex>` of this repository
+  and the sha256 digest of `ninfer-<12 hex>-linux-x64-rtx5090.tar.gz`, then runs `ninferInstallScript`: download (the same
+  resumed, retried, checked fetch as llama.cpp's), unpack, check that the image's glibc (`getconf GNU_LIBC_VERSION`) is at
+  least the manifest's `glibc_min` (exit 25 with a sentence that says to use an Ubuntu 24.04 image), move to
+  `engine/<tag>`, write `run-env` (`RZ_SERVER` = `bin/ninfer-serve`, `LD_LIBRARY_PATH` = the package's `lib`), run
+  `ninfer-serve --help`, log the GPU name and driver, write `.ok`. A tag of another NInfer commit is refused: one app
+  version installs one build. A release that is not published yet says so.
+- **Setup.** Setting up a NInfer model on a rental installs the NInfer build when the probe does not list it, with the
+  progress on the model's line; the rental's engine line stays about llama.cpp, which is not installed for it.
+- **Start.** `startRemote` uses the NInfer tag (not the rental's llama.cpp tag) for a NInfer model, so the engine check, the
+  run folder, `serverHash` and the start script all name the NInfer build. `buildNinferArgs`
+  (`src/main/remote/remoteArgs.ts`):
+
+  | Load setting | ninfer-serve |
+  | --- | --- |
+  | (always) | the model path first, `--host 127.0.0.1 --port <p> --model-id <alias> --prefill-chunk 4096` |
+  | context length | `--max-context`; empty = 131072 (Phase 0), never above the model's 262144 |
+  | parallel | `--max-concurrency` (at least 1) |
+  | KV cache K/V | f16/bf16/f32 both → `bf16`; q8_0 both → `fp8`; anything else is refused with a sentence |
+  | vision on | `--vision`, else `--no-vision` |
+  | draft on | `--spec <model's backend> --draft-tokens <setting or the model's 7> --proposal-head <model's>`; off → `--spec none` |
+  | thinking on/off, budget | `--thinking` / `--no-thinking`, `--thinking-budget` (not with thinking off) |
+  | seed | `--seed` when 0 or more |
+  | extra arguments | appended last; `--host`, `--port`, `--model-id`, `--api-key`, `--config`, `--chat-template`, `--request-log-jsonl` and paths on this PC are refused |
+
+  Refused with a sentence: LoRA adapters, a chat template file, tensor placement rules. Ignored without a word (no NInfer
+  counterpart; NInfer always runs the whole model on the one GPU and plans its own memory): GPU layers, split mode and
+  tensor split, CPU MoE, the MoE cache, flash attention, batch sizes, mmap/mlock, threads. The plan's `--memory-headroom 1GiB`
+  was left out: Phase 0 ran with NInfer's default.
+- **No GGUF estimate.** A NInfer load has no memory estimate (the estimator reads GGUF metadata): no preflight memory warning,
+  and the run's `expect` is unknown, so the watchdog skips its memory test for it. Its other foreign-process test needs no
+  change: `ninfer-serve` runs from `engine/<tag>/bin/`, under the engine folder, which is what "ours" means there, and the
+  supervisor and stop script end it with SIGTERM as they do llama-server (NInfer stops on SIGTERM once it serves; before
+  that, SIGTERM's default ends it).
+- **Ready and log.** NInfer binds its port first and listens only after the model is loaded and warmed up, so the
+  app's `/health` wait works unchanged (a 503 or no answer until then). The handle counts the load as done at
+  NInfer's `listening on http://...` line, never reads NInfer's log as llama.cpp's (no "this llama.cpp build does not support
+  the model type" message), and says `ninfer-serve` in its messages. `/props` does not exist there, so the context size and
+  vision flag stay unknown after a load until step 4.
+- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is), and everything of section 3.5.
+- Tests: `tests/remote-ninfer.test.ts` (arguments, the pin), `tests/remote-scripts.test.ts` (the install script in real bash:
+  install, glibc too old, no ninfer-serve, wrong digest), `tests/remote-server.test.ts` (start through the launcher, the
+  release lookup), `tests/remote-rentals.test.ts` (setup installs the NInfer build).
 
 ## 6. Risks
 
