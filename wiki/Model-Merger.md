@@ -8,7 +8,7 @@ It runs everything through ComfyUI on Windows: its own server on a GPU you pick,
 <details>
 <summary>Everything it does</summary>
 
-It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, shows where two models differ, quantizes
+It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, shows where two models differ, combines several fine-tunes with TIES or DARE, quantizes
 diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and
 checks the result against the original, renders sweeps of a merge or of several model files with your own ComfyUI
 workflow, compares them on a Results page, runs jobs one after another from a queue, and keeps a history.
@@ -245,6 +245,42 @@ in percent and the cosine similarity. Click a block to see its layers.
 - **Example** (CPU): two Qwen-Image 2.1 int8 models took about 4 minutes; 16 of their 32 transformer blocks differ.
 - **Left out:** a checkpoint's text encoder and VAE, and weights that only one of the models has.
 - **Not tested yet:** full checkpoints, fp8 and nvfp4 files, and images made with the suggested ratios.
+
+</details>
+
+## Combining fine-tunes (TIES and DARE)
+
+Merges two to five fine-tunes of one base model into one full model (0.28.0). It runs on the CPU and needs no server.
+
+<details>
+<summary>More details</summary>
+
+Open the **Merge** page and switch to **Combine fine-tunes**. Choose the base model (A) and two to five fine-tunes of it,
+choose **TIES** or **DARE**, read the check and press **Combine and save**.
+
+- **TIES** keeps the strongest part of each fine-tune's changes in every layer (**Keep**, 20% to start with), finds the
+  direction they add up to at every value, and averages the changes that point that way.
+- **DARE** drops a random share of each fine-tune's changes (**Drop**, 50% to start with), scales up the rest and adds them
+  all together. The same **Seed** gives the same file. Weights that total more than 1 can be too strong; the page warns.
+- **Weight** (up to 2) sets how strong each fine-tune's changes are.
+- **What you need:** the base model and unquantized fine-tunes (bf16, fp16 or fp32). Quantized and fp8 files are refused. The
+  check says what does not fit before anything runs.
+- **Layers that only one fine-tune changed** are taken whole, at its weight. Layers nobody changed stay the base model's.
+- **Checkpoints:** the text encoder can be combined too or kept from the base model. If a fine-tune's text encoder lacks a
+  layer, has another shape or stores a layer differently, the base model's whole text encoder is kept and the check says
+  why. The VAE is always the base model's.
+- **Layers with no numbers:** a fine-tune layer whose values are all NaN or infinity counts as no change for that fine-tune
+  (the result has the base model's values there for its share). The job and the `.recipe.json` say which file and layers. A
+  partly broken layer in any file, or a broken base layer, stops the run.
+- **Where it runs and what it needs:** on the CPU, in its own process, not in ComfyUI. The check shows the memory needed.
+- **Saving:** `models/diffusion_models/merged/` or `models/checkpoints/merged/`, with a `.recipe.json`. An existing file is
+  never overwritten: a taken name gets `-2`, `-3`... The app then reads the result back from the saved file (through
+  Windows' file cache), computes up to 16 layers again itself (4 more when a fine-tune had layers with no numbers) and compares them bit for bit; if one differs, the file is not
+  kept.
+- **No sweep before saving**, because ComfyUI has no node for these methods. Save a few versions and compare them on the
+  Sweep page with **Model file**.
+- **Not for LoRAs:** the result does not fit into a LoRA of a normal size.
+- **Not tested yet:** images made with a combined model.
 
 </details>
 
@@ -495,7 +531,7 @@ Runs merges, extracts, LoRA merges, quantize runs and sweeps one after another, 
 <details>
 <summary>More details</summary>
 
-**Add to queue** sits next to the start button of a merge, a bake, an extract, a LoRA merge, a quantize run, a mix build and a
+**Add to queue** sits next to the start button of a merge, a bake, an extract, a combine, a LoRA merge, a quantize run, a mix build and a
 sweep. The **Queue** page runs the added jobs one after another.
 
 - **You start it.** Adding a job does not start the queue, and neither does opening the app. Press **Start queue**; jobs added
@@ -559,7 +595,7 @@ Every merge, bake, quantize, measurement and sweep, newest first. Reopen or re-r
 <details>
 <summary>More details</summary>
 
-The **History** page lists every merge, bake, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes.
+The **History** page lists every merge, bake, combine, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes.
 Filter by kind or search by name.
 
 - **Reopen** fills the entry's page with its recipe; for a sweep it also sets the Merge page to the sweep's merge and
@@ -610,6 +646,10 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.28.0:** **Combine fine-tunes** on the Merge page merges two to five fine-tunes of one base model with TIES or DARE into
+  one full model, on the CPU in its own process. The app reads the saved file back and checks some layers again bit for bit.
+  Layers that hold no numbers in a fine-tune count as no change for it. Results go into `merged/` and never overwrite a
+  file. It works with the queue and History.
 - **0.27.0:** The app runs on plain Windows now: WSL is no longer needed. It starts ComfyUI from your Windows ComfyUI
   folder (default `C:\ai\ComfyUI`) with its venv Python, and the **WSL distro** setting is gone. Settings from an older
   version are converted once on the first start (the old file is kept as `settings.json.wsl.bak`); waiting queue jobs get

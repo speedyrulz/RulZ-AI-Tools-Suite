@@ -1,5 +1,6 @@
-// The job note for a merge, LoRA merge, extracted LoRA, quantize, measuring or verify run that reached a final status
+// The job note for a merge, LoRA merge, extracted LoRA, merge of fine-tunes, quantize, measuring or verify run that reached a final status
 // (docs/job-notes-contract.md). jobNoteFor() is the decision; finalNoter() adds "only the first final state".
+import type { CombineJob } from '@shared/combine'
 import type { ExtractJob } from '@shared/extract'
 import type { LoraMergeJob } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
@@ -10,19 +11,21 @@ export type FinalEntry =
   | { kind: 'merge'; job: MergeJob }
   | { kind: 'loraMerge'; job: LoraMergeJob }
   | { kind: 'extract'; job: ExtractJob }
+  | { kind: 'combine'; job: CombineJob }
   | { kind: 'quantize'; job: QuantJob }
   | { kind: 'quantMeasure'; job: QuantMeasureJob }
   | { kind: 'quantVerify'; job: QuantVerifyJob }
 
 const APP = 'model-merger'
 
-/** The name to show: the output name of a merge, bake, LoRA merge, extract or quantize; the model measured or verified. Never a
+/** The name to show: the output name of a merge, bake, LoRA merge, extract, combine or quantize; the model measured or verified. Never a
  *  prompt, a workflow path or an error (the writer also cuts any folder from it). */
 function titleOf(entry: FinalEntry): string {
   switch (entry.kind) {
     case 'merge':
     case 'loraMerge':
     case 'extract':
+    case 'combine':
     case 'quantize':
       return entry.job.recipe.outputName
     case 'quantMeasure':

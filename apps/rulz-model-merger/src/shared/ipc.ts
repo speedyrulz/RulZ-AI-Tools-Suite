@@ -18,6 +18,7 @@ import type {
   LoraRankTableProgress,
   LoraRankTableRequest
 } from './loraMerge'
+import type { CombineCheck, CombineInspectRequest, CombineJob, CombineRecipe } from './combine'
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
@@ -103,6 +104,15 @@ export interface IpcInvoke {
   'extract:cancel': (jobId: string) => ExtractJob
   /** Extracts of this session, newest first. */
   'extract:jobs': () => ExtractJob[]
+  /** Reads the headers of the base model and the fine-tunes and checks that they can be combined. Never loads weights. The
+   *  model names come from 'extract:models'. */
+  'combine:inspect': (req: CombineInspectRequest) => CombineCheck
+  /** Starts a TIES or DARE merge with ComfyUI's Python on Windows (CPU only). Rejects when the recipe is invalid, the check blocks, or a combine,
+   *  extract or comparison runs. */
+  'combine:start': (recipe: CombineRecipe) => CombineJob
+  'combine:cancel': (jobId: string) => CombineJob
+  /** Combines of this session, newest first. */
+  'combine:jobs': () => CombineJob[]
   /** Reads both models' headers and checks that they can be compared, and returns the kept result when it still fits the
    *  files as they are now. Never loads weights. */
   'diff:inspect': (req: DiffInspectRequest) => DiffInspection
@@ -136,7 +146,7 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'combine' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
   /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
   'quant:probe': () => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
@@ -269,6 +279,7 @@ export interface IpcEvents {
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
   'extract:job': ExtractJob
+  'combine:job': CombineJob
   'diff:job': DiffJob
   'grid:job': GridJob
   /** The state of the scoring or reference render changed. */

@@ -1,12 +1,13 @@
 // The job queue (0.25.0): jobs added with "Add to queue" run one after another, unattended, through the same service
 // methods as the start buttons. Shared by the main process and the renderer.
+import type { CombineRecipe } from './combine'
 import type { ExtractRecipe } from './extract'
 import type { GridRequest } from './grid'
 import type { LoraMergeRecipe } from './loraMerge'
 import type { MergeRecipe } from './merge'
 import type { QuantMixBuildRequest, QuickQuantRecipe } from './quant'
 
-export const QUEUE_KINDS = ['merge', 'loraMerge', 'extract', 'quantize', 'quantMix', 'grid'] as const
+export const QUEUE_KINDS = ['merge', 'loraMerge', 'extract', 'combine', 'quantize', 'quantMix', 'grid'] as const
 export type QueueKind = (typeof QUEUE_KINDS)[number]
 
 /** Most entries the queue holds (ended ones count until they are cleared). */
@@ -53,6 +54,7 @@ export type QueueEntry = QueueEntryBase &
     | { kind: 'merge'; recipe: MergeRecipe }
     | { kind: 'loraMerge'; recipe: LoraMergeRecipe }
     | { kind: 'extract'; recipe: ExtractRecipe }
+    | { kind: 'combine'; recipe: CombineRecipe }
     | { kind: 'quantize'; recipe: QuickQuantRecipe }
     | { kind: 'quantMix'; recipe: QuantMixBuildRequest }
     | { kind: 'grid'; recipe: GridRequest }
@@ -66,6 +68,7 @@ export type QueueAddRequest =
   | { kind: 'merge'; recipe: MergeRecipe }
   | { kind: 'loraMerge'; recipe: LoraMergeRecipe }
   | { kind: 'extract'; recipe: ExtractRecipe }
+  | { kind: 'combine'; recipe: CombineRecipe }
   | { kind: 'quantize'; recipe: QuickQuantRecipe }
   | { kind: 'quantMix'; recipe: QuantMixBuildRequest }
   | { kind: 'grid'; recipe: GridRequest }

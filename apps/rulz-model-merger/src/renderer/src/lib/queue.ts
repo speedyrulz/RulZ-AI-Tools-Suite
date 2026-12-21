@@ -3,6 +3,7 @@ import type { GridRequest } from '@shared/grid'
 import { QUEUE_MAX_ENTRIES, queueEntryEnded, type QueueEntry, type QueueKind, type QueueState, type QueueStatus } from '@shared/queue'
 import { entrySummary, mergeRecipeSummary } from './history'
 import { recipeSummary as loraRecipeSummary } from './loraMerge'
+import { combineRecipeSummary } from './combine'
 import { extractRecipeSummary } from './extract'
 import { quantRecipeSummary } from './quant'
 import type { StatusTone } from '../components/ui'
@@ -21,6 +22,7 @@ export const QUEUE_KIND_LABEL: Record<QueueKind | 'invalid', string> = {
   merge: 'Merge',
   loraMerge: 'LoRA merge',
   extract: 'Extract',
+  combine: 'Combine',
   quantize: 'Quantize',
   quantMix: 'Mix build',
   grid: 'Sweep',
@@ -70,6 +72,8 @@ export function queueEntrySummary(e: QueueEntry): string {
         return loraRecipeSummary(e.recipe)
       case 'extract':
         return extractRecipeSummary(e.recipe)
+      case 'combine':
+        return combineRecipeSummary(e.recipe)
       case 'quantize':
         return quantRecipeSummary(e.recipe)
       case 'quantMix':

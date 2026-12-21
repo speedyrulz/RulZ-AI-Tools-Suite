@@ -22,7 +22,7 @@ import { useExtract } from '../../stores/extract'
 import { CancelButton, Card, IconButton, StatusChip } from '../ui'
 
 /** Current time, ticking every second while `active`. */
-function useNow(active: boolean): number {
+export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!active) return
@@ -33,7 +33,7 @@ function useNow(active: boolean): number {
   return now
 }
 
-function copyText(text: string): void {
+export function copyText(text: string): void {
   navigator.clipboard.writeText(text).then(
     () => toast.success('Copied'),
     () => toast.error('Could not copy.')

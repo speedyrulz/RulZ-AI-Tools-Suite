@@ -54,6 +54,8 @@ export interface DiffServiceDeps {
   results: DiffResults
   /** True while an extract runs: a comparison does not start then. */
   otherRunning?: () => boolean
+  /** True while a merge of fine-tunes runs. */
+  combineRunning?: () => boolean
   /** How long each step of stopping the process waits before the next one: Ctrl+C, closing its job, taskkill (default 5 s). */
   killMs?: number
   /** How long app quit waits for a comparison that is being stopped (default 60 s). */
@@ -190,6 +192,7 @@ export class DiffService extends EventEmitter {
     if (this.disposed) throw new Error('The app is closing.')
     if (this.busy) throw new Error('A comparison is already running.')
     if (this.d.otherRunning?.()) throw new Error('An extract is running. Wait for it or cancel it.')
+    if (this.d.combineRunning?.()) throw new Error('A merge of fine-tunes is running. Wait for it or cancel it.')
     this.busy = true
     try {
       const s = this.d.settings()
