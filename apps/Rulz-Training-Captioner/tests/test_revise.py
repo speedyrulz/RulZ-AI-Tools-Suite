@@ -6,7 +6,9 @@ import pytest
 from captioner import backend
 from captioner.config import DEFAULT_SETTINGS
 
-from test_vast import FakeApi, FakeRemote, job_for, make_engine, results_for, start_engine  # noqa: E402
+# no_network (autouse) also clears the run records: the vast.ai run started below would otherwise make the next
+# test's window ask about it in a box nobody can answer
+from test_vast import FakeApi, FakeRemote, job_for, make_engine, no_network, results_for, start_engine  # noqa: E402,F401
 from test_window import _image  # noqa: E402
 
 
