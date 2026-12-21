@@ -18,7 +18,7 @@ describe('typed refusals the queue relies on', () => {
   })
 
   it('an extract and a comparison are refused while fine-tunes are merged', async () => {
-    const deps = { wsl: {} as never, settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', combineRunning: () => true }
+    const deps = { settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', helpersDir: 'C:\\h', combineRunning: () => true }
     const text = 'A merge of fine-tunes is running. Wait for it or cancel it.'
     const err = await new ExtractService(deps).start({ kind: 'checkpoint', a: 'a', b: 'b', rank: 4, outputName: 'o' }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(BusyError)

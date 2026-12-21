@@ -1,10 +1,9 @@
-import { execFileSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { combineMemoryProblem, DEFAULT_COMBINE_RECIPE, type CombineCheck, type CombineInspectRequest } from '@shared/combine'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { checkCombine, ramNeeded, type CombineSource } from '../src/main/combine/check'
 import { planCombine, type CombinePlan } from '../src/main/combine/plan'
-import { buildCombineScript, combineMetadata, parseCombineLine, parseSummary } from '../src/main/combine/scripts'
+import { buildCombineSpec, combineMetadata, parseCombineLine, parseSummary } from '../src/main/combine/scripts'
 import { describeModelFile } from '../src/main/merge/inspect'
 import type { SafetensorsHeader } from '../src/main/models/safetensors'
 
@@ -229,6 +228,29 @@ describe("the script's lines", () => {
     for (const bad of [null, {}, { ...ok, combined: 2 }, { ...ok, copied: 1 }, { ...ok, bytes: 0 }, { ...ok, kinds: 'c-sx' }, { ...ok, kinds: '' }]) expect(parseSummary(JSON.stringify(bad))).toBeNull()
   })
 
+  it('reads the layers of fine-tunes that hold no numbers, and refuses a list that is not one', () => {
+    const nonFinite = [
+      { tune: 1, layers: ['a.weight', 'b.weight'] },
+      { tune: 3, layers: ['c.weight'] }
+    ]
+    expect(parseSummary(JSON.stringify({ ...ok, nonFinite }))).toEqual({ ...ok, nonFinite })
+    expect(parseSummary(JSON.stringify({ ...ok, nonFinite: [] }))).toEqual({ ...ok, nonFinite: [] })
+    for (const bad of [
+      {},
+      [{ tune: 0, layers: ['a'] }],
+      [{ tune: 1.5, layers: ['a'] }],
+      [{ tune: 2, layers: ['a'] }, { tune: 1, layers: ['b'] }],
+      [{ tune: 1, layers: ['a'] }, { tune: 1, layers: ['b'] }],
+      [{ tune: 1, layers: [] }],
+      [{ tune: 1, layers: ['a', 'a'] }],
+      [{ tune: 1, layers: [''] }],
+      [{ tune: 1, layers: 'a' }],
+      [null]
+    ]) {
+      expect(parseSummary(JSON.stringify({ ...ok, nonFinite: bad }))).toBeNull()
+    }
+  })
+
   it("keeps the base model's metadata but not what is wrong for the result", () => {
     expect(combineMetadata({ format: 'pt', 'modelspec.title': 'T', 'modelspec.hash_sha256': 'h', sshs_model_hash: 'h', rulz_model_merger: 'old', recipe: 'old' }, 'new')).toEqual({
       format: 'pt',
@@ -237,11 +259,15 @@ describe("the script's lines", () => {
     })
   })
 
-  it('the start script is valid bash, without a GPU, niced, and quotes its paths', () => {
-    const s = buildCombineScript({ ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/j/Comfy UI' }, { jobDir: "/j/it's", scriptPath: "/j/it's/combine_models.py", jobPath: "/j/it's/job.json", memCapBytes: 2 * GIB })
-    expect(s).toContain('CUDA_VISIBLE_DEVICES=-1')
-    expect(s).toMatch(/nice -n ?\d+/)
-    expect(s).toContain('MemoryMax=2048M')
-    if (process.platform !== 'win32') execFileSync('bash', ['-n'], { input: s })
+  it("runs ComfyUI's Python on the CPU with a memory limit, in the job folder, with plain paths", () => {
+    const s = { ...DEFAULT_SETTINGS.ownServer, comfyDir: "C:\\Comfy UI's", python: 'venv\\Scripts\\python.exe' }
+    const t = buildCombineSpec(s, { jobDir: "D:\\it's\\job", scriptPath: "D:\\it's\\job\\combine_models.py", jobPath: "D:\\it's\\job\\job.json", memCapBytes: 2 * GIB }, { PATH: 'C:\\x', CUDA_VISIBLE_DEVICES: '0' })
+    expect(t.python).toBe("C:\\Comfy UI's\\venv\\Scripts\\python.exe")
+    expect(t.args).toEqual(["D:\\it's\\job\\combine_models.py", "D:\\it's\\job\\job.json", "C:\\Comfy UI's"])
+    expect(t.cwd).toBe("D:\\it's\\job")
+    expect(t.memLimitBytes).toBe(2 * GIB)
+    // No GPU (-1), nothing written into ComfyUI's folder.
+    expect(t.env).toMatchObject({ PATH: 'C:\\x', CUDA_VISIBLE_DEVICES: '-1', PYTHONDONTWRITEBYTECODE: '1' })
+    expect(JSON.stringify(t)).not.toMatch(/wsl|bash|nice/i)
   })
 })

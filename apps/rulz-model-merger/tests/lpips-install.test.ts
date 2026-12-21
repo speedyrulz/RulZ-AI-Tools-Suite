@@ -341,6 +341,6 @@ describe('review fixes: stopping an install when the app quits', () => {
     const src = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
     const quit = src.slice(src.indexOf("app.on('before-quit'"))
     const all = quit.slice(quit.indexOf('Promise.all(['), quit.indexOf(']', quit.indexOf('Promise.all([')))
-    for (const s of ['ownServer', 'quant', 'loraMerge', 'extract', 'diff', 'scores', 'lpips']) expect(all).toContain(`${s}.dispose()`)
+    for (const s of ['ownServer', 'quant', 'loraMerge', 'extract', 'combine', 'diff', 'scores', 'lpips']) expect(all).toContain(`${s}.dispose()`)
   })
 })

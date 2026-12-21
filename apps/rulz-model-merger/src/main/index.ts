@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import type { CombineJob } from '@shared/combine'
 import type { DiffJob } from '@shared/diffmap'
 import type { ExtractJob } from '@shared/extract'
 import type { GridJob } from '@shared/grid'
@@ -11,6 +12,8 @@ import type { MergeJob } from '@shared/merge'
 import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
+import { CombineService } from './combine/service'
+import combineWorkerPath from './combine/worker?modulePath'
 import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { normalizeServerUrl } from './comfy/parse'
 import { DiffService } from './diffmap/service'
@@ -69,6 +72,7 @@ let ownServer!: OwnServer
 let mergeRunner!: MergeRunner
 let loraMerge!: LoraMergeService
 let extract!: ExtractService
+let combine!: CombineService
 let diff!: DiffService
 let quant!: QuantService
 let grids!: GridService
@@ -208,7 +212,7 @@ async function importEnvKeys(path?: string): Promise<QuantKeysStatus> {
 /** What the queue needs from the app: what is busy, where jobs would go now, and /free for the own idle server. */
 function queueHost(): QueueHost {
   return {
-    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, diff, quant, grids, scores }),
+    busyWhat: () => heavyBusyWhat({ merge: mergeRunner, lora: loraMerge, extract, combine, diff, quant, grids, scores }),
     target: async () => {
       const c = await connectionStatus()
       if (!c.url || !c.reachable) return { ok: false, reason: c.error ?? 'No ComfyUI server is reachable. Start the own server or check the connection.' }
@@ -283,6 +287,10 @@ function registerIpc(): void {
   handle('extract:start', (recipe) => extract.start(recipe))
   handle('extract:cancel', (id) => extract.cancel(id))
   handle('extract:jobs', () => extract.jobs())
+  handle('combine:inspect', (req) => combine.inspect(req))
+  handle('combine:start', (recipe) => combine.start(recipe))
+  handle('combine:cancel', (id) => combine.cancel(id))
+  handle('combine:jobs', () => combine.jobs())
   handle('diff:inspect', (req) => diff.inspect(req))
   handle('diff:start', (recipe) => diff.start(recipe))
   handle('diff:cancel', (id) => diff.cancel(id))
@@ -369,8 +377,8 @@ function registerIpc(): void {
     return entries.sort((a, b) => b.job.createdAt - a.job.createdAt)
   })
   handle('history:remove', async (kind, id) => {
-    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'extract' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
-      throw new Error('Only merges, LoRA merges, extracted LoRAs, quantize runs, measurements and verifications can be removed here.')
+    if (kind !== 'merge' && kind !== 'loraMerge' && kind !== 'extract' && kind !== 'combine' && kind !== 'quantize' && kind !== 'quantMeasure' && kind !== 'quantVerify') {
+      throw new Error('Only merges, LoRA merges, extracted LoRAs, merges of fine-tunes, quantize runs, measurements and verifications can be removed here.')
     }
     if (typeof id !== 'string' || id === '') throw new Error('That entry is not known.')
     await history.remove(kind, id)
@@ -501,6 +509,7 @@ async function main(): Promise<void> {
       | { kind: 'merge'; job: MergeJob }
       | { kind: 'loraMerge'; job: LoraMergeJob }
       | { kind: 'extract'; job: ExtractJob }
+      | { kind: 'combine'; job: CombineJob }
       | { kind: 'quantize'; job: QuantJob }
       | { kind: 'quantMeasure'; job: QuantMeasureJob }
       | { kind: 'quantVerify'; job: QuantVerifyJob }
@@ -532,18 +541,37 @@ async function main(): Promise<void> {
   })
   loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
 
-  extract = new ExtractService({ settings: () => settings.get().ownServer, appVersion: app.getVersion(), helpersDir: helpersDir(), otherRunning: () => diff.isBusy })
+  // Extract, Compare models and Combine each read whole models on the CPU: only one of the three runs at a time.
+  extract = new ExtractService({
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    helpersDir: helpersDir(),
+    otherRunning: () => diff.isBusy,
+    combineRunning: () => combine.isBusy
+  })
   diff = new DiffService({
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
     helpersDir: helpersDir(),
     results: new DiffStore(join(app.getPath('userData'), 'diffs')),
-    otherRunning: () => extract.isBusy
+    otherRunning: () => extract.isBusy,
+    combineRunning: () => combine.isBusy
+  })
+  combine = new CombineService({
+    settings: () => settings.get().ownServer,
+    appVersion: app.getVersion(),
+    helpersDir: helpersDir(),
+    workerPath: combineWorkerPath,
+    otherRunning: () => (extract.isBusy ? 'An extract' : diff.isBusy ? 'A comparison' : null)
   })
   diff.on('job', (job: DiffJob) => broadcast('diff:job', job))
   extract.on('job', (job: ExtractJob) => {
     broadcast('extract:job', job)
     recordFinal({ kind: 'extract', job })
+  })
+  combine.on('job', (job: CombineJob) => {
+    broadcast('combine:job', job)
+    recordFinal({ kind: 'combine', job })
   })
 
   keyStore = new KeyStore(app.getPath('userData'), safeStorage)
@@ -645,6 +673,7 @@ async function main(): Promise<void> {
       merge: mergeRunner,
       lora: loraMerge,
       extract,
+      combine,
       quant,
       grids,
       settings: () => settings.get().ownServer,
@@ -679,7 +708,7 @@ async function main(): Promise<void> {
     e.preventDefault()
     quitting = true
     // A run stopped by the quit records its final status; wait for those history writes before leaving.
-    // A running LoRA merge or extract is cancelled so its partial file in the staging folder is removed (a move is waited for).
+    // A running LoRA merge, extract or combine is cancelled so its partial file in the staging folder is removed (a move is waited for).
     // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
     // saved as interrupted. Its last write is awaited with the history writes below.
     const queueSaved = queue.dispose()
@@ -687,7 +716,7 @@ async function main(): Promise<void> {
     mergeRunner.close()
     grids.close()
     // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()])
+    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()])
       .catch(() => undefined)
       .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved]))
       .catch(() => undefined)

@@ -1,12 +1,14 @@
 // The app's own check of a file combine_models.py saved, before it is moved into the models folder: its header against the
-// base model's, and some layers computed again from the sources and compared bit for bit. Written from the contract in
-// src/shared/combine.ts, not from the script, so a mistake in one of the two shows. Math.fround after every operation makes
-// each one the float32 operation the contract asks for.
+// base model's, and some layers computed again from the sources and compared bit for bit with the layers read back from the
+// saved file (through the system's file cache, by plain Windows paths). Written from the contract in src/shared/combine.ts,
+// not from the script, so a mistake in one of the two shows. Math.fround after every operation makes each one the float32
+// operation the contract asks for.
 import { createHash } from 'node:crypto'
 import { open, type FileHandle } from 'node:fs/promises'
 import type { CombineRecipe } from '@shared/combine'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { COMBINE_WIDTH, dataOrder, numel, type PlanTensor } from './plan'
+import type { ScriptNonFinite } from './scripts'
 
 export type CombineNumbers = Pick<CombineRecipe, 'method' | 'keep' | 'drop' | 'seed'>
 
@@ -157,9 +159,15 @@ export function dareHash(seed: number, layer: string, i: number): (j: number) =>
 
 export interface LayerResult {
   kind: Exclude<CombineKind, '-'>
-  /** The first entry where the saved file holds something else, or null. */
+  /** The first entry where the saved file holds something else, or null. Also set (to the first value that is not a
+   *  number) for a layer the script stops on, whatever the file holds: such a file is never accepted. */
   differsAt: number | null
+  /** Fine-tunes (by position, from 0) whose layer holds no numbers at all and were taken as no change; only when any. */
+  empty?: number[]
 }
+
+/** NaN or +-infinity. */
+const notNumber = (v: number): boolean => v !== v || v === Infinity || v === -Infinity
 
 /** Computes one layer from its stored values and compares it with what the file holds. */
 export function checkLayer(name: string, r: CombineNumbers, a: Stored, tunes: Array<Stored & { weight: number }>, saved: Stored): LayerResult {
@@ -169,20 +177,53 @@ export function checkLayer(name: string, r: CombineNumbers, a: Stored, tunes: Ar
   const av = new Float32Array(BLOCK)
   const mv = tunes.map(() => new Float32Array(BLOCK))
 
-  const changes = tunes.map((_, i) => {
+  // Values that are not numbers, decided over the whole layer (the contract in src/shared/combine.ts): a base model with
+  // any, or a fine-tune with some but not all, stops the run; a fine-tune with none at all is no change.
+  let baseBad = -1
+  for (let first = 0; first < n && baseBad < 0; first += BLOCK) {
+    const c = Math.min(BLOCK, n - first)
+    readA(first, c, av)
+    for (let j = 0; j < c; j++) {
+      if (notNumber(av[j])) {
+        baseBad = first + j
+        break
+      }
+    }
+  }
+  /** Per fine-tune: 'empty' (no numbers at all), 'changed', 'same', or the first entry that is not a number. */
+  const states = tunes.map((_, i): 'empty' | 'changed' | 'same' | number => {
+    let numbers = false
+    let bad = -1
+    let changed = false
     for (let first = 0; first < n; first += BLOCK) {
       const c = Math.min(BLOCK, n - first)
       readA(first, c, av)
       read[i](first, c, mv[i])
-      // Two float32 values differ exactly when their difference is not 0.
-      for (let j = 0; j < c; j++) if (f32(mv[i][j] - av[j]) !== 0) return true
+      for (let j = 0; j < c; j++) {
+        const m = mv[i][j]
+        if (notNumber(m)) {
+          if (bad < 0) bad = first + j
+        } else {
+          numbers = true
+          // Two float32 values differ exactly when their difference is not 0.
+          if (f32(m - av[j]) !== 0) changed = true
+        }
+      }
+      if (numbers && bad >= 0) return bad
     }
-    return false
+    return !numbers ? 'empty' : changed ? 'changed' : 'same'
   })
-  const who = tunes.map((_, i) => i).filter((i) => changes[i])
+  const empty = states.flatMap((s, i) => (s === 'empty' ? [i] : []))
+  const withEmpty = <T extends LayerResult>(x: T): T => (empty.length ? { ...x, empty } : x)
+  const who = states.flatMap((s, i) => (s === 'changed' ? [i] : []))
+  const kindNow: LayerResult['kind'] = who.length === 0 ? 'u' : who.length === 1 ? 's' : 'c'
+  if (baseBad >= 0) return withEmpty({ kind: kindNow, differsAt: baseBad })
+  const partly = states.find((s): s is number => typeof s === 'number')
+  if (partly !== undefined) return withEmpty({ kind: kindNow, differsAt: partly })
   if (who.length === 0) {
+    // The base model's bytes, compared as bytes (a NaN is never equal to itself as a number).
     const at = a.bytes.findIndex((b, i) => b !== saved.bytes[i])
-    return { kind: 'u', differsAt: at < 0 ? null : Math.floor(at / COMBINE_WIDTH[a.dtype]) }
+    return withEmpty({ kind: 'u', differsAt: at < 0 ? null : Math.floor(at / COMBINE_WIDTH[a.dtype]) })
   }
 
   const w = tunes.map((t) => f32(t.weight))
@@ -262,10 +303,10 @@ export function checkLayer(name: string, r: CombineNumbers, a: Stored, tunes: Ar
     entries(first, c)
     for (let j = 0; j < c; j++) {
       const want = wide ? bits[j] : code(bits[j])
-      if (want !== held[first + j] || (want & notFinite) === notFinite) return { kind, differsAt: first + j }
+      if (want !== held[first + j] || (want & notFinite) === notFinite) return withEmpty({ kind, differsAt: first + j })
     }
   }
-  return { kind, differsAt: null }
+  return withEmpty({ kind, differsAt: null })
 }
 
 // ---- Which layers
@@ -279,8 +320,8 @@ export interface PickLimits {
   copyBytes: number
 }
 
-/** Measured 2026-12-16 on FLUX.2 Klein 9B (bf16, two fine-tunes, read through \\wsl.localhost): about 5.5 s for a layer of 67 M
- *  values, 29 to 32 s and 0.9 GiB of memory for all 16 picked layers. */
+/** Measured 2026-12-16 on FLUX.2 Klein 9B (bf16, two fine-tunes, with the version before Windows, which read the files over a
+ *  network path): about 5.5 s for a layer of 67 M values, 29 to 32 s and 0.9 GiB of memory for all 16 picked layers. */
 export const PICK_LIMITS: PickLimits = { layers: 16, layerValues: 110e6, totalValues: 500e6, copies: 4, copyBytes: 16 * 1024 ** 2 }
 
 /** Memory the check may use for one layer: it holds the layer of every file and, for TIES, one float32 per value. */
@@ -326,8 +367,11 @@ export function pickLayers(tensors: PlanTensor[], kinds: string, limits: PickLim
 
 // ---- The whole check
 
+/** Layers of fine-tunes that held no numbers at all that are computed again besides those pickLayers chose, at most. */
+export const NON_FINITE_PICKS = 4
+
 export interface CombineVerifyRequest extends CombineNumbers {
-  /** UNC paths. */
+  /** Windows paths of the base model, the fine-tunes and the saved file. */
   a: string
   tunes: Array<{ path: string; weight: number }>
   saved: string
@@ -338,7 +382,15 @@ export interface CombineVerifyRequest extends CombineNumbers {
   kinds: string
   bytes: number
   metadata: Record<string, string>
+  /** What the script reported: per fine-tune (from 1) its layers that hold no numbers at all, by their names in its file. */
+  nonFinite?: ScriptNonFinite[]
   limits?: PickLimits
+}
+
+/** Fine-tunes (by position, from 0) the script took as no change for the tensor at `i`, by its report. */
+function reportedEmpty(req: CombineVerifyRequest, i: number): number[] {
+  const from = req.tensors[i].from ?? []
+  return (req.nonFinite ?? []).flatMap((n) => (from[n.tune - 1] !== undefined && n.layers.includes(from[n.tune - 1]) ? [n.tune - 1] : []))
 }
 
 class File {
@@ -386,7 +438,14 @@ export async function verifyCombined(req: CombineVerifyRequest, onProgress: (don
     if (bad) throw new Error(`The saved model is not complete: ${bad}. It was not kept. Try again.`)
 
     const widest = (f: File): string => Object.values(f.header.tensors).reduce((w, t) => ((COMBINE_WIDTH[t.dtype] ?? 0) > (COMBINE_WIDTH[w] ?? 0) ? t.dtype : w), 'BF16')
-    const { layers, copies } = pickLayers(req.tensors, req.kinds, req.limits ?? limitsFor(files.map(widest)))
+    const limits = req.limits ?? limitsFor(files.map(widest))
+    const picked = pickLayers(req.tensors, req.kinds, limits)
+    const { copies } = picked
+    // Layers a fine-tune held no numbers in are computed again too (a few, spread over the file): the app confirms the
+    // fine-tune holds none there and the result is what the others give (the base model's own bytes when nobody else changed it).
+    const skipped = req.tensors.flatMap((t, i) => (t.from && !picked.layers.includes(i) && reportedEmpty(req, i).length && numel(t) <= limits.layerValues ? [i] : []))
+    const extra = Math.min(NON_FINITE_PICKS, skipped.length)
+    const layers = [...picked.layers, ...Array.from({ length: extra }, (_, p) => skipped[Math.floor(((p + 0.5) * skipped.length) / extra)])].sort((x, y) => x - y)
     const total = layers.length + copies.length
     let done = 0
     let twice = 0
@@ -407,7 +466,8 @@ export async function verifyCombined(req: CombineVerifyRequest, onProgress: (don
       await check(t.key, async () => {
         const [base, held, ...theirs] = await Promise.all([a.read(t.key), saved.read(t.key), ...tunes.map((f, x) => f.read(from[x]))])
         const r = checkLayer(t.name, req, base, theirs.map((s, x) => ({ ...s, weight: req.tunes[x].weight })), held)
-        return r.kind === req.kinds[i] && r.differsAt === null
+        // The fine-tunes taken as no change must be exactly those the script named for this layer.
+        return r.kind === req.kinds[i] && r.differsAt === null && (r.empty ?? []).join() === reportedEmpty(req, i).join()
       })
     }
     for (const i of copies) {
@@ -418,7 +478,7 @@ export async function verifyCombined(req: CombineVerifyRequest, onProgress: (don
       })
     }
     const all = req.tensors.filter((t) => t.from).length
-    const parts = [`Read back and complete. The app computed ${layers.length} of ${all} layers itself: the same, bit for bit.`]
+    const parts = [`Read back from the saved file and complete. The app computed ${layers.length} of ${all} layers itself: the same, bit for bit.`]
     if (copies.length) parts.push(`${copies.length} copied ${copies.length === 1 ? 'tensor is' : 'tensors are'} the same as in the base model.`)
     if (twice) parts.push(`${twice} of them had to be read a second time to match; check this computer's memory and disk.`)
     return parts.join(' ')

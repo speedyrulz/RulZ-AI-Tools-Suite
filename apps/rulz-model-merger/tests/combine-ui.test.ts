@@ -7,6 +7,7 @@ import {
   COMBINE_SEED_MAX,
   DEFAULT_COMBINE_RECIPE,
   combineMemoryProblem,
+  combineNonFiniteWarning,
   type CombineCheck,
   type CombineJob,
   type CombineOutput,
@@ -285,6 +286,14 @@ describe('keys and checks', () => {
 })
 
 describe('names and summaries', () => {
+  it('warns about the layers of a fine-tune that hold no numbers, by its file and their names', () => {
+    expect(combineNonFiniteWarning({ tune: 2, file: 'sdxl/tuned.safetensors', layers: ['te.layers.11.weight'] })).toBe(
+      "Fine-tune 2 (sdxl/tuned.safetensors) has a layer whose values are all not numbers (NaN or infinity): te.layers.11.weight. It was taken as no change for that fine-tune, so the result has the base model's values there for its share."
+    )
+    const many = combineNonFiniteWarning({ tune: 1, file: 'a.safetensors', layers: Array.from({ length: 10 }, (_, i) => `l${i}`) })
+    expect(many).toContain('has 10 layers whose values')
+    expect(many).toContain('l0, l1, l2, l3, l4, l5, l6, l7 and 2 more. They were taken as no change')
+  })
   it('suggests a name from the base model and the method', () => {
     expect(suggestCombineName({ a: '', method: 'ties' })).toBe('combined-model')
     expect(suggestCombineName({ a: 'flux/my base+x.safetensors', method: 'dare' })).toBe('my base_x_dare')

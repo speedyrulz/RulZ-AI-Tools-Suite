@@ -20,7 +20,7 @@ function Totals({ check }: { check: CombineCheck }) {
       {item('Size of the saved file', formatSize(check.estimatedBytes))}
       {item('Free disk space', formatSize(check.diskFreeBytes), tightDisk)}
       {item('Memory needed', formatSize(check.ramNeededBytes), tightRam)}
-      {item('Memory free in WSL', formatSize(check.ramFreeBytes), tightRam)}
+      {item('Memory free', formatSize(check.ramFreeBytes), tightRam)}
     </dl>
   )
 }

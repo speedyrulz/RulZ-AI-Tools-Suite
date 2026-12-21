@@ -1,13 +1,15 @@
 // "Combine fine-tunes": a TIES or DARE merge of two to five fine-tunes of one base model. One at a time, computed on the CPU
-// by combine_models.py in WSL (its own process); a running ComfyUI server is not used or touched. The app then computes
-// some layers of the saved file itself in a worker thread and keeps the file only when they are the same.
+// by combine_models.py on Windows (ComfyUI's Python, its own process inside a job object); a running ComfyUI server is not
+// used or touched. The app then computes some layers again in a worker thread, compares them with the layers read back from
+// the saved file, and keeps the file only when they are the same.
 //
-// Files: the script and its job file are written into a private folder `<baseDir>/lora-merge/<jobId>/` inside WSL, where
-// the model is saved too. The finished file and its `.recipe.json` sidecar are moved without overwriting into
-// `<models>/<diffusion_models|checkpoints>/merged/`. The service only ever deletes its own named files in that folder, then
-// the empty folder.
+// Files: the script and its job file are written into a private folder `<baseDir>\lora-merge\<jobId>\`, where the model is
+// saved too. The finished file and its `.recipe.json` sidecar are moved without overwriting into
+// `<models>\<diffusion_models|checkpoints>\merged\`. The service only ever deletes its own named files in that folder, then
+// the empty folder. A saved model that passed the check is never deleted: on any later failure it stays in that folder.
 import { EventEmitter } from 'node:events'
-import { mkdir, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
+import { win32 } from 'node:path'
 import {
   COMBINE_MAX_TUNES,
   COMBINE_SUBFOLDER,
@@ -15,36 +17,42 @@ import {
   type CombineCheck,
   type CombineInspectRequest,
   type CombineJob,
+  type CombineNonFinite,
   type CombineRecipe,
   type CombineRecord
 } from '@shared/combine'
 import type { OwnServerSettings } from '@shared/types'
-import { buildFreeSpaceScript, parseFreeSpace } from '../extract/scripts'
+import { minKnown } from '../extract/scripts'
 import { resolveStagingDir } from '../loras/files'
 import { spawnWorker, type WorkerHandle } from '../loras/service'
 import { sanitizeOutputName } from '../merge/graph'
 import { describeModelFile } from '../merge/inspect'
-import { freeMemoryBytes, MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath, subfolderOf, toUncPath } from '../merge/wslFiles'
+import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sidecarKeptNote, sourcePath, subfolderOf } from '../merge/modelFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
-import { runChild, stopChild, type ChildContext, type Proc } from '../proc/childRun'
+import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
 import { BusyError } from '../queue/busy'
-import type { WslRunner } from '../server/wsl'
+import { baseDirOf } from '../server/launch'
+import { Leftovers, withNote } from '../win/leftovers'
+import { namePartProblem } from '../win/paths'
+import { rmdirWithRetry } from '../win/retry'
+import { freeMemoryBytes, freeSpaceBytes } from '../win/system'
 import { checkCombine, isDrop, isKeep, isSeed, type CombineSource } from './check'
 import pythonScript from './combine_models.py?raw'
 import type { CombinePlan } from './plan'
-import { buildCombineScript, combineMetadata, parseCombineLine, type CombineSummary } from './scripts'
+import { buildCombineSpec, combineMetadata, parseCombineLine, type CombineSummary } from './scripts'
 import type { CombineVerifyRequest } from './verify'
 import type { CombineWorkerMessage } from './worker'
 
 const GIB = 1024 ** 3
 
 export interface CombineServiceDeps {
-  wsl: WslRunner
   settings: () => OwnServerSettings
   appVersion: string
+  /** The folder with winhost.py and ctrlc.py (engine/win), which start and stop the script. */
+  helpersDir: string
   /** Path of the bundled worker file (used by the default runWorker). */
   workerPath?: string
-  /** How long after SIGINT a still running process is killed (default 5 s). */
+  /** How long each step of stopping the process waits before the next one: Ctrl+C, closing its job, taskkill (default 5 s). */
   killMs?: number
   /** How long app quit waits for a run that is being stopped or moved into the models folder (default 60 s). */
   disposeWaitMs?: number
@@ -53,15 +61,25 @@ export interface CombineServiceDeps {
   /** What other heavy job runs ("An extract", "A comparison"), or null: a merge does not start then. */
   otherRunning?: () => string | null
   /** Test hooks. */
-  readHeader?: (uncPath: string) => Promise<SafetensorsHeader>
+  readHeader?: (path: string) => Promise<SafetensorsHeader>
   runWorker?: (req: CombineVerifyRequest, onMessage: (m: CombineWorkerMessage) => void) => WorkerHandle<CombineWorkerMessage>
   newId?: () => string
   now?: () => number
-  toUnc?: (distro: string, absWslPath: string) => string
-  writeText?: (uncPath: string, text: string) => Promise<void>
-  unlinkFile?: (uncPath: string) => Promise<void>
-  removeDir?: (uncPath: string) => Promise<void>
-  makeDir?: (uncPath: string) => Promise<void>
+  /** Makes the folder for the job files (default: <baseDir>\\lora-merge). */
+  stagingDir?: (baseDir: string) => Promise<string>
+  /** Free bytes of the drive holding a folder. */
+  freeSpace?: (dir: string) => Promise<number | null>
+  /** Free memory in bytes. */
+  freeMemory?: () => number | null
+  moveFile?: typeof moveNoOverwrite
+  /** Starts the program (default: through the process host). */
+  start?: ChildContext['start']
+  writeText?: (path: string, text: string) => Promise<void>
+  unlinkFile?: (path: string) => Promise<void>
+  removeDir?: (path: string) => Promise<void>
+  makeDir?: (path: string) => Promise<void>
+  /** Where notes about leftover files go (default: the console). */
+  log?: (text: string) => void
 }
 
 interface Active {
@@ -95,16 +113,20 @@ interface Ready {
 /** The process did not answer the stop signals (or was never named), so it is not known whether it ended. */
 class StopUnconfirmedError extends Error {
   constructor() {
-    super('The merge was cancelled, but WSL did not confirm that its process ended. It may go on using the processor and memory for a while; nothing will be saved.')
+    super('The merge was cancelled, but Windows did not confirm that its process ended. It may go on using the processor and memory for a while; nothing will be saved.')
   }
 }
 
-const quietly = async (fn: () => Promise<void>): Promise<void> => {
-  try {
-    await fn()
-  } catch {
-    // Already gone: nothing else to do for a file of this job.
+/** The script's list of layers that hold no numbers, with the fine-tunes' file names; null when it does not fit the plan. */
+function nonFiniteOf(summary: CombineSummary, plan: CombinePlan, recipe: CombineRecipe): CombineNonFinite[] | null {
+  const out: CombineNonFinite[] = []
+  for (const n of summary.nonFinite ?? []) {
+    if (n.tune > recipe.tunes.length) return null
+    const known = new Set(plan.tensors.flatMap((t) => (t.from ? [t.from[n.tune - 1]] : [])))
+    if (!n.layers.every((l) => known.has(l))) return null
+    out.push({ tune: n.tune, file: recipe.tunes[n.tune - 1].name, layers: [...n.layers] })
   }
+  return out
 }
 
 /** Only the known fields; what is missing or of another type becomes a value the checks refuse. */
@@ -141,10 +163,6 @@ export class CombineService extends EventEmitter {
     return (this.d.now ?? Date.now)()
   }
 
-  private unc(distro: string, p: string): string {
-    return (this.d.toUnc ?? toUncPath)(distro, p)
-  }
-
   /** A merge is starting or running. */
   get isBusy(): boolean {
     return this.busy
@@ -154,23 +172,30 @@ export class CombineService extends EventEmitter {
     return this.jobs_.map((j) => ({ ...j })).sort((x, y) => y.createdAt - x.createdAt)
   }
 
+  /** The smaller free space of the models folder and the folder the job writes to first. */
+  private async diskFree(modelsAbs: string, s: OwnServerSettings): Promise<number | null> {
+    const free = this.d.freeSpace ?? freeSpaceBytes
+    return minKnown(await Promise.all([free(modelsAbs), free(baseDirOf(s))]))
+  }
+
+  private memoryFree(): number | null {
+    const n = (this.d.freeMemory ?? freeMemoryBytes)()
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
+  }
+
   private async prepare(req: CombineInspectRequest, s: OwnServerSettings): Promise<Prepared> {
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+    const modelsAbs = await resolveModelsDir(s)
     const source = async (name: string): Promise<CombineSource | null> => {
       if (!name.trim()) return null
       try {
-        const header = await (this.d.readHeader ?? readSafetensorsHeader)(this.unc(s.distro, sourcePath(modelsAbs, req.kind, name)))
+        const header = await (this.d.readHeader ?? readSafetensorsHeader)(sourcePath(modelsAbs, req.kind, name))
         return { info: describeModelFile(name, header), header }
       } catch (e) {
         return { info: describeModelFile(name, null, (e as Error).message), header: null }
       }
     }
-    const [files, ramFreeBytes, space] = await Promise.all([
-      Promise.all([req.a, ...req.tunes.map((t) => t.name)].map(source)),
-      freeMemoryBytes(this.d.wsl, s.distro),
-      this.d.wsl.run(s.distro, buildFreeSpaceScript(modelsAbs, s.baseDir), { timeoutMs: 15000 })
-    ])
-    const { check, plan } = checkCombine({ req, a: files[0], tunes: files.slice(1), ramFreeBytes, diskFreeBytes: parseFreeSpace(space.stdout) })
+    const [files, diskFreeBytes] = await Promise.all([Promise.all([req.a, ...req.tunes.map((t) => t.name)].map(source)), this.diskFree(modelsAbs, s)])
+    const { check, plan } = checkCombine({ req, a: files[0], tunes: files.slice(1), ramFreeBytes: this.memoryFree(), diskFreeBytes })
     return { check, plan, modelsAbs, headers: files.map((f) => f?.header ?? null) }
   }
 
@@ -202,11 +227,14 @@ export class CombineService extends EventEmitter {
         seed: isSeed(req.seed) ? req.seed : DEFAULT_COMBINE_RECIPE.seed,
         outputName: sanitizeOutputName(name)
       }
-      const staging = await resolveStagingDir(this.d.wsl, s.distro, s.baseDir)
+      // A name such as "con" is a device on Windows, whatever comes after it.
+      const nameProblem = namePartProblem(`${recipe.outputName}.safetensors`)
+      if (nameProblem) throw new Error(`The name "${recipe.outputName}" cannot be used as a file name on Windows: ${nameProblem}.`)
+      const staging = await (this.d.stagingDir ?? resolveStagingDir)(s.baseDir)
       if (this.disposed) throw new Error('The app is closing.')
       const id = (this.d.newId ?? (() => `combine-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
       const job: CombineJob = { id, recipe, status: 'running', createdAt: this.now(), finishedAt: null, progress: null, error: null, output: null }
-      const a: Active = { job, s, modelsAbs, jobDir: `${staging}/${id}`, proc: null, worker: null, cancelled: false, finished: Promise.resolve() }
+      const a: Active = { job, s, modelsAbs, jobDir: win32.join(staging, id), proc: null, worker: null, cancelled: false, finished: Promise.resolve() }
       this.active = a
       this.jobs_.push(job)
       this.emitJob(job)
@@ -258,22 +286,27 @@ export class CombineService extends EventEmitter {
     const { recipe } = job
     const { plan, headers } = ready
     const write = this.d.writeText ?? ((p: string, t: string) => writeFile(p, t, 'utf8'))
-    const scriptPath = `${jobDir}/combine_models.py`
-    const jobPath = `${jobDir}/job.json`
-    const outPath = `${jobDir}/${recipe.outputName}.safetensors`
+    const scriptPath = win32.join(jobDir, 'combine_models.py')
+    const jobPath = win32.join(jobDir, 'job.json')
+    const outPath = win32.join(jobDir, `${recipe.outputName}.safetensors`)
     const helpers = [scriptPath, jobPath]
     const results = [`${outPath}.partial`, outPath, `${outPath}.recipe.json`]
     // Only a folder this job made itself is ever written to or cleaned.
     let ownsDir = false
-    const remove = async (paths: string[]): Promise<void> => {
-      if (!ownsDir) return
-      for (const p of paths) await quietly(() => (this.d.unlinkFile ?? unlink)(this.unc(s.distro, p)))
-      await quietly(() => (this.d.removeDir ?? rmdir)(this.unc(s.distro, jobDir)))
+    // Only a file or folder that is already gone is silent; anything else that stays is logged and named in the job's message.
+    const left = new Leftovers(this.d.log)
+    /** Removes these files and then the folder (unless `keepFolder`); returns one sentence naming what could not go, or null. */
+    const remove = async (paths: string[], keepFolder = false): Promise<string | null> => {
+      if (!ownsDir) return null
+      for (const p of paths) await left.attempt(p, () => (this.d.unlinkFile ?? unlink)(p))
+      // A file that stays keeps its folder from going: the file is named, not the folder as well.
+      if (!keepFolder && !left.any) await left.attempt(jobDir, () => (this.d.removeDir ?? ((p: string) => rmdirWithRetry(p)))(jobDir))
+      return left.sentence()
     }
-    // Set when the move into the models folder failed: the finished model then stays in the job's folder.
-    let keepResult = false
+    // Set once the saved model passed the app's check: from then on it is never deleted, whatever fails later.
+    let complete = false
     try {
-      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(this.unc(s.distro, jobDir))
+      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(jobDir)
       ownsDir = true
       const sha = headers.map((h) => h.headerSha256)
       const record: CombineRecord = {
@@ -299,21 +332,23 @@ export class CombineService extends EventEmitter {
         metadata,
         tensors: plan.tensors
       }
-      // A Windows checkout bundles the script with CRLF.
-      await write(this.unc(s.distro, scriptPath), pythonScript.replace(/\r\n/g, '\n'))
-      await write(this.unc(s.distro, jobPath), `${JSON.stringify(jobFile)}\n`)
+      // A Windows checkout bundles the script with CRLF; it is written with LF as the repository has it.
+      await write(scriptPath, pythonScript.replace(/\r\n/g, '\n'))
+      await write(jobPath, `${JSON.stringify(jobFile)}\n`)
 
-      const script = buildCombineScript(s, { jobDir, scriptPath, jobPath, memCapBytes: ready.memCapBytes })
-      const summary = a.cancelled ? null : await this.compute(a, script)
+      const spec = buildCombineSpec(s, { jobDir, scriptPath, jobPath, memCapBytes: ready.memCapBytes })
+      const summary = a.cancelled ? null : await this.compute(a, spec)
       let message: string | null = null
+      let nonFinite: CombineNonFinite[] = []
       if (summary && !a.cancelled) {
-        if (summary.kinds.length !== plan.tensors.length) throw new Error('The merge ended without a usable result. Nothing was saved.')
+        const named = summary.kinds.length === plan.tensors.length ? nonFiniteOf(summary, plan, recipe) : null
+        if (!named) throw new Error('The merge ended without a usable result. Nothing was saved.')
+        nonFinite = named
         this.setStatus(job, 'checking')
-        const unc = (p: string): string => this.unc(s.distro, p)
         message = await this.verify(a, {
-          a: unc(paths[0]),
-          tunes: recipe.tunes.map((t, i) => ({ path: unc(paths[i + 1]), weight: t.weight })),
-          saved: unc(outPath),
+          a: paths[0],
+          tunes: recipe.tunes.map((t, i) => ({ path: paths[i + 1], weight: t.weight })),
+          saved: outPath,
           headerSha256: sha,
           method,
           keep,
@@ -322,52 +357,67 @@ export class CombineService extends EventEmitter {
           tensors: plan.tensors,
           kinds: summary.kinds,
           bytes: summary.bytes,
-          metadata
+          metadata,
+          nonFinite: summary.nonFinite ?? []
         })
       }
       if (a.cancelled || !summary || message === null) {
-        await remove([...helpers, ...results])
-        this.end(job, 'cancelled', null)
+        this.end(job, 'cancelled', await remove([...helpers, ...results]))
         return
       }
 
+      // The model is complete and checked: from here on it is kept, also when something below fails.
+      complete = true
       this.setStatus(job, 'saving')
-      await write(this.unc(s.distro, `${outPath}.recipe.json`), `${JSON.stringify(record, null, 2)}\n`)
-      const modelsDir = `${a.modelsAbs.replace(/\/+$/, '')}/${subfolderOf(recipe.kind)}`
-      let moved: Awaited<ReturnType<typeof moveNoOverwrite>>
-      try {
-        moved = await moveNoOverwrite(this.d.wsl, s.distro, outPath, `${modelsDir}/${COMBINE_SUBFOLDER}`)
-      } catch (e) {
-        keepResult = true
-        if (e instanceof MoveUnfinishedError) throw e
-        throw new Error(`${(e as Error).message} The combined model was kept at ${outPath}.`)
-      }
-      await remove(helpers)
+      // The record in the model's metadata was written before any layer was read; the recipe file also lists the layers that
+      // held no numbers.
+      const sidecar: CombineRecord = nonFinite.length ? { ...record, nonFinite } : record
+      await write(`${outPath}.recipe.json`, `${JSON.stringify(sidecar, null, 2)}\n`)
+      const modelsDir = win32.join(a.modelsAbs, subfolderOf(recipe.kind))
+      const moved = await (this.d.moveFile ?? moveNoOverwrite)(outPath, win32.join(modelsDir, COMBINE_SUBFOLDER))
+      // The finished file is in its place; the job's scripts and folder go (a recipe file that stayed behind keeps the folder).
+      const leftNote = await remove(helpers)
+      // The name ComfyUI lists the model by: below its models folder, with "/" separators.
+      const rel = win32.relative(modelsDir, moved.path)
+      const modelName = rel && !rel.startsWith('..') && !win32.isAbsolute(rel) ? rel.split('\\').join('/') : `${COMBINE_SUBFOLDER}/${win32.basename(moved.path)}`
       job.output = {
         wslPath: moved.path,
-        modelName: moved.path.startsWith(`${modelsDir}/`) ? moved.path.slice(modelsDir.length + 1) : `${COMBINE_SUBFOLDER}/${moved.path.split('/').pop()}`,
+        modelName,
         sizeBytes: summary.bytes,
         combined: summary.combined,
         single: summary.single,
         unchanged: summary.unchanged,
         copied: summary.copied,
-        verify: { ok: true, message },
-        sidecarPath: moved.sidecar
+        verify: { ok: true, message: [message, moved.sourceKept, moved.leftover, sidecarKeptNote(moved), leftNote].filter(Boolean).join(' ') },
+        sidecarPath: moved.sidecar,
+        ...(nonFinite.length ? { nonFinite } : {})
       }
       this.end(job, 'done', null)
     } catch (e) {
-      await remove(keepResult ? helpers : [...helpers, ...results])
-      if (a.cancelled && !(e instanceof StopUnconfirmedError)) this.end(job, 'cancelled', null)
-      else this.end(job, 'error', (e as Error).message || 'The merge failed.')
+      if (e instanceof StopUnconfirmedError) {
+        // The process may still be running and holding these files: nothing is deleted.
+        this.end(job, 'error', withNote(e.message, ownsDir ? `The job files were kept in ${jobDir} because the process may still be running. Delete that folder by hand once it has ended.` : null))
+        return
+      }
+      if (complete) {
+        // The checked model stays in the job's folder (with its recipe file when that was written); only the scripts go.
+        const note = await remove(helpers, true)
+        const text = e instanceof MoveUnfinishedError ? e.message : `${(e as Error).message || 'The model could not be moved into the models folder.'} The combined model was kept at ${outPath}.`
+        this.end(job, 'error', withNote(text, note))
+        return
+      }
+      const note = await remove([...helpers, ...results])
+      if (a.cancelled) this.end(job, 'cancelled', note)
+      else this.end(job, 'error', withNote((e as Error).message || 'The merge failed.', note))
     }
   }
 
-  private ctx(a: Active): ChildContext {
-    return { wsl: this.d.wsl, distro: a.s.distro, killMs: this.d.killMs ?? 5000 }
+  private ctx(): ChildContext {
+    return { helpersDir: this.d.helpersDir, killMs: this.d.killMs ?? 5000, start: this.d.start }
   }
 
   /** Runs the Python process to its end. Resolves with its result, or null when it was cancelled. */
-  private async compute(a: Active, script: string): Promise<CombineSummary | null> {
+  private async compute(a: Active, spec: ChildSpec): Promise<CombineSummary | null> {
     let error: string | null = null
     let result: { summary: CombineSummary | null } | null = null
     const onOut = (line: string): void => {
@@ -376,14 +426,14 @@ export class CombineService extends EventEmitter {
       else if (l?.type === 'result') result = l
       else if (l?.type === 'progress') this.showProgress(a, l.done, l.total)
     }
-    const { code, lost, lastErrLine } = await runChild(a, this.ctx(a), script, onOut)
+    const { code, lost, lastErrLine } = await runChild(a, this.ctx(), spec, onOut)
     if (lost) throw new StopUnconfirmedError()
     if (a.cancelled) return null
     if (error) throw new Error(error)
     const summary = (result as { summary: CombineSummary | null } | null)?.summary
     if (code === 0 && summary) return summary
-    // Killed by the memory limit: wsl.exe reports the signal itself (9, measured), a shell in between 128 + 9.
-    if (code === 9 || code === 137) throw new Error('The merge was stopped because it ran out of memory. Close other programs or use fewer fine-tunes.')
+    // The memory limit of the job (or Windows itself) ended it: an exit code of the system, or Python's own last words.
+    if (ranOutOfMemory(code, lastErrLine)) throw new Error('The merge was stopped because it ran out of memory. Close other programs or use fewer fine-tunes.')
     if (code === 0) throw new Error('The merge ended without a result. Nothing was saved.')
     throw new Error(`The merge stopped unexpectedly${code === null ? '' : ` (code ${code})`}${lastErrLine ? `: ${lastErrLine.slice(0, 300)}` : '.'}`)
   }
@@ -416,8 +466,8 @@ export class CombineService extends EventEmitter {
     }
     if (a.job.status === 'saving') throw new Error('The model is being saved and can no longer be cancelled.')
     a.cancelled = true
-    // SIGINT to this job's process, SIGKILL when it is still there after killMs; then stop waiting for it.
-    void stopChild(a, this.ctx(a))
+    // Ctrl+C to this job's process, then closing its job and taskkill when it is still there; then stop waiting for it.
+    void stopChild(a, this.ctx())
     void a.worker?.terminate()
     await a.finished
     return { ...a.job }

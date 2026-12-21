@@ -264,7 +264,7 @@ describe("against the script's own output", () => {
     const layers = fx.tensors.filter((t) => t.from).length
     const seen: string[] = []
     const message = await verifyCombined(request(i), (done, total) => seen.push(`${done}/${total}`))
-    expect(message).toBe(`Read back and complete. The app computed ${layers} of ${layers} layers itself: the same, bit for bit. 2 copied tensors are the same as in the base model.`)
+    expect(message).toBe(`Read back from the saved file and complete. The app computed ${layers} of ${layers} layers itself: the same, bit for bit. 2 copied tensors are the same as in the base model.`)
     expect([seen[0], seen.at(-1)]).toEqual([`0/${layers + 2}`, `${layers + 2}/${layers + 2}`])
     expect(new Set(fx.runs[i].result.kinds)).toEqual(new Set('csu-'))
   })
@@ -283,5 +283,127 @@ describe("against the script's own output", () => {
     await expect(verifyCombined({ ...request(0), kinds: request(0).kinds.replace('s', 'c') })).rejects.toThrow('got other values')
     await expect(verifyCombined({ ...request(0), headerSha256: [base.headerSha256[0], 'x', ...base.headerSha256.slice(2)] })).rejects.toThrow('was changed while the merge ran')
     await expect(verifyCombined({ ...request(0), bytes: 5 })).rejects.toThrow('The saved model is not complete: its size is not what was written. It was not kept.')
+  })
+})
+
+// A layer of a fine-tune that holds no numbers at all is no change for that fine-tune; some values that are not numbers in
+// a fine-tune, or any in the base model, are never accepted (the script stops on them). In all three stored types.
+describe('values that are not numbers', () => {
+  // NaN, +infinity, -infinity, and 1, 2, 3 in each type.
+  const TYPES: Array<[string, (v: number[]) => Stored, number[], [number, number, number]]> = [
+    ['F32', (v) => stored(v), [NaN, Infinity, -Infinity], [1, 2, 3]],
+    ['F16', (v) => codes('F16', v), [0x7e00, 0x7c00, 0xfc00], [0x3c00, 0x4000, 0x4200]],
+    ['BF16', (v) => codes('BF16', v), [0x7fc0, 0x7f80, 0xff80], [0x3f80, 0x4000, 0x4040]]
+  ]
+  const w = (s: Stored, weight = 1): Stored & { weight: number } => ({ ...s, weight })
+
+  it.each(TYPES)('%s: a fine-tune that holds no numbers in a layer is no change there, and is named', (_, enc, bad, [one, two, three]) => {
+    const a = enc([one, one, one])
+    const none = w(enc([bad[0], bad[1], bad[2]]))
+    const moved = w(enc([two, one, three]))
+    const other = w(enc([one, three, one]))
+    // One other fine-tune changes it: taken whole from that one.
+    expect(checkLayer(NAME, ties(1), a, [none, moved], enc([two, one, three]))).toEqual({ kind: 's', differsAt: null, empty: [0] })
+    expect(checkLayer(NAME, ties(1), a, [moved, none], enc([two, one, three]))).toEqual({ kind: 's', differsAt: null, empty: [1] })
+    expect(checkLayer(NAME, ties(1), a, [none, moved], enc([one, one, one]))).toEqual({ kind: 's', differsAt: 0, empty: [0] })
+    // Two others change it: the same result as when the first one held the base model's own values.
+    for (const r of [dare(0), ties(1), ties(0.5), dare(0.5, 3)]) {
+      for (const saved of [enc([two, three, three]), enc([one, one, one])]) {
+        const plain = checkLayer(NAME, r, a, [w(a), moved, other], saved)
+        expect(plain.kind).toBe('c')
+        expect(checkLayer(NAME, r, a, [none, moved, other], saved)).toEqual({ ...plain, empty: [0] })
+      }
+    }
+    // dare(0) is the plain sum: 1 + (2 - 1) + (1 - 1) = 2, 1 + 0 + 2 = 3, 1 + 2 + 0 = 3.
+    expect(checkLayer(NAME, dare(0), a, [none, moved, other], enc([two, three, three]))).toEqual({ kind: 'c', differsAt: null, empty: [0] })
+    expect(checkLayer(NAME, dare(0), a, [none, moved, other], enc([two, three, two]))).toEqual({ kind: 'c', differsAt: 2, empty: [0] })
+    // No fine-tune holds a number, or the others are the base model's own: the base model's bytes.
+    expect(checkLayer(NAME, ties(1), a, [none, none], a)).toEqual({ kind: 'u', differsAt: null, empty: [0, 1] })
+    expect(checkLayer(NAME, ties(1), a, [w(a), none], a)).toEqual({ kind: 'u', differsAt: null, empty: [1] })
+    expect(checkLayer(NAME, ties(1), a, [w(a), none], enc([one, two, one]))).toEqual({ kind: 'u', differsAt: 1, empty: [1] })
+    // A layer where every fine-tune holds numbers names none.
+    expect(checkLayer(NAME, ties(1), a, [moved, w(a)], enc([two, one, three]))).toEqual({ kind: 's', differsAt: null })
+  })
+
+  it.each(TYPES)('%s: some values that are not numbers in a fine-tune are never accepted, whatever the file holds', (_, enc, bad, [one, two, three]) => {
+    const a = enc([one, one, one])
+    const moved = w(enc([two, one, three]))
+    for (const b of bad) {
+      expect(checkLayer(NAME, ties(1), a, [w(enc([one, b, two])), moved], enc([two, one, three])).differsAt).toBe(1)
+      expect(checkLayer(NAME, ties(1), a, [moved, w(enc([two, one, b]))], enc([two, one, three])).differsAt).toBe(2)
+      // a fine-tune with none and one with some: the second one is still refused
+      expect(checkLayer(NAME, ties(1), a, [w(enc([bad[0], bad[1], bad[2]])), w(enc([b, one, three]))], enc([one, one, three])).differsAt).toBe(0)
+    }
+  })
+
+  it.each(TYPES)('%s: a base model layer with values that are not numbers is never accepted, also when it holds none at all', (_, enc, bad, [one, two, three]) => {
+    const moved = w(enc([two, one, three]))
+    for (const b of bad) {
+      expect(checkLayer(NAME, ties(1), enc([one, b, one]), [moved, moved], enc([two, b, three])).differsAt).toBe(1)
+      const none = enc([b, b, b])
+      expect(checkLayer(NAME, ties(1), none, [moved, moved], none).differsAt).toBe(0)
+      expect(checkLayer(NAME, ties(1), none, [w(none), w(none)], none).differsAt).toBe(0)
+    }
+  })
+})
+
+// What combine_models.py wrote for files with layers that hold no numbers, in each type (tests/combine-golden.py --fixture):
+// the app's check must accept them exactly with the script's own list of those layers.
+describe("against the script's own output, with layers that hold no numbers", () => {
+  interface Run extends CombineNumbers {
+    metadata: Record<string, string>
+    result: { bytes: number; kinds: string; nonFinite: Array<{ tune: number; layers: string[] }> }
+    saved: string
+  }
+  interface Files {
+    dtype: string
+    weights: number[]
+    tensors: PlanTensor[]
+    a: string
+    tunes: string[]
+    runs: Run[]
+  }
+  const fx = JSON.parse(readFileSync(join(__dirname, 'fixtures/combine/non-finite-output.json'), 'utf8')) as { files: Files[] }
+  const everything = { layers: 1000, layerValues: 1e9, totalValues: 1e9, copies: 10, copyBytes: 1e9 }
+  let dir: string
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'combine-nf-'))
+  })
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  const request = async (f: number, i: number): Promise<CombineVerifyRequest> => {
+    const files = fx.files[f]
+    const put = (name: string, data: string): string => {
+      writeFileSync(join(dir, `${f}-${name}`), Buffer.from(data, 'base64'))
+      return join(dir, `${f}-${name}`)
+    }
+    const a = put('a', files.a)
+    const tunes = files.tunes.map((t, x) => ({ path: put(`t${x}`, t), weight: files.weights[x] }))
+    const headerSha256 = await Promise.all([a, ...tunes.map((t) => t.path)].map(async (p) => (await readSafetensorsHeader(p)).headerSha256))
+    const { method, keep, drop, seed, metadata, result, saved } = files.runs[i]
+    return { a, tunes, headerSha256, tensors: files.tensors, saved: put(`saved${i}`, saved), method, keep, drop, seed, metadata, kinds: result.kinds, bytes: result.bytes, nonFinite: result.nonFinite }
+  }
+  const cases = fx.files.flatMap((f, x) => f.runs.map((r, i) => [f.dtype, r.method, x, i] as const))
+
+  it('covers fp32, fp16 and bf16, each with layers no fine-tune, one or two fine-tunes hold numbers in', () => {
+    expect(fx.files.map((f) => f.dtype)).toEqual(['F32', 'F16', 'BF16'])
+    for (const f of fx.files) for (const r of f.runs) expect(r.result.nonFinite.map((n) => n.tune)).toEqual([1, 2, 3])
+  })
+
+  it.each(cases)('%s %s (%i, run %i): every layer is the same, with the script\'s list', async (_, __, f, i) => {
+    const req = await request(f, i)
+    const layers = req.tensors.filter((t) => t.from).length
+    expect(await verifyCombined({ ...req, limits: everything })).toMatch(new RegExp(`^Read back from the saved file and complete\\. The app computed ${layers} of ${layers} layers itself`))
+    // With the usual limits the layers named as holding no numbers are among those checked too.
+    expect(await verifyCombined(req)).toMatch(/^Read back from the saved file and complete\./)
+  })
+
+  it.each(cases)('%s %s (%i, run %i): refuses a list that leaves out or adds a layer', async (_, __, f, i) => {
+    const req = await request(f, i)
+    const [first, ...rest] = req.nonFinite ?? []
+    const fewer = [{ ...first, layers: first.layers.slice(1) }, ...rest]
+    await expect(verifyCombined({ ...req, nonFinite: fewer, limits: everything })).rejects.toThrow('got other values')
+    await expect(verifyCombined({ ...req, nonFinite: [], limits: everything })).rejects.toThrow('got other values')
+    const more = (req.nonFinite ?? []).map((n) => (n.tune === 3 ? { ...n, layers: [...n.layers, 'fine.0.weight'] } : n))
+    await expect(verifyCombined({ ...req, nonFinite: more, limits: everything })).rejects.toThrow('got other values')
   })
 })

@@ -1,5 +1,5 @@
-import { Copy, XCircle } from 'lucide-react'
-import { COMBINE_SUBFOLDER, type CombineJob } from '@shared/combine'
+import { AlertTriangle, Copy, XCircle } from 'lucide-react'
+import { COMBINE_SUBFOLDER, combineNonFiniteWarning, type CombineJob } from '@shared/combine'
 import { cn } from '../../lib/format'
 import {
   combineCounts,
@@ -46,6 +46,16 @@ function Result({ job }: { job: CombineJob }) {
       </dl>
       {out.combined === 0 && out.single > 0 && (
         <p className="text-[13px] text-muted">No layer was changed by two or more fine-tunes, so TIES or DARE had nothing to combine. Each changed layer comes from its one fine-tune, at the weight you set.</p>
+      )}
+      {Array.isArray(out.nonFinite) && out.nonFinite.length > 0 && (
+        <ul className="space-y-1.5 rounded-lg border border-warn/25 bg-warn/10 px-3 py-2">
+          {out.nonFinite.map((n) => (
+            <li key={n.tune} className="flex items-start gap-2 text-[13px] break-words text-warn-text">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              {combineNonFiniteWarning(n)}
+            </li>
+          ))}
+        </ul>
       )}
       {verify &&
         (verify.ok ? (

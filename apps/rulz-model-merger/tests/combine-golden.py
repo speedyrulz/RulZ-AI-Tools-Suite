@@ -1,8 +1,9 @@
 """Golden test of src/main/combine/combine_models.py on small files, against the contract in src/shared/combine.ts worked out
-one entry at a time in plain Python. Run by hand in WSL with the ComfyUI Python (CPU only, loads no model file):
-    PYTHONDONTWRITEBYTECODE=1 <ComfyUI>/venv/bin/python tests/combine-golden.py [--fixture]
---fixture also writes tests/fixtures/combine/script-output.json, which tests/combine-fixture.test.ts checks with the app's own
-TypeScript code, so both implementations are compared on every test run.
+one entry at a time in plain Python. Run by hand with the ComfyUI Python (CPU only, loads no model file), on Windows:
+    set PYTHONDONTWRITEBYTECODE=1 & C:/ai/ComfyUI/venv/Scripts/python.exe tests/combine-golden.py [--fixture]
+or on a POSIX system with <ComfyUI>/venv/bin/python.
+--fixture also writes tests/fixtures/combine/script-output.json and tests/fixtures/combine/non-finite-output.json, which
+tests/combine-math.test.ts checks with the app's own TypeScript code, so both implementations are compared on every test run.
 """
 import base64
 import hashlib
@@ -68,9 +69,24 @@ def fmix32(h):
     return h ^ h >> 16
 
 
+def finite(x):
+    return not (math.isnan(x) or math.isinf(x))
+
+
 def reference(job, name, a, ms):
-    """(kind, values) of one layer."""
-    diffs = [[f32(m - x) for m, x in zip(values, a)] for values in ms]
+    """(kind, values, fine-tunes by position whose layer holds no numbers at all) of one layer. Such a fine-tune is no
+    change for this layer. Only for layers the script combines: the base model's values are all numbers, and so are all
+    or none of each fine-tune's."""
+    assert all(finite(x) for x in a)
+    empty = [i for i, values in enumerate(ms) if not any(finite(x) for x in values)]
+    assert all(i in empty or all(finite(x) for x in values) for i, values in enumerate(ms))
+    diffs = [[0.0] * len(a) if i in empty else [f32(m - x) for m, x in zip(values, a)] for i, values in enumerate(ms)]
+    kind, out = combined(job, name, a, ms, diffs)
+    return kind, out, empty
+
+
+def combined(job, name, a, ms, diffs):
+    """(kind, values) of one layer from the changes of the fine-tunes."""
     who = [i for i, d in enumerate(diffs) if any(x != 0 for x in d)]
     w = [f32(t["weight"]) for t in job["tunes"]]
     n = len(a)
@@ -233,7 +249,7 @@ def compare(job, result):
     assert os.path.getsize(job["out"]) == result["bytes"]
     with open(job["out"], "rb") as f:
         assert struct.unpack("<Q", f.read(8))[0] % 8 == 0
-    entries, kinds = 0, ""
+    entries, kinds, empty = 0, "", {}
     for t in job["tensors"]:
         key = t["key"]
         assert (head[key]["dtype"], head[key]["shape"]) == (t["dtype"], t["shape"])
@@ -242,7 +258,9 @@ def compare(job, result):
             kinds += "-"
             continue
         values = [[value(c, s[0][k]["dtype"]) for c in unpack(s[1][k], s[0][k]["dtype"])] for s, k in zip(sources, [key] + t["from"])]
-        kind, want = reference(job, t["name"], values[0], values[1:])
+        kind, want, none = reference(job, t["name"], values[0], values[1:])
+        for i in none:
+            empty.setdefault(i, []).append(t["from"][i])
         kinds += kind
         codes = unpack(sources[0][1][key], t["dtype"]) if kind == "u" else [code_of(x, t["dtype"]) for x in want]
         got = unpack(saved[key], t["dtype"])
@@ -251,6 +269,7 @@ def compare(job, result):
         entries += len(got)
     assert kinds == result["kinds"], (kinds, result["kinds"])
     assert (result["combined"], result["single"], result["unchanged"], result["copied"]) == tuple(kinds.count(c) for c in "csu-")
+    assert result["nonFinite"] == [{"tune": i + 1, "layers": keys} for i, keys in sorted(empty.items())], result["nonFinite"]
     return entries, kinds
 
 
@@ -373,13 +392,16 @@ def test_program(folder):
         r = subprocess.run([sys.executable, "-B", str(script), job_path, "/unused"], capture_output=True, text=True, env={**os.environ, "PYTHONWARNINGS": "error::RuntimeWarning"})
         return r, dict(line[5:].split("=", 1) for line in r.stdout.splitlines() if line.startswith("RULZ_"))
 
-    os.umask(0o027)
+    posix = os.name != "nt"
+    if posix:
+        os.umask(0o027)
     r, said = start()
     assert r.returncode == 0, r.stderr
     result = json.loads(said["RESULT"])
     compare(job, result)
     assert said["PROGRESS"] == "{0}/{0}".format(result["bytes"])
-    assert os.stat(out).st_mode & 0o777 == 0o640
+    if posix:  # Windows gives a new file the permissions of its folder
+        assert os.stat(out).st_mode & 0o777 == 0o640
     assert not os.path.exists(out + ".partial")
     job["tunes"][0]["path"] = "/nowhere"
     r, said = start()
@@ -403,6 +425,101 @@ def fixture(folder):
     print("fixture: {} bytes".format(target.stat().st_size))
 
 
+# Codes that are not numbers: NaN, infinity of both signs, a NaN with another payload, a negative NaN.
+NOT_NUMBERS = {
+    "F32": [0x7FC00000, 0x7F800000, 0xFF800000, 0x7F800001, 0xFFC00000],
+    "F16": [0x7E00, 0x7C00, 0xFC00, 0x7C01, 0xFE00],
+    "BF16": [0x7FC0, 0x7F80, 0xFF80, 0x7F81, 0xFFC0],
+}
+
+
+def test_non_finite(folder, record=None):
+    """A layer of a fine-tune that holds no numbers at all is no change for that fine-tune; one where only some values are
+    not numbers stops the run, and so does a layer of the base model that holds no numbers. In fp32, fp16 and bf16.
+    With `record` (a list), the files and the saved models of the runs are added to it for the app's own check."""
+    out = os.path.join(folder, "nonfinite.safetensors")
+    text = lambda p: base64.b64encode(pathlib.Path(p).read_bytes()).decode()
+    nothing = lambda n, dtype: [rng.choice(NOT_NUMBERS[dtype]) for _ in range(n)]
+    for dtype in ("F32", "F16", "BF16"):
+        other = "BF16" if dtype == "F32" else "F32"
+        files = [{} for _ in range(4)]
+        plan = []
+
+        def add(name, shape, codes, theirs):
+            files[0][name] = (dtype, shape, pack(codes, dtype))
+            for f, (to, c) in zip(files[1:], theirs):
+                f[name] = (to, shape, pack(c, to))
+            plan.append({"key": name, "name": name, "dtype": dtype, "shape": shape, "from": [name] * 3})
+
+        for s, shape in enumerate([[40], [7, 11], [3]]):
+            n = math.prod(shape)
+            codes = base_codes(n, dtype)
+            change = lambda: (dtype, tuned(codes, dtype, dtype, 0.6, STEPS))
+            same = (dtype, codes)
+            # fine-tune 1 holds no numbers: the other two are combined
+            add("first.{}.weight".format(s), shape, codes, [(dtype, nothing(n, dtype)), change(), change()])
+            # fine-tunes 1 and 2 hold none, 3 changes it: taken whole from 3
+            add("two.{}.weight".format(s), shape, codes, [(dtype, nothing(n, dtype)), (dtype, nothing(n, dtype)), change()])
+            # none holds a number: the base model's layer
+            add("all.{}.weight".format(s), shape, codes, [(dtype, nothing(n, dtype)) for _ in range(3)])
+            # one holds none and the rest are the base model's own: unchanged
+            add("rest.{}.weight".format(s), shape, codes, [same, (dtype, nothing(n, dtype)), same])
+            # stored in another type than the base model
+            add("other.{}.weight".format(s), shape, codes, [change(), (other, nothing(n, other)), change()])
+            add("fine.{}.weight".format(s), shape, codes, [change(), change(), change()])
+        paths = [os.path.join(folder, "nf{}.safetensors".format(i)) for i in range(4)]
+        shas = [write(p, f) for p, f in zip(paths, files)]
+        kept = {"dtype": dtype, "weights": [1, 0.7, 1.3], "tensors": plan, "a": text(paths[0]), "tunes": [text(p) for p in paths[1:]], "runs": []}
+        for over in ({"keep": 0.3}, {"keep": 1, "slice": 5, "threads": 2}, {"method": "dare", "drop": 0.4, "seed": 9}):
+            job = job_of(paths, shas, plan, out, [1, 0.7, 1.3], **over)
+            result = run(job)
+            compare(job, result)
+            kept["runs"].append({**{k: job[k] for k in ("method", "keep", "drop", "seed", "metadata")}, "result": result, "saved": text(out)})
+            names = lambda *kinds: [k.format(s) for s in range(3) for k in kinds]
+            assert result["nonFinite"] == [
+                {"tune": 1, "layers": names("first.{}.weight", "two.{}.weight", "all.{}.weight")},
+                {"tune": 2, "layers": names("two.{}.weight", "all.{}.weight", "rest.{}.weight", "other.{}.weight")},
+                {"tune": 3, "layers": names("all.{}.weight")},
+            ], result["nonFinite"]
+            assert set(result["kinds"]) == set("csu"), result["kinds"]
+        if record is not None:
+            record.append(kept)
+
+        # Some values are not numbers: the run stops, in the base model and in a fine-tune.
+        def one(a, *tunes, theirs=None):
+            ps, ss = [], []
+            for i, codes in enumerate((a,) + tunes):
+                to = theirs if i and theirs else dtype
+                ps.append(os.path.join(folder, "one{}.safetensors".format(i)))
+                ss.append(write(ps[-1], {"layer.weight": (to, [len(codes)], pack(codes, to))}))
+            plan = [{"key": "layer.weight", "name": "layer.weight", "dtype": dtype, "shape": [len(a)], "from": ["layer.weight"] * len(tunes)}]
+            return job_of(ps, ss, plan, out, [1] * len(tunes))
+
+        a = base_codes(30, dtype)
+        moved = tuned(a, dtype, dtype, 0.5, STEPS)
+        for bad in NOT_NUMBERS[dtype]:
+            stops(one(a, a[:29] + [bad], moved), "The layer layer.weight of fine-tune 1 holds values that are not numbers (NaN or infinity). Nothing was saved.")
+            stops(one(a, moved, [bad] + moved[1:]), "of fine-tune 2 holds values that are not numbers")
+            stops(one(a[:3] + [bad] + a[4:], moved, moved), "The layer layer.weight of the base model holds values that are not numbers")
+        # Only some values of a fine-tune stored in another type.
+        as_other = lambda codes: [code_of(value(c, dtype), other) for c in codes]
+        stops(one(a, as_other(a[:29]) + [NOT_NUMBERS[other][0]], as_other(moved), theirs=other), "of fine-tune 1 holds values that are not numbers")
+        # The base model's layer holds no numbers: the run stops and says so, also when the fine-tunes hold none either.
+        whole = "The layer layer.weight of the base model (one0.safetensors) holds no numbers at all: every value is NaN or infinity"
+        stops(one(nothing(30, dtype), moved, moved), whole)
+        stops(one(nothing(30, dtype), nothing(30, dtype), nothing(30, dtype)), whole)
+        # A fine-tune that holds no numbers and one that holds some numbers: the second one stops the run.
+        stops(one(a, nothing(30, dtype), a[:29] + [NOT_NUMBERS[dtype][1]]), "of fine-tune 2 holds values that are not numbers")
+        # Only fine-tunes that hold no numbers, or the base model's own values: nothing to combine.
+        stops(one(a, nothing(30, dtype), a), "None of the fine-tunes differs")
+        # Taken whole from the one fine-tune that holds numbers.
+        job = one(a, nothing(30, dtype), moved)
+        result = run(job)
+        compare(job, result)
+        assert (result["kinds"], result["nonFinite"]) == ("s", [{"tune": 1, "layers": ["layer.weight"]}])
+    print("not numbers: ok")
+
+
 with tempfile.TemporaryDirectory() as folder:
     test_threshold()
     test_maths(folder)
@@ -410,4 +527,11 @@ with tempfile.TemporaryDirectory() as folder:
     test_program(folder)
     if "--fixture" in sys.argv:
         fixture(folder)
+    # Last, so the random values of the runs above (and of the fixture) stay as they were.
+    kept = [] if "--fixture" in sys.argv else None
+    test_non_finite(folder, kept)
+    if kept is not None:
+        target = here / "fixtures/combine/non-finite-output.json"
+        target.write_text(json.dumps({"made": "by tests/combine-golden.py --fixture", "files": kept}, indent=1) + "\n", newline="\n")
+        print("non-finite fixture: {} bytes".format(target.stat().st_size))
 print("all ok")

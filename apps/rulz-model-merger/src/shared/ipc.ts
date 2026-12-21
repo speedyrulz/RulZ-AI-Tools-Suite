@@ -107,7 +107,7 @@ export interface IpcInvoke {
   /** Reads the headers of the base model and the fine-tunes and checks that they can be combined. Never loads weights. The
    *  model names come from 'extract:models'. */
   'combine:inspect': (req: CombineInspectRequest) => CombineCheck
-  /** Starts a TIES or DARE merge in WSL (CPU only). Rejects when the recipe is invalid, the check blocks, or a combine,
+  /** Starts a TIES or DARE merge with ComfyUI's Python on Windows (CPU only). Rejects when the recipe is invalid, the check blocks, or a combine,
    *  extract or comparison runs. */
   'combine:start': (recipe: CombineRecipe) => CombineJob
   'combine:cancel': (jobId: string) => CombineJob

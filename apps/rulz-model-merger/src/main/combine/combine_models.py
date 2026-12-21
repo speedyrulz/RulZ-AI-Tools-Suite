@@ -1,12 +1,17 @@
 """Combine fine-tunes: a TIES or DARE merge of two to five fine-tunes of one base model, saved as a full model. CPU only.
 
-Started by RulZ Model Merger in WSL with the ComfyUI Python: combine_models.py <job.json>. Imports nothing of ComfyUI.
+Started by RulZ Model Merger on Windows with the ComfyUI Python, inside the process host's job object:
+combine_models.py <job.json> <ComfyUI folder>. Imports nothing of ComfyUI (the folder is not used).
 The contract (the maths, one IEEE float32 operation at a time) is in src/shared/combine.ts; the app recomputes layers of the
 result with its own code and expects the same bits. Prints RULZ_PROGRESS=<bytes written>/<total>, then RULZ_RESULT=<json>,
 or RULZ_ERR=<sentence>. The finished file is written to job["out"] (through job["out"] + ".partial"); nothing else is
 written anywhere.
 
 A layer is never held whole: it is read, combined and written in slices by a few threads, each with its own buffers.
+Runs on Windows and on POSIX systems (the golden test): Windows has no positional reads or writes, so each thread there
+reads and writes through its own handle of a file; every file is opened in binary mode. The memory limit of the process
+host shows up as a MemoryError (or an exit code of Windows), and the app stops this process with Ctrl+C, which ends it at
+once (the default action is kept).
 """
 import os
 import sys
@@ -16,6 +21,7 @@ os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 sys.dont_write_bytecode = True
 
 import hashlib
+import io
 import json
 import math
 import shutil
@@ -34,18 +40,126 @@ WIDTH = {"BF16": 2, "F16": 2, "F32": 4}
 SPOKEN = {"BF16": "bf16", "F16": "fp16", "F32": "fp32"}
 EXPONENT = np.uint32(0x7F800000)
 NO_SIGN = np.uint32(0x7FFFFFFF)
+# Windows opens a file in text mode unless told otherwise; POSIX systems have no such flag.
+O_BINARY = getattr(os, "O_BINARY", 0)
+# os.preadv and os.pwrite exist on POSIX systems only.
+POSITIONAL = hasattr(os, "preadv") and hasattr(os, "pwrite")
+# The app is gone when stdout is a closed pipe: BrokenPipeError, or on Windows EINVAL (22) or a sharing violation (32).
+GONE_ERRNOS = (22, 32)
 
 
 class Stop(Exception):
     """Ends the run with a sentence for the user."""
 
 
+def app_is_gone(e):
+    """An error from writing to stdout that means the app (the reader of the pipe) is gone."""
+    return isinstance(e, BrokenPipeError) or getattr(e, "errno", None) in GONE_ERRNOS
+
+
 def say(key, value):
-    print("RULZ_{}={}".format(key, " ".join(str(value).split())), flush=True)
+    try:
+        print("RULZ_{}={}".format(key, " ".join(str(value).split())), flush=True)
+    except OSError as e:
+        if app_is_gone(e):
+            os._exit(4)
+        raise
+
+
+def is_out_of_memory(e):
+    """A MemoryError, the RuntimeError torch raises when an allocation fails ("allocate memory" on Linux, "not enough
+    memory" in torch's allocator on Windows), or the OSError of a library that cannot be loaded because the commit limit
+    of the job is reached (WinError 1455: the paging file is too small; 8: not enough memory)."""
+    if isinstance(e, MemoryError):
+        return True
+    if isinstance(e, OSError):
+        return getattr(e, "winerror", None) in (8, 1455) or getattr(e, "errno", None) == 12
+    text = str(e).lower()
+    return isinstance(e, RuntimeError) and ("allocate memory" in text or "not enough memory" in text)
+
+
+def replace_file(source, target):
+    """os.replace, trying again while Windows says the file is in use (a virus scanner, the search indexer)."""
+    for attempt in range(10):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.3)
 
 
 def first_upper(text):
     return text[:1].upper() + text[1:]
+
+
+def cpu_count():
+    """Processors this process may use."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+class Handle:
+    """One file, read or written by position from several threads. On POSIX systems one descriptor with pread and pwrite;
+    on Windows every thread gets its own handle of the file (its own position), opened the first time it is used."""
+
+    def __init__(self, path, flags, mode=0o600):
+        self.path = path
+        self.fd = os.open(path, flags | O_BINARY, mode)
+        # The file exists now: the other handles open it as it is.
+        self.flags = (flags & ~(os.O_CREAT | os.O_EXCL | getattr(os, "O_TRUNC", 0))) | O_BINARY
+        self.writes = bool(flags & (os.O_WRONLY | os.O_RDWR))
+        self.local = threading.local()
+        self.lock = threading.Lock()
+        self.files = []
+
+    def own(self):
+        f = getattr(self.local, "file", None)
+        if f is None:
+            fd = os.open(self.path, self.flags)
+            f = io.FileIO(fd, "r+b" if self.writes else "rb", closefd=True)
+            with self.lock:
+                self.files.append(f)
+            self.local.file = f
+        return f
+
+    def read_into(self, at, view):
+        """Reads into `view` from `at` on; returns how many bytes were read (0 at the end of the file)."""
+        if POSITIONAL:
+            return os.preadv(self.fd, [view], at)
+        f = self.own()
+        f.seek(at)
+        return f.readinto(view) or 0
+
+    def write_at(self, at, view):
+        """Writes from `view` at `at`; returns how many bytes were written."""
+        if POSITIONAL:
+            return os.pwrite(self.fd, view, at)
+        f = self.own()
+        f.seek(at)
+        return f.write(view)
+
+    def fsync(self):
+        """Every written byte on the disk before the file is closed. Windows flushes a file through any handle that was
+        opened for writing; each is flushed all the same."""
+        os.fsync(self.fd)
+        with self.lock:
+            for f in self.files:
+                os.fsync(f.fileno())
+
+    def close(self):
+        with self.lock:
+            files, self.files = self.files, []
+        for f in files:
+            try:
+                f.close()
+            except OSError:
+                pass
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            os.close(fd)
 
 
 class Source:
@@ -53,26 +167,31 @@ class Source:
 
     def __init__(self, label, path, header_sha256):
         self.label = label
+        self.name = os.path.basename(path)
         try:
-            self.fd = os.open(path, os.O_RDONLY)
+            self.file = Handle(path, os.O_RDONLY)
         except OSError as e:
             raise Stop("{} could not be opened: {}. Nothing was saved.".format(first_upper(label), e.strerror))
-        self.stamp = self.stat()
-        head = bytearray(8)
-        self.read(0, head)
-        size = struct.unpack("<Q", head)[0]
-        if size > 1 << 30:
-            raise Stop("{} is not a safetensors file. Nothing was saved.".format(first_upper(label)))
-        text = bytearray(size)
-        self.read(8, text)
-        if hashlib.sha256(text).hexdigest() != header_sha256:
-            self.changed()
-        self.tensors = json.loads(text.decode("utf-8"))
-        self.tensors.pop("__metadata__", None)
-        self.data = 8 + size
+        try:
+            self.stamp = self.stat()
+            head = bytearray(8)
+            self.read(0, head)
+            size = struct.unpack("<Q", head)[0]
+            if size > 1 << 30:
+                raise Stop("{} is not a safetensors file. Nothing was saved.".format(first_upper(label)))
+            text = bytearray(size)
+            self.read(8, text)
+            if hashlib.sha256(text).hexdigest() != header_sha256:
+                self.changed()
+            self.tensors = json.loads(text.decode("utf-8"))
+            self.tensors.pop("__metadata__", None)
+            self.data = 8 + size
+        except BaseException:
+            self.close()
+            raise
 
     def stat(self):
-        st = os.fstat(self.fd)
+        st = os.fstat(self.file.fd)
         return st.st_size, st.st_mtime_ns
 
     def changed(self):
@@ -82,10 +201,13 @@ class Source:
         view = memoryview(into).cast("B")
         got = 0
         while got < len(view):
-            n = os.preadv(self.fd, [view[got:]], at + got)
+            n = self.file.read_into(at + got, view[got:])
             if n == 0:
                 raise Stop("The file of {} is cut short. Nothing was saved.".format(self.label))
             got += n
+
+    def close(self):
+        self.file.close()
 
 
 class Layer:
@@ -140,10 +262,16 @@ class Room(threading.local):
         self.d = [f32() for _ in range(tunes)]
 
 
+def not_finite(values, bits):
+    """How many of these float32 values are NaN or infinity (all exponent bits set). bits: a uint32 buffer as long."""
+    np.bitwise_and(values.view(np.uint32), NO_SIGN, out=bits)
+    return int(np.count_nonzero(bits >= EXPONENT))
+
+
 class Combine:
-    def __init__(self, job, sources, out_fd):
+    def __init__(self, job, sources, out):
         self.a, self.tunes = sources[0], sources[1:]
-        self.out_fd = out_fd
+        self.out = out
         self.ties = job["method"] == "ties"
         self.keep, self.seed = job["keep"], job["seed"]
         self.weights = [np.float32(t["weight"]) for t in job["tunes"]]
@@ -151,7 +279,7 @@ class Combine:
         self.scale = np.float32(1 / (1 - job["drop"]))
         self.slice = job.get("slice", SLICE)
         self.room = Room(self.slice, len(self.tunes))
-        self.pool = ThreadPoolExecutor(job.get("threads") or max(1, min(THREADS, len(os.sched_getaffinity(0)) * 2 // 3)))
+        self.pool = ThreadPoolExecutor(job.get("threads") or max(1, min(THREADS, cpu_count() * 2 // 3)))
         self.written = []  # (position, bytes, SHA-256) of every piece of the saved file
 
     def each(self, fn, count, *args):
@@ -169,7 +297,7 @@ class Combine:
         view = memoryview(values).cast("B")
         done = 0
         while done < len(view):
-            done += os.pwrite(self.out_fd, view[done:], at + done)
+            done += self.out.write_at(at + done, view[done:])
         return at, len(view), hashlib.sha256(view).digest()
 
     def store(self, first, n, layer, at):
@@ -220,30 +348,27 @@ class Combine:
         return a, [r.d[slot][:n] for slot in range(len(which))]
 
     def scan(self, first, n, layers):
-        """Per fine-tune: does it change these values, and (for TIES) how many |diff| have each upper half."""
+        """(how many values of the base model are not numbers, and per fine-tune: how many of its values are not numbers,
+        the largest |diff| as bits, and for TIES how many |diff| have each upper half). Nothing is decided per slice: a
+        layer whose values are all not numbers is told apart from one where only some are once the whole layer is seen."""
         r = self.room
-        a, diffs = self.diff(first, n, layers, range(len(self.tunes)))
+        a, bits, spare = r.a[:n], r.bits[:n], r.spare[:n]
+        layers[0].load(first, a, r.raw)
+        base_bad = not_finite(a, bits)
         found = []
-        for i, d in enumerate(diffs):
-            bits, spare = r.bits[:n], r.spare[:n]
+        for i in range(len(self.tunes)):
+            m, d = r.m[:n], r.d[0][:n]
+            layers[i + 1].load(first, m, r.raw)
+            bad = not_finite(m, bits)
+            np.subtract(m, a, out=d)
             np.bitwise_and(d.view(np.uint32), NO_SIGN, out=bits)
-            largest = bits.max()
-            if largest >= EXPONENT:
-                self.not_numbers(first, n, layers, i)
+            largest = int(bits.max())
             counts = None
             if self.ties:
                 np.right_shift(bits, np.uint32(16), out=spare)
                 counts = count_values(spare, 1 << 15)
-            found.append((largest > 0, counts))
-        return found
-
-    def not_numbers(self, first, n, layers, i):
-        r = self.room
-        for layer in (layers[0], layers[i + 1]):
-            layer.load(first, r.out[:n], r.raw)
-            if not np.isfinite(r.out[:n]).all():
-                raise Stop("The layer {} of {} holds values that are not numbers (NaN or infinity). Nothing was saved.".format(layer.key, layer.source.label))
-        raise Stop("The layer {} of {} is too far from the base model to be combined. Nothing was saved.".format(layers[i + 1].key, layers[i + 1].source.label))
+            found.append((bad, largest, counts))
+        return base_bad, found
 
     def lower_half(self, first, n, layers, which, uppers):
         """Per fine-tune: how many |diff| whose upper half is `upper` have each lower half."""
@@ -321,47 +446,71 @@ class Combine:
         return self.store(first, n, layers[0], at)
 
     def layer(self, count, name, layers, at):
-        """(what was done, the pieces written)"""
-        changes = [False] * len(self.tunes)
-        uppers = None
-        for found in self.each(self.scan, count, layers):
-            changes = [x or y for x, (y, _) in zip(changes, found)]
+        """(what was done, the pieces written, the fine-tunes (by position) whose layer holds no numbers at all).
+
+        A fine-tune whose layer is NaN or infinity in every value is taken as no change for that layer (its share is the
+        base model's); one where only some values are not numbers, or a base model with any such value, stops the run."""
+        tunes = len(self.tunes)
+        base_bad, bad, largest, uppers = 0, [0] * tunes, [0] * tunes, None
+        for slice_bad, found in self.each(self.scan, count, layers):
+            base_bad += slice_bad
+            for i, (b, top, _) in enumerate(found):
+                bad[i] += b
+                largest[i] = max(largest[i], top)
             if self.ties:
-                uppers = add_up([uppers, [c for _, c in found]])
-        which = [i for i, changed in enumerate(changes) if changed]
+                uppers = add_up([uppers, [c for _, _, c in found]])
+        if base_bad == count:
+            raise Stop(
+                "The layer {} of the base model ({}) holds no numbers at all: every value is NaN or infinity, so the combined "
+                "layer could not hold numbers either. Nothing was saved. Use another base model.".format(layers[0].key, self.a.name)
+            )
+        if base_bad:
+            raise Stop("The layer {} of {} holds values that are not numbers (NaN or infinity). Nothing was saved.".format(layers[0].key, self.a.label))
+        for i in range(tunes):
+            if 0 < bad[i] < count:
+                layer = layers[i + 1]
+                raise Stop("The layer {} of {} holds values that are not numbers (NaN or infinity). Nothing was saved.".format(layer.key, layer.source.label))
+        for i in range(tunes):
+            if not bad[i] and largest[i] >= EXPONENT:
+                layer = layers[i + 1]
+                raise Stop("The layer {} of {} is too far from the base model to be combined. Nothing was saved.".format(layer.key, layer.source.label))
+        empty = [i for i in range(tunes) if bad[i] == count]
+        which = [i for i in range(tunes) if not bad[i] and largest[i] > 0]
         if not which:
-            return "u", self.copy(layers[0], at)
+            return "u", self.copy(layers[0], at), empty
         if len(which) == 1:
-            return "s", self.each(self.single, count, layers, which[0], at)
+            return "s", self.each(self.single, count, layers, which[0], at), empty
         if self.ties:
             limits = self.thresholds(count, layers, which, [uppers[i] for i in which])
-            return "c", self.each(self.ties_slice, count, layers, which, limits, at)
+            return "c", self.each(self.ties_slice, count, layers, which, limits, at), empty
         keys = [hash_keys(self.seed, name, i + 1) for i in which]
-        return "c", self.each(self.dare_slice, count, layers, which, keys, at)
+        return "c", self.each(self.dare_slice, count, layers, which, keys, at), empty
 
     def check(self, partial):
-        """Reads the saved file back from the disk and compares every piece."""
-        os.fsync(self.out_fd)
-        # The pages just written would hide a bad disk.
-        os.posix_fadvise(self.out_fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        """Puts the saved file on the disk, then reads every piece back from the saved file and compares it with what was
+        written. The bytes come back through the system's file cache, so this finds a piece that was written wrong or
+        not at all, not a fault of the disk itself."""
+        self.out.fsync()
+        back = Handle(partial, os.O_RDONLY)
 
         def same(piece):
             at, size, digest = piece
             buffer = bytearray(size)
+            view = memoryview(buffer)
             got = 0
             while got < size:
-                n = os.preadv(fd, [memoryview(buffer)[got:]], at + got)
+                n = back.read_into(at + got, view[got:])
                 if n == 0:
                     return False
                 got += n
             return hashlib.sha256(buffer).digest() == digest
 
-        fd = os.open(partial, os.O_RDONLY)
         try:
-            if not all(self.pool.map(same, self.written)):
-                raise Stop("The saved model did not read back the same, so it was not kept. Check the disk and try again.")
+            # Every piece is waited for (a list, not all()), so no thread still reads when the handles are closed.
+            if not all(list(self.pool.map(same, self.written))):
+                raise Stop("The saved model did not read back the same, so it was not kept. Try again; if it happens again, check this computer's memory and disk.")
         finally:
-            os.close(fd)
+            back.close()
 
 
 def count_values(values, size):
@@ -397,7 +546,23 @@ def build_header(tensors, sizes, metadata):
 
 
 def combine(job):
-    sources = [Source("the base model", job["a"]["path"], job["a"]["headerSha256"])]
+    """The result (see the end of run()). Every file this opened is closed again, also when it stops."""
+    sources, held = [], {}
+    try:
+        return combine_files(job, sources, held)
+    finally:
+        if "run" in held:
+            # Slices not yet begun are dropped; those running end first, so no thread still uses a handle below.
+            held["run"].pool.shutdown(wait=True, cancel_futures=True)
+        if "out" in held:
+            held["out"].close()
+        for source in sources:
+            source.close()
+
+
+def combine_files(job, sources, held):
+    """Opens the files (into `sources`, and the result and the run into `held`), writes the result and checks it."""
+    sources.append(Source("the base model", job["a"]["path"], job["a"]["headerSha256"]))
     for i, t in enumerate(job["tunes"]):
         sources.append(Source("fine-tune {}".format(i + 1), t["path"], t["headerSha256"]))
     tensors = job["tensors"]
@@ -424,16 +589,20 @@ def combine(job):
     if total > free:
         raise Stop("The model needs {:.1f} GiB and only {:.1f} GiB is free. Free some space and try again.".format(total / 2**30, free / 2**30))
 
-    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    run = Combine(job, sources, fd)
+    out_file = held["out"] = Handle(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    run = held["run"] = Combine(job, sources, out_file)
     kinds = []
+    # Per fine-tune (by position): its layers that hold no numbers at all, taken as no change.
+    empty = {}
     run.written.append(run.put(0, head))
     at = done = len(head)
     shown = time.monotonic()
     say("PROGRESS", "{}/{}".format(0, total))
     for t, layers in zip(tensors, plan):
         if t["from"]:
-            kind, pieces = run.layer(math.prod(t["shape"]), t["name"], layers, at)
+            kind, pieces, none = run.layer(math.prod(t["shape"]), t["name"], layers, at)
+            for i in none:
+                empty.setdefault(i, []).append(layers[i + 1].key)
         else:
             kind, pieces = "-", run.copy(layers[0], at)
         kinds.append(kind)
@@ -450,12 +619,16 @@ def combine(job):
     for source in sources:
         if source.stat() != source.stamp:
             source.changed()
+    # Fsynced, read back from the saved file and compared.
     run.check(partial)
-    mask = os.umask(0)
-    os.umask(mask)
-    os.fchmod(fd, 0o666 & ~mask)
-    os.close(fd)
-    os.rename(partial, out)
+    if os.name != "nt":
+        # The permissions a new file gets here (Windows gives it those of its folder).
+        mask = os.umask(0)
+        os.umask(mask)
+        os.fchmod(out_file.fd, 0o666 & ~mask)
+    # Windows will not rename a file while a handle of it is open.
+    out_file.close()
+    replace_file(partial, out)
     return {
         "bytes": os.path.getsize(out),
         "combined": kinds.count("c"),
@@ -463,35 +636,45 @@ def combine(job):
         "unchanged": kinds.count("u"),
         "copied": kinds.count("-"),
         "kinds": "".join(kinds),
+        # Fine-tune numbers from 1, with the names of the layers in its own file.
+        "nonFinite": [{"tune": i + 1, "layers": keys} for i, keys in sorted(empty.items())],
     }
 
 
 def main(path):
-    # The app stops this process with SIGINT and removes its files itself; end at once, also inside a long calculation.
+    # The app stops this process with Ctrl+C and removes its files itself; end at once, also inside a long calculation.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     with open(path, encoding="utf-8") as f:
         job = json.load(f)
-    if job["method"] == "ties":
-        import torch
-
-        torch.set_num_threads(1)  # the slices already run side by side
     code = 0
     try:
+        if job["method"] == "ties":
+            import torch
+
+            torch.set_num_threads(1)  # the slices already run side by side
         say("RESULT", json.dumps(combine(job)))
     except Stop as e:
         say("ERR", e)
         code = 3
     except (MemoryError, RuntimeError) as e:
-        if isinstance(e, RuntimeError) and "allocate memory" not in str(e):
+        if not is_out_of_memory(e):
             raise
         say("ERR", "There was not enough memory. Close other programs or use fewer fine-tunes. Nothing was saved.")
         code = 3
     except OSError as e:
         if isinstance(e, BrokenPipeError):
             os._exit(4)  # the app is gone
-        say("ERR", "The model could not be written or read: {}. Nothing was saved.".format(e.strerror or type(e).__name__))
+        if is_out_of_memory(e):
+            say("ERR", "There was not enough memory. Close other programs or use fewer fine-tunes. Nothing was saved.")
+        else:
+            say("ERR", "The model could not be written or read: {}. Nothing was saved.".format(e.strerror or type(e).__name__))
         code = 3
-    sys.stdout.flush()
+    try:
+        sys.stdout.flush()
+    except OSError as e:
+        if not app_is_gone(e):
+            raise
+        os._exit(4)
     os._exit(code)  # do not wait for slices that are still being worked on
 
 

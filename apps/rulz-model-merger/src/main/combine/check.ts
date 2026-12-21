@@ -35,11 +35,13 @@ export const isSeed = (v: unknown): v is number => inRange(v, 0, COMBINE_SEED_MA
 /** Above 0 also as a float32, which is what the maths uses. */
 export const isWeight = (v: unknown): v is number => inRange(v, 0, COMBINE_WEIGHT_MAX) && Math.fround(v) > 0
 
-const RAM_BASE_MIB = 1024
+const RAM_BASE_MIB = 1536
 const RAM_PER_TUNE_MIB = 64
-/** Private memory of combine_models.py: it works in slices, so the size of the model does not matter. Measured 2026-12-16 with
- *  its 8 threads (TIES, FLUX.2 Klein 9B): 0.66 GiB with two fine-tunes, 0.77 GiB with five, and it ran in a limit of exactly
- *  this estimate. */
+/** Private memory of combine_models.py: it works in slices, so the size of the model does not matter. Measured 2026-12-16 in
+ *  WSL with its 8 threads (TIES, FLUX.2 Klein 9B): 0.66 GiB with two fine-tunes, 0.77 GiB with five. On Windows, starting
+ *  ComfyUI's Python with numpy and torch inside the job's memory limit needs more (2026-12-21, 12 cores, 8 threads,
+ *  tests/combine-real.test.ts): two fine-tunes failed in a limit of 1152 MiB and ran in 1280 MiB, five ran in 1344 MiB. The
+ *  base leaves about 400 MiB over that. */
 export function ramNeeded(tunes: number): number {
   return (RAM_BASE_MIB + RAM_PER_TUNE_MIB * tunes) * MIB
 }

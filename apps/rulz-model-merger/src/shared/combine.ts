@@ -1,5 +1,5 @@
 // Combine fine-tunes (Merge page, mode "Combine"): TIES or DARE of 2 to 5 fine-tunes of one base model A, saved as a full
-// model. Computed by an app-owned Python script in WSL with the ComfyUI venv, on the CPU only, as its own process; no
+// model. Computed by an app-owned Python script on Windows with the ComfyUI venv, on the CPU only, as its own process; no
 // ComfyUI server is used (ComfyUI has no TIES or DARE node, so these merges cannot be swept without saving either).
 // LoRAs are left out on purpose: a LoRA file cannot hold the dense result. Measured 2026-12-16 on 16 layers of real LoRAs,
 // cut back to a LoRA's rank a TIES result pointed 93 to 97% the same way as a plain Shrink and was 21 to 35% weaker.
@@ -33,6 +33,14 @@
 //       seed as a decimal whole number, layer = its name as in the plan below (`name`), i = the fine-tune's number from 1
 //     hash_i(j) = fmix32(fmix32(j ^ k0) + k1)
 // out is then stored in A's dtype for that layer (round to nearest, ties to even). A value that is not finite ends the run.
+// VALUES THAT ARE NOT NUMBERS (NaN or +-infinity: all exponent bits set), per layer that is combined, decided over the whole
+// layer before any rule above:
+//   - every value of a fine-tune's layer is not a number: that fine-tune is no change for this layer (diff_i = 0 everywhere,
+//     so the rules above see one fine-tune fewer). The run goes on; the layer is listed (CombineNonFinite) as a warning.
+//   - only some values of a fine-tune's layer are not numbers, or any value of A's layer is not a number but not all: the run
+//     stops ("holds values that are not numbers").
+//   - every value of A's layer is not a number: the run stops with a sentence that names A's file and the layer (the result
+//     would not be a number there either).
 //
 // WHICH TENSORS. The result has A's tensors, names, order and dtypes. Combined: every float tensor of the diffusion model and,
 // for checkpoints with textEncoder 'combine', of the text encoder. Everything else (VAE, whole-number tensors, schedule tables,
@@ -125,8 +133,26 @@ export function combineMemoryProblem(neededBytes: number, freeBytes: number): st
 /** running: the script works. checking: the app recomputes some layers of the saved file. saving: it is being moved. */
 export type CombineStatus = 'running' | 'checking' | 'saving' | 'done' | 'error' | 'cancelled'
 
+/** The layers of one fine-tune whose values are all NaN or infinity: taken as no change for that fine-tune. */
+export interface CombineNonFinite {
+  /** The fine-tune's number, from 1. */
+  tune: number
+  /** Its file, as in the recipe. */
+  file: string
+  /** The layers' names in that file. */
+  layers: string[]
+}
+
+/** The warning shown for layers of fine-tunes that hold no numbers at all. */
+export function combineNonFiniteWarning(n: CombineNonFinite): string {
+  const shown = n.layers.slice(0, 8).join(', ')
+  const more = n.layers.length > 8 ? ` and ${n.layers.length - 8} more` : ''
+  const count = n.layers.length === 1 ? 'a layer' : `${n.layers.length} layers`
+  return `Fine-tune ${n.tune} (${n.file}) has ${count} whose values are all not numbers (NaN or infinity): ${shown}${more}. ${n.layers.length === 1 ? 'It was' : 'They were'} taken as no change for that fine-tune, so the result has the base model's values there for its share.`
+}
+
 export interface CombineOutput {
-  /** Final WSL path in <models>/<diffusion_models|checkpoints>/merged/. */
+  /** Final Windows path in <models>\<diffusion_models|checkpoints>\merged\ (the field keeps its old name). */
   wslPath: string
   /** Name as ComfyUI lists it, e.g. "merged/my-model.safetensors". */
   modelName: string
@@ -141,6 +167,9 @@ export interface CombineOutput {
   copied: number
   verify: { ok: boolean; message: string }
   sidecarPath: string | null
+  /** Layers of fine-tunes that held no numbers at all and were taken as no change (a warning). Missing in jobs of
+   *  versions before it was kept, and when there were none. */
+  nonFinite?: CombineNonFinite[]
 }
 
 export interface CombineJob {
@@ -165,4 +194,7 @@ export interface CombineRecord {
   recipe: CombineRecipe
   /** SHA-256 of each file's header. */
   sourceHeaderSha256: { a: string | null; tunes: Array<string | null> }
+  /** Only in <file>.recipe.json, and only when there were any: layers of fine-tunes that held no numbers at all and were
+   *  taken as no change. The record in the model's own metadata is written before any layer is read, so it cannot say. */
+  nonFinite?: CombineNonFinite[]
 }
