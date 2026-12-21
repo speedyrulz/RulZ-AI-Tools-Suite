@@ -67,6 +67,13 @@ Since 0.84.1 the app remembers your cards, and "GPU0" and "GPU1" in RulZ stay th
 - If the cards cannot be read when the app starts, it keeps the order from `nvidia-smi` until you restart the app.
 - If you set `CUDA_VISIBLE_DEVICES` yourself in Windows, the app leaves it alone and numbers the cards as before.
 
+## Options of the fork
+
+Some load settings need a build of the llama.cpp fork rather than an official release: the automatic GPU cache and
+faster repeated text (0.69.0) and [Decensor](LLM-Suite-Loading-Models#decensor-0940) (0.94.0, the fork's `--decensor`).
+The app asks each build once which options it has (`llama-server --help`); a setting the build does not have is shown
+as unavailable, and a load that wants it goes on without it and says so in the load log.
+
 ## Keeping the engine up to date
 
 New llama.cpp versions add model architectures and speed-ups, and RulZ passes recent flags such as `--spec-type` for [speculative decoding](LLM-Suite-Loading-Models#speculative-decoding). If a new model fails to load with an "unknown architecture" error, update llama.cpp, rebuild, and press **Test** in **Settings → Engine**.

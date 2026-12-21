@@ -58,6 +58,8 @@ for cid, s, pi, seed in cells:
 refs = (spec.get("scoring") or {}).get("face_refs")
 for c in done:
     c["combined"] = (50 + 10 * c["strength"] + (5 if c["contestant"] == ids[-1] else 0)) if refs else None
+    c["face"] = (40 + 10 * c["strength"]) if refs else None
+    c["body"] = (60 + 10 * c["strength"]) if refs else None
 scored = [c for c in done if c["combined"] is not None]
 win = max(scored, key=lambda c: c["combined"]) if scored else None
 write("results.json", {"version": 1, "test_id": spec["test_id"], "complete": not stopped, "cells": done,

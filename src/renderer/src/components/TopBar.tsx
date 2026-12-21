@@ -1,8 +1,9 @@
-import { ArrowUpCircle, Bell, CloudCog, Cpu, Loader2, Moon, RefreshCw, Search, Settings, Stethoscope, Sun, X } from 'lucide-react'
+import { ArrowUpCircle, Bell, CloudCog, Cpu, Loader2, Moon, RefreshCw, Search, Settings, Stethoscope, Sun, Workflow, X } from 'lucide-react'
 import type { KeyboardEvent, RefObject } from 'react'
 import { cn } from '../lib/format'
 import { LOGOS } from '../lib/theme'
-import { updatable, useApps } from '../stores/apps'
+import { invoke } from '../lib/api'
+import { act, updatable, useApps } from '../stores/apps'
 import { bellLabel, badgeText } from '../lib/jobNews'
 import { useJobNews } from './JobNewsPanel'
 import { Button, IconButton } from './ui'
@@ -50,6 +51,8 @@ export function TopBar({
   const updatingAll = useApps((s) => s.updatingAll)
   const updateAll = useApps((s) => s.updateAll)
   const unread = useJobNews((s) => s.state?.unread ?? 0)
+  // "Workflows (preview)" in Settings: off by default.
+  const workflows = useApps((s) => s.settings?.workflowsPreview === true)
 
   return (
     <div className="drag flex h-12 shrink-0 items-center gap-4 border-b border-border bg-bg pr-[150px] pl-4">
@@ -105,6 +108,18 @@ export function TopBar({
           >
             {updatingAll ? <Loader2 className="size-3.5 animate-spin" /> : <ArrowUpCircle className="size-3.5" />}
             {updatingAll ? 'Updating…' : `Update all (${updates})`}
+          </Button>
+        )}
+        {workflows && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="mr-1"
+            title="Open the Workflows window"
+            onClick={() => void act(() => invoke('workflows:open'))}
+          >
+            <Workflow className="size-3.5" />
+            Workflows
           </Button>
         )}
         <IconButton label="Check for updates" onClick={() => void refresh()} disabled={refreshing}>

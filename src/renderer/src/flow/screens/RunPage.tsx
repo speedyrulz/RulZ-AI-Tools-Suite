@@ -1,0 +1,265 @@
+// Screen 4 (and 8): one run while it works. The buttons are the ones `offersOf` gives, never worked out here.
+import { useState } from 'react'
+import { offersOf, unsureStep } from '@shared/flow/view'
+import type { FlowRequest } from '@shared/flow/run'
+import type { RunId, RunView } from '@shared/flow/window'
+import { useData, useRun } from '../data'
+import { go } from '../nav'
+import { answerRoute, clock, closeRows, currentStep, duration, elapsedMs, fracOf, runBadge, stepBadge, stepLook, stepMeta, stepName, stepValue } from '../model'
+import { stepIcon } from '../icons'
+import { badgeIcon } from '../badges'
+import { Badge, PanelCard, PageHead, StatusLine, Stats, TintTile } from '../ui/parts'
+import { StepPath } from '../ui/StepPath'
+import { RunBand } from '../ui/RunBand'
+import { Dialog } from '../ui/modal'
+import * as I from '../ui/icons'
+import { Loading } from './Loading'
+
+const num = (n: number): string => n.toLocaleString('en-US')
+
+function CloseAnyway({ view, onClose }: { view: RunView; onClose: () => void }): React.JSX.Element {
+  const { flow, fail } = useData()
+  const rows = closeRows(view)
+  const gpus = rows.length > 0 ? Object.values(view.gpus).find((g) => g) ?? null : null
+  const [busy, setBusy] = useState(false)
+  const close = async (): Promise<void> => {
+    setBusy(true)
+    const no = await flow.send(view.id, { request: 'close', anyway: true })
+    setBusy(false)
+    if (no) fail(no)
+    else onClose()
+  }
+  return (
+    <Dialog
+      id="close-anyway"
+      title={`Close ${view.name} anyway?`}
+      desc="Some of what it started could not be ended for certain."
+      onClose={onClose}
+      foot={
+        <>
+          <button type="button" className="rz-btn rz-btn--ghost" data-autofocus onClick={onClose}>Keep it open</button>
+          <button type="button" className="rz-btn rz-btn--danger" disabled={busy} onClick={() => void close()}>Close anyway</button>
+        </>
+      }
+    >
+      <p className="fl-p">These may still be running:</p>
+      <ul className="fl-closelist">
+        {rows.map((r) => (
+          <li key={r.key} className="fl-closerow">
+            <TintTile><I.Cpu className="rz-icon" aria-hidden /></TintTile>
+            <span className="fl-closerow__t">
+              <span className="rz-row__name">{r.title}</span>
+              <span className="rz-row__meta">{r.detail}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <StatusLine tone="warn">
+        Closing anyway ends nothing more. These keep running{gpus ? ` and keep using GPU ${gpus.index}` : ''} until they finish, or until you end them in Task Manager by their process numbers.
+      </StatusLine>
+      <p className="fl-p fl-p--muted">The run is marked closed, so another workflow can start. Its files stay in its folder.</p>
+    </Dialog>
+  )
+}
+
+export function RunPage({ id }: { id: RunId }): React.JSX.Element {
+  const { load } = useRun(id)
+  if (load.state !== 'ready') return <Loading load={load} what="this run" back />
+  return <Run view={load.data} />
+}
+
+function Run({ view }: { view: RunView }): React.JSX.Element {
+  const { flow, fail, overview } = useData()
+  const [boxOpen, setBoxOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const w = view.workflow
+  const offers = offersOf(w, view.state, view.alive)
+  const here = currentStep(view)
+  const hereState = view.state.steps[here.id]
+  const unsure = unsureStep(w, view.state)
+  const badge = runBadge(view.shown, offers.start, offers.closeAnyway)
+  const now = Date.now()
+  const done = w.steps.filter((s) => view.state.steps[s.id].state === 'done').length
+  const finished = view.shown === 'done'
+  const row = overview.state === 'ready' ? overview.data.runs.find((r) => r.id === view.id) : undefined
+  const frac = fracOf(hereState.progress)
+  const stepsFrac = w.steps.length ? done / (w.steps.length + 1) : 0
+  const ringKind = view.shown === 'failed' || view.shown === 'interrupted' || offers.closeAnyway ? 'failed' : finished ? 'finished' : view.shown === 'working' || view.shown === 'checking' ? 'running' : 'neutral'
+  const ringBar = frac ?? (offers.closeAnyway || ringKind === 'failed' ? stepsFrac : finished ? 1 : 'busy')
+
+  const send = async (r: FlowRequest): Promise<void> => {
+    setBusy(true)
+    const no = await flow.send(view.id, r)
+    setBusy(false)
+    if (no) fail(no)
+  }
+  const answerAt = offers.answer ? here : null
+
+  // the words of the band
+  const name = stepName(w, here, true)
+  const n = w.steps.findIndex((s) => s.id === here.id) + 1
+  let heading: string
+  let text: string
+  if (offers.closeAnyway && unsure?.unsure) {
+    heading = 'Closing did not end everything'
+    text = `You closed this run at ${clock(unsure.unsure.at)}. Step ${n}, ${name.toLowerCase()}, may still have programs running.`
+  } else if (view.shown === 'working' || view.shown === 'checking') {
+    heading = hereState.progress?.text ?? name
+    const left = hereState.progress?.secondsLeft
+    text = `Step ${n} of ${w.steps.length}${left ? `. About ${duration(left * 1000)} left in this step.` : '.'}`
+  } else if (offers.answer) {
+    heading = 'Waiting for you'
+    text = `Step ${n}, ${name.toLowerCase()}, needs your answer before it goes on.`
+  } else if (finished) {
+    heading = 'All steps are done'
+    text = 'The LoRA and its test are ready on the result page.'
+  } else if (view.shown === 'interrupted') {
+    heading = 'Not working right now'
+    text = `Nothing was working on it. Resume it to carry on at step ${n}, ${name.toLowerCase()}.`
+  } else if (offers.start) {
+    heading = 'Not started yet'
+    text = 'It was set up and approved, but it never began. Start it to begin.'
+  } else if (view.shown === 'failed') {
+    heading = `Step ${n} did not finish`
+    text = hereState.error?.message ?? 'Read what happened below.'
+  } else if (view.shown === 'paused') {
+    heading = 'Paused'
+    text = `Resume it to carry on at step ${n}, ${name.toLowerCase()}.`
+  } else if (view.shown === 'stopped') {
+    heading = 'Stopped'
+    text = `It was stopped at step ${n}, ${name.toLowerCase()}.`
+  } else {
+    heading = 'Closed'
+    text = 'This run is over. Its files stay in its folder.'
+  }
+
+  const pictures = (() => {
+    const last = [...w.steps].reverse().find((s) => s.type === 'job' && view.results[s.id] && s.kind !== 'train' && s.kind !== 'lora-test')
+    const found = view.results.collect?.done
+    const kept = last ? view.results[last.id]?.done : undefined
+    return { kept, found }
+  })()
+  const time = elapsedMs(view, now)
+  const tiles = [
+    { icon: <I.Images className="rz-icon" aria-hidden />, tint: 'blue' as const, label: 'Pictures kept', value: pictures.kept !== undefined ? num(pictures.kept) : '–', sub: pictures.found !== undefined ? `of ${num(pictures.found)} found` : undefined },
+    { icon: <I.Timer className="rz-icon" aria-hidden />, tint: 'violet' as const, label: 'Time so far', value: time !== null ? duration(time) : '–' },
+    { icon: <I.ListChecks className="rz-icon" aria-hidden />, tint: 'teal' as const, label: 'Steps done', value: `${done} of ${w.steps.length}` }
+  ]
+
+  const finish = { id: 'finish', done: finished }
+  const nodes = [
+    ...w.steps.map((s, i) => {
+      const st = view.state.steps[s.id]
+      const look = stepLook(s)
+      const state = st.unsure || st.state === 'failed' ? ('warn' as const) : st.state === 'done' ? ('done' as const) : s.id === here.id && !finished ? ('now' as const) : ('wait' as const)
+      return {
+        id: s.id, name: `${i + 1} ${stepName(w, s)}`, value: stepValue(view, s, i), icon: stepIcon(look.icon), tint: look.tint, state,
+        current: s.id === here.id && !finished, onClick: () => document.getElementById(`step-${s.id}`)?.scrollIntoView({ block: 'center' })
+      }
+    }),
+    { id: finish.id, name: `${w.steps.length + 1} Finish`, value: finished ? 'Done' : 'Waiting', icon: stepIcon('flag'), tint: 'neutral' as const, state: finished ? ('done' as const) : ('wait' as const), current: false, onClick: () => document.getElementById('step-finish')?.scrollIntoView({ block: 'center' }) }
+  ]
+
+  const log = view.log
+  const [all, setAll] = useState(false)
+  const shown = all ? log : log.slice(0, 12)
+
+  return (
+    <>
+      <PageHead
+        title={view.name}
+        back={{ label: 'Back to Runs', onClick: () => go({ page: 'runs' }) }}
+        badge={<Badge tone={badge.tone} dot={badge.dot} icon={badgeIcon(badge.icon)}>{badge.label}</Badge>}
+        actions={
+          <>
+            {answerAt && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: answerRoute(w, answerAt.id), id: view.id, step: answerAt.id })}><I.Eye className="rz-icon" aria-hidden />{answerAt.type === 'review' ? 'Review' : 'Look at the check'}</button>}
+            {finished && <button type="button" className="rz-btn rz-btn--primary" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
+            {offers.start && <button type="button" className="rz-btn rz-btn--primary" disabled={busy} onClick={() => void send({ request: 'start' })}><I.Play className="rz-icon" aria-hidden />Start</button>}
+            {offers.resume && <button type="button" className={`rz-btn ${answerAt || finished ? 'rz-btn--secondary' : 'rz-btn--primary'}`} disabled={busy || offers.busy} onClick={() => void send({ request: 'resume' })}><I.Play className="rz-icon" aria-hidden />Resume</button>}
+            {offers.pause && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void send({ request: 'pause' })}><I.Pause className="rz-icon" aria-hidden />Pause</button>}
+            {offers.stop && <button type="button" className="rz-btn rz-btn--secondary" disabled={busy || offers.busy} onClick={() => void send({ request: 'stop' })}><I.Stop className="rz-icon" aria-hidden />Stop</button>}
+            {offers.closeAnyway ? (
+              <>
+                <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void send({ request: 'close' })}><I.RotateCcw className="rz-icon" aria-hidden />Close again</button>
+                <button type="button" className="rz-btn rz-btn--secondary" aria-haspopup="dialog" onClick={() => setBoxOpen(true)}><I.OctagonX className="rz-icon" aria-hidden />Close anyway</button>
+              </>
+            ) : offers.close && !finished ? (
+              <button type="button" className="rz-btn rz-btn--secondary" disabled={busy} onClick={() => void send({ request: 'close' })}><I.X className="rz-icon" aria-hidden />Close</button>
+            ) : null}
+          </>
+        }
+      />
+      {offers.busy && <StatusLine tone="wait">{view.state.wanted === 'pause' ? 'Pausing: it carries on until the picture it is on is done.' : view.state.wanted === 'close' ? 'Closing: its programs are being ended.' : 'Stopping: its programs are being ended.'}</StatusLine>}
+      <StepPath nodes={nodes} label="Steps of this run" run />
+      <PanelCard>
+        <RunBand ring={{ bar: ringBar, kind: ringKind, label: `${name}${row?.progress ? ` ${row.progress.text}` : ''}` }} heading={heading} text={text}>
+          <Stats items={tiles} />
+        </RunBand>
+        {offers.closeAnyway && unsure?.unsure && (
+          <StatusLine tone="warn">
+            {unsure.unsure.programs.length} program{unsure.unsure.programs.length === 1 ? '' : 's'} of step {n} may still be running. No other workflow can start until this run is closed.
+          </StatusLine>
+        )}
+        {view.shown === 'failed' && !offers.closeAnyway && hereState.error && <StatusLine tone="warn">{hereState.error.message}</StatusLine>}
+        {hereState.state === 'waiting-for-you' && here.type === 'job' && hereState.verdict && <StatusLine tone="warn">{hereState.verdict.reasons[0] ?? 'The check wants you to look at the dataset.'}</StatusLine>}
+      </PanelCard>
+      <section className="rz-steps fl-steps" aria-label="Steps">
+        {w.steps.map((s, i) => {
+          const st = view.state.steps[s.id]
+          const look = stepLook(s)
+          const b = stepBadge(st)
+          const nowStep = s.id === here.id && !finished
+          const reviewDone = s.type === 'review' && st.state === 'done'
+          const waiting = st.state === 'waiting-for-you' || (s.type === 'job' && st.state === 'failed' && st.verdict?.verdict === 'stop' && offers.answer && s.id === here.id)
+          return (
+            <div key={s.id} id={`step-${s.id}`} className={`rz-step${nowStep ? ' rz-step--now' : ''}`}>
+              <TintTile tint={look.tint}>{stepIcon(look.icon)}</TintTile>
+              <div>
+                <div className="rz-row__name">{stepName(w, s)}</div>
+                <div className="rz-row__meta">{stepMeta(view, s)}</div>
+              </div>
+              <div><Badge tone={b.tone} dot={b.dot} icon={badgeIcon(b.icon)}>{b.label}</Badge></div>
+              <div className="rz-step__act">
+                {s.type === 'job' && st.attempt > 0 && (
+                  <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => void flow.openFolder(view.id, s.id).then((no) => no && fail(no))}>
+                    <I.FolderOpen className="rz-icon" aria-hidden />Open folder<span className="fl-sr">, {stepName(w, s)}</span>
+                  </button>
+                )}
+                {(reviewDone || (waiting && offers.answer)) && (
+                  <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => go({ page: answerRoute(w, s.id), id: view.id, step: s.id })}>
+                    <I.Eye className="rz-icon" aria-hidden />{reviewDone ? 'See them' : 'Answer'}<span className="fl-sr">, step {i + 1}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })}
+        <div className="rz-step" id="step-finish">
+          <TintTile>{stepIcon('flag')}</TintTile>
+          <div>
+            <div className="rz-row__name">Finish</div>
+            <div className="rz-row__meta">The LoRA, the test pictures and the scores</div>
+          </div>
+          <div><Badge tone={finished ? 'ok' : 'neutral'} icon={badgeIcon(finished ? 'check' : 'clock')}>{finished ? 'Done' : 'Waiting'}</Badge></div>
+          <div className="rz-step__act">
+            {finished && <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => go({ page: 'result', id: view.id })}><I.Trophy className="rz-icon" aria-hidden />See the result</button>}
+          </div>
+        </div>
+      </section>
+      <PanelCard title="What happened" id="what-happened">
+        {log.length === 0 ? <p className="fl-hint">Nothing yet.</p> : (
+          <ul className="fl-log">
+            {shown.map((l, i) => (
+              <li key={`${l.at}-${i}`} data-level={l.level}>
+                <time dateTime={new Date(l.at).toISOString()}>{clock(l.at)}</time>
+                <span>{l.level !== 'info' && <b className="fl-sr">{l.level === 'error' ? 'Error: ' : 'Warning: '}</b>}{l.text}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {log.length > shown.length && <div><button type="button" className="rz-btn rz-btn--ghost rz-btn--sm" onClick={() => setAll(true)}>Show all {log.length}</button></div>}
+      </PanelCard>
+      {boxOpen && offers.closeAnyway && <CloseAnyway view={view} onClose={() => setBoxOpen(false)} />}
+    </>
+  )
+}

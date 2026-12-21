@@ -1,0 +1,351 @@
+// The one workflow the window makes, and the rules that say whether it is ready to start. Pure: no React, no window, so the
+// tests can check `buildWorkflow` against `readWorkflow` and the contract.
+import { name as nameOk } from '@shared/flow/contract'
+import type { Step, Workflow } from '@shared/flow/run'
+import type { Facts, FolderPick, FolderRef, Options } from '@shared/flow/window'
+
+/** A prompt, config or test set the user saved in an app: `value` is its whole content, as `options` printed it. */
+export interface Saved {
+  name: string
+  value: unknown
+}
+
+export type Load<T> = { state: 'loading' } | { state: 'ready'; data: T } | { state: 'error'; message: string }
+
+export type SetupId = 'collect' | 'look' | 'prepare' | 'caption' | 'check' | 'train' | 'test' | 'finish'
+export type ListId = 'caption' | 'train' | 'test'
+
+/** Where each list comes from: the app, its kind, and the name of the list in `options`. */
+export const LISTS: Record<ListId, { app: string; kind: string; list: string; what: string }> = {
+  caption: { app: 'training-captioner', kind: 'caption', list: 'prompt', what: 'saved prompts' },
+  train: { app: 'rulz-trainer', kind: 'train', list: 'config', what: 'saved training configs' },
+  test: { app: 'rulz-trainer', kind: 'lora-test', list: 'prompts', what: 'saved test sets' }
+}
+
+/** The kind each step of the set-up uses, and its app. */
+export const JOBS = {
+  collect: { app: 'rulz-image-crawler', kind: 'crawl' },
+  prepare: { app: 'image-preparer', kind: 'prepare' },
+  caption: { app: 'training-captioner', kind: 'caption' },
+  check: { app: 'rulz-trainer', kind: 'dataset-check' },
+  train: { app: 'rulz-trainer', kind: 'train' },
+  test: { app: 'rulz-trainer', kind: 'lora-test' }
+} as const
+
+export const APP_NAME: Record<string, string> = {
+  'rulz-image-crawler': 'RulZ Image Crawler',
+  'image-preparer': 'RulZ Image Preparer',
+  'training-captioner': 'Rulz Training Captioner',
+  'rulz-trainer': 'RulZ AI Trainer'
+}
+export const appName = (app: string): string => APP_NAME[app] ?? app
+
+/** Everything the user decides on the set-up screen. Number fields stay text while they are typed. */
+export interface Answers {
+  name: string
+  trigger: string
+  /** Stop for a look after collecting, and after captioning. */
+  lookAfterCollect: boolean
+  lookAfterCaption: boolean
+  source: 'website' | 'folder'
+  website: string
+  folder: FolderPick | null
+  keep: string
+  most: string
+  signIn: boolean
+  cropAround: string
+  notFound: 'leave-out' | 'keep-whole'
+  cleanUp: 'none' | 'light' | 'strong'
+  prompt: Saved | null
+  fewest: string
+  flaggedPercent: string
+  config: Saved | null
+  prompts: Saved | null
+  strengths: string
+  references: FolderPick[]
+  /** The card of every step that needs one (its UUID); null when the PC has none. */
+  gpu: string | null
+}
+
+export function defaultAnswers(): Answers {
+  return {
+    name: '', trigger: '', lookAfterCollect: true, lookAfterCaption: true,
+    source: 'website', website: '', folder: null, keep: '', most: '300', signIn: false,
+    cropAround: 'person', notFound: 'leave-out', cleanUp: 'light', prompt: null,
+    fewest: '15', flaggedPercent: '5', config: null, prompts: null, strengths: '0.6, 0.8, 1.0', references: [], gpu: null
+  }
+}
+
+/** "0.6, 0.8 1.0" as numbers; null when it is not 1 to 10 numbers above 0 and up to 2. */
+export function parseStrengths(text: string): number[] | null {
+  const parts = text.split(/[\s,;]+/).filter(Boolean)
+  const list = parts.map((p) => (/^\d*\.?\d+$/.test(p) ? Number(p) : NaN))
+  return list.length >= 1 && list.length <= 10 && list.every((n) => Number.isFinite(n) && n > 0 && n <= 2) ? list : null
+}
+
+const wholeIn = (text: string, lo: number, hi: number): number | null => (/^\d+$/.test(text.trim()) && Number(text) >= lo && Number(text) <= hi ? Number(text) : null)
+const numberIn = (text: string, lo: number, hi: number): number | null => (/^\d*\.?\d+$/.test(text.trim()) && Number(text) >= lo && Number(text) <= hi ? Number(text) : null)
+
+const where = (gpu: string | null): { place: 'this-pc'; gpu: string | null } => ({ place: 'this-pc', gpu })
+const ref = (p: FolderPick): FolderRef => ({ folderToken: p.token })
+
+/** The workflow as the answers say it. It is not checked: `problemsOf` says what is missing, `readWorkflow` what is invalid. */
+export function buildWorkflow(a: Answers): Workflow {
+  const trigger = a.trigger
+  const steps: Step[] = [
+    {
+      id: 'collect', type: 'job', app: JOBS.collect.app, kind: JOBS.collect.kind, input: null, where: where(a.gpu),
+      settings: {
+        source: a.source === 'website' ? { website: a.website.trim() } : { folder: a.folder ? ref(a.folder) : null },
+        keep: a.keep, most: Number(a.most), signIn: a.signIn
+      }
+    }
+  ]
+  if (a.lookAfterCollect) steps.push({ id: 'look-pictures', type: 'review', of: 'collect' })
+  steps.push(
+    { id: 'prepare', type: 'job', app: JOBS.prepare.app, kind: JOBS.prepare.kind, input: 'collect', where: where(a.gpu), settings: { cropAround: a.cropAround.trim(), notFound: a.notFound, cleanUp: a.cleanUp } },
+    { id: 'caption', type: 'job', app: JOBS.caption.app, kind: JOBS.caption.kind, input: 'prepare', where: where(a.gpu), settings: { prompt: a.prompt, trigger } }
+  )
+  if (a.lookAfterCaption) steps.push({ id: 'look-captions', type: 'review', of: 'caption' })
+  steps.push(
+    { id: 'check', type: 'job', app: JOBS.check.app, kind: JOBS.check.kind, input: 'caption', where: where(null), settings: { fewest: Number(a.fewest), flaggedPercent: Number(a.flaggedPercent), trigger } },
+    { id: 'train', type: 'job', app: JOBS.train.app, kind: JOBS.train.kind, input: 'check', where: where(a.gpu), settings: { config: a.config, name: a.name, trigger } },
+    {
+      id: 'test', type: 'job', app: JOBS.test.app, kind: JOBS.test.kind, input: 'train', where: where(a.gpu),
+      settings: { prompts: a.prompts, strengths: parseStrengths(a.strengths) ?? [], references: a.references.map(ref), trigger }
+    }
+  )
+  return { version: 1, name: a.name, steps }
+}
+
+const asObj = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
+const asSaved = (v: unknown): Saved | null => {
+  const o = asObj(v)
+  return typeof o.name === 'string' && 'value' in o ? { name: o.name, value: o.value } : null
+}
+const pick = (v: unknown, label: string): FolderPick | null => {
+  const t = asObj(v).folderToken
+  return typeof t === 'string' ? { token: t, label } : null
+}
+
+/** The answers that make a workflow, to set it up again (`draftFrom`). What `w` does not say stays as in `base`. */
+export function answersFromWorkflow(w: Workflow, base: Answers = defaultAnswers()): Answers {
+  const job = (id: string): { settings: Record<string, unknown>; gpu: string | null } | null => {
+    const s = w.steps.find((x) => x.id === id)
+    return s && s.type === 'job' ? { settings: s.settings, gpu: typeof s.where.gpu === 'string' ? s.where.gpu : null } : null
+  }
+  const a: Answers = { ...base, name: w.name }
+  a.lookAfterCollect = w.steps.some((s) => s.type === 'review' && s.of === 'collect')
+  a.lookAfterCaption = w.steps.some((s) => s.type === 'review' && s.of === 'caption')
+  const collect = job('collect')
+  if (collect) {
+    const src = asObj(collect.settings.source)
+    if (typeof src.website === 'string') Object.assign(a, { source: 'website', website: src.website })
+    else Object.assign(a, { source: 'folder', folder: pick(src.folder, 'The folder you chose before') })
+    if (typeof collect.settings.keep === 'string') a.keep = collect.settings.keep
+    if (typeof collect.settings.most === 'number') a.most = String(collect.settings.most)
+    if (typeof collect.settings.signIn === 'boolean') a.signIn = collect.settings.signIn
+    a.gpu = collect.gpu ?? a.gpu
+  }
+  const prepare = job('prepare')
+  if (prepare) {
+    const s = prepare.settings
+    if (typeof s.cropAround === 'string') a.cropAround = s.cropAround
+    if (s.notFound === 'leave-out' || s.notFound === 'keep-whole') a.notFound = s.notFound
+    if (s.cleanUp === 'none' || s.cleanUp === 'light' || s.cleanUp === 'strong') a.cleanUp = s.cleanUp
+  }
+  const caption = job('caption')
+  if (caption) {
+    a.prompt = asSaved(caption.settings.prompt) ?? a.prompt
+    if (typeof caption.settings.trigger === 'string') a.trigger = caption.settings.trigger
+  }
+  const check = job('check')
+  if (check) {
+    if (typeof check.settings.fewest === 'number') a.fewest = String(check.settings.fewest)
+    if (typeof check.settings.flaggedPercent === 'number') a.flaggedPercent = String(check.settings.flaggedPercent)
+  }
+  const train = job('train')
+  if (train) a.config = asSaved(train.settings.config) ?? a.config
+  const test = job('test')
+  if (test) {
+    a.prompts = asSaved(test.settings.prompts) ?? a.prompts
+    if (Array.isArray(test.settings.strengths)) a.strengths = test.settings.strengths.join(', ')
+    if (Array.isArray(test.settings.references)) a.references = test.settings.references.flatMap((r) => pick(r, 'A reference folder from before') ?? [])
+  }
+  return a
+}
+
+/** The lists the set-up needs, as `options` gave them. */
+export type Lists = Record<ListId, Load<Saved[]>>
+
+export const listsLoading = (): Lists => ({ caption: { state: 'loading' }, train: { state: 'loading' }, test: { state: 'loading' } })
+
+/** The saved things in an `options` answer, for one list. */
+export function savedFrom(o: Options, list: string): Saved[] {
+  return (o[list] ?? []).map((x) => ({ name: x.name, value: x.value }))
+}
+
+/** Fills what the answers leave open with the first choice: the card, the saved prompt, config and test set. */
+export function fillDefaults(a: Answers, facts: Facts | null, lists: Lists): Answers {
+  let next = a
+  const set = (change: Partial<Answers>): void => {
+    next = { ...next, ...change }
+  }
+  if (facts && facts.gpus.length > 0 && !facts.gpus.some((g) => g.uuid === a.gpu)) set({ gpu: facts.gpus[0].uuid })
+  const pickFirst = (id: ListId, key: 'prompt' | 'config' | 'prompts'): void => {
+    const l = lists[id]
+    if (l.state !== 'ready' || l.data.length === 0) return
+    const have = next[key]
+    if (!have || !l.data.some((x) => x.name === have.name)) set({ [key]: l.data[0] } as Partial<Answers>)
+  }
+  pickFirst('caption', 'prompt')
+  pickFirst('train', 'config')
+  pickFirst('test', 'prompts')
+  return next
+}
+
+export interface Problem {
+  /** The step of the set-up it belongs to. */
+  step: SetupId | 'name'
+  text: string
+  /** `stop` keeps Start off; `note` is only said. */
+  level: 'stop' | 'note'
+  /** About this PC or an app (not installed, no saved prompts), not about what the user typed: the card says it. */
+  env?: true
+}
+
+const hasControl = (s: string): boolean => [...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+
+/** Why the name is not good, or null. */
+export function nameProblem(name: string): string | null {
+  if (name === '') return 'Give the workflow a name.'
+  return nameOk(name) ? null : 'Use letters, digits, _ and -, up to 64, starting with a letter or digit.'
+}
+
+/** Why the trigger word is not good, or null. */
+export function triggerProblem(t: string): string | null {
+  if (t.trim() === '') return 'Type the trigger word.'
+  return t.length > 100 || hasControl(t) ? 'The trigger word is 1 to 100 characters, with no control characters.' : null
+}
+
+export function websiteProblem(v: string): string | null {
+  if (v.trim() === '') return 'Type the address of the website.'
+  try {
+    const u = new URL(v.trim())
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.username === '' && u.password === '' ? null : 'The address starts with https:// or http://.'
+  } catch {
+    return 'That is not a web address. It looks like https://example.com/gallery.'
+  }
+}
+
+export type FieldId = 'name' | 'website' | 'folder' | 'most' | 'trigger' | 'fewest' | 'flaggedPercent' | 'strengths'
+
+/** What is wrong with each box the user fills, by box. The screen shows one only when the box is not empty (or is a number). */
+export function fieldProblems(a: Answers): Partial<Record<FieldId, string>> {
+  const out: Partial<Record<FieldId, string>> = {}
+  const put = (k: FieldId, v: string | null): void => {
+    if (v) out[k] = v
+  }
+  put('name', nameProblem(a.name))
+  if (a.source === 'website') put('website', websiteProblem(a.website))
+  else if (!a.folder) out.folder = 'Choose the folder with the pictures.'
+  if (wholeIn(a.most, 1, 5000) === null) out.most = 'Most pictures is a whole number from 1 to 5000.'
+  put('trigger', triggerProblem(a.trigger))
+  if (wholeIn(a.fewest, 1, 5000) === null) out.fewest = 'Fewest pictures is a whole number from 1 to 5000.'
+  if (numberIn(a.flaggedPercent, 0, 100) === null) out.flaggedPercent = 'Captions with a problem is a number from 0 to 100.'
+  if (parseStrengths(a.strengths) === null) out.strengths = 'Strengths are 1 to 10 numbers above 0 and up to 2, such as 0.6, 0.8, 1.0.'
+  return out
+}
+
+/** What is missing or wrong, in the order of the steps. `facts` and the lists may still be loading: that is not a problem yet. */
+export function problemsOf(a: Answers, facts: Facts | null, lists: Lists): Problem[] {
+  const out: Problem[] = []
+  const stop = (step: Problem['step'], text: string, env?: true): void => void out.push({ step, text, level: 'stop', ...(env ? { env } : {}) })
+  const f = fieldProblems(a)
+
+  const app = (step: SetupId, id: string, kind: string): void => {
+    if (!facts) return
+    const x = facts.apps[id]
+    if (!x || !x.installed) stop(step, `${appName(id)} is not installed.`, true)
+    else if (!x.kinds.includes(kind)) stop(step, `${appName(id)} is too old for workflows. Update it first.`, true)
+  }
+  const list = (step: SetupId, id: ListId, have: Saved | null): void => {
+    const l = lists[id]
+    if (l.state === 'error') stop(step, l.message, true)
+    else if (l.state === 'ready') {
+      if (l.data.length === 0) stop(step, `${appName(LISTS[id].app)} has no ${LISTS[id].what} yet. Save one there first.`, true)
+      else if (!have) stop(step, 'Choose one from the list.')
+    }
+  }
+
+  app('collect', JOBS.collect.app, JOBS.collect.kind)
+  if (f.website) stop('collect', f.website)
+  if (f.folder) stop('collect', f.folder)
+  if (f.most) stop('collect', f.most)
+
+  app('prepare', JOBS.prepare.app, JOBS.prepare.kind)
+
+  app('caption', JOBS.caption.app, JOBS.caption.kind)
+  list('caption', 'caption', a.prompt)
+  if (f.trigger) stop('caption', f.trigger)
+
+  app('check', JOBS.check.app, JOBS.check.kind)
+  if (f.fewest) stop('check', f.fewest)
+  if (f.flaggedPercent) stop('check', f.flaggedPercent)
+
+  app('train', JOBS.train.app, JOBS.train.kind)
+  list('train', 'train', a.config)
+  if (f.name) stop('name', f.name)
+
+  app('test', JOBS.test.app, JOBS.test.kind)
+  list('test', 'test', a.prompts)
+  if (f.strengths) stop('test', f.strengths)
+  if (a.references.length > 100) stop('test', 'Use at most 100 reference folders.')
+
+  if (facts && facts.gpus.length === 0) out.push({ step: 'caption', text: 'No NVIDIA graphics card was found on this PC. The steps that need one will say so when they start.', level: 'note', env: true })
+  return out
+}
+
+/** The first problem that keeps Start off. */
+export const firstStop = (p: Problem[]): Problem | null => p.find((x) => x.level === 'stop') ?? null
+
+export const cropText = (crop: string): string => {
+  const c = crop.trim()
+  return c === '' ? 'Whole picture' : c === 'person' ? 'Around a person' : `Around ${c}`
+}
+
+const promptCount = (s: Saved | null): string => {
+  if (!s) return 'Not chosen'
+  const v = asObj(s.value)
+  return Array.isArray(v.prompts) ? `${v.prompts.length} prompt${v.prompts.length === 1 ? '' : 's'}` : s.name
+}
+
+export interface SetupLook {
+  id: SetupId
+  n: number
+  name: string
+  /** Under the node of the path. */
+  value: string
+  /** On the ticket. */
+  ticket: string
+  /** Something in it keeps Start off. */
+  bad: boolean
+}
+
+/** The eight steps of the set-up with what each is set to now. */
+export function setupSteps(a: Answers, problems: Problem[]): SetupLook[] {
+  const bad = (id: SetupId): boolean => problems.some((p) => p.level === 'stop' && (p.step === id || (id === 'train' && p.step === 'name')))
+  const looks = a.lookAfterCollect && a.lookAfterCaption ? 'Twice' : a.lookAfterCollect || a.lookAfterCaption ? 'Once' : 'Off'
+  const looksTicket = a.lookAfterCollect && a.lookAfterCaption ? 'Pictures, captions' : a.lookAfterCollect ? 'Pictures' : a.lookAfterCaption ? 'Captions' : 'None'
+  const rows: [SetupId, string, string, string][] = [
+    ['collect', 'Collect', a.source === 'website' ? 'A website' : 'A folder', a.source === 'website' ? 'A website' : 'A folder'],
+    ['look', 'Review', looks, looksTicket],
+    ['prepare', 'Prepare', cropText(a.cropAround), cropText(a.cropAround)],
+    ['caption', 'Caption', 'This PC', 'This PC'],
+    ['check', 'Check', `${a.fewest.trim() || '?'} or more`, `${a.fewest.trim() || '?'} or more`],
+    ['train', 'Train', 'This PC', 'This PC'],
+    ['test', 'Test', promptCount(a.prompts), 'This PC'],
+    ['finish', 'Finish', 'One page', 'One page']
+  ]
+  return rows.map(([id, name, value, ticket], i) => ({ id, n: i + 1, name, value, ticket, bad: bad(id) }))
+}

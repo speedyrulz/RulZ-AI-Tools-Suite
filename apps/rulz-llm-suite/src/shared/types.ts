@@ -72,6 +72,15 @@ export interface LoadConfig {
   draftGpu: 'auto' | 'gpu' | 'cpu'
   /** Copy longer passages that already appeared in the chat (--spec-type ngram-suffix), also without a draft. Only builds of the fork have it. */
   ngramSuffix: boolean
+  /**
+   * Take the model's refusal direction out at run time (--decensor, fork only). 'auto' = the build works the map out from the
+   * loaded model on first load and keeps it; 'file' = use the map at `decensorFile`.
+   */
+  decensor: 'off' | 'auto' | 'file'
+  /** The refusal map (.gguf) used when `decensor` is 'file'. */
+  decensorFile: string | null
+  /** How much of the refusal direction is removed (--decensor-strength); 0.1 to 2.0, 1 = the build's default. */
+  decensorStrength: number
   draftCacheTypeK: KvCacheType
   draftCacheTypeV: KvCacheType
   seed: number | null
@@ -960,6 +969,7 @@ export interface EngineOptionSupport {
   moeCache: 'yes' | 'no' | 'unknown'
   moeCacheFile: 'yes' | 'no' | 'unknown'
   ngramSuffix: 'yes' | 'no' | 'unknown'
+  decensor: 'yes' | 'no' | 'unknown'
 }
 
 export interface InstanceErrorEvent {

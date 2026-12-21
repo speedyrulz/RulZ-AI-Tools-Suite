@@ -42,6 +42,8 @@ export interface MaintenanceOptions {
   now?: () => number
   /** The limit of one look at the disk while the cleanup lock is held. */
   stepMs?: number
+  /** Why a running workflow keeps this app as it is (flow.ts `blocks`), or null. Clean up leaves its folders alone. */
+  workflowBlocks?: (appId: string) => Promise<string | null>
 }
 
 /** The Maintenance page's work in the main process: the health check, the disk use and Clean up. */
@@ -54,7 +56,7 @@ export class Maintenance {
   private readonly session: CleanupSession
 
   constructor(private readonly o: MaintenanceOptions) {
-    this.session = new CleanupSession({ trash: o.trash, realpath: o.realpath, now: o.now, stepMs: o.stepMs })
+    this.session = new CleanupSession({ trash: o.trash, realpath: o.realpath, now: o.now, stepMs: o.stepMs, blocks: o.workflowBlocks })
   }
 
   private get file(): string {

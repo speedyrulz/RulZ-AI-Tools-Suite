@@ -1,0 +1,235 @@
+// What the Workflows window may ask of the launcher: the `window.flow` object its own preload gives it (stage 3 of
+// docs/workflow-pilot-plan.md). The launcher's main process answers; the window never sees the runner directly.
+//
+// Rule: **no call takes a path from the window.** A run is named by its RunId, a step by its id, a picture by its item id,
+// and main finds the files itself. A folder the user chooses is picked in a dialog of main's, which hands back a token.
+// Paths come to the window only to be shown (`label`).
+import type { FlowRequest, Progress, RunState, Status, StepState, Workflow } from './run'
+
+/** 16 lowercase hex characters made from a run folder. Main maps it back through `<userData>/flow/runs.json` only. */
+export type RunId = string
+export const RUN_ID = /^[0-9a-f]{16}$/
+
+/** What the window shows: a run that should be working while no runner works on it is `interrupted`. */
+export type Shown = Status | 'interrupted'
+
+/** Either the answer, or one plain sentence that says why not. */
+export type Result<T> = { ok: T } | { error: string }
+
+// ---------- runs ----------
+
+/** One run in the list of the Runs page and in the rail. */
+export interface RunRow {
+  id: RunId
+  name: string
+  shown: Shown
+  /** The step it is at (the current one, or the last one when it is over), and its place: 1-based, of `steps`. */
+  step: string
+  stepNumber: number
+  steps: number
+  progress: Progress | null
+  startedAt: number | null
+  endedAt: number | null
+  /** The run folder, to show. */
+  label: string
+}
+
+export interface Overview {
+  runs: RunRow[]
+  /** The run a runner works on now; null when none is alive. */
+  live: RunId | null
+  /** A runner answers but its folder is not in the list, or the question could not be asked: starting is refused. */
+  unknownRunner: boolean
+}
+
+/** A program of a step that may still run, after a stop or close that was not certain. */
+export interface StillRunning {
+  pid: number
+  /** The program's file name, such as "python.exe". */
+  program: string
+  /** Milliseconds; null when not known. */
+  startedAt: number | null
+  /** It belongs to the step's long job (named in its `job.json`), such as the training. */
+  longJob: boolean
+}
+
+/**
+ * Set by the runner on the step when a stop or close could not end everything for certain, and cleared when a later
+ * stop, close or resume ends it for certain. The window offers **Close anyway** only when `after` is `close`.
+ */
+export interface Unsure {
+  after: 'stop' | 'close'
+  at: number
+  programs: StillRunning[]
+}
+
+/** StepState as the runner saves it from stage 3 on. Older state files have no `unsure`. */
+export type StepStateV = StepState & { unsure?: Unsure }
+
+/** A line of what happened, newest first in `RunView.log`. */
+export interface LogLine {
+  at: number
+  level: 'info' | 'warning' | 'error'
+  text: string
+  /** The step it is about; null for the run as a whole. */
+  step: string | null
+}
+
+/** What a step left in its `result.json`; null until it has one. */
+export interface StepResult {
+  done: number
+  leftOut: number
+  summary: Record<string, unknown>
+}
+
+export interface RunView {
+  id: RunId
+  name: string
+  label: string
+  workflow: Workflow
+  state: RunState & { steps: Record<string, StepStateV> }
+  shown: Shown
+  alive: boolean
+  /** At most the newest 200. */
+  log: LogLine[]
+  results: Record<string, StepResult | null>
+  /** The GPU each job step was set to, by its UUID, with its name and number as this PC shows them; null when it is gone. */
+  gpus: Record<string, GpuFact | null>
+}
+
+// ---------- pictures ----------
+
+/** One item of a step's result. Its pictures come through the `rulz:` protocol, from URLs main makes. */
+export interface ItemView {
+  id: string
+  state: 'done' | 'left-out'
+  reason: string | null
+  /** The item it was made from in the step before; null for the first step. */
+  from: string | null
+  /** The text of its caption with the user's correction applied, at most 4,000 characters; null when it has none. */
+  caption: string | null
+  /** What a check found wrong with its caption (`caption.problems` of the item, short sentences); empty when nothing. */
+  problems: string[]
+  /** A picture at most 512 pixels on its longer side, and the picture itself. Only PNG, JPEG, WebP, GIF and BMP. */
+  thumb: string
+  full: string
+  /** What the step said of it besides: for `lora-test` `save`, `strength`, `prompt` and, when scored, `face`, `body`, `combined`. */
+  more: Record<string, unknown>
+}
+
+// ---------- setting up ----------
+
+export interface GpuFact {
+  uuid: string
+  /** As nvidia-smi numbers it. */
+  index: number
+  name: string
+  totalMb: number
+  freeMb: number
+}
+
+export interface AppFact {
+  installed: boolean
+  version: string | null
+  /** The kinds its job command offers; empty when it has none or is too old. */
+  kinds: string[]
+}
+
+export interface Facts {
+  apps: Record<string, AppFact>
+  /** Empty when there is no NVIDIA card or nvidia-smi cannot be read. */
+  gpus: GpuFact[]
+  /** Free space where new runs are saved; null when not known. */
+  diskFreeMb: number | null
+  /** Where new runs are saved, to show. */
+  runsFolder: string
+}
+
+/** A list a job command offers for one setting, as its `options` printed it. */
+export type Options = Record<string, { name: string; value: unknown }[]>
+
+/** A folder the user chose in main's dialog. The window puts `{ folderToken }` into a step's settings in its place. */
+export interface FolderPick {
+  token: string
+  label: string
+}
+
+export interface FolderRef {
+  folderToken: string
+}
+
+export type FolderPurpose = 'source' | 'references' | 'runs'
+
+/**
+ * A workflow to make. Its settings may hold `{ folderToken }` objects, which main swaps for the chosen folders, and
+ * nowhere else a path: a string setting that names a folder or file of this PC is refused.
+ */
+export interface Draft {
+  workflow: Workflow
+}
+
+// ---------- settings ----------
+
+export interface FlowSettings {
+  /** Keeps this PC from going to sleep by itself while a workflow works. Default true. */
+  keepAwake: boolean
+  theme: 'dark' | 'light'
+}
+
+// ---------- the object ----------
+
+export interface FlowApi {
+  overview(): Promise<Overview>
+  run(id: RunId): Promise<Result<RunView>>
+  /** The items of a step's latest result. */
+  items(id: RunId, step: string): Promise<Result<ItemView[]>>
+
+  facts(): Promise<Facts>
+  /** Asks the app's job command for its lists; answered from a cache per app version. */
+  options(app: string, kind: string): Promise<Result<Options>>
+  chooseFolder(purpose: FolderPurpose): Promise<FolderPick | null>
+  /** Makes the run folder and its workflow.json. Nothing runs before `send(id, { request: 'start' })`. */
+  create(draft: Draft): Promise<Result<RunId>>
+  /** A copy of a run's workflow to set up again, with its folders as new tokens. */
+  draftFrom(id: RunId): Promise<Result<Draft>>
+  /** Null when the runner took it, else why not. */
+  send(id: RunId, request: FlowRequest): Promise<string | null>
+
+  /** Opens the run folder, or one step's result folder, in Explorer. */
+  openFolder(id: RunId, step: string | null): Promise<string | null>
+  /** Opens the app of a step (RulZ AI Trainer for `train` and `lora-test`) at its result. */
+  openInApp(id: RunId, step: string): Promise<string | null>
+
+  settings(): Promise<FlowSettings>
+  setSettings(change: Partial<FlowSettings>): Promise<FlowSettings>
+  /** Where new runs are saved, chosen in main's dialog. */
+  setRunsFolder(pick: FolderPick): Promise<string | null>
+
+  /** Called when the list of runs or a run changed. Returns the function that ends it. */
+  onChanged(listener: (change: { overview: boolean; run: RunId | null }) => void): () => void
+}
+
+/** The IPC channels of the Workflows window. Main answers them only for messages from that window. */
+export const FLOW_CHANNELS = {
+  overview: 'flow:overview',
+  run: 'flow:run',
+  items: 'flow:items',
+  facts: 'flow:facts',
+  options: 'flow:options',
+  chooseFolder: 'flow:choose-folder',
+  create: 'flow:create',
+  draftFrom: 'flow:draft-from',
+  send: 'flow:send',
+  openFolder: 'flow:open-folder',
+  openInApp: 'flow:open-in-app',
+  settings: 'flow:settings',
+  setSettings: 'flow:set-settings',
+  setRunsFolder: 'flow:set-runs-folder',
+  changed: 'flow:changed'
+} as const
+
+declare global {
+  interface Window {
+    flow: FlowApi
+  }
+}

@@ -2,15 +2,17 @@ import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { ending, obj, REQUEST_MAX, requestOk, takesInput, type JobEvent, type JobResult, type Problem } from '@shared/flow/contract'
 import {
-  answerRequest, attemptName, HANDLED_MAX, hasStarted, jobRequest, nextStep, pausesAtOnce, readRequest, REQUEST_NAME, type CommandId, type JobStep,
-  type RunState, type Step, type StepState, type Workflow
+  answerRequest, attemptName, HANDLED_MAX, hasStarted, jobRequest, nextStep, pausesAtOnce, readRequest, REQUEST_NAME, UNSURE_MAX, type CommandId,
+  type JobStep, type RunState, type Status, type Step, type StepState, type Workflow
 } from '@shared/flow/run'
 import type { ActItem, ActOutcome } from '@shared/running'
+import type { StillRunning } from '@shared/flow/window'
 import type { JobApp } from './apps'
+import type { KeepAwake } from './awake'
 import type { CommandEnd, CommandSpec, Running } from './command'
 import { logFile, namesIn, readJson, type Disk } from './files'
 import { cardAnswer, gb, type Card } from './gpu'
-import { aliveOf, endTree, familyOf, remainsOf, type Proc, type Root } from './processes'
+import { aliveOf, endTree, familyOf, fileName, remainingProcs, type Proc, type Root } from './processes'
 import { checkResult, mayHaveJob, readJob, readResult } from './result'
 
 // Runs the steps of one workflow (docs/workflow-runner.md). One thing at a time: every wait passes through `idle`, which
@@ -32,6 +34,8 @@ export interface EngineDeps {
   hash(file: string): Promise<string>
   /** The runner's own log. */
   log(line: string): void
+  /** Keeps the PC from going to sleep by itself while the workflow works (awake.ts). None: nothing does. */
+  awake?: KeepAwake
 }
 
 /** The state could not be saved for a minute: the runner must end, since nobody could tell what it did. */
@@ -78,7 +82,9 @@ export class Engine {
   /** What the user was told already: a new version of an app, and what a step waits for. */
   private told = new Set<string>()
   /** What the last look at a command that may still run found, for the user. */
-  private mayRun: string[] = []
+  private mayRun: Proc[] = []
+  /** The status the PC is kept awake for, or not: told to `awake` at each change. */
+  private awakeFor: Status | null = null
 
   constructor(
     private readonly folder: string,
@@ -91,17 +97,23 @@ export class Engine {
 
   /** Carries out what was asked until there is nothing left to do. */
   async run(): Promise<void> {
-    for (;;) {
-      const go = await this.poll()
-      if (!this.s) return
-      this.live = true
-      try {
-        if (this.ending()) await this.halt()
-        else if (go) await this.work()
-        else return
-      } finally {
-        this.live = false
+    try {
+      for (;;) {
+        const go = await this.poll()
+        if (!this.s) return
+        this.live = true
+        try {
+          if (this.ending()) await this.halt()
+          else if (go) await this.work()
+          else return
+        } finally {
+          this.live = false
+        }
       }
+    } finally {
+      // (also when it ends by an error: nobody works on the workflow any more)
+      this.awakeFor = null
+      this.keepAwake(false)
     }
   }
 
@@ -138,11 +150,28 @@ export class Engine {
     const from = this.d.now()
     for (;;) {
       try {
-        return this.d.disk.writeJson(join(this.folder, 'state.json'), this.state)
+        this.d.disk.writeJson(join(this.folder, 'state.json'), this.state)
       } catch (e) {
         if (this.d.now() - from >= SAVE_MS) throw new SaveError(`state.json could not be saved: ${String(e)}`)
         await this.d.sleep(2000)
+        continue
       }
+      // Every change of the status passes through here, once it is saved.
+      const { status } = this.state
+      if (status !== this.awakeFor) {
+        this.awakeFor = status
+        this.keepAwake(status === 'checking' || status === 'working')
+      }
+      return
+    }
+  }
+
+  /** Keeps the PC awake or lets it sleep. The helper reads its setting again each time; nothing of it stops the work. */
+  private keepAwake(on: boolean): void {
+    try {
+      this.d.awake?.set(on)
+    } catch (e) {
+      this.d.log(`Keeping the PC awake: ${String(e)}`)
     }
   }
 
@@ -444,6 +473,9 @@ export class Engine {
     if (s.command && !(await this.leftover(LEFTOVER_MS))) {
       return this.fail(step, { code: 'failed', message: `It is not certain that the last try of this step has ended.${this.still(step)} Resume looks again.` })
     }
+    // Nothing of an earlier try's command runs any more. Its long job may: what was not certain is settled only when none is
+    // open, or once a command of this try has run and none is open after it (below).
+    if (!this.openJob(step)) delete this.at(step).unsure
     if (this.ending()) return true
     const app = this.usable(step)
     if ('code' in app) return this.fail(step, app)
@@ -516,6 +548,9 @@ export class Engine {
 
       // Its word that all is over counts only when job.json says the same.
       const open = this.openJob(step)
+      // A command of this try ran, and no long job is open: nothing of the earlier try runs any more. (A command that could
+      // not start, or a long job still open, leaves what was not certain as it is.)
+      if (!open) delete at.unsure
       if (means === 'done' && open) {
         s.command = null
         return this.fail(step, { code: 'failed', message: `${app.name} says this step is done, but its long job may still run. Resume looks again.` })
@@ -634,6 +669,7 @@ export class Engine {
     this.state.command = null
     this.remove(join(this.outDir(step)!, 'STOP'))
     Object.assign(at, { waitingFor: null, crashedAt: null, endedAt: this.d.now() })
+    delete at.unsure
     if (step.kind === 'dataset-check' && result.summary.verdict !== 'ok') {
       const reasons = result.summary.reasons as string[]
       at.verdict = { verdict: String(result.summary.verdict), reasons }
@@ -783,9 +819,9 @@ export class Engine {
     if (out) {
       const marks = [this.requestFile(step), out, '--watch-stdin']
       const saved: Root[] = id.left ?? [{ pid: id.pid, startedAt: id.startedAt, startedBy: id.startedBy, program: id.program, endedAt: null, own: true }]
-      const rest = (all: Proc[], roots: Root[]): ReturnType<typeof remainsOf> => {
+      const rest = (all: Proc[], roots: Root[]): ReturnType<typeof remainingProcs> => {
         const job = readJob(out)
-        return remainsOf(all, roots, typeof job === 'object' ? job.programs : [])
+        return remainingProcs(all, roots, typeof job === 'object' ? job.programs : [])
       }
       const from = this.d.now()
       /** The command and its family, as this runner saw them run. Only these are ended. */
@@ -806,12 +842,12 @@ export class Engine {
           const left = after && rest(after, kept)
           if (left?.over) break
           this.keep(kept)
-          this.mayRun = left?.names ?? []
+          this.mayRun = left?.procs ?? []
           return false
         } else if (!alive.length) {
           const left = rest(all, saved)
           if (left.over) break
-          this.mayRun = left.names
+          this.mayRun = left.procs
           if (now - from >= LEFTOVER_MS) return false
         }
         seen = [...alive, ...gone]
@@ -870,6 +906,7 @@ export class Engine {
     s.command = null
     if (this.openJob(step)) return this.unsure(step)
     Object.assign(this.at(step), { state: 'stopped', waitingFor: null, endedAt: this.d.now() })
+    delete this.at(step).unsure
     if (!wanted) return true
     s.wanted = null
     this.event(wanted === 'pause' ? 'Paused.' : 'Stopped.', 'info', step)
@@ -880,6 +917,8 @@ export class Engine {
     const s = this.state
     const { wanted } = s
     s.wanted = null
+    // Nothing of the step runs: what was not certain before is settled now.
+    delete this.at(step).unsure
     this.settleWaiting(hasStarted(s) ? 'stopped' : 'waiting')
     if (wanted === 'close') {
       this.event('The workflow was closed. Its files stay.')
@@ -896,16 +935,39 @@ export class Engine {
     const job = readJob(this.outDir(step)!)
     const names = typeof job === 'object' ? job.programs.map((p) => `${p.exe}, process ${p.pid}`).join('; ') : ''
     const parts = [
-      ...(this.state.command ? [this.mayRun.length ? this.mayRun.join('; ') : 'its command'] : []),
+      ...(this.state.command ? [this.mayRun.length ? this.mayRun.map((p) => `${fileName(p.path) || 'a program'}, process ${p.pid}`).join('; ') : 'its command'] : []),
       ...(mayHaveJob(job) ? [`its long job${names ? ` (${names})` : ''}`] : [])
     ]
     return parts.length ? ` This may still run: ${parts.join(' and ')}.` : ''
+  }
+
+  /** What may still run of the step, one entry per program, for the window (`unsure` of the step). */
+  private stillRunning(step: JobStep): StillRunning[] {
+    const list: StillRunning[] = []
+    const add = (p: StillRunning): void => {
+      if (p.pid > 0 && Number.isInteger(p.pid) && !list.some((x) => x.pid === p.pid)) list.push(p)
+    }
+    const time = (t: number): number | null => (Number.isFinite(t) && t >= 0 ? t : null)
+    const job = readJob(this.outDir(step)!)
+    if (typeof job === 'object' && mayHaveJob(job)) {
+      for (const p of job.programs) add({ pid: p.pid, program: p.exe, startedAt: time(p.startedAt), longJob: true })
+    }
+    const c = this.state.command
+    if (c && this.mayRun.length) {
+      for (const p of this.mayRun) add({ pid: p.pid, program: fileName(p.path) || 'a program', startedAt: p.created ? time(Date.parse(p.created)) : null, longJob: false })
+    } else if (c) {
+      const open = c.left?.filter((r) => r.endedAt === null) ?? []
+      for (const r of open.length ? open : [c]) add({ pid: r.pid, program: fileName(r.program) || 'a program', startedAt: time(r.startedAt), longJob: false })
+    }
+    return list.slice(0, UNSURE_MAX)
   }
 
   /** Never shown as stopped. Only a close that was asked for anyway still ends the workflow, with what may still run. */
   private unsure(step: JobStep): Promise<false> {
     const s = this.state
     const anyway = s.wanted === 'close' && s.anyway === true
+    // (read before the wish is taken back below)
+    this.at(step).unsure = { after: s.wanted === 'close' ? 'close' : 'stop', at: this.d.now(), programs: this.stillRunning(step) }
     s.wanted = null
     const error = { code: 'failed', message: UNSURE + this.still(step) }
     if (!anyway) return this.fail(step, error)

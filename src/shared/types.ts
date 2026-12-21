@@ -446,4 +446,6 @@ export interface Settings {
   jobNotificationsOff?: string[]
   /** The global shortcut that opens the quick-launch box (an Electron accelerator, see accelerator.ts), or null. */
   quickLaunchKey?: string | null
+  /** "Workflows (preview)": the top bar shows the Workflows button. Unset reads as off. */
+  workflowsPreview?: boolean
 }

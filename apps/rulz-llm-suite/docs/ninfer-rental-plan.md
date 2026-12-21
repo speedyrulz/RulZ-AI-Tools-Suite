@@ -1,6 +1,6 @@
 # Plan: NInfer as a second engine on vast.ai rentals
 
-Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are in 0.93.0 (section 5.7) and 0.94.0 (section 5.8, with the load stages and the room for context left over from steps 3 and 4). Upstream was checked again on 2026-12-21 (section 7): the pin is still current. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
+Status: steps 0 to 6 done (LLM Suite 0.91.0 and 0.92.0), Qwen4-35B-A3B only; the 3.7 extras are in 0.93.0 (section 5.7) and 0.95.0 (section 5.8, with the load stages and the room for context left over from steps 3 and 4). Upstream was checked again on 2026-12-21 (section 7): the pin is still current. Phase 0 measured on 2026-12-21 (section 2.1): go, with a quality caveat. Step 1 (the CI build) is in `.github/workflows/ninfer-engine.yml`; steps 2 and 3 are in the app (sections 5.2 and 5.3) and ran on a rented RTX 5090 (section 5.4); step 4 is in the app (section 5.5) and ran on a rented RTX 5090 (section 5.6); step 5's tests are listed in 5.5 and step 6's pages are the vast.ai and Model Library pages of the wiki and the README. Read against NInfer commit `06013e6` (2026-12-16) and LLM Suite's
 remote code as described in [vast-design.md](vast-design.md).
 
 ## 1. Goal
@@ -303,7 +303,7 @@ Multi-part artifacts and the 3.7 items come after.
   NInfer's `listening on http://...` line, never reads NInfer's log as llama.cpp's (no "this llama.cpp build does not support
   the model type" message), and says `ninfer-serve` in its messages. `/props` does not exist there, so the context size and
   vision flag stay unknown after a load until step 4.
-- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is; done in 0.94.0, section 5.8), and everything of section 3.5.
+- **Not done in step 3:** a startup log parser for load stages (the log is shown as it is; done in 0.95.0, section 5.8), and everything of section 3.5.
 - Tests: `tests/remote-ninfer.test.ts` (arguments, the pin), `tests/remote-scripts.test.ts` (the install script in real bash:
   install, glibc too old, no ninfer-serve, wrong digest), `tests/remote-server.test.ts` (start through the launcher, the
   release lookup), `tests/remote-rentals.test.ts` (setup installs the NInfer build).
@@ -371,7 +371,7 @@ Read against NInfer's source at the pinned commit, then run on a rental (5.6).
   20.2 GiB for Qwen4); with 512 MiB headroom it is checked against the free memory of GPU 0 (NInfer uses one GPU).
   Refused on an attached instance, a warning on an app rental, as for llama-server models.
 - **Not done:** the cloud gateway row of 3.5 (it serves OpenRouter models only, never a rental); the token capacity
-  from NInfer's log is shown in the log as it is, not kept per model and GPU (done in 0.94.0, section 5.8); the 3.7 items (section 5.7).
+  from NInfer's log is shown in the log as it is, not kept per model and GPU (done in 0.95.0, section 5.8); the 3.7 items (section 5.7).
 - Tests: `tests/remote-ninfer-api.test.ts`, the NInfer parts of `tests/instances-remote.test.ts`,
   `tests/request-fixes.test.ts` and `tests/remote-server.test.ts`.
 
@@ -416,7 +416,7 @@ Everything else in the table above gave the same answers. Cost: two rentals of a
 - **Request log:** NInfer's `timings` use llama-server's names, so prompt and completion tokens and speed were already
   read. Now `cache_n`, `draft_n` and `draft_n_accepted` are kept too (for llama-server models that draft as well), and
   the `x-request-id` NInfer sends on OpenAI paths is shown as the server's id.
-- **Not done in 0.93.0:** the `ninfer-perplexity` button; it is in 0.94.0 (section 5.8).
+- **Not done in 0.93.0:** the `ninfer-perplexity` button; it is in 0.95.0 (section 5.8).
 
 On a rented RTX 5090 (vast.ai, California, driver 610.57.04, 2026-12-21), the 131072-context load with the draft
 (`--spec dflash2 --draft-tokens 7`) and the app's `InstanceManager`, `UsageReader`, `requestIdOf` and
@@ -438,7 +438,7 @@ The Anthropic stream first read 6 prompt tokens: NInfer, like Anthropic, leaves 
 cache: 65% of 7,505 prompt tokens reused (since it loaded)". The draft pays off on counting (97%) and much less on
 free writing (20% on the poem). Cost: one rental of about 6 minutes, about $0.08.
 
-### 5.8 Load stages, room for context and the quality check (0.94.0)
+### 5.8 Load stages, room for context and the quality check (0.95.0)
 
 - **Load stages** (left out of step 3): `nextProgress` (`src/main/engine/progress.ts`) also reads ninfer-serve's start
   log, the phases of `src/product/logging/startup_log.cpp` at the pin: starting engine, loading weights (and its
