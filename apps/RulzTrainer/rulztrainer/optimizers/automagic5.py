@@ -703,6 +703,7 @@ class Automagic5(Automagic3):
             eps=eps,
             weight_decay=weight_decay,
             fused=fused,
+            batch=batch,
         )
 
     # ------------------------------------------------------------------ utils
@@ -1340,70 +1341,18 @@ class Automagic5(Automagic3):
         p.grad = None
 
     # ---------------------------------------------------- batched step (RulzTrainer)
+    # (Automagic 3's step does the grouping and the chunking: BATCH_MAX_NUMEL, BATCH_CHUNK_NUMEL)
 
-    # A tensor up to this many elements steps in a batch with the others of its shape (a LoRA's are far smaller);
-    # a larger one keeps its own step, where the work, not the launches, is the cost
-    BATCH_MAX_NUMEL = 1 << 20
-    # The most elements one batch stacks: its fp32 working copies stay a few hundred MB at most
-    BATCH_CHUNK_NUMEL = 1 << 23
+    def _batchable(self, p: torch.Tensor) -> bool:
+        # (4-bit Kahan remainders are packed per tensor)
+        return super()._batchable(p) and not (p.dtype == torch.bfloat16 and self.kahan_bits == 4)
 
-    def _batch_key(self, p: torch.Tensor, group: dict, state: dict, pi):
-        """The key a tensor batches under, or None for its own step."""
-        if (
-            not self.batch
-            or p.grad.is_sparse
-            or not p.is_contiguous()
-            or p.numel() > self.BATCH_MAX_NUMEL
-            or p.dtype not in (torch.float32, torch.bfloat16, torch.float16)
-            or (p.dtype == torch.bfloat16 and self.kahan_bits == 4)  # (4-bit remainders are packed per tensor)
-        ):
-            return None
-        return (id(group), tuple(p.shape), p.dtype, p.device, state["step"] >= 1 and pi is not None,
+    def _batch_key(self, p: torch.Tensor, group: dict):
+        """The key a tensor batches under: its shape, dtype, group and device, whether the vote runs for it this
+        step, and whether a subclass masks its final direction."""
+        pi = self._param_pool_index.get(p)
+        return (id(group), tuple(p.shape), p.dtype, p.device, self.state[p]["step"] >= 1 and pi is not None,
                 self._sign_mask(p))
-
-    def step(self, closure=None):
-        """Automagic 3's step loop, with the tensors of one shape, dtype, group and device stepped together in
-        batches (_update_batch): one set of batched operations instead of one per tensor."""
-        if not self.batch or self.fused:
-            return super().step(closure)
-        loss = None
-        if closure is not None:
-            with torch.enable_grad():
-                loss = closure()
-        batches: dict = {}
-        for group in self.param_groups:
-            for p in group["params"]:
-                if not p.requires_grad:
-                    continue
-                accum = getattr(p, "_accum_grad", None)
-                if accum is not None:
-                    p.grad = accum
-                    del p._accum_grad
-                if p.grad is None:
-                    continue
-                state = self.state[p]
-                if len(state) == 0:
-                    self._init_state(p, group)
-                pi = self._param_pool_index.get(p)
-                key = self._batch_key(p, group, state, pi)
-                if key is None:
-                    self._update_param(p, group)
-                else:
-                    batches.setdefault(key, []).append(p)
-        for key, ps in batches.items():
-            group = next(g for g in self.param_groups if id(g) == key[0])
-            if len(ps) == 1:
-                self._update_param(ps[0], group)
-                continue
-            per = max(1, self.BATCH_CHUNK_NUMEL // max(ps[0].numel(), 1))
-            for i in range(0, len(ps), per):
-                chunk = ps[i:i + per]
-                if len(chunk) == 1:
-                    self._update_param(chunk[0], group)
-                else:
-                    self._update_batch(chunk, group, key[4], key[5])
-        self._apply_group_votes()
-        return loss
 
     def _pool_index_tensor(self, ps: list, device) -> tuple:
         """(the pools of ps in order of first appearance, each tensor's place among them on `device`), cached."""
@@ -1431,10 +1380,11 @@ class Automagic5(Automagic3):
             self._group_denom[gi].add_(bound if bound.device == dev else bound.to(dev))
 
     @torch.no_grad()
-    def _update_batch(self, ps: list, group: dict, compute_dot: bool, sign_mask: bool) -> None:
+    def _update_batch(self, ps: list, group: dict, key) -> None:
         """_update_param's unfused step for tensors of one shape, dtype, device and group, stacked: the same maths
         per tensor (each tensor's own norms, directions, factored moments, int8 scale and lr), with every operation
         run once for the batch. Results go back with torch._foreach_copy_."""
+        compute_dot, sign_mask = key[4], key[5]
         n = len(ps)
         p0 = ps[0]
         dev, dtype = p0.device, p0.dtype
