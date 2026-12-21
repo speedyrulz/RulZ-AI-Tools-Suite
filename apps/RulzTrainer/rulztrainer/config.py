@@ -13,6 +13,14 @@ from . import capabilities as _capabilities
 from . import combined as _combined
 from . import promptcheck as _promptcheck
 from .capabilities import FRAME_KEYS, VIDEO_FAMILIES
+from .caption_text import decode_caption, encode_like, read_caption_text
+
+
+def read_config_text(path: str | Path) -> str:
+    """A config file's text whatever an editor saved it as (since 4.156.0): UTF-8 with or without a byte-order mark,
+    UTF-16 (Notepad's "Unicode", PowerShell's > and Set-Content) or the Windows ANSI code page, read as caption files
+    are (caption_text.decode_caption). Plain UTF-8 stopped on the last two with a UnicodeDecodeError."""
+    return read_caption_text(path)
 
 MODEL_PRESETS = {
     "MOSS-Image-Base": "OpenMOSS-Team/MOSS-Image-Base",
@@ -57,7 +65,8 @@ PRODIGYPLUS_DEFAULT_ARGS = "d0=1e-5 use_orthograd=True eps=None"
 PRODIGYPLUS_KEYS = ("betas", "beta3", "weight_decay_by_lr", "d0", "d_coef", "d_limiter", "prodigy_steps",
                     "schedulefree_c", "eps", "split_groups", "split_groups_mean", "factored", "factored_fp32",
                     "use_bias_correction", "use_stableadamw", "use_schedulefree", "use_speed",
-                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "use_focus")
+                    "stochastic_rounding", "use_cautious", "use_grams", "use_adopt", "use_orthograd", "orthograd_per_row",
+                    "use_focus")
 _PRODIGYPLUS_OWNED = {"lr": "the learning rate field (locked to 1.0)", "weight_decay": "the Weight decay field",
                       "fused_back_pass": "nothing the trainer sets (it steps once per step)"}
 
@@ -983,15 +992,17 @@ ARCH_TRAINING_ADAPTER["zimage"] = {"repo": "ShootTheSound/Fizgig-Z-Image-Turbo-T
                                    "file": "fizgig_z_image_turbo_training_adapter.safetensors", "finetune": True}
 ZIMAGE_OSTRIS_ADAPTER = {"repo": "ostris/zimage_turbo_training_adapter",
                          "file": "zimage_turbo_training_adapter_v2.safetensors"}
-# Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default (Fizgig 9.9.5, 2026-12-10: rank 16 on attention +
-# feed-forward of the 34 layers, kohya names, 85 MB, used at 1.0 on every Fizgig preset; its card states no licence).
-# Fizgig's A/B (Fast preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin
-# detail kept (~0.95 of the base render against ~0.7), the two meeting by epoch 70. Not compared in RulZ AI Trainer.
+# Ideogram 4.6 (since 4.83.0): Fizgig's training adapter by default. Since 4.154.0 its v2, as Fizgig since 2026-12-10:
+# rank 4 (alpha 4) on attention + feed-forward of the 34 layers, kohya names, the same 170 modules as v1, 21 MB, used at
+# 1.0 (v1, Fizgig 9.9.5: rank 16, alpha 16, 85 MB, still in the repo and settable by path). Fizgig's v1 A/B (Fast
+# preset, 24 photos of one person): close-up likeness at epoch 20 81.8 with it, 71.4 without, skin detail kept (~0.95
+# of the base render against ~0.7), the two meeting by epoch 70. His v1 against v2: v1 a little ahead on likeness, v2
+# keeping more skin texture and following the prompt's lighting better. Not compared in RulZ AI Trainer.
 # As in Fizgig it stays on in a full fine-tune too ("finetune": True, as on Z-Image Turbo): frozen over the
 # layers the fine-tune trains, off for samples and probes, never in the saved deltas or the LoRA extracted from them.
 # ostris' adapter (IDEOGRAM46_OSTRIS_ADAPTER) can still be set by path. Ideogram 4 (the older model) has none.
 ARCH_TRAINING_ADAPTER["ideogram46"] = {"repo": "ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter",
-                                       "file": "fizgig_ideogram_4.6_training_adapter.safetensors", "finetune": True}
+                                       "file": "fizgig_ideogram_4.6_training_adapter_v2.safetensors", "finetune": True}
 
 
 def training_adapter_in_finetune(family: str, cfg=None) -> bool:
@@ -3797,8 +3808,8 @@ class TrainConfig:
 
     @classmethod
     def load(cls, path: str | Path) -> "TrainConfig":
-        with open(path, "r", encoding="utf-8") as f:
-            return cls.from_dict(yaml.safe_load(f) or {})
+        """A config file, in whatever an editor saved it as (read_config_text)."""
+        return cls.from_dict(yaml.safe_load(read_config_text(path)) or {})
 
     @classmethod
     def load_report(cls, path: str | Path) -> tuple["TrainConfig", list[str], list[str]]:
@@ -3806,8 +3817,7 @@ class TrainConfig:
 
         Returns (config, missing, unknown): `missing` are options added since the file was saved (they take their
         defaults), `unknown` are keys this version no longer has (ignored instead of refusing the file)."""
-        with open(path, "r", encoding="utf-8") as f:
-            return cls.parse_report(f.read(), str(path))
+        return cls.parse_report(read_config_text(path), str(path))
 
     @classmethod
     def parse_report(cls, text: str, source: str = "This file") -> tuple["TrainConfig", list[str], list[str]]:
@@ -3830,11 +3840,19 @@ class TrainConfig:
             return
         values = cfg.to_dict()
         block = yaml.safe_dump({k: values[k] for k in missing}, sort_keys=False, allow_unicode=True)
-        with open(path, "r", encoding="utf-8") as f:
-            text = f.read()
+        raw = Path(path).read_bytes()
+        text = decode_caption(raw)
         sep = "" if not text or text.endswith("\n") else "\n"
-        with open(path, "a", encoding="utf-8", newline="\n") as f:
-            f.write(f"{sep}# Options added in a newer RulZ AI Trainer version (defaults; edit as needed):\n{block}")
+        added = f"{sep}# Options added in a newer RulZ AI Trainer version (defaults; edit as needed):\n{block}"
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # UTF-16 or the ANSI code page (a hand-edited file): the whole text again in the file's own encoding
+            # (appending UTF-8 would mix two encodings), or as UTF-8 when that encoding cannot write the new lines
+            Path(path).write_bytes(encode_like(text + added, raw) or (text + added).encode("utf-8"))
+            return
+        with open(path, "ab") as f:  # UTF-8 (the usual case): appended, the file's own bytes untouched
+            f.write(added.encode("utf-8"))
 
     def to_yaml(self) -> str:
         return yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True)

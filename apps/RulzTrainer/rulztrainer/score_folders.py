@@ -35,10 +35,12 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .pictures import AVIF_EXTS
+
 log = logging.getLogger("rulztrainer")
 
 BASELINE = "Base model (no LoRA)"
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 FONT = "Arial"
 # the categorical palette in its fixed order (validated for colour-blind separation), one colour per run
 COLORS = ["2A78D6", "EB6834", "1BAF7A", "EDA100", "E87BA4", "008300", "6250D6", "E34948"]

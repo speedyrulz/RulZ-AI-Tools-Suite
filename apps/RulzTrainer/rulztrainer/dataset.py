@@ -20,10 +20,10 @@ from .archs import get_arch
 from .atomic import save_safetensors, writing
 from .config import AUDIO_EXTS, VIDEO_EXTS, TrainConfig
 from .caption_text import read_caption_text
-from .pictures import file_colour_tag, file_has_alpha, has_alpha, to_rgb
+from .pictures import AVIF_EXTS, file_colour_tag, file_has_alpha, has_alpha, to_rgb
 
 log = logging.getLogger("rulztrainer")
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 SKIP_DIRS = {".rulz_cache", "excluded_by_look"}  # folders inside a dataset that never train (cache, look filter)
 
 

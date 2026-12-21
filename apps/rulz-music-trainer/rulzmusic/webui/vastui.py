@@ -74,6 +74,9 @@ BEFORE_QUEUE = STEP_ORDER[:STEP_ORDER.index("queue")]
 ENDED_STATES = ("done", "failed", "cancelled")
 HOW_LABELS = {"upload": "Upload to the instance", "bucket": "Via a Hugging Face bucket",
               "standard": "Use the standard file"}
+BOOT_UNCHECKED = "The start-up timer of this template could not be checked."  # (rulz_boot.uncovered_text adds the rest)
+RT_TIMER_NOTE = (f"This app switches nothing on or off there: what {RT_APP} set up to stop this machine still holds. "
+                 "Without that it bills until you stop it.")  # MT: not rulz_boot's "Nothing stops this machine by itself"
 
 # MT: CSS rules for vastui using theme.py's --rz-* tokens (zero hex colours of their own)
 VAST_CSS = r'''
@@ -2529,6 +2532,9 @@ class VastUI:
                                             "interruptible" if kind == "bid" else "on-demand") if x)).classes("rz-hint")
             if not pick:
                 ui.label("It keeps billing until you stop or destroy it.").classes("rz-hint")
+                no_timer = getattr(self.services.module("rulz_boot"), "LEAVE_TEXT", "")  # (a rent here has no run: no timer)
+                if no_timer:
+                    ui.label(no_timer).classes("rz-hint")
             summary = ui.element("div").classes("rz-summary")
             bid_input = None
             if kind == "bid":
@@ -2868,6 +2874,15 @@ def instance_row_text(row: dict) -> list[str]:
     return bits
 
 
+def sentence_of(text, files) -> str:
+    """One sentence of Market's, made safe for the page (an address or a token taken out). MT: by the app's own
+    rulz_files.scrub (`files`: that module); without it nothing of the text is shown."""
+    try:
+        return files.scrub(text)
+    except Exception:  # noqa: BLE001
+        return BOOT_UNCHECKED
+
+
 class SendDialog:
     """Where to run, what goes up, what happens after, what it costs, and one red button; then the send's progress.
     The steps are sections of one scrolling dialog. The red button is on only when every local model file has a
@@ -2890,6 +2905,9 @@ class SendDialog:
         self.after = "stop"
         self.after_touched = False
         self.idle = 60
+        self.boot_key = None  # what boot_info was asked for: ("rent", template key) | ("start", instance id) | None
+        self.boot_info = None  # the machine's own start-up timer for that target (see load_boot)
+        self.boot_box = None
         self.busy = False
         self.view: SendView | None = None
         self.send_id = None
@@ -3061,6 +3079,7 @@ class SendDialog:
 
     def pick_instance(self, row: dict) -> None:
         self.target = {"kind": "instance", "row": row}
+        background_tasks.create(self.load_boot(), name="vast boot timer")
         gpus = int(num(row.get("num_gpus")) or 1)
         if gpus != self.plan_gpus:
             background_tasks.create(self.replan(gpus), name="vast replan")
@@ -3113,6 +3132,7 @@ class SendDialog:
         mdlg.delete()
         if chosen and self.live():
             self.target = {"kind": "rent", "pick": dict(chosen)}
+            background_tasks.create(self.load_boot(), name="vast boot timer")
             self.after = after_default(self.prefs.get("after") or "stop", ours=True) if not self.after_touched \
                 else self.after
             gpus = int(num(_get(chosen["offer"], "num_gpus")) or 1)
@@ -3341,15 +3361,100 @@ class SendDialog:
             with ui.row().classes("items-center gap-2") as self.idle_row:
                 self.idle_input = ui.number("Stop it after this many idle minutes", value=self.idle, min=10, max=1440,
                                             step=10, precision=0).props("dense outlined").classes("w-72")
-                self.idle_input.on_value_change(lambda e: setattr(self, "idle", int(e.value or 60)))
+                self.idle_input.on_value_change(self.set_idle)
                 self.kit.hint("A safety stop that runs on the instance itself, in case this PC is off.")
             self.idle_row.visible = self.after != "leave"
+            self.boot_box = ui.column().classes("w-full gap-1")  # the machine's own start-up timer (paint_boot)
+            self.paint_boot()
             row = self.target["row"] if self.target and self.target["kind"] == "instance" else None
             if row and row.get("version") and row["version"] != getattr(self.kit, "version", row["version"]):
                 self.update_sw = ui.switch(f"Update {APP} on the instance first ({row['version']} there, "
                                            f"{self.kit.version} here)", value=False)  # MT: music_identity.APP
             else:
                 self.update_sw = None
+
+    def set_idle(self, e) -> None:
+        self.idle = int(e.value or 60)
+        self.paint_boot()  # (the minutes in the timer's line follow the field as it is typed)
+
+    # -- the machine's own start-up timer (docs/vast-send-contract.md section 14; the texts are rulz_boot's)
+
+    def boot_target_key(self):
+        t = self.target
+        if t is None:
+            return None
+        if t["kind"] == "rent":
+            template = t["pick"].get("template") or {}
+            return ("rent", template.get("hash_id") or "builtin")
+        return ("start", t["row"]["id"]) if _is_stopped(t["row"]) else None
+
+    async def load_boot(self) -> None:
+        """What the machine's start-up timer will be for the picked target, asked off the page's thread (a rent: one
+        question about its template to vast.ai; a stopped instance: what its rental recorded). A target picked again
+        meanwhile, or a dialog gone, drops the answer."""
+        key = self.boot_target_key()
+        self.boot_key, self.boot_info = key, None
+        self.paint_boot()
+        boot = self.vast.services.module("rulz_boot")
+        if key is None or boot is None:
+            return
+        market = self.vast.services.get_market()
+        info = None
+        if key[0] == "rent":
+            fn = getattr(market, "boot_timer_problem", None)
+            try:
+                if fn is None:
+                    raise AttributeError("boot_timer_problem")
+                problem = await run.io_bound(fn, self.target["pick"].get("template"))
+                if not isinstance(problem, str):
+                    raise TypeError("not a sentence")
+            except Exception:  # noqa: BLE001  (could not be checked: the page says so)
+                info = {"text": boot.uncovered_text(BOOT_UNCHECKED), "warn": True, "follows_idle": False}
+            else:
+                files = self.vast.services.module("rulz_files")
+                info = ({"text": "", "warn": False, "follows_idle": True} if not problem else
+                        {"text": boot.uncovered_text(sentence_of(problem, files)), "warn": True, "follows_idle": False})
+        else:
+            fn = getattr(market, "boot_timer_of", None)
+            try:
+                got = await run.io_bound(fn, key[1]) if fn is not None else None
+                minutes = int(got["minutes"]) if isinstance(got, dict) and got.get("state") == "set" else None
+            except Exception:  # noqa: BLE001
+                minutes = None
+            info = ({"text": boot.covered_text(minutes), "warn": False, "follows_idle": False} if minutes is not None
+                    else {"text": boot.NO_TIMER_TEXT, "warn": True, "follows_idle": False})
+        if self.live() and key == self.boot_key:
+            self.boot_info = info
+            self.paint_boot()
+
+    def boot_line(self) -> tuple[str, bool]:
+        """(the sentence, whether it is a warning) for the target and the after-run choice as they stand; "" for none."""
+        boot = self.vast.services.module("rulz_boot")
+        if boot is None or self.target is None:
+            return "", False
+        if self.rt():  # MT: the other app's timer and watchdog may be on it, and this app leaves them alone
+            return RT_TIMER_NOTE, False
+        if self.after == "leave":
+            return boot.LEAVE_TEXT, False
+        info = self.boot_info
+        if not info or self.boot_key != self.boot_target_key():  # (an answer for another target is not this one's)
+            return "", False
+        if info["follows_idle"]:
+            return boot.covered_text(boot.wait_minutes(self.idle)), False
+        return info["text"], info["warn"]
+
+    def paint_boot(self) -> None:
+        if self.boot_box is None or not alive(self.boot_box):
+            return
+        text, warn = self.boot_line()
+        self.boot_box.clear()
+        if not text:
+            return
+        with self.boot_box:
+            if warn:  # (a warning is a word and an icon, as the ssh key's)
+                status_line("warning", "No start-up timer", text, "warn")
+            else:
+                ui.label(text).classes("rz-hint")
 
     def set_after(self, e) -> None:
         if e.value == "destroy" and not self.vast.local:  # destroying is only chosen from a browser on this PC
@@ -3360,6 +3465,7 @@ class SendDialog:
         gpu_ph, disk_ph = self.prices()
         self.after_label.text = after_text(self.after, disk_ph, gpu_ph)
         self.idle_row.visible = self.after != "leave"
+        self.paint_boot()
         self.refresh()
 
     # -- 4. cost and the button
@@ -3482,6 +3588,7 @@ class SendDialog:
                 if fresh is not None:
                     self.instances = list(fresh)
                     self.target = {"kind": "instance", "row": row} if row and row.get("selectable") else None
+                    background_tasks.create(self.load_boot(), name="vast boot timer")
                 self.paint_where()
                 self.paint_after()
                 self.error.text = f"{change} Nothing was started: check it and press the button again."

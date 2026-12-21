@@ -625,6 +625,11 @@ and datasets can be uploaded on the Dataset tab.
 python -m rulztrainer.train --config configs/example.yaml --set steps=1000 --set job_name=cat_lora
 ```
 
+A config file can be saved in any encoding an editor uses (since 4.156.0, as Fizgig reads its prompt files): UTF-8
+with or without a byte-order mark, UTF-16 (Notepad's "Unicode", PowerShell's `>` and `Set-Content`) or the Windows
+ANSI code page. Before, the last two stopped with a `UnicodeDecodeError` when the file held a letter outside ASCII
+(`café`). When a newer version adds the missing options to an older file, the file keeps its own encoding.
+
 `python -m rulztrainer.checkrun` queues short runs of the features that have not run on a real model yet and reports
 which passed: see [Check run](#check-run-the-untested-features-on-a-real-model-rulztrainercheckrun).
 
@@ -2049,6 +2054,10 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 that ends in `--seed 77` (also `--seed=77` or kohya's `--d 77`) renders on seed 77 at every sample point instead, so a
 prompt with the trigger word and the same prompt without it can share a seed; the other prompts keep the seeds they had.
 Any other flag at the end of a line is dropped, and a `--` inside the sentence that no letter follows stays in the prompt.
+`{trigger}` in a prompt (since 4.154.0, as in Fizgig) is filled in when the run starts: with `trigger_word`, else the
+first dataset's own trigger, else the first word of the first caption; with none of them it is taken out together with
+the comma beside it (`{trigger}, a photo of a woman` renders as `a photo of a woman`). The log says which word it read,
+and the saved config keeps the placeholder, so one prompt list serves every run.
 `sample_before_training` renders a sample set at step 0 for comparison. The log reports each prompt and the
 Monitor page shows the sampling step.
 
@@ -2724,7 +2733,9 @@ are ignored. Saves, samples, probes, maps and sweeps all use the averaged weight
 the resume state keeps those. Its options go in `prodigyplus_args` (space-separated `key=value`); the default is
 Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with weight decay from the Weight decay field. Bias correction
 is left out on purpose: Fizgig found it held the rate at its 1e-5 start through a whole 312-step Krea 2 run;
-`use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
+`use_bias_correction=True` puts it back. `orthograd_per_row=True` (4.155.0, opt-in) applies OrthoGrad to each row of a
+weight matrix on its own instead of to the whole tensor (adv_optm's per-row mode; 1D tensors stay whole), untested on a
+real run here. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
 full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled rates, weight noise, the reward
 stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0), vendored from Fizgig into
 `rulztrainer/optimizers/prodigy_plus.py`. The Wizard never picks it, and **it has not run on a real model here yet**.
@@ -5111,6 +5122,10 @@ your own) without first making a merged checkpoint.
 
 ## Dataset page
 
+A dataset's pictures are PNG, JPEG, WebP or BMP files, and AVIF (`.avif`, since 4.154.0, as in Fizgig) wherever the
+installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python 3.11 and later). Without the codec an
+AVIF file is left out, as other files are.
+
 Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word alone rather than the empty prompt
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
 which is how a character LoRA is usually prompted. Off, a dropped caption is the empty prompt (FIBO: its null
@@ -5886,10 +5901,13 @@ Editing (before / after pair) training is not in this release, nor are slider Lo
 - **Samples** are 12 steps at CFG 1 (Ideogram's V4_6_TURBO_12 sampling): one pass per step, no unconditional model, so
   the negative prompt is not used. There is no turbo LoRA.
 - **Training adapter.** On by default since 4.83.0: `training_adapter: auto` downloads Fizgig's
-  `fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter),
-  on at strength 1 while the LoRA trains, off for samples and probes, never saved. Fizgig's test (24 photos of one
-  person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture; the two met by
-  epoch 70. Not compared here yet. A full fine-tune keeps it on too, as Fizgig trains it (never in the fine-tune's saved changes or the
+  `fizgig_ideogram_4.6_training_adapter_v2.safetensors` (rank 4, 21 MB; v2 since 4.154.0, as in Fizgig since
+  2026-12-10) from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter),
+  on at strength 1 while the LoRA trains, off for samples and probes, never saved. Fizgig's test of v1 (24 photos of
+  one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture; the two met
+  by epoch 70. In his v1-against-v2 comparison v2 kept more skin texture and followed the lighting better, v1 was a
+  little ahead on likeness. v1 (`fizgig_ideogram_4.6_training_adapter.safetensors`, rank 16, 85 MB) is still in the
+  repo: download it and set *Training adapter* to the file to use it. Not compared here yet. A full fine-tune keeps it on too, as Fizgig trains it (never in the fine-tune's saved changes or the
   LoRA extracted from them); *Training adapter: none* turns it off. To try
   ostris' adapter instead, download `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
   and set *Training adapter* to that file.

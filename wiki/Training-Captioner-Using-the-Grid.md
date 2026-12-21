@@ -147,6 +147,8 @@ The toolbar has:
 
 **Caption All** works on what is currently **shown**. Filter to *Missing captions* first if you only want to fill gaps (or just leave *Skip images that already have a caption* ticked).
 
+**Revise existing captions** (since 2.6.0) corrects the captions you have instead of writing new ones. The model is shown each image's caption as well as the image: what is wrong for the image is changed, and what is right stays in the same words, names and style words included. Use it when the old captions name things the model can't tell apart by itself. The caption prefix, suffix and trigger word are taken off first and put back on the reply. An image with no caption yet is captioned from scratch. While it is ticked, *Caption All* takes every image shown (*Skip* is greyed out), except a caption file that couldn't be read. It works the same with **Caption on vast.ai**, and **Undo** brings the old captions back.
+
 The status bar shows totals: images, captioned and missing, how many are flagged to review, and how many the grid shows when a filter or search hides some.
 
 ## Needs review (caption check)
