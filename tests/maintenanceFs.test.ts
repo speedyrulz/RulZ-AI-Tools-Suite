@@ -10,7 +10,7 @@ import { CleanupSession, CONFIRM_TTL_MS, parentIsPlain } from '../src/main/clean
 import { folderSize, measureAll, measureInstall } from '../src/main/diskUse'
 import { checkAll, guard, mapLimit, realDeps, runPythonProbe, type HealthDeps } from '../src/main/healthCheck'
 import { Maintenance } from '../src/main/maintenance'
-import { KILL_TREE_MAX_MS, killTreeAndWait } from '../src/main/process'
+import { killTreeAndWait, TREE_LIST_TIMEOUT_MS } from '../src/main/process'
 
 let root: string
 beforeEach(async () => {
@@ -922,6 +922,12 @@ describe('checkAll on a fake PC', () => {
   })
 })
 
+/**
+ * The most killTreeAndWait can take on a busy runner: a cold PowerShell listing the tree (up to TREE_LIST_TIMEOUT_MS),
+ * taskkill (up to 5 s) and the wait for the tree to be gone (2 s), with room to spare.
+ */
+const KILL_BUDGET_MS = TREE_LIST_TIMEOUT_MS + 5_000 + 2_000 + 13_000
+
 describe('runPythonProbe', () => {
   it('gives null for a program that is not there', async () => {
     expect(await runPythonProbe(join(root, 'no-python.exe'))).toBeNull()
@@ -963,9 +969,7 @@ describe('runPythonProbe', () => {
     expect(await killTreeAndWait(child.pid)).toBe(true)
     expect(() => process.kill(child.pid!, 0)).toThrow()
     expect(await killTreeAndWait(undefined)).toBe(true)
-    // The wait is the point: killTreeAndWait may use its whole limit (KILL_TREE_MAX_MS: a cold PowerShell listing, taskkill
-    // and two waits) on a busy runner, where the listing alone took 3 to 7 s on 2026-12-21. Room for that plus the start.
-  }, KILL_TREE_MAX_MS + 5_000)
+  }, KILL_BUDGET_MS)
 })
 
 describe('guard and mapLimit', () => {

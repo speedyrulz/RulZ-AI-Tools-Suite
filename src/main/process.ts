@@ -144,18 +144,15 @@ export function capture(file: string, args: string[], timeoutMs = 8000, env?: Re
 }
 
 /**
- * How long the listing of a process tree may take. It starts PowerShell and asks WMI, which takes about 0.5 s on an idle
- * PC but 3 to 7 s on GitHub's busy Windows runner, where it twice ran past the earlier 8 s limit (2026-12-21). A listing
- * that runs out leaves the tree unproven, so a probe that was ended would be reported as still running: waiting longer
- * for the real answer is the point here.
+ * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
+ * asking the system, up to `waitMs`), false when it is still there or taskkill failed.
  */
-export const LIST_TREE_LIMIT_MS = 20_000
-/** How long taskkill may take. */
-export const TASKKILL_LIMIT_MS = 5000
-/** killTreeAndWait's default wait, used twice: for the process itself, then for what was below it. */
-export const KILL_WAIT_MS = 2000
-/** The longest killTreeAndWait takes with its default wait: the listing, taskkill and both waits. */
-export const KILL_TREE_MAX_MS = LIST_TREE_LIMIT_MS + TASKKILL_LIMIT_MS + 2 * KILL_WAIT_MS
+/**
+ * How long PowerShell may take to list a process tree. A cold PowerShell start on a busy PC (or CI runner) has taken
+ * more than 8 s, and a tree that could not be listed counts as not ended: the Maintenance check then called a Python
+ * probe stuck that had been ended.
+ */
+export const TREE_LIST_TIMEOUT_MS = 20_000
 
 /**
  * The process ids below `pid` (children, grandchildren...), read before the tree is ended; null when they could not be
@@ -167,7 +164,7 @@ export function descendantPids(pid: number): Promise<number[] | null> {
     pid +
     "); while ($todo.Count) { $next = @(); foreach ($p in $todo) { foreach ($c in ($all | Where-Object { $_.ParentProcessId -eq $p })) { $out += $c.ProcessId; $next += $c.ProcessId } }; $todo = $next }; $out -join ','"
   return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: LIST_TREE_LIMIT_MS }, (err, stdout) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: TREE_LIST_TIMEOUT_MS }, (err, stdout) => {
       if (err) return resolve(null)
       resolve(
         String(stdout)
@@ -188,12 +185,7 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-/**
- * Ends a process tree and waits for taskkill to finish. Resolves true when the process is gone afterwards (checked by
- * asking the system, up to `waitMs`), false when it is still there or taskkill failed. Takes at most KILL_TREE_MAX_MS
- * with the default wait.
- */
-export async function killTreeAndWait(pid: number | undefined, waitMs = KILL_WAIT_MS): Promise<boolean> {
+export async function killTreeAndWait(pid: number | undefined, waitMs = 2000): Promise<boolean> {
   if (!pid) return true
   // Read the tree first: afterwards the links between a child and its parent are gone. A tree that can't be listed is not
   // proven gone, so it counts as not ended when anything of it could still be running.
@@ -211,7 +203,7 @@ export async function killTreeAndWait(pid: number | undefined, waitMs = KILL_WAI
 
 function killOne(pid: number, waitMs: number): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: TASKKILL_LIMIT_MS }, (err, stdout, stderr) => {
+    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 5000 }, (err, stdout, stderr) => {
       // taskkill says which processes of the tree it could not end ("ERROR: ..."), and fails with 128 when the process is
       // already gone; any other failure, or an ERROR line, means something of the tree may still be running.
       const code = (err as (Error & { code?: unknown }) | null)?.code

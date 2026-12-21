@@ -4,7 +4,7 @@ import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { LoadedInstance } from '@shared/types'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { buildRequestBody } from '../src/main/chat/service'
-import { countBody, fitNinferRequest, NinferApi, readNinferProps } from '../src/main/remote/ninferApi'
+import { countBody, fitNinferRequest, NinferApi, parseNinferMetrics, readNinferProps } from '../src/main/remote/ninferApi'
 
 const inst = (extra: Partial<LoadedInstance> = {}): LoadedInstance =>
   ({
@@ -149,5 +149,68 @@ describe('fitNinferRequest', () => {
     await api.fetch(inst(), BASE, '/v1/chat/completions', { method: 'POST', body: 'not json' })
     await api.fetch(inst(), BASE, '/v1/messages', { method: 'POST', body: JSON.stringify({ top_k: 5 }) })
     expect(sent).toEqual([JSON.stringify({ top_k: 20, messages: [] }), 'not json', JSON.stringify({ top_k: 5 })])
+  })
+})
+
+// A trimmed /metrics in ninfer-serve's own layout (src/serve/metrics.cpp at the pinned commit).
+const METRICS = [
+  '# HELP ninfer_requests_total Generation attempts entering preparation, by terminal outcome.',
+  '# TYPE ninfer_requests_total counter',
+  'ninfer_requests_total{outcome="completed"} 7',
+  'ninfer_requests_total{outcome="cancelled"} 1',
+  '# HELP ninfer_prompt_tokens_total Full input tokens counted once on initial binding.',
+  '# TYPE ninfer_prompt_tokens_total counter',
+  'ninfer_prompt_tokens_total 4000',
+  'ninfer_prompt_tokens_cached_total 2600',
+  'ninfer_prefill_tokens_total 1400',
+  'ninfer_spec_decode_proposed_tokens_total 990',
+  'ninfer_spec_decode_draft_tokens_total 900',
+  'ninfer_spec_decode_accepted_tokens_total 630',
+  'ninfer_spec_decode_committed_draft_tokens_total 612',
+  'ninfer_spec_decode_position_tokens_total{position="0",kind="accepted"} 400',
+  'ninfer_spec_decode_draft_window 3',
+  ''
+].join('\n')
+
+describe('parseNinferMetrics', () => {
+  it('reads the draft, prompt cache and request counters and nothing else', () => {
+    expect(parseNinferMetrics(METRICS)).toEqual({ draftTokens: 900, draftAccepted: 630, promptTokens: 4000, cachedPromptTokens: 2600, completedRequests: 7 })
+  })
+
+  it('missing counters read 0, shares stay at most whole, and text without them is null', () => {
+    expect(parseNinferMetrics('ninfer_prompt_tokens_total 10\r\nninfer_prompt_tokens_cached_total 12\n')).toEqual({
+      draftTokens: 0,
+      draftAccepted: 0,
+      promptTokens: 10,
+      cachedPromptTokens: 10,
+      completedRequests: 0
+    })
+    expect(parseNinferMetrics('ninfer_spec_decode_draft_tokens_total 5\nninfer_spec_decode_accepted_tokens_total 6')).toMatchObject({ draftTokens: 5, draftAccepted: 5 })
+    expect(parseNinferMetrics('ninfer_prompt_tokens_total NaN\nninfer_prompt_tokens_cached_total -3')).toBeNull()
+    expect(parseNinferMetrics('# llama-server\nllamacpp:prompt_tokens_total 10\n')).toBeNull()
+    expect(parseNinferMetrics('')).toBeNull()
+  })
+})
+
+describe('NinferApi.stats', () => {
+  it('reads /metrics, and is null when NInfer does not answer', async () => {
+    const asked: string[] = []
+    let ok = true
+    const api = new NinferApi(async (url) => {
+      asked.push(url)
+      if (!ok) throw new Error('tunnel closed')
+      return new Response(METRICS, { headers: { 'Content-Type': 'text/plain; version=0.0.4' } })
+    })
+    expect(await api.stats(BASE)).toMatchObject({ draftAccepted: 630, cachedPromptTokens: 2600 })
+    expect(asked).toEqual([`${BASE}/metrics`])
+    ok = false
+    expect(await api.stats(BASE)).toBeNull()
+    const down = new NinferApi(async () => new Response('busy', { status: 503 }))
+    expect(await down.stats(BASE)).toBeNull()
+  })
+
+  it('/metrics itself passes through to NInfer', async () => {
+    const api = new NinferApi(async () => new Response(METRICS))
+    expect(await (await api.fetch(inst(), BASE, '/metrics')).text()).toBe(METRICS)
   })
 })

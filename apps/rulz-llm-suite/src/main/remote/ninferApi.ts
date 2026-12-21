@@ -4,6 +4,7 @@
 // says why. Generation requests are fitted to NInfer's sampling ranges (fitNinferRequest); everything else goes to
 // ninfer-serve as it is.
 
+import type { NinferStats } from '@shared/remote'
 import type { LoadedInstance } from '@shared/types'
 
 /** llama-server endpoints NInfer has nothing like. */
@@ -154,6 +155,41 @@ export function fitNinferRequest(path: string, json: Record<string, unknown>): {
   return notes.length ? { json: out, notes } : null
 }
 
+/** The /metrics counters NinferStats is made of (ninfer-serve's src/serve/metrics.cpp). */
+const STAT_COUNTERS: Record<string, keyof NinferStats> = {
+  ninfer_spec_decode_draft_tokens_total: 'draftTokens',
+  ninfer_spec_decode_accepted_tokens_total: 'draftAccepted',
+  ninfer_prompt_tokens_total: 'promptTokens',
+  ninfer_prompt_tokens_cached_total: 'cachedPromptTokens',
+  'ninfer_requests_total{outcome="completed"}': 'completedRequests'
+}
+
+/**
+ * NinferStats from the text of ninfer-serve's /metrics (Prometheus text format). Null when it holds none of the
+ * counters, which is not a NInfer server, or one whose metrics changed names. A counter that is missing reads 0.
+ */
+export function parseNinferMetrics(text: string): NinferStats | null {
+  const out: NinferStats = { draftTokens: 0, draftAccepted: 0, promptTokens: 0, cachedPromptTokens: 0, completedRequests: 0 }
+  let found = false
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const space = line.lastIndexOf(' ')
+    if (space < 0) continue
+    const key = STAT_COUNTERS[line.slice(0, space).replace(/\s+/g, '')]
+    if (!key) continue
+    const v = Number(line.slice(space + 1))
+    if (!Number.isFinite(v) || v < 0) continue
+    out[key] = v
+    found = true
+  }
+  if (!found) return null
+  // Counters read a moment apart can disagree by a step: a share stays at most 100%.
+  out.draftAccepted = Math.min(out.draftAccepted, out.draftTokens)
+  out.cachedPromptTokens = Math.min(out.cachedPromptTokens, out.promptTokens)
+  return out
+}
+
 /** The text used to measure the template's share of a one-message count: a single token in any tokenizer worth the name. */
 const PROBE = 'x'
 
@@ -189,6 +225,17 @@ export class NinferApi {
       if (fitted) return this.fetchFn(`${base}${path}`, { ...init, body: JSON.stringify(fitted.json) })
     }
     return this.fetchFn(`${base}${path}`, init)
+  }
+
+  /** The model's counters since it started (/metrics), or null when NInfer did not give them. */
+  async stats(base: string, timeoutMs = 5000): Promise<NinferStats | null> {
+    try {
+      const res = await this.fetchFn(`${base}/metrics`, { signal: AbortSignal.timeout(timeoutMs) })
+      if (!res.ok) return null
+      return parseNinferMetrics(await res.text())
+    } catch {
+      return null
+    }
   }
 
   /** llama-server's /props as far as NInfer's answers go. No chat template, no effort caps: NInfer takes every level. */
