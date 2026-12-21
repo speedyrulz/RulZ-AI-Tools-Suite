@@ -330,3 +330,137 @@ def test_the_fused_step_matches_the_unfused_one_with_keels_hooks():
         pytest.skip(res.stdout.strip() or "the triton interpreter is not available")
     assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-3000:]
     assert res.stdout.strip().startswith("OK:")
+
+
+class _Hooked(Automagic5):
+    """Automagic 5 with fixed hooks, as Keel 5 sets them, and the mask counts summed."""
+
+    def __init__(self, *a, gains=None, ug=None, mask=False, **k):
+        super().__init__(*a, **k)
+        self.gains, self.mask, self.kept, self.seen = gains or {}, mask, 0.0, 0.0
+        self.update_gain = ug
+
+    def _element_gain(self, p, i0=0, i1=None):
+        return self.gains.get(id(p))
+
+    def _sign_mask(self, p):
+        return self.mask
+
+    def _note_sign_mask(self, kept, seen):
+        self.kept += float(kept)
+        self.seen += float(seen)
+
+
+# LoRA pairs over several vote pools, vectors, 1-row matrices, a 3-d stack, and one tensor of its own shape
+_BATCH_SHAPES = [(8, 64), (64, 8)] * 12 + [(40,)] * 3 + [(1, 24)] * 2 + [(4, 4, 3)] * 3 + [(6, 6)]
+
+
+def _batched_run(batch, gain_kind, ug, mask, steps=1, late=False):
+    torch.manual_seed(0)
+    ps = [torch.nn.Parameter(torch.randn(*s) * 0.05) for s in _BATCH_SHAPES]
+    g = torch.Generator().manual_seed(1)
+    gains = {}
+    for i, p in enumerate(ps):
+        if gain_kind == "one" and i % 3:
+            gains[id(p)] = torch.tensor(0.7)
+        elif gain_kind == "all" and i % 3:
+            gains[id(p)] = torch.rand(p.shape, generator=g) + 0.25
+    opt = _Hooked(ps, lr=1e-3, fused=False, use_triton=False, batch=batch, gains=gains, ug=ug, mask=mask, seed=3,
+                  weight_decay=0.01)
+    for st in range(steps):
+        gg = torch.Generator().manual_seed(100 + st)
+        for i, p in enumerate(ps):
+            p.grad = None if (late and st == 0 and i in (2, 3, 7)) else torch.randn(p.shape, generator=gg) * 1e-2
+        opt.step()
+    return ps, opt
+
+
+@pytest.mark.parametrize("gain_kind,ug,mask,late", [(None, None, False, False), ("one", 0.5, True, False),
+                                                     ("all", None, True, True), ("all", 0.5, False, True)])
+def test_the_batched_step_is_the_per_tensor_step(gain_kind, ug, mask, late):
+    """The tensors of one shape step together (_update_batch) with the same maths as one at a time: after the first
+    step (and after the second, with some tensors joining a step late) the weights and every statistic agree to
+    float order, the int8 recent moves to one rounding step, and the mask's counts exactly."""
+    steps = 2 if late else 1
+    a, oa = _batched_run(False, gain_kind, ug, mask, steps, late)
+    b, ob = _batched_run(True, gain_kind, ug, mask, steps, late)
+    # on a second step the moves' stochastic rounding (different draws) reaches the int8 scale and the lr vote:
+    # up to about one rounding step of 127, and the weights through the lr
+    by_moves = 2.0 / 127.0 if steps > 1 else 1e-4
+    for x, y in zip(a, b):
+        assert (x - y).abs().max().item() < (1e-5 if steps > 1 else 1e-6)
+        sa, sb = oa.state[x], ob.state[y]
+        assert sa["step"] == sb["step"]
+        for k in ("exp_avg_sq_row", "exp_avg_sq_col", "dom_u", "dom_v", "exp_avg_sq"):
+            if k in sa:
+                assert torch.allclose(sa[k], sb[k], rtol=1e-4, atol=1e-12), k
+        for k in ("move_scale", "lr"):
+            assert torch.allclose(sa[k], sb[k], rtol=by_moves, atol=0.0), k
+        moves = (sa["recent_move"].float() - sb["recent_move"].float()).abs().max().item()
+        assert moves <= float(steps)  # one rounding step a step
+    assert (oa.kept, oa.seen) == (ob.kept, ob.seen)
+    if not late:  # (a late step's pools are checked through the lrs above)
+        assert oa._group_dot == ob._group_dot or all(x is None for x in oa._group_dot)
+
+
+def test_a_batch_bigger_than_a_chunk_splits_and_a_big_tensor_keeps_its_own_step(monkeypatch):
+    calls = []
+    real = Automagic5._update_batch
+
+    def spy(self, ps, *a):
+        calls.append(len(ps))
+        return real(self, ps, *a)
+
+    monkeypatch.setattr(Automagic5, "_update_batch", spy)
+    monkeypatch.setattr(Automagic5, "BATCH_CHUNK_NUMEL", 8 * 64 * 5)  # five LoRA factors a chunk
+    monkeypatch.setattr(Automagic5, "BATCH_MAX_NUMEL", 8 * 64)
+    torch.manual_seed(0)
+    ps = [torch.nn.Parameter(torch.randn(8, 64) * 0.05) for _ in range(12)] + [torch.nn.Parameter(torch.randn(9, 64))]
+    opt = Automagic5(ps, lr=1e-3, fused=False, use_triton=False)
+    for p in ps:
+        p.grad = torch.randn_like(p) * 1e-2
+    opt.step()
+    assert calls == [5, 5, 2]  # the 9 x 64 tensor is over BATCH_MAX_NUMEL: its own step
+    assert all(opt.state[p]["step"] == 1 and p.grad is None for p in ps)
+
+
+@pytest.mark.parametrize("name", ["automagic5", "keel5"])
+def test_a_lora_step_launches_a_few_operations_per_tensor_not_one_set_each(name):
+    """A LoRA of 40 small tensors: Automagic 5's step (and Keel 5's on it) runs each shape's tensors as one batch, so
+    it dispatches a small part of the operations the same step one tensor at a time does."""
+    class Count(TorchDispatchMode):
+        def __init__(self):
+            super().__init__()
+            self.n = 0
+
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            self.n += 1
+            return func(*args, **(kwargs or {}))
+
+    def count(batch):
+        g = torch.Generator().manual_seed(0)
+        params, pairs = [], []
+        for _ in range(20):
+            d = torch.nn.Parameter(torch.randn(8, 64, generator=g).to(torch.bfloat16) * 0.02)
+            u = torch.nn.Parameter(torch.randn(64, 8, generator=g).to(torch.bfloat16) * 0.02)
+            params += [d, u]
+            pairs.append((d, u))
+        opt = build_optimizer(TrainConfig(optimizer=name, learning_rate=1e-4, steps=100), params, pairs=pairs)
+        opt.batch = batch
+        grads = [[(torch.randn(p.shape, generator=g) * 1e-3).to(p.dtype) for p in params] for _ in range(4)]
+        for i in range(4):
+            for p, gr in zip(params, grads[i]):
+                p.grad = gr
+            if hasattr(opt, "observe"):
+                opt.observe(torch.tensor([0.5]))
+            if hasattr(opt, "gather"):
+                opt.gather()
+            if i < 3:
+                opt.step()
+                continue
+            with Count() as c:
+                opt.step()
+        return c.n
+
+    one_by_one, batched = count(False), count(True)
+    assert batched * 4 < one_by_one, (batched, one_by_one)

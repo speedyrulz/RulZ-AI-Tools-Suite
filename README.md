@@ -2763,7 +2763,10 @@ second moments; `automagic_polarity_history` and `automagic_clip_threshold` do n
 Triton the step runs as ai-toolkit's fused kernels (since 4.161.0 Keel5's gains and final mask run in them too);
 elsewhere it runs the eager path (the same maths: the port was checked against ai-toolkit's file on CPU). Since 4.161.0
 the eager path no longer waits on the GPU twice per matrix: upstream added each matrix's new direction with a GPU
-number as `alpha`, which PyTorch reads back to the host. **It has never run on a real model here**; race it against `automagic3` and `adamw8bit`. Since 4.160.0 its stochastic rounding draws
+number as `alpha`, which PyTorch reads back to the host. Since 4.162.0 the tensors of one shape step together as one
+batch (a LoRA's down and up factors of each size): a few hundred GPU operations a step in all, where one tensor at a
+time took about 160 per tensor; tensors over a million elements keep their own step. **It has never run on a real
+model here**; race it against `automagic3` and `adamw8bit`. Since 4.160.0 its stochastic rounding draws
 from a random stream of its own, seeded from the run's `seed`, so an Automagic 5 run leaves the trainer's own random
 draws (timesteps, noise) where a run with any other optimizer and the same seed has them: optimizer races compare like
 with like.

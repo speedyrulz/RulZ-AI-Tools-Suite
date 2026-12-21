@@ -238,10 +238,10 @@ def batched_gauge_precondition(pairs, eps, cautious):
         chunk_size = max(1, GAUGE_CHUNK_BYTES // (3 * 4 * (down.numel() + up.numel())))
         for start in range(0, len(group), chunk_size):
             chunk = group[start:start + chunk_size]
-            a = torch.stack([d.detach().float() for d, _ in chunk])
-            b = torch.stack([u.detach().float() for _, u in chunk])
-            gd = torch.stack([d.grad.float() for d, _ in chunk])
-            gu = torch.stack([u.grad.float() for _, u in chunk])
+            a = torch.stack([d.detach() for d, _ in chunk]).float()
+            b = torch.stack([u.detach() for _, u in chunk]).float()
+            gd = torch.stack([d.grad for d, _ in chunk]).float()
+            gu = torch.stack([u.grad for _, u in chunk]).float()
             m_up = torch.bmm(a, a.transpose(1, 2))
             m_down = torch.bmm(b.transpose(1, 2), b)
             delta = torch.maximum(m_up.diagonal(dim1=1, dim2=2).mean(dim=1),

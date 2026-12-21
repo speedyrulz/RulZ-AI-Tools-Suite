@@ -12,6 +12,15 @@ upstream's. The unfused path blends each matrix's new direction in by multiplyin
 add_(..., alpha=<0-dim tensor>) read that tensor back to the host, two GPU syncs per matrix per step. Under
 TRITON_INTERPRET=1 the kernels also take CPU tensors (tests/interp_automagic5.py checks them that way).
 
+Since 4.162.0 the step runs the tensors of one shape, dtype, param group and device together (step, _update_batch):
+the unfused maths on stacked tensors (batched matrix products for the power iteration and the Householder reflections,
+each tensor's own norms, factored moments, int8 scale and lr), with the results copied back by torch._foreach_copy_.
+A LoRA's hundreds of small tensors then cost a few hundred launches a step, not about 160 each (the fused kernels
+still launch 8 kernels and about 110 small operations per tensor). Tensors over BATCH_MAX_NUMEL elements, a shape
+that only one tensor has, and bf16 with 4-bit Kahan remainders (packed per tensor) keep the per-tensor step (fused
+where Triton runs). A batch's stochastic rounding draws differ from one tensor at a time's; the maths is the same.
+The vote's lr nudge is three foreach launches per pool instead of two per tensor.
+
 Since 4.160.0 the unfused path draws its stochastic rounding (the int8 recent moves, the bf16 Kahan remainder, a
 low-precision weight's write-back) from a generator of its own, seeded from `seed` (the run's seed; default
 torch.initial_seed()), not from PyTorch's global random stream: an Automagic 5 run then leaves the trainer's own
@@ -658,6 +667,7 @@ class Automagic5(Automagic3):
         fused: bool = True,
         use_triton: bool = True,
         seed: Optional[int] = None,
+        batch: bool = True,
     ):
         if not 0.0 <= move_decay < 1.0:
             raise ValueError(f"move_decay ({move_decay}) must be in [0, 1)")
@@ -681,6 +691,9 @@ class Automagic5(Automagic3):
         # The unfused path's own random stream (RulzTrainer): never the global one (module docstring)
         self._seed = (int(seed) if seed is not None else torch.initial_seed()) & 0x7FFFFFFFFFFF
         self._gens: dict = {}
+        # RulzTrainer: step the tensors of one shape together (step, _update_batch)
+        self.batch = bool(batch)
+        self._pool_idx_cache: dict = {}
         super().__init__(
             params,
             lr=lr,
@@ -798,6 +811,7 @@ class Automagic5(Automagic3):
         self._group_denom = [None] * n
         self._group_sig_mean = [None] * n
         self._group_sig_sq = [None] * n
+        self._pool_idx_cache = {}
 
     def _get_kahan_rem(self, p: torch.Tensor, state: dict):
         # Transient bf16 Kahan remainder (never saved/restored); lazily initialized on first update
@@ -1325,6 +1339,273 @@ class Automagic5(Automagic3):
 
         p.grad = None
 
+    # ---------------------------------------------------- batched step (RulzTrainer)
+
+    # A tensor up to this many elements steps in a batch with the others of its shape (a LoRA's are far smaller);
+    # a larger one keeps its own step, where the work, not the launches, is the cost
+    BATCH_MAX_NUMEL = 1 << 20
+    # The most elements one batch stacks: its fp32 working copies stay a few hundred MB at most
+    BATCH_CHUNK_NUMEL = 1 << 23
+
+    def _batch_key(self, p: torch.Tensor, group: dict, state: dict, pi):
+        """The key a tensor batches under, or None for its own step."""
+        if (
+            not self.batch
+            or p.grad.is_sparse
+            or not p.is_contiguous()
+            or p.numel() > self.BATCH_MAX_NUMEL
+            or p.dtype not in (torch.float32, torch.bfloat16, torch.float16)
+            or (p.dtype == torch.bfloat16 and self.kahan_bits == 4)  # (4-bit remainders are packed per tensor)
+        ):
+            return None
+        return (id(group), tuple(p.shape), p.dtype, p.device, state["step"] >= 1 and pi is not None,
+                self._sign_mask(p))
+
+    def step(self, closure=None):
+        """Automagic 3's step loop, with the tensors of one shape, dtype, group and device stepped together in
+        batches (_update_batch): one set of batched operations instead of one per tensor."""
+        if not self.batch or self.fused:
+            return super().step(closure)
+        loss = None
+        if closure is not None:
+            with torch.enable_grad():
+                loss = closure()
+        batches: dict = {}
+        for group in self.param_groups:
+            for p in group["params"]:
+                if not p.requires_grad:
+                    continue
+                accum = getattr(p, "_accum_grad", None)
+                if accum is not None:
+                    p.grad = accum
+                    del p._accum_grad
+                if p.grad is None:
+                    continue
+                state = self.state[p]
+                if len(state) == 0:
+                    self._init_state(p, group)
+                pi = self._param_pool_index.get(p)
+                key = self._batch_key(p, group, state, pi)
+                if key is None:
+                    self._update_param(p, group)
+                else:
+                    batches.setdefault(key, []).append(p)
+        for key, ps in batches.items():
+            group = next(g for g in self.param_groups if id(g) == key[0])
+            if len(ps) == 1:
+                self._update_param(ps[0], group)
+                continue
+            per = max(1, self.BATCH_CHUNK_NUMEL // max(ps[0].numel(), 1))
+            for i in range(0, len(ps), per):
+                chunk = ps[i:i + per]
+                if len(chunk) == 1:
+                    self._update_param(chunk[0], group)
+                else:
+                    self._update_batch(chunk, group, key[4], key[5])
+        self._apply_group_votes()
+        return loss
+
+    def _pool_index_tensor(self, ps: list, device) -> tuple:
+        """(the pools of ps in order of first appearance, each tensor's place among them on `device`), cached."""
+        key = (tuple(id(p) for p in ps), device)
+        hit = self._pool_idx_cache.get(key)
+        if hit is None:
+            order, local = [], []
+            for p in ps:
+                pi = self._param_pool_index[p]
+                if pi not in order:
+                    order.append(pi)
+                local.append(order.index(pi))
+            hit = (order, torch.tensor(local, dtype=torch.long, device=device))
+            self._pool_idx_cache[key] = hit
+        return hit
+
+    def _accum_group_sums(self, gi: int, dot: torch.Tensor, bound: torch.Tensor) -> None:
+        """_accum_group_stats for sums already taken over several tensors (each tensor's own bound summed)."""
+        if self._group_dot[gi] is None:
+            self._group_dot[gi] = dot
+            self._group_denom[gi] = bound
+        else:
+            dev = self._group_dot[gi].device
+            self._group_dot[gi].add_(dot if dot.device == dev else dot.to(dev))
+            self._group_denom[gi].add_(bound if bound.device == dev else bound.to(dev))
+
+    @torch.no_grad()
+    def _update_batch(self, ps: list, group: dict, compute_dot: bool, sign_mask: bool) -> None:
+        """_update_param's unfused step for tensors of one shape, dtype, device and group, stacked: the same maths
+        per tensor (each tensor's own norms, directions, factored moments, int8 scale and lr), with every operation
+        run once for the batch. Results go back with torch._foreach_copy_."""
+        n = len(ps)
+        p0 = ps[0]
+        dev, dtype = p0.device, p0.dtype
+        states = [self.state[p] for p in ps]
+        dims = tuple(range(1, p0.dim() + 1))
+        bshape = (n,) + (1,) * p0.dim()
+        numel = p0.numel()
+        step = states[0]["step"]
+
+        gains = [self._element_gain(p) for p in ps]
+        update_gain = self.update_gain
+
+        raw = torch.stack([p.grad for p in ps])
+        grad = raw.to(torch.float32, copy=sign_mask)  # (raw is the batch's own stack: the mask keeps it)
+        grad.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
+
+        recent_move = torch.stack([st["recent_move"] for st in states]).to(torch.float32)
+        recent_move.mul_(torch.stack([st["move_scale"] for st in states]).view(bshape))
+        grad_sq_sum = (grad * grad).sum(dims)
+        has_grad = (grad_sq_sum > 0.0).to(torch.float32)
+
+        if compute_dot:
+            dot = (grad * recent_move).sum(dims)
+            m_sq = (recent_move * recent_move).sum(dims).mul_(has_grad)
+            bound = (grad_sq_sum * m_sq).sqrt_()
+            order, local = self._pool_index_tensor(ps, dev)
+            if len(order) == 1:
+                self._accum_group_sums(order[0], dot.sum(), bound.sum())
+            else:
+                sums = torch.zeros(2, len(order), dtype=torch.float32, device=dev)
+                sums[0].index_add_(0, local, dot)
+                sums[1].index_add_(0, local, bound)
+                for j, pi in enumerate(order):
+                    self._accum_group_sums(pi, sums[0, j], sums[1, j])
+
+        beta2 = group["beta2"]
+        eps = group["eps"]
+        grad_rms = (grad_sq_sum / numel).sqrt_()
+        grad.div_(grad_rms.clamp(min=1e-30).view(bshape))
+
+        if p0.dim() >= 2:
+            rows = p0.shape[0]
+            cols = numel // rows
+            mat = grad.view(n, rows, cols)
+            has_rot = rows >= 2 and cols >= 2
+            if has_rot:
+                dom_u = torch.stack([st["dom_u"] for st in states])
+                dom_v = torch.stack([st["dom_v"] for st in states])
+                new_u = torch.bmm(mat, dom_v.unsqueeze(-1)).squeeze(-1)
+                new_v = torch.bmm(mat.transpose(1, 2), dom_u.unsqueeze(-1)).squeeze(-1)
+                new_u.mul_(torch.where((new_u * dom_u).sum(-1, keepdim=True) >= 0.0, 1.0, -1.0))
+                new_v.mul_(torch.where((new_v * dom_v).sum(-1, keepdim=True) >= 0.0, 1.0, -1.0))
+                u_norm = new_u.norm(dim=-1, keepdim=True)
+                v_norm = new_v.norm(dim=-1, keepdim=True)
+                dir_alpha = 1.0 - self.dir_decay
+                u_w = (u_norm > 1e-12).to(torch.float32).mul_(dir_alpha)
+                v_w = (v_norm > 1e-12).to(torch.float32).mul_(dir_alpha)
+                dom_u.mul_(1.0 - u_w).add_(new_u.div_(u_norm.clamp(min=1e-12)).mul_(u_w))
+                dom_u.div_(dom_u.norm(dim=-1, keepdim=True).clamp(min=1e-12))
+                dom_v.mul_(1.0 - v_w).add_(new_v.div_(v_norm.clamp(min=1e-12)).mul_(v_w))
+                dom_v.div_(dom_v.norm(dim=-1, keepdim=True).clamp(min=1e-12))
+
+                hu, bu = self._householder_batch(dom_u)
+                hv, bv = self._householder_batch(dom_v)
+                self._reflect_batch_(mat, hu, bu, hv, bv)
+
+            r_sq = torch.linalg.vector_norm(mat, dim=-1).square_().div_(cols).add_(eps)
+            c_sq = torch.linalg.vector_norm(mat, dim=-2).square_().div_(rows).add_(eps)
+            row = torch.stack([st["exp_avg_sq_row"] for st in states]).mul_(beta2).add_(r_sq, alpha=1.0 - beta2)
+            col = torch.stack([st["exp_avg_sq_col"] for st in states]).mul_(beta2).add_(c_sq, alpha=1.0 - beta2)
+            r = (row / row.mean(dim=-1, keepdim=True)).rsqrt_().unsqueeze(-1)
+            c = col.rsqrt().unsqueeze(-2)
+            mat.mul_(r).mul_(c)
+
+            if has_rot:
+                self._reflect_batch_(mat, hu, bu, hv, bv)
+            update = grad
+        else:
+            v = torch.stack([st["exp_avg_sq"] for st in states]).mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
+            update = grad.mul_(v.add(eps).rsqrt_())
+
+        if sign_mask:  # (a subclass's cautious mask on the final direction, before the unit-RMS scaling)
+            kept_seen = self._apply_sign_mask_(update, raw)
+            self._note_sign_mask(kept_seen[0], kept_seen[1])
+
+        u_rms = update.norm(2, dim=dims).div_(numel ** 0.5).clamp_(min=1e-30)
+        update.mul_((has_grad / u_rms).view(bshape))
+        if any(g is not None for g in gains):  # before recent_move, so the lr controller sees the gated update
+            one = torch.ones((), dtype=torch.float32, device=dev)
+            update.mul_(torch.stack([(g if g is not None else one).to(dev, torch.float32).expand(p0.shape)
+                                     for g in gains]))
+
+        recent_move.mul_(self.move_decay).add_(update, alpha=1.0 - self.move_decay)
+        g = self._gen(dev, step)
+        scale = recent_move.abs().amax(dim=dims).clamp_(min=1e-12).div_(127.0)
+        noise = torch.rand(recent_move.shape, device=dev, dtype=torch.float32, generator=g)
+        recent_move.div_(scale.view(bshape)).add_(noise).floor_().clamp_(-127.0, 127.0)
+        if update_gain is not None:  # after recent_move: a step size only, as Automagic 3 applies it after the vote
+            update.mul_(update_gain)
+
+        lr_t = torch.stack([st["lr"] for st in states]).view(bshape)
+        wd = group["weight_decay"]
+        pw = torch.stack(ps)
+        rems = None
+        if dtype == torch.float32:
+            if wd != 0.0:
+                update.add_(pw, alpha=wd)
+            new_p = pw.addcmul_(update, lr_t, value=-1.0)
+        elif dtype == torch.bfloat16 and self.kahan_bits > 0:
+            rems = [self._get_kahan_rem(p, st) for p, st in zip(ps, states)]
+            rem = torch.stack(rems)
+            p_bits = pw.to(torch.float32).view(torch.int32)
+            if self.kahan_bits == 16:
+                new_p_fp32 = (p_bits + rem.to(torch.int32)).view(torch.float32)
+            else:
+                new_p_fp32 = (p_bits + (rem.to(torch.int32) << 8)).view(torch.float32)
+            if wd != 0.0:
+                update.add_(new_p_fp32, alpha=wd)
+            new_p_fp32.addcmul_(update, lr_t, value=-1.0)
+            bits = new_p_fp32.view(torch.int32)
+            if self.kahan_bits == 16:
+                bf16_bits = (bits + 0x8000) & (-65536)
+                rem = (bits - bf16_bits).to(torch.int16)
+            else:
+                rnd = torch.randint(0, 256, bits.shape, device=dev, dtype=torch.int32, generator=g)
+                bits_24 = (bits + rnd) & (-256)
+                bf16_bits = (bits_24 + 0x8000) & (-65536)
+                rem = ((bits_24 - bf16_bits) >> 8).to(torch.int8)
+            new_p = bf16_bits.view(torch.float32).to(torch.bfloat16)
+        else:
+            new_p_fp32 = pw.to(torch.float32)
+            if wd != 0.0:
+                update.add_(new_p_fp32, alpha=wd)
+            new_p_fp32.addcmul_(update, lr_t, value=-1.0)
+            new_p = torch.empty_like(pw)
+            self._sr_copy_(new_p, new_p_fp32, g)
+
+        torch._foreach_copy_(ps, list(new_p.unbind(0)))
+        torch._foreach_copy_([st["recent_move"] for st in states], list(recent_move.to(torch.int8).unbind(0)))
+        torch._foreach_copy_([st["move_scale"] for st in states], list(scale.unbind(0)))
+        if rems is not None:
+            torch._foreach_copy_(rems, list(rem.unbind(0)))
+        if p0.dim() >= 2:
+            torch._foreach_copy_([st["exp_avg_sq_row"] for st in states], list(row.unbind(0)))
+            torch._foreach_copy_([st["exp_avg_sq_col"] for st in states], list(col.unbind(0)))
+            if has_rot:
+                torch._foreach_copy_([st["dom_u"] for st in states], list(dom_u.unbind(0)))
+                torch._foreach_copy_([st["dom_v"] for st in states], list(dom_v.unbind(0)))
+        else:
+            torch._foreach_copy_([st["exp_avg_sq"] for st in states], list(v.unbind(0)))
+        for p, st in zip(ps, states):
+            st["step"] = st["step"] + 1
+            p.grad = None
+
+    @staticmethod
+    def _householder_batch(target_dir: torch.Tensor):
+        """_householder_vec for a batch of directions (one per row): (h, beta) with beta shaped (n, 1)."""
+        h = target_dir.clone()
+        h0 = h[:, 0]
+        h[:, 0] = h0 + torch.where(h0 >= 0.0, 1.0, -1.0)
+        beta = 2.0 / (h * h).sum(-1, keepdim=True).clamp(min=1e-30)
+        return h, beta
+
+    @staticmethod
+    def _reflect_batch_(mat, hu, bu, hv, bv) -> None:
+        """_reflect_inplace_ for a batch of matrices (n, rows, cols)."""
+        proj_col = torch.bmm(mat.transpose(1, 2), hu.unsqueeze(-1))  # (n, cols, 1)
+        mat.baddbmm_((hu * (-bu)).unsqueeze(-1), proj_col.transpose(1, 2))
+        proj_row = torch.bmm(mat, hv.unsqueeze(-1))  # (n, rows, 1)
+        mat.baddbmm_(proj_row, (hv * (-bv)).unsqueeze(1))
+
     # ----------------------------------------------------------- optimizer API
 
     def _apply_group_votes(self) -> None:
@@ -1348,13 +1629,16 @@ class Automagic5(Automagic3):
                 min=1e-30
             )
             factor = torch.exp(snr * self.lr_rate)
+            by_dev: dict = {}  # (RulzTrainer: each device's lrs in three foreach launches, not two per tensor)
             for p in pool_params:
                 st = self.state.get(p)
-                if st is None or "lr" not in st:
-                    continue
-                lr_t = st["lr"]
-                f = factor if factor.device == lr_t.device else factor.to(lr_t.device)
-                lr_t.mul_(f).clamp_(min=group["min_lr"], max=group["max_lr"])
+                if st is not None and "lr" in st:
+                    by_dev.setdefault(st["lr"].device, []).append(st["lr"])
+            for dev, lrs in by_dev.items():
+                f = factor if factor.device == dev else factor.to(dev)
+                torch._foreach_mul_(lrs, f)
+                torch._foreach_clamp_min_(lrs, group["min_lr"])
+                torch._foreach_clamp_max_(lrs, group["max_lr"])
             self._group_dot[pi] = None
             self._group_denom[pi] = None
 
