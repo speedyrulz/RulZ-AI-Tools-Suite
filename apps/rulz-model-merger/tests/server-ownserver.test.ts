@@ -17,6 +17,8 @@ interface Opts {
   staleObeysCtrlC?: boolean
   /** taskkill of a leftover server ends it. */
   staleObeysKill?: boolean
+  /** Runs before each answer of Windows' process table (the n-th query, from 1): lets a test change the table. */
+  beforeQuery?: (pid: number, n: number, table: FakeProcessTable) => void
 }
 
 function harness(opts: Opts = {}) {
@@ -25,8 +27,10 @@ function harness(opts: Opts = {}) {
   const table = new FakeProcessTable()
   const files = new MemServerFiles()
   const ctrlC: number[] = []
+  const ctrlCCreated: string[] = []
   const killed: number[] = []
   let n = 0
+  let queries = 0
   const server = new OwnServer({
     settings: () => live.settings,
     probe: async () => {
@@ -38,9 +42,13 @@ function harness(opts: Opts = {}) {
       procs.push(p)
       return p
     },
-    queryProcess: table.query,
-    sendCtrlC: async (pid) => {
+    queryProcess: (pid) => {
+      opts.beforeQuery?.(pid, ++queries, table)
+      return table.query(pid)
+    },
+    sendCtrlC: async (pid, created) => {
       ctrlC.push(pid)
+      ctrlCCreated.push(created)
       if (opts.staleObeysCtrlC ?? true) table.remove(pid)
       return 0
     },
@@ -68,7 +76,7 @@ function harness(opts: Opts = {}) {
     if (commandLine !== null) table.add(r.pid, r.creationDate, commandLine ?? comfyCommandLine(r.baseDir, r.port))
     return r
   }
-  return { server, procs, proc, table, files, ctrlC, killed, live, states, boot, leftover }
+  return { server, procs, proc, table, files, ctrlC, ctrlCCreated, killed, live, states, boot, leftover }
 }
 
 const tick = async (ms: number): Promise<void> => {
@@ -428,10 +436,30 @@ describe('stale own process', () => {
     await tick(600)
     expect((await p).status).toBe('running')
     expect(h.ctrlC).toEqual([777])
+    // The Ctrl+C carries the recorded creation date: ctrlc.py refuses a process number that passed on.
+    expect(h.ctrlCCreated).toEqual(['2026-12-19T08:00:00.0000000Z'])
     expect(h.killed).toEqual([])
     expect(h.server.logTail()).toContain('leftover server of this app (pid 777)')
     expect(h.procs).toHaveLength(1)
     expect(h.files.records.get(BASE)?.pid).toBe(42)
+  })
+
+  it('asks Windows again right before the Ctrl+C: a process number that passed to another program in between gets nothing', async () => {
+    const h = harness({
+      probe: () => ({ argv: OUR_ARGV }),
+      // Query 1 identifies the leftover; by query 2 (right before the Ctrl+C) it ended and its number is someone else's.
+      beforeQuery: (pid, n, table) => {
+        if (pid === 777 && n === 2) table.add(777, '2026-12-21T09:00:00.0000000Z', comfyCommandLine(BASE, PORT))
+      }
+    })
+    h.leftover()
+    const p = h.server.start(PORT)
+    await tick(1000)
+    h.boot()
+    await tick(600)
+    expect((await p).status).toBe('running')
+    expect(h.ctrlC).toEqual([])
+    expect(h.killed).toEqual([])
   })
 
   it('ends it when it ignores Ctrl+C', async () => {

@@ -24,6 +24,24 @@ export interface LpipsAbsent {
   message: string
 }
 
+/** Whether the lpips package is installed in the app's own folder (the app never installs into ComfyUI's Python). */
+export interface LpipsStatus {
+  installed: boolean
+  /** An install is running now. */
+  busy: boolean
+}
+
+/** What the "Install LPIPS" button did. A failed install is a result (ok false), not an error. */
+export interface LpipsInstallResult {
+  ok: boolean
+  /** A sentence for the user. */
+  message: string
+  /** Packages LPIPS needs that ComfyUI's Python does not have (the app does not install those). */
+  missing: string[]
+  /** The end of pip's output (and of the checks), for the log. */
+  output: string
+}
+
 /** Where a pure A reference was rendered; a note is shown when it differs from the sweep's server. */
 export interface PureARender {
   /** File names `ref-a-p<page>.<ext>`, one per page, in page order. */
@@ -62,7 +80,7 @@ export interface GridScores {
   pureA: PureARender | null
   /** scores.json is from a newer app (or could not be written for another reason): scoring is refused, with this text. */
   blocked: string | null
-  /** Scoring cannot run at all: the app's own WSL set-up is missing. */
+  /** Scoring cannot run at all: ComfyUI's Python was not found. */
   setupProblem: string | null
   /** The ComfyUI version the sweep ran on (grid.json), or null when it is not known. */
   sweepServerVersion: string | null

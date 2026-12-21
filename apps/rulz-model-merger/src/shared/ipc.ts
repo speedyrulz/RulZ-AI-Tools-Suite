@@ -21,7 +21,7 @@ import type {
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
-import type { GridScores, ScoreJobState, ScoreReference } from './scores'
+import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type { QueueAddRequest, QueueState } from './queue'
 import type {
@@ -232,6 +232,11 @@ export interface IpcInvoke {
   'grid:scoreCancel': (gridId: string) => ScoreJobState | null
   /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
   'grid:scoreState': () => ScoreJobState | null
+  /** Whether LPIPS is installed in the app's own folder (<app data>\python-libs\lpips), and whether an install runs. */
+  'lpips:status': () => LpipsStatus
+  /** Installs the lpips package into the app's own folder with ComfyUI's Python (`pip install --target`, no dependencies),
+   *  never into ComfyUI's folder. Resolves with what happened; a failed install is a result with ok false. */
+  'lpips:install': () => LpipsInstallResult
   /** The job queue: its entries, whether it runs, and what it waits for. */
   'queue:get': () => QueueState
   /** Adds a job (the same recipe the page's start button sends). Rejects when the recipe is not valid, the queue is full or

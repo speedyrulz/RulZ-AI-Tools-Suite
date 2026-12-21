@@ -8,7 +8,7 @@ import type { LoraMergeDtype, LoraMergeMode, LoraMergeRecipe } from '@shared/lor
 import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
 import { MAX_LORAS, type ClipChoice, type LoraEntry, type MergeMode, type MergeRecipe, type MergeSourceKind, type UnetDtype, type VaeChoice } from '@shared/merge'
 import { QUICK_QUANT_FORMATS, type QuantMixBuildRequest, type QuickQuantRecipe } from '@shared/quant'
-import type { QueueTarget, QueueWsl } from '@shared/queue'
+import type { QueuePlace, QueueTarget } from '@shared/queue'
 
 const NAME_MAX = 2_000
 const LIST_MAX = 64
@@ -179,10 +179,11 @@ export function validateTarget(v: unknown): QueueTarget | null {
   return fail('The target is not valid.')
 }
 
-export function validateWsl(v: unknown): QueueWsl | null {
+/** The folders a job was added under. A `distro` field of an old file is ignored (it is not copied). */
+export function validatePlace(v: unknown): QueuePlace | null {
   if (v === null || v === undefined) return null
-  const w = obj(v, 'The WSL settings')
-  return { distro: text(w.distro, 'The distro'), comfyDir: text(w.comfyDir, 'The ComfyUI folder'), modelsDir: text(w.modelsDir, 'The models folder') }
+  const w = obj(v, 'The folder settings')
+  return { comfyDir: text(w.comfyDir, 'The ComfyUI folder'), modelsDir: text(w.modelsDir, 'The models folder') }
 }
 
 /** Text without a leading byte order mark. */

@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+// The LoRA merge service on real temp folders (staging, models, the move). The worker thread and the header reader are
+// fakes; the worker "writes" the merged file by the test writing it when the fake worker finishes.
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LORA_MERGE_RECIPE, type LoraMergeJob, type LoraMergeRecipe } from '@shared/loraMerge'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import { LoraMergeService, type WorkerHandle } from '../src/main/loras/service'
 import type { LoraWorkerMessage, LoraWorkerRequest } from '../src/main/loras/workerTypes'
-import type { WslRunner } from '../src/main/server/wsl'
+import { makeLoraEnv, type LoraEnv } from './lora-env'
 
 const problems = vi.fn<() => string[]>(() => [])
 vi.mock('../src/main/loras/merge', () => ({
@@ -16,10 +19,6 @@ vi.mock('../src/main/loras/merge', () => ({
   checkLoraMerge: (infos: unknown[]) => ({ inputs: infos, problems: problems(), warnings: [], totalModules: 1, sharedModules: 1, outputRank: null, estimatedBytes: null })
 }))
 
-const MODELS = '/home/jeff/ComfyUI/models'
-const STAGING = '/home/jeff/.rulz/comfy/lora-merge'
-const unc = (_d: string, p: string): string => `UNC:${p}`
-
 const recipe = (over: Partial<LoraMergeRecipe> = {}): LoraMergeRecipe => ({
   ...DEFAULT_LORA_MERGE_RECIPE,
   inputs: [
@@ -31,16 +30,20 @@ const recipe = (over: Partial<LoraMergeRecipe> = {}): LoraMergeRecipe => ({
 })
 
 interface Fake {
+  env: LoraEnv
   svc: LoraMergeService
-  scripts: string[]
   events: LoraMergeJob[]
-  written: Array<{ path: string; text: string }>
-  unlinked: string[]
-  rmdirs: string[]
-  mkdirs: string[]
   clock: { t: number }
-  worker: { req: LoraWorkerRequest | null; onMessage: (m: LoraWorkerMessage) => void; finish: (m: LoraWorkerMessage) => void; terminated: number }
-  moveStdout: string
+  /** Milliseconds the fake worker thread needs to exit after it ended or was stopped. */
+  exitDelayMs: number
+  order: string[]
+  worker: {
+    req: LoraWorkerRequest | null
+    onMessage: (m: LoraWorkerMessage) => void
+    /** Ends the worker; a 'done' message writes the merged file first, as the real worker does. */
+    finish: (m: LoraWorkerMessage) => void
+    terminated: number
+  }
 }
 
 const doneMsg = (over: Partial<Extract<LoraWorkerMessage, { type: 'done' }>> = {}): LoraWorkerMessage => ({
@@ -54,57 +57,54 @@ const doneMsg = (over: Partial<Extract<LoraWorkerMessage, { type: 'done' }>> = {
   ...over
 })
 
-function setup(): Fake {
+const envs: LoraEnv[] = []
+afterEach(() => {
+  for (const e of envs.splice(0)) e.cleanup()
+})
+
+function setup(extra: { unlinkFile?: (p: string) => Promise<void> } = {}): Fake {
   const f = {} as Fake
-  f.scripts = []
+  f.env = makeLoraEnv()
+  envs.push(f.env)
   f.events = []
-  f.written = []
-  f.unlinked = []
-  f.rmdirs = []
-  f.mkdirs = []
+  f.order = []
   f.clock = { t: 1000 }
-  f.moveStdout = `RULZ_SIDECAR=${MODELS}/loras/merged/my merge.safetensors.recipe.json\nRULZ_MOVED=${MODELS}/loras/merged/my merge.safetensors\n`
+  f.exitDelayMs = 0
   f.worker = { req: null, onMessage: () => undefined, finish: () => undefined, terminated: 0 }
-  const wsl: WslRunner = {
-    run: async (_d, script) => {
-      f.scripts.push(script)
-      if (script.includes('RULZ_STAGING')) return { code: 0, stdout: `RULZ_STAGING=${STAGING}\n`, stderr: '' }
-      if (script.includes('mv -n')) return { code: 0, stdout: f.moveStdout, stderr: '' }
-      if (script.includes('RULZ_LORA')) return { code: 0, stdout: 'RULZ_LORA|a.safetensors\n', stderr: '' }
-      return { code: 0, stdout: `${MODELS}\n`, stderr: '' }
-    },
-    spawn: () => {
-      throw new Error('no spawn')
-    }
-  }
   f.svc = new LoraMergeService({
-    wsl,
-    settings: () => DEFAULT_SETTINGS.ownServer,
+    settings: f.env.settings,
     appVersion: '9.9.9',
-    toUnc: unc,
     now: () => f.clock.t,
     newId: () => 'job1',
     progressMs: 200,
+    disposeWaitMs: 2000,
     readHeader: async (p) => {
       if (p.includes('broken')) throw new Error('cannot read it')
       return { tensors: {}, metadata: {}, headerBytes: 1, fileBytes: 10, headerSha256: `sha:${p}` }
     },
-    writeText: async (path, text) => void f.written.push({ path, text }),
-    unlinkFile: async (p) => void f.unlinked.push(p),
-    removeDir: async (p) => void f.rmdirs.push(p),
-    makeDir: async (p) => void f.mkdirs.push(p),
+    ...extra,
     runWorker: (req, onMessage) => {
       f.worker.req = req
       f.worker.onMessage = onMessage
       let resolve!: (m: LoraWorkerMessage) => void
       const done = new Promise<LoraWorkerMessage>((r) => (resolve = r))
-      f.worker.finish = resolve
+      let exit!: () => void
+      const exited = new Promise<void>((r) => (exit = r))
+      const exitSoon = (): void => void setTimeout(() => (f.order.push('exited'), exit()), f.exitDelayMs)
+      f.worker.finish = (m) => {
+        if (m.type === 'done') writeFileSync(req.outPath, 'LORA-BYTES')
+        resolve(m)
+        exitSoon()
+      }
       const h: WorkerHandle = {
-        terminate: () => {
+        terminate: async () => {
           f.worker.terminated++
           resolve({ type: 'error', message: 'The merge was stopped.' })
+          exitSoon()
+          await exited
         },
-        done
+        done,
+        exited
       }
       return h
     }
@@ -113,10 +113,16 @@ function setup(): Fake {
   return f
 }
 
-const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
-async function settle(): Promise<void> {
-  for (let i = 0; i < 10; i++) await tick()
+/** Waits (real time) until `cond` holds. */
+async function until(cond: () => boolean, what = 'the condition', ms = 5000): Promise<void> {
+  const end = Date.now() + ms
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}.`)
+    await new Promise((r) => setTimeout(r, 5))
+  }
 }
+const workerStarted = (f: Fake): Promise<void> => until(() => f.worker.req !== null, 'the worker to start')
+const ended = (f: Fake): Promise<void> => until(() => ['done', 'error', 'cancelled'].includes(f.svc.jobs()[0]?.status ?? ''), 'the job to end')
 
 beforeEach(() => problems.mockReset().mockReturnValue([]))
 
@@ -131,7 +137,9 @@ describe('start validation', () => {
     [{ rank: 0 }, 'rank'],
     [{ rank: 2000 }, 'rank'],
     [{ outputName: '   ' }, 'name'],
-    [{ outputName: '...' }, 'usable']
+    [{ outputName: '...' }, 'usable'],
+    [{ outputName: 'con' }, 'cannot be used as a file name'],
+    [{ outputName: 'NUL' }, 'cannot be used as a file name']
   ])('refuses %j', async (over, msg) => {
     const f = setup()
     await expect(f.svc.start(recipe(over as Partial<LoraMergeRecipe>))).rejects.toThrow(msg)
@@ -153,25 +161,33 @@ describe('start validation', () => {
     await expect(f.svc.start(recipe())).rejects.toThrow('A LoRA merge is already running.')
   })
 
+  it('says so when the models folder is missing', async () => {
+    const f = setup()
+    const s = f.env.settings()
+    ;(f.svc as unknown as { d: { settings: () => unknown } }).d.settings = () => ({ ...s, modelsDir: join(f.env.dir, 'nowhere') })
+    await expect(f.svc.start(recipe())).rejects.toThrow(/was not found/)
+  })
 })
 
 describe('inspect', () => {
   it('turns unreadable files and ".." names into error infos', async () => {
     const f = setup()
-    const c = await f.svc.inspect({ names: ['ok.safetensors', 'broken.safetensors', '../etc/passwd', '/abs.safetensors'], mode: 'concat', rank: 64, dtype: 'source' })
+    const c = await f.svc.inspect({ names: ['ok.safetensors', 'broken.safetensors', '../etc/passwd', '/abs.safetensors', 'C:\\abs.safetensors'], mode: 'concat', rank: 64, dtype: 'source' })
     const infos = c.inputs as unknown as Array<{ name: string; readable: boolean; error: string | null }>
-    expect(infos.map((i) => i.readable)).toEqual([true, false, false, false])
+    expect(infos.map((i) => i.readable)).toEqual([true, false, false, false, false])
     expect(infos[1].error).toBe('cannot read it')
-    expect(infos[2].error).toContain('not a name inside the models folder')
-    expect(infos[3].error).toContain('not a name inside the models folder')
+    for (const i of infos.slice(2)) expect(i.error).toContain('not a name inside the models folder')
   })
 })
 
 describe('list', () => {
-  it('lists LoRAs of the resolved models folder', async () => {
+  it('lists the LoRAs of the models folder', async () => {
     const f = setup()
-    expect(await f.svc.list()).toEqual(['a.safetensors'])
-    expect(f.scripts[1]).toContain(`'${MODELS}/loras'`)
+    mkdirSync(join(f.env.loras, 'sub'))
+    writeFileSync(join(f.env.loras, 'a.safetensors'), 'x')
+    writeFileSync(join(f.env.loras, 'sub', 'b.safetensors'), 'x')
+    writeFileSync(join(f.env.loras, 'c.txt'), 'x')
+    expect(await f.svc.list()).toEqual(['a.safetensors', 'sub/b.safetensors'])
   })
 })
 
@@ -180,16 +196,17 @@ describe('a merge', () => {
     const f = setup()
     const started = await f.svc.start(recipe())
     expect(started.status).toBe('running')
-    expect(f.mkdirs).toEqual([`UNC:${STAGING}/job1`])
-    await settle()
+    await workerStarted(f)
+    const jobDir = join(f.env.staging, 'job1')
+    expect(existsSync(jobDir)).toBe(true)
     const req = f.worker.req!
-    expect(req.outUncPath).toBe(`UNC:${STAGING}/job1/my merge.safetensors`)
+    expect(req.outPath).toBe(join(jobDir, 'my merge.safetensors'))
     expect(req.inputs).toEqual([
-      { name: 'a.safetensors', uncPath: `UNC:${MODELS}/loras/a.safetensors`, weight: 1 },
-      { name: 'sub/b.safetensors', uncPath: `UNC:${MODELS}/loras/sub/b.safetensors`, weight: 0.5 }
+      { name: 'a.safetensors', path: join(f.env.loras, 'a.safetensors'), weight: 1 },
+      { name: 'sub/b.safetensors', path: join(f.env.loras, 'sub', 'b.safetensors'), weight: 0.5 }
     ])
     expect(req.appVersion).toBe('9.9.9')
-    expect(req.inputHeaderSha256).toEqual([`sha:UNC:${MODELS}/loras/a.safetensors`, `sha:UNC:${MODELS}/loras/sub/b.safetensors`])
+    expect(req.inputHeaderSha256).toEqual([`sha:${join(f.env.loras, 'a.safetensors')}`, `sha:${join(f.env.loras, 'sub', 'b.safetensors')}`])
 
     const before = f.events.length
     f.worker.onMessage({ type: 'progress', done: 1, total: 10 }) // t=1000, first: emitted
@@ -204,137 +221,222 @@ describe('a merge', () => {
     expect(f.events[f.events.length - 1].progress).toEqual({ done: 10, total: 10 })
 
     f.worker.finish(doneMsg({ energyKept: { mean: 0.9, min: 0.8 } }))
-    await settle()
+    await ended(f)
 
+    const final = join(f.env.loras, 'merged', 'my merge.safetensors')
     const job = f.svc.jobs()[0]
     expect(job.status).toBe('done')
     expect(job.error).toBeNull()
     expect(job.output).toEqual({
-      wslPath: `${MODELS}/loras/merged/my merge.safetensors`,
+      wslPath: final,
       loraName: 'merged/my merge.safetensors',
       sizeBytes: 1234,
       modules: 7,
       rank: { min: 8, max: 16 },
       energyKept: { mean: 0.9, min: 0.8 },
       verify: { ok: true, message: 'ok' },
-      sidecarPath: `${MODELS}/loras/merged/my merge.safetensors.recipe.json`
+      sidecarPath: `${final}.recipe.json`
     })
     expect(f.events.map((e) => e.status)).toContain('saving')
 
-    // sidecar written next to the staged file, with the record
-    expect(f.written).toHaveLength(1)
-    expect(f.written[0].path).toBe(`UNC:${STAGING}/job1/my merge.safetensors.recipe.json`)
-    const rec = JSON.parse(f.written[0].text)
+    // the file and its recipe file are in the models folder; the staging folder holds nothing of the job any more
+    expect(readFileSync(final, 'utf8')).toBe('LORA-BYTES')
+    const rec = JSON.parse(readFileSync(`${final}.recipe.json`, 'utf8'))
     expect(rec).toMatchObject({ app: 'RulZ Model Merger', appVersion: '9.9.9', kind: 'lora-merge' })
     expect(rec.recipe.outputName).toBe('my merge')
     expect(rec.inputHeaderSha256).toHaveLength(2)
-
-    // the move script: from the staging file into <models>/loras/merged
-    const move = f.scripts.find((s) => s.includes('mv -n'))!
-    expect(move).toContain(`SRC='${STAGING}/job1/my merge.safetensors'`)
-    expect(move).toContain(`DIR='${MODELS}/loras/merged'`)
-    // the then-empty job folder is removed with rmdir only
-    expect(f.rmdirs).toEqual([`UNC:${STAGING}/job1`])
-    expect(f.unlinked).toEqual([])
+    expect(existsSync(jobDir)).toBe(false)
+    expect(readdirSync(f.env.staging)).toEqual([])
   })
 
   it('uses the metadata record for the sidecar when the worker sent one', async () => {
     const f = setup()
     await f.svc.start(recipe())
-    await settle()
+    await workerStarted(f)
     const record = { app: 'RulZ Model Merger', appVersion: '1', kind: 'lora-merge', createdAt: 'x', recipe: recipe(), inputHeaderSha256: ['h1', 'h2'] }
     f.worker.finish(doneMsg({ metadata: { rulz_model_merger: JSON.stringify(record) } }))
-    await settle()
-    expect(JSON.parse(f.written[0].text)).toEqual(record)
+    await ended(f)
+    expect(JSON.parse(readFileSync(join(f.env.loras, 'merged', 'my merge.safetensors.recipe.json'), 'utf8'))).toEqual(record)
   })
 
   it('sanitises the output name and starts the next merge after one ends', async () => {
     const f = setup()
     await f.svc.start(recipe({ outputName: 'a/b:c*' }))
-    await settle()
-    expect(f.worker.req!.outUncPath).toBe(`UNC:${STAGING}/job1/a_b_c_.safetensors`)
+    await workerStarted(f)
+    expect(f.worker.req!.outPath).toBe(join(f.env.staging, 'job1', 'a_b_c_.safetensors'))
     f.worker.finish(doneMsg())
-    await settle()
+    await ended(f)
     await expect(f.svc.start(recipe())).resolves.toBeDefined()
+  })
+
+  it('never overwrites: a second merge of the same name gets a free name', async () => {
+    const f = setup()
+    mkdirSync(join(f.env.loras, 'merged'))
+    writeFileSync(join(f.env.loras, 'merged', 'my merge.safetensors'), 'MINE')
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await ended(f)
+    const out = f.svc.jobs()[0].output!
+    expect(out.loraName).toBe('merged/my merge-2.safetensors')
+    expect(readFileSync(join(f.env.loras, 'merged', 'my merge.safetensors'), 'utf8')).toBe('MINE')
+    expect(readFileSync(out.wslPath, 'utf8')).toBe('LORA-BYTES')
+  })
+
+  it('names the file by its path below a loras folder that is a junction', async () => {
+    const f = setup()
+    const other = join(f.env.dir, 'real-loras')
+    mkdirSync(other)
+    // replace the empty loras folder by a junction to another folder
+    rmSync(f.env.loras, { recursive: true })
+    symlinkSync(other, f.env.loras, 'junction')
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await ended(f)
+    const out = f.svc.jobs()[0].output!
+    expect(out.loraName).toBe('merged/my merge.safetensors')
+    expect(out.wslPath.toLowerCase()).toBe(join(other, 'merged', 'my merge.safetensors').toLowerCase())
+    expect(readFileSync(join(other, 'merged', 'my merge.safetensors'), 'utf8')).toBe('LORA-BYTES')
   })
 
   it('keeps a file whose verify failed, status done, with the message', async () => {
     const f = setup()
     await f.svc.start(recipe())
-    await settle()
+    await workerStarted(f)
     f.worker.finish(doneMsg({ verify: { ok: false, message: 'Layer x differs by 12%.' } }))
-    await settle()
+    await ended(f)
     const job = f.svc.jobs()[0]
     expect(job.status).toBe('done')
     expect(job.output?.verify).toEqual({ ok: false, message: 'Layer x differs by 12%.' })
-    expect(f.scripts.some((s) => s.includes('mv -n'))).toBe(true)
+    expect(existsSync(join(f.env.loras, 'merged', 'my merge.safetensors'))).toBe(true)
   })
 
   it('a worker error becomes an error job and removes only its own files', async () => {
     const f = setup()
     await f.svc.start(recipe())
-    await settle()
+    await workerStarted(f)
+    const jobDir = join(f.env.staging, 'job1')
+    writeFileSync(f.worker.req!.outPath, 'PARTIAL')
+    writeFileSync(`${f.worker.req!.outPath}.recipe.json`, '{}')
     f.worker.finish({ type: 'error', message: 'Out of memory.' })
-    await settle()
+    await ended(f)
     const job = f.svc.jobs()[0]
     expect(job.status).toBe('error')
     expect(job.error).toBe('Out of memory.')
-    expect(f.unlinked).toEqual([`UNC:${STAGING}/job1/my merge.safetensors`, `UNC:${STAGING}/job1/my merge.safetensors.recipe.json`])
-    expect(f.rmdirs).toEqual([`UNC:${STAGING}/job1`])
-    expect(f.scripts.some((s) => s.includes('mv -n'))).toBe(false)
+    expect(existsSync(jobDir)).toBe(false)
+    expect(existsSync(join(f.env.loras, 'merged'))).toBe(false)
     // and a new merge may start
     await expect(f.svc.start(recipe())).resolves.toBeDefined()
   })
 
-  it('a failed move is an error job', async () => {
+  it('a file of someone else in the job folder is never deleted (rmdir only)', async () => {
     const f = setup()
-    f.moveStdout = 'RULZ_ERR=The move failed.\n'
     await f.svc.start(recipe())
-    await settle()
-    f.worker.finish(doneMsg())
-    await settle()
-    const job = f.svc.jobs()[0]
-    expect(job.status).toBe('error')
-    // Audit 2026-12-13: a failed move keeps the finished merge in the staging folder and says where it is.
-    expect(job.error).toBe(`The move failed. The merged LoRA was kept at ${STAGING}/job1/my merge.safetensors.`)
-    expect(f.unlinked).toEqual([])
+    await workerStarted(f)
+    const stray = join(f.env.staging, 'job1', 'not-mine.txt')
+    writeFileSync(stray, 'keep me')
+    f.worker.finish({ type: 'error', message: 'boom' })
+    await ended(f)
+    expect(readFileSync(stray, 'utf8')).toBe('keep me')
   })
 
-  it('cancel stops the worker and deletes only this job files', async () => {
+  it('waits for the worker thread to exit before it deletes the job files', async () => {
+    const order: string[] = []
+    const f = setup({
+      unlinkFile: async (p) => {
+        order.push(`unlink ${p.split('\\').pop()}`)
+      }
+    })
+    f.exitDelayMs = 120
+    f.order = order
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish({ type: 'error', message: 'boom' })
+    await ended(f)
+    expect(order[0]).toBe('exited')
+    expect(order.slice(1)).toEqual(['unlink my merge.safetensors', 'unlink my merge.safetensors.recipe.json'])
+  })
+
+  it('waits for the worker thread to exit before it moves the finished file', async () => {
+    const f = setup()
+    f.exitDelayMs = 150
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await until(() => f.svc.jobs()[0].status === 'saving' || f.svc.jobs()[0].status === 'done', 'saving')
+    // Not saved before the worker has exited.
+    expect(f.order).toContain('exited')
+    await ended(f)
+    expect(f.svc.jobs()[0].status).toBe('done')
+  })
+
+  it('a failed move is an error job that keeps the staged file and says where it is', async () => {
+    const f = setup()
+    // a FILE where the "merged" folder has to be made
+    writeFileSync(join(f.env.loras, 'merged'), 'in the way')
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    f.worker.finish(doneMsg())
+    await ended(f)
+    const job = f.svc.jobs()[0]
+    const staged = join(f.env.staging, 'job1', 'my merge.safetensors')
+    expect(job.status).toBe('error')
+    // Audit 2026-12-13: a failed move keeps the finished merge in the staging folder and says where it is.
+    expect(job.error).toBe(`Could not create the target folder. The merged LoRA was kept at ${staged}.`)
+    expect(readFileSync(staged, 'utf8')).toBe('LORA-BYTES')
+    expect(existsSync(`${staged}.recipe.json`)).toBe(true)
+  })
+
+  it('cancel stops the worker and leaves the staging folder empty', async () => {
     const f = setup()
     await f.svc.start(recipe())
-    await settle()
+    await workerStarted(f)
+    // the worker had begun writing
+    writeFileSync(f.worker.req!.outPath, 'PARTIAL')
+    writeFileSync(`${f.worker.req!.outPath}.recipe.json`, '{}')
     const job = await f.svc.cancel('job1')
     expect(job.status).toBe('cancelled')
     expect(f.worker.terminated).toBe(1)
-    expect(f.unlinked).toEqual([`UNC:${STAGING}/job1/my merge.safetensors`, `UNC:${STAGING}/job1/my merge.safetensors.recipe.json`])
-    expect(f.rmdirs.every((p) => p === `UNC:${STAGING}/job1`)).toBe(true)
-    expect(f.scripts.some((s) => s.includes('mv -n'))).toBe(false)
+    expect(existsSync(f.env.staging)).toBe(true)
+    expect(readdirSync(f.env.staging)).toEqual([])
+    expect(existsSync(join(f.env.loras, 'merged'))).toBe(false)
     expect(f.svc.jobs()[0].status).toBe('cancelled')
     expect(f.events[f.events.length - 1].status).toBe('cancelled')
     await expect(f.svc.start(recipe())).resolves.toBeDefined()
+  })
+
+  it('cancel waits for the worker thread to exit before it deletes anything', async () => {
+    const order: string[] = []
+    const f = setup({ unlinkFile: async () => void order.push('unlink') })
+    f.exitDelayMs = 100
+    f.order = order
+    await f.svc.start(recipe())
+    await workerStarted(f)
+    await f.svc.cancel('job1')
+    expect(order[0]).toBe('exited')
+    expect(order).toContain('unlink')
   })
 
   it('cancel of an unknown id fails, of a finished job returns it', async () => {
     const f = setup()
     await expect(f.svc.cancel('nope')).rejects.toThrow('not known')
     await f.svc.start(recipe())
-    await settle()
+    await workerStarted(f)
     f.worker.finish(doneMsg())
-    await settle()
+    await ended(f)
     expect((await f.svc.cancel('job1')).status).toBe('done')
   })
 
   it('jobs() is newest first', async () => {
     const f = setup()
     let n = 0
-    // two jobs with different ids and times
-    const svcIds = ['j1', 'j2']
-    ;(f.svc as unknown as { d: { newId: () => string } }).d.newId = () => svcIds[n++]
+    const ids = ['j1', 'j2']
+    ;(f.svc as unknown as { d: { newId: () => string } }).d.newId = () => ids[n++]
     await f.svc.start(recipe())
-    await settle()
+    await workerStarted(f)
     f.worker.finish(doneMsg())
-    await settle()
+    await ended(f)
     f.clock.t += 5000
     await f.svc.start(recipe())
     expect(f.svc.jobs().map((j) => j.id)).toEqual(['j2', 'j1'])

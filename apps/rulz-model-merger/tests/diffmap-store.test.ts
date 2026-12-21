@@ -1,7 +1,8 @@
+import { promises as fsp } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DIFF_FORMAT, type DiffIdentity, type DiffLayer, type DiffResult } from '../src/shared/diffmap'
 import { parseDiffLine, parseLayer, parseSummary } from '../src/main/diffmap/scripts'
 import { DiffStore, fileNameOf } from '../src/main/diffmap/store'
@@ -115,6 +116,31 @@ describe('the stored result', () => {
     expect(names).toEqual([...ids.slice(2).map(fileNameOf), 'notes.txt'].sort())
     expect(await store.read(ids[0])).toBeNull()
     expect(await store.read(ids[4])).not.toBeNull()
+  })
+
+  it('a rename that Windows refuses while the file is in use is tried again; another error is not', async () => {
+    const real = fsp.rename.bind(fsp)
+    let busy = 2
+    const spy = vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+      if (busy-- > 0) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+      return real(from, to)
+    })
+    try {
+      const store = new DiffStore(dir, undefined, { attempts: 5, delayMs: 1 })
+      await store.write(identity(), result(), 5)
+      expect(spy).toHaveBeenCalledTimes(3)
+      expect((await store.read(identity()))?.result).toEqual(result())
+      expect((await readdir(dir)).filter((n) => n.includes('.tmp'))).toEqual([])
+      spy.mockImplementation(async () => {
+        throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+      })
+      spy.mockClear()
+      await expect(store.write(identity({ appVersion: '2.0.0' }), result(), 6)).rejects.toThrow('ENOSPC')
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect((await readdir(dir)).filter((n) => n.includes('.tmp'))).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('writes are queued, so two at once both land', async () => {

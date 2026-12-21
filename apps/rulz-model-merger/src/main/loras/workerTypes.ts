@@ -2,10 +2,10 @@
 import type { LoraMergeRecipe, LoraRankTable } from '@shared/loraMerge'
 
 export interface LoraWorkerRequest {
-  inputs: Array<{ name: string; uncPath: string; weight: number }>
+  inputs: Array<{ name: string; path: string; weight: number }>
   recipe: LoraMergeRecipe
-  /** UNC path the merged file is written to (inside this job's staging folder). */
-  outUncPath: string
+  /** Windows path the merged file is written to (inside this job's staging folder). */
+  outPath: string
   appVersion: string
   /** Header SHA-256 of each input, in order (null when unknown); stored in the saved metadata. */
   inputHeaderSha256: Array<string | null>
@@ -30,7 +30,7 @@ export type LoraWorkerMessage =
 /** Computes a rank table instead of a merge (the worker tells the two apart by `kind`). */
 export interface RankTableWorkerRequest {
   kind: 'rankTable'
-  inputs: Array<{ name: string; uncPath: string; weight: number }>
+  inputs: Array<{ name: string; path: string; weight: number }>
   /** The rank chosen on the page; its row is always in the table. */
   rank: number
 }

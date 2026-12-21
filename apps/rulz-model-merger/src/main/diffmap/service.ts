@@ -1,12 +1,13 @@
 // "Compare models": how much model B differs from model A, layer by layer. One comparison at a time, computed on the CPU by
-// diff_models.py in WSL (ComfyUI's Python, its own process); a running ComfyUI server is not used or touched. Read only:
-// the models are never changed.
+// diff_models.py on Windows (ComfyUI's Python, its own process inside a job object); a running ComfyUI server is not used
+// or touched. Read only: the models are never changed.
 //
 // Files: the two scripts (diff_models.py and extract_lora.py, which it imports) and a job file are written into a private
-// folder `<baseDir>/lora-merge/<jobId>/` inside WSL. The service only ever deletes its own named files in that folder,
-// then the empty folder. The result is kept in the app's data folder (store.ts) under the identity of the two files.
+// folder `<baseDir>\lora-merge\<jobId>\`. The service only ever deletes its own named files in that folder, then the
+// empty folder. The result is kept in the app's data folder (store.ts) under the identity of the two files.
 import { EventEmitter } from 'node:events'
 import { mkdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { win32 } from 'node:path'
 import {
   DIFF_FORMAT,
   type DiffIdentity,
@@ -22,15 +23,15 @@ import type { MergeSourceKind } from '@shared/merge'
 import type { OwnServerSettings } from '@shared/types'
 import { resolveStagingDir } from '../loras/files'
 import { describeModelFile } from '../merge/inspect'
-import { freeMemoryBytes, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
+import { resolveModelsDir, sourcePath } from '../merge/modelFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
-import { runChild, stopChild, type ChildContext, type Proc } from '../proc/childRun'
-import type { WslRunner } from '../server/wsl'
+import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
+import { freeMemoryBytes } from '../win/system'
 import type { ExtractSource } from '../extract/check'
 import extractPython from '../extract/extract_lora.py?raw'
 import { checkDiff } from './check'
 import diffPython from './diff_models.py?raw'
-import { buildDiffScript, parseDiffLine } from './scripts'
+import { buildDiffSpec, parseDiffLine } from './scripts'
 import { identityKey, type DiffStore } from './store'
 
 const GIB = 1024 ** 3
@@ -44,28 +45,34 @@ export interface FileStat {
 export type DiffResults = Pick<DiffStore, 'read' | 'write'>
 
 export interface DiffServiceDeps {
-  wsl: WslRunner
   settings: () => OwnServerSettings
   appVersion: string
+  /** The folder with winhost.py and ctrlc.py (engine/win), which start and stop the script. */
+  helpersDir: string
   results: DiffResults
   /** True while an extract runs: a comparison does not start then. */
   otherRunning?: () => boolean
-  /** How long after SIGINT a still running process is killed (default 5 s). */
+  /** How long each step of stopping the process waits before the next one: Ctrl+C, closing its job, taskkill (default 5 s). */
   killMs?: number
   /** How long app quit waits for a comparison that is being stopped (default 60 s). */
   disposeWaitMs?: number
   /** Minimum milliseconds between progress events (default 200). */
   progressMs?: number
   /** Test hooks. */
-  readHeader?: (uncPath: string) => Promise<SafetensorsHeader>
-  statFile?: (uncPath: string) => Promise<FileStat>
+  readHeader?: (path: string) => Promise<SafetensorsHeader>
+  statFile?: (path: string) => Promise<FileStat>
   newId?: () => string
   now?: () => number
-  toUnc?: (distro: string, absWslPath: string) => string
-  writeText?: (uncPath: string, text: string) => Promise<void>
-  unlinkFile?: (uncPath: string) => Promise<void>
-  removeDir?: (uncPath: string) => Promise<void>
-  makeDir?: (uncPath: string) => Promise<void>
+  /** Makes the folder for the job files (default: <baseDir>\\lora-merge). */
+  stagingDir?: (baseDir: string) => Promise<string>
+  /** Free memory in bytes. */
+  freeMemory?: () => number | null
+  /** Starts the program (default: through the process host). */
+  start?: ChildContext['start']
+  writeText?: (path: string, text: string) => Promise<void>
+  unlinkFile?: (path: string) => Promise<void>
+  removeDir?: (path: string) => Promise<void>
+  makeDir?: (path: string) => Promise<void>
 }
 
 interface Active {
@@ -89,7 +96,7 @@ interface Prepared {
 /** The process did not answer the stop signals (or was never named), so it is not known whether it ended. */
 class StopUnconfirmedError extends Error {
   constructor() {
-    super('The comparison was cancelled, but WSL did not confirm that its process ended. It may go on using the processor and memory for a while.')
+    super('The comparison was cancelled, but Windows did not confirm that its process ended. It may go on using the processor and memory for a while.')
   }
 }
 
@@ -118,10 +125,6 @@ export class DiffService extends EventEmitter {
     return (this.d.now ?? Date.now)()
   }
 
-  private unc(distro: string, p: string): string {
-    return (this.d.toUnc ?? toUncPath)(distro, p)
-  }
-
   /** A comparison is starting or running. */
   get isBusy(): boolean {
     return this.busy
@@ -132,8 +135,8 @@ export class DiffService extends EventEmitter {
     return this.last ? { ...this.last } : null
   }
 
-  private ctx(a: Active): ChildContext {
-    return { wsl: this.d.wsl, distro: a.s.distro, killMs: this.d.killMs ?? 5000 }
+  private ctx(): ChildContext {
+    return { helpersDir: this.d.helpersDir, killMs: this.d.killMs ?? 5000, start: this.d.start }
   }
 
   private checkKind(kind: unknown): MergeSourceKind {
@@ -143,19 +146,21 @@ export class DiffService extends EventEmitter {
 
   private async prepare(req: DiffInspectRequest, s: OwnServerSettings): Promise<Prepared> {
     const kind = this.checkKind(req?.kind)
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+    const modelsAbs = await resolveModelsDir(s)
     const read = async (name: unknown): Promise<{ source: ExtractSource; stat: FileStat | null } | null> => {
       if (typeof name !== 'string' || !name.trim()) return null
       try {
-        const unc = this.unc(s.distro, sourcePath(modelsAbs, kind, name))
-        const header = await (this.d.readHeader ?? readSafetensorsHeader)(unc)
-        const st = await (this.d.statFile ?? defaultStat)(unc)
+        const path = sourcePath(modelsAbs, kind, name)
+        const header = await (this.d.readHeader ?? readSafetensorsHeader)(path)
+        const st = await (this.d.statFile ?? defaultStat)(path)
         return { source: { info: describeModelFile(name, header), header }, stat: st }
       } catch (e) {
         return { source: { info: describeModelFile(name, null, (e as Error).message), header: null }, stat: null }
       }
     }
-    const [a, b, ramFreeBytes] = await Promise.all([read(req.a), read(req.b), freeMemoryBytes(this.d.wsl, s.distro)])
+    const [a, b] = await Promise.all([read(req.a), read(req.b)])
+    const mem = (this.d.freeMemory ?? freeMemoryBytes)()
+    const ramFreeBytes = typeof mem === 'number' && Number.isFinite(mem) && mem > 0 ? mem : null
     const check = checkDiff({ kind, a: a?.source ?? null, b: b?.source ?? null, ramFreeBytes })
     let identity: DiffIdentity | null = null
     if (a?.source.header && a.stat && b?.source.header && b.stat) {
@@ -196,11 +201,11 @@ export class DiffService extends EventEmitter {
       if (inspection.check.problems.length) throw new Error(inspection.check.problems.join(' '))
       if (!identity) throw new Error('The files could not be read.')
       const recipe: DiffRecipe = { kind: raw.kind, a: raw.a, b: raw.b }
-      const staging = await resolveStagingDir(this.d.wsl, s.distro, s.baseDir)
+      const staging = await (this.d.stagingDir ?? resolveStagingDir)(s.baseDir)
       if (this.disposed) throw new Error('The app is closing.')
       const id = (this.d.newId ?? (() => `diff-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
       const job: DiffJob = { id, recipe, status: 'running', createdAt: this.now(), finishedAt: null, progress: null, error: null, result: null, note: null, key: identityKey(identity) }
-      const a: Active = { job, s, modelsAbs, jobDir: `${staging}/${id}`, proc: null, cancelled: false, finished: Promise.resolve() }
+      const a: Active = { job, s, modelsAbs, jobDir: win32.join(staging, id), proc: null, cancelled: false, finished: Promise.resolve() }
       this.active = a
       this.last = job
       this.emitJob(job)
@@ -234,32 +239,31 @@ export class DiffService extends EventEmitter {
     const { job, s, jobDir } = a
     const { recipe } = job
     const write = this.d.writeText ?? ((p: string, t: string) => writeFile(p, t, 'utf8'))
-    const files = [`${jobDir}/diff_models.py`, `${jobDir}/extract_lora.py`, `${jobDir}/job.json`]
+    const files = [win32.join(jobDir, 'diff_models.py'), win32.join(jobDir, 'extract_lora.py'), win32.join(jobDir, 'job.json')]
     // Only a folder this job made itself is ever written to or cleaned.
     let ownsDir = false
     const clean = async (): Promise<void> => {
       if (!ownsDir) return
-      for (const p of files) await quietly(() => (this.d.unlinkFile ?? unlink)(this.unc(s.distro, p)))
-      await quietly(() => (this.d.removeDir ?? rmdir)(this.unc(s.distro, jobDir)))
+      for (const p of files) await quietly(() => (this.d.unlinkFile ?? unlink)(p))
+      await quietly(() => (this.d.removeDir ?? rmdir)(jobDir))
     }
     try {
-      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(this.unc(s.distro, jobDir))
+      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(jobDir)
       ownsDir = true
       const jobFile = { kind: recipe.kind, a: sourcePath(a.modelsAbs, recipe.kind, recipe.a), b: sourcePath(a.modelsAbs, recipe.kind, recipe.b) }
-      // A Windows checkout bundles the scripts with CRLF.
-      await write(this.unc(s.distro, files[0]), diffPython.replace(/\r\n/g, '\n'))
-      await write(this.unc(s.distro, files[1]), extractPython.replace(/\r\n/g, '\n'))
-      await write(this.unc(s.distro, files[2]), `${JSON.stringify(jobFile, null, 2)}\n`)
+      // A Windows checkout bundles the scripts with CRLF; they are written with LF as the repository has them.
+      await write(files[0], diffPython.replace(/\r\n/g, '\n'))
+      await write(files[1], extractPython.replace(/\r\n/g, '\n'))
+      await write(files[2], `${JSON.stringify(jobFile, null, 2)}\n`)
 
-      const result = a.cancelled ? null : await this.compute(a, buildDiffScript(s, { jobDir, scriptPath: files[0], jobPath: files[2], memCapBytes }))
+      const result = a.cancelled ? null : await this.compute(a, buildDiffSpec(s, { jobDir, scriptPath: files[0], jobPath: files[2], memCapBytes }))
       if (a.cancelled || !result) {
         await clean()
         this.end(job, 'cancelled', null)
         return
       }
       // The files must still be the ones that were compared.
-      const unc = (n: string): string => this.unc(s.distro, sourcePath(a.modelsAbs, recipe.kind, n))
-      const after = await Promise.all([recipe.a, recipe.b].map((n) => (this.d.statFile ?? defaultStat)(unc(n))))
+      const after = await Promise.all([recipe.a, recipe.b].map((n) => (this.d.statFile ?? defaultStat)(sourcePath(a.modelsAbs, recipe.kind, n))))
       // A cancel that came during the stats ends the job as cancelled and stores nothing. From the write on, it is done.
       if (a.cancelled) {
         await clean()
@@ -285,7 +289,7 @@ export class DiffService extends EventEmitter {
   }
 
   /** Runs the Python process to its end. Resolves with its result, or null when it was cancelled. */
-  private async compute(a: Active, script: string): Promise<DiffResult | null> {
+  private async compute(a: Active, spec: ChildSpec): Promise<DiffResult | null> {
     const { job } = a
     let error: string | null = null
     let summary: DiffSummary | null | undefined
@@ -308,13 +312,13 @@ export class DiffService extends EventEmitter {
         }
       }
     }
-    const { code, lost, lastErrLine } = await runChild(a, this.ctx(a), script, onOut)
+    const { code, lost, lastErrLine } = await runChild(a, this.ctx(), spec, onOut)
     if (lost) throw new StopUnconfirmedError()
     if (a.cancelled) return null
     if (error) throw new Error(error)
     if (code === 0 && summary && !badLine && summary.layers === layers.length) return { summary, layers }
-    // Killed by the memory limit: wsl.exe reports the signal itself (9, measured), a shell in between 128 + 9.
-    if (code === 9 || code === 137) throw new Error('The comparison was stopped because it ran out of memory. Close other programs.')
+    // The memory limit of the job (or Windows itself) ended it: an exit code of the system, or Python's own last words.
+    if (ranOutOfMemory(code, lastErrLine)) throw new Error('The comparison was stopped because it ran out of memory. Close other programs.')
     if (code === 0) throw new Error('The comparison ended without a complete result.')
     throw new Error(`The comparison stopped unexpectedly${code === null ? '' : ` (code ${code})`}${lastErrLine ? `: ${lastErrLine.slice(0, 300)}` : '.'}`)
   }
@@ -326,7 +330,7 @@ export class DiffService extends EventEmitter {
       throw new Error('That comparison is not known.')
     }
     a.cancelled = true
-    void stopChild(a, this.ctx(a))
+    void stopChild(a, this.ctx())
     await a.finished
     return { ...a.job }
   }

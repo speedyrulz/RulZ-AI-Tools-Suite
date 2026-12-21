@@ -1,33 +1,34 @@
-// Pure builders for the bash script that runs score_images.py in WSL, and the parser of what the script prints.
-// Every path is quoted with shellQuote/bashPath; scripts are LF only.
+// What the process host runs for the scores of a sweep (the ComfyUI Python and score_images.py), and the parser of what
+// the script prints.
 import type { LpipsAbsent } from '@shared/scores'
 import type { OwnServerSettings } from '@shared/types'
-import { pythonExpr, START_TIME_OF } from '../quant/scripts'
-import { bashPath } from '../server/scripts'
-import { shellQuote } from '../server/wsl'
+import { withLpipsPath } from '../lpips/lpips'
+import type { ChildSpec } from '../proc/childRun'
+import { comfyDirOf, pythonOf } from '../server/launch'
+import { pythonEnv } from '../win/env'
 
 export interface ScoreScriptOptions {
   jobDir: string
   scriptPath: string
   jobPath: string
+  /** The folder the app installed lpips into, when it exists: it is put at the END of PYTHONPATH. */
+  lpipsDir?: string | null
 }
 
-/** Starts score_images.py on the CPU, niced. Every step is an `exec`, so RULZ_PID stays the Python process. */
-export function buildScoreScript(s: OwnServerSettings, o: ScoreScriptOptions): string {
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
-    `cd -- ${shellQuote(o.jobDir)} || { echo "RULZ_ERR=The job folder was not found."; exit 3; }`,
-    `RULZ_START="${START_TIME_OF('$$')}"`,
-    'echo "RULZ_PID=$$"',
-    'echo "RULZ_START=$RULZ_START"',
-    // -1, not empty: an empty value still shows the GPUs to torch on some systems.
-    'export CUDA_VISIBLE_DEVICES=-1',
-    'export PYTHONUNBUFFERED=1',
-    // Nothing is written into the ComfyUI folder or the engine folder, not even __pycache__.
-    'export PYTHONDONTWRITEBYTECODE=1',
-    `exec nice -n 10 ${pythonExpr(s)} ${shellQuote(o.scriptPath)} ${shellQuote(o.jobPath)} "$RULZ_COMFY"`,
-    ''
-  ].join('\n')
+/**
+ * Runs score_images.py with ComfyUI's Python on the CPU: `python <script> <job file> <ComfyUI folder>`. No window, no GPU
+ * (-1, not empty: an empty value still shows the GPUs to torch on some systems), nothing written into the ComfyUI folder
+ * or the engine folder (no .pyc files). Only a PYTHONPATH that already exists keeps its entries, in front of the lpips folder.
+ */
+export function buildScoreSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o: ScoreScriptOptions, base: NodeJS.ProcessEnv = process.env): ChildSpec {
+  const existing = Object.entries(base).find(([k]) => k.toLowerCase() === 'pythonpath')?.[1]
+  const path = withLpipsPath(existing, o.lpipsDir ?? null)
+  return {
+    python: pythonOf(s),
+    args: [o.scriptPath, o.jobPath, comfyDirOf(s)],
+    cwd: o.jobDir,
+    env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1', ...(path !== undefined ? { PYTHONPATH: path } : {}) }, base)
+  }
 }
 
 export interface ScoreSummary {
@@ -38,8 +39,6 @@ export interface ScoreSummary {
 }
 
 export type ScoreLine =
-  | { type: 'pid'; pid: number }
-  | { type: 'start'; start: string }
   | { type: 'progress'; done: number; total: number }
   | { type: 'error'; message: string }
   | { type: 'result'; summary: ScoreSummary | null }
@@ -72,11 +71,7 @@ export function parseScoreSummary(text: string, expected: number): ScoreSummary 
 
 /** One line of the script's stdout, or null when it is not one of ours. */
 export function parseScoreLine(line: string, expected: number): ScoreLine | null {
-  let m = /^RULZ_PID=(\d+)$/.exec(line)
-  if (m) return { type: 'pid', pid: Number(m[1]) }
-  m = /^RULZ_START=(\d+)$/.exec(line)
-  if (m) return { type: 'start', start: m[1] }
-  m = /^RULZ_PROGRESS=(\d+)\/(\d+)$/.exec(line)
+  let m = /^RULZ_PROGRESS=(\d+)\/(\d+)$/.exec(line)
   if (m) return { type: 'progress', done: Number(m[1]), total: Number(m[2]) }
   m = /^RULZ_ERR=(.+)$/.exec(line)
   if (m) return { type: 'error', message: m[1] }

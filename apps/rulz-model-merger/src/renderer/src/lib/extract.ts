@@ -159,12 +159,13 @@ export function extractVerifyView(out: Pick<ExtractOutput, 'verify'>): { ok: boo
   return { ok: false, text: `The check after saving failed: ${v.message || 'no reason given'}. Do not rely on this file.` }
 }
 
-/** "/home/jeff/ComfyUI/models/loras/extracted/x.safetensors" -> "/home/jeff/ComfyUI/models/loras/extracted". */
+/** "C:\ai\ComfyUI\models\loras\extracted\x.safetensors" -> "C:\ai\ComfyUI\models\loras\extracted". The path keeps its own
+ *  separators (a drive's root keeps its separator: "C:\x.safetensors" -> "C:\"). */
 export function parentFolder(path: string | null | undefined): string {
   if (!path) return ''
-  const p = path.replace(/\\/g, '/')
-  const i = p.lastIndexOf('/')
-  return i <= 0 ? '' : p.slice(0, i)
+  const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  if (i <= 0) return ''
+  return /^[A-Za-z]:$/.test(path.slice(0, i)) ? path.slice(0, i + 1) : path.slice(0, i)
 }
 
 /** The name extract:models lists for a merge that was moved into the models folder: always "merged/<file>". Not read

@@ -5,8 +5,8 @@
 // The move keeps that file's contract: a free name (`x.safetensors`, `x-2.safetensors`, ...; the recipe file's name
 // must be free too), the source deleted only after the file is proven complete under its final name, and a stopped
 // move never leaves a half-written file under a name ComfyUI lists.
-import { createHash } from 'node:crypto'
-import { constants as fsConstants, createReadStream, createWriteStream, promises as fs } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { constants as fsConstants, createReadStream, promises as fs } from 'node:fs'
 import { win32 } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { OwnServerSettings } from '@shared/types'
@@ -127,14 +127,21 @@ export interface MoveResult {
    * both copies exist then. A sentence for the user, naming the source; null when the source is gone.
    */
   sourceKept: string | null
+  /**
+   * Set (only) when a hidden part file of this move could not be removed afterwards: a sentence for the user naming
+   * the file. The moved file itself is complete either way.
+   */
+  leftover?: string
 }
 
-/** Ways the move reaches the disk; replaced in tests (a lock, a second drive). */
+/** Ways the move reaches the disk; replaced in tests (a lock, a second drive, a failing copy). */
 export interface MoveFs {
   link: (existing: string, newPath: string) => Promise<void>
   unlink: (path: string) => Promise<void>
   /** Volume of a folder (fs.stat dev): same volume means a hard link works. */
   volumeOf: (dir: string) => Promise<number | bigint | null>
+  /** Copies a small file (the recipe) to a new name; fails when the name is taken (COPYFILE_EXCL). */
+  copyFile: (from: string, to: string) => Promise<void>
 }
 
 export interface MoveOptions {
@@ -143,11 +150,14 @@ export interface MoveOptions {
   timeoutMs?: number
   retry?: RetryOptions
   fs?: Partial<MoveFs>
+  /** The unique part of each part file name (tests only). Default: 16 random hex digits. */
+  partId?: () => string
 }
 
 const realMoveFs: MoveFs = {
   link: (a, b) => fs.link(a, b),
   unlink: (p) => fs.unlink(p),
+  copyFile: (a, b) => fs.copyFile(a, b, fsConstants.COPYFILE_EXCL),
   volumeOf: async (dir) => {
     try {
       return (await fs.stat(dir)).dev
@@ -174,42 +184,52 @@ function candidateName(base: string, n: number): string {
   return `${stem}-${n}${ext}`
 }
 
-/** The hidden part file of a cross-drive copy: one per source path, so a retry finds (and removes) its own leftover. */
-export function partFileName(sourceAbs: string): string {
-  return `.rulz-part-${createHash('sha256').update(win32.resolve(sourceAbs).toLowerCase(), 'utf8').digest('hex').slice(0, 32)}`
+/**
+ * The hidden part file of one copy: `.rulz-part-<source hash>-<unique>`. Unique per move, so two moves of the same
+ * source never share (or delete) each other's part file; each move removes only the part file it created itself. A
+ * move that was killed leaves its part file behind: hidden, and without the .safetensors ending ComfyUI lists.
+ */
+export function partFileName(sourceAbs: string, unique: string = randomBytes(8).toString('hex')): string {
+  const id = createHash('sha256').update(win32.resolve(sourceAbs).toLowerCase(), 'utf8').digest('hex').slice(0, 16)
+  return `.rulz-part-${id}-${unique}`
 }
 
 /** Errors of fs.link on a drive that has no hard links (FAT, exFAT, some network shares). */
 const NO_HARD_LINKS = new Set(['EISDIR', 'ENOTSUP', 'EINVAL', 'ENOSYS'])
 
+const isNoHardLinks = (e: unknown): boolean => NO_HARD_LINKS.has((e as NodeJS.ErrnoException).code ?? '')
+
+/**
+ * Without hard links there is no way (from Node) to put a file under a name that fails when the name is taken: a
+ * rename would replace a file that appeared in between. So such a drive is refused, never renamed onto.
+ */
+function noHardLinksError(dir: string): Error {
+  return new Error(
+    `The drive of ${dir} does not support hard links (FAT32, exFAT and some network drives do not), and the move needs them to be sure it never replaces a file. Move the file by hand, or use a models folder on an NTFS drive.`
+  )
+}
+
+/** A sentence for the user about a part file that could not be removed. */
+function leftoverNote(part: string, e: unknown): string {
+  return `A hidden part file of the move could not be removed (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}): ${part}. Delete it by hand.`
+}
+
 /**
  * Publishes `from` under the first free name in `dir` (also the recipe file's name free), never replacing anything:
  * fs.link fails with EEXIST for a taken name, which then moves on to the next one. Returns the final path; `from` still
- * exists afterwards, except on a drive without hard links, where `from` is renamed to the free name it was just checked
- * to have (`renamed`).
+ * exists afterwards. A drive without hard links is refused (noHardLinksError).
  */
-async function linkToFreeName(
-  mfs: MoveFs,
-  from: string,
-  dir: string,
-  base: string,
-  retry: RetryOptions | undefined
-): Promise<{ target: string; renamed: boolean }> {
+async function linkToFreeName(mfs: MoveFs, from: string, dir: string, base: string, retry: RetryOptions | undefined): Promise<string> {
   for (let n = 1; n < 10_000; n++) {
     const target = win32.join(dir, candidateName(base, n))
     if ((await lexists(target)) || (await lexists(`${target}.recipe.json`))) continue
     try {
       await retryOnLock(() => mfs.link(from, target), retry)
-      return { target, renamed: false }
+      return target
     } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code ?? ''
-      if (code === 'EEXIST') continue
-      if (!NO_HARD_LINKS.has(code)) throw e
-      // No hard links here: a rename onto the name that was free a moment ago (Windows' rename would replace a file
-      // that appeared in between, so the name is checked again right before).
-      if (await lexists(target)) continue
-      await retryOnLock(() => fs.rename(from, target), retry)
-      return { target, renamed: true }
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') continue
+      if (isNoHardLinks(e)) throw noHardLinksError(dir)
+      throw e
     }
   }
   throw new Error(`No free name was found for ${base} in ${dir}.`)
@@ -218,9 +238,10 @@ async function linkToFreeName(
 /**
  * Moves `from` into `toDir` under a free name (see linkToFreeName), and `<from>.recipe.json` along under the matching
  * name. Same drive: a hard link under the final name, then the source deleted. Other drive: a copy to a hidden part file
- * in the target folder (exclusive create), its size checked, a hard link under the final name, then the part file and
- * the source deleted. A stopped or failed copy removes its part file and keeps the source (MoveUnfinishedError when it
- * was stopped). When the source cannot be deleted after the file is in place, both are kept and `sourceKept` says so.
+ * of its own in the target folder (exclusive create), its size checked, a hard link under the final name, then the part
+ * file and the source deleted. A stopped or failed copy removes its part file and keeps the source (MoveUnfinishedError
+ * when it was stopped). When the source cannot be deleted after the file is in place, both are kept and `sourceKept`
+ * says so; a part file that cannot be removed is named in `leftover` (or in the error).
  */
 export async function moveNoOverwrite(from: string, toDir: string, opts: MoveOptions = {}): Promise<MoveResult> {
   const mfs: MoveFs = { ...realMoveFs, ...opts.fs }
@@ -245,16 +266,21 @@ export async function moveNoOverwrite(from: string, toDir: string, opts: MoveOpt
   const [srcVol, dirVol] = await Promise.all([mfs.volumeOf(srcDirReal), mfs.volumeOf(dirReal)])
   let sameVolume = srcVol !== null && dirVol !== null && srcVol === dirVol
   let target: string | null = null
+  const leftovers: string[] = []
   if (sameVolume) {
     try {
-      target = (await linkToFreeName(mfs, src, dirReal, base, retry)).target
+      target = await linkToFreeName(mfs, src, dirReal, base, retry)
     } catch (e) {
       // Another drive after all (a drive mounted into a folder of the path): copy instead.
       if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw new Error(`The move failed: ${(e as Error).message}`)
       sameVolume = false
     }
   }
-  if (!target) target = await copyIn(mfs, src, srcStat.size, dirReal, base, opts)
+  if (!target) {
+    const copied = await copyIn(mfs, src, srcStat.size, dirReal, base, opts)
+    target = copied.target
+    if (copied.leftover) leftovers.push(copied.leftover)
+  }
 
   // The file is in place under its final name. The source goes only now; a lock that does not let go keeps both.
   let sourceKept: string | null = null
@@ -264,8 +290,11 @@ export async function moveNoOverwrite(from: string, toDir: string, opts: MoveOpt
     sourceKept = `The original file could not be deleted (${(e as NodeJS.ErrnoException).code ?? (e as Error).message}), so it is still at ${src} as well. Delete it by hand once no program uses it.`
   }
 
-  const sidecar = await moveSidecar(mfs, sideSrc, `${target}.recipe.json`, sameVolume, retry)
-  return { path: target, sidecar, sourceKept }
+  const side = await moveSidecar(mfs, sideSrc, `${target}.recipe.json`, sameVolume, opts)
+  if (side.leftover) leftovers.push(side.leftover)
+  const result: MoveResult = { path: target, sidecar: side.path, sourceKept }
+  if (leftovers.length) result.leftover = leftovers.join(' ')
+  return result
 }
 
 /** Deletes through the move's fs (a missing file counts as deleted), retrying while it is locked. */
@@ -279,64 +308,142 @@ function unlinkVia(mfs: MoveFs, p: string, retry: RetryOptions | undefined): Pro
   }, retry)
 }
 
-/** Copy to another drive: part file (exclusive create), size check, hard link under a free name, part file deleted. */
-async function copyIn(mfs: MoveFs, src: string, size: number, dir: string, base: string, opts: MoveOptions): Promise<string> {
-  const part = win32.join(dir, partFileName(src))
+/** Removes a part file this move created; a sentence naming it when that fails, else null. */
+async function removeOwnPart(mfs: MoveFs, part: string, retry: RetryOptions | undefined): Promise<string | null> {
+  try {
+    await unlinkVia(mfs, part, retry)
+    return null
+  } catch (e) {
+    return leftoverNote(part, e)
+  }
+}
+
+/**
+ * Copy to another drive: a part file of this move's own (exclusive create, so it never takes over another file), a
+ * hard-link check before the long copy, the copy, size check, hard link under a free name, part file deleted. Only the
+ * part file this move created is ever deleted; one that cannot be is named (`leftover`, or in the error).
+ */
+async function copyIn(
+  mfs: MoveFs,
+  src: string,
+  size: number,
+  dir: string,
+  base: string,
+  opts: MoveOptions
+): Promise<{ target: string; leftover: string | null }> {
+  const part = win32.join(dir, partFileName(src, opts.partId?.()))
   const ac = new AbortController()
   const onAbort = (): void => ac.abort()
   opts.signal?.addEventListener('abort', onAbort, { once: true })
   if (opts.signal?.aborted) ac.abort()
   const timer = setTimeout(() => ac.abort(), opts.timeoutMs ?? MOVE_TIMEOUT_MS)
-  const removePart = (): Promise<void> => unlinkVia(mfs, part, opts.retry).catch(() => undefined)
+  let created = false
+  /** Removes the own part file (if made) and throws `err`, naming the part file when it could not be removed. */
+  const fail = async (err: Error): Promise<never> => {
+    const left = created ? await removeOwnPart(mfs, part, opts.retry) : null
+    if (left) err.message = `${err.message} ${left}`
+    throw err
+  }
   try {
-    // A leftover of a killed earlier move of this same source would block the exclusive create.
-    await unlinkVia(mfs, part, opts.retry)
     if (ac.signal.aborted) throw new MoveUnfinishedError(src, dir)
+    let fh: Awaited<ReturnType<typeof fs.open>>
     try {
-      await pipeline(createReadStream(src), createWriteStream(part, { flags: 'wx' }), { signal: ac.signal })
+      fh = await fs.open(part, 'wx')
     } catch (e) {
-      await removePart()
-      if (ac.signal.aborted) throw new MoveUnfinishedError(src, dir)
       throw new Error(`The copy into the models folder failed: ${(e as Error).message}`)
     }
-    const partSize = (await fs.stat(part).catch(() => null))?.size
-    if (partSize !== size) {
-      await removePart()
-      throw new Error('The copy is incomplete.')
-    }
-    let placed: { target: string; renamed: boolean }
+    created = true
     try {
-      placed = await linkToFreeName(mfs, part, dir, base, opts.retry)
-    } catch (e) {
-      await removePart()
-      throw new Error(`The move could not be finished: ${(e as Error).message}`)
+      // Before a copy that can take many minutes: a drive without hard links is refused now, not after it.
+      const probe = `${part}-link`
+      let probeErr: unknown = null
+      try {
+        await mfs.link(part, probe)
+      } catch (e) {
+        probeErr = e
+      }
+      if (probeErr && isNoHardLinks(probeErr)) {
+        await fh.close().catch(() => undefined)
+        return await fail(noHardLinksError(dir))
+      }
+      const probeLeft = probeErr ? null : await removeOwnPart(mfs, probe, opts.retry)
+      if (ac.signal.aborted) {
+        await fh.close().catch(() => undefined)
+        return await fail(withNote(new MoveUnfinishedError(src, dir), probeLeft))
+      }
+      try {
+        await pipeline(createReadStream(src), fh.createWriteStream(), { signal: ac.signal })
+      } catch (e) {
+        await fh.close().catch(() => undefined)
+        if (ac.signal.aborted) return await fail(withNote(new MoveUnfinishedError(src, dir), probeLeft))
+        return await fail(withNote(new Error(`The copy into the models folder failed: ${(e as Error).message}`), probeLeft))
+      }
+      await fh.close().catch(() => undefined)
+      const partSize = (await fs.stat(part).catch(() => null))?.size
+      if (partSize !== size) return await fail(withNote(new Error('The copy is incomplete.'), probeLeft))
+      let target: string
+      try {
+        target = await linkToFreeName(mfs, part, dir, base, opts.retry)
+      } catch (e) {
+        return await fail(withNote(new Error(`The move could not be finished: ${(e as Error).message}`), probeLeft))
+      }
+      // The part file is a second name of the final file now; removing it only tidies up.
+      const left = [probeLeft, await removeOwnPart(mfs, part, opts.retry)].filter(Boolean).join(' ')
+      return { target, leftover: left || null }
+    } finally {
+      await fh.close().catch(() => undefined)
     }
-    // The part file is a second name of the final file now; removing it only tidies up.
-    if (!placed.renamed) await removePart()
-    return placed.target
   } finally {
     clearTimeout(timer)
     opts.signal?.removeEventListener('abort', onAbort)
   }
 }
 
-/** Moves the recipe file along (small, so a copy is fine across drives). Failures leave it at the source. */
-async function moveSidecar(mfs: MoveFs, from: string, to: string, sameVolume: boolean, retry: RetryOptions | undefined): Promise<string | null> {
-  if (!(await lexists(from)) || (await lexists(to))) return null
-  try {
-    if (sameVolume) {
-      try {
-        await retryOnLock(() => mfs.link(from, to), retry)
-      } catch (e) {
-        if (!NO_HARD_LINKS.has((e as NodeJS.ErrnoException).code ?? '')) throw e
-        await fs.copyFile(from, to, fsConstants.COPYFILE_EXCL)
-      }
-    } else {
-      await fs.copyFile(from, to, fsConstants.COPYFILE_EXCL)
+function withNote<E extends Error>(err: E, note: string | null): E {
+  if (note) err.message = `${err.message} ${note}`
+  return err
+}
+
+/**
+ * Moves the recipe file along. Same drive: a hard link under the final name. Other drive: a copy to a part file of
+ * its own (exclusive create), published with a hard link (never replaces a file), part file removed; a failed copy
+ * never leaves anything under the final name. Any failure leaves the recipe at the source (`path` null).
+ */
+async function moveSidecar(
+  mfs: MoveFs,
+  from: string,
+  to: string,
+  sameVolume: boolean,
+  opts: MoveOptions
+): Promise<{ path: string | null; leftover: string | null }> {
+  const retry = opts.retry
+  if (!(await lexists(from)) || (await lexists(to))) return { path: null, leftover: null }
+  let leftover: string | null = null
+  if (sameVolume) {
+    try {
+      await retryOnLock(() => mfs.link(from, to), retry)
+    } catch {
+      return { path: null, leftover: null }
     }
-  } catch {
-    return null
+  } else {
+    const part = win32.join(win32.dirname(to), partFileName(from, opts.partId?.()))
+    try {
+      await mfs.copyFile(from, part)
+    } catch (e) {
+      // EEXIST: the name is another file's, not this move's; anything else may have left a partial copy of ours.
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') return { path: null, leftover: null }
+      return { path: null, leftover: await removeOwnPart(mfs, part, retry) }
+    }
+    let placed = false
+    try {
+      await retryOnLock(() => mfs.link(part, to), retry)
+      placed = true
+    } catch {
+      // taken meanwhile, or no hard links: the recipe stays at the source
+    }
+    leftover = await removeOwnPart(mfs, part, retry)
+    if (!placed) return { path: null, leftover }
   }
   await unlinkVia(mfs, from, retry).catch(() => undefined)
-  return to
+  return { path: to, leftover }
 }

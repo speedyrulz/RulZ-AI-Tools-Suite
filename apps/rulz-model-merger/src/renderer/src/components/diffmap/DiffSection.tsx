@@ -134,7 +134,7 @@ function CheckCard({ check, checking, checkError, ready, storedProblem }: { chec
               <dd className={cn('text-[13px] tabular-nums', tightRam && 'text-warn-text')}>{formatSize(check.ramNeededBytes)}</dd>
             </div>
             <div>
-              <dt className="text-xs text-faint">Memory free in WSL</dt>
+              <dt className="text-xs text-faint">Memory free</dt>
               <dd className={cn('text-[13px] tabular-nums', tightRam && 'text-warn-text')}>{formatSize(check.ramFreeBytes)}</dd>
             </div>
           </dl>

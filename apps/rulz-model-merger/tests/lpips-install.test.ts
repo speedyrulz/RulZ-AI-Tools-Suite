@@ -1,0 +1,201 @@
+// The LPIPS install (lpips/lpips.ts) with a fake runner: nothing is installed and no Python is started. Also what the
+// scoring script gets to see of the lpips folder (PYTHONPATH, at the end) and the bundled engine folder.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, win32 } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { DEFAULT_SETTINGS } from '@shared/types'
+import { buildScoreSpec } from '../src/main/grid/scoreScripts'
+import { LpipsService, lpipsDirOf, lpipsInstalledIn, lpipsStagingOf, withLpipsPath, type LpipsRunner, type RunResult } from '../src/main/lpips/lpips'
+
+let root: string
+let dir: string
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'rulz-lpips-'))
+  dir = join(root, 'python-libs', 'lpips')
+})
+afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+const settings = { ...DEFAULT_SETTINGS.ownServer, comfyDir: 'C:\\Comfy' }
+const PYTHON = 'C:\\Comfy\\venv\\Scripts\\python.exe'
+
+interface Call {
+  python: string
+  args: string[]
+  env: NodeJS.ProcessEnv
+}
+
+/** A runner that plays the three steps: the check, pip (which makes the package in --target) and the import. */
+function fake(over: { missing?: string[]; checkCode?: number | null; pipCode?: number | null; pipMakes?: boolean; importCode?: number | null; pipOutput?: string } = {}): { run: LpipsRunner; calls: Call[] } {
+  const calls: Call[] = []
+  const run: LpipsRunner = async (python, args, env): Promise<RunResult> => {
+    calls.push({ python, args, env })
+    if (args[0] === '-c' && args[1].includes('RULZ_MISSING')) {
+      return { code: over.checkCode ?? 0, output: (over.missing ?? []).map((m) => `RULZ_MISSING=${m}\n`).join('') }
+    }
+    if (args[0] === '-m') {
+      const target = args[args.indexOf('--target') + 1]
+      if (over.pipMakes !== false && (over.pipCode ?? 0) === 0) {
+        mkdirSync(join(target, 'lpips'), { recursive: true })
+        writeFileSync(join(target, 'lpips', '__init__.py'), '')
+      }
+      return { code: over.pipCode ?? 0, output: over.pipOutput ?? 'Successfully installed lpips-0.1.4\n' }
+    }
+    return { code: over.importCode ?? 0, output: over.importCode ? 'ModuleNotFoundError: No module named torchvision\n' : '' }
+  }
+  return { run, calls }
+}
+
+const service = (run: LpipsRunner, over: Partial<ConstructorParameters<typeof LpipsService>[0]> = {}): LpipsService =>
+  new LpipsService({ settings: () => settings, dir, helpersDir: 'C:\\h', run, pythonExists: () => true, log: () => undefined, ...over })
+
+describe('where lpips goes', () => {
+  it('is a folder of the app under its data folder, never ComfyUI’s', () => {
+    expect(lpipsDirOf('C:\\Users\\x\\AppData\\Roaming\\RulZ')).toBe('C:\\Users\\x\\AppData\\Roaming\\RulZ\\python-libs\\lpips')
+    expect(lpipsStagingOf('D:\\a\\lpips')).toBe('D:\\a\\lpips.installing')
+  })
+  it('counts as installed only with the package inside', () => {
+    expect(lpipsInstalledIn(dir)).toBe(false)
+    mkdirSync(dir, { recursive: true })
+    expect(lpipsInstalledIn(dir)).toBe(false)
+    mkdirSync(join(dir, 'lpips'))
+    writeFileSync(join(dir, 'lpips', '__init__.py'), '')
+    expect(lpipsInstalledIn(dir)).toBe(true)
+  })
+})
+
+describe('install', () => {
+  it('checks what LPIPS needs, runs pip into the app’s folder without dependencies and with the network allowed, then checks the import', async () => {
+    const f = fake()
+    const svc = service(f.run)
+    expect(svc.status()).toEqual({ installed: false, busy: false })
+    const r = await svc.install()
+    expect(r.ok).toBe(true)
+    expect(r.message).toContain('233 MB')
+    expect(r.message).toContain('first time')
+    expect(svc.status()).toEqual({ installed: true, busy: false })
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+
+    expect(f.calls.map((c) => c.python)).toEqual([PYTHON, PYTHON, PYTHON])
+    expect(f.calls[0].args[1]).toContain("['torchvision','scipy','tqdm']")
+    // the check reads only: no pip in it
+    expect(f.calls[0].args[1]).not.toContain('pip')
+    const pip = f.calls[1]
+    expect(pip.args.slice(0, 5)).toEqual(['-m', 'pip', 'install', '--target', lpipsStagingOf(dir)])
+    expect(pip.args).toContain('--no-deps')
+    expect(pip.args.at(-1)).toBe('lpips')
+    expect(pip.args.join(' ')).not.toMatch(/torch|--upgrade|--user/)
+    // pip may reach the network here, and only here; nothing sees a GPU
+    expect(Object.keys(pip.env).filter((k) => k.toLowerCase() === 'pip_no_index')).toEqual([])
+    expect(f.calls[0].env.PIP_NO_INDEX).toBe('1')
+    for (const c of f.calls) expect(c.env.CUDA_VISIBLE_DEVICES).toBe('-1')
+    // the import is tried with the folder at the end of PYTHONPATH
+    expect(f.calls[2].args).toEqual(['-c', 'import lpips'])
+    expect(f.calls[2].env.PYTHONPATH?.endsWith(dir)).toBe(true)
+  })
+
+  it('says which of torchvision, scipy and tqdm are missing, and installs nothing', async () => {
+    const f = fake({ missing: ['torchvision', 'scipy'] })
+    const r = await service(f.run).install()
+    expect(r).toMatchObject({ ok: false, missing: ['torchvision', 'scipy'] })
+    expect(r.message).toContain('torchvision and scipy are missing from ComfyUI’s Python')
+    expect(r.message).toContain('never installs into ComfyUI’s folder')
+    expect(f.calls).toHaveLength(1)
+    expect(existsSync(dir)).toBe(false)
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+    const one = await service(fake({ missing: ['tqdm'] }).run).install()
+    expect(one.message).toContain('tqdm is missing')
+  })
+
+  it('reports a Python that cannot be used for the check', async () => {
+    const r = await service(fake({ checkCode: 1 }).run).install()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('could not be used to check')
+  })
+
+  it('a failed pip leaves nothing behind and shows its last lines', async () => {
+    const f = fake({ pipCode: 1, pipOutput: 'Collecting lpips\nERROR: Could not find a version that satisfies the requirement lpips\n' })
+    const r = await service(f.run).install()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('pip could not install LPIPS')
+    expect(r.message).toContain('Could not find a version')
+    expect(r.output).toContain('Collecting lpips')
+    expect(f.calls).toHaveLength(2)
+    expect(existsSync(dir)).toBe(false)
+    expect(existsSync(lpipsStagingOf(dir))).toBe(false)
+  })
+
+  it('pip that exits well but made no package is a failure too', async () => {
+    const r = await service(fake({ pipMakes: false }).run).install()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('finished without installing')
+  })
+
+  it('a package that does not import is removed again', async () => {
+    const r = await service(fake({ importCode: 1 }).run).install()
+    expect(r.ok).toBe(false)
+    expect(r.message).toContain('removed again')
+    expect(r.message).toContain('No module named torchvision')
+    expect(existsSync(dir)).toBe(false)
+  })
+
+  it('does nothing twice: already installed, installing, scoring, no Python, a folder that is not the app’s own', async () => {
+    const f = fake()
+    const svc = service(f.run)
+    await svc.install()
+    const again = await svc.install()
+    expect(again).toMatchObject({ ok: true, message: 'LPIPS is already installed.' })
+    expect(f.calls).toHaveLength(3)
+
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((r) => (release = r))
+    const slow = service(async () => {
+      await gate
+      return { code: 1, output: '' }
+    }, { dir: join(root, 'other', 'lpips') })
+    const first = slow.install()
+    await new Promise((r) => setTimeout(r, 5))
+    expect(slow.status().busy).toBe(true)
+    expect((await slow.install()).message).toBe('LPIPS is already being installed.')
+    release()
+    await first
+    expect(slow.status().busy).toBe(false)
+
+    const busy = await service(fake().run, { dir: join(root, 'b', 'lpips'), isBusy: () => true }).install()
+    expect(busy.message).toContain('Scores are being made')
+    const noPython = await service(fake().run, { dir: join(root, 'c', 'lpips'), pythonExists: () => false }).install()
+    expect(noPython.message).toContain('ComfyUI’s Python was not found at C:\\Comfy\\venv\\Scripts\\python.exe')
+    // a folder that is deleted and replaced is only ever one named lpips
+    const wrong = service(fake().run, { dir: join(root, 'important') })
+    expect((await wrong.install()).message).toContain('not the app’s own')
+    expect(existsSync(root)).toBe(true)
+  })
+})
+
+describe('what the scoring script gets', () => {
+  const o = { jobDir: 'D:\\j', scriptPath: 'D:\\j\\score_images.py', jobPath: 'D:\\j\\job.json' }
+
+  it('PYTHONPATH without the folder: unchanged, and not made up', () => {
+    const none = buildScoreSpec(settings, o, { PATH: 'C:\\x' })
+    expect(none.env).not.toHaveProperty('PYTHONPATH')
+    const kept = buildScoreSpec(settings, o, { PATH: 'C:\\x', PYTHONPATH: 'C:\\mine' })
+    expect(kept.env?.PYTHONPATH).toBe('C:\\mine')
+    expect(buildScoreSpec(settings, { ...o, lpipsDir: null }, { PYTHONPATH: 'C:\\mine' }).env?.PYTHONPATH).toBe('C:\\mine')
+  })
+
+  it('PYTHONPATH with the folder: appended at the end, once, whatever the case of the variable name', () => {
+    expect(buildScoreSpec(settings, { ...o, lpipsDir: 'D:\\data\\lpips' }, { PATH: 'C:\\x' }).env?.PYTHONPATH).toBe('D:\\data\\lpips')
+    expect(buildScoreSpec(settings, { ...o, lpipsDir: 'D:\\data\\lpips' }, { PythonPath: 'C:\\mine;C:\\more' }).env).toMatchObject({ PYTHONPATH: 'C:\\mine;C:\\more;D:\\data\\lpips' })
+    const env = buildScoreSpec(settings, { ...o, lpipsDir: 'D:\\data\\lpips' }, { PythonPath: 'C:\\mine' }).env as NodeJS.ProcessEnv
+    expect(Object.keys(env).filter((k) => k.toLowerCase() === 'pythonpath')).toEqual(['PYTHONPATH'])
+    expect(withLpipsPath('C:\\mine;d:\\DATA\\lpips', 'D:\\data\\lpips')).toBe('C:\\mine;d:\\DATA\\lpips')
+    expect(withLpipsPath(undefined, null)).toBeUndefined()
+  })
+
+  it('runs the python of ComfyUI on the CPU, in the job folder, with the job file and the ComfyUI folder', () => {
+    const spec = buildScoreSpec(settings, o, {})
+    expect(spec).toMatchObject({ python: PYTHON, args: ['D:\\j\\score_images.py', 'D:\\j\\job.json', 'C:\\Comfy'], cwd: 'D:\\j' })
+    expect(spec.env).toMatchObject({ CUDA_VISIBLE_DEVICES: '-1', PYTHONDONTWRITEBYTECODE: '1', PIP_NO_INDEX: '1' })
+    expect(win32.isAbsolute(spec.python)).toBe(true)
+  })
+})

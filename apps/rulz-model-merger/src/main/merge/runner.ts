@@ -706,6 +706,7 @@ export class MergeRunner extends EventEmitter {
       out.movedTo = r.path
       if (r.sidecar) out.sidecarPath = r.sidecar
       if (r.sourceKept && out.verify) out.verify.message += ` ${r.sourceKept}`
+      if (r.leftover && out.verify) out.verify.message += ` ${r.leftover}`
       this.emitJob(ctx)
       return structuredClone(job)
     } finally {

@@ -42,7 +42,7 @@ const state = (over: Partial<ExtractStartState> = {}): ExtractStartState => {
   return { recipe: r, jobs: [], check: okCheck, checkKey: extractKey(r), checking: false, checkError: null, starting: false, ...over }
 }
 const output = (over: Partial<ExtractOutput> = {}): ExtractOutput => ({
-  wslPath: '/mnt/c/models/loras/extracted/x.safetensors',
+  wslPath: 'C:\\models\\loras\\extracted\\x.safetensors',
   loraName: 'extracted/x.safetensors',
   sizeBytes: 100 * 1024 ** 2,
   layers: 120,
@@ -88,7 +88,7 @@ describe('extract start reason', () => {
   })
   it('waits for the check and says when it failed or never ran', () => {
     expect(extractStartReason(state({ checking: true }))).toMatch(/still being checked/)
-    expect(extractStartReason(state({ checkError: 'no WSL' }))).toContain('no WSL')
+    expect(extractStartReason(state({ checkError: 'no models folder' }))).toContain('no models folder')
     expect(extractStartReason(state({ check: null, checkKey: null }))).toMatch(/not been checked/)
   })
   it('does not accept a check made for other files or another rank', () => {
@@ -191,7 +191,11 @@ describe('result text', () => {
       { label: 'Unchanged, left out', value: '10' },
       { label: 'Only in one model, left out', value: '2' }
     ])
-    expect(parentFolder('/mnt/c/models/loras/extracted/x.safetensors')).toBe('/mnt/c/models/loras/extracted')
+    expect(parentFolder('C:\\models\\loras\\extracted\\x.safetensors')).toBe('C:\\models\\loras\\extracted')
+    // the folder keeps the separators of the path it came from
+    expect(parentFolder('C:/models/loras/x.safetensors')).toBe('C:/models/loras')
+    expect(parentFolder('C:\\x.safetensors')).toBe('C:\\')
+    expect(parentFolder('x.safetensors')).toBe('')
     expect(parentFolder(null)).toBe('')
   })
   it('summarises the recipe as B minus A', () => {
@@ -212,7 +216,7 @@ describe('Extract a LoRA from this merge', () => {
     createdAt: 1,
     finishedAt: 2,
     progress: null,
-    output: { relPath: 'diffusion_models/out_00001_.safetensors', wslPath: '/out/out_00001_.safetensors', sizeBytes: 1, sidecarPath: null, verify: null, movedTo },
+    output: { relPath: 'diffusion_models/out_00001_.safetensors', wslPath: 'D:\\out\\out_00001_.safetensors', sizeBytes: 1, sidecarPath: null, verify: null, movedTo },
     error: null,
     ...over
   })
@@ -267,7 +271,7 @@ describe('History entries of kind extract', () => {
   })
   it('summarises the recipe and names the saved file', () => {
     expect(entrySummary(e(done))).toBe('model − base, rank 32')
-    expect(entryOutput(e(done))).toBe('/mnt/c/models/loras/extracted/x.safetensors')
+    expect(entryOutput(e(done))).toBe('C:\\models\\loras\\extracted\\x.safetensors')
     expect(entryOutput(e(job('x4', 'error')))).toBeNull()
   })
   it('is found by its filter and by the names in it', () => {

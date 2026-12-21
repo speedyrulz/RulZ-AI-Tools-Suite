@@ -9,7 +9,7 @@ import { BusyError, TargetError } from '../src/main/queue/busy'
 // The queue tells "busy" and "wrong target" from a real failure by the error's class, never by its text.
 describe('typed refusals the queue relies on', () => {
   it('an extract refused because a comparison runs is a BusyError, with the same text', async () => {
-    const svc = new ExtractService({ wsl: {} as never, settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', otherRunning: () => true })
+    const svc = new ExtractService({ settings: () => DEFAULT_SETTINGS.ownServer, appVersion: 'x', helpersDir: 'C:\\h', otherRunning: () => true })
     const err = await svc.start({ kind: 'checkpoint', a: 'a', b: 'b', rank: 4, outputName: 'o' }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(BusyError)
     expect((err as Error).message).toBe('A comparison is running. Wait for it or cancel it.')

@@ -11,16 +11,15 @@ import type { MergeRecipe } from '@shared/merge'
 import type { QuantMixBuildRequest, QuickQuantRecipe } from '@shared/quant'
 import type { QueueKind, QueueTarget } from '@shared/queue'
 import { memoryProblem } from '../extract/check'
-import { buildFreeSpaceScript, parseFreeSpace } from '../extract/scripts'
 import type { ExtractService } from '../extract/service'
 import type { GridService } from '../grid/service'
 import type { LoraMergeService } from '../loras/service'
-import { resolveModelsDir } from '../merge/wslFiles'
+import { resolveModelsDir } from '../merge/modelFiles'
 import type { OwnServerSettings } from '@shared/types'
 import { RAM_WARN_SHARE } from '../merge/inspect'
 import type { MergeRunner } from '../merge/runner'
 import type { QuantService } from '../quant/service'
-import type { WslRunner } from '../server/wsl'
+import { expandHome } from '../win/paths'
 import { freeSpaceBytes } from '../win/system'
 import type { JobView, PrecheckResult, QueueAdapter } from './service'
 import {
@@ -40,12 +39,11 @@ export interface AdapterServices {
   extract: ExtractService
   quant: QuantService
   grids: GridService
-  wsl: WslRunner
   settings: () => OwnServerSettings
   /** The own server's absolute base folder (null when it never ran). */
   ownRecord: () => { baseDir: string } | null
   readFile?: (path: string) => Promise<string>
-  /** When set, Quantize and mix-build jobs refuse with this text (Quantize still needs WSL on Windows). */
+  /** When set, Quantize and mix-build jobs refuse with this text (Quantize is not ported to Windows yet). */
   quantUnavailable?: string | null
   /** Test hook: free bytes on the drive of a Windows folder. */
   freeSpace?: (dir: string) => Promise<number | null>
@@ -71,12 +69,13 @@ function subscribe<J extends { id: string; status: string; error: string | null 
 
 const view = (j: { id: string; status: string; error: string | null }): JobView => ({ id: j.id, status: j.status, error: j.error })
 
-/** The smaller free space of the models folder and the base folder (a result is written in one and moved to the other). */
-async function freeBytesOfTwo(wsl: WslRunner, st: OwnServerSettings): Promise<number | null> {
+/** The smaller free space of the models folder and the staging folder (a result is written in one and moved to the other). */
+async function freeBytesOfTwo(st: OwnServerSettings, freeSpace: (dir: string) => Promise<number | null>): Promise<number | null> {
   try {
-    const modelsAbs = await resolveModelsDir(wsl, st.distro, st)
-    const r = await wsl.run(st.distro, buildFreeSpaceScript(modelsAbs, st.baseDir), { timeoutMs: 15_000 })
-    return r.code === 0 ? parseFreeSpace(r.stdout) : null
+    const modelsAbs = await resolveModelsDir(st)
+    const sizes = await Promise.all([freeSpace(modelsAbs), freeSpace(win32.join(expandHome(st.baseDir.trim()), 'lora-merge'))])
+    const known = sizes.filter((n): n is number => n !== null)
+    return known.length ? Math.min(...known) : null
   } catch {
     return null
   }
@@ -97,7 +96,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
   const merge: QueueAdapter = {
     kind: 'merge',
     needsTarget: true,
-    usesWsl: (t: QueueTarget | null) => t?.mode === 'own',
+    usesLocalFiles: (t: QueueTarget | null) => t?.mode === 'own',
     changedText: 'The merge changed since this job was added. Add it again.',
     validate: validateMergeRecipe,
     title: (r) => `${(r as MergeRecipe).mode === 'bake' ? 'Bake' : 'Merge'}: ${(r as MergeRecipe).outputName}`,
@@ -147,7 +146,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
   const loraMerge: QueueAdapter = {
     kind: 'loraMerge',
     needsTarget: false,
-    usesWsl: () => true,
+    usesLocalFiles: () => true,
     changedText: 'The LoRA merge changed since this job was added. Add it again.',
     validate: validateLoraMergeRecipe,
     title: (r) => `LoRA merge: ${(r as LoraMergeRecipe).outputName}`,
@@ -165,7 +164,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
       // Disk, like the extract: the estimate against the smaller free space of the staging and the models folder.
       if (check.estimatedBytes !== null) {
         const st = s.settings()
-        const free = await freeBytesOfTwo(s.wsl, st)
+        const free = await freeBytesOfTwo(st, s.freeSpace ?? freeSpaceBytes)
         if (free !== null && check.estimatedBytes > free) {
           problems.push(`There is only ${gib(free)} GiB free where the LoRA is saved and the merge needs about ${gib(check.estimatedBytes)} GiB.`)
         }
@@ -186,7 +185,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
   const extract: QueueAdapter = {
     kind: 'extract',
     needsTarget: false,
-    usesWsl: () => true,
+    usesLocalFiles: () => true,
     changedText: 'The extract changed since this job was added. Add it again.',
     validate: validateExtractRecipe,
     title: (r) => `Extract LoRA: ${(r as ExtractRecipe).outputName}`,
@@ -219,7 +218,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
   const quantize: QueueAdapter = {
     kind: 'quantize',
     needsTarget: false,
-    usesWsl: () => true,
+    usesLocalFiles: () => true,
     changedText: 'The quantize run changed since this job was added. Add it again.',
     validate: validateQuickQuantRecipe,
     title: (r) => `Quantize: ${(r as QuickQuantRecipe).outputName}`,
@@ -251,7 +250,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
   const quantMix: QueueAdapter = {
     kind: 'quantMix',
     needsTarget: false,
-    usesWsl: () => true,
+    usesLocalFiles: () => true,
     changedText: 'The saved mix or its report changed since this job was added. Add it again.',
     validate: validateMixBuildRequest,
     title: (r) => `Build mix: ${(r as QuantMixBuildRequest).outputName}`,
@@ -284,7 +283,7 @@ export function buildAdapters(s: AdapterServices): Record<QueueKind, QueueAdapte
   const grid: QueueAdapter = {
     kind: 'grid',
     needsTarget: true,
-    usesWsl: () => false,
+    usesLocalFiles: () => false,
     changedText: 'The workflow file changed since this job was added. Add it again.',
     validate: validateGridRequest,
     title: (r) => `Sweep: ${(r as GridRequest).recipe.outputName || (r as GridRequest).recipe.a}`,

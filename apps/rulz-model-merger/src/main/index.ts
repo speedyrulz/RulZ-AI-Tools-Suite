@@ -23,6 +23,7 @@ import { HistoryStore } from './history/store'
 import { broadcast, handle } from './ipc'
 import { KeyStore } from './keys'
 import { LoraMergeService } from './loras/service'
+import { LpipsService, lpipsDirOf } from './lpips/lpips'
 import loraWorkerPath from './loras/worker?modulePath'
 import { listComputeCaps, listGpus } from './server/gpus'
 import { MergeRunner } from './merge/runner'
@@ -70,6 +71,7 @@ let diff!: DiffService
 let quant!: QuantService
 let grids!: GridService
 let scores!: ScoreService
+let lpips!: LpipsService
 let history!: HistoryStore
 /** The job queue (queue.json): runs the jobs added with "Add to queue" one after another, through the services above. */
 let queue!: QueueService
@@ -347,6 +349,8 @@ function registerIpc(): void {
   handle('grid:scoreStart', (id, reference, rerender) => scores.start(id, reference, rerender))
   handle('grid:scoreCancel', (id) => scores.cancel(id))
   handle('grid:scoreState', () => scores.state())
+  handle('lpips:status', () => lpips.status())
+  handle('lpips:install', () => lpips.install())
   handle('queue:get', () => queue.get())
   handle('queue:add', (req) => queue.add(req))
   handle('queue:start', () => queue.start())
@@ -455,7 +459,7 @@ async function main(): Promise<void> {
         env: launch.env
       }),
     queryProcess: (pid) => queryProcess(pid),
-    sendCtrlC: (pid) => sendCtrlC(pythonOf(settings.get().ownServer), helpersDir(), pid, pythonEnv()),
+    sendCtrlC: (pid, created) => sendCtrlC(pythonOf(settings.get().ownServer), helpersDir(), pid, pythonEnv(), created),
     killTree: (pid) => killProcessTree(pid)
   })
   ownServer.on('state', (st: ServerState) => {
@@ -514,7 +518,6 @@ async function main(): Promise<void> {
   })
 
   loraMerge = new LoraMergeService({
-    wsl,
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
     workerPath: loraWorkerPath
@@ -525,11 +528,11 @@ async function main(): Promise<void> {
   })
   loraMerge.on('tableProgress', (p: LoraRankTableProgress) => broadcast('loraMerge:tableProgress', p))
 
-  extract = new ExtractService({ wsl, settings: () => settings.get().ownServer, appVersion: app.getVersion(), otherRunning: () => diff.isBusy })
+  extract = new ExtractService({ settings: () => settings.get().ownServer, appVersion: app.getVersion(), helpersDir: helpersDir(), otherRunning: () => diff.isBusy })
   diff = new DiffService({
-    wsl,
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
+    helpersDir: helpersDir(),
     results: new DiffStore(join(app.getPath('userData'), 'diffs')),
     otherRunning: () => extract.isBusy
   })
@@ -613,16 +616,24 @@ async function main(): Promise<void> {
   })
   grids.on('job', (job: GridJob) => broadcast('grid:job', job))
   scores = new ScoreService({
-    wsl,
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
     gridsDir: join(app.getPath('userData'), 'grids'),
     grids,
     client: (url) => new ComfyClient(url),
     getConnection: () => connectionStatus(),
-    engineDir: (distro) => quant.engineInstallDir(distro)
+    engineDir,
+    helpersDir: helpersDir(),
+    lpipsDir: lpipsDirOf(app.getPath('userData'))
   })
   scores.on('state', (state: ScoreJobState) => broadcast('grid:score', state))
+  // LPIPS is installed on a button press into the app's own folder, never into ComfyUI's Python.
+  lpips = new LpipsService({
+    settings: () => settings.get().ownServer,
+    dir: lpipsDirOf(app.getPath('userData')),
+    helpersDir: helpersDir(),
+    isBusy: () => scores.isBusy()
+  })
 
   queue = new QueueService({
     store: new QueueStore(join(app.getPath('userData'), 'queue.json')),
@@ -632,7 +643,6 @@ async function main(): Promise<void> {
       extract,
       quant,
       grids,
-      wsl,
       settings: () => settings.get().ownServer,
       ownRecord: () => ownServer.record(),
       quantUnavailable: QUANTIZE_UNAVAILABLE_MESSAGE

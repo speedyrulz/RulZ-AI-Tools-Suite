@@ -3,8 +3,15 @@
 // optional per-process memory limit, without any window.
 //
 // Stop order (stop()): Ctrl+C through engine/win/ctrlc.py to the process the program really runs as, wait; then close
-// winhost's stdin (the job closes and Windows ends the whole tree), wait; then `taskkill /PID <winhost> /T /F`, wait.
-// `done` resolves only once the process has exited.
+// winhost's stdin (the job closes and Windows ends the whole tree), wait; then end winhost itself, wait. `done`
+// resolves only once the process has exited.
+//
+// No step can reach another program that got a process number after ours ended:
+// - Ctrl+C names the process by number AND creation time (winhost's real_created); ctrlc.py checks both on an open
+//   handle and sends nothing when they differ. winhost also keeps that process open while it runs.
+// - The last step ends winhost through Node's own handle to it (ChildProcess.kill: TerminateProcess on that handle),
+//   never by number; Windows then ends everything in winhost's job (the tree). Once winhost's own exit was seen,
+//   nothing is sent at all.
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { win32 } from 'node:path'
@@ -17,6 +24,11 @@ export interface WinhostInfo {
   targetPid: number
   /** The process the program really runs as (for a venv: the interpreter the launcher started). */
   realPid: number
+  /**
+   * realPid's creation time as winhost read it from its own handle, in processInfo.ts's form (UTC, ISO 8601, 7
+   * decimals). Null or absent: unknown, and then no Ctrl+C is sent (a process number alone is not proof).
+   */
+  realCreated?: string | null
   /** True when targetPid is a venv launcher and realPid its interpreter. */
   launcher: boolean
   memLimit: number
@@ -45,6 +57,7 @@ export interface StopOptions {
   killTimeoutMs?: number
 }
 
+/** 'taskkill' (the name is kept for callers): winhost was ended through its own handle and the job ended the tree. */
 export type StopStep = 'already' | 'ctrl-c' | 'stdin-closed' | 'taskkill'
 
 export interface StopResult {
@@ -62,15 +75,18 @@ export interface HostedExit {
 /** Ways a process host reaches Windows; replaced by fakes in tests. */
 export interface ProcessHostDeps {
   spawn?: (file: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv }) => ChildProcess
-  /** Runs ctrlc.py for `pid`; resolves with its exit code (null when it could not run). */
-  sendCtrlC?: (pid: number) => Promise<number | null>
-  /** `taskkill /PID pid /T /F`; resolves with whether taskkill succeeded. */
-  killTree?: (pid: number) => Promise<boolean>
+  /** Runs ctrlc.py for `pid` with its creation time; resolves with its exit code (null when it could not run). */
+  sendCtrlC?: (pid: number, created: string) => Promise<number | null>
+  /** Ends winhost. Default: ChildProcess.kill (TerminateProcess on Node's own handle, never by number). */
+  endHost?: (child: ChildProcess) => boolean
   /** How long after winhost's exit the pipes may stay open before `done` resolves anyway. Default 2 s. */
   drainMs?: number
 }
 
-export const CTRLC_EXIT = { ok: 0, badArgs: 2, notWindows: 9, attachFailed: 10, sendFailed: 11 } as const
+export const CTRLC_EXIT = { ok: 0, badArgs: 2, notWindows: 9, attachFailed: 10, sendFailed: 11, notThatProcess: 12 } as const
+
+/** processInfo.ts's form of a creation time; anything else is not passed on. */
+const CREATED_RE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,7})?Z$/
 
 /** Runs a small Windows program hidden; resolves with its exit code, or null when it could not start or timed out. */
 export function runHidden(file: string, args: string[], opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<number | null> {
@@ -83,10 +99,16 @@ export function runHidden(file: string, args: string[], opts: { env?: NodeJS.Pro
   })
 }
 
-/** Ctrl+C to the console of `pid` through ctrlc.py (`python -I ctrlc.py --send-ctrl-c <pid>`). */
-export function sendCtrlC(python: string, helpersDir: string, pid: number, env?: NodeJS.ProcessEnv): Promise<number | null> {
+/**
+ * Ctrl+C to the console of `pid` through ctrlc.py (`python -I ctrlc.py --send-ctrl-c <pid> [--created <time>]`). With
+ * `created` (processInfo.ts's form), ctrlc.py sends it only when the process with that number was created then
+ * (exit 12 otherwise), checked on an open handle so the number cannot pass on in between.
+ */
+export function sendCtrlC(python: string, helpersDir: string, pid: number, env?: NodeJS.ProcessEnv, created?: string): Promise<number | null> {
   if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(CTRLC_EXIT.badArgs)
-  return runHidden(python, ['-I', win32.join(helpersDir, 'ctrlc.py'), '--send-ctrl-c', String(pid)], { env, timeoutMs: 15_000 })
+  if (created !== undefined && !CREATED_RE.test(created)) return Promise.resolve(CTRLC_EXIT.badArgs)
+  const when = created !== undefined ? ['--created', created] : []
+  return runHidden(python, ['-I', win32.join(helpersDir, 'ctrlc.py'), '--send-ctrl-c', String(pid), ...when], { env, timeoutMs: 15_000 })
 }
 
 /** Ends a process and every process it started (`taskkill /PID <pid> /T /F`). */
@@ -117,6 +139,7 @@ export function parseWinhostLine(line: string): WinhostInfo {
     winhostPid: n(o.winhost_pid),
     targetPid: n(o.target_pid),
     realPid: n(o.real_pid),
+    realCreated: typeof o.real_created === 'string' && CREATED_RE.test(o.real_created) ? o.real_created : null,
     launcher: o.launcher === true,
     memLimit: typeof o.mem_limit === 'number' ? o.mem_limit : 0
   }
@@ -136,6 +159,8 @@ export class HostedProcess extends EventEmitter {
   readonly done: Promise<HostedExit>
   private infoValue: WinhostInfo | null = null
   private exitValue: HostedExit | null = null
+  /** winhost's own 'exit' (or a failed spawn) was seen: from then on nothing is sent to any process number. */
+  private hostGone = false
   private firstLine = ''
   private firstDone = false
   private stopping: Promise<StopResult> | null = null
@@ -186,14 +211,20 @@ export class HostedProcess extends EventEmitter {
       this.resolveDone(this.exitValue)
     }
     this.child.once('error', (e) => {
+      this.hostGone = true
       this.startError = e.message
       finish(null, null)
     })
     // 'close' comes once the pipes are closed too; 'exit' plus a short grace covers pipes another program keeps open.
+    // `done` can lag 'exit' by that grace, so whether winhost has ended is its own flag, set at 'exit'.
     this.child.once('exit', (code, signal) => {
+      this.hostGone = true
       graceTimer = setTimeout(() => finish(code, signal), deps.drainMs ?? 2000)
     })
-    this.child.once('close', (code, signal) => finish(code, signal))
+    this.child.once('close', (code, signal) => {
+      this.hostGone = true
+      finish(code, signal)
+    })
   }
 
   get pid(): number | undefined {
@@ -263,7 +294,7 @@ export class HostedProcess extends EventEmitter {
     })
   }
 
-  /** Ctrl+C, then closing stdin, then taskkill; each after a wait. Calls while a stop runs get the same result. */
+  /** Ctrl+C, then closing stdin, then ending winhost; each after a wait. Calls while a stop runs get the same result. */
   stop(opts: StopOptions): Promise<StopResult> {
     if (this.exitValue) return Promise.resolve({ exited: true, step: 'already' })
     this.stopping ??= this.runStop(opts)
@@ -271,16 +302,31 @@ export class HostedProcess extends EventEmitter {
   }
 
   private async runStop(opts: StopOptions): Promise<StopResult> {
+    if (this.hostGone) {
+      // winhost has ended (only its output may still be draining): nothing to send, nothing was ended by this stop.
+      await this.done
+      return { exited: true, step: 'already' }
+    }
     const info = this.infoValue
-    if (info && opts.ctrlCTimeoutMs > 0) {
-      const send = this.deps.sendCtrlC ?? ((pid: number) => sendCtrlC(this.spec.python, this.spec.helpersDir, pid, this.spec.env))
-      await send(info.realPid).catch(() => null)
+    // Only with the creation time: ctrlc.py then refuses a process number that belongs to another program now.
+    if (info?.realCreated && opts.ctrlCTimeoutMs > 0 && !this.hostGone) {
+      const created = info.realCreated
+      const send =
+        this.deps.sendCtrlC ?? ((pid: number, when: string) => sendCtrlC(this.spec.python, this.spec.helpersDir, pid, this.spec.env, when))
+      await send(info.realPid, created).catch(() => null)
       if (await this.waitExit(opts.ctrlCTimeoutMs)) return { exited: true, step: 'ctrl-c' }
     }
     this.closeStdin()
     if (await this.waitExit(opts.closeTimeoutMs ?? 5000)) return { exited: true, step: 'stdin-closed' }
-    const pid = this.child.pid
-    if (pid) await (this.deps.killTree ?? killProcessTree)(pid).catch(() => false)
+    // Through Node's own handle to winhost, never by number, and not at all once winhost's exit was seen.
+    if (!this.hostGone) {
+      const endHost = this.deps.endHost ?? ((c: ChildProcess) => c.kill('SIGKILL'))
+      try {
+        endHost(this.child)
+      } catch {
+        // already gone
+      }
+    }
     return { exited: await this.waitExit(opts.killTimeoutMs ?? 5000), step: 'taskkill' }
   }
 }

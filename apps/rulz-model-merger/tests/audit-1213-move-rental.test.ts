@@ -4,16 +4,32 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LORA_MERGE_RECIPE, type LoraMergeJob, type LoraMergeRecipe } from '@shared/loraMerge'
 import { DEFAULT_RECIPE, type MergeRecipe } from '@shared/merge'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { LoraMergeService, type WorkerHandle } from '../src/main/loras/service'
-import type { LoraWorkerMessage } from '../src/main/loras/workerTypes'
+import type { LoraWorkerMessage, LoraWorkerRequest } from '../src/main/loras/workerTypes'
+import { MoveUnfinishedError as WinMoveUnfinishedError } from '../src/main/merge/modelFiles'
 import { MergeRunner, type MergeClient, type MergeConnection } from '../src/main/merge/runner'
 import { MoveUnfinishedError, buildMoveScript, moveNoOverwrite, resolveModelsDir } from '../src/main/merge/wslFiles'
 import { buildRentalCheckScript, parseRentalCheck, rentalCheckComplete, rentalVerdict } from '../src/main/quant/vast'
 import type { WslResult, WslRunner } from '../src/main/server/wsl'
+import { makeLoraEnv, type LoraEnv } from './lora-env'
+
+// The LoRA service's move into the models folder (Windows): the real move, except that a test can hold it back or make it fail.
+const moveGate = vi.hoisted(() => ({ wait: null as Promise<void> | null, error: null as Error | null }))
+vi.mock('../src/main/merge/modelFiles', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/main/merge/modelFiles')>()
+  return {
+    ...real,
+    moveNoOverwrite: async (...a: Parameters<typeof real.moveNoOverwrite>) => {
+      if (moveGate.wait) await moveGate.wait
+      if (moveGate.error) throw moveGate.error
+      return real.moveNoOverwrite(...a)
+    }
+  }
+})
 
 vi.mock('../src/main/loras/merge', () => ({
   describeMergeInput: (name: string, header: unknown, error: string | null) => ({ name, readable: !!header, error, sizeBytes: header ? 10 : null }),
@@ -182,10 +198,15 @@ describe('B9/B17: moveNoOverwrite and resolveModelsDir', () => {
   })
 })
 
-// ---- LoRA merge service (B9 caller, B8) ----
+// ---- LoRA merge service (B9 caller, B8), on real temp folders ----
 
-const MODELS = '/home/jeff/ComfyUI/models'
-const STAGING = '/home/jeff/.rulz/comfy/lora-merge'
+const loraEnvs: LoraEnv[] = []
+afterEach(() => {
+  for (const e of loraEnvs.splice(0)) e.cleanup()
+  moveGate.wait = null
+  moveGate.error = null
+})
+
 const loraRecipe = (): LoraMergeRecipe => ({
   ...DEFAULT_LORA_MERGE_RECIPE,
   inputs: [
@@ -204,34 +225,30 @@ const doneMsg: LoraWorkerMessage = {
   metadata: {}
 }
 
-function loraSetup(move: () => Promise<Partial<WslResult>>) {
+function loraSetup() {
+  const env = makeLoraEnv()
+  loraEnvs.push(env)
   const f = {
-    unlinked: [] as string[],
-    rmdirs: [] as string[],
+    env,
     events: [] as LoraMergeJob[],
     terminated: 0,
+    req: null as LoraWorkerRequest | null,
     finish: (_m: LoraWorkerMessage): void => undefined
   }
-  const wsl = fakeWsl((script) => {
-    if (script.includes('RULZ_STAGING')) return { stdout: `RULZ_STAGING=${STAGING}\n` }
-    if (script.includes('mv -n')) return move()
-    return { stdout: `${MODELS}\n` }
-  })
   const svc = new LoraMergeService({
-    wsl,
-    settings: () => DEFAULT_SETTINGS.ownServer,
+    settings: env.settings,
     appVersion: '9.9.9',
-    toUnc: (_d, p) => `UNC:${p}`,
     newId: () => 'job1',
     readHeader: async (p) => ({ tensors: {}, metadata: {}, headerBytes: 1, fileBytes: 10, headerSha256: `sha:${p}` }),
-    writeText: async () => undefined,
-    unlinkFile: async (p) => void f.unlinked.push(p),
-    removeDir: async (p) => void f.rmdirs.push(p),
-    makeDir: async () => undefined,
-    runWorker: () => {
+    runWorker: (req) => {
+      f.req = req
       let resolve!: (m: LoraWorkerMessage) => void
       const done = new Promise<LoraWorkerMessage>((r) => (resolve = r))
-      f.finish = resolve
+      // the real worker writes the merged file before it reports 'done'
+      f.finish = (m) => {
+        if (m.type === 'done') writeFileSync(req.outPath, 'LORA')
+        resolve(m)
+      }
       const h: WorkerHandle = {
         terminate: () => {
           f.terminated++
@@ -246,61 +263,65 @@ function loraSetup(move: () => Promise<Partial<WslResult>>) {
   return { svc, f }
 }
 
-const settle = async (): Promise<void> => {
-  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0))
+const settle = async (cond: () => boolean = () => false): Promise<void> => {
+  for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 5))
 }
+const started = (f: { req: LoraWorkerRequest | null }): Promise<void> => settle(() => f.req !== null)
 
 describe('B9: the LoRA merge keeps its staged file when the move did not finish', () => {
-  it('does not delete the staged output and names where it is', async () => {
-    const { svc, f } = loraSetup(async () => ({ code: null, stderr: 'Timed out' }))
+  it('does not delete the staged output and names where it is (a move that was stopped)', async () => {
+    const { svc, f } = loraSetup()
     await svc.start(loraRecipe())
-    await settle()
+    await started(f)
+    moveGate.error = new WinMoveUnfinishedError(f.req!.outPath, join(f.env.loras, 'merged'))
     f.finish(doneMsg)
-    await settle()
+    await settle(() => svc.jobs()[0].status === 'error')
     const last = f.events[f.events.length - 1]
     expect(last.status).toBe('error')
-    expect(last.error).toContain(`${STAGING}/job1/mine.safetensors`)
-    expect(f.unlinked).toEqual([])
-    expect(f.rmdirs).toEqual([])
+    expect(last.error).toContain(join(f.env.staging, 'job1', 'mine.safetensors'))
+    expect(readFileSync(join(f.env.staging, 'job1', 'mine.safetensors'), 'utf8')).toBe('LORA')
+    expect(existsSync(join(f.env.staging, 'job1', 'mine.safetensors.recipe.json'))).toBe(true)
   })
 })
 
 describe('B8: LoRA merge dispose on quit', () => {
   it('cancels a running merge and removes only its partial files; later starts are refused', async () => {
-    const { svc, f } = loraSetup(async () => ({ stdout: `RULZ_MOVED=${MODELS}/loras/merged/mine.safetensors\n` }))
+    const { svc, f } = loraSetup()
     await svc.start(loraRecipe())
-    await settle()
+    await started(f)
+    writeFileSync(f.req!.outPath, 'PARTIAL')
     await svc.dispose()
     expect(f.terminated).toBe(1)
-    expect(f.unlinked).toEqual([`UNC:${STAGING}/job1/mine.safetensors`, `UNC:${STAGING}/job1/mine.safetensors.recipe.json`])
+    expect(readdirSync(f.env.staging)).toEqual([])
     expect(svc.jobs()[0].status).toBe('cancelled')
     await expect(svc.start(loraRecipe())).rejects.toThrow(/closing/)
   })
   it('waits for a merge that is being moved and deletes nothing', async () => {
-    let release!: (r: Partial<WslResult>) => void
-    const { svc, f } = loraSetup(() => new Promise((r) => (release = r)))
+    let release!: () => void
+    moveGate.wait = new Promise<void>((r) => (release = r))
+    const { svc, f } = loraSetup()
     await svc.start(loraRecipe())
-    await settle()
+    await started(f)
     f.finish(doneMsg)
-    await settle()
+    await settle(() => svc.jobs()[0].status === 'saving')
     expect(svc.jobs()[0].status).toBe('saving')
     let disposed = false
     const p = svc.dispose().then(() => (disposed = true))
-    await settle()
+    await new Promise((r) => setTimeout(r, 50))
     expect(disposed).toBe(false)
-    release({ stdout: `RULZ_MOVED=${MODELS}/loras/merged/mine.safetensors\n` })
+    release()
     await p
     expect(svc.jobs()[0].status).toBe('done')
-    expect(f.unlinked).toEqual([])
+    expect(readFileSync(join(f.env.loras, 'merged', 'mine.safetensors'), 'utf8')).toBe('LORA')
     expect(f.terminated).toBe(0)
   })
   it('does not hold the quit past its limit when removing the partial file hangs (Codex review)', async () => {
-    const { svc } = loraSetup(async () => ({ stdout: `RULZ_MOVED=${MODELS}/loras/merged/mine.safetensors\n` }))
+    const { svc, f } = loraSetup()
     const d = (svc as unknown as { d: { unlinkFile: (p: string) => Promise<void>; disposeWaitMs?: number } }).d
     d.unlinkFile = () => new Promise<void>(() => undefined) // never settles
     d.disposeWaitMs = 50
     await svc.start(loraRecipe())
-    await settle()
+    await started(f)
     const t = Date.now()
     await svc.dispose()
     expect(Date.now() - t).toBeLessThan(2000)
@@ -311,7 +332,7 @@ describe('B8: LoRA merge dispose on quit', () => {
     expect(quit).toMatch(/Promise\.all\(\[[^\]]*loraMerge\.dispose\(\)[^\]]*\]\)/)
   })
   it('does nothing without a merge', async () => {
-    const { svc } = loraSetup(async () => ({}))
+    const { svc } = loraSetup()
     await expect(svc.dispose()).resolves.toBeUndefined()
   })
 })

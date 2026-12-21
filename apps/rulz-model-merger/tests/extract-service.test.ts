@@ -1,19 +1,25 @@
-import { EventEmitter } from 'node:events'
-import type { ChildProcess } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { win32 } from 'node:path'
+import { afterAll, describe, expect, it } from 'vitest'
 import { DEFAULT_EXTRACT_RECIPE, type ExtractJob, type ExtractRecipe } from '@shared/extract'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import type { ExtractSummary } from '../src/main/extract/scripts'
 import { ExtractService } from '../src/main/extract/service'
+import type { MoveResult } from '../src/main/merge/modelFiles'
 import type { SafetensorsHeader } from '../src/main/models/safetensors'
-import type { WslRunner } from '../src/main/server/wsl'
 import { BusyError } from '../src/main/queue/busy'
+import { pythonOf } from '../src/main/server/launch'
+import { CTRL_C_EXIT, FakeHostFactory } from './fixtures/fakeHosted'
+import { makeModelsTree, type ModelsTree } from './fixtures/modelsTree'
 
-const MODELS = '/home/j/ComfyUI/models'
-const JOB = '/home/j/.rulz/lora-merge/job1'
-const OUT = `${JOB}/my lora.safetensors`
-const FINAL = `${MODELS}/loras/extracted/my lora.safetensors`
-const ALL_FILES = ['extract_lora.py', 'job.json', 'my lora.safetensors.partial', 'my lora.safetensors', 'my lora.safetensors.recipe.json'].map((f) => `U:${JOB}/${f}`)
+const GIB = 1024 ** 3
+const tree = makeModelsTree(['diffusion_models/base.safetensors', 'diffusion_models/sub/tuned.safetensors', 'diffusion_models/sub/other.txt', 'checkpoints/b.safetensors', 'checkpoints/sub/a.safetensors'])
+const MODELS = tree.models
+const JOB = win32.join(tree.staging, 'job1')
+const OUT = win32.join(JOB, 'my lora.safetensors')
+const LORAS = win32.join(MODELS, 'loras')
+const FINAL = win32.join(LORAS, 'extracted', 'my lora.safetensors')
+const ALL_FILES = ['extract_lora.py', 'job.json', 'my lora.safetensors.partial', 'my lora.safetensors', 'my lora.safetensors.recipe.json'].map((f) => win32.join(JOB, f))
+// One real folder tree for the whole file; the services only read it (the staging and the move are faked).
+afterAll(() => tree.cleanup())
 
 const recipe = (over: Partial<ExtractRecipe> = {}): ExtractRecipe => ({
   ...DEFAULT_EXTRACT_RECIPE,
@@ -47,98 +53,70 @@ const summary: ExtractSummary = {
   tables: 0
 }
 
-class FakeChild extends EventEmitter {
-  stdout = new EventEmitter()
-  stderr = new EventEmitter()
-  killed = 0
-  kill(): boolean {
-    this.killed++
-    return true
-  }
-  say(text: string): void {
-    this.stdout.emit('data', Buffer.from(text))
-  }
-  named(): void {
-    this.say('RULZ_PID=4242\nRULZ_START=777\n')
-  }
+interface Moved {
+  from: string
+  toDir: string
 }
 
 interface Fake {
   svc: ExtractService
-  scripts: string[]
-  spawned: string[]
-  child: FakeChild
+  host: FakeHostFactory
   events: ExtractJob[]
   written: Map<string, string>
   unlinked: string[]
   dirExists: boolean
   rmdirs: string[]
-  /** What the process does when it gets a signal. */
-  onSignal: (signal: string) => void
-  move: { stdout: string; code: number | null; gate: Promise<void> }
-  free: string
-  spawnError: Error | null
+  moves: Moved[]
+  move: { error: Error | null; gate: Promise<void>; sourceKept: string | null }
+  /** Free bytes by folder; a folder not listed is not known. */
+  disk: Map<string, number>
+  mem: number | null
+  stagingCalls: number
   outHeader: (h: SafetensorsHeader) => SafetensorsHeader
+  tree: ModelsTree
 }
 
 function setup(): Fake {
   const f: Omit<Fake, 'svc'> = {
-    scripts: [],
-    spawned: [],
-    child: new FakeChild(),
+    host: new FakeHostFactory(),
     events: [],
     written: new Map(),
     unlinked: [],
     dirExists: false,
     rmdirs: [],
-    onSignal: () => undefined,
-    move: { stdout: `RULZ_SIDECAR=${FINAL}.recipe.json\nRULZ_MOVED=${FINAL}\n`, code: 0, gate: Promise.resolve() },
-    free: 'RULZ_AVAIL=999999999999\n',
-    spawnError: null,
-    outHeader: (h) => h
-  }
-  f.onSignal = () => void f.child.emit('close', 130)
-  const wsl: WslRunner = {
-    run: async (_d, script) => {
-      f.scripts.push(script)
-      const out = (stdout: string, code: number | null = 0): { code: number | null; stdout: string; stderr: string } => ({ code, stdout, stderr: '' })
-      if (script.includes('RULZ_STAGING')) return out('RULZ_STAGING=/home/j/.rulz/lora-merge\n')
-      if (script.includes('RULZ_AVAIL')) return out(f.free)
-      if (script.includes('RULZ_MEM')) return out('RULZ_MEM=60000000\n')
-      if (script.includes('RULZ_MODEL')) return out('RULZ_MODEL|b.safetensors\nRULZ_MODEL|sub/a.safetensors\n')
-      const kill = /kill -s (\w+) 4242/.exec(script)
-      if (kill) {
-        expect(script).toContain("'777'")
-        f.onSignal(kill[1])
-        return out('RULZ_SENT\n')
-      }
-      if (script.includes('mv -n')) {
-        await f.move.gate
-        return out(f.move.stdout, f.move.code)
-      }
-      return out(`${MODELS}\n`)
-    },
-    spawn: (_d, script) => {
-      if (f.spawnError) throw f.spawnError
-      f.spawned.push(script)
-      return f.child as unknown as ChildProcess
-    }
+    moves: [],
+    move: { error: null, gate: Promise.resolve(), sourceKept: null },
+    disk: new Map([
+      [MODELS, 999999999999],
+      [tree.base, 999999999999]
+    ]),
+    mem: 60000000 * 1024,
+    stagingCalls: 0,
+    outHeader: (h) => h,
+    tree
   }
   let id = 0
   const svc = new ExtractService({
-    wsl,
-    settings: () => DEFAULT_SETTINGS.ownServer,
+    settings: () => tree.settings,
     appVersion: '9.9.9',
+    helpersDir: 'C:\\app\\engine\\win',
     killMs: 5,
     disposeWaitMs: 200,
     progressMs: 0,
-    toUnc: (_d, p) => `U:${p}`,
     now: () => 1000 + id,
     newId: () => `job${++id}`,
+    start: f.host.start,
+    stagingDir: async (base) => {
+      f.stagingCalls++
+      expect(base).toBe(tree.base)
+      return tree.staging
+    },
+    freeSpace: async (dir) => f.disk.get(dir) ?? null,
+    freeMemory: () => f.mem,
     readHeader: async (p) => {
       if (p.includes('broken')) throw new Error('not a safetensors file')
-      if (p !== `U:${OUT}`) return modelHeader(`sha:${p}`)
-      const { metadata } = JSON.parse(f.written.get(`U:${JOB}/job.json`) as string) as { metadata: Record<string, string> }
+      if (p !== OUT) return modelHeader(`sha:${p}`)
+      const { metadata } = JSON.parse(f.written.get(win32.join(JOB, 'job.json')) as string) as { metadata: Record<string, string> }
       return f.outHeader({
         tensors: {
           'diffusion_model.l.lora_up.weight': { dtype: 'F16', shape: [20, 4], offsets: [0, 160] },
@@ -152,7 +130,14 @@ function setup(): Fake {
         headerSha256: 'o'
       })
     },
-    writeText: async (p, t) => void f.written.set(p, t),
+    moveFile: async (from, toDir): Promise<MoveResult> => {
+      f.moves.push({ from, toDir })
+      await f.move.gate
+      if (f.move.error) throw f.move.error
+      const path = win32.join(toDir, win32.basename(from))
+      return { path, sidecar: `${path}.recipe.json`, sourceKept: f.move.sourceKept }
+    },
+    writeText: async (p, text) => void f.written.set(p, text),
     unlinkFile: async (p) => void f.unlinked.push(p),
     removeDir: async (p) => void f.rmdirs.push(p),
     makeDir: async (p) => {
@@ -167,21 +152,20 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0))
 }
 const finish = async (f: Fake): Promise<void> => {
-  f.child.say(`RULZ_RESULT=${JSON.stringify(summary)}\n`)
-  f.child.emit('close', 0)
+  f.host.last.say(`RULZ_RESULT=${JSON.stringify(summary)}\n`)
+  f.host.last.exit(0)
   await settle()
 }
 async function start(f: Fake): Promise<void> {
   await f.svc.start(recipe())
   await settle()
-  f.child.named()
 }
 
 describe('before a run', () => {
-  it('lists models of a kind', async () => {
+  it('lists the model files of a kind, below its folder, with "/" separators', async () => {
     const f = setup()
     expect(await f.svc.models('checkpoint')).toEqual(['b.safetensors', 'sub/a.safetensors'])
-    expect(f.scripts.some((s) => s.includes(`${MODELS}/checkpoints`))).toBe(true)
+    expect(await f.svc.models('diffusion')).toEqual(['base.safetensors', 'sub/tuned.safetensors'])
     await expect(f.svc.models('loras' as never)).rejects.toThrow('Choose checkpoints')
   })
 
@@ -192,8 +176,20 @@ describe('before a run', () => {
     expect(c).toMatchObject({ layers: 1, diskFreeBytes: 999999999999, ramFreeBytes: 60000000 * 1024 })
     const bad = await f.svc.inspect(recipe({ a: '', b: '../../etc/x.safetensors' }))
     expect(bad.problems.join()).toMatch(/Choose model A.*Model B could not be read.*not a name inside/)
-    expect(f.spawned).toEqual([])
-    expect(f.scripts.some((s) => s.includes('RULZ_STAGING'))).toBe(false)
+    expect(f.host.runs).toEqual([])
+    expect(f.stagingCalls).toBe(0)
+  })
+
+  it('the free space is the smaller of the models folder and the folder the job writes to; unknown when neither is known', async () => {
+    const f = setup()
+    f.disk.set(tree.base, 7 * GIB)
+    expect((await f.svc.inspect(recipe())).diskFreeBytes).toBe(7 * GIB)
+    f.disk.delete(tree.base)
+    expect((await f.svc.inspect(recipe())).diskFreeBytes).toBe(999999999999)
+    f.disk.clear()
+    expect((await f.svc.inspect(recipe())).diskFreeBytes).toBeNull()
+    f.mem = null
+    expect((await f.svc.inspect(recipe())).ramFreeBytes).toBeNull()
   })
 
   it.each([
@@ -201,6 +197,7 @@ describe('before a run', () => {
     [{ rank: 513 }, 'from 1 to 512'],
     [{ outputName: ' ' }, 'a name'],
     [{ outputName: '***' }, 'usable'],
+    [{ outputName: 'con' }, 'cannot be used as a file name on Windows'],
     [{ a: '' }, 'Choose model A'],
     [{ b: 'base.safetensors' }, 'same file'],
     [{ b: 'broken.safetensors' }, 'could not be read'],
@@ -208,15 +205,15 @@ describe('before a run', () => {
   ])('refuses %j and can start again', async (over, text) => {
     const f = setup()
     await expect(f.svc.start(recipe(over))).rejects.toThrow(text)
-    expect(f.spawned).toEqual([])
+    expect(f.host.runs).toEqual([])
     expect((await f.svc.start(recipe())).status).toBe('running')
   })
 
   it('refuses when the disk is full, and a second extract', async () => {
     const f = setup()
-    f.free = 'RULZ_AVAIL=999999999999\nRULZ_AVAIL=10\n'
+    f.disk.set(tree.base, 10)
     await expect(f.svc.start(recipe())).rejects.toThrow('Free some space')
-    f.free = ''
+    f.disk.clear()
     await f.svc.start(recipe())
     await expect(f.svc.start(recipe())).rejects.toThrow('already running')
   })
@@ -225,26 +222,37 @@ describe('before a run', () => {
 describe('a run', () => {
   it('computes, checks, moves and reports', async () => {
     const f = setup()
+    const check = await f.svc.inspect(recipe())
     await start(f)
-    const job = JSON.parse(f.written.get(`U:${JOB}/job.json`) as string)
+    const job = JSON.parse(f.written.get(win32.join(JOB, 'job.json')) as string)
     expect(job).toMatchObject({
       kind: 'diffusion',
-      a: `${MODELS}/diffusion_models/base.safetensors`,
-      b: `${MODELS}/diffusion_models/sub/tuned.safetensors`,
+      a: win32.join(MODELS, 'diffusion_models', 'base.safetensors'),
+      b: win32.join(MODELS, 'diffusion_models', 'sub', 'tuned.safetensors'),
       rank: 4,
       out: OUT
     })
     const record = JSON.parse(job.metadata.rulz_model_merger)
     expect(record).toMatchObject({ app: 'RulZ Model Merger', appVersion: '9.9.9', kind: 'extract', jobId: 'job1', recipe: recipe() })
-    expect(record.sourceHeaderSha256.b).toBe(`sha:U:${MODELS}/diffusion_models/sub/tuned.safetensors`)
-    const python = f.written.get(`U:${JOB}/extract_lora.py`) as string
+    expect(record.sourceHeaderSha256.b).toBe(`sha:${win32.join(MODELS, 'diffusion_models', 'sub', 'tuned.safetensors')}`)
+    const python = f.written.get(win32.join(JOB, 'extract_lora.py')) as string
     expect(python).toContain('def extract(')
     expect(python).not.toContain('\r')
-    expect(f.spawned[0]).toContain(`'${JOB}/extract_lora.py' '${JOB}/job.json'`)
+
+    // what the host runs: ComfyUI's Python, the script, the job file and the ComfyUI folder, on the CPU, under a memory limit
+    const spec = f.host.last.spec
+    expect(spec.helpersDir).toBe('C:\\app\\engine\\win')
+    expect(spec.target).toEqual([pythonOf(tree.settings), win32.join(JOB, 'extract_lora.py'), win32.join(JOB, 'job.json'), tree.comfy])
+    expect(spec.python).toBe(pythonOf(tree.settings))
+    expect(spec.cwd).toBe(JOB)
+    expect(spec.env?.CUDA_VISIBLE_DEVICES).toBe('-1')
+    expect(spec.env?.PYTHONDONTWRITEBYTECODE).toBe('1')
+    const need = check.ramNeededBytes as number
+    expect(spec.memLimitBytes).toBe(Math.max(need, Math.min(Math.max(need * 1.5, need + 4 * GIB), 60000000 * 1024)))
 
     // a line split over two chunks, with ComfyUI's own output before it
-    f.child.say('some log\nRULZ_PROG')
-    f.child.say('RESS=0/2\r\nRULZ_PROGRESS=1/2\n')
+    f.host.last.say('some log\nRULZ_PROG')
+    f.host.last.say('RESS=0/2\r\nRULZ_PROGRESS=1/2\n')
     expect(f.svc.jobs()[0].progress).toEqual({ done: 1, total: 2 })
     await finish(f)
 
@@ -265,14 +273,20 @@ describe('a run', () => {
       sidecarPath: `${FINAL}.recipe.json`
     })
     expect(f.events.map((e) => e.status).filter((s, i, all) => s !== all[i - 1])).toEqual(['running', 'saving', 'done'])
-    expect(JSON.parse(f.written.get(`U:${OUT}.recipe.json`) as string)).toEqual(record)
-    const move = f.scripts.find((s) => s.includes('mv -n')) as string
-    expect(move).toContain(`SRC='${OUT}'`)
-    expect(move).toContain(`DIR='${MODELS}/loras/extracted'`)
+    expect(JSON.parse(f.written.get(`${OUT}.recipe.json`) as string)).toEqual(record)
+    expect(f.moves).toEqual([{ from: OUT, toDir: win32.join(LORAS, 'extracted') }])
     expect(f.unlinked).toEqual(ALL_FILES.slice(0, 2))
-    expect(f.rmdirs).toEqual([`U:${JOB}`])
+    expect(f.rmdirs).toEqual([JOB])
     expect((await f.svc.cancel('job1')).status).toBe('done')
     expect((await f.svc.start(recipe())).id).toBe('job2')
+  })
+
+  it('says when the original could not be deleted after the move', async () => {
+    const f = setup()
+    f.move.sourceKept = 'The original file could not be deleted (EBUSY).'
+    await start(f)
+    await finish(f)
+    expect(f.svc.jobs()[0].output?.verify.message).toBe('Read back and complete: 1 layer and 1 small weight. The original file could not be deleted (EBUSY).')
   })
 
   const failed = async (f: Fake, text: string): Promise<void> => {
@@ -282,42 +296,45 @@ describe('a run', () => {
     expect(j.error).toContain(text)
     expect(j.output).toBeNull()
     expect(f.unlinked).toEqual(ALL_FILES)
-    expect(f.rmdirs).toEqual([`U:${JOB}`])
-    expect(f.scripts.some((s) => s.includes('mv -n'))).toBe(false)
+    expect(f.rmdirs).toEqual([JOB])
+    expect(f.moves).toEqual([])
     expect((await f.svc.start(recipe())).status).toBe('running')
   }
 
   it("shows the script's own sentence", async () => {
     const f = setup()
     await start(f)
-    f.child.say('RULZ_ERR=Nothing to extract: B has the same weights as A. Nothing was saved.\n')
-    f.child.emit('close', 3)
+    f.host.last.say('RULZ_ERR=Nothing to extract: B has the same weights as A. Nothing was saved.\n')
+    f.host.last.exit(3)
     await failed(f, 'Nothing to extract')
   })
 
   it.each([
-    [9, '', 'ran out of memory'],
-    [137, '', 'ran out of memory'],
+    [3221225495, '', 'ran out of memory'], // 0xC0000017: no memory
+    [3221225773, '', 'ran out of memory'], // 0xC000012D: the job's commit limit
+    [1, 'Traceback\nMemoryError\n', 'ran out of memory'],
+    [1, 'OSError: [WinError 1455] The paging file is too small for this operation to complete.\n', 'ran out of memory'],
     [1, 'Traceback\nImportError: no comfy\n', 'code 1): ImportError: no comfy'],
+    [3221225477, '', 'code 3221225477'],
     [0, '', 'without a result']
   ])('explains exit code %s', async (code, err, text) => {
     const f = setup()
     await start(f)
-    f.child.stderr.emit('data', Buffer.from(err))
-    f.child.emit('close', code)
+    f.host.last.err(err)
+    f.host.last.exit(code)
     await failed(f, text)
   })
 
   it('a result that does not parse, or comes with a failed exit, is an error', async () => {
     const f = setup()
     await start(f)
-    f.child.say('RULZ_RESULT={"layers": 1}\n')
-    f.child.emit('close', 0)
+    f.host.last.say('RULZ_RESULT={"layers": 1}\n')
+    f.host.last.exit(0)
     await failed(f, 'without a result')
     const g = setup()
     await start(g)
-    g.child.say(`RULZ_RESULT=${JSON.stringify(summary)}\n`)
-    g.child.emit('close', 1)
+    g.host.last.say(`RULZ_RESULT=${JSON.stringify(summary)}\n`)
+    g.host.last.exit(1)
     await failed(g, 'code 1')
   })
 
@@ -332,26 +349,26 @@ describe('a run', () => {
     await failed(f, 'not complete: the layer diffusion_model.l is incomplete')
   })
 
-  it('WSL that does not start is an error', async () => {
+  it('a program the host could not start is an error, and so is a start that throws', async () => {
     const f = setup()
+    f.host.holdName = true
     await f.svc.start(recipe())
     await settle()
-    f.child.emit('error', new Error('ENOENT'))
-    await failed(f, 'WSL could not be started: ENOENT')
+    f.host.last.failStart('Windows did not allow a job object for the process, so it was not started (error 5).')
+    await failed(f, 'did not allow a job object')
     const g = setup()
-    g.spawnError = new Error('no temp folder')
+    g.host.throwOnStart = new Error('spawn EACCES')
     await g.svc.start(recipe())
     await settle()
-    expect(g.svc.jobs()[0]).toMatchObject({ status: 'error', error: 'no temp folder' })
+    expect(g.svc.jobs()[0]).toMatchObject({ status: 'error', error: 'The program could not be started: spawn EACCES' })
   })
 
   it.each([
-    ['RULZ_ERR=The move failed.\n', 0, `The move failed. The extracted LoRA was kept at ${OUT}.`],
-    ['', null, 'did not finish in time']
-  ])('a failed move keeps the finished LoRA (%j)', async (stdout, code, text) => {
+    [new Error('The move failed.'), `The move failed. The extracted LoRA was kept at ${OUT}.`],
+    [Object.assign(new Error('did not finish in time'), { name: 'MoveUnfinishedError' }), 'did not finish in time']
+  ])('a failed move keeps the finished LoRA (%s)', async (error, text) => {
     const f = setup()
-    f.move.stdout = stdout
-    f.move.code = code
+    f.move.error = error
     await start(f)
     await finish(f)
     const j = f.svc.jobs()[0]
@@ -365,70 +382,59 @@ describe('cancel and quit', () => {
   const cancelled = (f: Fake): void => {
     expect(f.svc.jobs()[0]).toMatchObject({ status: 'cancelled', error: null, output: null })
     expect(f.unlinked).toEqual(ALL_FILES)
-    expect(f.scripts.some((s) => s.includes('mv -n'))).toBe(false)
+    expect(f.moves).toEqual([])
   }
 
-  it('stops only its own process and removes its files after it ended', async () => {
+  it('asks the host to stop its own process (Ctrl+C first) and removes its files after it ended', async () => {
     const f = setup()
     await start(f)
-    const seen: string[] = []
-    f.onSignal = (s) => {
-      seen.push(s)
+    f.host.last.onStop = (h) => {
       expect(f.unlinked).toEqual([])
-      f.child.emit('close', 130)
+      h.exit(CTRL_C_EXIT)
+      return { exited: true, step: 'ctrl-c' }
     }
     expect((await f.svc.cancel('job1')).status).toBe('cancelled')
-    expect(seen).toEqual(['INT'])
+    expect(f.host.last.stops).toEqual([{ ctrlCTimeoutMs: 5, closeTimeoutMs: 5, killTimeoutMs: 5 }])
     cancelled(f)
     expect((await f.svc.start(recipe())).status).toBe('running')
   })
 
-  it('kills a process that does not end, and gives up on one that cannot be reached', async () => {
+  it('a process that only the later steps end is cancelled too; one that cannot be ended is reported as not confirmed', async () => {
     const f = setup()
     await start(f)
-    const seen: string[] = []
-    f.onSignal = (s) => {
-      seen.push(s)
-      if (s === 'KILL') f.child.emit('close', 137)
+    f.host.last.onStop = (h) => {
+      h.exit(1)
+      return { exited: true, step: 'taskkill' }
     }
     await f.svc.cancel('job1')
-    expect(seen).toEqual(['INT', 'KILL'])
     cancelled(f)
 
     const g = setup()
     await start(g)
-    g.onSignal = () => undefined
+    g.host.last.onStop = () => ({ exited: false, step: 'taskkill' })
     const c = await g.svc.cancel('job1')
-    expect(g.child.killed).toBe(1)
     // Not called cancelled: nobody confirmed that the process ended.
     expect(c).toMatchObject({ status: 'error', error: expect.stringContaining('did not confirm'), output: null })
+    expect(c.error).not.toMatch(/wsl/i)
+    expect(g.host.last.stdinClosed).toBe(1)
     expect(g.unlinked).toEqual(ALL_FILES)
     // The next extract can start.
     await g.svc.start(recipe())
   })
 
-  it('a cancel before the process is named waits for its name', async () => {
+  it('a cancel before the host named the process closes the job at once', async () => {
     const f = setup()
+    f.host.holdName = true
     await f.svc.start(recipe())
     await settle()
-    const c = f.svc.cancel('job1')
-    expect(f.scripts.some((s) => s.includes('kill -s'))).toBe(false)
-    f.child.named()
-    expect((await c).status).toBe('cancelled')
+    f.host.last.onStop = (h) => {
+      h.closeStdin()
+      h.failStart('The program ended before it started (exit code 5).', 5)
+      return { exited: true, step: 'stdin-closed' }
+    }
+    expect((await f.svc.cancel('job1')).status).toBe('cancelled')
+    expect(f.host.last.stdinClosed).toBe(1)
     cancelled(f)
-
-    const g = setup()
-    await g.svc.start(recipe())
-    await settle()
-    // Never named: whether it ended is not known, and the job says so.
-    expect(await g.svc.cancel('job1')).toMatchObject({ status: 'error', error: expect.stringContaining('did not confirm') })
-    expect(g.child.killed).toBe(1)
-
-    const h = setup()
-    await h.svc.start(recipe())
-    await settle()
-    h.child.say('RULZ_START=777\n') // the pid line was lost
-    expect((await h.svc.cancel('job1')).error).toContain('did not confirm')
   })
 
   it('never writes to or cleans a job folder that was there before', async () => {
@@ -437,14 +443,14 @@ describe('cancel and quit', () => {
     await f.svc.start(recipe())
     await settle()
     expect(f.svc.jobs()[0]).toMatchObject({ status: 'error', error: expect.stringContaining('EEXIST') })
-    expect([f.written.size, f.unlinked, f.rmdirs, f.spawned]).toEqual([0, [], [], []])
+    expect([f.written.size, f.unlinked, f.rmdirs, f.host.runs]).toEqual([0, [], [], []])
   })
 
   it('a cancel before the process starts never starts it', async () => {
     const f = setup()
     await f.svc.start(recipe())
     expect((await f.svc.cancel('job1')).status).toBe('cancelled')
-    expect(f.spawned).toEqual([])
+    expect(f.host.runs).toEqual([])
     cancelled(f)
   })
 

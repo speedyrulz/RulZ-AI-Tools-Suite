@@ -138,12 +138,156 @@ describe('moveNoOverwrite', () => {
     expect(readdirSync(dst()).filter((n) => n.startsWith('.rulz-part-'))).toEqual([])
   })
 
-  it('other drive: a leftover part file of an earlier, killed move is replaced, not published', async () => {
+  it('part file names are unique per move, with the source in their first part', () => {
+    const a = partFileName('C:\\x\\m.safetensors')
+    const b = partFileName('C:\\x\\m.safetensors')
+    expect(a).not.toBe(b)
+    expect(a).toMatch(/^\.rulz-part-[0-9a-f]{16}-[0-9a-f]{16}$/)
+    expect(a.slice(0, 27)).toBe(b.slice(0, 27))
+    expect(partFileName('C:\\X\\M.safetensors', 'id')).toBe(partFileName('c:\\x\\m.safetensors', 'id'))
+  })
+
+  it('other drive: a part file of another move of the same source (or a killed one) is not touched, not published', async () => {
     const s = src()
-    file(join(dst(), partFileName(s)), 'HALF')
+    const other = join(dst(), partFileName(s, 'aaaaaaaaaaaaaaaa'))
+    file(other, 'HALF')
     const r = await moveNoOverwrite(s, dst(), { fs: crossVolume })
     expect(readFileSync(r.path, 'utf8')).toBe('MODEL')
-    expect(readdirSync(dst()).sort()).toEqual(['merged_00001_.safetensors'])
+    expect(readFileSync(other, 'utf8')).toBe('HALF')
+    expect(readdirSync(dst()).sort()).toEqual([partFileName(s, 'aaaaaaaaaaaaaaaa'), 'merged_00001_.safetensors'].sort())
+  })
+
+  it('other drive: the part file is created exclusively; a name that is taken is never written or deleted', async () => {
+    const s = src()
+    const taken = join(dst(), partFileName(s, 'fixed'))
+    file(taken, 'OTHER MOVE')
+    await expect(moveNoOverwrite(s, dst(), { fs: crossVolume, partId: () => 'fixed' })).rejects.toThrow(/copy into the models folder failed/)
+    expect(readFileSync(taken, 'utf8')).toBe('OTHER MOVE')
+    expect(readFileSync(s, 'utf8')).toBe('MODEL')
+    expect(readdirSync(dst())).toEqual([partFileName(s, 'fixed')])
+  })
+
+  it('a drive without hard links is refused, never renamed onto a final name (same drive)', async () => {
+    const s = src()
+    const r = moveNoOverwrite(s, dst(), {
+      fs: {
+        link: async () => {
+          throw Object.assign(new Error('not supported'), { code: 'ENOTSUP' })
+        }
+      }
+    })
+    await expect(r).rejects.toThrow(/does not support hard links/)
+    expect(readFileSync(s, 'utf8')).toBe('MODEL')
+    expect(readdirSync(dst())).toEqual([])
+  })
+
+  it('a drive without hard links is refused before the copy to another drive, and its part file removed', async () => {
+    const s = src()
+    const linked: string[] = []
+    const r = moveNoOverwrite(s, dst(), {
+      fs: {
+        ...crossVolume,
+        link: async (_a, b) => {
+          linked.push(b)
+          throw Object.assign(new Error('not supported'), { code: 'EINVAL' })
+        }
+      }
+    })
+    await expect(r).rejects.toThrow(/does not support hard links/)
+    expect(linked).toHaveLength(1) // only the check, before any data was copied
+    expect(linked[0]).toMatch(/\.rulz-part-[0-9a-f]{16}-[0-9a-f]{16}-link$/)
+    expect(readFileSync(s, 'utf8')).toBe('MODEL')
+    expect(readdirSync(dst())).toEqual([])
+  })
+
+  it('a part file that cannot be removed after the move is named in the result', async () => {
+    const s = src()
+    const { promises } = await import('node:fs')
+    const r = await moveNoOverwrite(s, dst(), {
+      fs: {
+        ...crossVolume,
+        unlink: async (p) => {
+          if (/\.rulz-part-[0-9a-f-]+$/.test(p)) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+          await promises.unlink(p)
+        }
+      },
+      retry: fast
+    })
+    expect(readFileSync(r.path, 'utf8')).toBe('MODEL')
+    const left = readdirSync(dst()).filter((n) => n.startsWith('.rulz-part-'))
+    expect(left).toHaveLength(1)
+    expect(r.leftover).toContain('could not be removed (EBUSY)')
+    expect(r.leftover).toContain(join(dst(), left[0]))
+  })
+
+  it('a part file that cannot be removed after a failed copy is named in the error', async () => {
+    const big = file(join(dir, 'src', 'big_00001_.safetensors'), '')
+    writeFileSync(big, Buffer.alloc(64 * 1024 * 1024, 7))
+    const { promises } = await import('node:fs')
+    const e = await moveNoOverwrite(big, dst(), {
+      fs: {
+        ...crossVolume,
+        unlink: async (p) => {
+          if (/\.rulz-part-[0-9a-f]{16}-[0-9a-f]{16}$/.test(p)) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+          await promises.unlink(p)
+        }
+      },
+      retry: fast,
+      timeoutMs: 1
+    }).catch((x: unknown) => x)
+    expect(e).toBeInstanceOf(MoveUnfinishedError)
+    const left = readdirSync(dst()).filter((n) => n.startsWith('.rulz-part-'))
+    expect(left).toHaveLength(1)
+    expect((e as Error).message).toContain('could not be removed (EBUSY)')
+    expect((e as Error).message).toContain(join(dst(), left[0]))
+    expect(existsSync(big)).toBe(true)
+  })
+
+  it('other drive: the recipe is copied to a part file and published with a link; a failed copy leaves nothing under its name', async () => {
+    const s = src()
+    file(`${s}.recipe.json`, '{"r":1}')
+    const copiedTo: string[] = []
+    const r = await moveNoOverwrite(s, dst(), {
+      fs: {
+        ...crossVolume,
+        copyFile: async (_a, b) => {
+          copiedTo.push(b)
+          writeFileSync(b, '{"r"') // half a recipe, then the copy fails
+          throw Object.assign(new Error('disk error'), { code: 'EIO' })
+        }
+      }
+    })
+    expect(readFileSync(r.path, 'utf8')).toBe('MODEL')
+    expect(r.sidecar).toBeNull()
+    expect(copiedTo).toHaveLength(1)
+    expect(copiedTo[0]).toMatch(/\\\.rulz-part-[0-9a-f]{16}-[0-9a-f]{16}$/)
+    expect(existsSync(`${r.path}.recipe.json`)).toBe(false)
+    expect(readdirSync(dst())).toEqual(['merged_00001_.safetensors'])
+    expect(readFileSync(`${s}.recipe.json`, 'utf8')).toBe('{"r":1}')
+  })
+
+  it('other drive: a recipe name taken while it was copied is never replaced', async () => {
+    const s = src()
+    file(`${s}.recipe.json`, '{"r":1}')
+    const { promises } = await import('node:fs')
+    let target = ''
+    const r = await moveNoOverwrite(s, dst(), {
+      fs: {
+        ...crossVolume,
+        copyFile: async (a, b) => {
+          await promises.copyFile(a, b)
+          writeFileSync(`${target}.recipe.json`, 'RACE')
+        },
+        link: async (a, b) => {
+          if (!b.endsWith('.recipe.json') && !b.endsWith('-link')) target = b
+          await promises.link(a, b)
+        }
+      }
+    })
+    expect(r.sidecar).toBeNull()
+    expect(readFileSync(`${r.path}.recipe.json`, 'utf8')).toBe('RACE')
+    expect(readFileSync(`${s}.recipe.json`, 'utf8')).toBe('{"r":1}')
+    expect(readdirSync(dst()).filter((n) => n.startsWith('.rulz-part-'))).toEqual([])
   })
 
   it('a stopped copy leaves no part file and keeps the source', async () => {

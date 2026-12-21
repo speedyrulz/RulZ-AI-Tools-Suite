@@ -32,8 +32,11 @@ export interface OwnServerDeps {
   startProcess: (launch: ServerLaunch) => ServerProcess
   /** Win32_Process facts of a pid (creation date, command line). */
   queryProcess: (pid: number) => Promise<ProcessQuery>
-  /** Ctrl+C to a leftover server's pid (ctrlc.py). */
-  sendCtrlC: (pid: number) => Promise<number | null>
+  /**
+   * Ctrl+C to a leftover server (ctrlc.py with `--created`): sent only when the process with this number was created
+   * at `creationDate` (processInfo.ts's form), checked by ctrlc.py on an open handle.
+   */
+  sendCtrlC: (pid: number, creationDate: string) => Promise<number | null>
   /** `taskkill /PID <pid> /T /F` for a leftover server. */
   killTree: (pid: number) => Promise<boolean>
   files?: ServerFiles
@@ -168,6 +171,12 @@ export class OwnServer extends EventEmitter {
     return q.info.creationDate === rec.creationDate
   }
 
+  /** Asked again right before a signal: the recorded process still runs and every rule of staleMismatch holds. */
+  private async staleStillOurs(rec: ServerRecord, baseDir: string): Promise<boolean> {
+    const q = await this.d.queryProcess(rec.pid).catch((e: Error) => ({ status: 'unknown', error: e.message }) as ProcessQuery)
+    return q.status === 'found' && staleMismatch(rec, baseDir, q.info) === null
+  }
+
   private async waitStaleGone(rec: ServerRecord, ms: number, abort: () => boolean): Promise<boolean> {
     const deadline = this.now() + ms
     for (;;) {
@@ -199,13 +208,16 @@ export class OwnServer extends EventEmitter {
     }
     this.note(`Found a leftover server of this app (pid ${rec.pid}); stopping it.`)
     const timeoutSec = Math.max(1, launch.settings.stopTimeoutSec)
-    await this.d.sendCtrlC(rec.pid).catch(() => null)
+    // Checked again right before each signal: the process must still be that same process. The Ctrl+C also carries
+    // the creation date, which ctrlc.py checks on an open handle, so a number that passed on in between gets nothing.
+    if (await this.staleStillOurs(rec, launch.baseDir)) {
+      if (launch.cancelled) return
+      await this.d.sendCtrlC(rec.pid, rec.creationDate).catch(() => null)
+    }
     let gone = await this.waitStaleGone(rec, timeoutSec * 1000, () => launch.cancelled)
     if (launch.cancelled) return
     if (!gone) {
-      // Checked again right before: the process must still be that same process.
-      const again = await this.d.queryProcess(rec.pid).catch((e: Error) => ({ status: 'unknown', error: e.message }) as ProcessQuery)
-      if (again.status === 'found' && !staleMismatch(rec, launch.baseDir, again.info)) {
+      if (await this.staleStillOurs(rec, launch.baseDir)) {
         this.note(`The leftover server (pid ${rec.pid}) did not stop within ${timeoutSec} s; ending it.`)
         await this.d.killTree(rec.pid).catch(() => false)
       }

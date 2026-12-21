@@ -12,9 +12,14 @@ RulZ Model Merger starts every Python program it runs on Windows (its own ComfyU
   program, never winhost or the app. winhost turns Ctrl+C on before it starts the program (the program inherits
   that), because a parent that ignores Ctrl+C would pass that on and ComfyUI's main.py cannot be changed; winhost
   then ignores Ctrl+C itself.
-* The first line on stdout is one JSON object: {"event": "winhost", "winhost_pid", "target_pid", "real_pid", ...},
-  or {"event": "winhost-error", "message"} when the program could not be started (winhost then exits with 3 or 4).
-  real_pid is the process the program really runs as: for a venv's python.exe the interpreter it starts.
+* The first line on stdout is one JSON object: {"event": "winhost", "winhost_pid", "target_pid", "real_pid",
+  "real_created", ...}, or {"event": "winhost-error", "message"} when the program could not be started (winhost then
+  exits with 3 or 4). real_pid is the process the program really runs as: for a venv's python.exe the interpreter it
+  starts. It is proven to be inside winhost's job (checked on an open handle, so a process number that passed to
+  another program in between cannot be taken for it), else it is target_pid. real_created is its creation time in the
+  form processInfo.ts reads from Windows (UTC, ISO 8601, 7 decimals), or null when Windows did not give it; the app
+  passes it to ctrlc.py, which sends Ctrl+C only to the process with that number AND that creation time. winhost keeps
+  that process open for as long as it runs, so its number cannot pass to another program before winhost ends.
 * After that line, stdout and stderr carry the program's own output, relayed as it arrives (chunks, not lines, so
   \\r progress updates are not held back).
 * winhost exits when its stdin closes (the app closed it, or the app is gone): the job closes and Windows ends every
@@ -27,6 +32,7 @@ Standard library only (ctypes).
 from __future__ import annotations
 
 import ctypes
+import datetime
 import json
 import os
 import subprocess
@@ -44,6 +50,8 @@ _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JobObjectExtendedLimitInformation = 9
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_EPOCH_1601 = datetime.datetime(1601, 1, 1)
 _CREATE_NO_WINDOW = 0x08000000
 _TH32CS_SNAPPROCESS = 0x2
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
@@ -127,6 +135,8 @@ def _kernel32():
     k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
     k32.ExitProcess.restype = None
     k32.ExitProcess.argtypes = [wintypes.UINT]
+    k32.GetProcessTimes.restype = wintypes.BOOL
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_uint64)] * 4
     return k32
 
 
@@ -147,17 +157,31 @@ def _create_job(k32, memory_limit: int):
     return handle
 
 
-def _in_job(k32, pid: int, job) -> bool | None:
-    process = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+def format_created(filetime: int) -> str:
+    """A FILETIME (100 ns steps since 1601 UTC) in the form processInfo.ts reads from Windows (whole microseconds,
+    as Win32_Process gives it). The same as ctrlc.py's format_created (winhost runs with -I, so it cannot import it)."""
+    when = _EPOCH_1601 + datetime.timedelta(microseconds=int(filetime) // 10)
+    return f"{when:%Y-%m-%dT%H:%M:%S}.{when.microsecond:06d}0Z"
+
+
+def _created(k32, handle) -> str | None:
+    times = [ctypes.c_uint64() for _ in range(4)]
+    if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+        return None
+    return format_created(times[0].value)
+
+
+def _open_in_job(k32, pid: int, job):
+    """An open handle to ``pid`` when that process is inside ``job`` (so it is one winhost started), else None. The
+    check is made on the handle: the number cannot pass to another program while it is open."""
+    process = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE, False, int(pid))
     if not process:
         return None
-    try:
-        inside = wintypes.BOOL(False)
-        if not k32.IsProcessInJob(process, job, ctypes.byref(inside)):
-            return None
-        return bool(inside.value)
-    finally:
-        k32.CloseHandle(process)
+    inside = wintypes.BOOL(False)
+    if k32.IsProcessInJob(process, job, ctypes.byref(inside)) and inside.value:
+        return process
+    k32.CloseHandle(process)
+    return None
 
 
 def _children(k32, pid: int) -> list[tuple[int, str]]:
@@ -266,13 +290,19 @@ def main(argv: list[str]) -> int:
 
     launcher = is_venv_launcher(program[0])
     real = find_real_pid(k32, popen, launcher)
+    # Held open until winhost ends (never closed here): the number stays this process's while winhost runs.
+    held = _open_in_job(k32, real, job)
+    if held is None and real != popen.pid:
+        real = int(popen.pid)   # the found child is not in the job (it ended and the number passed on): not ours
+        held = _open_in_job(k32, real, job)
     _say({
         "event": "winhost",
         "winhost_pid": os.getpid(),
         "target_pid": int(popen.pid),
         "real_pid": int(real),
+        "real_created": _created(k32, held) if held else None,
         "launcher": bool(launcher and real != popen.pid),
-        "real_in_job": _in_job(k32, real, job),
+        "real_in_job": held is not None,
         "mem_limit": int(memory),
     })
 
