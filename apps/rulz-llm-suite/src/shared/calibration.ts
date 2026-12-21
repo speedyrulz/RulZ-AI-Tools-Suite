@@ -31,7 +31,7 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
   return index
 }
 
-const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
+const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'decensor', 'decensorFile', 'decensorStrength', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
 const placement = ['gpuLayers', 'cpuMoe', 'moeCache', 'overrideTensors', 'splitMode', 'mainGpu', 'tensorSplit', 'useMmproj', 'mmprojOnCpu', 'useDraft', 'draftGpu', 'draftFile', 'adapters', 'extraArgs'] as const
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`

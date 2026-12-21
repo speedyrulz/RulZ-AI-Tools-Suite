@@ -26,6 +26,7 @@ The main load settings: context length (how much text the model sees at once), G
 | **Vision projector** | Shown when the model has an `mmproj` file. On by default; turn it off to save its memory when you don't need images. **Keep vision projector on CPU** keeps it loaded but in system memory, saving 0.5–1.5 GB of VRAM at the cost of slower image reading. |
 | **Speculative decoding** | Shown when the model has built-in MTP layers or a draft head, or when any draft file is in your models folder, with its own settings. See [Speculative decoding](#speculative-decoding). |
 | **Faster repeated text** | Copies longer passages that already appeared in the chat. Off by default. See [Faster repeated text](#faster-repeated-text-0690). (0.69.0+) |
+| **Decensor** | Takes the model's refusals out while it runs. Off by default. See [Decensor](#decensor-0940). (0.94.0+) |
 
 </details>
 
@@ -426,6 +427,33 @@ Copies longer passages that already appeared in the chat instead of writing them
 - The output quality is unchanged: the model checks every copied token.
 - It works with or without a draft head for [speculative decoding](#speculative-decoding).
 - It needs the same llama.cpp build as the [automatic GPU cache](#automatic-gpu-cache-0690), and is not used on rentals. A `--spec-type` in the extra arguments wins over it.
+
+</details>
+
+## Decensor (0.94.0)
+
+Takes the model's refusal direction out while it runs, so it answers prompts it would otherwise refuse. The model file is
+not changed. Choose it with **Decensor** in the load settings (also per mode); it is off by default.
+
+- **On (work out the map on first load)**: the first load of a model works out a small refusal map (200 KiB to 1.3 MiB)
+  from the model itself and keeps it; later loads of that file reuse it. Working it out takes a few seconds for a 7B
+  model and about 20 seconds for a 27B, on the GPUs the model loads on. Nothing is downloaded.
+- **Use a map file**: uses a map you already have (`.gguf`). A map made for one quantization of a model works for the
+  other quantizations of the same model.
+- **Strength** (0.1 to 2.0, default 1): how much of the refusal direction is removed.
+- **Settings ▸ Engine ▸ Decensor maps** shows the folder the maps are kept in, with **Open folder**.
+
+<details>
+<summary>More details</summary>
+
+- It needs a llama.cpp build of the fork with `--decensor`; see [Building the engine](LLM-Suite-Building-the-Engine).
+  With another build, on rentals, or when the extra arguments contain `--decensor` or `--control-vector`, the load
+  goes on without it and the load log says why.
+- It costs at most about 20 MiB of VRAM, so the memory estimate does not change, and speed stays the same.
+- In tests on several model families, refusals went from 30 of 30 test prompts to 0 to 2, while answers to ordinary
+  prompts stayed almost the same (the same next word 95 to 98% of the time).
+- [Fast resume](#fast-resume-0680) keeps prompts processed with and without Decensor apart, so turning it on or off,
+  or changing the strength, never reuses the wrong one.
 
 </details>
 

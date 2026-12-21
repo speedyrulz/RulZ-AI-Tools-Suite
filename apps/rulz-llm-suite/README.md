@@ -202,6 +202,15 @@ Document folders (RAG) and the other features still to come are planned (see [do
   - Rentals never use these options. With a llama.cpp build that does not have them, or when an extra argument (`--cpu-moe`,
     `--n-cpu-moe`, `--moe-cache-*`, `--spec-type`) or the matching `LLAMA_ARG_*` environment variable already decides, the option
     is left out, the form says so and the load log has a line for it. A load never fails because of them.
+- **Decensor** (0.94.0) — a load setting next to **Faster repeated text**, off by default. It removes the model's refusals at run time by
+  projecting out its refusal direction, using a small "refusal map" (200 KiB to 1.3 MiB) per model. **On** lets the build work the
+  map out from the loaded model on its first load (about 3 seconds for a 7B model, up to about 25 seconds for a 27B; nothing is
+  downloaded) and keep it in `%LOCALAPPDATA%\llama-decensor`; **Use a map file** takes a `.gguf` map you pick. **Strength** (0.1 to
+  2.0, 1 by default) says how much is removed. It needs next to no VRAM, and it is skipped for embedding models. Like the other
+  options of the fork it is left out, with a note in the load log, when the build does not have it, when the map file is missing
+  or not a `.gguf`, or when an extra argument (`--decensor`, `--auto-decensor`, `--decensor-strength`, `--control-vector`,
+  `--control-vector-scaled`) or `LLAMA_ARG_DECENSOR` already decides; rentals never use it. **Settings ▸ Engine** shows the map
+  folder with **Open folder**. A load never fails because of it.
 - **Fast resume** (0.68.0) — when a model on this PC is unloaded or the app closes, llama.cpp writes the long prompts it has
   processed (8,000 tokens or more) to disk. After the next load with the same model and settings, a long chat or Writing
   project continues without being read all over again. It is on by default, with a limit of 50 GB (the files used longest ago go
@@ -580,7 +589,8 @@ Document folders (RAG) and the other features still to come are planned (see [do
 
 The engine options of 0.69.0 (automatic GPU cache, faster repeated text) need the llama.cpp fork at b13411 or newer; the app asks the build
 once (`llama-server --help`) and leaves an option out when the build does not list it. Remembering the cached experts (0.88.0)
-needs a build of the fork that lists `--moe-cache-file`.
+needs a build of the fork that lists `--moe-cache-file`. The Decensor setting needs a build of the fork that lists `--decensor`
+and `--decensor-strength`; stock ggml-org builds and rentals do not have it.
 
 Build `llama-server` with CUDA in a separate folder (sm_89 = RTX 40xx, sm_120 = RTX 50xx):
 

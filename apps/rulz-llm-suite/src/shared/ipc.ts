@@ -110,6 +110,8 @@ export interface AppInfo {
   version: string
   userData: string
   platform: string
+  /** Where the fork's decensor keeps its refusal maps (LLAMA_DECENSOR_CACHE, else %LOCALAPPDATA%\llama-decensor). */
+  decensorDir?: string
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */

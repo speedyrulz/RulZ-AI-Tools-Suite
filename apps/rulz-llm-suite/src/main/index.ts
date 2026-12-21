@@ -786,7 +786,12 @@ async function main(): Promise<void> {
   })
 
   // ---- IPC ----
-  handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
+  handle('app:info', () => ({
+    version: app.getVersion(),
+    userData,
+    platform: process.platform,
+    decensorDir: process.env.LLAMA_DECENSOR_CACHE?.trim() || join(process.env.LOCALAPPDATA || join(homedir(), '.cache'), 'llama-decensor')
+  }))
   // The pairing code never goes to the window (only phone:pairing carries it); phone access is switched by phone:*.
   handle('settings:get', () => settingsForRenderer(settings.get()))
   handle('settings:update', async (patch) => {
