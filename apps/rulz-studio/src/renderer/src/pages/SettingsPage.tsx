@@ -1,6 +1,8 @@
 import { ExternalLink, FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react'
-import type { PromptHelperStatus } from '@shared/types'
+import { isThisPcUrl } from '@shared/modelsCheck'
+import type { PromptHelperStatus, ServerConfig } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
+import { ModelsCheckSection } from '../components/settings/ModelsCheckSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, Select, StatusChip, Switch } from '../components/ui'
 import { api } from '../lib/api'
@@ -9,6 +11,67 @@ import { gpuOptions, serverLabel } from '../lib/create'
 import { guard, notifyInfo } from '../lib/notify'
 import { useApp } from '../stores/app'
 import { useServers } from '../stores/servers'
+
+/** "ComfyUI folder on this PC" of one server on this PC: where RulZ Render reads model files and LoRA headers. What is typed
+ *  here wins over the folder of the launcher's profile. Saved when the field is left or Enter is pressed. */
+function ComfyFolderField({ server }: { server: ServerConfig }) {
+  const saved = useApp((s) => s.settings?.comfyFolders?.[server.id] ?? '')
+  const setFolder = useServers((s) => s.setComfyFolder)
+  // undefined, not null: no text typed yet / no problem
+  const [draft, setDraft] = useState<string | undefined>(undefined)
+  const [problem, setProblem] = useState<string | undefined>(undefined)
+  const [saving, setSaving] = useState(false)
+  const value = draft ?? saved
+  // the launcher's own folder, shown while nothing is typed here
+  const fromLauncher = !saved && server.source === 'launcher' && server.comfyRoot ? server.comfyRoot : undefined
+
+  const commit = async (): Promise<void> => {
+    if (draft === undefined || saving) return
+    if (draft.trim() === saved) {
+      setDraft(undefined)
+      setProblem(undefined)
+      return
+    }
+    setSaving(true)
+    const r = await setFolder(server.id, draft)
+    setSaving(false)
+    if (!r) return
+    if (r.saved) {
+      setDraft(undefined)
+      setProblem(undefined)
+    } else setProblem(r.problem ?? 'That folder cannot be used.')
+  }
+
+  return (
+    <div className="basis-full">
+      <Field
+        label="ComfyUI folder on this PC"
+        hint={
+          problem ??
+          (fromLauncher
+            ? `From RulZ ComfyUI Launcher: ${fromLauncher}. Type a folder here to use another one.`
+            : 'Optional. Lets RulZ Render read model files and LoRA headers from disk. Empty: the folder of the launcher\'s profile, if it has one.')
+        }
+      >
+        <Input
+          aria-label={`ComfyUI folder for ${server.name}`}
+          aria-invalid={problem ? true : undefined}
+          placeholder="C:\ai\ComfyUI"
+          value={value}
+          disabled={saving}
+          onChange={(e) => {
+            setDraft(e.target.value)
+            setProblem(undefined)
+          }}
+          onBlur={() => void commit()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void commit()
+          }}
+        />
+      </Field>
+    </div>
+  )
+}
 
 function ServersCard() {
   const servers = useServers((s) => s.servers)
@@ -70,6 +133,7 @@ function ServersCard() {
                   Remove
                 </Button>
               )}
+              {s.source !== 'rental' && isThisPcUrl(s.url) && <ComfyFolderField server={s} />}
             </li>
           )
         })}
@@ -158,7 +222,7 @@ function MemoryCard() {
     <Card title="Memory safety">
       <Field
         label="RAM margin (GiB)"
-        hint="RulZ Render only sends a job that makes a server load a model when this much WSL memory stays free after the load."
+        hint="RulZ Render only sends a job that makes a server load a model when this much memory stays free on the server's PC after the load."
       >
         <NumberInput ariaLabel="RAM margin in GiB" className="w-28" value={margin} min={0} max={256} step={1} onCommit={(v) => void patch({ ramMarginGiB: v })} />
       </Field>
@@ -292,6 +356,7 @@ export function SettingsPage() {
     <div className="mx-auto max-w-3xl space-y-6 p-8">
       <PageTitle title="Settings" />
       <ServersCard />
+      <ModelsCheckSection />
       <LibraryCard />
       <MemoryCard />
       <PromptHelperCard />

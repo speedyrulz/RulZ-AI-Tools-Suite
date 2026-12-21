@@ -98,7 +98,7 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
    */
   const readArch = async (id: string, again = false): Promise<void> => {
     const def = store.get(id)
-    if (!def || def.source.kind !== 'hf' || def.arch) return
+    if (!def || def.source.kind !== 'hf' || def.arch || def.engine === 'ninfer') return
     const key = archSourceKey(def.source)
     if (archTried.has(id + key) && !again) return
     archTried.add(id + key)

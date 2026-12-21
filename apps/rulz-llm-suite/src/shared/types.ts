@@ -776,6 +776,8 @@ export interface ModelEntry {
   remote?: boolean
   /** A remote Hugging Face model's architecture and name, read from the start of its file; `info` stays null for it. */
   remoteArch?: { architecture: string; name?: string }
+  /** A remote model that runs on NInfer instead of llama-server (docs/ninfer-rental-plan.md). */
+  remoteEngine?: 'ninfer'
   /** An OpenRouter model (docs/cloud-design.md): not a file, no load settings; never set together with `remote`. */
   cloud?: CloudModelTag
 }
