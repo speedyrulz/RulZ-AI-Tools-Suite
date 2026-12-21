@@ -41,7 +41,13 @@ export default defineConfig({
     }
   },
   preload: {
-    resolve: { alias: shared }
+    resolve: { alias: shared },
+    build: {
+      rollupOptions: {
+        // The Workflows window has a preload of its own, which gives it window.flow and nothing else.
+        input: { index: resolve(__dirname, 'src/preload/index.ts'), flow: resolve(__dirname, 'src/preload/flow.ts') }
+      }
+    }
   },
   renderer: {
     resolve: {
@@ -50,6 +56,12 @@ export default defineConfig({
         '@renderer': resolve(__dirname, 'src/renderer/src')
       }
     },
-    plugins: [react(), tailwindcss(), productionCsp()]
+    plugins: [react(), tailwindcss(), productionCsp()],
+    build: {
+      rollupOptions: {
+        // flow.html is the Workflows window: the guide's new look, with its own stylesheet and no Tailwind.
+        input: { index: resolve(__dirname, 'src/renderer/index.html'), flow: resolve(__dirname, 'src/renderer/flow.html') }
+      }
+    }
   }
 })
