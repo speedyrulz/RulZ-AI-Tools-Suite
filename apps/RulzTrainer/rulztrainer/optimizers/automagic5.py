@@ -5,15 +5,19 @@ Upstream marks it experimental and under active development ("expect breaking ch
 
 RulzTrainer uses it with fused=False so gradient clipping and gradient accumulation still apply. Departures from
 upstream: the notes go to the log instead of stdout; the step takes the two gain hooks of this package's Automagic 3
-(update_gain and _element_gain, which Keel 5 sets: optimizers/keel.py), and a step with either gain set runs the
-unfused PyTorch path, as the fused Triton kernels apply neither. With neither set the step is upstream's.
+(update_gain and _element_gain, which Keel 5 sets: optimizers/keel.py) and a sign mask on the final direction
+(_sign_mask); since 4.161.0 the fused Triton kernels apply all three (constexpr switches, off by default, so a step
+with none set runs upstream's kernels), where they first ran only the unfused PyTorch path. With none set the step is
+upstream's. The unfused path blends each matrix's new direction in by multiplying (as the fused path does): upstream's
+add_(..., alpha=<0-dim tensor>) read that tensor back to the host, two GPU syncs per matrix per step. Under
+TRITON_INTERPRET=1 the kernels also take CPU tensors (tests/interp_automagic5.py checks them that way).
 
 Since 4.160.0 the unfused path draws its stochastic rounding (the int8 recent moves, the bf16 Kahan remainder, a
 low-precision weight's write-back) from a generator of its own, seeded from `seed` (the run's seed; default
 torch.initial_seed()), not from PyTorch's global random stream: an Automagic 5 run then leaves the trainer's own
 random draws (timesteps, noise) exactly where any other optimizer's run with the same seed has them, so optimizer
 races compare like with like. The fused Triton kernels already used a counter of their own. A subclass may also
-mask the final update against the gradient's sign (_sign_mask, Keel 5's cautious mask); that step runs unfused.
+mask the final update against the gradient's sign (_sign_mask, Keel 5's cautious mask).
 
 As upstream, a tensor of 2 or more dimensions is factored as shape[0] rows x everything else: an OFT or BOFT stack of
 b x b blocks (lora.mark_block_stack) gets one row and one column statistic for the whole stack, not one per block as
@@ -21,6 +25,7 @@ under Automagic 3.
 """
 
 import logging
+import os
 from typing import Optional
 
 import torch
@@ -205,10 +210,13 @@ if _HAS_TRITON:
             proj_row_ptr,
             hv_scaled_ptr,
             u_sq_ptr,
+            raw_grad_ptr,  # RulzTrainer: the sign mask's reference (p.grad); unused without SIGN_MASK
+            counts_ptr,  # RulzTrainer: out [kept, seen] for the sign mask; unused without SIGN_MASK
             rows,
             cols,
             BLOCK_M: tl.constexpr,
             BLOCK_N: tl.constexpr,
+            SIGN_MASK: tl.constexpr = False,
         ):
             pid_m = tl.program_id(0)
             pid_n = tl.program_id(1)
@@ -223,6 +231,14 @@ if _HAS_TRITON:
             pr = tl.load(proj_row_ptr + rm, mask=m_mask, other=0.0)
             hv_s = tl.load(hv_scaled_ptr + cn, mask=n_mask, other=0.0)
             x = x - pr[:, None] * hv_s[None, :]
+            if SIGN_MASK:  # RulzTrainer: zero the final direction where it disagrees with the raw gradient's sign
+                g = tl.load(raw_grad_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+                keep = (x * g) > 0.0
+                x = tl.where(keep, x, 0.0)
+                kept = tl.sum(tl.sum(tl.where(mask & keep, 1.0, 0.0), axis=1), axis=0)
+                seen = tl.sum(tl.sum(tl.where(mask & (g != 0.0), 1.0, 0.0), axis=1), axis=0)
+                tl.atomic_add(counts_ptr + 0, kept)
+                tl.atomic_add(counts_ptr + 1, seen)
             tl.store(mat_ptr + offs, x, mask=mask)
 
             sq = tl.where(mask, x * x, 0.0)
@@ -249,6 +265,10 @@ if _HAS_TRITON:
             DTYPE_CODE: tl.constexpr,  # 0=fp32, 1=bf16, 2=fp16
             KAHAN_BITS: tl.constexpr,  # 0=off, 8=int8 (fp24), 16=int16 (fp32)
             BLOCK: tl.constexpr,
+            gain_ptr=None,  # RulzTrainer: _element_gain (fp32, one value or one per element); unused at GAIN_MODE 0
+            update_gain=1.0,  # RulzTrainer: update_gain, on the weight step only (not the recent moves)
+            GAIN_MODE: tl.constexpr = 0,  # 0 = none, 1 = one value, 2 = one per element
+            HAS_UG: tl.constexpr = False,
         ):
             pid = tl.program_id(0)
             offs = pid * BLOCK + tl.arange(0, BLOCK)
@@ -261,6 +281,11 @@ if _HAS_TRITON:
             u_scale = has_grad / u_rms
 
             u = tl.load(upd_ptr + offs, mask=mask, other=0.0) * u_scale
+            if GAIN_MODE == 1:
+                u = u * tl.load(gain_ptr)
+            elif GAIN_MODE == 2:
+                u = u * tl.load(gain_ptr + offs, mask=mask, other=0.0)
+            u_step = u * update_gain if HAS_UG else u
             lr = tl.load(lr_ptr)
 
             p_val = tl.load(p_ptr + offs, mask=mask, other=0.0).to(tl.float32)
@@ -273,7 +298,7 @@ if _HAS_TRITON:
                 p_bits = p_val.to(tl.int32, bitcast=True) + (rem << 8)
                 p_val = p_bits.to(tl.float32, bitcast=True)
 
-            upd_w = u + wd * p_val if HAS_WD else u
+            upd_w = u_step + wd * p_val if HAS_WD else u_step
             new_p = p_val - lr * upd_w
 
             if DTYPE_CODE == 0:
@@ -359,6 +384,10 @@ if _HAS_TRITON:
             numel_f,
             HAS_WD: tl.constexpr,
             HALF_BLOCK: tl.constexpr,  # bytes per block; processes 2 * HALF_BLOCK elements
+            gain_ptr=None,  # RulzTrainer: as _am5_weight_and_move_kernel's
+            update_gain=1.0,
+            GAIN_MODE: tl.constexpr = 0,
+            HAS_UG: tl.constexpr = False,
         ):
             pid = tl.program_id(0)
             pair_offs = pid * HALF_BLOCK + tl.arange(0, HALF_BLOCK)
@@ -381,9 +410,14 @@ if _HAS_TRITON:
 
             # Even elements
             u_e = tl.load(upd_ptr + e_offs, mask=mask_e, other=0.0) * u_scale
+            if GAIN_MODE == 1:
+                u_e = u_e * tl.load(gain_ptr)
+            elif GAIN_MODE == 2:
+                u_e = u_e * tl.load(gain_ptr + e_offs, mask=mask_e, other=0.0)
+            s_e = u_e * update_gain if HAS_UG else u_e
             p_e = tl.load(p_ptr + e_offs, mask=mask_e, other=0.0).to(tl.float32)
             p_e = (p_e.to(tl.int32, bitcast=True) + (rem_e << 12)).to(tl.float32, bitcast=True)
-            new_e = p_e - lr * (u_e + wd * p_e if HAS_WD else u_e)
+            new_e = p_e - lr * (s_e + wd * p_e if HAS_WD else s_e)
             b_e = new_e.to(tl.uint32, bitcast=True)
             b20_e = (b_e + (tl.randint(seed, e_offs).to(tl.uint32) & 0xFFF)) & 0xFFFFF000
             bf16_e = (b20_e + 0x8000) & 0xFFFF0000
@@ -392,9 +426,14 @@ if _HAS_TRITON:
 
             # Odd elements
             u_o = tl.load(upd_ptr + o_offs, mask=mask_o, other=0.0) * u_scale
+            if GAIN_MODE == 1:
+                u_o = u_o * tl.load(gain_ptr)
+            elif GAIN_MODE == 2:
+                u_o = u_o * tl.load(gain_ptr + o_offs, mask=mask_o, other=0.0)
+            s_o = u_o * update_gain if HAS_UG else u_o
             p_o = tl.load(p_ptr + o_offs, mask=mask_o, other=0.0).to(tl.float32)
             p_o = (p_o.to(tl.int32, bitcast=True) + (rem_o << 12)).to(tl.float32, bitcast=True)
-            new_o = p_o - lr * (u_o + wd * p_o if HAS_WD else u_o)
+            new_o = p_o - lr * (s_o + wd * p_o if HAS_WD else s_o)
             b_o = new_o.to(tl.uint32, bitcast=True)
             b20_o = (b_o + (tl.randint(seed, o_offs).to(tl.uint32) & 0xFFF)) & 0xFFFFF000
             bf16_o = (b20_o + 0x8000) & 0xFFFF0000
@@ -446,6 +485,12 @@ if _HAS_TRITON:
 
 # Cached per-device probe result: None=untested, True=all kernels verified, False=fallback to eager
 _TRITON_DEVICE_OK: dict = {}
+# RulzTrainer: triton's interpreter runs the kernels on CPU tensors (the tests' way to check them without a GPU)
+_TRITON_INTERPRET = os.environ.get("TRITON_INTERPRET") == "1"
+
+
+def _kernel_device(t: torch.Tensor) -> bool:
+    return t.is_cuda or (_TRITON_INTERPRET and t.device.type == "cpu")
 
 
 def _probe_triton_device(device: torch.device) -> bool:
@@ -489,9 +534,11 @@ def _probe_triton_device(device: torch.device) -> bool:
         _am5_left_hh_and_proj_row_kernel[(1, 1)](
             work, vec, col_sq, vec, row_sq, rows, cols, 32, 128
         )
-        _am5_right_hh_and_u_sq_kernel[(1, 1)](
-            work, row_sq, vec, u_sq, rows, cols, 32, 128
-        )
+        counts = torch.zeros(2, dtype=torch.float32, device=device)
+        for sign_mask in (False, True):  # (RulzTrainer: Keel 5's cautious mask on the final direction)
+            _am5_right_hh_and_u_sq_kernel[(1, 1)](
+                work, row_sq, vec, u_sq, work, counts, rows, cols, 32, 128, SIGN_MASK=sign_mask
+            )
         rem_i8 = torch.zeros((rows, cols), dtype=torch.int8, device=device)
         rem_i16 = torch.zeros((rows, cols), dtype=torch.int16, device=device)
         for dtype_code, dt in ((0, torch.float32), (1, torch.bfloat16), (2, torch.float16)):
@@ -511,20 +558,40 @@ def _probe_triton_device(device: torch.device) -> bool:
                         KAHAN_BITS=kahan_bits, BLOCK=1024,
                     )
                     assert torch.isfinite(p_dummy.float()).all()
+        # RulzTrainer: Keel 5's gains, on the weights a LoRA trains in (bf16, int8 Kahan) and fp32
+        gain_one = torch.ones((), dtype=torch.float32, device=device)
+        gain_all = torch.ones((rows, cols), dtype=torch.float32, device=device)
+        for dtype_code, dt, kahan_bits, rem_dummy in ((1, torch.bfloat16, 8, rem_i8), (0, torch.float32, 0, rem_i8)):
+            p_dummy = torch.ones((rows, cols), dtype=dt, device=device)
+            for gain_mode, gain in ((0, None), (1, gain_one), (2, gain_all)):
+                for has_ug in (False, True):
+                    if gain_mode == 0 and not has_ug:
+                        continue
+                    max_abs_i32.zero_()
+                    _am5_weight_and_move_kernel[(1,)](
+                        p_dummy, rem_dummy, work, move_i8, move_scale, lr, stats, u_sq,
+                        max_abs_i32, 0.0, 63.0 / 64.0, 12345,
+                        numel, float(numel), HAS_WD=False, DTYPE_CODE=dtype_code,
+                        KAHAN_BITS=kahan_bits, BLOCK=1024,
+                        gain_ptr=gain, update_gain=0.5, GAIN_MODE=gain_mode, HAS_UG=has_ug,
+                    )
+                    assert torch.isfinite(p_dummy.float()).all()
         rem_u8 = torch.zeros(((numel + 1) // 2,), dtype=torch.uint8, device=device)
         p_bf16_dummy = torch.ones((rows, cols), dtype=torch.bfloat16, device=device)
-        for has_wd in (False, True):
+        for has_wd, gain_mode, gain in ((False, 0, None), (True, 0, None), (False, 2, gain_all)):
             max_abs_i32.zero_()
             _am5_weight_and_move_k4_kernel[(1,)](
                 p_bf16_dummy, rem_u8, work, move_i8, move_scale, lr, stats, u_sq,
                 max_abs_i32, 0.01 if has_wd else 0.0, 63.0 / 64.0, 12345,
                 numel, float(numel), HAS_WD=has_wd, HALF_BLOCK=512,
+                gain_ptr=gain, update_gain=0.5, GAIN_MODE=gain_mode, HAS_UG=gain_mode != 0,
             )
             assert torch.isfinite(p_bf16_dummy.float()).all()
         _am5_quantize_move_sr_kernel[(1,)](
             work, move_i8, max_abs_i32, move_scale, 67890, numel, BLOCK=1024
         )
-        torch.cuda.synchronize(device)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         _TRITON_DEVICE_OK[device] = True
         return True
     except Exception as e:
@@ -646,6 +713,13 @@ class Automagic5(Automagic3):
 
     def _note_sign_mask(self, kept: torch.Tensor, seen: torch.Tensor) -> None:
         """The mask's counts for one tensor (elements kept, elements with a gradient), for a subclass's log."""
+
+    @staticmethod
+    def _apply_sign_mask_(update: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+        """Zero update's elements whose sign disagrees with ref's (the raw gradient); [kept, seen] as fp32."""
+        keep = (update * ref.to(torch.float32)) > 0.0
+        update.mul_(keep)
+        return torch.stack((keep.sum(), (ref != 0).sum())).to(torch.float32)
 
     @staticmethod
     def _sr_copy_(dst: torch.Tensor, src_fp32: torch.Tensor, g: torch.Generator) -> None:
@@ -833,8 +907,10 @@ class Automagic5(Automagic3):
     # -------------------------------------------------------------- per-param
 
     def _update_param_triton(
-        self, p: torch.Tensor, state: dict, group: dict, gi
+        self, p: torch.Tensor, state: dict, group: dict, gi,
+        gain: Optional[torch.Tensor] = None, update_gain: Optional[float] = None, sign_mask: bool = False,
     ) -> None:
+        # RulzTrainer: gain, update_gain and sign_mask are the unfused path's (Keel 5's hooks), applied in the kernels
         raw_grad = p.grad
         if not raw_grad.is_contiguous():
             raw_grad = raw_grad.contiguous()
@@ -940,11 +1016,15 @@ class Automagic5(Automagic3):
                     mat, hu_scaled, proj_col2, hv, proj_row2, rows, cols, BM, BN
                 )
 
-                # Backward right HH fused with update squared-norm reduction
+                # Backward right HH fused with update squared-norm reduction (and the sign mask)
                 u_sq = torch.zeros(1, dtype=torch.float32, device=dev)
+                counts = torch.zeros(2, dtype=torch.float32, device=dev) if sign_mask else u_sq
                 _am5_right_hh_and_u_sq_kernel[grid_2d](
-                    mat, proj_row2, hv_scaled, u_sq, rows, cols, BM, BN
+                    mat, proj_row2, hv_scaled, u_sq, raw_grad, counts, rows, cols, BM, BN,
+                    SIGN_MASK=sign_mask,
                 )
+                if sign_mask:
+                    masked = counts
             else:
                 grad_rms = (grad_sq_sum / float(numel)).sqrt()
                 work.div_(grad_rms.clamp(min=1e-30))
@@ -959,12 +1039,16 @@ class Automagic5(Automagic3):
                 r = (new_row / new_row.mean(dim=-1, keepdim=True)).rsqrt_().unsqueeze(-1)
                 c = new_col.rsqrt().unsqueeze(-2)
                 mat.mul_(r).mul_(c)
+                if sign_mask:
+                    masked = self._apply_sign_mask_(work, raw_grad)
                 u_sq = (work * work).sum().view(1)
         else:
             grad_rms = (grad_sq_sum / float(numel)).sqrt()
             work.div_(grad_rms.clamp(min=1e-30))
             new_v = state["exp_avg_sq"].mul(beta2).addcmul_(work, work, value=1.0 - beta2)
             work.mul_(new_v.add(eps).rsqrt_())
+            if sign_mask:
+                masked = self._apply_sign_mask_(work, raw_grad)
             u_sq = (work * work).sum().view(1)
 
         dtype_code = (
@@ -976,6 +1060,17 @@ class Automagic5(Automagic3):
         kahan_bits = self.kahan_bits if rem is not None else 0
         wd = float(group["weight_decay"])
         max_abs_i32 = torch.zeros(1, dtype=torch.int32, device=dev)
+        gain_mode = 0
+        if gain is not None:
+            gain = gain.detach().to(dev, torch.float32)
+            if gain.numel() == 1:
+                gain_mode, gain = 1, gain.reshape(())
+            elif gain.shape == p.shape:
+                gain_mode, gain = 2, gain.contiguous()
+            else:
+                gain_mode, gain = 2, gain.expand(p.shape).contiguous()
+        gains = dict(gain_ptr=gain, update_gain=float(update_gain) if update_gain is not None else 1.0,
+                     GAIN_MODE=gain_mode, HAS_UG=update_gain is not None)
         if kahan_bits == 4:
             _am5_weight_and_move_k4_kernel[grid_1d](
                 p,
@@ -994,6 +1089,7 @@ class Automagic5(Automagic3):
                 float(numel),
                 HAS_WD=(wd != 0.0),
                 HALF_BLOCK=BLOCK_1D // 2,
+                **gains,
             )
         else:
             rem_ptr = rem if rem is not None else state["recent_move"]
@@ -1016,6 +1112,7 @@ class Automagic5(Automagic3):
                 DTYPE_CODE=dtype_code,
                 KAHAN_BITS=kahan_bits,
                 BLOCK=BLOCK_1D,
+                **gains,
             )
         _am5_quantize_move_sr_kernel[grid_1d](
             work,
@@ -1040,6 +1137,8 @@ class Automagic5(Automagic3):
             self._accum_group_stats(
                 gi, stats[1].clone(), grad_sq_sum.clone(), stats[2] * has_grad
             )
+        if sign_mask:
+            self._note_sign_mask(masked[0], masked[1])
 
         state["step"] = step + 1
         p.grad = None
@@ -1060,18 +1159,17 @@ class Automagic5(Automagic3):
         gain = self._element_gain(p)
         update_gain = self.update_gain
 
+        sign_mask = self._sign_mask(p)
+
         if (
-            gain is None
-            and update_gain is None
-            and not self._sign_mask(p)
-            and self.use_triton
-            and p.is_cuda
+            self.use_triton
+            and _kernel_device(p)
             and p.is_contiguous()
             and p.dtype in (torch.float32, torch.bfloat16, torch.float16)
             and _probe_triton_device(p.device)
         ):
             try:
-                self._update_param_triton(p, state, group, pi)
+                self._update_param_triton(p, state, group, pi, gain, update_gain, sign_mask)
                 return
             except Exception as e:
                 log.warning(
@@ -1121,13 +1219,11 @@ class Automagic5(Automagic3):
                 dir_alpha = 1.0 - self.dir_decay
                 u_w = dir_alpha * (u_norm > 1e-12).to(torch.float32)
                 v_w = dir_alpha * (v_norm > 1e-12).to(torch.float32)
-                dom_u.mul_(1.0 - u_w).add_(
-                    new_u / u_norm.clamp(min=1e-12), alpha=u_w
-                )
+                # (RulzTrainer: u_w and v_w multiply, as in the fused path; upstream's alpha=u_w read each 0-dim
+                # tensor back to the host, two GPU syncs per matrix per step)
+                dom_u.mul_(1.0 - u_w).add_(new_u.div_(u_norm.clamp(min=1e-12)).mul_(u_w))
                 dom_u.div_(dom_u.norm().clamp(min=1e-12))
-                dom_v.mul_(1.0 - v_w).add_(
-                    new_v / v_norm.clamp(min=1e-12), alpha=v_w
-                )
+                dom_v.mul_(1.0 - v_w).add_(new_v.div_(v_norm.clamp(min=1e-12)).mul_(v_w))
                 dom_v.div_(dom_v.norm().clamp(min=1e-12))
 
                 hu, bu = self._householder_vec(dom_u)
@@ -1159,11 +1255,9 @@ class Automagic5(Automagic3):
             v = state["exp_avg_sq"].mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
             update = grad.mul_(v.add(eps).rsqrt_())
 
-        if self._sign_mask(p):  # (a subclass's cautious mask on the final direction, before the unit-RMS scaling)
-            ref = p.grad
-            keep = (update * ref.to(torch.float32)) > 0.0
-            update.mul_(keep)
-            self._note_sign_mask(keep.sum(), (ref != 0).sum())
+        if sign_mask:  # (a subclass's cautious mask on the final direction, before the unit-RMS scaling)
+            kept_seen = self._apply_sign_mask_(update, p.grad)
+            self._note_sign_mask(kept_seen[0], kept_seen[1])
 
         u_rms = self._rms(update).clamp(min=1e-30)
         update.mul_(has_grad / u_rms)

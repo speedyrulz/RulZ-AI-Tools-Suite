@@ -2760,9 +2760,10 @@ late chunks of depth). Each step it measures the cosine between the raw gradient
 (an int8 copy) and nudges the pool's rate up while they agree and down while they disagree. bf16 weights get a
 transient Kahan remainder, so small steps are not lost to rounding. Its state is 1 byte per weight plus the factored
 second moments; `automagic_polarity_history` and `automagic_clip_threshold` do not apply to it. On a CUDA GPU with
-Triton the step runs as ai-toolkit's fused kernels; elsewhere, and under Keel's per-element gains, it runs the eager
-path (the same maths: the port was checked against ai-toolkit's file bit for bit on CPU). **It has never run on a
-real model here**; race it against `automagic3` and `adamw8bit`. Since 4.160.0 its stochastic rounding draws
+Triton the step runs as ai-toolkit's fused kernels (since 4.161.0 Keel5's gains and final mask run in them too);
+elsewhere it runs the eager path (the same maths: the port was checked against ai-toolkit's file on CPU). Since 4.161.0
+the eager path no longer waits on the GPU twice per matrix: upstream added each matrix's new direction with a GPU
+number as `alpha`, which PyTorch reads back to the host. **It has never run on a real model here**; race it against `automagic3` and `adamw8bit`. Since 4.160.0 its stochastic rounding draws
 from a random stream of its own, seeded from the run's `seed`, so an Automagic 5 run leaves the trainer's own random
 draws (timesteps, noise) where a run with any other optimizer and the same seed has them: optimizer races compare like
 with like.
@@ -2845,7 +2846,9 @@ mask runs again on that final step, below). The measurements below were taken wi
   flip a sign too, after that mask, so since 4.160.0 Keel5 masks Automagic 5's final update direction against the
   step's gradient as well (before its unit-RMS scaling, so the kept elements carry the step, and before its recent
   moves, so the lr controller sees the masked step): no element of a `keel5` step climbs its gradient, with the gauge
-  on or off. That share is logged every 250 steps too. It runs Automagic 5's unfused step.
+  on or off. That share is logged every 250 steps too. Since 4.161.0 the mask and Keel's gains run inside Automagic 5's
+  fused Triton kernels where they run (a CUDA GPU with Triton), and both kept shares are summed on the GPU and read
+  back once per log line, not every step.
 - **Noise bands** (`keel_bands` 8, `keel_pair_sigma` on, `keel_band_weights`): gradient power varies a lot with the
   noise level (Min-SNR; *Addressing Negative Transfer in Diffusion Models*; EDM2's learned per-level weights), and
   one second moment per weight is set by the loudest band, usually not the one where the face forms (sigma 0.2 to

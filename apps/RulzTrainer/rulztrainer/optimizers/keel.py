@@ -281,6 +281,26 @@ def batched_gauge_precondition(pairs, eps, cautious):
     return kept, seen
 
 
+def _add_share(acc, kept: torch.Tensor, seen: torch.Tensor):
+    """One step's kept / seen added to the running (sum of shares, steps with any seen) pair, on the counts' device:
+    the periodic log reads it back once per line, not once per step."""
+    seen = seen.to(torch.float32)
+    has = (seen > 0).to(torch.float32)
+    share = kept.to(torch.float32) / seen.clamp(min=1.0) * has
+    if acc is None:
+        return torch.stack((share, has))
+    return acc.add_(torch.stack((share, has)).to(acc.device))
+
+
+def _read_shares(acc):
+    """(mean share, steps) of an _add_share pair; (None, 0) for none. Syncs."""
+    if acc is None:
+        return None, 0
+    total, steps = (float(x) for x in acc.tolist())
+    steps = int(round(steps))
+    return (total / steps if steps else None), steps
+
+
 def consensus_gate(agree: torch.Tensor, votes: int, consensus: float, power: float) -> torch.Tensor:
     """floor + (1 - floor) (|agree| / votes)^power in fp32, floor = 1 - consensus (the magnitude vote passes its
     ratio |sum g| / sum |g| with votes 1). A new tensor: `agree` is left as it is."""
@@ -423,8 +443,7 @@ class _KeelMixin:
         self._pair_down: Dict[torch.Tensor, torch.Tensor] = {up: down for down, up in self.pairs}
         self._kept: Optional[torch.Tensor] = None  # the last step's cautious counts (kept, seen), no sync
         self._seen: Optional[torch.Tensor] = None
-        self._share_sum = 0.0  # summed over the steps since the last log line
-        self._share_steps = 0
+        self._share_acc = None  # (sum of the shares, steps with one) since the last log line, on the device: no sync
         self._gate_sum: Dict[torch.device, torch.Tensor] = {}  # the gate's element sum since the last log line
         self._gate_n = 0
         self._gate_votes = 0  # gradients per step, summed over the gated steps since the last log line
@@ -1164,17 +1183,14 @@ class _KeelMixin:
 
     def _log_periodic(self) -> None:
         if self.cautious and self._kept is not None:
-            share = self.cautious_share()
-            if share is not None:
-                self._share_sum += share
-                self._share_steps += 1
+            self._share_acc = _add_share(self._share_acc, self._kept, self._seen)
         if self._steps % LOG_EVERY:
             return
-        if self._share_steps:
+        mean, steps = _read_shares(self._share_acc)
+        self._share_acc = None
+        if steps:
             log.info("Keel: the cautious mask kept %.1f%% of the gauge-preconditioned gradient elements over the last "
-                     "%d steps", 100.0 * self._share_sum / self._share_steps, self._share_steps)
-            self._share_sum = 0.0
-            self._share_steps = 0
+                     "%d steps", 100.0 * mean, steps)
         if self.bands > 1:
             stats = self.band_stats()
             if stats is not None:
@@ -1484,14 +1500,14 @@ class Keel5(_KeelMixin, Automagic5):
 
     def _log_periodic(self) -> None:
         if self.cautious:
-            share = self.final_mask_share()
-            if share is not None:
-                self._final_sum = getattr(self, "_final_sum", 0.0) + share
-                self._final_steps = getattr(self, "_final_steps", 0) + 1
-            if self._steps % LOG_EVERY == 0 and getattr(self, "_final_steps", 0):
-                log.info("Keel: the cautious mask kept %.1f%% of Automagic 5's final update elements over the last "
-                         "%d steps", 100.0 * self._final_sum / self._final_steps, self._final_steps)
-                self._final_sum, self._final_steps = 0.0, 0
+            if self._final_kept is not None:
+                self._final_acc = _add_share(getattr(self, "_final_acc", None), self._final_kept, self._final_seen)
+            if self._steps % LOG_EVERY == 0:
+                mean, steps = _read_shares(getattr(self, "_final_acc", None))
+                self._final_acc = None
+                if steps:
+                    log.info("Keel: the cautious mask kept %.1f%% of Automagic 5's final update elements over the "
+                             "last %d steps", 100.0 * mean, steps)
         super()._log_periodic()
 
     def step(self, closure=None):

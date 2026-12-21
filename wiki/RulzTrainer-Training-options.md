@@ -1232,7 +1232,10 @@ weights that serve the face's tokens more than the background's (it needs face d
 Automagic 5 to the bit, and a Keel state resumes under Automagic 5 and the other way round. On Automagic 5 two of
 these do less: it evens each tensor's gradient out first, so the noise bands only matter between the micro-batches of
 one step, and its rotated step can flip a sign after the cautious mask, so since 4.160.0 the mask runs again on that
-final step and no element steps against its gradient. Every Keel setting is a race key. It has never
+final step and no element steps against its gradient. Since 4.161.0 Keel5 runs on Automagic 5's fused Triton kernels
+(on a CUDA GPU with Triton; its gains and final mask are in them), and Automagic 5's other step no longer waits on the
+GPU twice per weight matrix, so a `keel5` step costs less than before (still more than `keel3`'s: Automagic 5 does more
+per weight). Every Keel setting is a race key. It has never
 run on a real model, so the Wizard still recommends AdamW 8-bit: race them. The first Keel (`keel`, v2.22.0) was the
 same on Automagic 4; it was removed with Automagic 4 in 4.159.0, and a config naming it loads as `keel5`. The design, the measurements to run and every option are in the README's *Keel*
 section and `docs/keel-optimizer.md`.
