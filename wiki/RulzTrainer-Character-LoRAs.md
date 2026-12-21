@@ -456,10 +456,10 @@ Settings that help the LoRA learn the person rather than the background: more we
   stretches; see [Element boost](RulzTrainer-Training-options#element-boost-4320).
 - **Automatic face and bust crops** add close-ups of every image with a face.
 - **Weight average (`lora_ema`)** makes checkpoints and probes use a smoothed copy of the LoRA.
-- **Keel optimizer** (`optimizer: keel5`, 4.156.0) is Automagic 5 with identity mechanisms built in: a LoRA gauge
+- **Keel optimizer** (`optimizer: keel5`, 4.157.0) is Automagic 5 with identity mechanisms built in: a LoRA gauge
   preconditioner, a cautious mask, noise bands, a cross-photo consensus gate, a probe-gated lookahead and a face-token
   gain; see [Training options](RulzTrainer-Training-options). It has never run on a real model. The first Keel
-  (`keel`, v2.22.0, on Automagic 4, removed in 4.156.0) repeated a face gain on two seeds of one small Krea 2 set, but
+  (`keel`, v2.22.0, on Automagic 4, removed in 4.157.0) repeated a face gain on two seeds of one small Krea 2 set, but
   not a body gain.
 - **Keel (face + body)** (`optimizer: keel5_fb`; `keel_fb` since v2.23.0) is the same optimizer with the body treated as the face's
   equal: the photos' consensus vote counts each gradient by its size, so a full-body photo outweighs a face close-up

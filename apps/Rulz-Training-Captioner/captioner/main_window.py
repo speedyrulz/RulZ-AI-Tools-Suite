@@ -38,6 +38,11 @@ PROGRESS_FROM = 500   # more captions than this written at once get a progress d
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
            ("review", "Needs review"), ("failed", "Failed")]
+REVISE_TIP = ("The model is shown each image's caption as well as the image, and corrects it: what is wrong for the "
+              "image is changed, what is right stays in the same words, names and style words included. Good for "
+              "captions that name things the model can't tell apart by itself. An image with no caption yet is "
+              "captioned from scratch. Every image is captioned (Skip is off), and the corrected caption replaces "
+              "the old one (Undo brings it back).")
 
 
 class ServerBridge(QObject):
@@ -300,6 +305,12 @@ class MainWindow(QMainWindow):
         self.skip = QCheckBox("Skip images that already have a caption")
         self.skip.setChecked(self.s["skip_existing"])
         v.addWidget(self.skip)
+        self.revise = QCheckBox("Revise existing captions")
+        self.revise.setChecked(self.s.get("revise_existing", False))
+        self.revise.setToolTip(REVISE_TIP)
+        self.revise.toggled.connect(lambda on: self.skip.setEnabled(not on))
+        self.skip.setEnabled(not self.revise.isChecked())
+        v.addWidget(self.revise)
         self._reload_prompt_combo(self.s["last_prompt"])
 
     def _section(self, text, new_text=None):
@@ -327,7 +338,8 @@ class MainWindow(QMainWindow):
             self.prompt_more.setIcon(QIcon())
         self.search.setMaximumWidth(16777215 if new else 220)
         self.thumb_slider.setFixedWidth(160 if new else 130)
-        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.prompt_widget):  # names changed
+        for c in (self.prompt_button["Save"], self.prompt_more, self.skip, self.revise,
+                  self.prompt_widget):  # names changed
             c.style().unpolish(c)
             c.style().polish(c)
 
@@ -1015,7 +1027,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ settings / servers
     def current_settings(self):
         self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), trigger=self.trigger.text().strip(),
-                      skip_existing=self.skip.isChecked(),
+                      skip_existing=self.skip.isChecked(), revise_existing=self.revise.isChecked(),
                       last_prompt=self.prompt_combo.currentText())
         return dict(self.s)
 
@@ -1185,7 +1197,11 @@ class MainWindow(QMainWindow):
             rows = self._selected_rows()
         else:  # everything currently visible in the grid
             rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
-        if s["skip_existing"] and which == "all":
+        if which == "all" and s.get("revise_existing"):
+            # revising takes captioned images too, but never a caption file that couldn't be read: its caption is
+            # unknown, so there is nothing to correct and a caption of its own may be lost
+            rows = [r for r in rows if not self.model.items[r].get("unreadable")]
+        elif s["skip_existing"] and which == "all":
             # a caption file that couldn't be read may well hold a caption: leave it alone too
             rows = [r for r in rows if not self.model.items[r]["caption"].strip()
                     and not self.model.items[r].get("unreadable")]
@@ -1256,11 +1272,20 @@ class MainWindow(QMainWindow):
         if not paths:
             self.statusBar().showMessage("Nothing to caption", 3000)
             return
+        s = self._with_revise(s, rows)
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
         self._start_local_job(rows, paths, self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), s,
                               "captioning")
+
+    def _with_revise(self, s, rows):
+        """With Revise existing captions on: the settings with each row's caption as the grid shows it now
+        (backend.fill_for_image hands it to the model to correct). An image without a caption is captioned anew."""
+        if not s.get("revise_existing"):
+            return s
+        return dict(s, revise_from={self.model.items[r]["path"]: self.model.items[r]["caption"] for r in rows
+                                    if self.model.items[r]["caption"].strip()})
 
     def _start_local_job(self, rows, paths, system, user, s, label):
         """Queue `rows` and start them on the servers (loading the model first when it isn't)."""
@@ -1615,7 +1640,7 @@ class MainWindow(QMainWindow):
                   f"${job['offer']['dph']:.3f}/h, {job['model']['repo']}/{job['model']['file']}, after: {job['after']}")
         self.vast_job_run = uuid.uuid4().hex[:12]
         self.vast.start(dict(job, run_id=self.vast_job_run, paths=paths, system=self.sys_edit.toPlainText(),
-                             user=self.user_edit.toPlainText().strip(), s=s))
+                             user=self.user_edit.toPlainText().strip(), s=self._with_revise(s, rows)))
 
     def _stop_vast(self):
         box = QMessageBox(self)
