@@ -101,7 +101,7 @@ describe('cleanupOldTempScripts', () => {
       expect(existsSync(other)).toBe(true)
       expect(cleanupOldTempScripts(join(dir, 'missing'))).toBe(0)
     } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })

@@ -1,6 +1,6 @@
 // Compare models (Merge page, mode "Compare"): how much model B differs from model A, layer by layer.
 //
-// Computed by an app-owned Python script in WSL with the ComfyUI venv (diff_models.py), on the CPU only, as its own
+// Computed by an app-owned Python script on Windows with the ComfyUI venv (diff_models.py), on the CPU only, as its own
 // process. It reads both models the way ComfyUI does and changes nothing. Per weight both models have it reports
 //   d2 = |B - A|^2, a2 = |A|^2, b2 = |B|^2, ab = <A, B>   (float64 sums over float32 chunks)
 //   f2 = the expected |rounding noise|^2 of the pair, summed over both sides, or null when a side's format has no known

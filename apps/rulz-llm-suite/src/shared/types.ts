@@ -919,6 +919,8 @@ export interface LoadedInstance {
   adapters: InstanceAdapter[]
   /** The vast.ai rental it runs on; absent = this PC. */
   host?: RemoteHost
+  /** Runs on NInfer instead of llama-server (a rental only): /props, /tokenize and the like are answered by the app. */
+  remoteEngine?: 'ninfer'
   /** The connection to the rental is being re-made; the model is still loaded. */
   reconnecting?: boolean
   /** A connected OpenRouter model: no process, no port (0), no GPU; requests go through InstanceManager.fetch. */

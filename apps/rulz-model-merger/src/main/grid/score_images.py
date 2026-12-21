@@ -1,9 +1,12 @@
 """Scores image pairs for a sweep: SSIM and (when available) LPIPS, on the CPU.
 
-Run by the app in WSL with ComfyUI's Python: ``python score_images.py <job.json> <comfy dir>``. The job file holds
-``engine`` (the folder that holds the ``mqo`` package) and ``pairs`` (a list of ``{"a": path, "b": path}`` or null, in the
-order of the sweep's cells). Pairs run one at a time. Nothing is downloaded: LPIPS is skipped, with a reason, when its package
-or its weights are not already there. ComfyUI itself is not imported.
+Run by the app on Windows with ComfyUI's Python: ``python score_images.py <job.json> <comfy dir>``. The job file holds
+``engine`` (the app's own engine folder, the one that holds the ``mqo`` package; it is put on sys.path as it is),
+``pairs`` (a list of ``{"a": path, "b": path}`` or null, in the order of the sweep's cells) and ``allowDownload``.
+Pairs run one at a time. LPIPS is skipped, with a reason, when its package is not there (the app installs it into a folder
+of its own and puts that folder at the end of PYTHONPATH). Its weights (AlexNet, about 233 MB) are downloaded the first time
+it is used when ``allowDownload`` is true, which the app sets only when it installed LPIPS itself; otherwise nothing is
+downloaded. ComfyUI itself is not imported.
 
 stdout lines: RULZ_PROGRESS=<done>/<total>, RULZ_ERR=<text>, RULZ_RESULT=<json>.
 """
@@ -30,7 +33,7 @@ class NoDownload(Exception):
 
 
 def no_download(*_a, **_k):
-    raise NoDownload("RULZ_NO_DOWNLOAD the weights are not downloaded and this app never downloads them")
+    raise NoDownload("RULZ_NO_DOWNLOAD the LPIPS weights are not in the torch cache and downloading them is not allowed")
 
 
 def short(text: str, n: int = 160) -> str:
@@ -62,8 +65,9 @@ def main() -> None:
     # Strips run in a pool with one torch thread each; LPIPS (whole image) gets the normal thread count back.
     torch.set_num_threads(1)
 
-    # Never download anything: this replaces the downloader before LPIPS is made.
-    torch.hub.download_url_to_file = no_download
+    # Without the app's own LPIPS install nothing is downloaded: this replaces the downloader before LPIPS is made.
+    if job.get("allowDownload") is not True:
+        torch.hub.download_url_to_file = no_download
     lp, why = make_lpips()
     absent = None
     if lp is None:

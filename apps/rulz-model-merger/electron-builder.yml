@@ -18,6 +18,13 @@ extraResources:
       - '!**/*.pyc'
   - from: engine/MQO_VERSION.json
     to: engine/MQO_VERSION.json
+  # winhost.py (job object, kill on close) and ctrlc.py: run by the venv's Python, so they stay plain files.
+  - from: engine/win
+    to: engine/win
+    filter:
+      - '**/*'
+      - '!**/__pycache__/**'
+      - '!**/*.pyc'
 win:
   icon: build/icon.ico
   target:

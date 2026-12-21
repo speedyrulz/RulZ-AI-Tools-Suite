@@ -6,7 +6,7 @@
 // The queue is never cleared and models are never freed.
 import { EventEmitter } from 'node:events'
 import { writeFile } from 'node:fs/promises'
-import { posix } from 'node:path'
+import { win32 } from 'node:path'
 import type { OwnServerSettings, ServerCapabilities } from '@shared/types'
 import type {
   MergeCheck,
@@ -21,7 +21,6 @@ import type {
 } from '@shared/merge'
 import type { ComfyEventHandlers, HistoryEntry } from '../comfy/client'
 import { parseCapabilities } from '../comfy/parse'
-import type { WslRunner } from '../server/wsl'
 import { BusyError, TargetError } from '../queue/busy'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { buildMergeGraph, completeBlocks, validateRecipe, type BuiltGraph } from './graph'
@@ -31,12 +30,33 @@ import {
   listOutputCandidates,
   moveNoOverwrite,
   resolveModelsDir,
+  sidecarKeptNote,
   sourcePath,
   subfolderOf,
-  toUncPath,
   type ModelKind,
+  type MoveResult,
   type OutputCandidate
-} from './wslFiles'
+} from './modelFiles'
+
+/** The file work of the runner, on Windows paths (modelFiles.ts). Replaced by fakes in tests. */
+export interface MergeFiles {
+  resolveModelsDir(s: OwnServerSettings): Promise<string>
+  freeMemoryBytes(): Promise<number | null>
+  listOutputCandidates(outputDirAbs: string, subfolder: string, stem: string): Promise<OutputCandidate[]>
+  moveNoOverwrite(fromAbs: string, toDirAbs: string): Promise<MoveResult>
+}
+
+const DEFAULT_FILES: MergeFiles = {
+  resolveModelsDir,
+  freeMemoryBytes,
+  listOutputCandidates,
+  moveNoOverwrite: (from, toDir) => moveNoOverwrite(from, toDir)
+}
+
+/** The own server's record as the runner needs it: the absolute base folder it was started with. */
+export interface MergeOwnRecord {
+  baseDir: string
+}
 
 /** The part of ComfyClient the runner uses. */
 export interface MergeClient {
@@ -59,10 +79,9 @@ export interface MergeConnection {
 
 export interface MergeRunnerDeps {
   client: (url: string) => MergeClient
-  wsl: WslRunner
   getConnection: () => Promise<MergeConnection>
-  /** The running own server's launch record (frozen distro and absolute base directory), or null. */
-  getOwnRecord: () => { distro: string; baseDir: string } | null
+  /** The running own server's launch record (its absolute base folder), or null. */
+  getOwnRecord: () => MergeOwnRecord | null
   ownSettings: () => OwnServerSettings
   /** Subscribes to the own server's log text; returns the unsubscribe function. Used to find LoRA weights ComfyUI skipped. */
   onServerLog?: (listener: (text: string) => void) => () => void
@@ -70,7 +89,7 @@ export interface MergeRunnerDeps {
   now?: () => number
   newId?: () => string
   /** Test hooks. */
-  toUnc?: (distro: string, absWslPath: string) => string
+  files?: Partial<MergeFiles>
   writeText?: (path: string, text: string) => Promise<void>
   pollMs?: number
   /** Wait between looks for the saved file after success. Default 500 ms, 6 looks. */
@@ -102,7 +121,7 @@ interface Ctx {
   ws: { close(): void } | null
   timer: ReturnType<typeof setInterval> | null
   graph: BuiltGraph
-  record: { distro: string; baseDir: string } | null
+  record: MergeOwnRecord | null
   stem: string
   subfolder: string
   before: Set<string>
@@ -148,8 +167,11 @@ export class MergeRunner extends EventEmitter {
   private newId(): string {
     return (this.d.newId ?? (() => `merge-${this.now()}-${++this.seq}`))()
   }
-  private unc(distro: string, p: string): string {
-    return (this.d.toUnc ?? toUncPath)(distro, p)
+  private get files(): MergeFiles {
+    return { ...DEFAULT_FILES, ...this.d.files }
+  }
+  private outputDir(record: MergeOwnRecord): string {
+    return win32.join(record.baseDir, 'output')
   }
 
   /** Forget the cached node lists, for example after the app's own server was restarted (it may have other nodes now). */
@@ -188,18 +210,18 @@ export class MergeRunner extends EventEmitter {
     return c
   }
 
-  private async readSource(modelsAbs: string, distro: string, kind: ModelKind, name: string): Promise<{ info: ModelFileInfo; header: SafetensorsHeader | null }> {
+  private async readSource(modelsAbs: string, kind: ModelKind, name: string): Promise<{ info: ModelFileInfo; header: SafetensorsHeader | null }> {
     try {
-      const header = await readSafetensorsHeader(this.unc(distro, sourcePath(modelsAbs, kind, name)))
+      const header = await readSafetensorsHeader(sourcePath(modelsAbs, kind, name))
       return { info: describeModelFile(name, header), header }
     } catch (e) {
       return { info: describeModelFile(name, null, (e as Error).message), header: null }
     }
   }
 
-  private async readLora(modelsAbs: string, distro: string, name: string, aHeader: SafetensorsHeader | null): Promise<{ info: LoraFileInfo; header: SafetensorsHeader | null }> {
+  private async readLora(modelsAbs: string, name: string, aHeader: SafetensorsHeader | null): Promise<{ info: LoraFileInfo; header: SafetensorsHeader | null }> {
     try {
-      const header = await readSafetensorsHeader(this.unc(distro, sourcePath(modelsAbs, 'lora', name)))
+      const header = await readSafetensorsHeader(sourcePath(modelsAbs, 'lora', name))
       return { info: describeLoraFile(name, header, aHeader, null), header }
     } catch (e) {
       return { info: describeLoraFile(name, null, null, (e as Error).message), header: null }
@@ -223,14 +245,14 @@ export class MergeRunner extends EventEmitter {
     let ramFreeBytes: number | null = null
     let loras: LoraFileInfo[]
     if (record) {
-      const modelsAbs = await resolveModelsDir(this.d.wsl, record.distro, this.d.ownSettings())
+      const modelsAbs = await this.files.resolveModelsDir(this.d.ownSettings())
       const [read, ram] = await Promise.all([
-        Promise.all(names.map(async ([n, k]) => (n ? ([k, await this.readSource(modelsAbs, record.distro, req.kind, n)] as const) : null))),
-        freeMemoryBytes(this.d.wsl, record.distro)
+        Promise.all(names.map(async ([n, k]) => (n ? ([k, await this.readSource(modelsAbs, req.kind, n)] as const) : null))),
+        this.files.freeMemoryBytes()
       ])
       for (const r of read) if (r) sides[r[0]] = r[1]
       ramFreeBytes = ram
-      loras = (await Promise.all(loraNames.map((n) => this.readLora(modelsAbs, record.distro, n, sides.a?.header ?? null)))).map((r) => r.info)
+      loras = (await Promise.all(loraNames.map((n) => this.readLora(modelsAbs, n, sides.a?.header ?? null)))).map((r) => r.info)
     } else {
       for (const [n, k] of names) if (n) sides[k] = { info: describeModelFile(n, null, URL_MODE_MESSAGE), header: null }
       loras = loraNames.map((n) => describeLoraFile(n, null, null, URL_MODE_MESSAGE))
@@ -305,7 +327,7 @@ export class MergeRunner extends EventEmitter {
     const sides: Record<'a' | 'b' | 'c', { info: ModelFileInfo; header: SafetensorsHeader | null } | null> = { a: null, b: null, c: null }
     const before = new Set<string>()
     if (record) {
-      const modelsAbs = await resolveModelsDir(this.d.wsl, record.distro, this.d.ownSettings())
+      const modelsAbs = await this.files.resolveModelsDir(this.d.ownSettings())
       const names: Array<[string | null, 'a' | 'b' | 'c']> = [
         [recipe.a, 'a'],
         [recipe.mode === 'bake' ? null : recipe.b, 'b'],
@@ -314,20 +336,20 @@ export class MergeRunner extends EventEmitter {
       await Promise.all(
         names.map(async ([n, k]) => {
           if (!n) return
-          const r = await this.readSource(modelsAbs, record.distro, recipe.kind, n)
+          const r = await this.readSource(modelsAbs, recipe.kind, n)
           sides[k] = r
           if (r.header) hashes[k] = r.header.headerSha256
           if (k === 'a') aHeader = r.header
         })
       )
-      const loraReads = await Promise.all(loraList.map((l) => this.readLora(modelsAbs, record.distro, l.name, aHeader)))
+      const loraReads = await Promise.all(loraList.map((l) => this.readLora(modelsAbs, l.name, aHeader)))
       loraInfos = loraReads.map((r) => r.info)
       loraReads.forEach((r, i) => {
         if (r.header) hashes.loras[i] = r.header.headerSha256
       })
       const check = checkMerge({ kind: recipe.kind, mode: recipe.mode, a: sides.a, b: sides.b, c: sides.c, objectInfo, ramFreeBytes: null, loras: loraInfos })
       if (check.problems.length) throw new Error(check.problems.join(' '))
-      for (const c of await listOutputCandidates(this.d.wsl, record.distro, `${record.baseDir}/output`, subfolder, stem)) before.add(c.name)
+      for (const c of await this.files.listOutputCandidates(this.outputDir(record), subfolder, stem)) before.add(c.name)
     }
 
     const recipeRecord: RecipeRecord = {
@@ -515,7 +537,7 @@ export class MergeRunner extends EventEmitter {
       try {
         // Exclusive create: an existing file (or a symlink in its place) is never truncated or followed.
         const write = this.d.writeText ?? ((p: string, t: string) => writeFile(p, t, { encoding: 'utf8', flag: 'wx' }))
-        await write(this.unc(ctx.record.distro, side), `${JSON.stringify(ctx.recipeRecord, null, 2)}\n`)
+        await write(side, `${JSON.stringify(ctx.recipeRecord, null, 2)}\n`)
         output.sidecarPath = side
       } catch (e) {
         output.sidecarPath = null
@@ -539,14 +561,14 @@ export class MergeRunner extends EventEmitter {
   /** Newest first; the first new file whose header carries this job's recipe record. */
   private async findNewOutput(
     ctx: Ctx,
-    record: { distro: string; baseDir: string }
+    record: MergeOwnRecord
   ): Promise<{ file: OutputCandidate; header: SafetensorsHeader } | null> {
     for (let i = 0; i < 6; i++) {
-      const all = await listOutputCandidates(this.d.wsl, record.distro, `${record.baseDir}/output`, ctx.subfolder, ctx.stem)
+      const all = await this.files.listOutputCandidates(this.outputDir(record), ctx.subfolder, ctx.stem)
       const fresh = all.filter((c) => !ctx.before.has(c.name)).sort((x, y) => y.mtime - x.mtime || (y.name > x.name ? 1 : -1))
       for (const file of fresh) {
         try {
-          const header = await readSafetensorsHeader(this.unc(record.distro, file.path))
+          const header = await readSafetensorsHeader(file.path)
           const parsed = JSON.parse(header.metadata.modelmerger_recipe ?? 'null') as { jobId?: unknown } | null
           if (parsed && parsed.jobId === ctx.job.id) return { file, header }
         } catch {
@@ -679,11 +701,15 @@ export class MergeRunner extends EventEmitter {
     if (this.moving.has(id)) throw new Error('This file is being moved already.')
     this.moving.add(id)
     try {
-      const modelsAbs = await resolveModelsDir(this.d.wsl, ctx.record.distro, this.d.ownSettings())
-      const dir = posix.join(modelsAbs, subfolderOf(job.recipe.kind), 'merged')
-      const r = await moveNoOverwrite(this.d.wsl, ctx.record.distro, out.wslPath, dir)
+      const modelsAbs = await this.files.resolveModelsDir(this.d.ownSettings())
+      const dir = win32.join(modelsAbs, subfolderOf(job.recipe.kind), 'merged')
+      const r = await this.files.moveNoOverwrite(out.wslPath, dir)
       out.movedTo = r.path
       if (r.sidecar) out.sidecarPath = r.sidecar
+      if (r.sourceKept && out.verify) out.verify.message += ` ${r.sourceKept}`
+      if (r.leftover && out.verify) out.verify.message += ` ${r.leftover}`
+      const sideNote = sidecarKeptNote(r)
+      if (sideNote && out.verify) out.verify.message += ` ${sideNote}`
       this.emitJob(ctx)
       return structuredClone(job)
     } finally {

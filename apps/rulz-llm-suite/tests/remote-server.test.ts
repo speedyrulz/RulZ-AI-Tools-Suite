@@ -191,6 +191,22 @@ describe('starting a NInfer model', () => {
     handle.detachSync()
   })
 
+  it('checks the weights NInfer puts on the first GPU against its free memory: refused on an attached instance, a warning on an app rental', async () => {
+    // 24000 MiB with 5000 used leaves 18.6 GiB; Qwen4 needs 20.2 GiB of weights + 512 MiB.
+    const attached = nharness()
+    attached.info.value = rental({ origin: 'attached' })
+    attached.reply.check = { code: 0, stdout: checkOut({ complete: [[Q.file, Q.sizeBytes]], used: 5000 }) }
+    await expect(createRemoteLauncher(attached.deps).start(7, attached.launch)).rejects.toThrow(/NInfer needs about 20\.7 GiB of GPU memory for the weights alone and GPU 0 of rulz-llm-ab12 has 18\.6 GiB free/)
+    expect(count(attached, 'start')).toBe(0)
+
+    const app = nharness()
+    app.reply.check = { code: 0, stdout: checkOut({ complete: [[Q.file, Q.sizeBytes]], used: 5000 }) }
+    const handle = await createRemoteLauncher(app.deps).start(7, app.launch)
+    expect(app.notes.filter((n) => n.startsWith('Warning: NInfer needs'))).toHaveLength(1)
+    expect(count(app, 'start')).toBe(1)
+    handle.detachSync()
+  })
+
   it('needs the NInfer engine on the instance, whatever llama.cpp build the rental has', async () => {
     const h = nharness()
     h.reply.check = { code: 0, stdout: checkOut({ engine: false, complete: [[Q.file, Q.sizeBytes]] }) }

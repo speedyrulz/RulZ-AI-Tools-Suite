@@ -1,62 +1,40 @@
-// WSL helpers for LoRA merges: list the LoRA files of the models folder and make a staging folder.
-// Scripts are built by pure functions (testable), quote every path with shellQuote and use LF only.
-import { shellQuote, type WslRunner } from '../server/wsl'
+// Windows helpers for LoRA merges: list the LoRA files of the models folder and make a staging folder.
+import { promises as fs } from 'node:fs'
+import { win32 } from 'node:path'
+import { expandHome } from '../win/paths'
+import { walkFiles } from '../win/walk'
 
-/** Lists `<models>/loras/**.safetensors` (symlinks followed); one line per file: `RULZ_LORA|<relative path>`. */
-export function buildListLorasScript(modelsAbs: string): string {
-  const dir = `${modelsAbs.replace(/\/+$/, '')}/loras`
-  return [
-    `cd ${shellQuote(dir)} 2>/dev/null || exit 0`,
-    'find -L . -type f -name "*.safetensors" -print0 2>/dev/null | while IFS= read -r -d "" f; do',
-    '  case "$f" in *[[:cntrl:]]*) continue;; esac',
-    '  echo "RULZ_LORA|${f#./}"',
-    'done',
-    'true',
-    ''
-  ].join('\n')
-}
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/
 
-/** Relative names with "/" separators, sorted; names with a line break or a "." / ".." part are skipped. */
-export function parseListLoras(stdout: string): string[] {
+/** The ending ComfyUI lists a LoRA by (it compares in lower case, and Windows names do not care about case). */
+const LORA_EXT = '.safetensors'
+
+/**
+ * Lists `<models>\loras\**.safetensors` (junctions and links followed, a link back up skipped); names are relative to
+ * the loras folder with "/" separators, sorted. Names with a control character, or an empty or "." / ".." part, are
+ * skipped. A missing loras folder gives [].
+ */
+export async function listLoras(modelsAbs: string): Promise<string[]> {
+  const dir = win32.join(modelsAbs, 'loras')
+  const files = await walkFiles(dir, { include: (_rel, name) => name.toLowerCase().endsWith(LORA_EXT) && name.length > LORA_EXT.length })
   const out = new Set<string>()
-  for (const raw of stdout.split('\n')) {
-    const line = raw.replace(/\r$/, '')
-    if (!line.startsWith('RULZ_LORA|')) continue
-    const name = line.slice('RULZ_LORA|'.length)
-    if (!name || name.includes('\r') || !name.endsWith('.safetensors')) continue
+  for (const f of files) {
+    const name = f.rel.split('\\').join('/')
+    if (CONTROL.test(name)) continue
     if (name.split('/').some((p) => p === '' || p === '.' || p === '..')) continue
     out.add(name)
   }
   return [...out].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true }) || (a < b ? -1 : a > b ? 1 : 0))
 }
 
-export async function listLoras(wsl: WslRunner, distro: string, modelsAbs: string): Promise<string[]> {
-  const r = await wsl.run(distro, buildListLorasScript(modelsAbs), { timeoutMs: 30000 })
-  if (r.code !== 0) throw new Error(`Could not list the LoRA folder: ${r.stderr.trim() || 'WSL did not answer'}`)
-  return parseListLoras(r.stdout)
-}
-
-/** A leading `~` is left to bash; the rest is quoted. Makes `<baseDir>/lora-merge` and prints its absolute path. */
-export function buildStagingScript(baseDir: string): string {
-  const b = baseDir.trim().replace(/\/+$/, '')
-  let target: string
-  if (b === '~') target = '"$HOME"/lora-merge'
-  else if (b.startsWith('~/')) target = `"$HOME"/${shellQuote(b.slice(2))}/lora-merge`
-  else target = `${shellQuote(b)}/lora-merge`
-  return [
-    `DIR=${target}`,
-    'mkdir -p -- "$DIR" || { echo "RULZ_ERR=Could not create the staging folder."; exit 3; }',
-    'cd -- "$DIR" && echo "RULZ_STAGING=$(pwd -P)"',
-    'true',
-    ''
-  ].join('\n')
-}
-
-export async function resolveStagingDir(wsl: WslRunner, distro: string, baseDir: string): Promise<string> {
-  const r = await wsl.run(distro, buildStagingScript(baseDir), { timeoutMs: 15000 })
-  const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
-  if (err) throw new Error(err[1])
-  const m = /RULZ_STAGING=(\/[^\r\n]*)/.exec(r.stdout)
-  if (r.code !== 0 || !m) throw new Error(`The staging folder was not made: ${r.stderr.trim() || 'WSL did not answer'}`)
-  return m[1]
+/** Makes `<baseDir>\lora-merge` (a leading `~` is the home folder) and returns its real path. */
+export async function resolveStagingDir(baseDir: string): Promise<string> {
+  const dir = win32.join(expandHome(baseDir.trim()), 'lora-merge')
+  try {
+    await fs.mkdir(dir, { recursive: true })
+    return await fs.realpath(dir)
+  } catch (e) {
+    throw new Error(`Could not create the staging folder ${dir}: ${(e as Error).message}`)
+  }
 }

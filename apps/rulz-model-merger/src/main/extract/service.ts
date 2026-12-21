@@ -1,11 +1,13 @@
 // "Extract a LoRA": what model B changed from model A, saved as a LoRA. One extract at a time, computed on the CPU by
-// extract_lora.py in WSL (ComfyUI's Python, its own process); a running ComfyUI server is not used or touched.
+// extract_lora.py on Windows (ComfyUI's Python, its own process inside a job object); a running ComfyUI server is not
+// used or touched.
 //
-// Files: the script and its job file are written into a private folder `<baseDir>/lora-merge/<jobId>/` inside WSL, where
-// the LoRA is saved too. The finished file and its `.recipe.json` sidecar are moved without overwriting into
-// `<models>/loras/extracted/`. The service only ever deletes its own named files in that folder, then the empty folder.
+// Files: the script and its job file are written into a private folder `<baseDir>\lora-merge\<jobId>\`, where the LoRA
+// is saved too. The finished file and its `.recipe.json` sidecar are moved without overwriting into
+// `<models>\loras\extracted\`. The service only ever deletes its own named files in that folder, then the empty folder.
 import { EventEmitter } from 'node:events'
-import { mkdir, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
+import { win32 } from 'node:path'
 import {
   EXTRACT_SUBFOLDER,
   type ExtractCheck,
@@ -20,23 +22,28 @@ import { resolveStagingDir } from '../loras/files'
 import { BusyError } from '../queue/busy'
 import { sanitizeOutputName } from '../merge/graph'
 import { describeModelFile } from '../merge/inspect'
-import { freeMemoryBytes, MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
+import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sidecarKeptNote, sourcePath } from '../merge/modelFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
-import { runChild, stopChild, type ChildContext, type Proc } from '../proc/childRun'
-import { parseListModels } from '../quant/scripts'
-import type { WslRunner } from '../server/wsl'
+import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
+import { baseDirOf } from '../server/launch'
+import { Leftovers, withNote } from '../win/leftovers'
+import { namePartProblem } from '../win/paths'
+import { rmdirWithRetry } from '../win/retry'
+import { freeMemoryBytes, freeSpaceBytes } from '../win/system'
 import { checkExtract, isExtractRank, RANK_PROBLEM, type ExtractSource } from './check'
 import pythonScript from './extract_lora.py?raw'
-import { buildExtractScript, buildFreeSpaceScript, buildListSourcesScript, parseExtractLine, parseFreeSpace, type ExtractSummary } from './scripts'
+import { listModelNames } from './list'
+import { buildExtractSpec, minKnown, parseExtractLine, type ExtractSummary } from './scripts'
 import { extractFileProblem } from './verify'
 
 const GIB = 1024 ** 3
 
 export interface ExtractServiceDeps {
-  wsl: WslRunner
   settings: () => OwnServerSettings
   appVersion: string
-  /** How long after SIGINT a still running process is killed (default 5 s). */
+  /** The folder with winhost.py and ctrlc.py (engine/win), which start and stop the script. */
+  helpersDir: string
+  /** How long each step of stopping the process waits before the next one: Ctrl+C, closing its job, taskkill (default 5 s). */
   killMs?: number
   /** How long app quit waits for an extract that is being stopped or moved into loras/ (default 60 s). */
   disposeWaitMs?: number
@@ -45,14 +52,24 @@ export interface ExtractServiceDeps {
   /** True while another heavy job (Compare models) runs: an extract does not start then. */
   otherRunning?: () => boolean
   /** Test hooks. */
-  readHeader?: (uncPath: string) => Promise<SafetensorsHeader>
+  readHeader?: (path: string) => Promise<SafetensorsHeader>
   newId?: () => string
   now?: () => number
-  toUnc?: (distro: string, absWslPath: string) => string
-  writeText?: (uncPath: string, text: string) => Promise<void>
-  unlinkFile?: (uncPath: string) => Promise<void>
-  removeDir?: (uncPath: string) => Promise<void>
-  makeDir?: (uncPath: string) => Promise<void>
+  /** Makes the folder for the job files (default: <baseDir>\\lora-merge). */
+  stagingDir?: (baseDir: string) => Promise<string>
+  /** Free bytes of the drive holding a folder. */
+  freeSpace?: (dir: string) => Promise<number | null>
+  /** Free memory in bytes. */
+  freeMemory?: () => number | null
+  moveFile?: typeof moveNoOverwrite
+  /** Starts the program (default: through the process host). */
+  start?: ChildContext['start']
+  writeText?: (path: string, text: string) => Promise<void>
+  unlinkFile?: (path: string) => Promise<void>
+  removeDir?: (path: string) => Promise<void>
+  makeDir?: (path: string) => Promise<void>
+  /** Where notes about leftover files go (default: the console). */
+  log?: (text: string) => void
 }
 
 interface Active {
@@ -75,15 +92,7 @@ interface Prepared {
 /** The process did not answer the stop signals (or was never named), so it is not known whether it ended. */
 class StopUnconfirmedError extends Error {
   constructor() {
-    super('The extract was cancelled, but WSL did not confirm that its process ended. It may go on using the processor and memory for a while; nothing will be saved.')
-  }
-}
-
-const quietly = async (fn: () => Promise<void>): Promise<void> => {
-  try {
-    await fn()
-  } catch {
-    // Already gone: nothing else to do for a file of this job.
+    super('The extract was cancelled, but Windows did not confirm that its process ended. It may go on using the processor and memory for a while; nothing will be saved.')
   }
 }
 
@@ -102,10 +111,6 @@ export class ExtractService extends EventEmitter {
     return (this.d.now ?? Date.now)()
   }
 
-  private unc(distro: string, p: string): string {
-    return (this.d.toUnc ?? toUncPath)(distro, p)
-  }
-
   /** An extract is starting or running. */
   get isBusy(): boolean {
     return this.busy
@@ -117,32 +122,35 @@ export class ExtractService extends EventEmitter {
 
   async models(kind: MergeSourceKind): Promise<string[]> {
     if (kind !== 'checkpoint' && kind !== 'diffusion') throw new Error('Choose checkpoints or diffusion models.')
-    const s = this.d.settings()
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const r = await this.d.wsl.run(s.distro, buildListSourcesScript(modelsAbs, kind), { timeoutMs: 30000 })
-    if (r.code !== 0) throw new Error(`Could not list the models folder: ${r.stderr.trim() || 'WSL did not answer'}`)
-    return parseListModels(r.stdout)
+    const modelsAbs = await resolveModelsDir(this.d.settings())
+    return listModelNames(modelsAbs, kind)
+  }
+
+  /** The smaller free space of the models folder and the folder the job writes to first. */
+  private async diskFree(modelsAbs: string, s: OwnServerSettings): Promise<number | null> {
+    const free = this.d.freeSpace ?? freeSpaceBytes
+    return minKnown(await Promise.all([free(modelsAbs), free(baseDirOf(s))]))
+  }
+
+  private memoryFree(): number | null {
+    const n = (this.d.freeMemory ?? freeMemoryBytes)()
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null
   }
 
   private async prepare(req: ExtractInspectRequest, s: OwnServerSettings): Promise<Prepared> {
     if (req?.kind !== 'checkpoint' && req?.kind !== 'diffusion') throw new Error('Choose checkpoints or diffusion models.')
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+    const modelsAbs = await resolveModelsDir(s)
     const source = async (name: unknown): Promise<ExtractSource | null> => {
       if (typeof name !== 'string' || !name.trim()) return null
       try {
-        const header = await (this.d.readHeader ?? readSafetensorsHeader)(this.unc(s.distro, sourcePath(modelsAbs, req.kind, name)))
+        const header = await (this.d.readHeader ?? readSafetensorsHeader)(sourcePath(modelsAbs, req.kind, name))
         return { info: describeModelFile(name, header), header }
       } catch (e) {
         return { info: describeModelFile(name, null, (e as Error).message), header: null }
       }
     }
-    const [a, b, ramFreeBytes, space] = await Promise.all([
-      source(req.a),
-      source(req.b),
-      freeMemoryBytes(this.d.wsl, s.distro),
-      this.d.wsl.run(s.distro, buildFreeSpaceScript(modelsAbs, s.baseDir), { timeoutMs: 15000 })
-    ])
-    const check = checkExtract({ kind: req.kind, rank: req.rank, a, b, ramFreeBytes, diskFreeBytes: parseFreeSpace(space.stdout) })
+    const [a, b, diskFreeBytes] = await Promise.all([source(req.a), source(req.b), this.diskFree(modelsAbs, s)])
+    const check = checkExtract({ kind: req.kind, rank: req.rank, a, b, ramFreeBytes: this.memoryFree(), diskFreeBytes })
     return { check, modelsAbs, headers: { a: a?.header ?? null, b: b?.header ?? null } }
   }
 
@@ -165,11 +173,14 @@ export class ExtractService extends EventEmitter {
       const { check, modelsAbs, headers } = await this.prepare(raw, s)
       if (check.problems.length) throw new Error(check.problems.join(' '))
       const recipe: ExtractRecipe = { kind: raw.kind, a: raw.a, b: raw.b, rank: raw.rank, outputName: sanitizeOutputName(name) }
-      const staging = await resolveStagingDir(this.d.wsl, s.distro, s.baseDir)
+      // A name such as "con" is a device on Windows, whatever comes after it.
+      const nameProblem = namePartProblem(`${recipe.outputName}.safetensors`)
+      if (nameProblem) throw new Error(`The name "${recipe.outputName}" cannot be used as a file name on Windows: ${nameProblem}.`)
+      const staging = await (this.d.stagingDir ?? resolveStagingDir)(s.baseDir)
       if (this.disposed) throw new Error('The app is closing.')
       const id = (this.d.newId ?? (() => `extract-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
       const job: ExtractJob = { id, recipe, status: 'running', createdAt: this.now(), finishedAt: null, progress: null, error: null, output: null }
-      const a: Active = { job, s, modelsAbs, jobDir: `${staging}/${id}`, proc: null, cancelled: false, finished: Promise.resolve() }
+      const a: Active = { job, s, modelsAbs, jobDir: win32.join(staging, id), proc: null, cancelled: false, finished: Promise.resolve() }
       this.active = a
       this.jobs_.push(job)
       this.emitJob(job)
@@ -204,22 +215,27 @@ export class ExtractService extends EventEmitter {
     const { job, s, jobDir } = a
     const { recipe } = job
     const write = this.d.writeText ?? ((p: string, t: string) => writeFile(p, t, 'utf8'))
-    const scriptPath = `${jobDir}/extract_lora.py`
-    const jobPath = `${jobDir}/job.json`
-    const outPath = `${jobDir}/${recipe.outputName}.safetensors`
+    const scriptPath = win32.join(jobDir, 'extract_lora.py')
+    const jobPath = win32.join(jobDir, 'job.json')
+    const outPath = win32.join(jobDir, `${recipe.outputName}.safetensors`)
     const helpers = [scriptPath, jobPath]
     const results = [`${outPath}.partial`, outPath, `${outPath}.recipe.json`]
     // Only a folder this job made itself is ever written to or cleaned.
     let ownsDir = false
-    const remove = async (paths: string[]): Promise<void> => {
-      if (!ownsDir) return
-      for (const p of paths) await quietly(() => (this.d.unlinkFile ?? unlink)(this.unc(s.distro, p)))
-      await quietly(() => (this.d.removeDir ?? rmdir)(this.unc(s.distro, jobDir)))
+    // Only a file or folder that is already gone is silent; anything else that stays is logged and named in the job's message.
+    const left = new Leftovers(this.d.log)
+    /** Removes these files and then the folder (unless `keepFolder`); returns one sentence naming what could not go, or null. */
+    const remove = async (paths: string[], keepFolder = false): Promise<string | null> => {
+      if (!ownsDir) return null
+      for (const p of paths) await left.attempt(p, () => (this.d.unlinkFile ?? unlink)(p))
+      // A file that stays keeps its folder from going: the file is named, not the folder as well.
+      if (!keepFolder && !left.any) await left.attempt(jobDir, () => (this.d.removeDir ?? ((p: string) => rmdirWithRetry(p)))(jobDir))
+      return left.sentence()
     }
     // Set when the move into loras/ failed: the finished LoRA then stays in the job's folder.
     let keepResult = false
     try {
-      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(this.unc(s.distro, jobDir))
+      await (this.d.makeDir ?? (async (p: string) => void (await mkdir(p))))(jobDir)
       ownsDir = true
       const record: ExtractRecord = {
         app: 'RulZ Model Merger',
@@ -239,35 +255,37 @@ export class ExtractService extends EventEmitter {
         out: outPath,
         metadata: { rulz_model_merger: recordText }
       }
-      // A Windows checkout bundles the script with CRLF.
-      await write(this.unc(s.distro, scriptPath), pythonScript.replace(/\r\n/g, '\n'))
-      await write(this.unc(s.distro, jobPath), `${JSON.stringify(jobFile, null, 2)}\n`)
+      // A Windows checkout bundles the script with CRLF; it is written with LF as the repository has it.
+      await write(scriptPath, pythonScript.replace(/\r\n/g, '\n'))
+      await write(jobPath, `${JSON.stringify(jobFile, null, 2)}\n`)
 
-      const summary = a.cancelled ? null : await this.compute(a, buildExtractScript(s, { jobDir, scriptPath, jobPath, memCapBytes }))
+      const summary = a.cancelled ? null : await this.compute(a, buildExtractSpec(s, { jobDir, scriptPath, jobPath, memCapBytes }))
       if (a.cancelled || !summary) {
-        await remove([...helpers, ...results])
-        this.end(job, 'cancelled', null)
+        this.end(job, 'cancelled', await remove([...helpers, ...results]))
         return
       }
 
       job.status = 'saving'
       job.progress = null
       this.emitJob(job)
-      const header = await (this.d.readHeader ?? readSafetensorsHeader)(this.unc(s.distro, outPath))
+      const header = await (this.d.readHeader ?? readSafetensorsHeader)(outPath)
       const bad = extractFileProblem(header, { rank: recipe.rank, summary, record: recordText })
       if (bad) throw new Error(`The saved LoRA is not complete: ${bad}. It was not kept. Try again.`)
-      await write(this.unc(s.distro, `${outPath}.recipe.json`), `${JSON.stringify(record, null, 2)}\n`)
-      const lorasDir = `${a.modelsAbs.replace(/\/+$/, '')}/loras`
+      await write(`${outPath}.recipe.json`, `${JSON.stringify(record, null, 2)}\n`)
+      const lorasDir = win32.join(a.modelsAbs, 'loras')
       let moved: Awaited<ReturnType<typeof moveNoOverwrite>>
       try {
-        moved = await moveNoOverwrite(this.d.wsl, s.distro, outPath, `${lorasDir}/${EXTRACT_SUBFOLDER}`)
+        moved = await (this.d.moveFile ?? moveNoOverwrite)(outPath, win32.join(lorasDir, EXTRACT_SUBFOLDER))
       } catch (e) {
         keepResult = true
         if (e instanceof MoveUnfinishedError) throw e
         throw new Error(`${(e as Error).message} The extracted LoRA was kept at ${outPath}.`)
       }
-      await remove(helpers)
-      const name = moved.path.startsWith(`${lorasDir}/`) ? moved.path.slice(lorasDir.length + 1) : `${EXTRACT_SUBFOLDER}/${moved.path.split('/').pop()}`
+      // The finished file is in its place; the job's scripts and folder go (a recipe file that stayed behind keeps the folder).
+      const leftNote = await remove(helpers)
+      // The name ComfyUI lists the LoRA by: below the loras folder, with "/" separators.
+      const rel = win32.relative(lorasDir, moved.path)
+      const name = rel && !rel.startsWith('..') && !win32.isAbsolute(rel) ? rel.split('\\').join('/') : `${EXTRACT_SUBFOLDER}/${win32.basename(moved.path)}`
       job.output = {
         wslPath: moved.path,
         loraName: name,
@@ -279,23 +297,29 @@ export class ExtractService extends EventEmitter {
         unmatchedSample: summary.unmatchedSample,
         kept: summary.kept,
         quantized: summary.quantized,
-        verify: { ok: true, message: verifyMessage(summary) },
+        verify: { ok: true, message: [verifyMessage(summary), moved.sourceKept, moved.leftover, sidecarKeptNote(moved), leftNote].filter(Boolean).join(' ') },
         sidecarPath: moved.sidecar
       }
       this.end(job, 'done', null)
     } catch (e) {
-      await remove(keepResult ? helpers : [...helpers, ...results])
-      if (a.cancelled && !(e instanceof StopUnconfirmedError)) this.end(job, 'cancelled', null)
-      else this.end(job, 'error', (e as Error).message || 'The extract failed.')
+      if (e instanceof StopUnconfirmedError) {
+        // The process may still be running and holding these files: nothing is deleted.
+        this.end(job, 'error', withNote(e.message, ownsDir ? `The job files were kept in ${jobDir} because the process may still be running. Delete that folder by hand once it has ended.` : null))
+        return
+      }
+      // After a failed move the finished LoRA stays in the job's folder, so the folder stays too.
+      const note = await remove(keepResult ? helpers : [...helpers, ...results], keepResult)
+      if (a.cancelled) this.end(job, 'cancelled', note)
+      else this.end(job, 'error', withNote((e as Error).message || 'The extract failed.', note))
     }
   }
 
-  private ctx(a: Active): ChildContext {
-    return { wsl: this.d.wsl, distro: a.s.distro, killMs: this.d.killMs ?? 5000 }
+  private ctx(): ChildContext {
+    return { helpersDir: this.d.helpersDir, killMs: this.d.killMs ?? 5000, start: this.d.start }
   }
 
   /** Runs the Python process to its end. Resolves with its result, or null when it was cancelled. */
-  private async compute(a: Active, script: string): Promise<ExtractSummary | null> {
+  private async compute(a: Active, spec: ChildSpec): Promise<ExtractSummary | null> {
     const { job } = a
     let error: string | null = null
     let result: { summary: ExtractSummary | null } | null = null
@@ -313,21 +337,21 @@ export class ExtractService extends EventEmitter {
         }
       }
     }
-    const { code, lost, lastErrLine } = await runChild(a, this.ctx(a), script, onOut)
+    const { code, lost, lastErrLine } = await runChild(a, this.ctx(), spec, onOut)
     if (lost) throw new StopUnconfirmedError()
     if (a.cancelled) return null
     if (error) throw new Error(error)
     const summary = (result as { summary: ExtractSummary | null } | null)?.summary
     if (code === 0 && summary) return summary
-    // Killed by the memory limit: wsl.exe reports the signal itself (9, measured), a shell in between 128 + 9.
-    if (code === 9 || code === 137) throw new Error('The extract was stopped because it ran out of memory. Close other programs or use a lower rank.')
+    // The memory limit of the job (or Windows itself) ended it: an exit code of the system, or Python's own last words.
+    if (ranOutOfMemory(code, lastErrLine)) throw new Error('The extract was stopped because it ran out of memory. Close other programs or use a lower rank.')
     if (code === 0) throw new Error('The extract ended without a result. Nothing was saved.')
     throw new Error(`The extract stopped unexpectedly${code === null ? '' : ` (code ${code})`}${lastErrLine ? `: ${lastErrLine.slice(0, 300)}` : '.'}`)
   }
 
-  /** SIGINT to this job's process, SIGKILL when it is still there after killMs; then stop waiting for it. */
+  /** Ctrl+C to this job's process, then closing its job and taskkill when it is still there; then stop waiting for it. */
   private stop(a: Active): Promise<void> {
-    return stopChild(a, this.ctx(a))
+    return stopChild(a, this.ctx())
   }
 
   async cancel(id: string): Promise<ExtractJob> {

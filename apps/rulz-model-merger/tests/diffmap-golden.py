@@ -1,6 +1,6 @@
-"""Golden test of src/main/diffmap/diff_models.py on small tensors. Run by hand in WSL with the ComfyUI Python (CPU only,
+"""Golden test of src/main/diffmap/diff_models.py on small tensors. Run by hand on Windows with the ComfyUI Python (CPU only,
 loads no model file):
-    PYTHONDONTWRITEBYTECODE=1 <ComfyUI>/venv/bin/python tests/diffmap-golden.py <ComfyUI folder>
+    set CUDA_VISIBLE_DEVICES=-1 & set PYTHONDONTWRITEBYTECODE=1 & <ComfyUI>/venv/Scripts/python.exe tests/diffmap-golden.py <ComfyUI folder>
 """
 import importlib.util
 import math

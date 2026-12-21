@@ -1,86 +1,93 @@
-import { describe, expect, it } from 'vitest'
-import { buildListLorasScript, buildStagingScript, listLoras, parseListLoras, resolveStagingDir } from '../src/main/loras/files'
-import type { WslRunner } from '../src/main/server/wsl'
+// loras/files.ts on a real temp folder: the LoRA listing (with junctions and loops) and the staging folder.
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { listLoras, resolveStagingDir } from '../src/main/loras/files'
+import { makeLoraEnv, type LoraEnv } from './lora-env'
 
-describe('buildListLorasScript', () => {
-  it('quotes the folder and follows symlinks', () => {
-    const s = buildListLorasScript("/home/je ff/Comfy'UI/models/")
-    expect(s).toContain("cd '/home/je ff/Comfy'\\''UI/models/loras'")
-    expect(s).toContain('find -L .')
-    expect(s).not.toContain('\r')
-  })
+let env: LoraEnv
+beforeEach(() => {
+  env = makeLoraEnv()
 })
+afterEach(() => env.cleanup())
 
-describe('parseListLoras', () => {
-  it('keeps names with spaces and sub-folders, sorts, drops duplicates and bad names', () => {
-    const out = [
-      'RULZ_LORA|zeta.safetensors',
-      'RULZ_LORA|Alpha Beta.safetensors',
-      'RULZ_LORA|sub/dir/b.safetensors',
-      'RULZ_LORA|zeta.safetensors',
-      'RULZ_LORA|../evil.safetensors',
-      'RULZ_LORA|a/./b.safetensors',
-      'RULZ_LORA|',
-      'noise line',
-      'RULZ_LORA|with\rcr.safetensors'
-    ].join('\r\n')
-    expect(parseListLoras(out)).toEqual(['Alpha Beta.safetensors', 'sub/dir/b.safetensors', 'zeta.safetensors'])
-  })
-
-  it('skips lines that are not .safetensors names', () => {
-    expect(parseListLoras('RULZ_LORA|a\nRULZ_LORA|b.safetensors')).toEqual(['b.safetensors'])
-  })
-  it('the script reads NUL-separated names and skips control characters', () => {
-    const s = buildListLorasScript('/m')
-    expect(s).toContain('-print0')
-    expect(s).toContain('[[:cntrl:]]')
-  })
-})
-
-describe('buildStagingScript', () => {
-  it('lets bash expand a leading ~ and quotes the rest', () => {
-    const s = buildStagingScript('~/.rulz model merger/comfy')
-    expect(s).toContain(`DIR="$HOME"/'.rulz model merger/comfy'/lora-merge`)
-    expect(s).toContain('mkdir -p')
-  })
-  it('handles plain ~, absolute paths with quotes and trailing slashes', () => {
-    expect(buildStagingScript('~')).toContain('DIR="$HOME"/lora-merge')
-    expect(buildStagingScript("/data/it's/")).toContain("DIR='/data/it'\\''s'/lora-merge")
-  })
-})
-
-function fakeWsl(reply: { code: number | null; stdout: string; stderr?: string }): WslRunner & { scripts: string[] } {
-  const scripts: string[] = []
-  return {
-    scripts,
-    run: async (_d, script) => {
-      scripts.push(script)
-      return { code: reply.code, stdout: reply.stdout, stderr: reply.stderr ?? '' }
-    },
-    spawn: () => {
-      throw new Error('no spawn')
-    }
-  }
+function file(p: string): string {
+  mkdirSync(join(p, '..'), { recursive: true })
+  writeFileSync(p, 'x')
+  return p
 }
 
-describe('runners', () => {
-  it('listLoras parses the output and fails with the WSL message', async () => {
-    expect(await listLoras(fakeWsl({ code: 0, stdout: 'RULZ_LORA|b.safetensors\nRULZ_LORA|a.safetensors\n' }), 'U', '/m')).toEqual([
-      'a.safetensors',
-      'b.safetensors'
-    ])
-    await expect(listLoras(fakeWsl({ code: 1, stdout: '', stderr: 'boom' }), 'U', '/m')).rejects.toThrow('boom')
+describe('listLoras', () => {
+  it('lists .safetensors files with "/" separators, sorted, with spaces and sub-folders', async () => {
+    file(join(env.loras, 'zeta.safetensors'))
+    file(join(env.loras, 'Alpha Beta.safetensors'))
+    file(join(env.loras, 'sub', 'dir', 'b.safetensors'))
+    file(join(env.loras, 'sub', 'notes.txt'))
+    file(join(env.loras, 'sub', 'a.safetensors.recipe.json'))
+    file(join(env.loras, 'model.ckpt'))
+    expect(await listLoras(env.models)).toEqual(['Alpha Beta.safetensors', 'sub/dir/b.safetensors', 'zeta.safetensors'])
   })
 
-  it('resolveStagingDir returns the printed absolute path', async () => {
-    const w = fakeWsl({ code: 0, stdout: 'RULZ_STAGING=/home/jeff/.rulz/comfy/lora-merge\n' })
-    expect(await resolveStagingDir(w, 'U', '~/.rulz/comfy')).toBe('/home/jeff/.rulz/comfy/lora-merge')
+  it('counts the ending in any letter case (Windows names do not care, and ComfyUI compares in lower case)', async () => {
+    file(join(env.loras, 'Big.SafeTensors'))
+    expect(await listLoras(env.models)).toEqual(['Big.SafeTensors'])
   })
 
-  it('resolveStagingDir surfaces script errors and a missing path', async () => {
-    await expect(resolveStagingDir(fakeWsl({ code: 3, stdout: 'RULZ_ERR=Could not create the staging folder.\n' }), 'U', '/x')).rejects.toThrow(
-      'Could not create the staging folder.'
-    )
-    await expect(resolveStagingDir(fakeWsl({ code: 0, stdout: '' }), 'U', '/x')).rejects.toThrow('not made')
+  it('skips a folder that only looks like a file, and a file that is only the ending', async () => {
+    mkdirSync(join(env.loras, 'folder.safetensors'))
+    file(join(env.loras, '.safetensors'))
+    expect(await listLoras(env.models)).toEqual([])
+  })
+
+  it('gives [] when the loras folder is missing', async () => {
+    expect(await listLoras(join(env.dir, 'nowhere'))).toEqual([])
+  })
+
+  it('follows a junction to another folder and lists its files under the junction name', async () => {
+    const other = join(env.dir, 'elsewhere')
+    file(join(other, 'style', 'x.safetensors'))
+    symlinkSync(other, join(env.loras, 'linked'), 'junction')
+    file(join(env.loras, 'a.safetensors'))
+    expect(await listLoras(env.models)).toEqual(['a.safetensors', 'linked/style/x.safetensors'])
+  })
+
+  it('ends when a junction points back up (a loop) and lists every file once', async () => {
+    file(join(env.loras, 'a.safetensors'))
+    file(join(env.loras, 'sub', 'b.safetensors'))
+    symlinkSync(env.loras, join(env.loras, 'sub', 'back'), 'junction')
+    symlinkSync(env.models, join(env.loras, 'up'), 'junction')
+    const names = await listLoras(env.models)
+    expect(names).toEqual(['a.safetensors', 'sub/b.safetensors'])
+  })
+
+  it('works when the loras folder itself is a junction', async () => {
+    const other = join(env.dir, 'real-loras')
+    file(join(other, 'one.safetensors'))
+    const models = join(env.dir, 'models2')
+    mkdirSync(models)
+    symlinkSync(other, join(models, 'loras'), 'junction')
+    expect(await listLoras(models)).toEqual(['one.safetensors'])
+  })
+})
+
+describe('resolveStagingDir', () => {
+  it('makes <base>\\lora-merge and returns its real path', async () => {
+    const got = await resolveStagingDir(env.base)
+    expect(got).toBe(env.staging)
+    expect(existsSync(got)).toBe(true)
+    // asked again, it is the same folder and nothing breaks
+    expect(await resolveStagingDir(env.base + '\\')).toBe(env.staging)
+  })
+
+  it('makes missing parent folders and resolves a junction', async () => {
+    const real = join(env.dir, 'real-base')
+    mkdirSync(real)
+    symlinkSync(real, join(env.dir, 'base-link'), 'junction')
+    expect((await resolveStagingDir(join(env.dir, 'base-link', 'deeper'))).toLowerCase()).toBe(join(real, 'deeper', 'lora-merge').toLowerCase())
+  })
+
+  it('says so when the folder cannot be made', async () => {
+    file(join(env.dir, 'a-file'))
+    await expect(resolveStagingDir(join(env.dir, 'a-file'))).rejects.toThrow(/Could not create the staging folder/)
   })
 })

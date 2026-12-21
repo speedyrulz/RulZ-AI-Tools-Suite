@@ -212,7 +212,7 @@ function scratch(): string {
 afterEach(() => {
   fsState.failWrite = false
   cp.children.length = 0
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 describe('B1 multi-byte characters split across pipe chunks', () => {

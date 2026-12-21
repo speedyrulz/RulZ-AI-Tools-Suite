@@ -12,7 +12,7 @@ function post(m: LoraWorkerMessage | RankTableWorkerMessage): void {
 async function runTable(req: RankTableWorkerRequest): Promise<void> {
   const inputs: Array<{ name: string; header: Awaited<ReturnType<typeof readSafetensorsFile>>['header']; data: Buffer; weight: number }> = []
   for (const i of req.inputs) {
-    const f = await readSafetensorsFile(i.uncPath)
+    const f = await readSafetensorsFile(i.path)
     inputs.push({ name: i.name, header: f.header, data: f.data, weight: i.weight })
   }
   const table = await computeRankTable(inputs, req.rank, { onProgress: (done, total) => post({ type: 'progress', done, total }) })
@@ -22,7 +22,7 @@ async function runTable(req: RankTableWorkerRequest): Promise<void> {
 async function run(req: LoraWorkerRequest): Promise<void> {
   const inputs: Array<{ name: string; header: Awaited<ReturnType<typeof readSafetensorsFile>>['header']; data: Buffer; weight: number }> = []
   for (const i of req.inputs) {
-    const f = await readSafetensorsFile(i.uncPath)
+    const f = await readSafetensorsFile(i.path)
     inputs.push({ name: i.name, header: f.header, data: f.data, weight: i.weight })
   }
   const merged = await mergeLoras(inputs, req.recipe, {
@@ -30,8 +30,8 @@ async function run(req: LoraWorkerRequest): Promise<void> {
     inputHeaderSha256: req.inputHeaderSha256,
     onProgress: (done, total) => post({ type: 'progress', done, total })
   })
-  const written = await writeSafetensors(req.outUncPath, merged.tensors, merged.metadata)
-  const back = await readSafetensorsFile(req.outUncPath)
+  const written = await writeSafetensors(req.outPath, merged.tensors, merged.metadata)
+  const back = await readSafetensorsFile(req.outPath)
   const verify = verifyMergedLora({ header: back.header, data: back.data }, inputs.map((i) => ({ header: i.header, data: i.data, weight: i.weight })), req.recipe)
   post({
     type: 'done',
