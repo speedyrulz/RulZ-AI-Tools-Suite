@@ -72,6 +72,7 @@ function useEnsureVisible(
   const last = useRef<string | null>(null)
   useLayoutEffect(() => {
     const el = ref.current
+    if (focus === null) last.current = null
     if (!el || focus === null || index < 0 || last.current === focus) return
     last.current = focus
     const p = place(index)
@@ -85,10 +86,30 @@ function modsOf(e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): {
   return { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey }
 }
 
+/** A press on the list's own scrollbar: it must not touch the selection. */
+function onScrollbar(e: MouseEvent): boolean {
+  const el = e.currentTarget as HTMLElement
+  if (e.target !== el) return false
+  const r = el.getBoundingClientRect()
+  const scale = r.width / el.offsetWidth || 1 // the page size
+  return (e.clientX - r.left) / scale >= el.clientLeft + el.clientWidth || (e.clientY - r.top) / scale >= el.clientTop + el.clientHeight
+}
+
+/** The items to draw: those in view, and the one being renamed, whose field must not go away when it is scrolled out. */
+function drawn(win: { start: number; end: number }, s: FMState): number[] {
+  const out: number[] = []
+  for (let i = win.start; i < win.end; i++) out.push(i)
+  const at = s.renaming ? s.keys.indexOf(s.renaming.path) : -1
+  if (at >= 0 && at < win.start) out.unshift(at)
+  else if (at >= win.end) out.push(at)
+  return out
+}
+
 /** The keys that belong to the list itself: moving, selecting, typing a name's first letters, the menu key. */
 function useListKeys(store: FileManagerStore, cols: number, pageItems: number): (e: KeyboardEvent<HTMLDivElement>) => void {
   return (e) => {
-    if (e.target !== e.currentTarget) return
+    // with Alt the arrows are Back, Forward and Up: the window's keys
+    if (e.target !== e.currentTarget || e.altKey) return
     if (NAV_KEYS.includes(e.key)) {
       e.preventDefault()
       store.moveFocus(e.key as NavKey, { cols, page: pageItems, ...modsOf(e) })
@@ -172,14 +193,14 @@ export function DetailsView({ s, store }: ListProps): React.JSX.Element {
     else store.contextOnEmpty(e.clientX, e.clientY)
   }
   const onMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || onScrollbar(e)) return
     const row = (e.target as HTMLElement).closest<HTMLElement>('[data-path]')
     if (row?.dataset.path) store.clickItem(row.dataset.path, modsOf(e))
     else if ((e.target as HTMLElement).closest('.fm-head') === null) store.clearSelection()
   }
 
   const rows: React.JSX.Element[] = []
-  for (let i = win.start; i < win.end; i++) {
+  for (const i of drawn(win, s)) {
     const e = s.rows[i] as Entry
     const kind = fileKind(e.name, e.isFolder)
     rows.push(
@@ -312,14 +333,14 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
     else store.contextOnEmpty(e.clientX, e.clientY)
   }
   const onMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || onScrollbar(e)) return
     const item = (e.target as HTMLElement).closest<HTMLElement>('[data-path]')
     if (item?.dataset.path) store.clickItem(item.dataset.path, modsOf(e))
     else store.clearSelection()
   }
 
   const tiles: React.JSX.Element[] = []
-  for (let i = win.start; i < win.end; i++) {
+  for (const i of drawn(win, s)) {
     const e = s.rows[i] as Entry
     const col = i % m.cols
     const row = Math.floor(i / m.cols)

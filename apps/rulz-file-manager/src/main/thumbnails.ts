@@ -9,6 +9,7 @@ export interface ThumbnailDeps {
   make: (path: string, size: number) => Promise<string | null>
   atOnce?: number
   maxBytes?: number
+  timeoutMs?: number
 }
 
 /** A preview of a program or a shortcut is only its icon, or that of another file. */
@@ -51,12 +52,18 @@ export class Thumbnails {
   private async make(path: string, size: number): Promise<string | null> {
     if (this.running >= (this.deps.atOnce ?? 4)) await new Promise<void>((go) => this.queue.push(go))
     else this.running++
+    let timer: NodeJS.Timeout | undefined
     try {
-      if (!(await this.deps.fs.lstat(path)).isFile()) return null
-      return await this.deps.make(path, size)
+      const picture = async (): Promise<string | null> => ((await this.deps.fs.lstat(path)).isFile() ? this.deps.make(path, size) : null)
+      // a file Windows never answers about must not keep its place for good
+      const late = new Promise<null>((give) => {
+        timer = setTimeout(() => give(null), this.deps.timeoutMs ?? 15_000)
+      })
+      return await Promise.race([picture(), late])
     } catch {
       return null
     } finally {
+      clearTimeout(timer)
       // the place goes straight to the next one; the newest first, as it is the one on the screen
       const next = this.queue.pop()
       if (next) next()

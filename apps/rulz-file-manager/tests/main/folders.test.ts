@@ -165,6 +165,17 @@ describe('watching a folder', () => {
     expect(told.length).toBeGreaterThanOrEqual(3)
   })
 
+  it('does not open a folder that an operation has asked for, until it is done', () => {
+    const { all, watchers } = setup()
+    const done = watchers.release('C:\\a')
+    watchers.set(1, 'C:\\a\\sub')
+    expect(all).toHaveLength(0)
+    done()
+    expect(all).toHaveLength(1)
+    watchers.set(1, 'C:\\a')
+    expect(all).toHaveLength(2)
+  })
+
   it('survives a folder that is gone and takes it up again when it is back', () => {
     const { all, told, watchers, broken } = setup()
     watchers.set(1, 'C:\\a')
@@ -243,6 +254,13 @@ describe('thumbnails', () => {
     fs.symlinkSync(w.d, join(w.c, 'way.png'), 'junction')
     expect(await t.get(join(w.c, 'way.png'), 144, 1)).toBeNull()
     expect(calls).toBe(13)
+  })
+
+  it('a file Windows never answers about gives its place back', async () => {
+    const w = new World()
+    const [stuck, fine] = ['a', 'b'].map((n) => w.write(join(w.c, `${n}.png`)))
+    const t = new Thumbnails({ fs: w.real, atOnce: 1, timeoutMs: 20, make: (p) => (p === stuck ? new Promise(() => undefined) : Promise.resolve('x')) })
+    expect(await Promise.all([t.get(stuck, 100, 1), t.get(fine, 100, 1)])).toEqual([null, 'x'])
   })
 
   it('forgets the oldest when the memory is full', async () => {

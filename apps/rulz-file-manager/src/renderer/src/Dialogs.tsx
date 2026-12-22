@@ -17,6 +17,7 @@ export function QuestionDialog(props: { s: FMState; store: FileManagerStore }): 
   if (!d) return null
   return (
     <Dialog
+      key={s.dialogNonce}
       id="fm-question"
       title={d.title}
       onClose={() => store.answerDialog(d.cancelId)}

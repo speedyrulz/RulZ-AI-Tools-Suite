@@ -199,7 +199,7 @@ function AddressBar(props: { s: FMState; store: FileManagerStore }): React.JSX.E
         {crumbs.map((c, i) => (
           <span className="fm-crumb" key={c.path}>
             {i > 0 && <ChevronRight className="rz-icon fm-crumb__sep" aria-hidden />}
-            <button type="button" className="fm-crumb__btn" aria-current={i === crumbs.length - 1 ? 'location' : undefined} onClick={() => void store.navigate(c.path)} title={c.path}>
+            <button type="button" className="fm-crumb__btn" aria-current={i === crumbs.length - 1 ? 'location' : undefined} onClick={() => { void store.navigate(c.path); store.requestFocus('list') }} title={c.path}>
               {c.label}
             </button>
           </span>

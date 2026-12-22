@@ -85,6 +85,14 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
     if (s.focusRequest.target === 'search') (el as HTMLInputElement | null)?.select()
   }, [s.focusRequest, store])
 
+  // What had the focus went away with the old folder (the address field, a button of the error note): the keys go to
+  // the list, or to the error's first button.
+  useEffect(() => {
+    if (!s.ready || (document.activeElement !== null && document.activeElement !== document.body)) return
+    const el = s.error ? document.querySelector<HTMLElement>('.fm-error [data-autofocus]') : document.getElementById('fm-list')
+    el?.focus({ preventScroll: true })
+  }, [s.ready, s.folder, s.error])
+
   // the window title follows the folder
   useEffect(() => {
     document.title = s.folder ? `${baseName(s.folder)} - RulZ File Manager` : 'RulZ File Manager'

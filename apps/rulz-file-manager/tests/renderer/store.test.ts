@@ -440,3 +440,104 @@ describe('settings', () => {
     expect(f.store.getState().rows.length).toBe(2)
   })
 })
+
+describe('found in review', () => {
+  const plain = { ctrl: false, shift: false }
+  const holdOf = (f: Fixture): Set<string> => (f as unknown as { hold: Set<string> }).hold
+
+  it('a key held down pastes and opens once, but keeps moving through folders', async () => {
+    const f = fixture()
+    await boot(f)
+    const v = { key: 'v', ctrlKey: true, shiftKey: false, altKey: false, metaKey: false }
+    expect(f.store.handleKey(v)).toBe(true)
+    expect(f.store.handleKey({ ...v, repeat: true })).toBe(true)
+    expect(f.fn.pasteCheck).toHaveBeenCalledTimes(1)
+    f.store.handleKey({ key: 'ArrowUp', ctrlKey: false, shiftKey: false, altKey: true, metaKey: false, repeat: true })
+    await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\'))
+  })
+
+  it('the window does not wait for the drives', async () => {
+    const f = fixture()
+    f.api.drives = () => new Promise(() => undefined)
+    await boot(f)
+    expect(f.store.getState().ready).toBe(true)
+  })
+
+  it('a search typed while a folder loads ends when the folder opens', async () => {
+    const f = fixture()
+    await boot(f)
+    holdOf(f).add('C:\\b')
+    const going = f.store.navigate('C:\\b')
+    f.store.setQueryText('t')
+    f.store.submitSearch()
+    expect(f.store.getState().search).not.toBeNull()
+    f.gates.get('C:\\b')?.()
+    await going
+    expect(f.store.getState().search).toBeNull()
+    expect(f.fn.searchStop).toHaveBeenCalled()
+    expect(f.store.getState().rows.map((r) => r.name)).toEqual(['x.txt'])
+  })
+
+  it('a refresh that overtakes another still selects and names the new folder', async () => {
+    const f = fixture()
+    await boot(f)
+    holdOf(f).add('C:\\a')
+    const p = 'C:\\a\\New folder'
+    const making = f.store.newFolder()
+    await vi.waitFor(() => expect(f.gates.has('C:\\a')).toBe(true))
+    const first = f.gates.get('C:\\a')
+    holdOf(f).clear()
+    await f.store.refresh()
+    first?.()
+    await making
+    expect(f.store.getState().sel.selected.has(p)).toBe(true)
+    expect(f.store.getState().renaming?.path).toBe(p)
+  })
+
+  it('a rename ends when its file is gone, and the list gets the keys back', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\one.txt', plain)
+    f.store.startRename()
+    const nonce = f.store.getState().focusRequest.nonce
+    f.folders.set('C:\\a', [ent('C:\\a\\two.png')])
+    await f.store.refresh()
+    expect(f.store.getState().renaming).toBeNull()
+    expect(f.store.getState().focusRequest).toEqual({ target: 'list', nonce: nonce + 1 })
+  })
+
+  it('renaming a folder in the results also moves what is inside it', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('s')
+    f.store.submitSearch()
+    const id = f.fn.searchStart?.mock.calls[0]?.[0] as string
+    f.emitSearch({ id, entries: [ent('C:\\a\\sub', true), ent('C:\\a\\sub\\s.txt'), ent('C:\\a\\subway.txt')], finished: true, limited: false, skippedFolders: 0 })
+    f.store.clickItem('C:\\a\\sub', plain)
+    f.store.startRename()
+    await f.store.commitRename('new')
+    expect(f.store.getState().rows.map((r) => r.path).sort()).toEqual(['C:\\a\\new', 'C:\\a\\new\\s.txt', 'C:\\a\\subway.txt'])
+  })
+
+  it('a long search text is cut, and a search that cannot start says so', async () => {
+    const f = fixture()
+    await boot(f)
+    f.fn.searchStart?.mockRejectedValueOnce(new Error('no'))
+    f.store.setQueryText('x'.repeat(5000))
+    f.store.submitSearch()
+    expect((f.fn.searchStart?.mock.calls[0]?.[2] as string).length).toBe(1000)
+    await vi.waitFor(() => expect(f.store.getState().search?.finished).toBe(true))
+    expect(f.store.getState().toasts.at(-1)?.tone).toBe('error')
+  })
+
+  it('each box of a queue is a new one', async () => {
+    const f = fixture()
+    await boot(f)
+    void f.store.showProblems([{ path: 'a', reason: 'b' }])
+    void f.store.showProblems([{ path: 'c', reason: 'd' }])
+    const n = f.store.getState().dialogNonce
+    f.store.answerDialog('ok')
+    expect(f.store.getState().dialog).not.toBeNull()
+    expect(f.store.getState().dialogNonce).not.toBe(n)
+  })
+})

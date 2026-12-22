@@ -140,6 +140,10 @@ export interface KeyLike {
   shiftKey: boolean
   altKey: boolean
   metaKey: boolean
+  /** The physical key: with Shift held, the 6 key says '^' or something else, depending on the keyboard. */
+  code?: string
+  /** The key is held down. */
+  repeat?: boolean
 }
 
 /** Does this key event match a spec such as "Ctrl+Shift+N"? The modifiers must match exactly. */
@@ -148,6 +152,7 @@ export function matchKey(spec: string, e: KeyLike): boolean {
   const key = parts[parts.length - 1] as string
   const mods = new Set(parts.slice(0, -1))
   if (mods.has('Ctrl') !== e.ctrlKey || mods.has('Shift') !== e.shiftKey || mods.has('Alt') !== e.altKey || e.metaKey) return false
+  if (/^\d$/.test(key) && e.code === `Digit${key}`) return true
   return e.key.length === 1 ? e.key.toLowerCase() === key.toLowerCase() : e.key === key
 }
 

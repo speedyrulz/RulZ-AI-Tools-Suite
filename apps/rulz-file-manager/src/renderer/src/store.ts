@@ -85,6 +85,8 @@ export interface FMState {
   renaming: RenameState | null
   toasts: ToastModel[]
   dialog: DialogModel | null
+  /** Changes with every box, so that the next one of a queue opens as a new box and takes the focus. */
+  dialogNonce: number
   menu: MenuModel | null
   settingsOpen: boolean
   progress: OperationProgress | null
@@ -99,6 +101,9 @@ export const LOADING_DELAY_MS = 200
 export const SEARCH_DELAY_MS = 300
 export const SEARCH_FLUSH_MS = 100
 export const OPEN_ASK_ABOVE = 10
+/** The main process refuses a longer one. */
+export const MAX_QUERY = 1000
+const REPEATABLE = new Set(['back', 'forward', 'up'])
 const INVALID_NAME = /[\\/:*?"<>|]/
 
 function plural(n: number, one: string, many: string): string {
@@ -115,6 +120,8 @@ export class FileManagerStore {
   private listeners = new Set<() => void>()
   private navToken = 0
   private refreshSeq = 0
+  /** What a refresh was asked to select or rename. A newer refresh that overtakes it does it instead. */
+  private wanted: { select?: string[]; rename?: string } | null = null
   private liveScroll = 0
   private loadingTimer: ReturnType<typeof setTimeout> | null = null
   private changedTimer: ReturnType<typeof setTimeout> | null = null
@@ -134,7 +141,7 @@ export class FileManagerStore {
     this.state = {
       ready: false, settings: { ...DEFAULT_SETTINGS }, places: [], drives: [], folder: null, parent: null, entries: [], rows: [], keys: [],
       loading: false, error: null, history: H.startHistory(''), sel: S.emptySelection, search: null, queryText: '', cut: new Set(),
-      renaming: null, toasts: [], dialog: null, menu: null, settingsOpen: false, progress: null, scrollRequest: { top: 0, nonce: 0 },
+      renaming: null, toasts: [], dialog: null, dialogNonce: 0, menu: null, settingsOpen: false, progress: null, scrollRequest: { top: 0, nonce: 0 },
       focusRequest: { target: 'list', nonce: 0 }, addressEditing: false, announce: ''
     }
   }
@@ -159,6 +166,10 @@ export class FileManagerStore {
       const keys = rows.map((r) => r.path)
       this.byPath = new Map(rows.map((r) => [r.path, r]))
       next = { ...next, rows, keys, sel: S.reconcile(next.sel, keys) }
+      if (next.renaming && !this.byPath.has(next.renaming.path)) {
+        // what was being renamed is gone: without its field the keys belong to the list again
+        next = { ...next, renaming: null, focusRequest: { target: 'list', nonce: next.focusRequest.nonce + 1 } }
+      }
     } else if (patch.sel !== undefined) {
       next = { ...next, sel: S.reconcile(next.sel, next.keys) }
     }
@@ -193,8 +204,9 @@ export class FileManagerStore {
 
   /** Loads what the window needs before its first paint, then opens the first folder. */
   async boot(): Promise<void> {
-    const [settings, start, places, drives] = await Promise.all([this.api.getSettings(), this.api.startFolder(), this.api.places(), this.api.drives()])
-    this.set({ settings, places, drives, ready: true })
+    const [settings, start, places] = await Promise.all([this.api.getSettings(), this.api.startFolder(), this.api.places()])
+    this.set({ settings, places, ready: true })
+    void this.refreshDrives() // a network drive that does not answer must not hold up the window
     this.unsubscribers.push(
       this.api.onFolderChanged((p) => this.folderChanged(p)),
       this.api.onProgress((p) => this.set({ progress: p })),
@@ -209,8 +221,12 @@ export class FileManagerStore {
   }
 
   async refreshDrives(): Promise<void> {
-    const drives = await this.api.drives()
-    this.set({ drives })
+    try {
+      const drives = await this.api.drives()
+      this.set({ drives })
+    } catch {
+      /* the drives that were shown stay */
+    }
   }
 
   // ---------- messages ----------
@@ -236,7 +252,7 @@ export class FileManagerStore {
   private nextDialog(): void {
     const next = this.dialogQueue.shift()
     this.dialogResolve = next?.resolve ?? null
-    this.set({ dialog: next?.model ?? null, menu: null })
+    this.set({ dialog: next?.model ?? null, dialogNonce: this.state.dialogNonce + 1, menu: null })
   }
 
   answerDialog(id: string): void {
@@ -266,6 +282,7 @@ export class FileManagerStore {
 
   async navigate(path: string, o: NavOptions = {}): Promise<void> {
     const token = ++this.navToken
+    this.wanted = null
     this.stopSearch(false)
     if (this.loadingTimer) clearTimeout(this.loadingTimer)
     this.loadingTimer = setTimeout(() => {
@@ -278,6 +295,7 @@ export class FileManagerStore {
       this.set({ loading: false, error: { path, message: result.error } })
       return
     }
+    this.stopSearch(false) // one that was typed while the folder was loading
     const listing = result.value
     const s = this.state
     const mode = o.mode ?? 'push'
@@ -358,18 +376,23 @@ export class FileManagerStore {
   async refresh(o: { select?: string[]; rename?: string } = {}): Promise<void> {
     const folder = this.state.folder
     if (folder === null) return
+    if (o.select || o.rename) this.wanted = o
     const seq = ++this.refreshSeq
     const nav = this.navToken
     const result = await this.api.list(folder)
     if (seq !== this.refreshSeq || nav !== this.navToken || !samePath(this.state.folder, folder)) return
+    const want = this.wanted ?? {}
+    this.wanted = null
     if (!result.ok) {
       this.set({ error: { path: folder, message: result.error } })
       return
     }
     const patch: Partial<FMState> = { entries: result.value.entries, parent: result.value.parent, error: null }
-    if (o.select) patch.sel = S.selectMany(o.select.filter((p) => result.value.entries.some((e) => e.path === p)))
+    const here = new Set(want.select ? result.value.entries.map((e) => e.path) : [])
+    const select = (want.select ?? []).filter((p) => here.has(p))
+    if (select.length > 0) patch.sel = S.selectMany(select)
     this.set(patch)
-    if (o.rename && this.byPath.has(o.rename)) this.set({ renaming: { path: o.rename, busy: false, error: null, nonce: 1 } })
+    if (want.rename && this.byPath.has(want.rename)) this.set({ renaming: { path: want.rename, busy: false, error: null, nonce: 1 } })
     this.set({ announce: formatCount(this.state.rows.length) })
   }
 
@@ -444,6 +467,8 @@ export class FileManagerStore {
   handleKey(e: KeyLike): boolean {
     const a = actionForKey(e, this.actionContext())
     if (!a) return false
+    // a key held down moves through folders, but never pastes, opens or creates again and again
+    if (e.repeat && !REPEATABLE.has(a.id)) return true
     a.run(this.actionContext())
     return true
   }
@@ -731,11 +756,16 @@ export class FileManagerStore {
     if (!result.ok) {
       const cur = this.state.renaming
       if (cur) this.set({ renaming: { ...cur, busy: false, error: result.error, nonce: cur.nonce + 1 } })
+      else this.toast(result.error, 'error')
       return
     }
     const search = this.state.search
     if (search) {
-      const entries = search.entries.map((e) => (e.path === r.path ? { ...e, name, path: result.value } : e))
+      const inside = `${r.path}\\`
+      const entries = search.entries.map((e) => {
+        if (e.path === r.path) return { ...e, name, path: result.value }
+        return e.path.startsWith(inside) ? { ...e, path: `${result.value}\\${e.path.slice(inside.length)}` } : e
+      })
       this.set({ search: { ...search, entries }, renaming: null, sel: S.only(result.value) })
     } else {
       this.set({ renaming: null })
@@ -763,13 +793,18 @@ export class FileManagerStore {
 
   private startSearch(): void {
     const folder = this.state.folder
-    const query = this.state.queryText.trim()
+    const query = this.state.queryText.trim().slice(0, MAX_QUERY)
     if (folder === null || query === '') return
     const id = `s${++this.searchSeq}`
     this.pendingBatch = []
     this.pendingMeta = null
     this.set({ search: { id, folder, query, entries: [], finished: false, limited: false, skipped: 0 }, renaming: null, announce: `Searching for ${query}` })
-    void this.api.searchStart(id, folder, query)
+    this.api.searchStart(id, folder, query).catch(() => {
+      const search = this.state.search
+      if (search?.id !== id) return
+      this.set({ search: { ...search, finished: true } })
+      this.toast('The search could not be started.', 'error')
+    })
   }
 
   private searchBatch(b: SearchBatch): void {

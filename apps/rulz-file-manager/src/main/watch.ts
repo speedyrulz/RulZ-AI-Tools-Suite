@@ -30,6 +30,8 @@ interface Watched {
 
 export class FolderWatchers {
   private readonly windows = new Map<number, Watched>()
+  /** The folders that operations are working on now, each with the watchers that wait for it. */
+  private readonly released = new Set<{ folder: string; held: [number, Watched][] }>()
 
   constructor(private readonly deps: WatchDeps) {}
 
@@ -44,6 +46,11 @@ export class FolderWatchers {
     if (folder === null) return
     const w: Watched = { folder, watcher: null, held: 0 }
     this.windows.set(owner, w)
+    for (const r of this.released) {
+      if (!isAtOrInside(folder, r.folder)) continue
+      w.held++
+      r.held.push([owner, w])
+    }
     this.take(owner, w)
   }
 
@@ -54,10 +61,13 @@ export class FolderWatchers {
       w.held++
       this.letGo(w)
     }
+    const release = { folder, held }
+    this.released.add(release)
     let done = false
     return () => {
       if (done) return
       done = true
+      this.released.delete(release)
       for (const [owner, w] of held) {
         w.held--
         if (w.held > 0 || this.windows.get(owner) !== w) continue

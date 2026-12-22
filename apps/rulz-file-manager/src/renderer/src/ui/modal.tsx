@@ -40,6 +40,10 @@ export function useModal(box: RefObject<HTMLElement | null>, onClose: () => void
         close.current()
         return
       }
+      if (e.key === 'Enter' && e.repeat) {
+        e.preventDefault() // Enter still held from before the box opened is not an answer
+        return
+      }
       if (e.key !== 'Tab' || !el) return
       const tabbable = Array.from(el.querySelectorAll<HTMLElement>(TABBABLE))
       const first = tabbable[0]

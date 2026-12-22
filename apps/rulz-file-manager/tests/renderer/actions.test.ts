@@ -114,3 +114,10 @@ describe('keys never act on text fields, menus and boxes', () => {
     expect(shouldIgnoreKey(el('BUTTON'), 'Delete', none)).toBe(false)
   })
 })
+
+describe('number keys', () => {
+  it('match by the key itself, as Shift changes what it types', () => {
+    expect(matchKey('Ctrl+Shift+6', { ...key('^', { ctrlKey: true, shiftKey: true }), code: 'Digit6' })).toBe(true)
+    expect(matchKey('Ctrl+Shift+2', { ...key('^', { ctrlKey: true, shiftKey: true }), code: 'Digit6' })).toBe(false)
+  })
+})
