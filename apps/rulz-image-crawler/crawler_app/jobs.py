@@ -14,8 +14,7 @@ model files when they are not in image_detection\\LLM (as -ModelDir of that scri
 
 How a step runs, in DIR\\.work:
   search/        one folder of the app's own kind for every start of the search, and `_seed`, the list of what is
-                 finished that the next start skips (seen.json.gz of a stopped search also lists pictures that were
-                 only found, so it is not used)
+                 finished that the next start skips (made from what the starts before it kept and judged.jsonl)
   judged.jsonl   the hashes of pictures the model said no to (matches.json holds those it said yes to)
   rule.json      the description turned into a rule once, so a Resume judges by the same one
   ids.json       the pictures in order with their ids, written before the first copy, so a cut-off copy resumes the same
@@ -30,6 +29,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 from . import __version__
 from . import rulz_job as rj
@@ -51,6 +51,8 @@ SEARCH_FACTOR, SEARCH_LIMIT = 20, 10000  # pictures looked at: at most 20 times 
 DISK_MB_PER_PICTURE = 6  # a kept picture lies twice for a while (search folder and result), and others are looked at
 SEED = "_seed"
 NOTHING_FOUND = "No matching images were found."
+NOTHING_LOADED = "None of the pictures that were found could be downloaded or read."
+NOTHING_CHECKED = "The picture model could not check any of the pictures. The log of this step says more."
 JPEG_NAMES = {".jpe": ".jpg", ".jfif": ".jpg"}  # JPEG under names the Training Captioner does not take
 OWN_SENTENCES = ("No pages could be crawled.", "No images found in that folder.")  # runs.py's, said as they are
 SOME_FAILED = "Some pages or pictures could not be read. The log of this step says which."
@@ -243,15 +245,57 @@ def _attempts(search: Path) -> list[tuple[Path, "object"]]:
     return [(d, st) for _, _, d, st in sorted(found, key=lambda x: x[:2])]
 
 
-def _kept_by(attempts) -> int:
+class _Picture(NamedTuple):
+    folder: Path  # of the start that saved it
+    entry: dict
+    fp: object  # its neardup.Fingerprint, None when it has none (such a picture is unique)
+
+
+def _merge(earlier: list[_Picture], folder: Path, entries: list[dict], near_to: dict[str, list[int]]) -> list[_Picture]:
+    """`earlier` with the visible pictures of one more start. The new search does not know the pictures of the starts
+    before it, so its resized copies of those are left out here, as one search does it: the larger one stays (but one the
+    next steps can read before one they cannot), and of two equal ones the first. A larger copy takes the place of the
+    one it stands for. `near_to` (by hash, the earlier pictures one is a copy of) is filled here and can be given again
+    with the same `earlier` and more entries: the live count asks several times a second."""
+    from .neardup import MAX_DISTANCE, Fingerprint, near
     from .storage import is_visible
 
-    seen = set()
-    for _, st in attempts:
-        for e in st.entries_copy():
-            if is_visible(e) and _readable(e):
-                seen.add(e["sha256"])
-    return len(seen)
+    def rank(p: _Picture) -> tuple[bool, int]:
+        return _readable(p.entry), p.fp.area
+
+    out: list[_Picture | None] = list(earlier)
+    known = {p.entry["sha256"] for p in earlier}
+    for e in entries:
+        if not is_visible(e) or e["sha256"] in known:
+            continue
+        known.add(e["sha256"])
+        new = _Picture(folder, e, Fingerprint.from_json(e.get("dhash")))
+        copies = near_to.get(e["sha256"])
+        if copies is None:
+            copies = near_to[e["sha256"]] = [] if new.fp is None else [
+                k for k, p in enumerate(earlier) if p.fp is not None and near(new.fp, p.fp, MAX_DISTANCE["strict"])]
+        if any(rank(earlier[k]) >= rank(new) for k in copies):
+            continue
+        there = [k for k in copies if out[k] is earlier[k]]
+        for k in there:
+            out[k] = None
+        if there:
+            out[there[0]] = new
+        else:
+            out.append(new)
+    return [p for p in out if p is not None]
+
+
+def _pictures(attempts) -> list[_Picture]:
+    """The pictures all starts together kept, each one once."""
+    found: list[_Picture] = []
+    for folder, st in attempts:
+        found = _merge(found, folder, st.entries_copy(), {})
+    return found
+
+
+def _count(pictures: list[_Picture]) -> int:
+    return sum(1 for p in pictures if _readable(p.entry))
 
 
 class Crawl(rj.Step):
@@ -330,8 +374,8 @@ class Crawl(rj.Step):
         search = job.work / "search"
         search.mkdir(exist_ok=True)
         attempts = _attempts(search)
-        message, stats, kept = "", {}, _kept_by(attempts)
-        if kept < s["most"]:
+        message, stats, earlier = "", {}, _pictures(attempts)
+        if _count(earlier) < s["most"]:
             keep = s["keep"].strip()
             server = None
             if keep:
@@ -341,21 +385,27 @@ class Crawl(rj.Step):
             try:
                 if server is not None:
                     server.wait_ready(job)
-                message, stats = asyncio.run(self._attempt(job, search, attempts, kept, server))
+                message, stats = asyncio.run(self._attempt(job, search, attempts, earlier, server))
             finally:
                 if server is not None:
                     server.stop()
             attempts = _attempts(search)
         plan = self._plan(attempts, s["most"])
         if not any(p["state"] == "done" for p in plan["pictures"]):
+            self._tell_unused(job, stats)
             if plan["pictures"]:
                 raise rj.JobError("nothing-left", "The pictures that matched are of types the next steps cannot read.")
+            # Not when others were judged by an earlier start or were too small: the model works, one file is damaged.
+            if stats.get("errors") and not any(stats.get(k) for k in ("classified", "seen_before", "skipped")):
+                raise rj.JobError("failed", NOTHING_CHECKED, retry=True)
+            if (stats.get("fetch_errors") or stats.get("images_blocked")) and not stats.get("images_fetched"):
+                message = message or NOTHING_LOADED
             raise rj.JobError("nothing-left", message or NOTHING_FOUND)
         self._tell(job, plan, stats, message)
         _write(job.work / "ids.json", json.dumps(plan).encode("utf-8"))
         return plan
 
-    async def _attempt(self, job: rj.Job, search: Path, attempts, kept: int, server) -> tuple[str, dict]:
+    async def _attempt(self, job: rj.Job, search: Path, attempts, earlier: list[_Picture], server) -> tuple[str, dict]:
         from image_detection import DetectionService, ModelError, ModelServerDown, Settings
         from .config import AppSettings
         from .runs import (DISK_FULL_MESSAGE, ENGINE_DOWN_MESSAGE, RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE, RunManager,
@@ -413,12 +463,11 @@ class Crawl(rj.Step):
                 skip_seen_from=SEED if seeded else None, use_signin=bool(url) and s["signIn"])
             run = RunManager(settings, svc, browser).create(opts)
             job.progress("Starting the search")
-            restarts, shown, last = 0, None, 0.0
+            restarts, shown, last, near_to = 0, None, 0.0, {}
             while not run.finished:
                 job.check_stop()
                 await asyncio.sleep(0.2)
-                have = kept + sum(1 for e in (run.storage.entries_copy() if run.storage else [])
-                                  if not e.get("replaced_by") and _readable(e))
+                have = _count(_merge(earlier, search, run.storage.entries_copy() if run.storage else [], near_to))
                 if have >= s["most"]:
                     run.cancel()
                     break
@@ -438,6 +487,10 @@ class Crawl(rj.Step):
             if run.status == "failed":
                 print(f"crawl: the search failed: {run.message}", file=sys.stderr)
                 raise rj.JobError("failed", "The search stopped because of a problem. Its log says more.")
+            if run.stats["errors"]:  # it may hold an address or a path: for the log only
+                last_error = next((e for e in reversed(run.errors) if e.startswith(("classify ", "could not save "))), "")
+                print(f"crawl: {run.stats['errors']} pictures could not be checked or saved, the last one: {last_error}",
+                      file=sys.stderr)
             message = "" if run.status == "cancelled" else run.message
             if message and message not in (RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE, *OWN_SENTENCES):
                 # the search's last error, made from an exception: it may hold an address or a path
@@ -507,31 +560,32 @@ class Crawl(rj.Step):
         first `most` that the next steps can read, and the unreadable ones among them as left out."""
         from .dataset_export import select_items
 
-        known, pictures, done, extra = set(), [], 0, 0
-        for folder, st in attempts:
-            by_file = {e["file"]: e for e in st.entries_copy()}
-            for item in select_items(st, 0.0, None):
-                sha = by_file[item.file]["sha256"]
-                if sha in known:
-                    continue
-                known.add(sha)
-                if done >= most:
-                    extra += 1
-                    continue
-                ext = Path(item.file).suffix.lower()
-                p = {"id": f"{len(pictures) + 1:04d}", "attempt": folder.name, "file": item.file, "ext": ext, "sha": sha}
-                if item.path is None:
-                    p.update(state="left-out", reason="The saved copy of this picture is gone.")
-                elif ext not in READABLE:
-                    p.update(state="left-out",
-                             reason=f"Pictures of this type ({ext[1:].upper()}) cannot be read by the next steps.")
-                else:
-                    p["state"] = "done"
-                    done += 1
-                pictures.append(p)
+        items = {(folder, item.file): item for folder, st in attempts for item in select_items(st, 0.0, None)}
+        pictures, done, extra = [], 0, 0
+        for folder, entry, _ in _pictures(attempts):
+            item = items.get((folder, entry["file"]))
+            if item is None:
+                continue
+            if done >= most:
+                extra += 1
+                continue
+            ext = Path(item.file).suffix.lower()
+            p = {"id": f"{len(pictures) + 1:04d}", "attempt": folder.name, "file": item.file, "ext": ext,
+                 "sha": entry["sha256"]}
+            if item.path is None:
+                p.update(state="left-out", reason="The saved copy of this picture is gone.")
+            elif ext not in READABLE:
+                p.update(state="left-out",
+                         reason=f"Pictures of this type ({ext[1:].upper()}) cannot be read by the next steps.")
+            else:
+                p["state"] = "done"
+                done += 1
+            pictures.append(p)
         return {"version": 1, "pictures": pictures, "extra": extra}
 
     def _tell(self, job: rj.Job, plan: dict, stats: dict, message: str) -> None:
+        from .runs import RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE
+
         s = job.settings
         kept = sum(1 for p in plan["pictures"] if p["state"] == "done")
         website = "website" in s["source"]
@@ -542,6 +596,8 @@ class Crawl(rj.Step):
                 why = f"the search stopped after {MAX_PAGES} pages"
             elif stats.get("images_found", 0) >= min(SEARCH_FACTOR * s["most"], SEARCH_LIMIT):
                 why = f"the search stopped after looking at {min(SEARCH_FACTOR * s['most'], SEARCH_LIMIT)} pictures"
+            elif message in (RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE, SOME_FAILED):
+                why = "the search ended early"
             elif website:
                 why = f"the whole website was searched, up to {MAX_DEPTH} links deep"
             else:
@@ -549,10 +605,13 @@ class Crawl(rj.Step):
             job.note(f"Kept {kept} of the {s['most']} pictures asked for: {why}.", "warning")
         if plan["extra"]:
             job.note(f"{plan['extra']} more matching pictures were found and are not kept, as you asked for {s['most']}.")
+        self._tell_unused(job, stats)
+
+    def _tell_unused(self, job: rj.Job, stats: dict) -> None:
         parts = [f"{stats[k]} {text}" for k, text in (
             ("pages_failed", "pages that did not load"), ("pages_blocked", "pages the website blocked"),
             ("fetch_errors", "pictures that could not be downloaded"), ("images_blocked", "pictures the website blocked"),
-            ("skipped", "pictures that were too small")) if stats.get(k)]
+            ("skipped", "pictures that were too small"), ("errors", "pictures that could not be checked or saved")) if stats.get(k)]
         if parts:
             job.note("Not used: " + ", ".join(parts) + ".", "warning")
 

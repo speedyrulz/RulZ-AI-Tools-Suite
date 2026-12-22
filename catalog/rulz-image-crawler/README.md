@@ -104,7 +104,8 @@ description the smaller one did. **Strict** treats pictures as copies when their
 differ in at most 4 bits, **Loose** at most 8, and their shapes (width to height) within 2%. Crops and edited
 copies are not caught. The fingerprint ignores colour, so recoloured copies count as the same picture; plain or
 nearly empty pictures never do. A copy is skipped only once the one it copies has been checked; while that
-one is still with the model the copy waits, and if checking it fails the copy is checked instead. A match is
+one is still with the model the copy waits, and if checking it fails the copy is checked instead (an identical copy
+too, once). A match is
 replaced only by a copy of that match itself (its fingerprint is kept in `matches.json` as `"dhash"`). **Off**
 checks every picture.
 
@@ -119,7 +120,8 @@ patterns)*. If that leaves only the start page read, Problems says so. Folder sc
 
 **Full-size originals** (on by default): for each picture the app first tries the full-size original — the
 image file a thumbnail links to, or the address with the site's resize markers removed (Wikimedia,
-WordPress `-300x200`, Shopify, Google/Blogger, `?w=…` CDN parameters) — and falls back to the page's own copy.
+WordPress `-300x200`, Shopify, Google/Blogger, `?w=…` CDN parameters) — and falls back to the page's own copy,
+also when the site answers with a tiny or "not available" picture.
 At most two downloads per site run at once. If a site answers "too many requests" to a guessed original, the
 app uses the page's copies for that site until it says to try again; if it says so for the page's own copy,
 downloads from that site wait as long as it asks, then try once more. Either way it's noted under Problems.
@@ -161,10 +163,12 @@ Expand-Archive "<the zip>" labeled
 python image_detection\scripts\eval_labeled.py --dir labeled   # precision and recall against your marks
 ```
 
-**Only new images** (since 1.12.0): every search writes `seen.json.gz` (the addresses and picture hashes it came
-across, including ones it skipped) in its folder. **Run again, new images only** in Past searches starts a new
-search with the same settings that skips an address seen before without downloading it, and a picture whose hash
-was seen before without judging it (*seen before, skipped*). Skipped addresses don't count toward Max images.
+**Only new images** (since 1.12.0): every search writes `seen.json.gz` in its folder: the addresses and
+picture hashes it is finished with, including ones it skipped and ones that cannot be downloaded (not found, not a
+picture). Pictures whose download failed for the moment (a timeout, a busy server), whose check or save failed, or
+that were still waiting when you cancelled are not in it (since 1.17.1). **Run again, new images only** in Past
+searches starts a new search with the same settings that skips an address in that list without downloading it, and
+a picture whose hash is in it without judging it (*seen before, skipped*). Neither counts toward Max images.
 **Folder re-runs skip by hash only** (the app reads each file to find its hash). A search made before 1.12.0 has no
 list, so its pictures are downloaded again (ones the model already checked are instant, from the cache); the page
 says so.
@@ -211,8 +215,9 @@ pictures (the chosen description and **Show confidence**, as the zip) into an em
 same-name `.txt` caption written by the crawler's own model, the layout RulzTrainer and the Training Captioner use.
 Options: a trigger word at the start of each caption, skip pictures smaller than a size, resize the long edge (never
 enlarged), crop to a square around the subject (the model finds the subject's box; a centre crop when it gives
-none), and the caption prompt (saved, with **Reset to default**). A picture that needs no change is copied byte for
-byte; others stay JPEG (quality 95) or become PNG. Nothing in the folder is ever overwritten and the originals are
+none), and the caption prompt (saved, with **Reset to default**). A picture that needs no change is copied
+byte for byte, except GIF and HEIC, which RulzTrainer does not read: those always become PNG (the first frame of an
+animated GIF). Others stay JPEG (quality 95) or become PNG. A full disk stops the export and says so. Nothing in the folder is ever overwritten and the originals are
 never changed. Expect about 3 s per picture on the GPU (about 3.5 s with crop). Exports can only be started from
 this PC itself.
 
@@ -274,8 +279,8 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 496 tests, real Chromium + a fake model; no GPU needed
-python -m pytest image_detection    # 154 engine tests, no GPU needed
+python -m pytest crawler_app        # 832 tests, real Chromium + a fake model; no GPU needed
+python -m pytest image_detection    # 166 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
 

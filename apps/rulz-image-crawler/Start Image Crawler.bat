@@ -7,13 +7,15 @@ rem browser, Open log and Quit. --console (or the environment variable RULZ_CONS
 rem before: close the window or press Ctrl+C to stop. Other arguments (-Port, -Gpu, -NoBrowser ...) go to start_app.ps1.
 set "CONSOLE=0"
 set "PORT=8000"
-set "ARGS="
+rem ARGS is the command line as typed, without --console: the loop below also splits at commas (-Gpu 0,1), so it only looks
+set ARGS=%*
+if defined ARGS set ARGS=!ARGS:"--console"=!
+if defined ARGS set ARGS=!ARGS:--console=!
 set "NEXT="
 for %%A in (%*) do (
     if /i "%%~A"=="--console" (
         set "CONSOLE=1"
     ) else (
-        set ARGS=!ARGS! %%A
         if defined NEXT (set "PORT=%%~A"& set "NEXT=")
         if /i "%%~A"=="-Port" set "NEXT=1"
     )
