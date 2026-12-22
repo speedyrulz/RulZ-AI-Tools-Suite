@@ -5,14 +5,17 @@ import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .. import clustering, duplicates, export, scanner, transfer, xmp
+from .. import clustering, duplicates, export, remove, scanner, transfer, xmp
 from ..db import Database
 from ..faces import FaceEngine
 
 # Jobs the user can cancel, and that report with a title and a summary. The exports and sidecars only read the library
-# and the photos and write files elsewhere (or next to the photos); "duplicates" sends photos to the Recycle Bin.
+# and the photos and write files elsewhere (or next to the photos); "duplicates" and
+# "recycle" send photos to the Recycle Bin.
 FILE_JOBS = {"export_training": "Export training set", "export_family": "Export for family tree",
-             "sidecars": "Write XMP sidecars", "duplicates": "Remove duplicates"}
+             "sidecars": "Write XMP sidecars", "duplicates": "Remove duplicates",
+             "recycle": "Move to Recycle Bin"}
+BIN_JOBS = ("duplicates", "recycle")
 EXPORT_JOBS = ("export_training", "export_family")
 
 
@@ -30,7 +33,7 @@ class _Thread(QThread):
         self.job = job
         # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep, paths);
         # exports: (person id, dest[, options]); sidecars: None (all), ("photos", ids) or ("person", id);
-        # duplicates: a tuple of duplicates.Request
+        # duplicates: a tuple of duplicates.Request; recycle: a tuple of remove.Doomed
         self.arg = arg
         self.stop_requested = False
 
@@ -73,8 +76,8 @@ class _Thread(QThread):
                 self.done.emit(msg)
                 self.transferred.emit(msg, res.problems)
                 return
-            if self.job == "duplicates":
-                self._run_duplicates(db)
+            if self.job in BIN_JOBS:
+                self._run_bin_job(db)
                 return
             if self.job in FILE_JOBS:
                 self._run_file_job(db)
@@ -103,12 +106,13 @@ class _Thread(QThread):
     def _report_failure(self, msg: str) -> None:
         self.reported.emit(FILE_JOBS[self.job], msg, [], "")
 
-    def _run_duplicates(self, db: Database) -> None:
-        """Send duplicates to the Recycle Bin. A cancelled job finishes the photo it is on. As with a regroup, the
+    def _run_bin_job(self, db: Database) -> None:
+        """Send duplicates, or the photos the user picked, to the Recycle Bin. A cancelled job finishes the photo it is on. As with a regroup, the
         undo history is cleared before and after: its steps may be about photos and faces that are gone now."""
         _clear_undo(db)
         try:
-            res = duplicates.remove_duplicates(db, list(self.arg), self.progress.emit, lambda: self.stop_requested)
+            job = duplicates.remove_duplicates if self.job == "duplicates" else remove.remove_photos
+            res = job(db, list(self.arg), self.progress.emit, lambda: self.stop_requested)
         finally:
             _clear_undo(db)
             self.changed.emit()
@@ -221,7 +225,7 @@ class ScanController(QObject):
 
     @property
     def cancelable(self) -> bool:
-        """An export, a sidecar job or a removal of duplicates is running: the sidebar's Cancel button stops it."""
+        """An export, a sidecar job or a move to the Recycle Bin is running: the sidebar's Cancel button stops it."""
         return self.thread is not None and self.thread.job in FILE_JOBS
 
     def cancel_job(self):
@@ -259,6 +263,10 @@ class ScanController(QObject):
     def remove_duplicates(self, requests: "list[duplicates.Request]"):
         """Send these photos to the Recycle Bin (see duplicates.remove_duplicates)."""
         self._file_job("duplicates", tuple(requests))
+
+    def recycle_photos(self, doomed: "list[remove.Doomed]"):
+        """Send photos the user picked to the Recycle Bin (see rulz/remove.py)."""
+        self._file_job("recycle", tuple(doomed))
 
     @property
     def removing_duplicates(self) -> bool:

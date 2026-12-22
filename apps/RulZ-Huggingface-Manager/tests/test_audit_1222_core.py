@@ -305,7 +305,7 @@ def test_a_gone_drive_does_not_stop_the_file_picker(monkeypatch):
     real = os.stat
 
     def stat(path, *a, **k):
-        if str(path) == '/mnt/e':
+        if str(path) == str(Path('/mnt/e')):
             raise OSError(19, 'No such device')
         return real(path, *a, **k)
     monkeypatch.setattr(os, 'stat', stat)
