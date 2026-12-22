@@ -61,3 +61,25 @@ def test_a_port_held_by_a_server_that_is_not_http_counts_as_in_use():
 
         threading.Thread(target=serve, daemon=True).start()
         assert rulz_tray.http_answers(rulz_tray.local_url(lst.getsockname()[1])) is True
+
+
+def fake(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/bash\n" + text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+@linux_only
+def test_the_bucket_patterns_are_not_expanded_against_the_folder(tmp_path):
+    log = tmp_path / "hf.log"
+    fake(tmp_path / "bin" / "hf", f'printf "%s\\n" "$@" >> {log}\n')
+    cwd = tmp_path / "ws" / "RulzTrainer"
+    (cwd / "models").mkdir(parents=True)
+    (cwd / "models" / "bucket_download.log").write_text("")  # (provision.sh writes it before the script runs)
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "WORKSPACE": str(tmp_path / "ws"),
+           "RULZ_MODEL_BUCKET": "a/b", "RULZ_MODEL_INCLUDE": "models/* vae/*"}
+    env.pop("RULZ_MODEL_DIR", None)
+    subprocess.run(["bash", str(ROOT / "scripts/vast/download_models.sh")], cwd=cwd, env=env, check=True, timeout=60,
+                   capture_output=True)
+    said = log.read_text().splitlines()
+    assert [said[i + 1] for i, a in enumerate(said) if a == "--include"] == ["models/*", "vae/*"]
