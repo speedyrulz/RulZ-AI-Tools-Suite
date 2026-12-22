@@ -115,6 +115,13 @@ describe('the Fleet queue as a list', () => {
     expect(g.map((x) => [x.id, x.entries.map((e) => e.id)])).toEqual([['any', ['a', 'c']], ['7', ['b', 'd']]])
     expect(g[1].title).toBe('Instance 7, big')
   })
+  it('shows a run tied to an instance that was taken out of the Fleet, so it can be removed', () => {
+    const q = queue()
+    q.waiting.push(entry('e', 5, { instance: 9 }))
+    const g = groupQueue(q)
+    expect(g.flatMap((x) => x.entries.map((e) => e.id)).sort()).toEqual(['a', 'b', 'c', 'd', 'e'])
+    expect(g[2]).toMatchObject({ title: 'Instance 9', note: 'This instance was taken out of the Fleet: these will not start.' })
+  })
   it('moves by a delta in the whole list, also inside one group', () => {
     const q = queue()
     expect(deltaTo(q.waiting, 'a', 'c')).toBe(2)
