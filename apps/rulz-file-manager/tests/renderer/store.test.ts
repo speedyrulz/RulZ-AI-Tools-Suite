@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Entry, FileManagerApi, GitPullResult, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
+import { dropTarget } from '@renderer/drop'
 import { actionById } from '@renderer/actions'
 import { FileManagerStore, LOADING_DELAY_MS, SEARCH_DELAY_MS } from '@renderer/store'
 
@@ -77,6 +78,8 @@ function fixture(): Fixture {
     pin: spy('pin', async () => ({ ok: true as const, value: null })),
     dragOut: spy('dragOut', async () => ({ ok: true as const, value: null })),
     dragCancel: async () => undefined,
+    pathOf: (file: File) => (file as unknown as { path: string }).path,
+    dropCheck: spy('dropCheck', async (sources: string[], target: string): Promise<Result<PasteCheck>> => ({ ok: true, value: { mode: 'copy', sources, target, conflicts: [] } })),
     setFolderView: spy('setFolderView', async () => ({ ok: true as const, value: null })),
     onFolderViews: () => () => undefined,
     onPins: (l: (p: string[]) => void) => {
@@ -618,6 +621,36 @@ describe('settings', () => {
     answers[1]?.()
     await both[1]
     expect(f.store.getState().settings.iconSize).toBe(176)
+  })
+})
+
+describe('files dropped into the window', () => {
+  const file = (path: string): File => ({ path }) as unknown as File
+  it('are copied to the folder; without a path, or already there, nothing happens', async () => {
+    const f = fixture()
+    await boot(f)
+    await f.store.drop([file('D:\\x.txt'), file('')], 'C:\\a')
+    expect(f.fn.dropCheck).toHaveBeenLastCalledWith(['D:\\x.txt'], 'C:\\a')
+    expect(f.fn.paste).toHaveBeenLastCalledWith({ mode: 'copy', sources: ['D:\\x.txt'], target: 'C:\\a', conflicts: [] }, 'keep-both')
+    await f.store.drop([file('')], 'C:\\a')
+    f.api.dropCheck = async (_s, target) => ({ ok: true, value: { mode: 'copy', sources: [], target, conflicts: [] } })
+    await f.store.drop([file('C:\\a\\one.txt')], 'C:\\a')
+    expect(f.fn.paste).toHaveBeenCalledTimes(1)
+  })
+
+  it('go to the folder under the pointer, else the open one, and nowhere while a box is open', async () => {
+    const f = fixture()
+    await boot(f)
+    const s = f.store.getState()
+    const el = (o: { drop?: string; path?: string; list?: boolean }): Pick<Element, 'closest'> => ({
+      closest: ((q: string) => (q === '[data-drop]' && o.drop ? { dataset: { drop: o.drop } } : q === '[data-path]' && o.path ? { dataset: { path: o.path } } : q === '#fm-list' && o.list ? {} : null)) as Element['closest']
+    })
+    expect(dropTarget(el({ drop: 'D:\\' }), s)).toBe('D:\\')
+    expect(dropTarget(el({ path: 'C:\\a\\sub', list: true }), s)).toBe('C:\\a\\sub')
+    expect(dropTarget(el({ path: 'C:\\a\\one.txt', list: true }), s)).toBe('C:\\a')
+    expect(dropTarget(el({ list: true }), s)).toBe('C:\\a')
+    expect(dropTarget(el({ list: true }), { ...s, settingsOpen: true })).toBeNull()
+    expect(dropTarget(el({}), s)).toBeNull()
   })
 })
 

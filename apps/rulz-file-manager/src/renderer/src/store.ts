@@ -81,6 +81,8 @@ export interface FMState {
   search: SearchState | null
   /** The folder the open menu asked about, and whether it is in a Git repo. */
   git: { folder: string; repo: boolean } | null
+  /** The folder that files are being dragged over. */
+  dropOn: string | null
   /** Folders in which a Git pull runs. */
   pulling: readonly string[]
   queryText: string
@@ -143,7 +145,7 @@ export class FileManagerStore {
 
   constructor(private readonly api: FileManagerApi, private readonly clock: () => number = () => Date.now()) {
     this.state = {
-      ready: false, settings: { ...DEFAULT_SETTINGS }, places: [], drives: [], folder: null, parent: null, entries: [], rows: [], keys: [],
+      ready: false, dropOn: null, settings: { ...DEFAULT_SETTINGS }, places: [], drives: [], folder: null, parent: null, entries: [], rows: [], keys: [],
       loading: false, error: null, history: H.startHistory(''), sel: S.emptySelection, search: null, git: null, pulling: [], queryText: '', cut: new Set(),
       renaming: null, toasts: [], dialog: null, dialogNonce: 0, menu: null, settingsOpen: false, progress: null, scrollRequest: { top: 0, nonce: 0 },
       focusRequest: { target: 'list', nonce: 0 }, addressEditing: false, announce: ''
@@ -653,17 +655,49 @@ export class FileManagerStore {
       this.toast('Those items are already in this folder.')
       return
     }
-    let choice: ConflictChoice = 'keep-both'
-    if (check.conflicts.length > 0) {
-      const picked = await this.askConflict(check)
-      if (picked === null) return
-      choice = picked
-    }
+    const choice = await this.choiceFor(check)
+    if (choice === null) return
     const result = await this.api.paste(check, choice)
     // what was skipped is still where it was
     const skipped = new Set(choice === 'skip' ? check.conflicts.map((c) => c.name.toLowerCase()) : [])
     const moved = check.mode === 'move' ? check.sources.filter((p) => !skipped.has(baseName(p).toLowerCase())) : []
     await this.finish(result, { gone: moved, select: true, clearCut: check.mode === 'move' })
+  }
+
+  /** Files were let go over `target`. They are copied, whatever they came from: the originals stay. */
+  async drop(files: readonly File[], target: string): Promise<void> {
+    const paths = files.map((f) => this.api.pathOf(f)).filter((p) => p !== '')
+    if (paths.length < files.length || paths.length === 0) {
+      this.toast(paths.length === 0 ? 'That is not a file on this PC, so it cannot be copied here.' : 'Some of it is not a file on this PC and was left out.', 'error')
+      if (paths.length === 0) return
+    }
+    const checked = await this.api.dropCheck(paths, target)
+    if (!checked.ok) {
+      this.toast(checked.error, 'error')
+      return
+    }
+    const check = checked.value
+    if (check.sources.length === 0) {
+      this.toast('Those items are already in this folder.')
+      return
+    }
+    const choice = await this.choiceFor(check)
+    if (choice === null) return
+    const result = await this.api.paste(check, choice)
+    const here = samePath(check.target, this.state.folder)
+    if (!here && result.ok && result.value.created.length > 0) {
+      this.toast(`${plural(result.value.created.length, 'item', 'items')} copied to ${baseName(check.target) || check.target}.`)
+    }
+    await this.finish(result, { gone: [], select: here, clearCut: false })
+  }
+
+  /** The folder under a drag, to mark it. */
+  dropOver(target: string | null): void {
+    if (this.state.dropOn !== target) this.set({ dropOn: target })
+  }
+
+  private async choiceFor(check: PasteCheck): Promise<ConflictChoice | null> {
+    return check.conflicts.length > 0 ? this.askConflict(check) : 'keep-both'
   }
 
   private async askConflict(check: PasteCheck): Promise<ConflictChoice | null> {

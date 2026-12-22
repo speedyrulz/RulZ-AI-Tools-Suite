@@ -74,7 +74,8 @@ const CHOICES: readonly unknown[] = ['keep-both', 'skip', 'replace'] satisfies C
 
 interface Checked {
   check: PasteCheck
-  clipboard: ClipboardFiles
+  /** null for a drop. */
+  clipboard: ClipboardFiles | null
 }
 
 export interface Handlers {
@@ -84,7 +85,7 @@ export interface Handlers {
 }
 
 export function createHandlers(d: IpcDeps): Handlers {
-  /** What pasteCheck last answered to each window: a paste works from this, never from what the window sends. */
+  /** What pasteCheck or dropCheck last answered to each window: a paste works from this, never from what the window sends. */
   const checked = new Map<number, Checked>()
 
   async function pasteCheck(windowId: number, given: unknown): Promise<PasteCheck | null> {
@@ -95,6 +96,17 @@ export function createHandlers(d: IpcDeps): Handlers {
     const sources = clipboard.paths.map((p) => fullPath(p)).filter((p): p is string => p !== null)
     const check: PasteCheck = { mode: clipboard.mode, sources, target, conflicts: await d.engine.conflicts(sources, target) }
     checked.set(windowId, { check, clipboard })
+    return structuredClone(check)
+  }
+
+  async function dropCheck(windowId: number, given: unknown, folder: unknown): Promise<PasteCheck> {
+    checked.delete(windowId)
+    const dropped = manyPaths(given)
+    const target = await d.reader.folder(onePath(folder))
+    // let go over the folder they came from, as after a slip of the mouse: no second copies
+    const sources = dropped.filter((p) => !sameText(p, target) && !sameText(win32.dirname(p), target))
+    const check: PasteCheck = { mode: 'copy', sources, target, conflicts: await d.engine.conflicts(sources, target) }
+    checked.set(windowId, { check, clipboard: null })
     return structuredClone(check)
   }
 
@@ -111,13 +123,13 @@ export function createHandlers(d: IpcDeps): Handlers {
       Array.isArray(g.sources) &&
       g.sources.length === known.check.sources.length &&
       g.sources.every((s, i) => s === known.check.sources[i])
-    if (!known || !same) throw new Refused('The clipboard was looked at again meanwhile. Paste once more.')
+    if (!known || !same) throw new Refused('Something else was pasted or dropped meanwhile. Please do it once more.')
 
     const { mode, sources, target, conflicts } = known.check
     const plan = { mode, sources, target, conflicts: conflicts.map((c) => c.name), choice: choice as ConflictChoice }
     const result = await d.queue.run(windowId, mode, target, (report) => d.engine.transfer(plan, report))
     const everything = !result.cancelled && result.problems.length === 0 && !(choice === 'skip' && conflicts.length > 0)
-    if (mode === 'move' && everything) {
+    if (mode === 'move' && everything && known.clipboard) {
       void d.clipboard.clearIfSame(known.clipboard).catch((e) => console.error('RulZ File Manager: the clipboard could not be emptied:', e))
     }
     return result
@@ -246,6 +258,7 @@ export function createHandlers(d: IpcDeps): Handlers {
     }),
     copyPathText: (_w, paths) => d.writeText(manyPaths(paths).join('\r\n')),
     pasteCheck: result(pasteCheck),
+    dropCheck: result(dropCheck),
     paste: result(paste),
     recycle: result((windowId, paths) => {
       const list = manyPaths(paths)

@@ -402,6 +402,10 @@ export function makeFakeFiles(): FileManagerApi {
       return { ok: true, value: null }
     },
     async dragCancel() {},
+    pathOf: () => '',
+    async dropCheck(paths, target) {
+      return { ok: true, value: { mode: 'copy', sources: paths, target, conflicts: [] } }
+    },
     async setFolderView(folder, view) {
       settings = { ...settings, folderViews: { ...settings.folderViews, [folder.toLowerCase()]: view } }
       return { ok: true, value: null }
