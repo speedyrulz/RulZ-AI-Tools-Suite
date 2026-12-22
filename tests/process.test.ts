@@ -3,11 +3,15 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { trayNames, type TrayNames } from '@shared/running'
+import { trayNames, type ProcLink, type TrayNames } from '@shared/running'
 import {
   actOnProcesses,
+  killTreeAndWait,
   listingScript,
   listProcessesIn,
+  listTreeRows,
+  parseTreeRows,
+  pidsBelow,
   powershell,
   powershellCode,
   probeTrays,
@@ -18,7 +22,8 @@ import {
   runCommand,
   signalTray,
   spawnArgs,
-  TRAY_PROBE_SCRIPT
+  TRAY_PROBE_SCRIPT,
+  TREE_LIST_TIMEOUT_MS
 } from '../src/main/process'
 
 describe('programsInside', () => {
@@ -150,6 +155,98 @@ describe.runIf(process.platform === 'win32')('Windows programs and folders with 
       }
     }
   }, 90_000)
+})
+
+describe('pidsBelow (what killTreeAndWait waits for)', () => {
+  // As measured on GitHub's Windows runner on 2026-12-22: the parent of the PC's own csrss.exe and winlogon.exe had ended,
+  // and its id (8164) was handed out again.
+  const csrss = { pid: 8176, ppid: 8164, created: '2026-12-22T00:54:32.5455440Z' }
+  const winlogon = { pid: 7296, ppid: 8164, created: '2026-12-22T00:54:32.5568800Z' }
+  const dwm = { pid: 7252, ppid: 7296, created: '2026-12-22T00:54:32.6192430Z' }
+  const pc = [csrss, winlogon, dwm]
+
+  it('leaves out programs older than the process that got the id of their ended parent, and all below them', () => {
+    const ping = { pid: 8164, ppid: 6492, created: '2026-12-22T00:56:08.2945430Z' }
+    const conhost = { pid: 8132, ppid: 8164, created: '2026-12-22T00:56:08.2990000Z' }
+    expect(pidsBelow([...pc, ping, conhost], 8164)).toEqual([8132])
+  })
+  it('does so at every level: here the child has the id that was handed out again', () => {
+    const ping = { pid: 2104, ppid: 6492, created: '2026-12-22T00:56:39.0898190Z' }
+    const conhost = { pid: 8164, ppid: 2104, created: '2026-12-22T00:56:39.0940000Z' }
+    expect(pidsBelow([...pc, ping, conhost], 2104)).toEqual([8164])
+  })
+  it('counts every program that cannot be ruled out: the same start time, an unknown one, or a parent that is not listed', () => {
+    const at = '2026-12-22T00:56:08.2945430Z'
+    const root = { pid: 10, ppid: 1, created: at }
+    const same = { pid: 11, ppid: 10, created: at }
+    const unknown = { pid: 12, ppid: 10, created: '' }
+    const below = { pid: 13, ppid: 12, created: '2026-12-22T00:00:00.0000000Z' }
+    expect(pidsBelow([root, same, unknown, below], 10).sort()).toEqual([11, 12, 13])
+    expect(pidsBelow([{ ...root, created: '' }, csrss, { ...winlogon, ppid: 10 }], 10)).toEqual([7296])
+    expect(pidsBelow(pc, 8164).sort()).toEqual([7252, 7296, 8176])
+  })
+  it('reads the listing, and takes an empty or odd one as not known', () => {
+    expect(parseTreeRows('0,0,\r\n8176,8164,2026-12-22T00:54:32.5455440Z\r\n')).toEqual([{ pid: 0, ppid: 0, created: '' }, csrss])
+    expect(parseTreeRows('')).toBeNull()
+    expect(parseTreeRows('8176,8164,2026-12-22T00:54:32.5455440Z\r\nsomething else')).toBeNull()
+    // Start times compare as text, so one of another length is not taken.
+    expect(parseTreeRows('8176,8164,2026-12-22T00:54:32Z')).toBeNull()
+  })
+})
+
+describe.runIf(process.platform === 'win32')('killTreeAndWait (on programs this test started)', () => {
+  const started: ChildProcess[] = []
+  const ping = (): ChildProcess => {
+    const c = spawn(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), ['-n', '120', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
+    started.push(c)
+    return c
+  }
+  const alive = (c: ChildProcess): boolean => c.exitCode === null && c.signalCode === null
+  afterEach(async () => {
+    for (const c of started.splice(0)) {
+      if (!alive(c)) continue
+      const ended = new Promise((r) => c.once('exit', r))
+      c.kill()
+      await ended
+    }
+  })
+  /** The real listing, with `other` as a program whose parent had the id that `root` has now, started `ms` after it. */
+  const listing = (root: ChildProcess, other: ChildProcess, ms: number) => async (): Promise<ProcLink[] | null> => {
+    const rows = await listTreeRows()
+    const at = Date.parse(rows?.find((r) => r.pid === root.pid)?.created ?? '')
+    const created = new Date(at + ms).toISOString().replace('Z', '0000Z')
+    return rows && rows.map((r) => (r.pid === other.pid ? { ...r, ppid: root.pid!, created } : r))
+  }
+
+  it('says a tree is gone while an older program with the same parent id runs on, untouched', async () => {
+    const other = ping()
+    const root = ping()
+    await new Promise((r) => setTimeout(r, 200))
+    expect(await killTreeAndWait(root.pid, 2000, listing(root, other, -60_000))).toBe(true)
+    expect(() => process.kill(root.pid!, 0)).toThrow()
+    expect(alive(other)).toBe(true)
+  }, TREE_LIST_TIMEOUT_MS + 20_000)
+
+  it('says it is not gone while a program that can be its child still runs', async () => {
+    const other = ping()
+    const root = ping()
+    await new Promise((r) => setTimeout(r, 200))
+    expect(await killTreeAndWait(root.pid, 300, listing(root, other, 1000))).toBe(false)
+    expect(alive(other)).toBe(true)
+  }, TREE_LIST_TIMEOUT_MS + 20_000)
+
+  it('says it is not gone when the programs could not be listed', async () => {
+    const root = ping()
+    await new Promise((r) => setTimeout(r, 200))
+    expect(await killTreeAndWait(root.pid, 2000, async () => null)).toBe(false)
+  }, 20_000)
+
+  it('lists this program with its parent and start time', async () => {
+    const rows = await listTreeRows()
+    const me = rows?.find((r) => r.pid === process.pid)
+    expect(me?.ppid).toBe(process.ppid)
+    expect(Math.abs(Date.parse(me?.created ?? '') - (Date.now() - process.uptime() * 1000))).toBeLessThan(10_000)
+  }, TREE_LIST_TIMEOUT_MS + 10_000)
 })
 
 describe.runIf(process.platform === 'win32')('actOnProcesses (identity-checked, on a program this test started)', () => {

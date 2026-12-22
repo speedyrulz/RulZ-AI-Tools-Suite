@@ -140,9 +140,17 @@ The runner rents the cheapest matching offer (default RTX 5090, Blackwell only, 
 `max_dph`), clones `speedyrulz/ComfyUI` on it, downloads `hf:`/`civitai:` files directly on
 the instance, uploads local-only files, runs the job, downloads the results and the built model
 to your PC, and **always destroys the instance**: on success, on error, on Ctrl+C, and when
-`max_total_usd` or `max_hours` is reached. An on-instance watchdog also destroys it after
-`max_hours` if your PC loses the connection. Always try `--dry-run` first to see the offer
-and estimated cost.
+`max_total_usd` or `max_hours` is reached. Two backups cover the rest: a small hidden program on
+your PC destroys the instance within seconds when the runner is closed or crashes (it is started
+again when it ends itself), and a watchdog on the instance destroys it after `max_hours` if your PC
+is off or loses the connection. Both can fail when vast.ai or the instance does not work, so look at
+the vast.ai console after a run that ended badly. Always try `--dry-run` first to see the offer and
+estimated cost.
+
+For a program that starts `mqo`: `MQO_SSH_KEY` names the private key file `ssh` and `scp` use (default:
+their own choice), `vast.label` in the job sets the instance's exact label, and
+`MQO_REAPER_MUST_OUTLIVE=1` refuses a rental when Windows would end the backup on your PC together
+with that program.
 
 ## Comparing with an all-int8 model
 
