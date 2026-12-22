@@ -797,7 +797,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif subject and krea and cfg.network_type == "oft":
             r["isolation"] = (False, "with OFT on Krea 2 it added no likeness and went over the copy limit (one seed); "
                                      "turn it on if other people in your pictures pick up the subject's face")
-        else:
+        elif not cfg.finetune and "isolation" not in capabilities.rules_for(cfg.arch_name()):  # (validate refuses it)
             r["isolation"] = (bool(subject), "keeps the subject's face off other people (Fizgig: strangers reading as "
                                              "the subject 48 of 50 -> 0 of 50); about 1.5-2x the training time, and "
                                              "watch for memorised photos" if subject else
