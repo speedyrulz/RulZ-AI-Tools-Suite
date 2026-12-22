@@ -693,6 +693,7 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
     """Write <test_dir>/export/scores.xlsx (sheets Cells, Columns with winner row bold, Test) and return its path.
     data and out_dir as export_grid_pages's."""
     from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
@@ -727,6 +728,12 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
         for j, w in enumerate(widths, 1):
             ws.column_dimensions[get_column_letter(j)].width = w
 
+    def write_text(ws, row_num: int, col_num: int, text: str):
+        """A text cell: without the control characters a workbook refuses, and never read as a formula."""
+        c = ws.cell(row_num, col_num, ILLEGAL_CHARACTERS_RE.sub("", str(text)))
+        c.data_type = "s"
+        return c
+
     def write_score_cell(ws, row_num: int, col_num: int, val, font: Font):
         if val is None or isinstance(val, bool):
             c = ws.cell(row_num, col_num, "-")
@@ -757,19 +764,19 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
             rec = cells.get((cid, _skey(strength), prompt_idx, seed)) or {}
             kind = str(kinds[prompt_idx]) if prompt_idx < len(kinds) else "-"
             img_rel = rec.get("image") or f"images/{cid}/s{float(strength):.2f}_p{prompt_idx}_seed{seed}.png"
-            ws_cells.cell(cell_row, 1, cid).font = txt_font
-            ws_cells.cell(cell_row, 2, label_of.get(cid, cid)).font = txt_font
+            write_text(ws_cells, cell_row, 1, cid).font = txt_font
+            write_text(ws_cells, cell_row, 2, label_of.get(cid, cid)).font = txt_font
             sc = ws_cells.cell(cell_row, 3, round(float(strength), 2))
             sc.font = txt_font
             sc.number_format = "0.00"
             ws_cells.cell(cell_row, 4, int(prompt_idx)).font = txt_font
-            ws_cells.cell(cell_row, 5, kind).font = txt_font
+            write_text(ws_cells, cell_row, 5, kind).font = txt_font
             ws_cells.cell(cell_row, 6, int(seed)).font = txt_font
             write_score_cell(ws_cells, cell_row, 7, rec.get("face"), txt_font)
             write_score_cell(ws_cells, cell_row, 8, rec.get("body"), txt_font)
             write_score_cell(ws_cells, cell_row, 9, rec.get("gold"), txt_font)
             write_score_cell(ws_cells, cell_row, 10, rec.get("combined"), txt_font)
-            ws_cells.cell(cell_row, 11, str(img_rel)).font = txt_font
+            write_text(ws_cells, cell_row, 11, str(img_rel)).font = txt_font
             cell_row += 1
 
     # 2. Columns sheet: one row per column, winner row bold
@@ -785,8 +792,8 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
         is_win = _is_winner(winner, cid, strength)
         row_font = bold_font if is_win else txt_font
 
-        ws_cols.cell(col_row, 1, cid).font = row_font
-        ws_cols.cell(col_row, 2, label_of.get(cid, cid)).font = row_font
+        write_text(ws_cols, col_row, 1, cid).font = row_font
+        write_text(ws_cols, col_row, 2, label_of.get(cid, cid)).font = row_font
         sc = ws_cols.cell(col_row, 3, round(float(strength), 2))
         sc.font = row_font
         sc.number_format = "0.00"
@@ -806,9 +813,9 @@ def export_xlsx(test_dir: str | Path, *, data: tuple[dict, dict] | None = None,
     # 3. Test sheet: the spec's settings and prompt key
     set_header(ws_test, ["Setting", "Value"], [24, 88])
     for idx, (k, v) in enumerate(_spec_setting_rows(spec, results, contestants), start=2):
-        ck = ws_test.cell(idx, 1, k)
+        ck = write_text(ws_test, idx, 1, k)
         ck.font = bold_font
-        cv = ws_test.cell(idx, 2, v)
+        cv = write_text(ws_test, idx, 2, v)
         cv.font = txt_font
 
     out = (Path(out_dir) if out_dir is not None else root / "export") / "scores.xlsx"
