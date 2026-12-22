@@ -1,12 +1,12 @@
 // settings.json in the app's data folder. A damaged file or value falls back to the default, one by one.
 import { fullPath, isAtOrInside, sameText } from './paths'
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { DEFAULT_SETTINGS, PIN_LIMIT, type Settings } from '@shared/types'
+import { DEFAULT_SETTINGS, ICON_SIZES, PIN_LIMIT, type Settings } from '@shared/types'
 
 const ALLOWED: { [K in Exclude<keyof Settings, 'pinned'>]: readonly Settings[K][] } = {
   theme: ['dark', 'light'],
   view: ['details', 'icons'],
-  iconSize: [96, 144, 208],
+  iconSize: ICON_SIZES,
   sortKey: ['name', 'modified', 'type', 'size'],
   sortDescending: [true, false],
   showHidden: [true, false],

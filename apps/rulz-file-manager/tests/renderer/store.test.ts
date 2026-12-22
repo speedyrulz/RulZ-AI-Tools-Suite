@@ -586,6 +586,22 @@ describe('Git pull', () => {
   })
 })
 
+describe('settings', () => {
+  it('an older answer does not undo a newer change, as while the size slider is dragged', async () => {
+    const f = fixture()
+    await boot(f)
+    const answers: (() => void)[] = []
+    f.api.setSettings = (c) => new Promise((r) => answers.push(() => r({ ...DEFAULT_SETTINGS, ...c })))
+    const both = [f.store.setSettings({ iconSize: 160 }), f.store.setSettings({ iconSize: 176 })]
+    answers[0]?.()
+    await both[0]
+    expect(f.store.getState().settings.iconSize).toBe(176)
+    answers[1]?.()
+    await both[1]
+    expect(f.store.getState().settings.iconSize).toBe(176)
+  })
+})
+
 describe('pinned folders', () => {
   it('a pin made in another window while this one starts is not lost', async () => {
     const f = fixture()

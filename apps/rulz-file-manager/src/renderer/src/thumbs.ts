@@ -11,8 +11,21 @@ export interface ThumbRequest {
 }
 
 export const THUMB_CACHE_MAX = 300
+/** Characters of the data URLs kept: large thumbnails are few, small ones many. */
+export const THUMB_CACHE_CHARS = 64 * 1024 * 1024
 export const THUMB_PARALLEL = 4
 export const THUMB_START_DELAY_MS = 80
+
+/** What Windows is asked for: a few fixed sizes, so that a move of the size slider mostly needs no new thumbnail. */
+export function thumbEdge(shown: number): number {
+  return shown <= 128 ? 128 : shown <= 256 ? 256 : 512
+}
+
+/** The box a picture of this shape gets: its longest side is `edge`. */
+export function fitted(width: number, height: number, edge: number): { width: number; height: number } {
+  const scale = edge / Math.max(width, height, 1)
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+}
 
 export function thumbKey(r: ThumbRequest): string {
   return `${r.path.toLowerCase()}|${r.modified ?? ''}|${r.bytes ?? ''}|${r.edge}`
@@ -29,8 +42,9 @@ export class ThumbLoader {
   private cache = new Map<string, string | null>()
   private queue: Job[] = []
   private active = 0
+  private chars = 0
 
-  constructor(private readonly api: Pick<FileManagerApi, 'thumbnail'>, private readonly parallel = THUMB_PARALLEL, private readonly maxCache = THUMB_CACHE_MAX) {}
+  constructor(private readonly api: Pick<FileManagerApi, 'thumbnail'>, private readonly parallel = THUMB_PARALLEL, private readonly maxCache = THUMB_CACHE_MAX, private readonly maxChars = THUMB_CACHE_CHARS) {}
 
   /** What is remembered: undefined when nothing is. */
   peek(r: ThumbRequest): string | null | undefined {
@@ -87,12 +101,13 @@ export class ThumbLoader {
   }
 
   private remember(key: string, url: string | null): void {
+    this.chars += (url?.length ?? 0) - (this.cache.get(key)?.length ?? 0)
     this.cache.delete(key)
     this.cache.set(key, url)
-    while (this.cache.size > this.maxCache) {
-      const oldest = this.cache.keys().next().value
-      if (oldest === undefined) break
+    for (const [oldest, old] of this.cache) {
+      if (oldest === key || (this.cache.size <= this.maxCache && this.chars <= this.maxChars)) break
       this.cache.delete(oldest)
+      this.chars -= old?.length ?? 0
     }
   }
 }

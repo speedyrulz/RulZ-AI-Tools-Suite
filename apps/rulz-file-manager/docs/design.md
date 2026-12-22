@@ -67,7 +67,8 @@ wait. Closing the last window during an operation asks first.
   directory (no path in the command) and gives the names. Skipped for network paths, where cmd cannot work.
 - **Drives:** `System.IO.DriveInfo` through PowerShell, with a time limit.
 - **Thumbnails:** `nativeImage.createThumbnailFromPath`, the thumbnails Windows makes itself. At most 4 at a time, only for
-  tiles in view, kept in memory (limited).
+  tiles in view, kept in memory (limited). Asked for in three sizes (128, 256, 512), whatever the size slider says, so that moving
+  it needs few new ones. They come in the picture's own shape, and are drawn so.
 - **Git pull** (`git.ts`): `git.exe` by its full path from the PATH, never by its bare name (Windows could run one that lies in the
   repo). `pull --no-rebase --ff-only`: no merge, no rebase, no conflicts, whatever the person's settings say. Whether a folder is in
   a repo is only a look for `.git` in it and above it; no program is started to open a menu.
