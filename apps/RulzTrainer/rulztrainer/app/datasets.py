@@ -796,11 +796,15 @@ class Datasets:
         cdir = self.control_dir(e, side)
         wins = self.json_wins(side)
         changes, json_skipped, no_caption, unreadable = [], 0, 0, 0
+        seen: set[str] = set()  # (a.png and a.jpg read one a.txt: one change)
         for img in api.images(folder, cdir):
             cap, is_json = api.caption_target(img, wins)
             if is_json:
                 json_skipped += 1
                 continue
+            if str(cap) in seen:
+                continue
+            seen.add(str(cap))
             if not inside(cap, folder):
                 unreadable += 1
                 continue
