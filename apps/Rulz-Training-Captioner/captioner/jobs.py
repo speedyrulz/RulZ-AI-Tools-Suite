@@ -121,6 +121,14 @@ def _size(path: str) -> int:
         return 0
 
 
+def _model_size(path: str) -> int:
+    """The model file's bytes, with all parts of a split model (name-00001-of-00003.gguf): the server loads them all."""
+    m = re.search(r"-\d{5}-of-(\d{5})(\.gguf)$", path, re.I)
+    if not m:
+        return _size(path)
+    return sum(_size(f"{path[:m.start()]}-{i:05d}-of-{m[1]}{m[2]}") for i in range(1, int(m[1]) + 1))
+
+
 def _qt():
     """A QCoreApplication (the image plug-ins need one), no widgets, no window."""
     from PySide6.QtCore import QCoreApplication
@@ -178,7 +186,7 @@ class Caption(rj.Step):
         if s["mmproj"] and not os.path.isfile(s["mmproj"]):
             problems.append(("missing", "The vision file (mmproj) set in the Captioner is gone."))
         tokens = int(s["ctx_size"]) * max(1, int(s["slots_per_server"]))
-        need = vram_mb(_size(s["model"]), _size(s["mmproj"]) if s["mmproj"] else 0, tokens)
+        need = vram_mb(_model_size(s["model"]), _size(s["mmproj"]) if s["mmproj"] else 0, tokens)
         pictures = 0
         if source is not None:
             for item in source.items:
@@ -229,7 +237,7 @@ class _Captions:
         folder = _words(str(job.request["workflow"]))  # {folder} is the workflow's name, not the name of --out
         fill = lambda t: t.replace("{folder}", folder)  # noqa: E731
         self.system, self.user = fill(prompt["system"]), fill(prompt["user"])
-        self.s = dict(s, gpus=[job.gpu], gpu_mode="parallel", tensor_split="", base_port=rj.free_port(), trigger=trigger,
+        self.s = dict(s, gpus=[job.gpu], gpu_mode="parallel", tensor_split="", trigger=trigger,
                       temperature=prompt["temperature"], max_tokens=prompt["max_tokens"],
                       max_image_side=prompt["max_image_side"], disable_thinking=prompt["disable_thinking"],
                       thinking_budget=prompt["thinking_budget"], single_line=prompt["single_line"],
@@ -344,6 +352,12 @@ class _Captions:
         rec.info = self._inspect(rec, text)
         rec.issues = self._merge(rec, rec.info[0])
 
+    def _problems(self, rec: _Rec, info, cut: bool) -> int:
+        """How many problems `rec` has among all captions with this text (its inspect answer) in place."""
+        from . import check
+        found = check.review([info if r is rec else r.info for r in self.recs])[self.recs.index(rec)]
+        return len(found) + (cut and all(code != "cut" for code, _ in found))
+
     def _texts(self, rec: _Rec) -> list[str]:
         return [_sentence(m) for _, m in rec.issues][:20]
 
@@ -383,6 +397,7 @@ class _Captions:
             self.sm = backend.ServerManager()
         for attempt in (1, 2):
             job.progress("Loading the model onto the graphics card")
+            self.s["base_port"] = rj.free_port()  # asked for right before each start: another program may take one
             ticket, box = self.sm.begin(), {}
 
             def start():
@@ -421,7 +436,7 @@ class _Captions:
         from . import backend
         from PySide6.QtCore import Qt
         job = self.job
-        run = {"pend": {str(job.out / r.img): r for r in recs}, "failed": [], "phase": phase, "total": len(recs)}
+        run = {"pend": {str(job.out / r.img): r for r in recs}, "failed": [], "phase": phase, "old": {}}
         self.fresh = set()
         while run["pend"]:
             eps = self._server()
@@ -466,8 +481,14 @@ class _Captions:
             if rec is None and path in self.fresh:  # the caption just kept was cut off at the token limit
                 rec = next((r for r in self.recs if str(self.job.out / r.img) == path), None)
                 if rec is not None and not rec.cut:
-                    rec.cut = True
-                    rec.issues = self._merge(rec, rec.info[0])
+                    old, was_cut = run["old"].get(path, (None, False))
+                    if old is not None and (self._problems(rec, rec.info, True)
+                                            > self._problems(rec, self._inspect(rec, old), was_cut)):
+                        rec.cut = was_cut  # with this problem too it is worse than the one before, which comes back
+                        self._put(rec, old)
+                    else:
+                        rec.cut = True
+                        rec.issues = self._merge(rec, rec.info[0])
                     self._save_state()
                     self._save(rec)
             elif not path:
@@ -480,7 +501,7 @@ class _Captions:
             _log(f"No caption for {rec.img}: {value}")
             if run["phase"] == "first":
                 run["failed"].append((rec, value))
-                if len(run["failed"]) * 2 > run["total"]:
+                if len(run["failed"]) * 2 > self.total:  # of the whole step: a Resume may have only a few left
                     raise rj.JobError("failed", "The model could not caption most of the pictures. Its log says why.")
             return False
         if run["phase"] == "first":
@@ -491,7 +512,8 @@ class _Captions:
             self._progress()
         else:  # written again: kept unless it has more problems than the one before
             rec.asked = True
-            if len(self._inspect(rec, value)[0]) <= len(rec.issues):
+            if self._problems(rec, self._inspect(rec, value), False) <= self._problems(rec, rec.info, rec.cut):
+                run["old"][path] = rec.text, rec.cut  # the warning that the new one was cut off comes after it
                 rec.cut = False
                 self._put(rec, value)
                 self._save(rec)
