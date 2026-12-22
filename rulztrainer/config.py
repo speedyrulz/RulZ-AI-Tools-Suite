@@ -3833,8 +3833,12 @@ class TrainConfig:
                 out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
                 continue
             if key == "race_configs" and isinstance(value, list):
-                out[key] = [cls.numbers({k: v for k, v in r.items() if v is not None}) if isinstance(r, dict) else r for r in value]
+                out[key] = [cls.numbers({k: v for k, v in r.items() if v is not None}) if isinstance(r, dict) else r
+                            for r in value]
                 continue
+            if kind in ("list[str]", "list[float]", "list[int]") and isinstance(value, (str, int, float)):
+                if not isinstance(value, bool):  # (face_refs: a.png, resolutions: 1)
+                    out[key] = value = [value] if str(value).strip() else []
             if kind in ("list[float]", "list[int]") and isinstance(value, list):
                 item = kind[5:-1]
                 out[key] = [cls._number(v, item) if isinstance(v, (str, float)) else v for v in value]
