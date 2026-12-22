@@ -7,17 +7,14 @@ import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/types'
-import { DEFAULT_MEASURE, type QuantInspect, type QuantJob, type QuantMeasureRequest } from '@shared/quant'
-import { QuantService, type QuantServiceDeps } from '../src/main/quant/service'
+import { DEFAULT_MEASURE, type QuantInspect, type QuantMeasureRequest } from '@shared/quant'
+import type { QuantServiceDeps } from '../src/main/quant/service'
 import { MoveUnfinishedError } from '../src/main/merge/modelFiles'
-import { createWslRunner, type WslRunner } from '../src/main/server/wsl'
-import { startHostedProcess } from '../src/main/win/processHost'
+import { startHostedProcess, startRentalProcess } from '../src/main/win/processHost'
 import { pythonOf } from '../src/main/server/launch'
 import { GPUS, engineRun, finishBuild, lastJob, setupWin, type WinFake } from './quant-win-fakes'
 
 const fsState = vi.hoisted(() => ({ failWrite: false }))
-const cp = vi.hoisted(() => ({ children: [] as unknown[] }))
 
 // A write that fails half way, only when a test says so.
 vi.mock('node:fs/promises', async (orig) => {
@@ -35,23 +32,14 @@ vi.mock('node:fs/promises', async (orig) => {
   }
 })
 
-// wsl.exe is never started: the fake child is driven by the test.
-vi.mock('node:child_process', async () => {
-  const { EventEmitter: EE } = await import('node:events')
-  return {
-    spawn: () => {
-      const child = Object.assign(new EE(), { stdout: new EE(), stderr: new EE(), kill: () => true })
-      cp.children.push(child)
-      return child
-    }
+// Nothing is ever started: a test that needs a process gives the process host its own fake child.
+vi.mock('node:child_process', () => ({
+  spawn: () => {
+    throw new Error('No program may be started in these tests.')
   }
-})
+}))
 
-const MODELS = '/home/jeff/ComfyUI/models'
-const INSTALL = '/home/jeff/.rulz-model-merger/mqo/abcdef012345'
-const RUNDIR = '/home/jeff/.rulz-model-merger/quant/q-test-1'
 const WF_PATH = 'C:\\w\\flow.json'
-const manifest = { commit: 'abcdef0123456789abcdef0123456789abcdef01', version: '0.1.0', files: { 'mqo/a.py': 'b'.repeat(64) } }
 
 const workflow = (): Record<string, unknown> => ({
   '1': { class_type: 'UNETLoader', inputs: { unet_name: 'a.safetensors', weight_dtype: 'default' } },
@@ -80,118 +68,6 @@ const inspectData = (): QuantInspect => ({
   already_quantized: false,
   notes: []
 })
-
-interface Call {
-  distro: string
-  script: string
-}
-interface Spawned extends Call {
-  out: (t: string) => void
-  outBuf: (b: Buffer) => void
-  close: (code: number | null) => void
-}
-interface Fake {
-  svc: QuantService
-  runs: Call[]
-  spawned: Spawned[]
-  written: Array<{ path: string; text: string }>
-  jobs: QuantJob[]
-  cfg: { distro: string }
-  moveResult: { code: number | null; stdout: string; stderr: string }
-  /** Holds the first run whose script contains this text until `release` is called. */
-  gate: { on: string; hit: boolean; release: () => void } | null
-}
-
-function setup(over: Partial<QuantServiceDeps> = {}): Fake {
-  const f = {} as Fake
-  f.runs = []
-  f.spawned = []
-  f.written = []
-  f.jobs = []
-  f.cfg = { distro: 'Old-Distro' }
-  f.gate = null
-  f.moveResult = { code: 0, stdout: `RULZ_SIDECAR=${MODELS}/diffusion_models/quantized/out.safetensors.recipe.json\nRULZ_MOVED=${MODELS}/diffusion_models/quantized/out.safetensors\n`, stderr: '' }
-  const wsl: WslRunner = {
-    run: async (distro, script) => {
-      f.runs.push({ distro, script })
-      if (f.gate && !f.gate.hit && script.includes(f.gate.on)) {
-        f.gate.hit = true
-        await new Promise<void>((r) => {
-          f.gate!.release = r
-        })
-      }
-      if (script.includes('RULZ_RUNDIR')) return { code: 0, stdout: `RULZ_RUNDIR=${RUNDIR}\n`, stderr: '' }
-      if (script.includes('RULZ_INSTALLED')) return { code: 0, stdout: `RULZ_INSTALL=${INSTALL}\nRULZ_INSTALLED=skip\n`, stderr: '' }
-      if (script.includes('RULZ_COMFYROOT')) return { code: 0, stdout: 'RULZ_COMFYROOT=/home/jeff/ComfyUI\n', stderr: '' }
-      if (script.includes('RULZ_CHK_')) return { code: 0, stdout: 'RULZ_CHK_SYSTEMD=1\nRULZ_CHK_LPIPS=0.1.4\n', stderr: '' }
-      if (script.includes('RULZ_XFILE')) {
-        const out: string[] = []
-        const present = new Set([`${MODELS}/text_encoders/enc.safetensors`, `${MODELS}/vae/sub/vae.safetensors`])
-        script.split('\n').forEach((line) => {
-          const m = /^for P in (.*); do if/.exec(line)
-          if (!m) return
-          const idx = /RULZ_XFILE\|(\d+)\|/.exec(line)![1]
-          const hit = [...m[1].matchAll(/'([^']*)'/g)].map((x) => x[1]).find((c) => present.has(c))
-          if (hit) out.push(`RULZ_XFILE|${idx}|${hit}`)
-        })
-        return { code: 0, stdout: `${out.join('\n')}\n`, stderr: '' }
-      }
-      if (script.includes('RULZ_SIZE')) return { code: 0, stdout: 'RULZ_SIZE=4000\nRULZ_AVAIL=999999999999\n', stderr: '' }
-      if (script.includes('-m mqo')) return { code: 0, stdout: JSON.stringify({ ...inspectData(), metadata: {} }), stderr: '' }
-      if (script.includes('RULZ_DU=')) return { code: 0, stdout: 'RULZ_DU=4096\n', stderr: '' }
-      if (script.includes('mv -n')) return f.moveResult
-      if (script.includes('RULZ_PYTHON') || script.includes('RULZ_COMFYDIR')) {
-        return { code: 0, stdout: 'RULZ_COMFYDIR=1\nRULZ_PYTHON=3.12.3\nRULZ_TORCH=2.8.0\nRULZ_SAFETENSORS=0.6\nRULZ_NVIDIA=1\nRULZ_SYSTEMD=1\n', stderr: '' }
-      }
-      if (script.includes('RULZ_GONE') || script.includes('rm -f --')) return { code: 0, stdout: '', stderr: '' }
-      return { code: 0, stdout: `${MODELS}\n`, stderr: '' }
-    },
-    spawn: (distro, script) => {
-      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
-      f.spawned.push({
-        distro,
-        script,
-        out: (t) => child.stdout.emit('data', Buffer.from(t)),
-        outBuf: (b) => child.stdout.emit('data', b),
-        close: (code) => child.emit('close', code)
-      })
-      return child as never
-    }
-  }
-  f.svc = new QuantService({
-    wsl,
-    settings: () => ({ ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '', distro: f.cfg.distro }),
-    appVersion: '9.9.9',
-    engineDir: () => 'C:\\app\\engine',
-    readManifest: () => JSON.stringify(manifest),
-    newId: () => 'q-test-1',
-    now: () => 1000,
-    toUnc: (_d, p) => `UNC:${p}`,
-    writeText: async (path, text) => {
-      f.written.push({ path, text })
-    },
-    killMs: 20,
-    logMs: 5,
-    progressMs: 0,
-    listGpus: async () => [{ index: 1, name: 'NVIDIA GeForce RTX 5090', busId: '0000:01:00.0', memoryUsedMiB: 500, memoryTotalMiB: 32000, utilizationPct: 0, temperatureC: 40 }],
-    computeCaps: async () => ({}),
-    // Never the real nvidia-smi.
-    gpuUuids: async () => ({}),
-    ownServerGpu: () => null,
-    // Never the real ComfyUI server on port 8188.
-    comfyServerStats: async () => null,
-    readFileText: async (p) => {
-      if (p === WF_PATH) return JSON.stringify(workflow())
-      throw new Error('ENOENT')
-    },
-    readText: async () => {
-      throw new Error('nope')
-    },
-    ...over
-  })
-  f.svc.on('job', (j: QuantJob) => f.jobs.push(j))
-  return f
-}
 
 const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms))
 async function until(cond: () => boolean, label: string): Promise<void> {
@@ -230,7 +106,6 @@ function scratch(): string {
 }
 afterEach(async () => {
   fsState.failWrite = false
-  cp.children.length = 0
   for (const f of wins.splice(0)) {
     await f.svc.dispose()
     f.tree.cleanup()
@@ -239,9 +114,15 @@ afterEach(async () => {
 })
 
 describe('B1 multi-byte characters split across pipe chunks', () => {
-  it('the WSL runner keeps a character that is cut between two chunks', async () => {
-    const p = createWslRunner().run('Old-Distro', 'echo hi\n', { timeoutMs: 5000 })
-    const child = cp.children[0] as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter }
+  it('a rental run keeps a character that is cut between two chunks, on both streams', async () => {
+    // Old: the WSL runner (createWslRunner), whose run() collected the output of wsl.exe.
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 4321 })
+    const p = startRentalProcess({ python: 'C:\\py.exe', helpersDir: 'C:\\h', target: ['C:\\py.exe'] }, { spawn: () => child as unknown as ChildProcess })
+    let out = ''
+    let errText = ''
+    p.on('stdout', (s: string) => (out += s))
+    p.on('stderr', (s: string) => (errText += s))
+    child.stdout.emit('data', Buffer.from(INFO_LINE))
     const bytes = Buffer.from('caf\u00e9 \u4e2d\u6587\n', 'utf8')
     // Cut inside the e-acute (2 bytes) and inside the first CJK character (3 bytes).
     child.stdout.emit('data', bytes.subarray(0, 4))
@@ -250,10 +131,10 @@ describe('B1 multi-byte characters split across pipe chunks', () => {
     const err = Buffer.from('\u00fcber\n', 'utf8')
     child.stderr.emit('data', err.subarray(0, 1))
     child.stderr.emit('data', err.subarray(1))
-    child.emit('close', 0)
-    const r = await p
-    expect(r.stdout).toBe('caf\u00e9 \u4e2d\u6587\n')
-    expect(r.stderr).toBe('\u00fcber\n')
+    child.emit('close', 0, null)
+    await p.done
+    expect(out).toBe('caf\u00e9 \u4e2d\u6587\n')
+    expect(errText).toBe('\u00fcber\n')
   })
 
   it('a build keeps a character that is cut between two chunks (Windows: through the real process host)', async () => {
@@ -373,8 +254,9 @@ describe('B3 engine checks are per engine folder', () => {
   })
 })
 
-describe('B4 the size cap holds on the UNC read too', () => {
+describe('B4 the size cap holds on every read of a run folder', () => {
   it('refuses a file over the cap without reading it, and still reads a small one', async () => {
+    // Old: readWslText (the UNC path, then `cat` in WSL). Now one read on Windows, also for a rental's report and uploads.
     const dir = scratch()
     const big = join(dir, 'big.json')
     const small = join(dir, 'small.json')
@@ -382,18 +264,15 @@ describe('B4 the size cap holds on the UNC read too', () => {
     ftruncateSync(fd, 17 * 1024 * 1024)
     closeSync(fd)
     writeFileSync(small, '{"ok":true}')
-    const f = setup({ toUnc: (_d, p) => p, readText: undefined })
-    const read = (p: string): Promise<string> => (f.svc as unknown as { readWslText: (s: unknown, p: string) => Promise<string> }).readWslText({ distro: 'Old-Distro' }, p)
+    const read = (p: string): Promise<string> => (win().svc as unknown as { readLocalText: (p: string, max: number) => Promise<string> }).readLocalText(p, 16 * 1024 * 1024)
     await expect(read(big)).rejects.toThrow(/too large/)
     expect(await read(small)).toBe('{"ok":true}')
-    // The `cat` fallback was not tried for the big file.
-    expect(f.runs.some((r) => r.script.startsWith('cat -- '))).toBe(false)
   })
 })
 
 describe('B6 the recipe export never leaves a half written target', () => {
-  const setupExport = (target: string): Fake => {
-    const f = setup({
+  const setupExport = (target: string): WinFake => {
+    const f = win({
       pickSave: async () => target,
       optimizer: {
         computeAssignments: () => ({ assignments: { l0: 'nvfp4' }, notes: [], effectiveSpeedWeight: 0 }),

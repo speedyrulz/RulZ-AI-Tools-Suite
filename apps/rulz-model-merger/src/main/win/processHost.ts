@@ -334,3 +334,250 @@ export class HostedProcess extends EventEmitter {
 export function startHostedProcess(spec: HostedSpec, deps?: ProcessHostDeps): HostedProcess {
   return new HostedProcess(spec, deps)
 }
+
+// ---- a run that rents a machine ----
+
+/** How long winhost --rental waits for the program after the app let go of it, before it ends (its default as well). */
+export const RENTAL_GRACE_SECONDS = 900
+
+export type RentalSpec = Omit<HostedSpec, 'memLimitBytes'>
+
+export interface RentalStop {
+  /** winhost said the Ctrl+C reached the program (now or by an earlier request). */
+  delivered: boolean
+  /** The program had ended already, or ended while this was asked. */
+  ended: boolean
+}
+
+/** Ways a rental process reaches Windows; replaced by fakes in tests. */
+export interface RentalProcessDeps {
+  spawn?: ProcessHostDeps['spawn']
+  /** How long a stop request waits for winhost's answer. Default 30 s. */
+  stopAnswerMs?: number
+}
+
+/** What a service may do with a run that rents a machine. There is deliberately no way to end it by force. */
+export interface RentalProcess extends EventEmitter {
+  readonly started: Promise<WinhostInfo>
+  readonly done: Promise<HostedExit>
+  info(): WinhostInfo | null
+  hasExited(): boolean
+  neverStarted(): boolean
+  requestStop(): Promise<RentalStop>
+  letGo(): void
+}
+
+/** `-I <helpers>\winhost.py --rental --grace-seconds 900 -- <program> [args...]`. */
+export function rentalHostArgs(spec: Pick<RentalSpec, 'helpersDir' | 'target'>): string[] {
+  if (!spec.target.length) throw new Error('No program was given to start.')
+  return ['-I', win32.join(spec.helpersDir, 'winhost.py'), '--rental', '--grace-seconds', String(RENTAL_GRACE_SECONDS), '--', ...spec.target]
+}
+
+/** winhost's answer to a stop, on stderr. It can follow a piece of the program's own unfinished line. */
+const HOST_STOP_RE = /RULZ_HOST_STOP (\{[^{}]*\})[ \t]*$/
+
+function parseHostStop(json: string): boolean | null {
+  try {
+    const o = JSON.parse(json) as { sent?: unknown; why?: unknown }
+    return typeof o.sent === 'boolean' && (o.why === 'asked' || o.why === 'app-gone') ? o.sent : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A program that rents a machine, started through `winhost.py --rental`. Ending it by force could leave the machine
+ * running, so this type has no kill, no close-the-job and no tree kill, and it hands out no handle to one (the child is
+ * private): it can only be asked to stop (requestStop: one Ctrl+C, after which the engine destroys the machine and ends
+ * by itself) or be let go (letGo: winhost sends that Ctrl+C when none was delivered and gives the program the grace time).
+ *
+ * Events: 'stdout' and 'stderr' (the program's text; winhost's first line and its RULZ_HOST_STOP lines are never
+ * emitted), 'info', 'exit' (once).
+ */
+class RentalHost extends EventEmitter implements RentalProcess {
+  /** Resolves with winhost's info; rejects when winhost ends or fails before saying it. */
+  readonly started: Promise<WinhostInfo>
+  /** Resolves once the program and its host have ended and all output was read. Never rejects. */
+  readonly done: Promise<HostedExit>
+  readonly #child: ChildProcess
+  readonly #answerMs: number
+  #info: WinhostInfo | null = null
+  #exit: HostedExit | null = null
+  #first = ''
+  #firstDone = false
+  #notStarted = false
+  #err = ''
+  #said = ''
+  #delivered = false
+  #letGo = false
+  #asking: Promise<RentalStop> | null = null
+  #answer: ((sent: boolean) => void) | null = null
+  #resolveStarted!: (i: WinhostInfo) => void
+  #rejectStarted!: (e: Error) => void
+  #resolveDone!: (e: HostedExit) => void
+
+  constructor(spec: RentalSpec, deps: RentalProcessDeps = {}) {
+    super()
+    this.#answerMs = deps.stopAnswerMs ?? 30_000
+    this.started = new Promise<WinhostInfo>((res, rej) => {
+      this.#resolveStarted = res
+      this.#rejectStarted = rej
+    })
+    this.started.catch(() => undefined)
+    this.done = new Promise<HostedExit>((res) => (this.#resolveDone = res))
+    const doSpawn =
+      deps.spawn ??
+      ((file, args, opts) =>
+        spawn(file, args, { cwd: opts.cwd, env: opts.env, windowsHide: true, detached: false, stdio: ['pipe', 'pipe', 'pipe'] }))
+    this.#child = doSpawn(spec.python, rentalHostArgs(spec), { cwd: spec.cwd, env: spec.env })
+    const outDec = new StringDecoder('utf8')
+    const errDec = new StringDecoder('utf8')
+    this.#child.stdout?.on('data', (c: Buffer | string) => this.#onStdout(typeof c === 'string' ? c : outDec.write(c)))
+    this.#child.stderr?.on('data', (c: Buffer | string) => this.#onStderr(typeof c === 'string' ? c : errDec.write(c)))
+    this.#child.stdin?.on('error', () => undefined)
+    const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
+      if (this.#exit) return
+      this.#exit = { code, signal }
+      this.#onStdout(outDec.end())
+      this.#onStderr(errDec.end())
+      if (this.#err) this.emit('stderr', this.#err)
+      this.#err = ''
+      if (!this.#firstDone) {
+        this.#firstDone = true
+        const said = this.#said.trim()
+        this.#rejectStarted(new Error(said ? `The program could not be started: ${said}` : `The program ended before it started (exit code ${code ?? signal ?? 'unknown'}).`))
+      }
+      this.#answer?.(false)
+      this.emit('exit', this.#exit)
+      this.#resolveDone(this.#exit)
+    }
+    this.#child.once('error', (e) => {
+      // Only a spawn that failed: no process, so no 'close' will come.
+      if (this.#child.pid !== undefined) return
+      this.#notStarted = true
+      this.#said = e.message
+      finish(null, null)
+    })
+    // 'close', not 'exit': winhost runs in two stages on the same pipes. When only the first one was ended (its 'exit'),
+    // the second goes on until the engine has destroyed the machine; the run is over when the pipes are closed too.
+    this.#child.once('close', (code, signal) => finish(code, signal))
+  }
+
+  info(): WinhostInfo | null {
+    return this.#info
+  }
+
+  hasExited(): boolean {
+    return this.#exit !== null
+  }
+
+  /** The program certainly never ran: winhost said so, or winhost itself could not be started. */
+  neverStarted(): boolean {
+    return this.#notStarted
+  }
+
+  #onStdout(text: string): void {
+    if (!text) return
+    if (this.#firstDone) {
+      this.emit('stdout', text)
+      return
+    }
+    this.#first += text
+    const nl = this.#first.indexOf('\n')
+    if (nl < 0) {
+      if (this.#first.length > MAX_FIRST_LINE) this.#badStart(new Error('The process host did not say which process it started.'))
+      return
+    }
+    const line = this.#first.slice(0, nl).replace(/\r$/, '')
+    const rest = this.#first.slice(nl + 1)
+    this.#first = ''
+    this.#firstDone = true
+    try {
+      this.#info = parseWinhostLine(line)
+      this.#resolveStarted(this.#info)
+      this.emit('info', this.#info)
+    } catch (e) {
+      if (/^\{"event":\s*"winhost-error"/.test(line)) this.#notStarted = true
+      this.#badStart(e as Error)
+    }
+    if (rest) this.emit('stdout', rest)
+  }
+
+  #badStart(e: Error): void {
+    this.#firstDone = true
+    this.#rejectStarted(e)
+    this.letGo() // a run whose host cannot be understood is stopped the gentle way
+  }
+
+  /** Passes on whole lines without winhost's own; an unfinished last line waits for its end. */
+  #onStderr(text: string): void {
+    if (!text) return
+    if (!this.#firstDone) this.#said = `${this.#said}${text}`.slice(-4000)
+    this.#err += text
+    let out = ''
+    for (;;) {
+      const m = /\r\n|\n|\r(?!$)/.exec(this.#err)
+      if (!m) break
+      const line = this.#err.slice(0, m.index)
+      this.#err = this.#err.slice(m.index + m[0].length)
+      const own = HOST_STOP_RE.exec(line)
+      const sent = own ? parseHostStop(own[1]) : null
+      if (own && sent !== null) {
+        out += line.slice(0, own.index)
+        if (sent) this.#delivered = true
+        this.#answer?.(sent)
+      } else out += line + m[0]
+    }
+    if (out) this.emit('stderr', out)
+  }
+
+  /**
+   * Asks winhost for one Ctrl+C to the program (the line `stop`) and waits for its answer. Before winhost said that the
+   * program runs, the request waits for that. Once one was delivered nothing is sent again; one that was not delivered
+   * can be asked for again. Calls while one is out share it.
+   */
+  requestStop(): Promise<RentalStop> {
+    this.#asking ??= this.#ask().finally(() => {
+      this.#asking = null
+    })
+    return this.#asking
+  }
+
+  async #ask(): Promise<RentalStop> {
+    await Promise.race([this.started.catch(() => undefined), this.done])
+    if (this.#exit) return { delivered: this.#delivered, ended: true }
+    if (this.#delivered) return { delivered: true, ended: false }
+    const stdin = this.#child.stdin
+    if (this.#letGo || !stdin || stdin.destroyed || !stdin.writable) return { delivered: false, ended: false }
+    const sent = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => settle(false), this.#answerMs)
+      const settle = (ok: boolean): void => {
+        clearTimeout(timer)
+        this.#answer = null
+        resolve(ok)
+      }
+      this.#answer = settle
+      stdin.write('stop\n', (e) => {
+        if (e) settle(false)
+      })
+    })
+    return { delivered: sent || this.#delivered, ended: this.hasExited() }
+  }
+
+  /**
+   * Closes winhost's stdin: the app no longer waits for this run. It does not end the program: winhost sends the Ctrl+C
+   * when none was delivered yet and gives the program the grace time to destroy the machine.
+   */
+  letGo(): void {
+    this.#letGo = true
+    try {
+      this.#child.stdin?.end()
+    } catch {
+      // already closed
+    }
+  }
+}
+
+export function startRentalProcess(spec: RentalSpec, deps?: RentalProcessDeps): RentalProcess {
+  return new RentalHost(spec, deps)
+}

@@ -497,8 +497,9 @@ export interface QuantLpipsStatus {
 // ---------------------------------------------------------------------------------------------------------------
 // Q5: measuring (and optionally building + uploading) on a rented vast.ai GPU, through mqo's own runner
 // (engine/mqo/remote/vast.py run_vast: offer search, rent, run, copy results back, ALWAYS destroy; detached local reaper
-// + on-instance watchdog as backups). Keys live encrypted in the app (Electron safeStorage) and reach WSL only as
-// environment variables of the run (WSLENV); never in a file, script, command line, job.json, log, error or history.
+// + on-instance watchdog as backups). Keys live encrypted in the app (Electron safeStorage) and reach the engine only as
+// environment variables of the run; never in a file, command line, job.json, log, error or history. Every started rental
+// has a record in <app data>\quant\rentals until it is known to be gone (src/main/quant/rentals.ts).
 // NOTE: HF_TOKEN and CIVITAI_TOKEN DO go to the rented host (mqo puts them in the instance env) unless
 // vast.sendTokens is false, which build.upload forbids. The UI says so.
 
@@ -521,7 +522,7 @@ export interface QuantKeysStatus {
   /** True when the app's own saved key cannot be read (no encryption on this PC, or it does not decrypt): it is skipped,
    *  and `from` / `set` describe what is used instead (the environment, a file on this PC, or nothing). */
   appUnreadable: Record<QuantKeyName, boolean>
-  /** The app's own SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only). */
+  /** The app's own SSH key pair (<app data>\ssh\id_ed25519; only this user, the administrators and Windows can read it). */
   sshKey: { exists: boolean; publicKey: string | null; fingerprint: string | null }
 }
 
@@ -586,7 +587,7 @@ export interface QuantVastOffer {
 export interface QuantRentalState {
   offer: QuantVastOffer | null
   instanceId: number | null
-  /** mqo's instance label (mqo-<name>-<run id>), shown for checking in the vast.ai console. */
+  /** The instance's label (mqo-rmm-<run id>-<random>), shown for checking in the vast.ai console. */
   label: string | null
   /** $/hour of the rented instance. */
   rate: number | null
@@ -594,8 +595,7 @@ export interface QuantRentalState {
   rentedAt: number | null
   /** Elapsed time x rate so far (USD; traffic not included). */
   spentUsd: number | null
-  /** true = the destroy was confirmed (mqo's marker or the API); false = not confirmed (check the console); null = not
-   *  known yet / never rented. */
+  /** true = vast.ai confirmed the destroy; false = not confirmed (check the console); null = not known yet / never rented. */
   destroyed: boolean | null
   /** From uploads.json when the job had a build block. */
   uploads: Array<{ name: string; remotePath: string | null; bytes: number | null; status: 'built' | 'uploaded' | 'failed'; error: string | null }>
@@ -623,10 +623,75 @@ export interface VastMachinesList {
   file: string
 }
 
+/** A machine vast.ai lists. */
+export interface QuantRentalInstance {
+  id: number
+  /** vast.ai's own word for its state ("running", "loading" ...); null when it gave none. */
+  status: string | null
+  /** $/hour; null when not known. */
+  dph: number | null
+}
+
+/** A machine with this app's kind of label that no record of this copy of the app knows (another copy may own it). */
+export interface QuantRentalStranger extends QuantRentalInstance {
+  label: string
+}
+
+/**
+ * One rental that is not known to be over. `running` = its run is going (or is stopping) in this app now; `alive` = the run
+ * is over and vast.ai still lists its machine, which costs money; `unknown` = it is not known whether the machine is gone;
+ * `unchecked` = not asked yet in this session.
+ */
+export interface QuantOpenRental {
+  /** Also the id of its measurement. */
+  id: string
+  /** The machine's exact label, for finding it in the vast.ai console. */
+  label: string
+  /** The model that was measured. */
+  name: string
+  startedAt: number
+  state: 'running' | 'alive' | 'unknown' | 'unchecked'
+  /** What this means and what to do, in plain sentences. */
+  text: string
+  /** The machines this run is known to have had; for `alive` exactly the ones that are still there. */
+  machines: QuantRentalInstance[]
+  gpuName: string | null
+  dph: number | null
+  capUsd: number
+  maxHours: number
+  /** When vast.ai was last asked about it in this session (ms). */
+  checkedAt: number | null
+  /** "Destroy it now" may be offered for each of `machines` (quant:destroyRental). */
+  canDestroy: boolean
+  /** "I checked the vast.ai console" may be offered (quant:dismissRental). */
+  canDismiss: boolean
+}
+
+/** Every rental the Quantize page must show (quant:rentals, quant:checkRentals, event quant:rentalsChanged). */
+export interface QuantRentals {
+  /** Newest first. Empty = nothing is open as far as this app knows. */
+  open: QuantOpenRental[]
+  /** Named only: never with a destroy button. From the last check of this session. */
+  strangers: QuantRentalStranger[]
+  /** Plain sentences the page must show as warnings: records that could not be read, a last check that failed. */
+  problems: string[]
+  /** A check or a destroy is going now. */
+  checking: boolean
+  /** When vast.ai last gave an answer in this session (ms); null = not yet. */
+  checkedAt: number | null
+}
+
+export interface QuantRentalDestroy {
+  /** The machine is confirmed destroyed. */
+  ok: boolean
+  message: string
+  rentals: QuantRentals
+}
+
 export interface QuantRentalCheck {
   jobId: string
   label: string | null
-  /** Instances still listed under the run's label (empty = none found); null = the API could not be asked. */
+  /** Instances still listed under the run's label (empty = none found); null = it is not known. */
   instances: number[] | null
   destroyed: boolean | null
   message: string

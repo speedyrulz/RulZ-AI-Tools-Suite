@@ -30,10 +30,12 @@ import type { OwnServerSettings } from '@shared/types'
 import { hostedSpecOf, ranOutOfMemory, stopChild, type ChildContext, type ChildSpec, type ChildState, type Proc } from '../proc/childRun'
 import { comfyDirOf, pythonOf } from '../server/launch'
 import { withLpipsPath } from '../lpips/lpips'
+import type { QuantKeyName } from '@shared/quant'
 import { pythonEnv } from '../win/env'
 import { startHostedProcess, type HostedProcess } from '../win/processHost'
 import { LineSplitter, mqoErrorMessage } from './logic'
 import type { EngineManifest } from './scripts'
+import { opensshDir } from './sshKey'
 
 /** The wrapper in the helpers folder (engine/win) that runs mqo's command line on Windows. */
 export const MQO_WRAPPER = 'mqo_run.py'
@@ -132,6 +134,69 @@ export function engineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o:
         // Two cards with this name: the name alone proves nothing, so the wrapper must be able to read the UUID.
         RULZ_GPU_NAME_SHARED: gpu?.nameShared ? '1' : undefined,
         ...(o.extraPythonPath ? { PYTHONPATH: withLpipsPath(envValue(base ?? process.env, 'PYTHONPATH'), o.extraPythonPath) } : {})
+      },
+      base
+    )
+  }
+}
+
+/** The three cloud keys as a run gets them; null or missing = none. Main process only. */
+export type KeyValues = Partial<Record<QuantKeyName, string | null>>
+
+/**
+ * The key variables of an engine run that may go online. All three names are always set: the engine takes a name that is
+ * set, even to nothing, before any key file on this PC, so a blank value keeps a token the user did not confirm (or that
+ * this app does not know about) from being picked up there and sent to a rented machine.
+ */
+export function keyEnv(keys: KeyValues): Record<QuantKeyName, string> {
+  return { VAST_API_KEY: keys.VAST_API_KEY ?? '', HF_TOKEN: keys.HF_TOKEN ?? '', CIVITAI_TOKEN: keys.CIVITAI_TOKEN ?? '' }
+}
+
+/** PATH with Windows' own OpenSSH first: a Git ssh or scp found before it would read `C:\x` as a host name. */
+export function sshFirstPath(path: string | undefined, sshDir: string): string {
+  return path ? `${sshDir};${path}` : sshDir
+}
+
+export interface OnlineSpecOptions {
+  helpersDir: string
+  cwd: string
+  /** The program: exactly the arguments of `python -m mqo` (through mqo_run.py), or `script` with its own arguments. */
+  args: string[]
+  /** A script of engine/win to run instead of mqo_run.py; it finds the engine through PYTHONPATH. */
+  script?: string
+  engineDir?: string
+  keys: KeyValues
+  /** A rental: the private key file for ssh and scp. */
+  sshKeyFile?: string
+}
+
+/**
+ * An engine run that goes online: a rental, its price check, the source and node-pack checks, the rental check. No GPU of
+ * this PC, no HF_HUB_OFFLINE, and the keys only in the environment (never an argument or a file).
+ */
+export function onlineSpec(s: Pick<OwnServerSettings, 'comfyDir' | 'python'>, o: OnlineSpecOptions, base: NodeJS.ProcessEnv = process.env): ChildSpec {
+  if (!o.args.length) throw new Error('No engine command was given.')
+  return {
+    python: pythonOf(s),
+    args: [win32.join(o.helpersDir, o.script ?? MQO_WRAPPER), ...o.args],
+    cwd: o.cwd,
+    env: pythonEnv(
+      {
+        ...keyEnv(o.keys),
+        // Another name for HF_TOKEN: the app has looked at it already, and a blank HF_TOKEN must stay blank.
+        HUGGING_FACE_HUB_TOKEN: undefined,
+        HF_HUB_OFFLINE: undefined,
+        CUDA_VISIBLE_DEVICES: '-1',
+        RULZ_EXPECT_GPU: undefined,
+        RULZ_EXPECT_GPU_UUID: undefined,
+        RULZ_GPU_NAME_SHARED: undefined,
+        RULZ_MQO_USER_DIR: comfyUserDir(o.cwd),
+        MQO_COMFY_ROOT: comfyDirOf(s),
+        PATH: sshFirstPath(envValue(base, 'PATH'), opensshDir(base)),
+        MQO_SSH_KEY: o.sshKeyFile,
+        // A rental whose backup (the engine's reaper) could not outlive this app is refused by the engine.
+        MQO_REAPER_MUST_OUTLIVE: '1',
+        ...(o.engineDir ? { PYTHONPATH: o.engineDir } : {})
       },
       base
     )

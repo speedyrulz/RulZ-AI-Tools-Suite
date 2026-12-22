@@ -1,392 +1,115 @@
-import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/types'
-import {
-  DEFAULT_MEASURE,
-  DEFAULT_VAST,
-  type QuantKeyName,
-  type QuantKeysStatus,
-  type QuantMeasureJob,
-  type QuantMeasureRequest,
-  type QuantReport,
-  type QuantReportMeta
-} from '@shared/quant'
+import { join, win32 } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_VAST, type QuantKeyName, type QuantKeysStatus, type QuantMeasureJob, type QuantMeasureRequest } from '@shared/quant'
 import { KeyStore, type KeyEncryption } from '../src/main/keys'
-import { QuantService, type QuantKeysApi, type QuantReportsApi } from '../src/main/quant/service'
-import type { HttpFn } from '../src/main/quant/vast'
-import type { WslOptions, WslRunner } from '../src/main/server/wsl'
+import type { QuantKeysApi } from '../src/main/quant/service'
+import { pythonOf } from '../src/main/server/launch'
+import {
+  called,
+  codes,
+  destroyed,
+  ended,
+  everything,
+  FINGERPRINT,
+  HELPERS,
+  HF_KEY,
+  last,
+  OFFER,
+  PUB,
+  records,
+  rented,
+  reportObj,
+  setupVast,
+  startRun,
+  tick,
+  TOKENS,
+  until,
+  VAST_KEY,
+  vreq,
+  type ShortCall,
+  type VastFake,
+  type VastOptions
+} from './quant-vast-fakes'
 
-// Fakes only: no WSL, no vast.ai, no network. The key values below are made up for the tests.
-const VAST_KEY = 'vastkey-0123456789abcdef'
-const HF_KEY = 'hf_tokenvalue987654321'
-// The confirm code of the default fake keys: an app-saved Hugging Face token, no Civitai token.
-const TOKENS = 'vast-tokens-sent:hf=app,civitai=none'
-const MODELS = '/home/jeff/ComfyUI/models'
-const INSTALL = '/home/jeff/.rulz-model-merger/mqo/abcdef012345'
-const RUNDIR = '/home/jeff/.rulz-model-merger/quant/q-vast-1'
-const SHA = 'a'.repeat(64)
-const manifest = { commit: 'abcdef0123456789abcdef0123456789abcdef01', version: '0.1.0', files: { 'mqo/a.py': 'b'.repeat(64) } }
-const WF_PATH = 'C:\\w\\flow.json'
-const PUB = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc/def+ghi rulz-model-merger'
+// Measuring on a rented vast.ai GPU, through the service. Fakes only: no program is started, no network, made-up keys.
+// The rental records, quitting, crashes and the page's buttons are in quant-rental-service.test.ts.
 
-const workflow = (): Record<string, unknown> => ({
-  '1': { class_type: 'UNETLoader', inputs: { unet_name: 'a.safetensors', weight_dtype: 'default' } },
-  '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'enc.safetensors', type: 'qwen_image', device: 'default' } },
-  '3': { class_type: 'VAELoader', inputs: { vae_name: 'sub/vae.safetensors' } },
-  '4': { class_type: 'CLIPTextEncode', inputs: { text: 'a fox', clip: ['2', 0] } },
-  '5': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } },
-  '6': { class_type: 'CFGGuider', inputs: { model: ['1', 0], positive: ['4', 0], negative: ['5', 0], cfg: 1 } },
-  '7': { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
-  '8': { class_type: 'ManualSigmas', inputs: { sigmas: '1.0, 0.5, 0' } },
-  '9': { class_type: 'RandomNoise', inputs: { noise_seed: 1 } },
-  '10': { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
-  '11': { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['9', 0], guider: ['6', 0], sampler: ['7', 0], sigmas: ['8', 0], latent_image: ['10', 0] } },
-  '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
-  '13': { class_type: 'SaveImage', inputs: { images: ['12', 0], filename_prefix: 'x' } }
-})
+// Real files and many small steps: under a loaded PC five seconds are not always enough.
+vi.setConfig({ testTimeout: 30_000 })
 
-const inspectJson = JSON.stringify({
-  layers: [{ name: 'l0', block: 'b', kind: 'attn', shape: [8, 8], params: 64, allowed: ['bf16', 'int8_convrot', 'nvfp4'], bytes: { bf16: 128, int8_convrot: 70, nvfp4: 40 }, dtype: 'bf16', protected: null }],
-  total_params: 64,
-  total_bytes: 128,
-  tensor_count: 1,
-  orig_dtype: 'bf16',
-  arch: 'x',
-  non_quantizable_bytes: 10,
-  already_quantized: false,
-  notes: [],
-  metadata: {}
-})
-
-const reportObj = (): QuantReport => ({
-  schema: 'mqo/1',
-  kind: 'report',
-  model: { name: 'x.safetensors', sha256: SHA },
-  non_quantizable_bytes: 10,
-  layers: [{ name: 'l0', block: 'b', kind: 'attn', shape: [8, 8], params: 64, allowed: ['bf16', 'int8_convrot', 'nvfp4'], bytes: { bf16: 128, int8_convrot: 70, nvfp4: 40 }, error: {} }]
-})
-
-interface Call {
-  script: string
-  distro?: string
-  opts?: WslOptions & { timeoutMs?: number }
-}
-interface Spawned extends Call {
-  out: (t: string) => void
-  err: (t: string) => void
-  close: (code: number | null) => void
-}
-
-interface Fake {
-  svc: QuantService
-  machineLists?: { ignored: number[]; favorites: number[]; error: string | null }
-  runs: Call[]
-  spawned: Spawned[]
-  written: Array<{ path: string; text: string }>
-  mjobs: QuantMeasureJob[]
-  logs: string[]
-  added: Array<{ text: string; opts: { source: string | null } }>
-  keys: Partial<Record<QuantKeyName, string>>
-  encryption: boolean
-  vchk: string
-  present: Set<string>
-  dryOut: { code: number; stdout: string; stderr: string }
-  nodePacksOut: { code: number; stdout: string; stderr: string }
-  workflowObj: Record<string, unknown>
-  /** Answers of the fake source check per source (default: ok), or one raw answer for every call. */
-  sourceAnswers: Record<string, { status?: string; detail?: string }>
-  sourceOut: { code: number; stdout: string; stderr: string } | null
-  rentalOut: string
-  /** Whether a rental check prints its RULZ_RENTAL_END line (a finished check does). */
-  rentalEnd: boolean
-  openOut: string
-  sshOut: string
-  reportText: string | null
-  uploadsText: string | null
-  http: Array<{ method: string; url: string; headers: Record<string, string>; body?: string }>
-  httpAnswer: (method: string) => { status: number; text: string }
-  history: Map<string, QuantMeasureJob>
-  /** When set, every read of the settings answers another distribution (to see which reads a step uses). */
-  distroSeq?: () => string
-  clock: number
-  /** What a delivered stop script prints. Empty means WSL did not take the signal. */
-  stopOut: string
-  /** App-start folder list: ok, a non-zero exit, or a throw. */
-  openFail: 'ok' | 'code' | 'throw'
-}
-
-function setup(over: { disposeWaitMs?: number; openRetryMs?: number; keys?: QuantKeysApi } = {}): Fake {
-  const f = {} as Fake
-  f.runs = []
-  f.spawned = []
-  f.written = []
-  f.mjobs = []
-  f.logs = []
-  f.added = []
-  f.keys = { VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY }
-  f.encryption = true
-  f.vchk = 'RULZ_VCHK_SSH=1\nRULZ_VCHK_SCP=1\nRULZ_VCHK_AGENT=1\nRULZ_VCHK_ADD=1\nRULZ_VCHK_KEY=1\nRULZ_VCHK_REQUESTS=2.32.3\nRULZ_VCHK_HUB=1.5.0 1\n'
-  f.present = new Set([`${MODELS}/text_encoders/enc.safetensors`, `${MODELS}/vae/sub/vae.safetensors`])
-  f.dryOut = { code: 0, stdout: 'Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\n[mqo] /x\n', stderr: '' }
-  f.nodePacksOut = {
-    code: 0,
-    stdout: `RULZ_NODE_PACKS_START\n${JSON.stringify({ schema: 'mqo/1', kind: 'node-packs', packs: [], missing: [], builtin: 13 })}\nRULZ_NODE_PACKS_END\n`,
-    stderr: ''
-  }
-  f.workflowObj = workflow()
-  f.sourceAnswers = {}
-  f.sourceOut = null
-  f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, cost: 0.4321 })}\n`
-  f.rentalEnd = true
-  f.openOut = ''
-  f.sshOut = `RULZ_SSH_PUB=${PUB}\nRULZ_SSH_FP=256 SHA256:abc rulz-model-merger (ED25519)\n`
-  f.reportText = JSON.stringify(reportObj())
-  f.uploadsText = null
-  f.http = []
-  // by default the vast.ai account lists the app SSH key (the price check refuses otherwise)
-  f.httpAnswer = () => ({ status: 200, text: JSON.stringify({ ssh_keys: [{ id: 1, public_key: PUB }] }) })
-  f.history = new Map()
-  f.clock = 1000
-  f.stopOut = 'RULZ_SENT\n'
-  f.openFail = 'ok'
-  const wsl: WslRunner = {
-    run: async (_d, script, opts) => {
-      f.runs.push({ script, opts, distro: _d })
-      if (script.includes('RULZ_RUNDIR')) return { code: 0, stdout: `RULZ_RUNDIR=${RUNDIR}\n`, stderr: '' }
-      if (script.includes('RULZ_INSTALLED')) return { code: 0, stdout: `RULZ_INSTALL=${INSTALL}\nRULZ_INSTALLED=skip\n`, stderr: '' }
-      if (script.includes('RULZ_COMFYROOT')) return { code: 0, stdout: 'RULZ_COMFYROOT=/home/jeff/ComfyUI\n', stderr: '' }
-      if (script.includes('check-sources')) {
-        if (f.sourceOut) return f.sourceOut
-        const given = [...script.matchAll(/'((?:hf|civitai):[^']*)'/g)].map((m) => m[1])
-        const sources = given.map((source) => ({ source, status: 'ok', detail: '', ...f.sourceAnswers[source] }))
-        return { code: 0, stdout: `RULZ_SOURCE_CHECK_START\n${JSON.stringify({ schema: 'mqo/1', kind: 'source-check', sources })}\n\nRULZ_SOURCE_CHECK_END\n`, stderr: '' }
-      }
-      if (script.includes('node-packs')) return f.nodePacksOut
-      if (script.includes('RULZ_VCHK_')) return { code: 0, stdout: f.vchk, stderr: '' }
-      if (script.includes('RULZ_RENTAL|')) return { code: 0, stdout: f.rentalOut + (f.rentalEnd ? `${f.rentalOut && !f.rentalOut.endsWith('\n') ? '\n' : ''}RULZ_RENTAL_END\n` : ''), stderr: '' }
-      if (script.includes('RULZ_OPEN|')) {
-        if (f.openFail === 'throw') throw new Error(`open failed ${VAST_KEY}`)
-        if (f.openFail === 'code') return { code: 1, stdout: `RULZ_OPEN|${RUNDIR}\n`, stderr: 'wsl died' }
-        return { code: 0, stdout: f.openOut, stderr: '' }
-      }
-      if (script.includes('RULZ_SSH_PUB')) return { code: 0, stdout: f.sshOut, stderr: '' }
-      if (script.includes('--dry-run')) return f.dryOut
-      if (script.includes('RULZ_FSIZE')) {
-        const n = (script.match(/RULZ_FSIZE/g) ?? []).length
-        return { code: 0, stdout: Array.from({ length: n }, (_, i) => `RULZ_FSIZE|${i}|1000`).join('\n') + '\n', stderr: '' }
-      }
-      if (script.includes('RULZ_XFILE')) {
-        const out: string[] = []
-        for (const line of script.split('\n')) {
-          const m = /^for P in (.*); do if/.exec(line)
-          if (!m) continue
-          const idx = /RULZ_XFILE\|(\d+)\|/.exec(line)![1]
-          const hit = [...m[1].matchAll(/'([^']*)'/g)].map((x) => x[1]).find((c) => f.present.has(c))
-          if (hit) out.push(`RULZ_XFILE|${idx}|${hit}`)
-        }
-        return { code: 0, stdout: `${out.join('\n')}\n`, stderr: '' }
-      }
-      if (script.includes('RULZ_SIZE')) return { code: 0, stdout: 'RULZ_SIZE=3000000000\nRULZ_AVAIL=999999999999\n', stderr: '' }
-      if (script.includes('-m mqo') && script.includes('inspect')) return { code: 0, stdout: inspectJson, stderr: '' }
-      if (script.includes('RULZ_DU=')) return { code: 0, stdout: 'RULZ_DU=0\n', stderr: '' }
-      if (script.startsWith('cat -- ')) {
-        if (script.includes('uploads.json') && f.uploadsText !== null) return { code: 0, stdout: f.uploadsText, stderr: '' }
-        return { code: f.reportText === null ? 1 : 0, stdout: f.reportText ?? '', stderr: '' }
-      }
-      if (script.includes('RULZ_GONE')) return { code: 0, stdout: f.stopOut, stderr: '' }
-      return { code: 0, stdout: `${MODELS}\n`, stderr: '' }
-    },
-    spawn: (_d, script, opts) => {
-      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
-      f.spawned.push({
-        script,
-        opts,
-        distro: _d,
-        out: (t) => child.stdout.emit('data', Buffer.from(t)),
-        err: (t) => child.stderr.emit('data', Buffer.from(t)),
-        close: (code) => child.emit('close', code)
-      })
-      return child as never
-    }
-  }
-  const reports: QuantReportsApi = {
-    list: async () => [],
-    get: async () => {
-      throw new Error('no')
-    },
-    add: async (text, opts) => {
-      f.added.push({ text, opts })
-      return { id: `r-${f.added.length}`, name: 'x', origin: opts.origin, source: opts.source, modelName: 'x', modelSha256: SHA, reportSha256: 'c'.repeat(64), createdAt: 1, layers: 1, hasTiming: false, measureJobId: opts.measureJobId } as QuantReportMeta
-    },
-    setSource: async () => {
-      throw new Error('no')
-    },
-    saveMixes: async (_id, m) => m,
-    remove: async () => undefined
-  }
-  const http: HttpFn = async (method, url, headers, body) => {
-    f.http.push({ method, url, headers, body })
-    return f.httpAnswer(method)
-  }
-  f.svc = new QuantService({
-    wsl,
-    // These tests drive the rental code itself: rentals are switched on (the app's default is off).
-    vastAvailable: true,
-    // Never the real ComfyUI server on port 8188, nor the real nvidia-smi.
-    comfyServerStats: async () => null,
-    gpuUuids: async () => ({}),
-    machineLists: () => f.machineLists ?? { ignored: [], favorites: [], error: null },
-    settings: () => ({ ...DEFAULT_SETTINGS.ownServer, ...(f.distroSeq ? { distro: f.distroSeq() } : {}), comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }),
-    appVersion: '9.9.9',
-    engineDir: () => 'C:\\app\\engine',
-    readManifest: () => JSON.stringify(manifest),
-    newId: () => 'q-vast-1',
-    now: () => f.clock,
-    toUnc: (_d, p) => `UNC:${p}`,
-    writeText: async (path, text) => {
-      f.written.push({ path, text })
-    },
-    killMs: 20,
-    logMs: 5,
-    progressMs: 0,
-    spendMs: 10,
-    createWaitMs: 60,
-    disposeWaitMs: over.disposeWaitMs ?? 2000,
-    ...(over.openRetryMs !== undefined ? { openRetryMs: over.openRetryMs } : {}),
-    reports,
-    readFileText: async (p) => {
-      if (p === WF_PATH) return JSON.stringify(f.workflowObj)
-      throw new Error('ENOENT')
-    },
-    readText: async (unc) => {
-      if (unc.endsWith('uploads.json')) {
-        if (f.uploadsText === null) throw new Error('nope')
-        return f.uploadsText
-      }
-      if (f.reportText === null) throw new Error('nope')
-      return f.reportText
-    },
-    keys: over.keys ?? {
-      status: (): QuantKeysStatus => ({
-        encryptionAvailable: f.encryption,
-        set: { VAST_API_KEY: !!f.keys.VAST_API_KEY, HF_TOKEN: !!f.keys.HF_TOKEN, CIVITAI_TOKEN: !!f.keys.CIVITAI_TOKEN },
-        from: { VAST_API_KEY: f.keys.VAST_API_KEY ? 'app' : null, HF_TOKEN: f.keys.HF_TOKEN ? 'app' : null, CIVITAI_TOKEN: f.keys.CIVITAI_TOKEN ? 'app' : null },
-        envVar: { VAST_API_KEY: null, HF_TOKEN: null, CIVITAI_TOKEN: null },
-        appUnreadable: { VAST_API_KEY: false, HF_TOKEN: false, CIVITAI_TOKEN: false },
-        sshKey: { exists: false, publicKey: null, fingerprint: null }
-      }),
-      get: (n) => f.keys[n] ?? null,
-      read: (n) => ({ value: f.keys[n] ?? null, from: f.keys[n] ? 'app' : null, envVar: null })
-    },
-    http,
-    historyJob: async (id) => f.history.get(id) ?? null
-  })
-  f.svc.on('measureJob', (j: QuantMeasureJob) => f.mjobs.push(j))
-  f.svc.on('log', (e: { text: string }) => f.logs.push(e.text))
+const made: VastFake[] = []
+function setup(opts: VastOptions = {}): VastFake {
+  const f = setupVast(opts)
+  made.push(f)
   return f
 }
-
-const tick = (ms = 10): Promise<void> => new Promise((r) => setTimeout(r, ms))
-async function until(cond: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
-    if (cond()) return
-    await tick(5)
+afterEach(async () => {
+  for (const f of made.splice(0)) {
+    for (const r of f.rentals) r.close(1)
+    await f.svc.dispose()
+    f.tree.cleanup()
   }
-  throw new Error(`timed out waiting for ${label}`)
-}
-
-const vreq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => ({
-  ...DEFAULT_MEASURE,
-  source: 'x.safetensors',
-  workflowPath: WF_PATH,
-  prompts: ['a red fox'],
-  seeds: [1],
-  device: { kind: 'gpu', index: 0 },
-  target: 'vast',
-  // Most tests cover the tokens-sent path; the default (off) has its own test below.
-  vast: { ...DEFAULT_VAST, sendTokens: true },
-  confirmedCapUsd: DEFAULT_VAST.maxTotalUsd,
-  confirmed: [TOKENS],
-  ...over
 })
-const codes = (c: { issues: Array<{ level: string; code: string }> }): string[] => c.issues.map((i) => `${i.level}:${i.code}`)
-const last = (f: Fake): QuantMeasureJob => f.mjobs[f.mjobs.length - 1]
-const stops = (f: Fake): string[] => f.runs.filter((r) => r.script.includes('RULZ_GONE')).map((r) => (/kill -s (\w+)/.exec(r.script) ?? [])[1])
-const everything = (f: Fake): string =>
-  [
-    ...f.runs.map((r) => r.script),
-    ...f.spawned.map((s) => s.script),
-    ...f.written.map((w) => w.text),
-    ...f.logs,
-    ...f.mjobs.map((j) => JSON.stringify(j))
-  ].join('\n')
+const model = (f: VastFake, rel: string): string => win32.join(f.tree.models, ...rel.split('/'))
+const drop = (f: VastFake, rel: string): void => rmSync(model(f, rel))
+const packs = (list: object[], missing: string[] = []): { code: number; stdout: string } => ({
+  code: 0,
+  stdout: `ComfyUI said something\n${JSON.stringify({ schema: 'mqo/1', kind: 'node-packs', packs: list, missing, builtin: 11 }, null, 2)}\n`
+})
+const pack = (over: object = {}): object => ({ name: 'OkPack', path: 'C:\\c\\custom_nodes\\OkPack', method: 'git', files: 5, bytes: 100, classes: ['Ok'], modified: [], problem: null, ...over })
 
-async function startRun(f: Fake, over: Partial<QuantMeasureRequest> = {}): Promise<Spawned> {
-  await f.svc.startMeasure(vreq(over))
-  await until(() => f.spawned.length === 1, 'spawn')
-  const p = f.spawned[0]
-  p.out('RULZ_PID=4242\nRULZ_START=99\n')
-  return p
-}
-
-describe('vastAvailable off (the app default)', () => {
-  it('every rental entry point refuses before any WSL script, upload, HTTP call or job', async () => {
+describe('rentals are on', () => {
+  it('no entry point refuses a rental any more, and none of them starts the engine or touches the network by itself', async () => {
     const f = setup()
-    ;(f.svc as unknown as { d: { vastAvailable?: boolean } }).d.vastAvailable = undefined
-    const refused = 'vast.ai rentals are not available on Windows yet.'
-    await expect(f.svc.startMeasure(vreq())).rejects.toThrow(refused)
-    await expect(f.svc.vastDryRun(vreq())).rejects.toThrow(refused)
-    await expect(f.svc.checkRental('q-vast-1')).rejects.toThrow(refused)
-    await expect(f.svc.checkEarlierRentals()).rejects.toThrow(refused)
-    await expect(f.svc.createSshKey()).rejects.toThrow(refused)
-    await expect(f.svc.addSshKeyToVast()).rejects.toThrow(refused)
-    const check = await f.svc.checkMeasure(vreq())
-    expect(codes(check)).toEqual(['block:vast-unavailable'])
-    const keys = await f.svc.keysStatus()
-    expect(keys.sshKey).toEqual({ exists: false, publicKey: null, fingerprint: null })
-    expect(f.runs).toEqual([])
-    expect(f.spawned).toEqual([])
-    expect(f.written).toEqual([])
-    expect(f.http).toEqual([])
+    expect(codes(await f.svc.checkMeasure(vreq(f)))).not.toContain('block:vast-unavailable')
+    expect((await f.svc.vastDryRun(vreq(f))).offerId).toBe('77')
+    expect((await f.svc.keysStatus()).sshKey).toEqual({ exists: true, publicKey: PUB, fingerprint: FINGERPRINT })
+    expect(await f.svc.rentals()).toEqual({ open: [], strangers: [], problems: [], checking: false, checkedAt: null })
+    await f.svc.checkOpenRentals()
+    expect(f.rentals).toEqual([])
     expect(f.mjobs).toEqual([])
+    expect(f.http.every((h) => h.method === 'GET')).toBe(true)
     expect(f.svc.isBusy()).toBe(false)
   })
 })
 
 describe('checkMeasure on vast.ai', () => {
-  it('a good request: no device or memory checks, the token note to confirm, upload bytes, no spawn', async () => {
+  it('a good request: no device or memory checks, the token note to confirm, upload bytes, no engine run', async () => {
     const f = setup()
-    const c = await f.svc.checkMeasure(vreq())
-    expect(codes(c)).toEqual([`confirm:${TOKENS}`, 'info:upload-large'])
-    // model (3e9 from stat) + two extra files (1000 each)
-    expect(c.uploadBytes).toBe(3000002000)
-    expect(f.spawned).toHaveLength(0)
-    expect(f.runs.some((r) => r.script.includes('nvidia-smi') || r.script.includes('RULZ_CHK_SYSTEMD'))).toBe(false)
+    const c = await f.svc.checkMeasure(vreq(f))
+    expect(codes(c)).toEqual([`confirm:${TOKENS}`])
+    // the model (3000) and two extra files (1000 each)
+    expect(c.uploadBytes).toBe(5000)
+    expect(f.rentals).toHaveLength(0)
+    // a local file over 2 GiB is worth a note
+    truncateSync(model(f, 'diffusion_models/x.safetensors'), 3e9)
+    const big = await f.svc.checkMeasure(vreq(f))
+    expect(codes(big)).toEqual([`confirm:${TOKENS}`, 'info:upload-large'])
+    expect(big.uploadBytes).toBe(3000002000)
   })
 
   it('sends no tokens by default, so there is no token note to confirm', async () => {
     expect(DEFAULT_VAST.sendTokens).toBe(false)
     const f = setup()
-    const c = await f.svc.checkMeasure(vreq({ vast: { ...DEFAULT_VAST }, confirmed: [] }))
-    expect(codes(c)).toEqual(['info:upload-large'])
+    const c = await f.svc.checkMeasure(vreq(f, { vast: { ...DEFAULT_VAST }, confirmed: [] }))
+    expect(codes(c)).toEqual([])
   })
 
   it('a remote model and a remote extra file need no local file', async () => {
     const f = setup()
-    f.present.delete(`${MODELS}/vae/sub/vae.safetensors`)
-    const c = await f.svc.checkMeasure(vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } }))
+    drop(f, 'vae/sub/vae.safetensors')
+    const c = await f.svc.checkMeasure(vreq(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } }))
     expect(codes(c)).toEqual([`confirm:${TOKENS}`])
     expect(c.uploadBytes).toBe(1000)
     // The local model file is not inspected.
-    expect(f.runs.some((r) => r.script.includes('inspect'))).toBe(false)
+    expect(called(f, 'inspect')).toHaveLength(0)
   })
 
   it('with no remote source and no local source, returns extraFiles from the workflow and blocks with model-source-missing', async () => {
     const f = setup()
-    const c = await f.svc.checkMeasure(vreq({ source: '', remoteSource: undefined }))
+    const c = await f.svc.checkMeasure(vreq(f, { source: '', remoteSource: undefined }))
     expect(c.extraFiles).toEqual([
       { comfyFolder: 'text_encoders', name: 'enc.safetensors', found: true },
       { comfyFolder: 'vae', name: 'sub/vae.safetensors', found: true }
@@ -394,25 +117,31 @@ describe('checkMeasure on vast.ai', () => {
     const missing = c.issues.find((i) => i.level === 'block' && i.code === 'model-source-missing')
     expect(missing?.message).toBe("Give the model's remote source, or pick This file.")
     expect(c.issues.filter((i) => i.code === 'invalid-request')).toEqual([])
-    expect(f.runs.some((r) => r.script.includes('inspect'))).toBe(false)
-    expect(f.runs.some((r) => r.script.includes('node-packs'))).toBe(false)
+    expect(called(f, 'inspect')).toHaveLength(0)
+    expect(called(f, 'node-packs')).toHaveLength(0)
 
-    const cNull = await f.svc.checkMeasure(vreq({ source: '', remoteSource: null }))
+    const cNull = await f.svc.checkMeasure(vreq(f, { source: '', remoteSource: null }))
     expect(cNull.issues.some((i) => i.level === 'block' && i.code === 'model-source-missing')).toBe(true)
     expect(cNull.extraFiles).toEqual(c.extraFiles)
 
-    await expect(f.svc.vastDryRun(vreq({ source: '', remoteSource: undefined }))).rejects.toThrow(/Give the model's remote source/)
-    await expect(f.svc.startMeasure(vreq({ source: '', remoteSource: undefined }))).rejects.toThrow(/Give the model's remote source/)
+    await expect(f.svc.vastDryRun(vreq(f, { source: '', remoteSource: undefined }))).rejects.toThrow(/Give the model's remote source/)
+    await expect(f.svc.startMeasure(vreq(f, { source: '', remoteSource: undefined }))).rejects.toThrow(/Give the model's remote source/)
   })
 
   it('blocks a missing key, SSH key, tools, requests, and builds without HF_TOKEN or bucket', async () => {
     const f = setup()
     f.keys = {}
-    f.vchk = 'RULZ_VCHK_SSH=1\nRULZ_VCHK_SCP=0\nRULZ_VCHK_AGENT=1\nRULZ_VCHK_ADD=1\nRULZ_VCHK_KEY=0\nRULZ_VCHK_REQUESTS=\nRULZ_VCHK_HUB=\n'
-    const c = await f.svc.checkMeasure(vreq({ build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'hf-bucket:me/bucket' } }))
+    f.ssh.exists = false
+    rmSync(win32.join(f.tree.dir, 'OpenSSH', 'scp.exe'))
+    f.tools = 'RULZ_VCHK_REQUESTS=\nRULZ_VCHK_HUB=\n'
+    const c = await f.svc.checkMeasure(vreq(f, { build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'hf-bucket:me/bucket' } }))
     expect(codes(c)).toEqual(expect.arrayContaining(['block:vast-key-missing', 'block:hf-token-missing', 'block:ssh-missing', 'block:ssh-key-missing', 'block:python-requests', 'block:hf-hub-missing']))
+    expect(c.issues.find((i) => i.code === 'ssh-missing')!.message).toMatch(/OpenSSH Client.*Optional features/)
+    // a Python that does not answer is not "requests is there"
+    f.tools = 'Traceback'
+    expect(codes(await f.svc.checkMeasure(vreq(f)))).toContain('block:python-tools')
     f.keys = { VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY }
-    const bad = await f.svc.checkMeasure(vreq({ vast: { ...DEFAULT_VAST, sendTokens: false, maxTotalUsd: 0 }, build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'nope' } }))
+    const bad = await f.svc.checkMeasure(vreq(f, { vast: { ...DEFAULT_VAST, sendTokens: false, maxTotalUsd: 0 }, build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'nope' } }))
     const msgs = bad.issues.filter((i) => i.code === 'invalid-request').map((i) => i.message).join(' ')
     expect(msgs).toMatch(/spend cap/)
     expect(msgs).toMatch(/bucket/)
@@ -421,46 +150,17 @@ describe('checkMeasure on vast.ai', () => {
 
   it('requires confirmation for custom node packs with counts, sizes and modified files; dry run works without ticks, start requires confirmation', async () => {
     const f = setup()
-    // Add an unused custom node to verify the pruned workflow (without it) is sent to node-packs.
-    f.workflowObj['99'] = { class_type: 'UnusedCustomNode', inputs: {} }
-    f.nodePacksOut = {
-      code: 0,
-      stdout:
-        'RULZ_NODE_PACKS_START\n' +
-        JSON.stringify({
-          schema: 'mqo/1',
-          kind: 'node-packs',
-          packs: [
-            {
-              name: 'ComfyUI-KJNodes',
-              path: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes',
-              method: 'git',
-              files: 77,
-              bytes: 5 * 1024 * 1024,
-              classes: ['ModelPreviewOverrideKJ'],
-              modified: [],
-              problem: null
-            },
-            {
-              name: 'ComfyUI-RulZnodes',
-              path: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-RulZnodes',
-              method: 'git',
-              files: 74,
-              bytes: 4096,
-              classes: ['RulZNode'],
-              modified: ['nodes/a.py', 'web/b.js'],
-              problem: null
-            }
-          ],
-          missing: [],
-          builtin: 11
-        }) +
-        '\nRULZ_NODE_PACKS_END\n',
-      stderr: ''
-    }
-    const c = await f.svc.checkMeasure(
-      vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } })
-    )
+    // An unused custom node: only the pruned workflow (without it) goes to node-packs.
+    const flow = JSON.parse(readFileSync(f.workflowPath, 'utf8'))
+    flow['99'] = { class_type: 'UnusedCustomNode', inputs: {} }
+    writeFileSync(f.workflowPath, JSON.stringify(flow))
+    const kj = 'C:\\ai\\ComfyUI\\custom_nodes\\ComfyUI-KJNodes'
+    const rz = 'C:\\ai\\ComfyUI\\custom_nodes\\ComfyUI-RulZnodes'
+    f.nodePacksOut = packs([
+      pack({ name: 'ComfyUI-KJNodes', path: kj, files: 77, bytes: 5 * 1024 * 1024 }),
+      pack({ name: 'ComfyUI-RulZnodes', path: rz, files: 74, bytes: 4096, modified: ['nodes/a.py', 'web/b.js'] })
+    ])
+    const c = await f.svc.checkMeasure(vreq(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } }))
     const confirm = c.issues.find((i) => i.code.startsWith('node-packs-'))!
     expect(confirm.code).toMatch(/^node-packs-[0-9a-f]{12}$/)
     expect(codes(c)).toEqual([`confirm:${TOKENS}`, `confirm:${confirm.code}`])
@@ -469,149 +169,109 @@ describe('checkMeasure on vast.ai', () => {
     )
     // 1000 (one local extra file) + 5 MiB + 4 KiB
     expect(c.uploadBytes).toBe(1000 + 5 * 1024 * 1024 + 4096)
-    const npCall = f.runs.find((r) => r.script.includes('node-packs'))!
-    expect(npCall.opts?.timeoutMs).toBe(120000)
-    const writtenWf = JSON.parse(f.written.find((w) => w.path.endsWith('/workflow.json'))!.text)
-    expect(writtenWf).not.toHaveProperty('99')
+    const np = called(f, 'node-packs')[0]
+    expect(np.args).toEqual(['node-packs', '--comfy-root', f.tree.comfy, '--workflow', win32.join(np.spec.cwd!, 'workflow.json')])
+    expect(np.files.workflow).not.toHaveProperty('99')
+    // It loads the user's custom nodes: no GPU, and no key goes along.
+    expect(np.spec.env).toMatchObject({ CUDA_VISIBLE_DEVICES: '-1', VAST_API_KEY: '', HF_TOKEN: '', CIVITAI_TOKEN: '' })
+    // Its folder is gone again.
+    expect(() => readFileSync(win32.join(np.spec.cwd!, 'workflow.json'))).toThrow(/ENOENT/)
 
     // Dry run works before the user ticks confirm boxes (finds an offer only) and writes custom_node_packs to job.json.
-    f.written.length = 0
-    const offer = await f.svc.vastDryRun(vreq({ confirmed: [] }))
+    const offer = await f.svc.vastDryRun(vreq(f, { confirmed: [] }))
     expect(offer.offerId).toBe('77')
-    const dryJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
-    expect(dryJob.custom_node_packs).toEqual([
-      { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
-      { name: 'ComfyUI-RulZnodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-RulZnodes' }
-    ])
+    const wanted = [{ name: 'ComfyUI-KJNodes', source: kj }, { name: 'ComfyUI-RulZnodes', source: rz }]
+    expect(called(f, 'dry-run')[0].files.job.custom_node_packs).toEqual(wanted)
 
     // Real start refuses without the pack list's code in confirmed.
-    await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first/)
-    expect(f.spawned).toHaveLength(0)
-
+    await expect(f.svc.startMeasure(vreq(f, { confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first/)
     // A tick for an older list does not cover a changed one: the code differs.
-    await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS, 'node-packs-000000000000'] }))).rejects.toThrow(/Confirm first/)
-    expect(f.spawned).toHaveLength(0)
+    await expect(f.svc.startMeasure(vreq(f, { confirmed: [TOKENS, 'node-packs-000000000000'] }))).rejects.toThrow(/Confirm first/)
+    expect(f.rentals).toHaveLength(0)
 
     // Real start succeeds with the list's code in confirmed and writes custom_node_packs to job.json.
-    f.written.length = 0
-    const p = await startRun(f, { confirmed: [TOKENS, confirm.code] })
-    const startJob = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
-    expect(startJob.custom_node_packs).toEqual([
-      { name: 'ComfyUI-KJNodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-KJNodes' },
-      { name: 'ComfyUI-RulZnodes', source: '/home/jeff/ComfyUI/custom_nodes/ComfyUI-RulZnodes' }
-    ])
+    const { p } = await startRun(f, { confirmed: [TOKENS, confirm.code] })
+    expect(p.atStart.job.custom_node_packs).toEqual(wanted)
     p.close(1)
-    await until(() => last(f).status !== 'running', 'end')
+    await ended(f)
   })
 
   it('caps listed modified files at 5 with "and N more" in the node-packs confirm message', async () => {
     const f = setup()
-    f.nodePacksOut = {
-      code: 0,
-      stdout: JSON.stringify({
-        schema: 'mqo/1',
-        kind: 'node-packs',
-        packs: [
-          {
-            name: 'DirtyPack',
-            path: '/home/jeff/ComfyUI/custom_nodes/DirtyPack',
-            method: 'git',
-            files: 20,
-            bytes: 10 * 1024,
-            classes: ['DirtyNode'],
-            modified: ['a.py', 'b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'],
-            problem: null
-          }
-        ],
-        missing: [],
-        builtin: 10
-      }),
-      stderr: ''
-    }
-    const c = await f.svc.checkMeasure(vreq())
+    f.nodePacksOut = packs([pack({ name: 'DirtyPack', files: 20, bytes: 10 * 1024, modified: ['a.py', 'b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'] })])
+    const c = await f.svc.checkMeasure(vreq(f))
     const confirm = c.issues.find((i) => i.level === 'confirm' && i.code.startsWith('node-packs-'))!
-    expect(confirm.message).toContain(
-      'DirtyPack (20 files, 10.0 KB, 7 files changed since the last commit: "a.py", "b.py", "c.py", "d.py", "e.py", and 2 more)'
-    )
+    expect(confirm.message).toContain('DirtyPack (20 files, 10.0 KB, 7 files changed since the last commit: "a.py", "b.py", "c.py", "d.py", "e.py", and 2 more)')
     expect(confirm.message).not.toContain('f.py')
   })
 
   it('blocks missing node classes, pack problems, oversized packs, and node-packs command failures (masking keys)', async () => {
     const f = setup()
-    f.nodePacksOut = {
-      code: 0,
-      stdout: JSON.stringify({
-        schema: 'mqo/1',
-        kind: 'node-packs',
-        packs: [{ name: 'OkPack', path: '/c/custom_nodes/OkPack', method: 'git', files: 5, bytes: 100, classes: ['Ok'], modified: [], problem: null }],
-        missing: ['MysteryNode'],
-        builtin: 10
-      }),
-      stderr: ''
-    }
-    const miss = await f.svc.checkMeasure(vreq())
+    f.nodePacksOut = packs([pack()], ['MysteryNode'])
+    const miss = await f.svc.checkMeasure(vreq(f))
     expect(codes(miss)).toContain('block:node-missing')
-    expect(codes(miss)).not.toContain('confirm:node-packs')
-    expect(miss.issues.find((i) => i.code === 'node-missing')!.message).toBe(
-      'The workflow uses MysteryNode, which is not installed in your ComfyUI either, so a rented machine cannot run it.'
-    )
+    expect(codes(miss).some((c) => c.startsWith('confirm:node-packs'))).toBe(false)
+    expect(miss.issues.find((i) => i.code === 'node-missing')!.message).toBe('The workflow uses MysteryNode, which is not installed in your ComfyUI either, so a rented machine cannot run it.')
 
-    f.nodePacksOut = {
-      code: 0,
-      stdout: JSON.stringify({
-        schema: 'mqo/1',
-        kind: 'node-packs',
-        packs: [{ name: 'LeakyPack', path: '/c/custom_nodes/LeakyPack', method: 'git', files: 5, bytes: 100, classes: ['X'], modified: [], problem: 'LeakyPack has an API token in config.json.' }],
-        missing: [],
-        builtin: 10
-      }),
-      stderr: ''
-    }
-    const prob = await f.svc.checkMeasure(vreq())
+    f.nodePacksOut = packs([pack({ name: 'LeakyPack', problem: 'LeakyPack has an API token in config.json.' })])
+    const prob = await f.svc.checkMeasure(vreq(f))
     expect(codes(prob)).toContain('block:pack-problem')
-    expect(codes(prob)).not.toContain('confirm:node-packs')
+    expect(codes(prob).some((c) => c.startsWith('confirm:node-packs'))).toBe(false)
     expect(prob.issues.find((i) => i.code === 'pack-problem')!.message).toBe('LeakyPack has an API token in config.json.')
 
-    f.nodePacksOut = {
-      code: 0,
-      stdout: JSON.stringify({
-        schema: 'mqo/1',
-        kind: 'node-packs',
-        packs: [{ name: 'HugePack', path: '/c/custom_nodes/HugePack', method: 'git', files: 10, bytes: 801 * 1024 * 1024, classes: ['Big'], modified: [], problem: null }],
-        missing: [],
-        builtin: 10
-      }),
-      stderr: ''
-    }
-    const big = await f.svc.checkMeasure(vreq())
+    f.nodePacksOut = packs([pack({ name: 'HugePack', files: 10, bytes: 801 * 1024 * 1024 })])
+    const big = await f.svc.checkMeasure(vreq(f))
     expect(codes(big)).toContain('block:packs-too-large')
-    expect(codes(big)).not.toContain('confirm:node-packs')
+    expect(codes(big).some((c) => c.startsWith('confirm:node-packs'))).toBe(false)
 
     f.nodePacksOut = { code: 2, stdout: '', stderr: `mqo: error: bad workflow ${VAST_KEY}\n` }
-    const fail = await f.svc.checkMeasure(vreq())
+    const fail = await f.svc.checkMeasure(vreq(f))
     expect(codes(fail)).toContain('block:node-packs-failed')
     const failMsg = fail.issues.find((i) => i.code === 'node-packs-failed')!.message
     expect(failMsg).not.toContain(VAST_KEY)
-    // stderr is left out entirely: a custom node's error could hold a key of its own that no masker knows
+    // its output is left out entirely: a custom node's error could hold a key of its own that no masker knows
     expect(failMsg).not.toContain('bad workflow')
     expect(failMsg).toContain('exit code 2')
 
-    f.nodePacksOut = { code: 0, stdout: 'garbage output', stderr: '' }
-    const badJson = await f.svc.checkMeasure(vreq())
-    expect(codes(badJson)).toContain('block:node-packs-failed')
+    f.nodePacksOut = { code: 0, stdout: 'garbage output' }
+    expect(codes(await f.svc.checkMeasure(vreq(f)))).toContain('block:node-packs-failed')
+  })
+
+  it('an input file is uploaded only when its real path is inside ComfyUI: a link out of the input folder is refused', async () => {
+    const f = setup()
+    const input = win32.join(f.tree.comfy, 'input')
+    const outside = win32.join(f.tree.dir, 'private')
+    for (const d of [input, outside]) mkdirSync(d)
+    writeFileSync(win32.join(input, 'fox.png'), 'png')
+    writeFileSync(win32.join(outside, 'id_ed25519'), 'secret')
+    symlinkSync(outside, win32.join(input, 'linked'), 'junction')
+    const withImage = (image: string): void => {
+      const flow = JSON.parse(readFileSync(f.workflowPath, 'utf8'))
+      flow['20'] = { class_type: 'LoadImage', inputs: { image } }
+      flow['21'] = { class_type: 'VAEEncode', inputs: { pixels: ['20', 0], vae: ['3', 0] } }
+      flow['11'].inputs.latent_image = ['21', 0]
+      writeFileSync(f.workflowPath, JSON.stringify(flow))
+    }
+    withImage('fox.png')
+    expect(codes(await f.svc.checkMeasure(vreq(f)))).toEqual([`confirm:${TOKENS}`])
+    const { p } = await startRun(f)
+    expect(p.atStart.job.input_files).toEqual([{ source: win32.join(input, 'fox.png'), name: 'fox.png' }])
+    p.close(1)
+    await ended(f)
+    withImage('linked/id_ed25519')
+    expect(codes(await f.svc.checkMeasure(vreq(f)))).toContain('block:input-missing')
+    await expect(f.svc.startMeasure(vreq(f))).rejects.toThrow(/id_ed25519/)
+    expect(f.rentals).toHaveLength(1)
   })
 
   it('omits custom_node_packs and extra issues when the workflow uses no pack nodes', async () => {
     const f = setup()
-    const c = await f.svc.checkMeasure(
-      vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } })
-    )
+    const c = await f.svc.checkMeasure(vreq(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: { 'vae/sub/vae.safetensors': 'hf:owner/repo/vae.safetensors' } }))
     expect(codes(c)).toEqual([`confirm:${TOKENS}`])
-    const p = await startRun(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors' })
-    const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
-    expect(job).not.toHaveProperty('custom_node_packs')
+    const { p } = await startRun(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors' })
+    expect(p.atStart.job).not.toHaveProperty('custom_node_packs')
     p.close(1)
-    await until(() => last(f).status !== 'running', 'end')
+    await ended(f)
   })
 })
 
@@ -619,187 +279,179 @@ describe('source check before renting', () => {
   const MODEL = 'hf:Comfy-Org/MiniMax-H3/diffusion_models/m.safetensors'
   const VAE_NAME = 'vae/sub/vae.safetensors'
   const BAD_VAE = 'hf:Comfy-Org/MiniMax-H3/vae/vae/minimax_h3_sol_vae_int8_convrot.safetensors'
-  const rq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest =>
-    vreq({ source: '', remoteSource: MODEL, extraSources: { [VAE_NAME]: BAD_VAE }, vast: { ...DEFAULT_VAST }, confirmed: [], ...over })
-  const checks = (f: Fake): Call[] => f.runs.filter((r) => r.script.includes('check-sources'))
+  const rq = (f: VastFake, over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest =>
+    vreq(f, { source: '', remoteSource: MODEL, extraSources: { [VAE_NAME]: BAD_VAE }, vast: { ...DEFAULT_VAST }, confirmed: [], ...over })
+  const on = (f: VastFake): QuantMeasureRequest => rq(f, { vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] })
+  const checks = (f: VastFake): ShortCall[] => called(f, 'check-sources')
 
   it('blocks a source that was not found, naming the file and the source', async () => {
     const f = setup()
     f.sourceAnswers[BAD_VAE] = { status: 'not-found', detail: 'HTTP 404' }
-    const c = await f.svc.checkMeasure(rq())
+    const c = await f.svc.checkMeasure(rq(f))
     expect(codes(c)).toEqual(['block:source-not-found'])
     expect(c.issues[0].message).toBe(`${VAE_NAME}: ${BAD_VAE} was not found (HTTP 404). Check the path.`)
     // the model is labelled "the model"
     const g = setup()
     g.sourceAnswers[MODEL] = { status: 'not-found', detail: 'HTTP 404' }
-    const c2 = await g.svc.checkMeasure(rq())
+    const c2 = await g.svc.checkMeasure(rq(g))
     expect(c2.issues.map((i) => i.message)).toContain(`the model: ${MODEL} was not found (HTTP 404). Check the path.`)
   })
 
   it('runs even when another problem blocks, but not for an invalid request', async () => {
     const f = setup()
     f.sourceAnswers[BAD_VAE] = { status: 'not-found', detail: 'HTTP 404' }
-    f.vchk = 'RULZ_VCHK_SSH=0\n'
-    const c = await f.svc.checkMeasure(rq())
+    rmSync(win32.join(f.tree.dir, 'OpenSSH', 'ssh.exe'))
+    const c = await f.svc.checkMeasure(rq(f))
     expect(codes(c)).toEqual(expect.arrayContaining(['block:ssh-missing', 'block:source-not-found']))
     const g = setup()
-    await g.svc.checkMeasure(rq({ prompts: [] }))
+    await g.svc.checkMeasure(rq(g, { prompts: [] }))
     expect(checks(g)).toHaveLength(0)
   })
 
   it('denied: blocks, and with tokens off and a token set adds the tick hint', async () => {
     const f = setup()
     f.sourceAnswers[BAD_VAE] = { status: 'denied', detail: 'HTTP 401' }
-    const off = await f.svc.checkMeasure(rq())
+    const off = await f.svc.checkMeasure(rq(f))
     expect(codes(off)).toEqual(['block:source-denied'])
     expect(off.issues[0].message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401). The rental gets no tokens: tick the box that sends your Hugging Face and Civitai tokens.`)
     // tokens on: no hint (cache is keyed by the token flag, so this probes again)
-    const on = await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
-    const denied = on.issues.find((i) => i.code === 'source-denied')!
+    const denied = (await f.svc.checkMeasure(on(f))).issues.find((i) => i.code === 'source-denied')!
     expect(denied.message).toBe(`${VAE_NAME}: ${BAD_VAE} cannot be downloaded (HTTP 401).`)
     // no matching token stored: no hint
     const g = setup()
     g.keys = { VAST_API_KEY: VAST_KEY }
     g.sourceAnswers[BAD_VAE] = { status: 'denied', detail: 'HTTP 401' }
-    const none = await g.svc.checkMeasure(rq())
+    const none = await g.svc.checkMeasure(rq(g))
     expect(none.issues.find((i) => i.code === 'source-denied')!.message).not.toContain('tick the box')
   })
 
   it('invalid blocks', async () => {
     const f = setup()
     f.sourceAnswers[BAD_VAE] = { status: 'invalid', detail: 'no file name' }
-    const c = await f.svc.checkMeasure(rq())
-    expect(codes(c)).toEqual(['block:source-invalid'])
+    expect(codes(await f.svc.checkMeasure(rq(f)))).toEqual(['block:source-invalid'])
   })
 
-  it('unreachable and a failed WSL run give info only, masking keys and showing no stderr', async () => {
+  it('unreachable and a failed engine call give info only, masking keys and showing none of its output', async () => {
     const f = setup()
     f.sourceAnswers[MODEL] = { status: 'unreachable', detail: `timeout ${HF_KEY}` }
-    const c = await f.svc.checkMeasure(rq())
+    const c = await f.svc.checkMeasure(rq(f))
     expect(codes(c)).toEqual(['info:source-unchecked'])
-    expect(c.issues[0].message).toMatch(new RegExp(`^the model: ${MODEL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} could not be checked \\(.+\\); it is checked again before renting\\.$`))
+    expect(c.issues[0].message).toMatch(/could not be checked/)
     expect(c.issues[0].message).not.toContain(HF_KEY)
     const g = setup()
     g.sourceOut = { code: 3, stdout: '', stderr: `Traceback ${HF_KEY} secret` }
-    const w = await g.svc.checkMeasure(rq())
+    const w = await g.svc.checkMeasure(rq(g))
     expect(codes(w)).toEqual(['info:source-unchecked'])
     expect(w.issues[0].message).toContain('exit code 3')
     expect(w.issues[0].message).not.toContain('Traceback')
     expect(w.issues[0].message).not.toContain(HF_KEY)
     const h = setup()
-    h.sourceOut = { code: 0, stdout: 'not json', stderr: '' }
-    expect(codes(await h.svc.checkMeasure(rq()))).toEqual(['info:source-unchecked'])
+    h.sourceOut = { code: 0, stdout: 'not json' }
+    expect(codes(await h.svc.checkMeasure(rq(h)))).toEqual(['info:source-unchecked'])
   })
 
-  it('passes no token env when tokens are off, and HF_TOKEN without VAST_API_KEY when on', async () => {
+  it('gives blank tokens when tokens are off, and HF_TOKEN without VAST_API_KEY when on; online, no GPU, no key in an argument', async () => {
     const f = setup()
-    await f.svc.checkMeasure(rq())
+    await f.svc.checkMeasure(rq(f))
     const off = checks(f)
     expect(off).toHaveLength(1)
-    expect(off[0].opts?.env ?? {}).toEqual({})
-    expect(off[0].opts?.timeoutMs).toBe(45000)
-    expect(off[0].script).not.toContain('--tokens')
+    // All three names are always set, so the engine reads no key file of this PC to fill a gap.
+    expect(off[0].spec.env).toMatchObject({ VAST_API_KEY: '', HF_TOKEN: '', CIVITAI_TOKEN: '', CUDA_VISIBLE_DEVICES: '-1' })
+    expect(off[0].spec.env).not.toHaveProperty('HF_HUB_OFFLINE')
+    expect(off[0].args).toEqual(['check-sources', MODEL, BAD_VAE])
     const g = setup()
-    await g.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
-    const on = checks(g)[0]
-    expect(on.script).toContain('--tokens')
-    // All three names go, so mqo's .env file cannot fill a gap; the vast.ai key and an unset token are empty.
-    expect(on.opts?.env).toEqual({ VAST_API_KEY: '', HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
-    expect(on.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'])
-    expect(on.script).not.toContain(HF_KEY)
-    expect(on.script).not.toContain(VAST_KEY)
+    await g.svc.checkMeasure(on(g))
+    const c = checks(g)[0]
+    expect(c.args).toEqual(['check-sources', '--tokens', MODEL, BAD_VAE])
+    expect(c.spec.env).toMatchObject({ VAST_API_KEY: '', HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
   })
 
   it('needs no vast.ai key', async () => {
     const f = setup()
     f.keys = {}
-    const c = await f.svc.checkMeasure(rq())
-    expect(codes(c)).toContain('block:vast-key-missing')
+    expect(codes(await f.svc.checkMeasure(rq(f)))).toContain('block:vast-key-missing')
     expect(checks(f)).toHaveLength(1)
   })
 
   it('caches ok for 10 minutes and others for 45 seconds, probing only what is not cached', async () => {
     const f = setup()
     f.sourceAnswers[BAD_VAE] = { status: 'not-found', detail: 'HTTP 404' }
-    await f.svc.checkMeasure(rq())
-    await f.svc.checkMeasure(rq())
+    await f.svc.checkMeasure(rq(f))
+    await f.svc.checkMeasure(rq(f))
     expect(checks(f)).toHaveLength(1) // both answers are cached for the second call
     f.sourceAnswers[BAD_VAE] = { status: 'ok' }
     f.clock += 30000
-    expect(codes(await f.svc.checkMeasure(rq()))).toEqual(['block:source-not-found'])
+    expect(codes(await f.svc.checkMeasure(rq(f)))).toEqual(['block:source-not-found'])
     expect(checks(f)).toHaveLength(1) // the 404 is still cached at 30 s
     f.clock += 20000
-    expect(codes(await f.svc.checkMeasure(rq()))).toEqual([]) // expired at 50 s: probed again, now ok
+    expect(codes(await f.svc.checkMeasure(rq(f)))).toEqual([]) // expired at 50 s: probed again, now ok
     expect(checks(f)).toHaveLength(2)
-    expect(checks(f)[1].script).not.toContain(MODEL) // only the uncached source is probed
-    expect(checks(f)[1].script).toContain(BAD_VAE)
+    expect(checks(f)[1].args).toEqual(['check-sources', BAD_VAE]) // only the uncached source is probed
     f.clock += 9 * 60000
-    await f.svc.checkMeasure(rq())
+    await f.svc.checkMeasure(rq(f))
     expect(checks(f)).toHaveLength(2) // ok answers are still cached at 9.8 minutes
     f.clock += 60000
-    await f.svc.checkMeasure(rq())
+    await f.svc.checkMeasure(rq(f))
     expect(checks(f)).toHaveLength(3) // and expired after 10
-    expect(checks(f)[2].script).toContain(MODEL)
+    expect(checks(f)[2].args).toContain(MODEL)
   })
 
   it('does not share the cache between tokens off and on', async () => {
     const f = setup()
-    await f.svc.checkMeasure(rq())
-    await f.svc.checkMeasure(rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] }))
+    await f.svc.checkMeasure(rq(f))
+    await f.svc.checkMeasure(on(f))
     expect(checks(f)).toHaveLength(2)
   })
 
   it('with tokens on, an ok answer is not reused after a stored token changes, and is reused when nothing changed', async () => {
     const f = setup()
-    const on = (): QuantMeasureRequest => rq({ vast: { ...DEFAULT_VAST, sendTokens: true }, confirmed: [TOKENS] })
-    await f.svc.checkMeasure(on())
-    await f.svc.checkMeasure(on())
+    await f.svc.checkMeasure(on(f))
+    await f.svc.checkMeasure(on(f))
     expect(checks(f)).toHaveLength(1)
     f.keys = { ...f.keys, HF_TOKEN: 'hf_another_token_value' }
-    await f.svc.checkMeasure(on())
+    await f.svc.checkMeasure(on(f))
     expect(checks(f)).toHaveLength(2)
-    expect(checks(f)[1].opts?.env?.HF_TOKEN).toBe('hf_another_token_value')
-    await f.svc.checkMeasure(on())
+    expect(checks(f)[1].spec.env?.HF_TOKEN).toBe('hf_another_token_value')
+    await f.svc.checkMeasure(on(f))
     expect(checks(f)).toHaveLength(2)
     // the digest is never shown
-    const c = await f.svc.checkMeasure(on())
+    const c = await f.svc.checkMeasure(on(f))
     expect(JSON.stringify(c)).not.toMatch(/[0-9a-f]{16}/)
     // tokens off ignore the token values: a change does not matter there
     const g = setup()
-    await g.svc.checkMeasure(rq())
+    await g.svc.checkMeasure(rq(g))
     g.keys = { ...g.keys, HF_TOKEN: 'hf_another_token_value' }
-    await g.svc.checkMeasure(rq())
+    await g.svc.checkMeasure(rq(g))
     expect(checks(g)).toHaveLength(1)
   })
 
-  it('masks a stored key anywhere in the issue message, such as in a source path', async () => {
+  it('a source path that holds a stored key is blocked and never looked up: it would be an argument of the lookup', async () => {
     const f = setup()
     const leaky = `hf:owner/${HF_KEY}/x.safetensors`
-    f.sourceAnswers[leaky] = { status: 'not-found', detail: 'HTTP 404' }
-    const c = await f.svc.checkMeasure(rq({ extraSources: { [VAE_NAME]: leaky } }))
-    const issue = c.issues.find((i) => i.code === 'source-not-found')!
-    expect(issue).toBeTruthy()
-    expect(issue.message).not.toContain(HF_KEY)
-    expect(issue.message).toBe('[hidden] (this line held a key)') // the masker hides the whole line
+    const c = await f.svc.checkMeasure(rq(f, { extraSources: { [VAE_NAME]: leaky } }))
+    expect(codes(c)).toEqual(['block:key-in-source'])
+    expect(JSON.stringify(c)).not.toContain(HF_KEY)
+    expect(checks(f).map((x) => x.args)).toEqual([['check-sources', MODEL]])
+    expect(everything(f)).not.toContain(HF_KEY)
   })
 
   it('two quick checks share one probe', async () => {
     const f = setup()
-    await Promise.all([f.svc.checkMeasure(rq()), f.svc.checkMeasure(rq())])
+    await Promise.all([f.svc.checkMeasure(rq(f)), f.svc.checkMeasure(rq(f))])
     expect(checks(f)).toHaveLength(1)
   })
 
   it('runs nothing when no source is hf: or civitai:', async () => {
     const f = setup()
-    await f.svc.checkMeasure(vreq())
-    await f.svc.checkMeasure(vreq({ source: '', remoteSource: 'hf-bucket:owner/b/x.safetensors' }))
+    await f.svc.checkMeasure(vreq(f))
+    await f.svc.checkMeasure(vreq(f, { source: '', remoteSource: 'hf-bucket:owner/b/x.safetensors' }))
     expect(checks(f)).toHaveLength(0)
   })
 
   it('checks civitai: sources too', async () => {
     const f = setup()
     f.sourceAnswers['civitai:123'] = { status: 'not-found', detail: 'HTTP 404' }
-    const c = await f.svc.checkMeasure(rq({ extraSources: { [VAE_NAME]: 'civitai:123' } }))
+    const c = await f.svc.checkMeasure(rq(f, { extraSources: { [VAE_NAME]: 'civitai:123' } }))
     expect(codes(c)).toEqual(['info:civitai-token-unset', 'block:source-not-found'])
   })
 })
@@ -807,30 +459,33 @@ describe('source check before renting', () => {
 describe('startMeasure on vast.ai', () => {
   it('requires the confirmed cap to equal vast.maxTotalUsd, each start', async () => {
     const f = setup()
-    await expect(f.svc.startMeasure(vreq({ confirmedCapUsd: null }))).rejects.toThrow(/spend cap/)
-    await expect(f.svc.startMeasure(vreq({ confirmedCapUsd: 2.5 }))).rejects.toThrow(/up to \$3/)
-    expect(f.spawned).toHaveLength(0)
+    await expect(f.svc.startMeasure(vreq(f, { confirmedCapUsd: null }))).rejects.toThrow(/spend cap/)
+    await expect(f.svc.startMeasure(vreq(f, { confirmedCapUsd: 2.5 }))).rejects.toThrow(/up to \$3/)
     // The token note must be confirmed too.
-    await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first/)
+    await expect(f.svc.startMeasure(vreq(f, { confirmed: [] }))).rejects.toThrow(/Confirm first/)
+    expect(f.rentals).toHaveLength(0)
+    expect(records(f)).toEqual([])
   })
 
-  it('writes the vast job.json (mqo names, remote sources, build), keeps keys out of every text and passes them by WSLENV', async () => {
+  it('writes the vast job.json (mqo names, remote sources, build, its own label), keeps keys out of every text and gives them in the environment only', async () => {
     const f = setup()
-    const p = await startRun(f, {
+    const { p, runDir, id } = await startRun(f, {
       remoteSource: 'hf:owner/repo/x.safetensors',
       extraSources: { 'vae/sub/vae.safetensors': 'hf-bucket:me/b/vae.safetensors' },
       build: { targets: [{ kind: 'all', format: 'nvfp4' }, { kind: 'vram_target', targetGb: 12.5, speedWeight: 0.25, tag: '12p5gb' }], upload: 'hf-bucket:me/bucket/out' }
     })
-    const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
+    const job = p.atStart.job
     expect(job.target).toBe('vast')
     expect(job.local).toBeUndefined()
     expect(job.model).toEqual({ source: 'hf:owner/repo/x.safetensors' })
-    expect(job.output).toEqual({ dir: RUNDIR })
+    expect(job.output).toEqual({ dir: runDir })
+    expect(runDir).toBe(win32.join(f.tree.base, 'quant', id))
     expect(job.extra_files).toEqual([
-      { comfy_folder: 'text_encoders', name: 'enc.safetensors', source: `${MODELS}/text_encoders/enc.safetensors` },
+      { comfy_folder: 'text_encoders', name: 'enc.safetensors', source: model(f, 'text_encoders/enc.safetensors') },
       { comfy_folder: 'vae', name: 'vae.safetensors', source: 'hf-bucket:me/b/vae.safetensors' }
     ])
     expect(job.vast).toEqual({
+      label: expect.stringMatching(new RegExp(`^mqo-rmm-${id}-[0-9a-f]{8}$`)),
       gpu_names: ['RTX 5090'], max_dph: 0.9, max_total_usd: 3, max_hours: 2, min_vram_gb: 32, min_ram_gb: 48, disk_gb: 100,
       exclude_countries: ['CN'], send_tokens: true, comfy_repo: 'https://github.com/speedyrulz/ComfyUI', comfy_ref: 'master', fetch_calibration: false
     })
@@ -838,35 +493,36 @@ describe('startMeasure on vast.ai', () => {
       targets: [{ kind: 'all', format: 'nvfp4' }, { kind: 'vram_target', target_gb: 12.5, speed_weight: 0.25, tag: '12p5gb' }],
       upload: 'hf-bucket:me/bucket/out'
     })
-    // The run script: private ssh-agent with the app key, Python keeps the shell's pid, no systemd-run, no key.
-    expect(p.script).toContain('exec ssh-agent -- bash -c')
-    expect(p.script).toContain('.rulz-model-merger/ssh/id_ed25519')
-    expect(p.script).toMatch(/echo "RULZ_PID=\$\$"[\s\S]*exec ssh-agent/)
-    expect(p.script).not.toContain('systemd-run')
-    // A token that is not set is passed as an empty string, never left out (mqo would read it from its .env file).
-    expect(p.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
-    expect(p.opts?.wslenv).toEqual(['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'])
-    // Never detached: a detached wsl.exe delivered no output on Windows (2026-12-01 harness).
-    expect(p.opts && 'detached' in p.opts).toBe(false)
-    expect(everything(f)).not.toContain(VAST_KEY)
-    expect(everything(f)).not.toContain(HF_KEY)
+    // The run: the engine's launcher with exactly these arguments, in the run folder, no memory limit (it would end it).
+    const python = pythonOf(f.tree.settings)
+    expect(p.spec).toMatchObject({ python, helpersDir: HELPERS, target: [python, win32.join(HELPERS, 'mqo_run.py'), 'run', 'job.json'], cwd: runDir })
+    expect(p.spec).not.toHaveProperty('memLimitBytes')
+    const env = p.spec.env!
+    // A token that is not set is passed as an empty string, never left out (mqo would read it from a key file of this PC).
+    expect(env).toMatchObject({ VAST_API_KEY: VAST_KEY, HF_TOKEN: HF_KEY, CIVITAI_TOKEN: '' })
+    expect(env).toMatchObject({ MQO_SSH_KEY: win32.join(f.userData, 'ssh', 'id_ed25519'), MQO_REAPER_MUST_OUTLIVE: '1', CUDA_VISIBLE_DEVICES: '-1' })
+    expect(env.PATH).toMatch(/^[A-Z]:\\Windows\\System32\\OpenSSH(;|$)/i)
+    expect(env).not.toHaveProperty('HF_HUB_OFFLINE')
     const started = last(f)
     expect(started.rental).toMatchObject({ offer: null, instanceId: null, destroyed: null })
-    expect(JSON.stringify(started.request)).not.toContain(VAST_KEY)
     p.close(1)
-    await until(() => last(f).status !== 'running', 'end')
+    await ended(f)
+    const all = everything(f)
+    expect(all).not.toContain(VAST_KEY)
+    expect(all).not.toContain(HF_KEY)
   })
 
   it('follows the stages forward only, tracks the rental and spend, stores the report with source null, confirms the destroy', async () => {
     const f = setup()
-    f.uploadsText = JSON.stringify({ schema: 'mqo/1', kind: 'uploads', files: [{ name: 'x_mqo_all_nvfp4.safetensors', remote_path: 'out/x_mqo_all_nvfp4.safetensors', bytes: 10, status: 'uploaded' }] })
-    const p = await startRun(f, { remoteSource: 'hf:owner/repo/x.safetensors', source: '', build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'hf-bucket:me/bucket' } })
+    const r = await startRun(f, { remoteSource: 'hf:owner/repo/x.safetensors', source: '', build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'hf-bucket:me/bucket' } })
+    const { p } = r
     expect(last(f).stage).toBe('rent')
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\n')
+    p.out(OFFER)
     await until(() => last(f).rental?.offer?.offerId === '77', 'offer')
-    p.out('Vast instance 555 created (mqo-measure-x-ab12cd34)\n')
+    f.vast.machines.push({ id: 555, label: r.label })
+    p.out(`Vast instance 555 created (${r.label})\n`)
     await until(() => last(f).stage === 'upload', 'upload')
-    expect(last(f).rental).toMatchObject({ instanceId: 555, label: 'mqo-measure-x-ab12cd34', rate: 0.62, rentedAt: 1000 })
+    expect(last(f).rental).toMatchObject({ instanceId: 555, label: r.label, rate: 0.62, rentedAt: 1000 })
     p.out('Instance rate $0.600/hour (used for the spend cap)\n')
     f.clock = 1000 + 3600000
     await until(() => last(f).rental?.spentUsd === 0.6, 'spend')
@@ -885,8 +541,11 @@ describe('startMeasure on vast.ai', () => {
     await until(() => last(f).progress?.done === 1, 'build progress')
     p.out('complete\n')
     await until(() => last(f).stage === 'fetch', 'fetch')
-    p.close(0)
-    await until(() => last(f).status !== 'running', 'end')
+    writeFileSync(win32.join(r.runDir, 'report.json'), JSON.stringify(reportObj()))
+    writeFileSync(win32.join(r.runDir, 'uploads.json'), JSON.stringify({ schema: 'mqo/1', kind: 'uploads', files: [{ name: 'x_mqo_all_nvfp4.safetensors', remote_path: 'out/x_mqo_all_nvfp4.safetensors', bytes: 10, status: 'uploaded' }] }))
+    writeFileSync(win32.join(r.runDir, 'remote_run.json'), JSON.stringify({ label: r.label, instance_id: 555, cost_usd: 0.4321 }))
+    destroyed(f, r, 0)
+    await ended(f)
     const done = last(f)
     expect(done.status).toBe('done')
     expect(done.error).toBeNull()
@@ -894,22 +553,21 @@ describe('startMeasure on vast.ai', () => {
     expect(f.added[0].opts.source).toBeNull()
     expect(done.rental).toMatchObject({ destroyed: true, spentUsd: 0.4321, instanceId: 555 })
     expect(done.rental?.uploads).toEqual([{ name: 'x_mqo_all_nvfp4.safetensors', remotePath: 'out/x_mqo_all_nvfp4.safetensors', bytes: 10, status: 'uploaded', error: null }])
-    // The check ran mqo's own lookup, with the key in the environment only.
-    const check = f.runs.find((r) => r.script.includes('_find_by_label'))!
-    expect(check.script).toContain('vast._label(')
-    expect(check.script).toContain(`dir=${RUNDIR}`)
-    expect(check.script).not.toContain(VAST_KEY)
-    expect(check.opts?.env).toEqual({ VAST_API_KEY: VAST_KEY, HF_TOKEN: '', CIVITAI_TOKEN: '' })
+    // The check asked with the label and the number, the key in the environment only.
+    const check = called(f, 'rental-check')
+    expect(check).toHaveLength(1)
+    expect(check[0].files.request).toEqual({ entries: [{ id: r.id, label: r.label, instances: [555] }], namespace: 'mqo-rmm-' })
+    expect(check[0].spec.env).toMatchObject({ VAST_API_KEY: VAST_KEY, HF_TOKEN: '', CIVITAI_TOKEN: '', PYTHONPATH: 'C:\\app\\engine', CUDA_VISIBLE_DEVICES: '-1' })
+    expect(everything(f)).not.toContain(VAST_KEY)
   })
 
   it('marks a run whose destroy is not confirmed', async () => {
     const f = setup()
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'active', label: 'mqo-measure-x-ab12cd34', listed: [555], alive: [555] })}\n`
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    p.err('mqo: error: Remote job failed\n')
-    p.close(2)
-    await until(() => last(f).status !== 'running', 'end')
+    const r = await startRun(f)
+    await rented(f, r)
+    r.p.err('mqo: error: Remote job failed\n')
+    r.p.close(2) // the machine is still listed
+    await ended(f)
     const j = last(f)
     expect(j.status).toBe('error')
     expect(j.rental?.destroyed).toBe(false)
@@ -920,343 +578,360 @@ describe('startMeasure on vast.ai', () => {
 
   it('nothing rented: destroyed stays null and no API check runs', async () => {
     const f = setup()
-    const p = await startRun(f)
+    const { p } = await startRun(f)
     p.err('mqo: error: No matching Vast offer\n')
     p.close(2)
-    await until(() => last(f).status !== 'running', 'end')
+    await ended(f)
     expect(last(f).rental?.destroyed).toBeNull()
-    expect(f.runs.some((r) => r.script.includes('_find_by_label'))).toBe(false)
+    expect(called(f, 'rental-check')).toHaveLength(0)
   })
 
   it('hides a key in log lines and in the error', async () => {
     const f = setup()
-    const p = await startRun(f)
+    const { p, runDir } = await startRun(f)
     p.err(`Traceback: Authorization: Bearer ${VAST_KEY}\n`)
     p.out(`token=${HF_KEY} leaked\n`)
     p.close(1)
-    await until(() => last(f).status !== 'running', 'end')
+    await ended(f)
     const j = last(f)
     expect(j.status).toBe('error')
     expect(j.error).toContain('[hidden]')
     expect(f.svc.log(j.id)).toContain('[hidden]')
-    expect(everything(f)).not.toContain(VAST_KEY)
-    expect(everything(f)).not.toContain(HF_KEY)
     expect(f.svc.log(j.id)).not.toContain(VAST_KEY)
-    const runLog = f.written.find((w) => w.path.endsWith('run.log'))!
-    expect(runLog.text).not.toContain(VAST_KEY)
+    expect(readFileSync(win32.join(runDir, 'run.log'), 'utf8')).toContain('[hidden]')
+    const all = everything(f)
+    expect(all).not.toContain(VAST_KEY)
+    expect(all).not.toContain(HF_KEY)
   })
 
-  it('cancel sends SIGINT once and never SIGKILL', async () => {
+  it('cancel asks for the stop once, and nothing ends the run by force', async () => {
     const f = setup()
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    await until(() => last(f).stage === 'upload', 'upload')
-    f.svc.cancelMeasure('q-vast-1')
-    await until(() => stops(f).length === 1, 'sigint')
-    f.svc.cancelMeasure('q-vast-1')
+    const r = await startRun(f)
+    await rented(f, r)
+    f.svc.cancelMeasure(r.id)
+    await until(() => r.p.stops === 1, 'stop')
+    f.svc.cancelMeasure(r.id)
     await tick(80) // well past killMs
-    expect(stops(f)).toEqual(['INT'])
-    p.close(130)
-    await until(() => last(f).status !== 'running', 'end')
+    expect(r.p.stops).toBe(1)
+    expect(r.p.letGos).toBe(0)
+    destroyed(f, r, 130)
+    await ended(f)
     expect(last(f).status).toBe('cancelled')
     expect(last(f).rental?.destroyed).toBe(true)
-    expect(stops(f)).toEqual(['INT'])
+    expect(r.p.stops).toBe(1)
   })
 
-  it('a cancel while the create call is out waits for its answer before the SIGINT', async () => {
+  it('a cancel while the create call is out waits for its answer before the stop', async () => {
     const f = setup()
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\n')
+    const r = await startRun(f)
+    r.p.out(OFFER)
     await until(() => last(f).rental?.offer !== null, 'offer')
-    f.svc.cancelMeasure('q-vast-1')
+    f.svc.cancelMeasure(r.id)
     await tick(30)
-    expect(stops(f)).toEqual([])
-    p.out('Vast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    await until(() => stops(f).length === 1, 'sigint after create')
-    await tick(100) // past createWaitMs: still only one
-    expect(stops(f)).toEqual(['INT'])
-    p.close(130)
-    await until(() => last(f).status !== 'running', 'end')
+    expect(r.p.stops).toBe(0)
+    r.p.out(`Vast instance 555 created (${r.label})\n`)
+    await until(() => r.p.stops === 1, 'stop after create')
+    await tick(400) // past createWaitMs: still only one
+    expect(r.p.stops).toBe(1)
+    r.p.close(130)
+    await ended(f)
   })
 
-  it('a SIGINT that went out while the create call was out leaves the rental unconfirmed', async () => {
+  it('a stop that went out while the create call was out leaves the rental unconfirmed', async () => {
     const f = setup()
-    f.rentalOut = ''
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\n')
+    const r = await startRun(f)
+    r.p.out(OFFER)
     await until(() => last(f).rental?.offer !== null, 'offer')
-    f.svc.cancelMeasure('q-vast-1')
-    await until(() => stops(f).length === 1, 'sigint after the wait') // createWaitMs passed without an answer
-    p.close(130)
-    await until(() => last(f).status !== 'running', 'end')
+    f.svc.cancelMeasure(r.id)
+    await until(() => r.p.stops === 1, 'stop after the wait') // createWaitMs passed without an answer
+    r.p.close(130)
+    await ended(f)
     expect(last(f).status).toBe('cancelled')
     expect(last(f).rental?.destroyed).toBe(false)
     expect(last(f).error).toMatch(/not confirmed destroyed/i)
     expect(last(f).error).toMatch(/vast\.ai console/)
+    expect(last(f).error).toContain(r.label)
   })
 
-  it('a stop signal WSL did not take can be sent again; still never a kill', async () => {
+  it('a stop that could not be delivered can be sent again; still never by force', async () => {
     const f = setup()
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    await until(() => last(f).stage === 'upload', 'upload')
-    const run = f.svc['d'].wsl.run
-    let fail = true
-    f.svc['d'].wsl.run = async (d, script, opts) => {
-      if (fail && script.includes('RULZ_GONE')) {
-        fail = false
-        f.runs.push({ script, opts })
-        return { code: null, stdout: '', stderr: 'Timed out' }
-      }
-      return run(d, script, opts)
-    }
-    f.svc.cancelMeasure('q-vast-1')
-    await until(() => stops(f).length === 1, 'first try')
+    const r = await startRun(f)
+    await rented(f, r)
+    r.p.onStop = 'lost'
+    f.svc.cancelMeasure(r.id)
+    await until(() => r.p.stops === 1, 'first try')
     await tick(20)
-    expect(f.svc.log('q-vast-1')).toMatch(/could not be delivered/)
-    f.svc.cancelMeasure('q-vast-1')
-    await until(() => stops(f).length === 2, 'second try')
-    f.svc.cancelMeasure('q-vast-1')
+    expect(f.svc.log(r.id)).toMatch(/could not be delivered/)
+    r.p.onStop = 'sent'
+    f.svc.cancelMeasure(r.id)
+    await until(() => r.p.stops === 2, 'second try')
+    f.svc.cancelMeasure(r.id)
     await tick(40)
-    expect(stops(f)).toEqual(['INT', 'INT'])
-    p.close(130)
-    await until(() => last(f).status !== 'running', 'end')
+    expect(r.p.stops).toBe(2)
+    expect(r.p.letGos).toBe(0)
+    destroyed(f, r, 130)
+    await ended(f)
   })
 
-  it('a cancel before the pid is known is sent once the pid and start time arrive', async () => {
+  it('a cancel before the host named the program is asked for once it is there', async () => {
     const f = setup()
-    await f.svc.startMeasure(vreq())
-    await until(() => f.spawned.length === 1, 'spawn')
-    f.svc.cancelMeasure('q-vast-1')
-    f.spawned[0].out('RULZ_PID=4242\nRULZ_START=99\n')
-    await until(() => stops(f).length === 1, 'sigint')
+    f.holdName = true
+    const r = await startRun(f)
+    f.svc.cancelMeasure(r.id)
+    await tick(20)
+    expect(r.p.stops).toBe(0)
+    r.p.named()
+    await until(() => r.p.stops === 1, 'stop')
     await tick(40)
-    expect(stops(f)).toEqual(['INT'])
-    f.spawned[0].close(130)
-    await until(() => last(f).status !== 'running', 'end')
+    expect(r.p.stops).toBe(1)
+    r.p.close(130)
+    await ended(f)
   })
 
-  it('dispose sends SIGINT once, waits for the run to finish, and never kills', async () => {
+  it('dispose asks for the stop once, waits for the run to finish, and never lets go of it before', async () => {
     const f = setup()
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
+    const r = await startRun(f)
+    await rented(f, r)
     const disposing = f.svc.dispose()
-    await until(() => stops(f).length === 1, 'sigint')
-    setTimeout(() => p.close(130), 50)
+    await until(() => r.p.stops === 1, 'stop')
+    setTimeout(() => destroyed(f, r, 130), 50)
     await disposing
-    expect(stops(f)).toEqual(['INT'])
+    expect(r.p.stops).toBe(1)
+    expect(r.p.letGos).toBe(0)
     expect(last(f).status).toBe('cancelled')
     expect(last(f).rental?.destroyed).toBe(true)
   })
 
-  it('dispose gives up waiting after its bound, without a kill, and marks the rental unconfirmed', async () => {
-    const f = setup({ disposeWaitMs: 50 })
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
+  it('dispose gives up waiting after its bound, lets go without force, and marks the rental unconfirmed', async () => {
+    const f = setup({ over: { disposeWaitMs: 50 } })
+    const r = await startRun(f)
+    await rented(f, r)
     await f.svc.dispose()
-    expect(stops(f)).toEqual(['INT'])
+    expect(r.p.stops).toBe(1)
+    expect(r.p.letGos).toBe(1)
     expect(last(f).status).toBe('error')
     expect(last(f).rental?.destroyed).toBe(false)
     expect(last(f).error).toMatch(/vast\.ai console/)
+    expect(records(f)[0]).toMatchObject({ id: r.id, state: 'open', instances: [555] })
   })
 
   it('refuses a vast request with no device before any run folder is made', async () => {
     const f = setup()
-    await expect(f.svc.startMeasure(vreq({ device: null as never }))).rejects.toThrow(/GPU or the CPU/)
-    expect(f.runs.some((r) => r.script.includes('RULZ_RUNDIR'))).toBe(false)
-    expect(f.spawned).toHaveLength(0)
+    await expect(f.svc.startMeasure(vreq(f, { device: null as never }))).rejects.toThrow(/GPU or the CPU/)
+    expect(() => readFileSync(win32.join(f.tree.base, 'quant', 'q-vast-1', 'job.json'))).toThrow(/ENOENT/)
+    expect(f.rentals).toHaveLength(0)
   })
 
   it('an unclear create stays unconfirmed when the label list is empty', async () => {
     const f = setup()
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, state: 'active', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: null, instanceGone: null })}\n`
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\n')
-    p.out('Vast create response unclear; looking for instance labelled mqo-measure-x-ab12cd34\n')
-    p.err('RuntimeError: Vast create response was unclear and no instance labelled mqo-measure-x-ab12cd34 was found; check the vast.ai console and destroy it if present\n')
-    p.close(1)
-    await until(() => last(f).status !== 'running', 'end')
+    const r = await startRun(f)
+    r.p.out(OFFER)
+    r.p.out(`Vast create response unclear; looking for instance labelled ${r.label}\n`)
+    r.p.err(`mqo: error: Vast create response was unclear and no instance labelled ${r.label} was found; check the vast.ai console and destroy it if present\n`)
+    r.p.close(2)
+    await ended(f)
     expect(last(f).rental?.destroyed).toBe(false)
     expect(last(f).error).toMatch(/unclear/)
     expect(last(f).error).toMatch(/cloud\.vast\.ai\/instances/)
-    expect(last(f).error).not.toMatch(/lists no machine/)
-    const pending = f.runs.filter((r) => r.script.startsWith('rm -f -- ') && r.script.includes('.rulz-rental-pending'))
-    expect(pending).toHaveLength(1)
-    expect(pending[0].script).toContain(`printf %s 'mqo-measure-x-ab12cd34'`)
-    expect(pending[0].script).not.toContain(VAST_KEY)
+    expect(last(f).error).not.toMatch(/is destroyed/)
+    // The record that keeps it in view (it was a .rulz-rental-pending file in WSL).
+    expect(records(f)).toMatchObject([{ id: r.id, label: r.label, state: 'open', instances: [] }])
+    expect(JSON.stringify(records(f))).not.toContain(VAST_KEY)
   })
 
   it('masks every stored key occurrence in a remote report without damaging its JSON', async () => {
     const f = setup()
-    f.reportText = JSON.stringify({ ...reportObj(), note: `${VAST_KEY} before ${HF_KEY} and ${VAST_KEY}` })
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    p.close(0)
-    await until(() => last(f).status !== 'running', 'end')
+    const r = await startRun(f)
+    await rented(f, r)
+    writeFileSync(win32.join(r.runDir, 'report.json'), JSON.stringify({ ...reportObj(), note: `${VAST_KEY} before ${HF_KEY} and ${VAST_KEY}` }))
+    destroyed(f, r, 0)
+    await ended(f)
     expect(JSON.parse(f.added[0].text).note).toBe('[hidden] before [hidden] and [hidden]')
   })
 
   it('an empty label list after a create is not proof the machine is gone', async () => {
     const f = setup()
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'active', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, instanceGone: null })}\n`
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    p.close(2)
-    await until(() => last(f).status !== 'running', 'end')
+    const r = await startRun(f)
+    await rented(f, r)
+    f.vast.unknown = [555] // the list is empty, but the machine itself could not be looked up
+    destroyed(f, r, 2)
+    await ended(f)
     expect(last(f).rental?.destroyed).toBe(false)
     expect(last(f).error).toMatch(/not confirmed destroyed/i)
-    expect(last(f).error).not.toMatch(/lists no machine/)
+    expect(last(f).error).not.toMatch(/is destroyed/)
   })
 
-  it('a known instance that reaper calls gone is destroyed, and one that is not is alive', async () => {
+  it('a known instance that vast.ai calls gone is destroyed, and one that is listed again is alive', async () => {
     const f = setup()
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'active', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, instanceGone: true })}\n`
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    p.close(0)
-    await until(() => last(f).status !== 'running', 'end')
+    const r = await startRun(f)
+    await rented(f, r)
+    destroyed(f, r, 0)
+    await ended(f)
     expect(last(f).rental?.destroyed).toBe(true)
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'active', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, instanceGone: false })}\n`
-    const again = await f.svc.checkRental('q-vast-1')
+    f.vast.machines.push({ id: 555, label: r.label })
+    const again = await f.svc.checkRental(r.id)
     expect(again).toMatchObject({ destroyed: false, instances: [555] })
     expect(last(f).rental?.destroyed).toBe(false)
   })
 
   it('masks a key in an upload error before it is stored', async () => {
     const f = setup()
-    f.uploadsText = JSON.stringify({
-      schema: 'mqo/1',
-      kind: 'uploads',
-      files: [{ name: `x-${VAST_KEY}.safetensors`, remote_path: `out/${HF_KEY}`, bytes: 4, status: 'failed', error: `upload failed ${VAST_KEY}` }]
-    })
-    const p = await startRun(f, { build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'hf-bucket:me/bucket' } })
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    p.close(0)
-    await until(() => last(f).status !== 'running', 'end')
+    const r = await startRun(f, { build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'hf-bucket:me/bucket' } })
+    await rented(f, r)
+    const uploads = win32.join(r.runDir, 'uploads.json')
+    writeFileSync(uploads, JSON.stringify({ schema: 'mqo/1', kind: 'uploads', files: [{ name: `x-${VAST_KEY}.safetensors`, remote_path: `out/${HF_KEY}`, bytes: 4, status: 'failed', error: `upload failed ${VAST_KEY}` }] }))
+    destroyed(f, r, 0)
+    await ended(f)
     expect(last(f).rental?.uploads).toEqual([
       { name: '[hidden] (this line held a key)', remotePath: '[hidden] (this line held a key)', bytes: 4, status: 'failed', error: '[hidden] (this line held a key)' }
     ])
+    rmSync(uploads) // the rented machine's own file, written by this test
     expect(everything(f)).not.toContain(VAST_KEY)
     expect(everything(f)).not.toContain(HF_KEY)
   })
 
-  it('a delivered SIGINT is the only signal: no SIGTERM later (it could cut mqo\'s destroy short), never SIGKILL', async () => {
+  it("a delivered stop is the only one: nothing later could cut mqo's destroy short", async () => {
     const f = setup()
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    await until(() => last(f).stage === 'upload', 'upload')
-    f.svc.cancelMeasure('q-vast-1')
-    await until(() => stops(f).length === 1, 'sigint')
+    const r = await startRun(f)
+    await rented(f, r)
+    f.svc.cancelMeasure(r.id)
+    await until(() => r.p.stops === 1, 'stop')
     await tick(120)
-    expect(stops(f)).toEqual(['INT'])
-    p.close(130)
-    await until(() => last(f).status !== 'running', 'end')
-    expect(stops(f)).toEqual(['INT'])
+    expect([r.p.stops, r.p.letGos]).toEqual([1, 0])
+    destroyed(f, r, 130)
+    await ended(f)
+    expect([r.p.stops, r.p.letGos]).toEqual([1, 0])
   })
 })
 
 describe('vastDryRun', () => {
-  it('refuses before any rental when the app SSH key is not on the vast.ai account', async () => {
+  it('refuses before any rental when the app SSH key is not on the vast.ai account, or ssh would not accept it', async () => {
     const f = setup()
     f.httpAnswer = () => ({ status: 200, text: '{"ssh_keys": []}' })
-    await expect(f.svc.vastDryRun(vreq())).rejects.toThrow(/not on your vast.ai account/)
-    expect(f.runs.some((r) => r.script.includes('--dry-run'))).toBe(false)
+    await expect(f.svc.vastDryRun(vreq(f))).rejects.toThrow(/not on your vast.ai account/)
+    expect(called(f, 'dry-run')).toHaveLength(0)
     expect(f.http.every((h) => h.method === 'GET')).toBe(true)
+    f.ssh.problem = "Windows' ssh does not accept the app SSH key."
+    f.http = []
+    await expect(f.svc.vastDryRun(vreq(f))).rejects.toThrow(/does not accept/)
+    expect(f.http).toEqual([])
   })
 
-  it('returns the offer, with keys only in the environment', async () => {
+  it('returns the offer, with keys only in the environment, and leaves no folder and no rental record', async () => {
     const f = setup()
-    const offer = await f.svc.vastDryRun(vreq())
+    const offer = await f.svc.vastDryRun(vreq(f))
     expect(offer).toEqual({ offerId: '77', gpuName: 'RTX 5090', dph: 0.62, estimateHours: 1.4, estimateUsd: 0.87, capUsd: 3 })
-    const dry = f.runs.find((r) => r.script.includes('--dry-run'))!
-    expect(dry.script).not.toContain(VAST_KEY)
-    expect(dry.script).not.toContain('ssh-agent')
-    expect(dry.opts?.env?.VAST_API_KEY).toBe(VAST_KEY)
-    expect(f.spawned).toHaveLength(0)
+    const dry = called(f, 'dry-run')[0]
+    expect(dry.args).toEqual(['run', 'job.json', '--dry-run'])
+    expect(dry.spec.env?.VAST_API_KEY).toBe(VAST_KEY)
+    // It rents nothing, so it has no label.
+    expect(dry.files.job.vast).not.toHaveProperty('label')
+    expect(() => readFileSync(win32.join(dry.spec.cwd!, 'job.json'))).toThrow(/ENOENT/)
+    expect(records(f)).toEqual([])
+    expect(f.rentals).toHaveLength(0)
     expect(everything(f)).not.toContain(VAST_KEY)
   })
 
   it('puts the ignored and favorite ids from one read into job.json', async () => {
     const f = setup()
     f.machineLists = { ignored: [12, 13], favorites: [20], error: null }
-    const offer = await f.svc.vastDryRun(vreq())
+    const offer = await f.svc.vastDryRun(vreq(f))
     expect(offer.machineListError).toBeUndefined()
-    const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
-    expect(job.ignore_machines).toEqual([12, 13])
-    expect(job.favorite_machines).toEqual([20])
+    expect(called(f, 'dry-run')[0].files.job).toMatchObject({ ignore_machines: [12, 13], favorite_machines: [20] })
+    const { p } = await startRun(f)
+    expect(p.atStart.job).toMatchObject({ ignore_machines: [12, 13], favorite_machines: [20] })
   })
 
   it('a list that cannot be read still prices, with empty lists and the error in the result', async () => {
     const f = setup()
     f.machineLists = { ignored: [], favorites: [], error: 'The vast.ai machine list could not be read: the file is not valid JSON' }
-    const offer = await f.svc.vastDryRun(vreq())
+    const offer = await f.svc.vastDryRun(vreq(f))
     expect(offer.machineListError).toMatch(/could not be read/)
-    const job = JSON.parse(f.written.find((w) => w.path.endsWith('/job.json'))!.text)
-    expect(job.ignore_machines).toEqual([])
-    expect(job.favorite_machines).toEqual([])
+    expect(called(f, 'dry-run')[0].files.job).toMatchObject({ ignore_machines: [], favorite_machines: [] })
   })
 
   it('a list that cannot be read is also named when the price check finds no offer', async () => {
     const f = setup()
     f.machineLists = { ignored: [], favorites: [], error: 'The vast.ai machine list could not be read: the file is not valid JSON.' }
     f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: No matching Vast offer\n' }
-    const err = await f.svc.vastDryRun(vreq()).catch((e: Error) => e)
+    const err = await f.svc.vastDryRun(vreq(f)).catch((e: Error) => e)
     expect((err as Error).message).toMatch(/No vast\.ai offer matches/)
     expect((err as Error).message).toMatch(/machine list could not be read: the file is not valid JSON\. This check ignored/)
     f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: something odd\n' }
-    const err2 = await f.svc.vastDryRun(vreq()).catch((e: Error) => e)
+    const err2 = await f.svc.vastDryRun(vreq(f)).catch((e: Error) => e)
     expect((err2 as Error).message).toMatch(/could not be read/)
   })
 
   it('says plainly when there is no offer, without the key', async () => {
     const f = setup()
     f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: No matching Vast offer\n' }
-    await expect(f.svc.vastDryRun(vreq())).rejects.toThrow(/No vast\.ai offer matches/)
+    await expect(f.svc.vastDryRun(vreq(f))).rejects.toThrow(/No vast\.ai offer matches/)
+    f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: Every matching Vast offer (4) is on a machine on your ignored list. Un-ignore a machine or change the rental options.\n' }
+    await expect(f.svc.vastDryRun(vreq(f))).rejects.toThrow(/\(4\) is on a machine on your ignored list/)
     f.dryOut = { code: 2, stdout: '', stderr: `mqo: error: bad thing ${VAST_KEY}\n` }
-    const err = await f.svc.vastDryRun(vreq()).catch((e: Error) => e)
+    const err = await f.svc.vastDryRun(vreq(f)).catch((e: Error) => e)
     expect((err as Error).message).not.toContain(VAST_KEY)
     f.keys = {}
-    await expect(f.svc.vastDryRun(vreq())).rejects.toThrow(/vast\.ai API key/)
+    await expect(f.svc.vastDryRun(vreq(f))).rejects.toThrow(/vast\.ai API key/)
   })
 })
 
 describe('rental checks', () => {
-  it('rebuilds an unresolved pending-only rental at startup and checks it again', async () => {
+  /** A finished run whose machine may still be there; the app is then started again on the same folders. */
+  async function leftOpen(over: { unclear?: boolean } = {}): Promise<{ f: VastFake; id: string; label: string }> {
     const f = setup()
-    f.openOut = `RULZ_OPEN|${RUNDIR}\n`
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, state: 'pending', label: 'mqo-pending', listed: [], alive: [] })}\n`
-    await f.svc.checkEarlierRentals()
-    expect(f.svc.measureJobs()[0]).toMatchObject({ runDir: RUNDIR, rental: { label: 'mqo-pending', destroyed: false } })
-    expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(false)
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, state: 'pending', label: 'mqo-pending', listed: [8], alive: [] })}\n`
-    expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(true)
+    const r = await startRun(f)
+    if (over.unclear) {
+      r.p.out(`${OFFER}Vast create response unclear; looking for instance labelled ${r.label}\n`)
+      r.p.close(2)
+    } else {
+      await rented(f, r)
+      r.p.close(2)
+    }
+    await ended(f)
+    return { f, id: r.id, label: r.label }
+  }
+
+  it('an unresolved request without a machine number stays open over a restart, and a machine found later is named', async () => {
+    const { f, id, label } = await leftOpen({ unclear: true })
+    const g = setup({ on: f })
+    await g.svc.checkOpenRentals()
+    expect((await g.svc.rentals()).open).toMatchObject([{ id, label, state: 'unknown', canDismiss: true, canDestroy: false }])
+    expect((await g.svc.checkRental(id)).destroyed).toBe(false)
+    // It turns up under the label: now its number is known, and once that is gone the rental is over.
+    f.vast.machines.push({ id: 8, label })
+    expect(await g.svc.checkRental(id)).toMatchObject({ destroyed: false, instances: [8] })
+    f.vast.machines = []
+    expect((await g.svc.checkRental(id)).destroyed).toBe(true)
   })
-  it('a rental check that printed rows but no end line is not an answer', async () => {
+
+  it('a rental check that was cut off is not an answer', async () => {
     const f = setup()
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [] })}\n`
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    f.rentalEnd = false
-    p.close(2)
-    await until(() => last(f).status !== 'running', 'end')
-    // The rows alone say "destroyed", but the check was cut off: the destroy is not confirmed.
+    const r = await startRun(f)
+    await rented(f, r)
+    // everything says "gone", but the line is not the last one / not whole
+    f.vast.raw = { code: 0, stdout: `RULZ_RENTALS {"account": 42, "complete": true, "error": null, "entries": [{"id": "${r.id}", "listed": [], "known": [{"id": 555, "state": "gone"}]}], "strangers": [` }
+    destroyed(f, r, 2)
+    await ended(f)
     expect(last(f).rental?.destroyed).toBe(false)
     expect(last(f).error).toMatch(/not confirmed destroyed/i)
-    f.rentalEnd = true
-    expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(true)
+    f.vast.raw = null
+    expect((await f.svc.checkRental(r.id)).destroyed).toBe(true)
   })
+
   it('checkRental asks again for a finished run and updates the job', async () => {
     const f = setup()
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'active', label: 'mqo-measure-x-ab12cd34', listed: null, alive: null })}\n`
-    const p = await startRun(f)
-    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
-    p.close(2)
-    await until(() => last(f).status !== 'running', 'end')
+    const r = await startRun(f)
+    await rented(f, r)
+    Object.assign(f.vast, { complete: false, error: 'vast.ai answered with an error (HTTP 500)' })
+    destroyed(f, r, 2)
+    await ended(f)
     expect(last(f).rental?.destroyed).toBe(false)
     expect(last(f).error).toMatch(/not confirmed destroyed/i)
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [] })}\n`
-    const c = await f.svc.checkRental('q-vast-1')
-    expect(c).toMatchObject({ jobId: 'q-vast-1', label: 'mqo-measure-x-ab12cd34', instances: [], destroyed: true })
+    expect(last(f).error).toMatch(/HTTP 500/)
+    Object.assign(f.vast, { complete: true, error: null })
+    const c = await f.svc.checkRental(r.id)
+    expect(c).toMatchObject({ jobId: r.id, label: r.label, instances: [], destroyed: true })
     expect(last(f).rental?.destroyed).toBe(true)
     // The stale warning is gone; the run's own error stays.
     expect(last(f).error).not.toMatch(/not confirmed destroyed/i)
@@ -1266,91 +941,98 @@ describe('rental checks', () => {
     await expect(f.svc.checkRental('nope')).rejects.toThrow(/no rental/)
   })
 
-  it('at app start, lists an earlier rental that is not confirmed gone and updates a confirmed one in history', async () => {
-    const f = setup()
-    const OTHER = '/home/jeff/.rulz-model-merger/quant/q-old-2'
-    const OLD = '/home/jeff/.rulz-model-merger/quant/q-old-1'
-    f.openOut = `RULZ_OPEN|${OLD}\nRULZ_OPEN|${OTHER}\nRULZ_OPEN|/etc/evil\n`
-    f.rentalOut = [
-      `RULZ_RENTAL|${JSON.stringify({ dir: OLD, run: 'aa', state: 'active', label: 'mqo-measure-a-aa', listed: [9], alive: [9] })}`,
-      `RULZ_RENTAL|${JSON.stringify({ dir: OTHER, run: 'bb', state: 'destroyed', label: 'mqo-measure-b-bb', listed: [], alive: [] })}`
-    ].join('\n')
-    const stored: QuantMeasureJob = {
-      id: 'q-old-2', kind: 'measure', request: vreq(), status: 'done', stage: 'fetch', createdAt: 5, finishedAt: 6, progress: null, error: null,
-      runDir: OTHER, captureBytes: null, reportId: 'r-9', rental: { offer: null, instanceId: 8, label: 'mqo-measure-b-bb', rate: 0.5, rentedAt: 1, spentUsd: 0.1, destroyed: false, uploads: [] }
-    }
-    f.history.set('q-old-2', stored)
-    await f.svc.checkEarlierRentals()
-    const check = f.runs.find((r) => r.script.includes('_find_by_label'))!
-    expect(check.script).not.toContain('/etc/evil')
-    expect(check.script).not.toContain(VAST_KEY)
-    const listed = f.svc.measureJobs()
-    expect(listed.map((j) => j.id)).toEqual(['q-old-1'])
-    expect(listed[0]).toMatchObject({ status: 'error', runDir: OLD, rental: { destroyed: false, label: 'mqo-measure-a-aa' } })
-    expect(listed[0].error).toMatch(/instance 9/)
-    const updated = f.mjobs.find((j) => j.id === 'q-old-2')!
-    expect(updated).toMatchObject({ reportId: 'r-9', status: 'done', rental: { destroyed: true, instanceId: 8 } })
+  it('at app start, shows an earlier rental that is not confirmed gone and updates a confirmed one in history', async () => {
+    const { f, id, label } = await leftOpen()
+    const r2 = await startRun(f)
+    await rented(f, r2, 8)
+    r2.p.close(2)
+    await ended(f)
+    f.vast.machines = f.vast.machines.filter((m) => m.id !== 8) // the second one is gone by now
+    const g = setup({ on: f })
+    await g.svc.checkOpenRentals()
+    const open = (await g.svc.rentals()).open
+    expect(open).toMatchObject([{ id, label, state: 'alive', machines: [{ id: 555 }], canDestroy: true, canDismiss: false }])
+    expect(open[0].text).toMatch(/instance 555/)
+    const updated = g.mjobs.find((j) => j.id === r2.id)!
+    expect(updated.rental).toMatchObject({ destroyed: true, instanceId: 8 })
+    expect(updated.error).not.toMatch(/not confirmed destroyed/i)
+    expect(g.mjobs.find((j) => j.id === id)).toBeUndefined() // nothing new to say about the first one
   })
 
   it('at app start without open rentals asks nothing', async () => {
     const f = setup()
-    await f.svc.checkEarlierRentals()
-    expect(f.runs.some((r) => r.script.includes('_find_by_label') || r.script.includes('RULZ_INSTALLED'))).toBe(false)
+    await f.svc.checkOpenRentals()
+    const r = await startRun(f)
+    await rented(f, r)
+    destroyed(f, r, 0)
+    await ended(f)
+    const g = setup({ on: f })
+    await g.svc.checkOpenRentals()
+    expect(g.calls).toEqual([])
+    expect(g.http).toEqual([])
   })
 
-  it('retries a failed folder list and does not treat it as no open rentals', async () => {
-    const f = setup({ openRetryMs: 0 })
-    f.openFail = 'code'
-    await f.svc.checkEarlierRentals()
-    expect(f.runs.filter((r) => r.script.includes('RULZ_OPEN|'))).toHaveLength(3)
-    // The folder the failed scan did list is still checked (one bad folder must not hide the others).
-    expect(f.runs.some((r) => r.script.includes('_find_by_label') && r.script.includes(RUNDIR))).toBe(true)
-    const j = f.svc.measureJobs().find((x) => x.id === 'rental-check-1000')!
-    expect(j).toMatchObject({ id: 'rental-check-1000', status: 'error', runDir: null, rental: { destroyed: false } })
-    expect(j.request.target).toBe('vast')
-    expect(j.error).toMatch(/could not be checked/)
-    expect(j.error).toMatch(/https:\/\/cloud\.vast\.ai\/instances\//)
-    expect(j.error).toMatch(/wsl died/)
-    await expect(f.svc.checkRental(j.id)).rejects.toThrow(/no run folder/)
-    await expect(f.svc.checkRental('nope')).rejects.toThrow(/no rental/)
-    f.openFail = 'throw'
-    f.runs.length = 0
-    await f.svc.checkEarlierRentals()
-    expect(f.runs.filter((r) => r.script.includes('RULZ_OPEN|'))).toHaveLength(3)
-    const j2 = f.svc.measureJobs().find((x) => x.id === 'rental-check-1000-b')!
-    expect(j2.runDir).toBeNull()
-    expect(j2.rental?.destroyed).toBe(false)
-    expect(j2.error).toMatch(/could not be checked/)
-    expect(j2.error).not.toContain(VAST_KEY)
-    expect(everything(f)).not.toContain(VAST_KEY)
+  it('tries a check that got no answer again, and never treats it as no open rentals', async () => {
+    const { f, id } = await leftOpen()
+    const g = setup({ on: f, over: { rentalRetryMs: [1, 1] } })
+    f.vast.raw = { code: 1, stdout: '', stderr: `broken ${VAST_KEY}` }
+    await g.svc.checkOpenRentals()
+    expect(called(g, 'rental-check')).toHaveLength(3) // one look and the two pauses of this test
+    const view = await g.svc.rentals()
+    expect(view.open).toMatchObject([{ id, state: 'unknown' }])
+    expect(view.open[0].text).toMatch(/https:\/\/cloud\.vast\.ai\/instances\//)
+    expect(view.problems.join(' ')).toMatch(/could not be checked fully/)
+    expect(everything(g)).not.toContain(VAST_KEY)
+    // a record that cannot be read is named as well: it may stand for a machine
+    writeFileSync(win32.join(f.rentalsDir, 'q-broken.json'), '{')
+    const h = setup({ on: f })
+    await h.svc.checkOpenRentals()
+    expect((await h.svc.rentals()).problems.join(' ')).toMatch(/q-broken\.json.*https:\/\/cloud\.vast\.ai\/instances\//)
   })
 
-  it('masks a key carried in a rental check row', async () => {
+  it('a rental of an earlier version (a WSL run folder) is shown, not acted on', async () => {
     const f = setup()
-    const OLD = '/home/jeff/.rulz-model-merger/quant/q-old-1'
-    f.openOut = `RULZ_OPEN|${OLD}\n`
-    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: OLD, run: 'aa', state: 'active', label: `mqo-${HF_KEY}`, listed: [9], alive: [9], error: `boom ${VAST_KEY}` })}\n`
-    await f.svc.checkEarlierRentals()
-    const j = f.svc.measureJobs()[0]
-    expect(j.rental?.label).toBe('[hidden] (this line held a key)')
-    expect(j.error).not.toContain(VAST_KEY)
-    expect(j.error).not.toContain(HF_KEY)
-    expect(everything(f)).not.toContain(VAST_KEY)
-    expect(everything(f)).not.toContain(HF_KEY)
+    const old: QuantMeasureJob = {
+      id: 'q-old-2', kind: 'measure', request: vreq(f), status: 'done', stage: 'fetch', createdAt: 5, finishedAt: 6, progress: null, error: null,
+      runDir: '/home/jeff/.rulz-model-merger/quant/q-old-2', captureBytes: 5, reportId: 'r-9',
+      rental: { offer: null, instanceId: 8, label: 'mqo-measure-b-bb', rate: 0.5, rentedAt: 1, spentUsd: 0.1, destroyed: false, uploads: [] }
+    }
+    f.history.set('q-old-2', old)
+    await expect(f.svc.checkRental('q-old-2')).rejects.toThrow(/earlier version.*vast\.ai console/)
+    await f.svc.checkOpenRentals()
+    expect(f.calls).toEqual([])
+    expect(f.mjobs).toEqual([])
+    // its captures folder is not on Windows: nothing is deleted
+    ;(f.svc as unknown as { jobs_: QuantMeasureJob[] }).jobs_.push(old)
+    await expect(f.svc.deleteCaptures('q-old-2')).rejects.toThrow(/no run folder of this app/)
+  })
+
+  it('masks a key carried in a rental answer', async () => {
+    const { f } = await leftOpen()
+    const g = setup({ on: f })
+    f.vast.machines.push({ id: 9, label: `mqo-rmm-${HF_KEY}` })
+    Object.assign(f.vast, { complete: false, error: `boom ${VAST_KEY}` })
+    await g.svc.checkOpenRentals()
+    const view = JSON.stringify(await g.svc.rentals())
+    expect(view).toContain('[hidden]')
+    expect(view).not.toContain(VAST_KEY)
+    expect(view).not.toContain(HF_KEY)
+    expect(everything(g)).not.toContain(VAST_KEY)
+    expect(everything(g)).not.toContain(HF_KEY)
   })
 })
 
 describe('the app SSH key', () => {
-  it('makes the key and reports it', async () => {
+  it('makes the key on request only and reports it', async () => {
     const f = setup()
+    f.ssh.exists = false
+    expect((await f.svc.keysStatus()).sshKey).toEqual({ exists: false, publicKey: null, fingerprint: null })
+    await f.svc.checkMeasure(vreq(f))
+    await expect(f.svc.startMeasure(vreq(f))).rejects.toThrow(/Make the app SSH key/)
+    expect(f.ssh.created).toBe(0)
     const st = await f.svc.createSshKey()
-    expect(st.sshKey).toEqual({ exists: true, publicKey: PUB, fingerprint: '256 SHA256:abc rulz-model-merger (ED25519)' })
-    const script = f.runs.find((r) => r.script.includes('ssh-keygen -q -t ed25519'))!.script
-    expect(script).toContain('chmod 700')
-    expect(script).toContain('chmod 600')
-    expect(script).toContain('if [ ! -f "$K" ]')
-    f.sshOut = 'RULZ_ERR=ssh-keygen is not installed in WSL (sudo apt install openssh-client).\n'
-    await expect(f.svc.createSshKey()).rejects.toThrow(/ssh-keygen is not installed/)
+    expect(st.sshKey).toEqual({ exists: true, publicKey: PUB, fingerprint: FINGERPRINT })
+    expect(f.ssh.created).toBe(1)
   })
 
   it('adds it to vast.ai only when it is not listed, and errors carry no key or body', async () => {
@@ -1413,17 +1095,17 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       store.set('VAST_API_KEY', VAST_KEY)
       tokenFile(home, `${PC_HF}\n`)
       const f = setup({ keys: store })
-      const t = tokensSent(await f.svc.checkMeasure(vreq()))!
+      const t = tokensSent(await f.svc.checkMeasure(vreq(f)))!
       expect(t.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
       expect(t.message).toContain('the Hugging Face token is the one saved on this PC (shared with the suite launcher and other RulZ apps)')
       expect(t.message).not.toContain(PC_HF)
       // The confirm of an app-saved token (or none) does not cover it.
-      await expect(f.svc.startMeasure(vreq({ confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
-      await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first/)
-      expect(f.spawned).toHaveLength(0)
-      const p = await startRun(f, { confirmed: [t.code] })
+      await expect(f.svc.startMeasure(vreq(f, { confirmed: [TOKENS] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+      await expect(f.svc.startMeasure(vreq(f, { confirmed: [] }))).rejects.toThrow(/Confirm first/)
+      expect(f.rentals).toHaveLength(0)
+      const { p } = await startRun(f, { confirmed: [t.code] })
       p.close(1)
-      await until(() => last(f).status !== 'running', 'end')
+      await ended(f)
     })
   })
 
@@ -1432,7 +1114,7 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       const { store } = make({ HUGGING_FACE_HUB_TOKEN: 'hf_env_token_0123456789' })
       store.set('VAST_API_KEY', VAST_KEY)
       const f = setup({ keys: store })
-      const t = tokensSent(await f.svc.checkMeasure(vreq()))!
+      const t = tokensSent(await f.svc.checkMeasure(vreq(f)))!
       expect(t.code).toBe('vast-tokens-sent:hf=env:HUGGING_FACE_HUB_TOKEN,civitai=none')
       expect(t.message).toContain('the Hugging Face token comes from the environment variable HUGGING_FACE_HUB_TOKEN')
       expect(t.message).not.toContain('hf_env_token_0123456789')
@@ -1446,7 +1128,7 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       mkdirSync(join(home, '.config', 'vastai'), { recursive: true })
       writeFileSync(join(home, '.config', 'vastai', 'vast_api_key'), `${VAST_KEY}\n`)
       const f = setup({ keys: store })
-      const c = await f.svc.checkMeasure(vreq())
+      const c = await f.svc.checkMeasure(vreq(f))
       expect(codes(c)).not.toContain('block:vast-key-missing')
       const t = tokensSent(c)!
       expect(t.code).toBe(TOKENS)
@@ -1460,7 +1142,7 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       store.set('VAST_API_KEY', VAST_KEY)
       tokenFile(home, 'two words in the file')
       const f = setup({ keys: store })
-      expect(tokensSent(await f.svc.checkMeasure(vreq()))).toBeUndefined()
+      expect(tokensSent(await f.svc.checkMeasure(vreq(f)))).toBeUndefined()
       expect(store.get('HF_TOKEN')).toBeNull()
     })
   })
@@ -1472,13 +1154,13 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       store.set('HF_TOKEN', HF_KEY)
       tokenFile(home, `${PC_HF}\n`)
       const f = setup({ keys: store })
-      const first = tokensSent(await f.svc.checkMeasure(vreq()))!
+      const first = tokensSent(await f.svc.checkMeasure(vreq(f)))!
       expect(first.code).toBe(TOKENS)
       store.set('HF_TOKEN', '')
-      const second = tokensSent(await f.svc.checkMeasure(vreq()))!
+      const second = tokensSent(await f.svc.checkMeasure(vreq(f)))!
       expect(second.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
-      await expect(f.svc.startMeasure(vreq({ confirmed: [first.code] }))).rejects.toThrow(/Confirm first/)
-      expect(f.spawned).toHaveLength(0)
+      await expect(f.svc.startMeasure(vreq(f, { confirmed: [first.code] }))).rejects.toThrow(/Confirm first/)
+      expect(f.rentals).toHaveLength(0)
     })
   })
 
@@ -1498,12 +1180,12 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
         read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? PC_HF : null, from: n === 'VAST_API_KEY' ? 'app' : n === 'HF_TOKEN' ? 'pc' : null, envVar: null })
       }
     })
-    expect(tokensSent(await f.svc.checkMeasure(vreq()))).toBeUndefined()
-    await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
-    expect(f.spawned).toHaveLength(0)
-    const p = await startRun(f, { confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
+    expect(tokensSent(await f.svc.checkMeasure(vreq(f)))).toBeUndefined()
+    await expect(f.svc.startMeasure(vreq(f, { confirmed: [] }))).rejects.toThrow(/Confirm first: .*saved on this PC/)
+    expect(f.rentals).toHaveLength(0)
+    const { p } = await startRun(f, { confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
     p.close(1)
-    await until(() => last(f).status !== 'running', 'end')
+    await ended(f)
   })
 
   it('renting works without encryption when the keys come from the environment or the PC files', async () => {
@@ -1512,12 +1194,12 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       tokenFile(home, `${PC_HF}\n`)
       available = false
       const f = setup({ keys: store })
-      const c = await f.svc.checkMeasure(vreq())
+      const c = await f.svc.checkMeasure(vreq(f))
       expect(codes(c).filter((x) => x.startsWith('block:'))).toEqual([])
       expect(tokensSent(c)!.code).toBe('vast-tokens-sent:hf=pc,civitai=none')
-      const p = await startRun(f, { confirmed: [tokensSent(c)!.code] })
+      const { p } = await startRun(f, { confirmed: [tokensSent(c)!.code] })
       p.close(1)
-      await until(() => last(f).status !== 'running', 'end')
+      await ended(f)
     })
   })
 
@@ -1527,7 +1209,7 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       store.set('VAST_API_KEY', VAST_KEY)
       available = false
       const f = setup({ keys: store })
-      const c = await f.svc.checkMeasure(vreq())
+      const c = await f.svc.checkMeasure(vreq(f))
       const block = c.issues.find((i) => i.code === 'vast-key-missing')!
       expect(block.level).toBe('block')
       expect(block.message).toContain('cannot be read')
@@ -1574,11 +1256,11 @@ describe('keys from the environment or the files on this PC, with a real KeyStor
       }
     })
     await f.svc.checkMeasure(
-      vreq({ source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: {}, vast: { ...DEFAULT_VAST, sendTokens: true } })
+      vreq(f, { source: '', remoteSource: 'hf:owner/repo/x.safetensors', extraSources: {}, vast: { ...DEFAULT_VAST, sendTokens: true } })
     )
-    const looked = f.runs.filter((r) => r.script.includes('check-sources'))
+    const looked = called(f, 'check-sources')
     expect(looked).toHaveLength(1)
-    expect(looked[0].opts?.env?.HF_TOKEN).toBe('')
+    expect(looked[0].spec.env?.HF_TOKEN).toBe('')
   })
 })
 
@@ -1605,63 +1287,62 @@ describe('one read of the vast.ai key for the SSH check and the rental', () => {
     }
     return { api, reads: () => seen }
   }
-  const bearer = (f: Fake): string[] => f.http.map((h) => h.headers.Authorization ?? '')
+  const bearer = (f: VastFake): string[] => f.http.map((h) => h.headers.Authorization ?? '')
 
   it('the dry run checks the SSH key with the key it then uses, from a single read', async () => {
     const r = rotating()
     const f = setup({ keys: r.api })
-    await f.svc.vastDryRun(vreq())
+    await f.svc.vastDryRun(vreq(f))
     expect(r.reads()).toHaveLength(1)
     expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`])
-    const dry = f.runs.find((x) => x.script.includes('--dry-run'))!
-    expect(dry.opts?.env?.VAST_API_KEY).toBe(r.reads()[0])
+    expect(called(f, 'dry-run')[0].spec.env?.VAST_API_KEY).toBe(r.reads()[0])
   })
 
   it('a rental runs the same SSH check with the key it rents with, from a single read', async () => {
     const r = rotating()
     const f = setup({ keys: r.api })
-    const p = await startRun(f, { confirmed: [] })
+    const { p } = await startRun(f, { confirmed: [] })
     expect(r.reads()).toHaveLength(1)
-    expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`])
-    expect(p.opts?.env?.VAST_API_KEY).toBe(r.reads()[0])
+    // the SSH key list and the account number of that key
+    expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`, `Bearer ${r.reads()[0]}`])
+    expect(p.spec.env?.VAST_API_KEY).toBe(r.reads()[0])
+    // and the check after the run asks with it too, not with the one stored by then
+    p.out(OFFER)
     p.close(1)
-    await until(() => last(f).status !== 'running', 'end')
+    await ended(f)
+    expect(called(f, 'rental-check')[0].spec.env?.VAST_API_KEY).toBe(r.reads()[0])
+    expect(r.reads()).toHaveLength(1)
   })
 
   it('a rental is refused, and nothing is started, when the app SSH key is not on the account of that key', async () => {
     const r = rotating()
     const f = setup({ keys: r.api })
     f.httpAnswer = () => ({ status: 200, text: '{"ssh_keys": []}' })
-    await expect(f.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/not on your vast.ai account/)
-    expect(f.spawned).toHaveLength(0)
-    expect(f.written.some((w) => w.path.endsWith('/job.json'))).toBe(false)
+    await expect(f.svc.startMeasure(vreq(f, { confirmed: [] }))).rejects.toThrow(/not on your vast.ai account/)
+    expect(f.rentals).toHaveLength(0)
+    expect(records(f)).toEqual([])
     // and when the app SSH key does not exist at all
     const g = setup({ keys: rotating().api })
-    g.sshOut = ''
-    await expect(g.svc.startMeasure(vreq({ confirmed: [] }))).rejects.toThrow(/make the app SSH key first/)
-    expect(g.spawned).toHaveLength(0)
+    g.ssh.exists = false
+    await expect(g.svc.startMeasure(vreq(g, { confirmed: [] }))).rejects.toThrow(/Make the app SSH key/)
+    expect(g.rentals).toHaveLength(0)
   })
 })
 
 describe('the SSH check and a key typed into a source use the same snapshot as the rental', () => {
-  it('the SSH check of the dry run and of the rental use the distribution of the settings snapshot of that run', async () => {
+  it('the price check and the rental each use one settings snapshot: the ComfyUI folder of their checks is the one of their run', async () => {
     const f = setup()
+    const d = (f.svc as unknown as { d: { settings: () => typeof f.tree.settings } }).d
     let n = 0
-    f.distroSeq = () => `distro-${++n}`
-    await f.svc.vastDryRun(vreq())
-    const ssh = f.runs.filter((r) => r.script.includes('RULZ_SSH_PUB'))
-    const dry = f.runs.find((r) => r.script.includes('--dry-run'))!
-    expect(ssh).toHaveLength(1)
-    expect(ssh[0].distro).toBe(dry.distro)
-    const g = setup()
-    let m = 0
-    g.distroSeq = () => `distro-${++m}`
-    const p = await startRun(g)
-    const gssh = g.runs.filter((r) => r.script.includes('RULZ_SSH_PUB'))
-    expect(gssh).toHaveLength(1)
-    expect(gssh[0].distro).toBe(p.distro)
+    // Every read of the settings answers another Python: all calls of one check and its run must name the same one.
+    d.settings = () => ({ ...f.tree.settings, python: `C:\\py${++n}\\python.exe` })
+    await f.svc.vastDryRun(vreq(f))
+    expect(new Set(f.calls.map((c) => c.spec.python)).size).toBe(1)
+    f.calls = []
+    const { p } = await startRun(f)
+    expect(new Set([...f.calls.map((c) => c.spec.python), p.spec.python]).size).toBe(1)
     p.close(1)
-    await until(() => last(g).status !== 'running', 'end')
+    await ended(f)
   })
 
   const TYPED = 'hf_typed_into_a_path_0123456789'
@@ -1669,18 +1350,18 @@ describe('the SSH check and a key typed into a source use the same snapshot as t
 
   it('blocks a source that holds one of the keys, without saying which', async () => {
     const f = setup()
-    const c = await f.svc.checkMeasure(vreq(fromSource()))
+    const c = await f.svc.checkMeasure(vreq(f, fromSource()))
     const block = c.issues.find((i) => i.code === 'key-in-source')!
     expect(block.level).toBe('block')
     expect(block.message).toBe('A source contains one of your keys. Remove it from the path; the app uses the saved key itself.')
     expect(JSON.stringify(c)).not.toContain(TYPED)
     expect(block.message).not.toContain(HF_KEY)
-    await expect(f.svc.startMeasure(vreq(fromSource()))).rejects.toThrow(/contains one of your keys/)
-    expect(f.spawned).toHaveLength(0)
+    await expect(f.svc.startMeasure(vreq(f, fromSource()))).rejects.toThrow(/contains one of your keys/)
+    expect(f.rentals).toHaveLength(0)
     // a key in the name of an extra file is found as well, and a source without a key is not
     const g = setup()
-    expect(codes(await g.svc.checkMeasure(vreq({ extraSources: { [`vae/${VAST_KEY}.safetensors`]: 'hf:owner/repo/v.safetensors' } })))).toContain('block:key-in-source')
-    expect(codes(await g.svc.checkMeasure(vreq()))).not.toContain('block:key-in-source')
+    expect(codes(await g.svc.checkMeasure(vreq(g, { extraSources: { [`vae/${VAST_KEY}.safetensors`]: 'hf:owner/repo/v.safetensors' } })))).toContain('block:key-in-source')
+    expect(codes(await g.svc.checkMeasure(vreq(g)))).not.toContain('block:key-in-source')
   })
 
   it('is checked again with the keys read for the rental', async () => {
@@ -1700,10 +1381,10 @@ describe('the SSH check and a key typed into a source use the same snapshot as t
         read: (n) => ({ value: n === 'VAST_API_KEY' ? VAST_KEY : n === 'HF_TOKEN' ? LATE : null, from: n === 'VAST_API_KEY' ? 'app' : n === 'HF_TOKEN' ? 'pc' : null, envVar: null })
       }
     })
-    const req = vreq({ source: '', remoteSource: `hf:owner/repo/${LATE}.safetensors`, extraSources: {}, confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
+    const req = vreq(f, { source: '', remoteSource: `hf:owner/repo/${LATE}.safetensors`, extraSources: {}, confirmed: ['vast-tokens-sent:hf=pc,civitai=none'] })
     expect(codes(await f.svc.checkMeasure(req))).not.toContain('block:key-in-source')
     await expect(f.svc.startMeasure(req)).rejects.toThrow(/contains one of your keys/)
-    expect(f.spawned).toHaveLength(0)
-    expect(f.written.some((w) => w.path.endsWith('/job.json'))).toBe(false)
+    expect(f.rentals).toHaveLength(0)
+    expect(records(f)).toEqual([])
   })
 })

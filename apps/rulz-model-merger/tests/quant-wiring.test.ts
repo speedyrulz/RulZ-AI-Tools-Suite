@@ -1,6 +1,6 @@
 // Quantize on Windows is wired in: every quant:* request of the renderer reaches the service (none is refused in index.ts),
-// the service gets the lpips folder and installer, the queue runs a local quantize job and refuses a vast.ai one, and
-// the start-up check of earlier rentals stays off. index.ts needs Electron, so its wiring is read as source.
+// the service gets the lpips folder and installer and what a rental needs, the queue runs a local quantize job and refuses
+// a vast.ai one, and open rentals are checked at start-up and when Windows wakes up. index.ts needs Electron, so its wiring is read as source.
 import { EventEmitter } from 'node:events'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -32,7 +32,11 @@ describe('IPC: every Quantize request reaches the service', () => {
         'quant:vastDryRun',
         'quant:cancel',
         'quant:probe',
-        'quant:checkRental'
+        'quant:checkRental',
+        'quant:rentals',
+        'quant:checkRentals',
+        'quant:destroyRental',
+        'quant:dismissRental'
       ])
     )
     expect(requests.length).toBeGreaterThan(25)
@@ -55,7 +59,9 @@ describe('IPC: every Quantize request reaches the service', () => {
       ['quant:buildMix', 'quant.buildMix(req)'],
       ['quant:startVerify', 'quant.startVerify(req)'],
       ['quant:installLpips', 'quant.installLpips()'],
-      ['quant:vastDryRun', 'quant.vastDryRun(req)']
+      ['quant:vastDryRun', 'quant.vastDryRun(req)'],
+      ['quant:destroyRental', 'quant.destroyRental(rentalId, instanceId)'],
+      ['quant:dismissRental', 'quant.dismissRental(rentalId)']
     ]) {
       expect(index).toContain(`handle('${channel}', `)
       expect(index.slice(index.indexOf(`handle('${channel}'`), index.indexOf('\n', index.indexOf(`handle('${channel}'`)))).toContain(call)
@@ -88,10 +94,31 @@ describe('index.ts: the switches and the service wiring', () => {
     expect(block).not.toContain('quant.isBusy()')
   })
 
-  it('the start-up check of rentals of earlier versions is behind its own switch, and the switch is off', () => {
-    expect(index).toMatch(/const VAST_RENTALS = false\n/)
-    expect(index).toMatch(/if \(VAST_RENTALS\) \{\n\s+void quant\.checkEarlierRentals\(\)/)
-    expect(index.match(/checkEarlierRentals/g)).toHaveLength(1)
+  // Old: "the start-up check of rentals of earlier versions is behind its own switch, and the switch is off".
+  it('rentals: the service gets its records and SSH key folders in the app data, and keeps Windows awake through Electron', () => {
+    const at = index.indexOf('quant = new QuantService({')
+    const block = index.slice(at, index.indexOf('\n  })\n', at))
+    expect(block).toContain("rentalsDir: join(app.getPath('userData'), 'quant', 'rentals')")
+    expect(block).toContain("sshKeys: new AppSshKeys(join(app.getPath('userData'), 'ssh'))")
+    expect(block).toMatch(/keepAwake: \(on\) => \{\n\s+if \(on && awakeBlocker === null\) awakeBlocker = powerSaveBlocker\.start\('prevent-app-suspension'\)/)
+    expect(block).toContain('powerSaveBlocker.stop(awakeBlocker)')
+    // The test hooks stay test hooks: the real process type is used.
+    expect(block).not.toMatch(/startRental|hasRentalCheck|writeRental/)
+  })
+
+  it('open rentals are checked at start-up and when Windows wakes up, with no switch in front, and the page hears of changes', () => {
+    expect(index).not.toContain('VAST_RENTALS')
+    expect(index).toMatch(/\n  checkOpenRentals\(\)\n  powerMonitor\.on\('resume', checkOpenRentals\)\n/)
+    expect(index).toContain("quant.on('rentals', (r: QuantRentals) => broadcast('quant:rentalsChanged', r))")
+  })
+
+  it('the quit waits for the quantizer, so a rental is stopped and looked up first', () => {
+    expect(index.slice(index.indexOf("app.on('before-quit'"))).toMatch(/Promise\.all\(\[[^\]]*quant\.dispose\(\)[^\]]*\]\)/)
+  })
+
+  it('nothing of the app starts WSL any more', () => {
+    const below = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? below(join(dir, e.name)) : [join(dir, e.name)]))
+    expect(below(join(root, 'src', 'main')).filter((file) => /wsl\.exe|server\/wsl'|\/wslFiles'|\.rulz-model-merger/.test(readFileSync(file, 'utf8')))).toEqual([])
   })
 })
 

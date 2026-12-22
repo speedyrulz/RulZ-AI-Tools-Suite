@@ -2,7 +2,7 @@
 
     python mqo_run.py <exactly the args of python -m mqo>
 
-The engine (engine/mqo, hash-pinned, never edited) is run from the outside with three additions:
+The engine (engine/mqo, hash-pinned, never edited) is run from the outside with these additions:
 
 1. Memory guard witness. The engine has its own Windows memory guard (mqo.ramguard, since mqo 0.2.0): it prints
    "RAM guard: stop at ..." and ends the run with exit 86. Its numbers are used as they are. Do not replace them with
@@ -26,6 +26,10 @@ The engine (engine/mqo, hash-pinned, never edited) is run from the outside with 
    argument (the folder is created), so ComfyUI and custom nodes never write into the install's own user folder.
 4. Ctrl+C: the console handler that winhost.py leaves "ignore Ctrl+C" is switched back on, so ctrlc.py's Ctrl+C
    reaches Python as KeyboardInterrupt (the engine exits 130). stdout and stderr are unbuffered UTF-8.
+5. A stop before anything is rented (``run`` with a job whose target is vast). The engine imports torch first, for
+   seconds, and import code there catches a KeyboardInterrupt here and there and goes on (seen: numpy). winhost.py sends
+   only one Ctrl+C, so such a run would go on and rent. So until run_vast begins, Ctrl+C ends the process at once
+   (exit 130), and a run that was stopped never sends the request that rents, whatever became of the interrupt.
 
 Exit codes of its own: 87 wrong GPU, 88 engine changed / guard did not start (86 comes from the engine's guard).
 Limit: the guard is a polled soft cap (a thread, every 0.25 s). A native call that holds the GIL, or a machine that
@@ -40,6 +44,7 @@ import json
 import os
 import re
 import runpy
+import signal
 import sys
 from pathlib import Path
 
@@ -235,6 +240,54 @@ def install_comfy_env(expect_gpu: str | None, user_dir: str | None, expect_uuid:
     comfy_env.setup = setup
 
 
+def is_rental(argv: list[str]) -> bool:
+    """``run <job>`` with a job for vast.ai. Reads only the job file: this must be known before anything is imported."""
+    if argv[:1] != ["run"] or "--force-local" in argv:
+        return False
+    for path in (a for a in argv[1:] if not a.startswith("-")):
+        try:
+            job = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(job, dict) and job.get("target") == "vast"
+    return False
+
+
+class RentalStop:
+    """Ctrl+C for a rental: see 5. above."""
+
+    def __init__(self) -> None:
+        self.asked = False
+        self.begun = False
+        signal.signal(signal.SIGINT, self._on_ctrl_c)
+
+    def _on_ctrl_c(self, signum, frame) -> None:
+        self.asked = True
+        if not self.begun:
+            _exit_now(130)
+        raise KeyboardInterrupt
+
+    def install(self) -> None:
+        try:
+            from mqo.remote import vast
+        except ImportError:
+            _refuse("engine vast changed, refusing to run")
+        run, create = getattr(vast, "run_vast", None), getattr(vast, "_create_instance", None)
+        if not callable(run) or not callable(create):
+            _refuse("engine vast changed, refusing to run")
+
+        def run_vast(*args, **kwargs):
+            self.begun = True
+            return run(*args, **kwargs)
+
+        def create_instance(*args, **kwargs):
+            if self.asked:
+                raise KeyboardInterrupt
+            return create(*args, **kwargs)
+
+        vast.run_vast, vast._create_instance = run_vast, create_instance
+
+
 # --- process setup -------------------------------------------------------------------------------------------
 def enable_ctrl_c() -> None:
     """winhost.py ignores Ctrl+C in itself; undo that here so ctrlc.py's Ctrl+C reaches this process."""
@@ -261,10 +314,13 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     enable_ctrl_c()
     unbuffered_utf8()
+    rental = RentalStop() if is_rental(args) else None
     engine = str(ENGINE_DIR)
     if engine not in sys.path:
         sys.path.insert(0, engine)
     install_ramguard()
+    if rental:
+        rental.install()
     required = guard_required(args)
     install_comfy_env(os.environ.get("RULZ_EXPECT_GPU"), os.environ.get("RULZ_MQO_USER_DIR"), os.environ.get("RULZ_EXPECT_GPU_UUID"))
     sys.argv = ["mqo", *args]

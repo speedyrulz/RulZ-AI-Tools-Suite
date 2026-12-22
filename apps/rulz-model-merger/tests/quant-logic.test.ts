@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import type { QuantInspect, QuantLayer } from '@shared/quant'
 import {
   ALREADY_QUANTIZED_PROBLEM,
@@ -17,29 +16,7 @@ import {
   parseProgressLine,
   quickFailure
 } from '../src/main/quant/logic'
-import {
-  buildCleanupScript,
-  buildHashScript,
-  buildInstallScript,
-  buildListModelsScript,
-  buildMqoScript,
-  buildProbeScript,
-  buildQuantStopScript,
-  buildRunDirScript,
-  buildStatScript,
-  isRunDir,
-  isWinRunDir,
-  manifestDigest,
-  parseHash,
-  parseInstall,
-  parseListModels,
-  parseManifest,
-  parseRunDir,
-  parseStat,
-  pythonExpr
-} from '../src/main/quant/scripts'
-
-const own = { ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }
+import { isWinRunDir, manifestDigest, parseManifest } from '../src/main/quant/scripts'
 
 const layer = (name: string, over: Partial<QuantLayer> = {}): QuantLayer => ({
   name,
@@ -75,7 +52,7 @@ const insp = (over: Partial<QuantInspect> = {}): QuantInspect => ({
 const hash = (c: string): string => c.repeat(64)
 const manifest = { commit: 'abcdef0123456789abcdef0123456789abcdef01', version: '0.1.0', files: { 'mqo/b.py': hash('b'), 'mqo/a.py': hash('a'), 'mqo/sub/c.py': hash('c') } }
 
-describe('manifest and install script', () => {
+describe('the engine manifest', () => {
   it('parses a valid manifest and refuses unsafe names and bad hashes', () => {
     expect(parseManifest(JSON.stringify(manifest)).commit).toBe(manifest.commit)
     expect(() => parseManifest('{')).toThrow(/not valid JSON/)
@@ -92,100 +69,9 @@ describe('manifest and install script', () => {
     expect(manifestDigest(manifest)).toBe(manifestDigest(swapped))
     expect(manifestDigest({ ...manifest, files: { ...manifest.files, 'mqo/a.py': hash('d') } })).not.toBe(manifestDigest(manifest))
   })
-
-  it('copies to a temp sibling, checks sums, moves into place, writes .complete, skips when it matches', () => {
-    const s = buildInstallScript(manifest, '/mnt/c/app/engine/mqo')
-    expect(s).not.toContain('\r')
-    expect(s).toContain('DEST="$ROOT/abcdef012345"')
-    expect(s).toContain(`WANT='${manifestDigest(manifest)}'`)
-    expect(s).toContain(`${hash('a')}  mqo/a.py`)
-    expect(s).toContain(`${hash('c')}  mqo/sub/c.py`)
-    expect(s.indexOf('sha256sum -c')).toBeLessThan(s.indexOf('mv -- "$TMP" "$DEST"'))
-    expect(s.indexOf('.complete" ] &&')).toBeLessThan(s.indexOf('cp -r'))
-    expect(s).toContain("SRC='/mnt/c/app/engine/mqo'")
-    expect(s).toContain('printf "%s" "$WANT" > "$TMP/.complete"')
-  })
-
-  it('parses install output', () => {
-    expect(parseInstall('RULZ_INSTALL=/home/x/.rulz-model-merger/mqo/abc\nRULZ_INSTALLED=new\n')).toEqual({ dir: '/home/x/.rulz-model-merger/mqo/abc', fresh: true })
-    expect(parseInstall('RULZ_INSTALL=/h/abc\nRULZ_INSTALLED=skip\n')).toEqual({ dir: '/h/abc', fresh: false })
-    expect(parseInstall('RULZ_ERR=bad copy\n')).toEqual({ error: 'bad copy' })
-    expect(parseInstall('')).toHaveProperty('error')
-  })
 })
 
-describe('mqo script', () => {
-  it('runs on the CPU with the engine on PYTHONPATH and exec so the pid is Python', () => {
-    const s = buildMqoScript(own, { cwd: '/home/j/.rulz-model-merger/quant/q-1', installDir: '/home/j/.rulz-model-merger/mqo/abc', args: ['build', '/r/recipe.json', '--model', "/m/it's.safetensors", '--out', '/o.safetensors'], identity: true })
-    expect(s).toContain('export CUDA_VISIBLE_DEVICES=\n')
-    expect(s).toContain('export CUDA_DEVICE_ORDER=PCI_BUS_ID')
-    expect(s).toContain('export PYTHONUNBUFFERED=1')
-    expect(s).toContain("export PYTHONPATH='/home/j/.rulz-model-merger/mqo/abc'")
-    expect(s).toContain('export MQO_COMFY_ROOT="$RULZ_COMFY"')
-    expect(s).toContain(`exec "$RULZ_COMFY"/'venv/bin/python' -m mqo 'build'`)
-    expect(s).toContain(`'/m/it'\\''s.safetensors'`)
-    expect(s).toContain('echo "RULZ_PID=$$"')
-    expect(s.indexOf('RULZ_PID')).toBeLessThan(s.indexOf('exec '))
-    expect(s.indexOf('cd -- ')).toBeLessThan(s.indexOf('RULZ_PID'))
-    expect(s).not.toContain('--allow-unverified')
-  })
-
-  it('has no pid lines when identity is off', () => {
-    const s = buildMqoScript(own, { cwd: '/x', installDir: '/y', args: ['inspect', '/f', '--json'], identity: false })
-    expect(s).not.toContain('RULZ_PID')
-  })
-
-  it('resolves the python setting', () => {
-    expect(pythonExpr({ ...own, python: '/opt/py/bin/python' })).toBe("'/opt/py/bin/python'")
-    expect(pythonExpr({ ...own, python: '~/venv/bin/python' })).toBe("~/'venv/bin/python'")
-    expect(pythonExpr({ ...own, python: 'python3' })).toBe("'python3'")
-    expect(pythonExpr({ ...own, python: './venv/bin/python' })).toBe(`"$RULZ_COMFY"/'venv/bin/python'`)
-  })
-
-  it('builds the hash script and parses its output', () => {
-    expect(buildHashScript("/m/a b's.safetensors")).toContain(`exec sha256sum -- '/m/a b'\\''s.safetensors'`)
-    expect(parseHash(`${hash('e')}  /m/x\n`)).toBe(hash('e'))
-    expect(parseHash('sha256sum: nope')).toBeNull()
-  })
-})
-
-describe('stop and cleanup scripts', () => {
-  it('signals only while pid and start time match', () => {
-    const s = buildQuantStopScript(4242, 'INT', '987654')
-    expect(s).toContain('/proc/4242/stat')
-    expect(s).toContain(`[ "$ST" = '987654' ]`)
-    expect(s).toContain('kill -s INT 4242')
-    expect(s).toContain('RULZ_GONE')
-    expect(buildQuantStopScript(4242, 'KILL', '1')).toContain('kill -s KILL 4242')
-  })
-
-  it('refuses a bad pid or a missing start time', () => {
-    expect(() => buildQuantStopScript(1, 'INT', '5')).toThrow(/Invalid pid/)
-    expect(() => buildQuantStopScript(0, 'INT', '5')).toThrow(/Invalid pid/)
-    expect(() => buildQuantStopScript(NaN, 'INT', '5')).toThrow(/Invalid pid/)
-    expect(() => buildQuantStopScript(50, 'INT', '')).toThrow(/start time/)
-    expect(() => buildQuantStopScript(50, 'INT', '1; rm -rf /')).toThrow(/start time/)
-  })
-
-  it('cleanup removes exactly the two named files of a run folder', () => {
-    const dir = '/home/j/.rulz-model-merger/quant/q-abc-1'
-    const s = buildCleanupScript(dir, "my model", true)
-    expect(s).toContain(`cd -- '${dir}'`)
-    expect(s).toContain(`rm -f -- 'my model.safetensors.partial' 'my model.safetensors'`)
-    expect(s).not.toContain('-r')
-    expect(s).not.toContain('*')
-    expect(buildCleanupScript(dir, 'x', false)).toContain(`rm -f -- 'x.safetensors.partial'\n`)
-  })
-
-  it('cleanup refuses folders that are not a run folder and bad stems', () => {
-    expect(() => buildCleanupScript('/home/j/ComfyUI/models/diffusion_models', 'x', true)).toThrow(/run folder/)
-    expect(() => buildCleanupScript('/home/j/.rulz-model-merger/quant', 'x', true)).toThrow(/run folder/)
-    expect(() => buildCleanupScript('/home/j/.rulz-model-merger/quant/../x', 'x', true)).toThrow(/run folder/)
-    expect(() => buildCleanupScript('/home/j/.rulz-model-merger/quant/q-1', '../x', true)).toThrow(/output name/)
-    expect(isRunDir('/home/j/.rulz-model-merger/quant/q-1')).toBe(true)
-    expect(isRunDir('/home/j/.rulz-model-merger/quant/q-1/')).toBe(false)
-  })
-
+describe('run folders', () => {
   it('isWinRunDir compares Windows paths without case, after normalizing (fix round item 6)', () => {
     expect(isWinRunDir('C:\\Base\\quant\\q-1', 'C:\\Base\\quant')).toBe(true)
     expect(isWinRunDir('c:\\base\\QUANT\\q-1', 'C:\\Base\\quant')).toBe(true)
@@ -196,42 +82,6 @@ describe('stop and cleanup scripts', () => {
     expect(isWinRunDir('D:\\Base\\quant\\q-1', 'C:\\Base\\quant')).toBe(false)
     expect(isWinRunDir('C:\\Base\\quant\\not a job', 'C:\\Base\\quant')).toBe(false)
     expect(isWinRunDir('', 'C:\\Base\\quant')).toBe(false)
-  })
-
-  it('run folder script', () => {
-    expect(buildRunDirScript('q-1-ab')).toContain('$HOME/.rulz-model-merger/quant/q-1-ab')
-    expect(() => buildRunDirScript('../x')).toThrow()
-    expect(parseRunDir('RULZ_RUNDIR=/h/.rulz-model-merger/quant/q-1\n')).toBe('/h/.rulz-model-merger/quant/q-1')
-    expect(parseRunDir('RULZ_ERR=no\n')).toBeNull()
-  })
-})
-
-describe('list, stat and probe scripts', () => {
-  it('lists diffusion_models only and parses names', () => {
-    expect(buildListModelsScript('/m/models/')).toContain(`cd '/m/models/diffusion_models'`)
-    expect(parseListModels('RULZ_MODEL|b/x.safetensors\nRULZ_MODEL|a.safetensors\nRULZ_MODEL|../up.safetensors\nRULZ_MODEL|c.txt\njunk\nRULZ_MODEL|a.safetensors\n')).toEqual([
-      'a.safetensors',
-      'b/x.safetensors'
-    ])
-  })
-
-  it('stat script and parser', () => {
-    const s = buildStatScript('/m/diffusion_models/x.safetensors', '/m')
-    expect(s).toContain('stat -L -c %s')
-    expect(s).toContain('df -B1 --output=avail')
-    expect(parseStat('RULZ_SIZE=123\nRULZ_AVAIL=456\n')).toEqual({ sizeBytes: 123, freeBytes: 456 })
-    expect(parseStat('')).toEqual({ sizeBytes: null, freeBytes: null })
-  })
-
-  it('probe script is read only and keeps the GPU out of it', () => {
-    const s = buildProbeScript(own)
-    expect(s).toContain('export CUDA_VISIBLE_DEVICES=\n')
-    expect(s).toContain('nvidia-smi -L')
-    expect(s).toContain('systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 true')
-    expect(s).toContain('[ -d comfy ]')
-    expect(s).toContain('import torch')
-    expect(s).not.toContain('cuda.is_available')
-    expect(s).not.toContain('\r')
   })
 })
 

@@ -442,5 +442,62 @@ class ComfyEnvTests(unittest.TestCase):
         self.assertEqual(r.returncode, 88, r.stderr)
 
 
+class RentalStopTest(unittest.TestCase):
+    """A stop of a rental before the machine exists (tests/rental has the whole run with real processes)."""
+
+    DRIVER = """
+        import signal
+        import mqo_run
+        from mqo.remote import vast
+        def create(*args):
+            print("RENTED", flush=True)
+        vast._create_instance = create
+        def run_vast(where):
+            print("begun", flush=True)
+            if where == "in the run":
+                try:
+                    signal.raise_signal(signal.SIGINT)
+                except KeyboardInterrupt:
+                    print("swallowed", flush=True)
+            vast._create_instance()
+        vast.run_vast = run_vast
+        stop = mqo_run.RentalStop()
+        stop.install()
+        where = {where!r}
+        if where == "while importing":
+            try:
+                signal.raise_signal(signal.SIGINT)
+            except:
+                pass
+        try:
+            vast.run_vast(where)
+        except KeyboardInterrupt:
+            print("stopped", flush=True)
+    """
+
+    def run_driver(self, where):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run_code(self.DRIVER.replace("{where!r}", repr(where)), tmp)
+
+    def test_a_swallowed_stop_never_rents(self):
+        r = self.run_driver("never")
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["begun", "RENTED"]), r.stderr)
+        r = self.run_driver("while importing")
+        self.assertEqual((r.returncode, r.stdout), (130, ""), r.stderr)
+        r = self.run_driver("in the run")
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["begun", "swallowed", "stopped"]), r.stderr)
+
+    def test_is_rental(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "job.json"
+            for value, expected in (({"target": "vast"}, True), ({"target": "local"}, False), ([], False), (None, False)):
+                job.write_text(json.dumps(value) if value is not None else "{", encoding="utf-8")
+                self.assertIs(mqo_run.is_rental(["run", str(job)]), expected)
+            job.write_text('{"target": "vast"}', encoding="utf-8")
+            self.assertTrue(mqo_run.is_rental(["run", "--dry-run", str(job)]))
+            for argv in ([], ["run"], ["run", str(job), "--force-local"], ["calibrate", str(job)], ["run", str(job) + "x"]):
+                self.assertFalse(mqo_run.is_rental(argv), argv)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -44,6 +44,8 @@ import type {
   QuantKeyName,
   QuantKeysStatus,
   QuantRentalCheck,
+  QuantRentalDestroy,
+  QuantRentals,
   QuantVastOffer,
   VastMachinesList,
   QuickQuantRecipe
@@ -215,14 +217,23 @@ export interface IpcInvoke {
   'keys:set': (name: QuantKeyName, value: string) => QuantKeysStatus
   /** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN from a .env file (dialog when no path) and stores the ones found. */
   'keys:importEnv': (path?: string) => QuantKeysStatus
-  /** Makes the app SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only) if it is missing. */
+  /** Makes the app SSH key pair (<app data>\ssh\id_ed25519) with Windows' ssh-keygen if it is missing; never overwrites. */
   'keys:createSshKey': () => QuantKeysStatus
   /** Adds the app SSH public key to the vast.ai account (POST /ssh/) on the user's explicit click; no-op if it is there. */
   'keys:addSshKeyToVast': () => QuantKeysStatus
   /** target "vast": the offer and cost mqo would rent now (`mqo run job.json --dry-run`); rents nothing. */
   'quant:vastDryRun': (req: QuantMeasureRequest) => QuantVastOffer
-  /** Asks vast.ai whether a rental of this job (found by its label) is gone; also run for unfinished runs at app start. */
+  /** Asks vast.ai whether the rental of this measurement is gone (all other open rentals are checked along with it). */
   'quant:checkRental': (jobId: string) => QuantRentalCheck
+  /** The rentals that are not known to be over, and machines no record knows, as far as the app knows now. Asks nobody. */
+  'quant:rentals': () => QuantRentals
+  /** Asks vast.ai about all of them now. Also done after every rental run, at app start and when Windows wakes up. */
+  'quant:checkRentals': () => QuantRentals
+  /** Destroys one machine (`instanceId`, from QuantOpenRental.machines) of one open rental, after the user confirmed it.
+   *  Rejects while that run is still going and for a machine that is not in the rental's record. */
+  'quant:destroyRental': (rentalId: string, instanceId: number) => QuantRentalDestroy
+  /** "I checked the vast.ai console": closes a rental whose state is unknown. Rejects while its machine is still listed. */
+  'quant:dismissRental': (rentalId: string) => QuantRentals
   /** The shared lists of ignored and favorite vast.ai machines (read fresh; an unreadable file gives empty lists plus `error`). */
   'machines:list': () => VastMachinesList
   /** Ignores a machine (never stops or destroys anything); takes it off the favorites. Refuses when the file is damaged or newer. */
@@ -290,6 +301,8 @@ export interface IpcEvents {
   'quant:log': QuantLogEvent
   'quant:measureJob': QuantMeasureJob
   'quant:verifyJob': QuantVerifyJob
+  /** The open rentals or machines without a record changed, or a check began or ended. */
+  'quant:rentalsChanged': QuantRentals
   /** The list of kept reports changed (a measurement finished, an import, a delete). */
   'quant:reportsChanged': null
   /** The whole queue state changed (progress of the job going stays on the job's own events). */

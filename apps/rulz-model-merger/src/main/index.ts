@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, shell } from 'electron'
 import type { CombineJob } from '@shared/combine'
 import type { DiffJob } from '@shared/diffmap'
 import type { ExtractJob } from '@shared/extract'
@@ -9,7 +9,7 @@ import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
 import type { MergeJob } from '@shared/merge'
-import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantVerifyJob } from '@shared/quant'
+import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus, type QuantLogEvent, type QuantMeasureJob, type QuantRentals, type QuantVerifyJob } from '@shared/quant'
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
 import { CombineService } from './combine/service'
@@ -33,6 +33,7 @@ import { MergeRunner } from './merge/runner'
 import { QuantReportStore } from './quant/reports'
 import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } from './quant/ignoredMachines'
 import { QuantService } from './quant/service'
+import { AppSshKeys } from './quant/sshKey'
 import { UnloadSaves } from './quant/unloadSave'
 import { OwnServer } from './server/ownServer'
 import { buildAdapters } from './queue/adapters'
@@ -42,7 +43,6 @@ import { QueueService, type QueueHost } from './queue/service'
 import { QueueStore } from './queue/store'
 import { pythonOf } from './server/launch'
 import { runPreflight } from './server/preflight'
-import { cleanupOldTempScripts, createUnavailableWslRunner } from './server/wsl'
 import { SettingsStore } from './settings'
 import { pythonEnv } from './win/env'
 import { killProcessTree, sendCtrlC, startHostedProcess } from './win/processHost'
@@ -56,14 +56,8 @@ if (!isPrimaryInstance) app.quit()
 let mainWindow: BrowserWindow | null = null
 let quitting = false
 
-// WSL is no longer installed: the services not yet ported to Windows (Quantize, LoRA tools, Extract, Compare, scores)
-// get a runner that refuses every script with a plain message. The own server and merges run on Windows.
-const wsl = createUnavailableWslRunner()
-/**
- * Checking vast.ai rentals left open by earlier versions at start-up (they ran under WSL): off, the check throws while
- * rentals are not available on Windows. The Quantize page tells the user to look at the vast.ai console once instead.
- */
-const VAST_RENTALS = false
+/** Set while Windows is kept from going to sleep by itself because a rented machine is open (powerSaveBlocker's id). */
+let awakeBlocker: number | null = null
 /** The engine folder (helpers and the quantizer), unpacked next to app.asar in a build. */
 const engineDir = (): string => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'))
 /** winhost.py and ctrlc.py (engine/win). */
@@ -336,6 +330,10 @@ function registerIpc(): void {
   handle('quant:installLpips', () => quant.installLpips())
   handle('quant:vastDryRun', (req) => quant.vastDryRun(req))
   handle('quant:checkRental', (id) => quant.checkRental(id))
+  handle('quant:rentals', () => quant.rentals())
+  handle('quant:checkRentals', () => quant.checkRentals())
+  handle('quant:destroyRental', (rentalId, instanceId) => quant.destroyRental(rentalId, instanceId))
+  handle('quant:dismissRental', (rentalId) => quant.dismissRental(rentalId))
   handle('machines:list', () => readMachines())
   handle('machines:ignore', (id, note, gpu) => addIgnored({ machineId: id, note, gpu }))
   handle('machines:unignore', (id) => removeIgnored(id))
@@ -443,7 +441,6 @@ function createWindow(): void {
 
 async function main(): Promise<void> {
   await app.whenReady()
-  cleanupOldTempScripts()
   settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), { userData: app.getPath('userData') })
   await settings.load()
   const migrated = settings.migratedBackup()
@@ -577,8 +574,17 @@ async function main(): Promise<void> {
 
   keyStore = new KeyStore(app.getPath('userData'), safeStorage)
   quant = new QuantService({
-    wsl,
     keys: keyStore,
+    // Records of rented machines, apart from the run folders: a machine can be found again whatever happened to its run.
+    rentalsDir: join(app.getPath('userData'), 'quant', 'rentals'),
+    sshKeys: new AppSshKeys(join(app.getPath('userData'), 'ssh')),
+    keepAwake: (on) => {
+      if (on && awakeBlocker === null) awakeBlocker = powerSaveBlocker.start('prevent-app-suspension')
+      else if (!on && awakeBlocker !== null) {
+        powerSaveBlocker.stop(awakeBlocker)
+        awakeBlocker = null
+      }
+    },
     historyJob: async (id) => {
       const entry = (await history.list()).find((e) => e.kind === 'quantMeasure' && e.job.id === id)
       return entry ? (entry.job as QuantMeasureJob) : null
@@ -626,6 +632,7 @@ async function main(): Promise<void> {
     recordFinal({ kind: 'quantVerify', job })
   })
   quant.on('reportsChanged', () => broadcast('quant:reportsChanged', null))
+  quant.on('rentals', (r: QuantRentals) => broadcast('quant:rentalsChanged', r))
   quant.on('log', (ev: QuantLogEvent) => broadcast('quant:log', ev))
 
   grids = new GridService({
@@ -693,12 +700,13 @@ async function main(): Promise<void> {
 
   registerIpc()
   createWindow()
-  // vast.ai rentals of earlier sessions whose destroy mqo did not confirm: asked through the API, listed when not gone.
-  // Off (VAST_RENTALS): the check refuses while rentals are not available on Windows, which would only add an error to
-  // History on every start. Rentals open before WSL was removed are checked in the vast.ai console instead.
-  if (VAST_RENTALS) {
-    void quant.checkEarlierRentals().catch((e) => console.error('Could not check earlier vast.ai rentals:', (e as Error).message))
+  // Rented machines whose destroy is not confirmed yet (an earlier session, or one the PC slept through): vast.ai is
+  // asked, and the Quantize page shows what is still open. Asks nothing when no rental is open.
+  const checkOpenRentals = (): void => {
+    void quant.checkOpenRentals().catch((e) => console.error('Could not check the open vast.ai rentals:', (e as Error).message))
   }
+  checkOpenRentals()
+  powerMonitor.on('resume', checkOpenRentals)
 
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.

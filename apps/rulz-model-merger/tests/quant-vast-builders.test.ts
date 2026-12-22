@@ -1,35 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_MEASURE, DEFAULT_VAST, type QuantMeasureRequest } from '@shared/quant'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import { validateMeasureRequest } from '../src/main/quant/measure'
 import {
-  buildOpenRentalsScript,
-  buildRentalCheckScript,
-  buildVastScript,
   HIDDEN_LINE,
   makeMasker,
   mapUploads,
-  maskRentalFields,
   normalizeRemoteSource,
   normalizeVastRequest,
-  parseOpenRentals,
-  parseRentalCheck,
-  parseSshKey,
-  parseVastCheck,
   parseVastLine,
   parseVastOffer,
+  parseVastTools,
   remoteSourceOk,
-  rentalEnv,
-  rentalVerdict,
   maskJsonText,
   vastJobBlocks,
+  vastAccountId,
   vastListsKey,
   vastSourceName
 } from '../src/main/quant/vast'
-import { buildQuantStopScript } from '../src/main/quant/scripts'
-import { wslEnv } from '../src/main/server/wsl'
+import { keyEnv } from '../src/main/quant/winEngine'
 
-const S = { ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }
 const vreq = (over: Partial<QuantMeasureRequest> = {}): QuantMeasureRequest => ({
   ...DEFAULT_MEASURE,
   source: 'x.safetensors',
@@ -51,22 +40,10 @@ describe('vast helpers', () => {
     expect(parseVastOffer('nothing here')).toBeNull()
   })
 
-  it('preserves existing WSLENV entries and adds the extra variables', () => {
-    const env = wslEnv({ env: { HF_TOKEN: 'value' }, wslenv: ['HF_TOKEN/u'] }, { WSLENV: 'OLD/p' })
-    expect(env.WSLENV).toBe('OLD/p:HF_TOKEN/u')
-    expect(env.HF_TOKEN).toBe('value')
-    expect(env.WSL_UTF8).toBe('1')
-    expect(wslEnv({ env: { A: 'b' }, wslenv: ['A/u'] }, {}).WSLENV).toBe('A/u')
-    expect(wslEnv(undefined, { WSLENV: 'OLD/p' }).WSLENV).toBe('OLD/p')
-  })
-
-  it('rentalEnv always passes all three names, a key that is not set as an empty string', () => {
-    // An absent name would let mqo's load_secrets read that token from its own .env file and send it to the machine.
-    expect(rentalEnv({ VAST_API_KEY: 'k1234567', HF_TOKEN: null, CIVITAI_TOKEN: '' })).toEqual({
-      env: { VAST_API_KEY: 'k1234567', HF_TOKEN: '', CIVITAI_TOKEN: '' },
-      wslenv: ['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u']
-    })
-    expect(rentalEnv({})).toEqual({ env: { VAST_API_KEY: '', HF_TOKEN: '', CIVITAI_TOKEN: '' }, wslenv: ['VAST_API_KEY/u', 'HF_TOKEN/u', 'CIVITAI_TOKEN/u'] })
+  it('keyEnv always sets all three names, a key that is not set as an empty string', () => {
+    expect(keyEnv({ VAST_API_KEY: 'v' })).toEqual({ VAST_API_KEY: 'v', HF_TOKEN: '', CIVITAI_TOKEN: '' })
+    expect(keyEnv({ VAST_API_KEY: 'v', HF_TOKEN: null, CIVITAI_TOKEN: 'c' })).toEqual({ VAST_API_KEY: 'v', HF_TOKEN: '', CIVITAI_TOKEN: 'c' })
+    expect(keyEnv({})).toEqual({ VAST_API_KEY: '', HF_TOKEN: '', CIVITAI_TOKEN: '' })
   })
 
   it('masks every line that holds a stored key of 4 or more characters', () => {
@@ -127,22 +104,13 @@ describe('vast helpers', () => {
     expect(JSON.stringify(n)).not.toContain('token')
   })
 
-  it('the vast script: no systemd-run, the pid line before exec ssh-agent, and the dry run without an agent', () => {
-    const run = buildVastScript(S, { cwd: '/r/q-1', installDir: '/i', dryRun: false })
-    expect(run).not.toContain('systemd-run')
-    expect(run.indexOf('echo "RULZ_PID=$$"')).toBeLessThan(run.indexOf('exec ssh-agent -- bash -c'))
-    expect(run).toContain("'run' 'job.json'")
-    expect(run).not.toContain('--dry-run')
-    expect(run).not.toMatch(/\n[^\n]*&\s*$/m)
-    const dry = buildVastScript(S, { cwd: '/r/q-1', installDir: '/i', dryRun: true })
-    expect(dry).toContain("'--dry-run'")
-    expect(dry).not.toContain('ssh-agent')
-  })
-
   it('reads mqo vast lines', () => {
     expect(parseVastLine('Vast instance 555 created (mqo-measure-x-ab12cd34)')).toEqual({ kind: 'created', instanceId: 555, label: 'mqo-measure-x-ab12cd34' })
     expect(parseVastLine('Vast create response unclear; looking for instance labelled mqo-measure-x-ab12cd34')).toEqual({ kind: 'unclear', label: 'mqo-measure-x-ab12cd34' })
     expect(parseVastLine('RuntimeError: Vast create response was unclear and no instance labelled mqo-measure-x-ab12cd34 was found; check the vast.ai console')).toEqual({ kind: 'unclear', label: 'mqo-measure-x-ab12cd34' })
+    expect(parseVastLine('mqo: error: Vast create response was unclear; destroyed instance(s) [5, 6] labelled mqo-rmm-q-1-ab')).toEqual({ kind: 'found', instanceIds: [5, 6] })
+    expect(parseVastLine('Destroyed instance 7 (mqo-rmm-q-1-ab)')).toEqual({ kind: 'found', instanceIds: [7] })
+    expect(parseVastLine('Could not destroy instance 8; run: vastai destroy instance 8')).toEqual({ kind: 'found', instanceIds: [8] })
     expect(parseVastLine('Instance rate $0.612/hour (used for the spend cap)')).toEqual({ kind: 'rate', rate: 0.612 })
     expect(parseVastLine('complete')).toEqual({ kind: 'status', status: 'complete' })
     expect(parseVastLine('Remote run reached its time or spend limit')).toEqual({ kind: 'capped' })
@@ -167,37 +135,6 @@ describe('vast helpers', () => {
     expect(hidden).toEqual([{ name: HIDDEN_LINE, remotePath: HIDDEN_LINE, bytes: null, status: 'failed', error: HIDDEN_LINE }])
   })
 
-  it('the rental check uses mqo’s own label lookup and prints no key', () => {
-    const sc = buildRentalCheckScript(S, '/i', { dirs: ['/home/j/.rulz-model-merger/quant/q-1'], labels: ['mqo-x-1'], always: true })
-    expect(sc).toContain('vast._find_by_label(')
-    expect(sc).toContain('reaper._gone(')
-    expect(sc).toContain('vast._label(')
-    expect(sc).toContain("'dir=/home/j/.rulz-model-merger/quant/q-1' 'label=mqo-x-1' 'always'")
-    expect(sc).toContain('os.environ.get("VAST_API_KEY"')
-    expect(sc).toContain('instanceGone')
-    expect(sc).toContain('.rulz-rental-confirmed')
-    expect(sc).not.toMatch(/print\([^)]*key/)
-    expect(sc).not.toContain('f.write("destroyed")')
-    expect(sc).not.toMatch(/open\(marker,\s*"w"/)
-    const open = buildOpenRentalsScript()
-    expect(open).toContain('.rulz-rental-confirmed')
-    expect(open).toContain('[ "$S" = destroyed ]')
-  })
-
-  it('a gone instance id is proof only when the label lookup worked', () => {
-    const row = (listed: string): string =>
-      `RULZ_RENTAL|{"dir":"/d","run":"r1","state":"active","label":"mqo-x-r1","listed":${listed},"alive":${listed},"instance":9,"instanceGone":true}`
-    expect(rentalVerdict(parseRentalCheck(row('null')), true).destroyed).toBe(false)
-    expect(rentalVerdict(parseRentalCheck(row('[]')), true)).toEqual({ destroyed: true, alive: [] })
-  })
-
-  it('the rental check takes the instance id only for a real, matching label', () => {
-    const s = buildRentalCheckScript(S, '/i', { dirs: ['/home/u/.rulz-model-merger/quant/q-1'], labels: [], always: false })
-    expect(s).toContain('isinstance(out["label"], str) and out["label"] and rr.get("label") == out["label"]')
-    expect(s).toContain('out.get("instanceGone") is True and isinstance(out.get("listed"), list)')
-    expect(s).not.toMatch(/\.mqo-[^"']*\.state["'], ["']w["']/)
-  })
-
   it('masks keys inside a JSON report without breaking it', () => {
     const KEY = 'hf_abcdEFGH1234"x\\y'
     const report = JSON.stringify({ model: `name ${KEY}`, [`k-${KEY}`]: 1, size: 12345678, list: ['ok', KEY] })
@@ -218,72 +155,21 @@ describe('vast helpers', () => {
     expect(maskJsonText(plain, [])).toBe(plain)
   })
 
-  it('parses check rows and turns them into a verdict', () => {
-    const rows = parseRentalCheck('noise\nRULZ_RENTAL|{"dir":"/d","run":"r1","state":"active","label":"mqo-x-r1","listed":[1],"alive":[]}\n')
-    expect(rows[0]).toMatchObject({ dir: '/d', label: 'mqo-x-r1', listed: [1], alive: [] })
-    expect(rentalVerdict(rows, true)).toEqual({ destroyed: true, alive: [] })
-    expect(rentalVerdict(parseRentalCheck('RULZ_RENTAL|{"state":"active","label":"l","listed":[3],"alive":[3]}'), true)).toEqual({ destroyed: false, alive: [3] })
-    // API not reachable: the marker decides; an active marker is not confirmed.
-    expect(rentalVerdict(parseRentalCheck('RULZ_RENTAL|{"state":"destroyed","label":"l","listed":null,"alive":null}'), true).destroyed).toBe(true)
-    expect(rentalVerdict(parseRentalCheck('RULZ_RENTAL|{"state":"active","label":"l","listed":null,"alive":null}'), true).destroyed).toBe(false)
-    expect(rentalVerdict(parseRentalCheck('RULZ_RENTAL|{"error":"mqo or requests could not be loaded"}'), true).destroyed).toBe(false)
-    expect(rentalVerdict([], false).destroyed).toBeNull()
-    expect(rentalVerdict([], true).destroyed).toBe(false)
-    // An empty label list is not proof. A known instance that is not _gone is alive. Positive evidence still wins.
-    const empty = parseRentalCheck('RULZ_RENTAL|{"state":"active","listed":[],"alive":[],"instance":null,"instanceGone":null}')
-    expect(empty[0].instanceGone).toBeNull()
-    expect(rentalVerdict(empty, true)).toEqual({ destroyed: false, alive: null })
-    expect(rentalVerdict(empty, false)).toEqual({ destroyed: null, alive: null })
-    expect(rentalVerdict(parseRentalCheck('RULZ_RENTAL|{"state":"active","listed":[],"alive":[],"instance":555,"instanceGone":true}'), true)).toEqual({ destroyed: true, alive: [] })
-    expect(rentalVerdict(parseRentalCheck('RULZ_RENTAL|{"state":"destroyed","listed":[],"alive":[],"instance":555,"instanceGone":false}'), true)).toEqual({ destroyed: false, alive: [555] })
-    const leaked = maskRentalFields(
-      { dir: '/d', run: 'r', state: 'active', label: 'mqo-vastkey-0123456789abcdef', listed: [], alive: [], instance: null, instanceGone: null, cost: null, error: 'boom vastkey-0123456789abcdef' },
-      makeMasker(['vastkey-0123456789abcdef'])
-    )
-    expect(leaked.label).toBe(HIDDEN_LINE)
-    expect(leaked.error).toBe(HIDDEN_LINE)
-    expect(leaked.dir).toBe('/d')
+  it('reads what ComfyUI\'s Python says about its packages; a cut answer is none', () => {
+    expect(parseVastTools('RULZ_VCHK_REQUESTS=2.3\r\nRULZ_VCHK_HUB=1.5.0 1\r\n')).toEqual({ requests: '2.3', hub: '1.5.0', hubBuckets: true })
+    expect(parseVastTools('RULZ_VCHK_REQUESTS=\nRULZ_VCHK_HUB=0.30.0 0\n')).toEqual({ requests: null, hub: '0.30.0', hubBuckets: false })
+    expect(parseVastTools('RULZ_VCHK_REQUESTS=2.3\n')).toBeNull()
   })
 
-  it('requires every marker and pending create to have positive evidence', () => {
-    const row = (o: object) => `RULZ_RENTAL|${JSON.stringify(o)}`
-    const gone = { run: 'a', state: 'destroyed' }
-    const unknown = { run: 'b', state: 'active', listed: [], alive: [] }
-    const label = { listed: [4], alive: [] }
-    expect(rentalVerdict(parseRentalCheck([row(gone), row(unknown), row(label)].join('\n')), true).destroyed).toBe(false)
-    expect(rentalVerdict(parseRentalCheck([row(gone), row({ listed: [], alive: [] })].join('\n')), true).destroyed).toBe(true)
-    expect(rentalVerdict(parseRentalCheck([row(gone), row({ state: 'pending', listed: [], alive: [] })].join('\n')), true).destroyed).toBe(false)
-    expect(rentalVerdict(parseRentalCheck(row(label)), true).destroyed).toBe(true)
-    const check = buildRentalCheckScript(S, '/i', { dirs: ['/d'], labels: [], always: false })
-    expect(check).toContain('re.fullmatch(r"[A-Za-z0-9._-]+", run_id)')
-    expect(check).toContain('".rulz-rental-confirmed-" + run_id')
-    expect(check).toContain('.rulz-rental-pending-confirmed')
-    expect(check).toContain('re.fullmatch(r"mqo-[A-Za-z0-9._-]+", label)')
-    const scan = buildOpenRentalsScript()
-    expect(scan).toContain('.rulz-rental-confirmed-$R')
-    expect(scan).toContain('.rulz-rental-pending-confirmed')
-    expect(scan).toContain('RULZ_SCANERR|folder resolution failed')
-    expect(scan).toContain('RULZ_SCANERR|marker read failed')
-    expect(scan).toContain('exit "$ERR"')
-  })
-
-  it('parses the open rentals, the WSL tools and the SSH key', () => {
-    expect(parseOpenRentals('RULZ_OPEN|/a/b\nRULZ_OPEN|/a/b\r\nx\n')).toEqual(['/a/b'])
-    const f = parseVastCheck('RULZ_VCHK_SSH=1\nRULZ_VCHK_SCP=1\nRULZ_VCHK_AGENT=1\nRULZ_VCHK_ADD=0\nRULZ_VCHK_KEY=1\nRULZ_VCHK_REQUESTS=2.3\nRULZ_VCHK_HUB=1.5.0 1\n')
-    expect(f).toEqual({ ssh: true, scp: true, agent: false, sshKey: true, requests: '2.3', hub: '1.5.0', hubBuckets: true })
-    expect(parseSshKey('RULZ_SSH_PUB=ssh-ed25519 AAAA+/= c\nRULZ_SSH_FP=256 SHA256:x c (ED25519)\n')).toEqual({ exists: true, publicKey: 'ssh-ed25519 AAAA+/= c', fingerprint: '256 SHA256:x c (ED25519)', error: null })
-    expect(parseSshKey('').exists).toBe(false)
-  })
-
-  it('prints RULZ_SENT only after the kill', () => {
-    const s = buildQuantStopScript(4242, 'INT', '987654')
-    expect(s).toContain('/proc/4242/stat')
-    expect(s).toContain(`[ "$ST" = '987654' ]`)
-    expect(s).toContain('kill -s INT 4242')
-    expect(s).toContain('echo RULZ_SENT')
-    expect(s).toContain('RULZ_GONE')
-    expect(s).not.toContain('|| true')
-    expect(s).not.toMatch(/\ntrue\n/)
+  it('the account number of a key: a number only from a good answer, and never an error', async () => {
+    const http = (status: number, text: string) => async (_m: string, url: string, headers: Record<string, string>) => {
+      expect(url).toBe('https://console.vast.ai/api/v0/users/current/')
+      expect(headers.Authorization).toBe('Bearer k')
+      return { status, text }
+    }
+    expect(await vastAccountId('k', http(200, '{"id": 42, "api_key": "x"}'))).toBe('42')
+    for (const [status, text] of [[403, '{"id": 42}'], [200, '<html>'], [200, '{"id": null}'], [200, 'null']] as const) expect(await vastAccountId('k', http(status, text))).toBeNull()
+    expect(await vastAccountId('k', async () => Promise.reject(new Error('down')))).toBeNull()
   })
 
   it('finds the public key in a vast.ai listing', () => {
