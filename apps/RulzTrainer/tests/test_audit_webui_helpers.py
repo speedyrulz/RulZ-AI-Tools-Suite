@@ -31,3 +31,9 @@ def test_a_dataset_whose_cache_folder_cannot_be_made_still_shows(tmp_path):
     (tmp_path / ".rulz_cache").write_text("in the way", encoding="utf-8")  # (mkdir raises, as in a read-only folder)
     assert webui.make_thumbs([tmp_path / "a.png"], tmp_path) == [tmp_path / "a.png"]
     assert webui.dataset_cards([str(tmp_path)])[0]["thumbs"] == [str(tmp_path / "a.png")]
+
+
+def test_a_gpu_that_reports_no_load_is_still_listed(monkeypatch):
+    out = "0, NVIDIA A100-SXM4-40GB, [N/A], 512, 40960\n1, NVIDIA GeForce RTX 4090, 37, 1024, 24564\n"
+    monkeypatch.setattr(webui.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out))
+    assert [(g["index"], g["util"], g["total"]) for g in webui.gpu_stats()] == [(0, 0, 40960.0), (1, 37, 24564.0)]

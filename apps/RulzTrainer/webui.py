@@ -3540,7 +3540,8 @@ def gpu_stats() -> list[dict]:
         if len(parts) < 5:
             continue
         try:
-            stats.append({"index": int(parts[0]), "name": parts[1], "util": int(float(parts[2])),
+            util = parts[2] if parts[2][:1].isdigit() else 0  # ("[N/A]" on a card in MIG mode, for one)
+            stats.append({"index": int(parts[0]), "name": parts[1], "util": int(float(util)),
                           "used": float(parts[3]), "total": float(parts[4])})
         except ValueError:
             continue
