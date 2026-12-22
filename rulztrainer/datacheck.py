@@ -361,7 +361,9 @@ def build_warnings(report: dict) -> list[str]:
 def _make_checker(models_dir, device):
     from .copycheck import CopyChecker
 
-    return CopyChecker(models_dir, device)
+    checker = CopyChecker(models_dir, device)
+    checker._load()  # here, not at the first picture: a model that cannot load is no unreadable picture
+    return checker
 
 
 def _make_face_scorer(device):
