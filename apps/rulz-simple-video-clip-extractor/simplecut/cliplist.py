@@ -40,6 +40,7 @@ except ImportError:  # OpenCV missing: clips that need the repair fail with a me
 LIST_KIND = "rulz-clip-list"
 LIST_VERSION = 1
 STALE_DAYS = 90          # a stored list whose video has been gone this long is deleted
+MISSING = ".missing"     # added to a list's name: a marker dated when its video was first found gone
 
 PENDING, QUEUED, RUNNING, DONE, FAILED = "pending", "queued", "running", "done", "failed"
 STATUS_TEXT = {PENDING: "", QUEUED: "queued", RUNNING: "exporting", DONE: "saved", FAILED: "failed"}
@@ -267,6 +268,8 @@ class ClipList:
         """The stored list of this video, or an empty one. A list made for a different file of
         the same name (another size or date) is not used: its times would point at other frames."""
         lst = cls(video)
+        if lst.stamp is not None:
+            _remove(store_path(video) + MISSING)   # (the video is back)
         try:
             with open(store_path(video), encoding="utf-8") as f:
                 d = json.load(f)
@@ -349,8 +352,10 @@ class ClipList:
 
 
 def clean_store(now: float | None = None):
-    """Delete stored lists whose video no longer exists and that have not changed for STALE_DAYS
-    (a list for a video on a drive that is merely unplugged is kept that long)."""
+    """Delete stored lists whose video has been gone for STALE_DAYS (a list for a video on a drive
+    that is merely unplugged is kept that long). The list's own date doesn't tell: it is that of its
+    last change. So the first start that misses the video leaves a marker beside the list, and
+    the days count from there."""
     d = store_dir()
     now = time.time() if now is None else now
     try:
@@ -368,13 +373,25 @@ def clean_store(now: float | None = None):
                 if now - os.path.getmtime(p) > STALE_DAYS * 86400:
                     os.remove(p)
                 continue
-            if not name.endswith(".json") or now - os.path.getmtime(p) < STALE_DAYS * 86400:
+            if name.endswith(MISSING):
+                if not os.path.exists(p[:-len(MISSING)]):   # (its list was emptied since)
+                    os.remove(p)
+                continue
+            if not name.endswith(".json"):
                 continue
             with open(p, encoding="utf-8") as f:
                 video = json.load(f)["video"]["path"]
-            if not os.path.exists(video):
+            marker = p + MISSING
+            if os.path.exists(video):
+                _remove(marker)
+            elif not os.path.exists(marker):
+                with open(marker, "w"):
+                    pass
+                os.utime(marker, (now, now))
+            elif min(now - os.path.getmtime(marker), now - os.path.getmtime(p)) > STALE_DAYS * 86400:
                 os.remove(p)
-        except (OSError, ValueError, KeyError, TypeError):
+                _remove(marker)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue
 
 
@@ -527,6 +544,8 @@ class BatchExport(QObject):
             try:
                 if not os.path.isfile(it.info.path):
                     raise ValueError("The source video is no longer there.")
+                if it.clips.stamp is not None and not it.clips.matches_file():
+                    raise ValueError("The source video was changed or replaced since the clip was added.")
                 s = entry_settings(it.info, e, it.base, it.allow_lossless)
                 s.repair = self._shared_repair(it.info, e, s.repair)
                 out = entry_output_path(it.info, e, s, it.out_dir)

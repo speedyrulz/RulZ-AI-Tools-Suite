@@ -48,7 +48,9 @@ class VideoInfo:
     has_audio: bool = False
     audio_codec: str = ""
     audio_start_time: float | None = None   # first pts of the audio in seconds (None: not known)
+    audio_rate: int = 0            # Hz of the first audio track (0: not known)
     rotation: int = 0              # clockwise degrees the source asks players to apply
+    mirrored: bool = False         # the source also asks them to flip the picture (display matrix)
     has_b_frames: int = 0          # decoder reorder delay (frames); 0 = no B-frames
     rate: str = ""                 # exact frame rate as ffprobe gives it, e.g. "30000/1001"
     pix_fmt: str = ""
@@ -66,6 +68,11 @@ class VideoInfo:
     # scanned, and the picture's clock steps back or far ahead somewhere (recordings joined into one file,
     # see joins.py); the limits are the ones that decide where a recording ends there
     clock_jumps: bool = False
+    duration_is_files: bool = False   # `duration` is the whole file's: the video track gave none of its own
+    # What the scan saw of the shown frames: the largest pts and the smallest step between two of them. None
+    # before the scan, and for an H.264 or HEVC AVI, where the pts of the scan are in no proper order.
+    last_pts: float | None = None
+    min_gap: float | None = None
 
     def set_keyframes(self, kfs: list[float], dts: dict[float, float]):
         """Take what scan_keyframes() found."""
@@ -74,9 +81,19 @@ class VideoInfo:
         self.hidden_end = getattr(dts, "hidden_end", None)
         self.steady_clock = getattr(dts, "steady_clock", False)
         self.clock_jumps = getattr(dts, "clock_jumps", False)
+        self.last_pts = getattr(dts, "last_pts", None)
+        self.min_gap = getattr(dts, "min_gap", None)
         if self.hidden_end is not None and self.hidden_end > self.start_time:
             # (the stream's own duration still counts the hidden frame)
             self.duration = min(self.duration, self.hidden_end - self.start_time)
+        if self.last_pts is not None and not self.clock_jumps:
+            # Some .mpg and AVI files say they end at or before their last frame's time, and a clip to the end
+            # would lose that frame. An FLV only knows how long the file is, and sound that runs past the
+            # picture leaves a stretch with no frames. (A last frame that is shown longer or shorter than the
+            # others is right as it is.)
+            length = self.last_pts + self.frame_duration - self.start_time
+            if self.end_time <= self.last_pts + 1e-3 or (self.duration_is_files and length < self.duration):
+                self.duration = length
 
     @property
     def frame_duration(self) -> float:
@@ -86,13 +103,23 @@ class VideoInfo:
     def end_time(self) -> float:
         return self.start_time + self.duration
 
+    @property
+    def keyframe_tolerance(self) -> float:
+        """How far from a keyframe (seconds) a time still counts as being on it: half a frame. With a
+        variable frame rate the average frame can span several real ones, so there it is half the smallest
+        step between two frames (at least 1 ms, for times a container rounds to that)."""
+        fd = self.frame_duration
+        if self.min_gap is not None and self.min_gap < 0.75 * fd:
+            return min(max(self.min_gap / 2, 0.001), fd / 2)
+        return fd / 2
+
     # --- keyframe helpers (binary search: `keyframes` is sorted) ------------
     def is_keyframe_time(self, t: float) -> bool:
         return self.keyframe_at(t) is not None
 
     def keyframe_at(self, t: float) -> float | None:
         """The first keyframe within half a frame of t."""
-        tol = self.frame_duration / 2
+        tol = self.keyframe_tolerance
         kfs = self.keyframes
         i = bisect_left(kfs, t - tol)
         if i < len(kfs) and kfs[i] <= t + tol:
@@ -100,12 +127,12 @@ class VideoInfo:
         return None
 
     def next_keyframe(self, t: float) -> float | None:
-        tol = self.frame_duration / 2
+        tol = self.keyframe_tolerance
         i = bisect_right(self.keyframes, t + tol)
         return self.keyframes[i] if i < len(self.keyframes) else None
 
     def prev_keyframe(self, t: float) -> float | None:
-        tol = self.frame_duration / 2
+        tol = self.keyframe_tolerance
         i = bisect_left(self.keyframes, t - tol)
         return self.keyframes[i - 1] if i > 0 else None
 
@@ -137,6 +164,7 @@ def probe_streams(path: str) -> VideoInfo:
         elif s.get("codec_type") == "audio" and not info.has_audio:
             info.has_audio = True
             info.audio_codec = s.get("codec_name", "")
+            info.audio_rate = int(s.get("sample_rate", 0) or 0)
             if s.get("start_time") not in (None, "", "N/A"):
                 info.audio_start_time = float(s["start_time"])
     if vstream is None:
@@ -173,11 +201,25 @@ def probe_streams(path: str) -> VideoInfo:
             end = info.start_time + tag if is_length else tag
             if end > info.start_time and (not info.duration or end <= info.duration + 0.5):
                 info.duration = end - info.start_time
+        info.duration_is_files = not tag
     for sd in vstream.get("side_data_list", []) or []:
         if "rotation" in sd:
             # ffprobe reports counter-clockwise-positive; we keep clockwise.
             info.rotation = int(round(-float(sd["rotation"]))) % 360
+        if "displaymatrix" in sd:
+            info.mirrored = _is_mirror(sd["displaymatrix"])
     return info
+
+
+def _is_mirror(matrix: str) -> bool:
+    """Whether a display matrix as ffprobe prints it (three lines, "00000000: a b u") flips the picture
+    besides turning it: its determinant is negative then."""
+    try:
+        rows = [row.split(":")[1].split() for row in matrix.splitlines() if ":" in row]
+        (a, b), (c, d) = ([int(x) for x in row[:2]] for row in rows[:2])
+    except (ValueError, IndexError):
+        return False
+    return a * d - b * c < 0
 
 
 def _tag_seconds(tags: dict, name: str) -> float | None:
@@ -208,6 +250,8 @@ class KeyframeTimes(dict):
         self.hidden_end: float | None = None
         self.steady_clock = False
         self.clock_jumps = False
+        self.last_pts: float | None = None
+        self.min_gap: float | None = None
         self.packets: list[str] = []                 # (an AVI) dts of every picture packet, as written
         self.places: list[tuple[int, float]] = []    # (number of its packet, pts) of each keyframe
 
@@ -345,6 +389,7 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
     # after them: what is left at the end of the file lies past the visible end.
     hidden: list[tuple[float, bool]] = []
     shown = False
+    times: list[float] = []      # pts of the shown frames
     for line in lines:
         parts = line.strip().split(",")
         if len(parts) < 3:
@@ -368,6 +413,8 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
         if avi:
             kfs.packets.append(dts)
         shown = shown or not is_hidden
+        if not is_hidden and pts not in ("", "N/A"):
+            times.append(float(pts))
         if not (is_key or is_hidden or hidden or lead_key is not None):
             continue
         has_pts, has_dts = pts not in ("", "N/A"), dts not in ("", "N/A")
@@ -398,6 +445,10 @@ def _scan_keyframes_ffprobe(path: str, on_start=None, clock: bool = False,
         kfs.open_cuts[lead_key] = lead_key   # nothing follows the leading packets
     elif lead_dts is not None and packed:
         kfs.open_cuts[lead_key] = past_lead   # (the placeholder after them is the last packet)
+    if times and avi not in ("h264", "hevc"):
+        times.sort()
+        kfs.last_pts = times[-1]
+        kfs.min_gap = min((b - a for a, b in zip(times, times[1:]) if b > a), default=None)
     # A keyframe hidden there (the Out keyframe of a lossless cut, see mp4edit.py) is no frame to
     # go to, so it isn't listed; the maps keep it, for a cut to the end of this video.
     past_end = {p for p, is_key in hidden if is_key} if shown else set()

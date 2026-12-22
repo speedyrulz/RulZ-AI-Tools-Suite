@@ -60,6 +60,17 @@ def rgb_reformat_args(frame: VideoFrame) -> dict:
             "dst_color_range": RANGE_JPEG}
 
 
+def decoded_frames(container, stream):
+    """The stream's frames; a packet that can't be decoded (a damaged spot) is skipped instead of
+    ending the stream, which is what container.decode() does."""
+    for packet in container.demux(stream):
+        try:
+            frames = packet.decode()
+        except av.error.InvalidDataError:
+            continue
+        yield from frames
+
+
 class Decoder:
     def __init__(self, path: str, keyframes: list[float] | None = None):
         self.container = av.open(path)
@@ -81,6 +92,8 @@ class Decoder:
         cc = self.stream.codec_context
         frame_bytes = max(1, int((cc.width or 1920) * (cc.height or 1080) * 1.5))  # yuv420
         self._back_max = max(2, min(BACK_CACHE_MAX, BACK_CACHE_BYTES // frame_bytes))
+        rate = self.stream.average_rate or self.stream.base_rate or 30
+        self._frame_ticks = max(1, round(1 / (rate * self.stream.time_base)))   # one frame, in time_base units
         st0 = self.stream.start_time
         # Lowest seek position worth trying: a seek there always starts at the first frame.
         self._floor = min(0.0, float(st0 * self.stream.time_base)) if st0 is not None else 0.0
@@ -103,10 +116,23 @@ class Decoder:
         ts = int(t / self.stream.time_base)
         self.container.seek(ts, stream=self.stream, backward=True, any_frame=False)
         self.restarts += 1
-        self._gen = self.container.decode(self.stream)
+        self._gen = self._timed_frames()
         self.eof = False
         self._back.clear()
         self._ahead.clear()
+
+    def _timed_frames(self):
+        """The frames from here on, each with a time. A stream may store one only now and then: a frame
+        without gets the time of the one before it plus one frame. The ones a seek starts with, before any
+        time is known, are left out."""
+        last = None
+        for f in decoded_frames(self.container, self.stream):
+            if f.time is None:
+                if last is None:
+                    continue
+                f.pts = last + self._frame_ticks
+            last = f.pts
+            yield f
 
     def _restart_before(self, t: float):
         """Seek so that decoding starts at or before t.
@@ -125,14 +151,11 @@ class Decoder:
             back = back * 2 if back else 0.5
 
     def _peek(self) -> VideoFrame | None:
-        """Decode up to the next frame that has a time and queue everything read in _ahead."""
-        while True:
-            f = self._next_raw()
-            if f is None:
-                return None
-            self._ahead.append(f)
-            if f.time is not None:
-                return f
+        """The frame _next_raw() gives next; it stays queued in _ahead."""
+        f = self._next_raw()
+        if f is not None:
+            self._ahead.appendleft(f)
+        return f
 
     def _next_raw(self) -> VideoFrame | None:
         if self._ahead:
@@ -258,6 +281,15 @@ class Decoder:
         self._remember(self.current)
         self.current = f
         return f
+
+    def next_time(self) -> float | None:
+        """The time of the frame step_forward() shows next, None when there is none. (Decodes it when it
+        isn't yet; the current frame stays.)"""
+        f = self._peek()
+        return f.time if f is not None else None
+
+    def has_next(self) -> bool:
+        return self.next_time() is not None
 
     def step_back(self) -> VideoFrame | None:
         if self.current is None:

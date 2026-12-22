@@ -29,6 +29,7 @@ import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 from .cliplist import STALE_DAYS, _file_stamp  # noqa: F401  (STALE_DAYS: how long scans of gone videos stay)
+from .decoder import decoded_frames as _frames
 from .npzcache import cache_dir, cache_path, clean_dir, load_npz, save_npz
 
 try:
@@ -178,17 +179,6 @@ def scan(path: str, progress=None, cancelled=None) -> SceneScores:
 
 def _stored(a: np.ndarray) -> np.ndarray:
     return a.astype(np.float16).astype(np.float32)
-
-
-def _frames(container, stream):
-    """The stream's frames; a packet that can't be decoded (a damaged spot) is skipped instead of
-    ending the scan."""
-    for packet in container.demux(stream):
-        try:
-            frames = packet.decode()
-        except av.error.InvalidDataError:
-            continue
-        yield from frames
 
 
 def motion_score(mafd: np.ndarray) -> np.ndarray:

@@ -272,15 +272,24 @@ def aspect_value(aspect: str, custom: float, frame: Frame) -> float | None:
         return frame.aspect
 
 
-def auto_crop_rect(valid: np.ndarray, ratio_px: float | None, frame: Frame):
-    """Normalised [x, y, w, h] of the largest valid rectangle with the given pixel aspect."""
+def auto_crop_rect(valid: np.ndarray, ratio_px: float | None, frame: Frame, flip: bool = True):
+    """Normalised [x, y, w, h] of the largest valid rectangle with the given pixel aspect.
+
+    flip: a portrait frame turns a landscape ratio upright and the other way round (the presets).
+    """
     h, w = valid.shape
+    # an image in portrait keeps the requested orientation-agnostic ratio
+    if flip and ratio_px is not None and (ratio_px > 1) != (frame.aspect > 1) and abs(ratio_px - 1) > 1e-6:
+        ratio_px = 1 / ratio_px
     ratio_cells = None
-    if ratio_px is not None:
+    if ratio_px is not None and not valid.all():
         # cells are (frame.width / w) x (frame.height / h) pixels
         ratio_cells = ratio_px * (frame.height / h) / (frame.width / w)
-        # an image in portrait keeps the requested orientation-agnostic ratio
-        if (ratio_px > 1) != (frame.aspect > 1) and abs(ratio_px - 1) > 1e-6:
-            ratio_cells = (1 / ratio_px) * (frame.height / h) / (frame.width / w)
-    x, y, rw, rh = largest_rect(valid, ratio_cells)
-    return [x / w, y / h, rw / w, rh / h]
+    x, y, rw, rh = largest_rect(valid, ratio_cells)     # (nothing empty: the whole frame)
+    x, y, rw, rh = x / w, y / h, rw / w, rh / h
+    if ratio_px is not None:
+        # whole cells only come close to the ratio: trim the longer side around its centre
+        k = ratio_px / frame.aspect         # the same ratio in normalised units
+        tw, th = min(rw, rh * k), min(rh, rw / k)
+        x, y, rw, rh = x + (rw - tw) / 2, y + (rh - th) / 2, tw, th
+    return [x, y, rw, rh]

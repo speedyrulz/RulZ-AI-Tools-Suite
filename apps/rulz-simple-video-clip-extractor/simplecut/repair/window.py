@@ -10,6 +10,7 @@ undo methods); file browsing, saving images, guides and video playback are left 
 """
 from __future__ import annotations
 
+import copy
 import traceback
 
 import numpy as np
@@ -139,6 +140,8 @@ class AdjustmentsWindow(QDialog):
     MODULE_NAMES = {"distortion": "Distortion", "volume": "Volume deformation", "perspective": "Perspective",
                     "warp": "Reshape", "horizon": "Horizon", "crop": "Crop", "tiltshift": "Miniature effect",
                     "": "Edit"}
+    # the fields Preview sets for the two tools that have it
+    PREVIEWED = {"perspective": ("mode", "lines", "enabled", "auto_angles"), "horizon": ("angle", "enabled")}
 
     def __init__(self, rgb: np.ndarray, corrections: Corrections | None = None, note: str = "", parent=None):
         super().__init__(parent)
@@ -454,6 +457,12 @@ class AdjustmentsWindow(QDialog):
     def edited(self, module: str, commit: bool):
         if commit:
             self.commit(module)
+            ov = self.view.overlay
+            if module != "crop" and isinstance(ov, CropOverlay):
+                # the empty areas moved under the open crop box
+                self._crop_valid = self.renderer.validity_mask(self.c, cells=300)
+                ov.r = self._crop_constrain(ov.r)
+                ov.update()
         self.request_render(draft=not commit)
 
     def commit(self, module: str = ""):
@@ -465,6 +474,9 @@ class AdjustmentsWindow(QDialog):
         self._update_actions()
 
     def restore(self, c: Corrections):
+        # Called from inside undo() / redo(): what the open tool changed must not be committed,
+        # because a push there deletes the command that is running (a crash).
+        self.committed = self.c.copy()
         self.finish_tool(apply=False, restore=False)
         self.c = c.copy()
         self.committed = c.copy()
@@ -700,7 +712,8 @@ class AdjustmentsWindow(QDialog):
             elif tool == "crop" and isinstance(ov, CropOverlay):
                 self.c.crop.rect, self.c.crop.auto, self.c.crop.enabled = list(ov.r), False, True
         elif restore and self.tool_snapshot is not None:
-            self.c = self.tool_snapshot.copy()
+            # only the tool's own module: palette edits made while it was open stay
+            setattr(self.c, tool, getattr(self.tool_snapshot, tool))
         self.tool = None
         self.tool_snapshot = None
         self.previewing = False
@@ -720,6 +733,14 @@ class AdjustmentsWindow(QDialog):
         self.commit(tool)
         self.request_render(draft=False)
         self._update_actions()
+
+    def switch_off_tool(self):
+        """The panel's switch of the open tool's module was turned off: close the tool, or
+        applying it later (Save) would switch the module on again."""
+        if self.previewing:
+            self._preview(False)
+        getattr(self.c, self.tool[0]).enabled = False
+        self.finish_tool(apply=False, restore=False)
 
     def apply_tool(self):
         if self.tool:
@@ -779,18 +800,26 @@ class AdjustmentsWindow(QDialog):
         ov = self.view.overlay
         pane = self.panes[tool]
         if on:
-            self._pre_preview = self.c.copy()
+            before = copy.copy(getattr(self.c, tool))
             if tool == "perspective":
                 p = self.c.perspective
                 p.mode, p.lines, p.enabled, p.auto_angles = key, ov.value(), True, None
             else:
                 a = ov.angle(self.renderer.frame(self.c.orientation).aspect)
                 self.c.horizon.angle, self.c.horizon.enabled = float(np.clip(a, -90, 90)), True
+            self._pre_preview = before, copy.copy(getattr(self.c, tool))
             ov.setVisible(False)
         else:
             if self._pre_preview is not None:
-                self.c = self._pre_preview
+                # Take back only what the preview set: other values may have been edited in the
+                # palette meanwhile, and so may the previewed angle itself (then it stays).
+                before, shown = self._pre_preview
                 self._pre_preview = None
+                p, names = getattr(self.c, tool), self.PREVIEWED[tool]
+                if all(getattr(p, n) == getattr(shown, n) for n in names):
+                    for n in names:
+                        setattr(p, n, getattr(before, n))
+                self.dock.panels[tool].load()
             ov.setVisible(True)
         self.previewing = on
         pane.preview.setChecked(on)
@@ -816,6 +845,8 @@ class AdjustmentsWindow(QDialog):
                                                  "automatically. Draw lines with the tools next to Auto instead.")
             self.dock.panels["perspective"].load()
             return
+        if p.mode != "auto":        # Auto off goes back to the lines drawn by hand
+            p.drawn_mode = p.mode if p.lines else ""
         p.mode, p.auto_angles, p.enabled = "auto", angles, True
         self.dock.panels["perspective"].load()
         self.edited("perspective", commit=True)
@@ -903,6 +934,8 @@ class AdjustmentsWindow(QDialog):
         ov = self.view.overlay
         if isinstance(ov, WarpOverlay):
             ov.set_grid(rows, cols, w.disp)
+            if ov.mode == "anamorph":   # the new grid already holds what the sliders did
+                self.float_opts.reset_anamorph()
         self.dock.panels["warp"].load()
         self.edited("warp", commit=True)
 

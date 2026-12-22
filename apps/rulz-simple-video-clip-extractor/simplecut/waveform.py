@@ -146,15 +146,26 @@ def _stored(a: np.ndarray) -> np.ndarray:
     return a.astype(np.float16).astype(np.float32)
 
 
-def _frames(container, stream):
-    """The stream's frames; a packet that can't be decoded (a damaged spot) is skipped instead of
-    ending the read."""
-    for packet in container.demux(stream):
+def _frames(container, stream, cancelled=None):
+    """The audio stream's frames; a packet that can't be decoded (a damaged spot) is skipped instead
+    of ending the read. When nothing at all could be decoded, the last packet's error is raised."""
+    error, any_frames = None, False
+    # (the picture's packets come along, undecoded: demux() of the sound alone gives nothing to ask
+    # `cancelled` on while it reads through the picture after the sound's end)
+    for packet in container.demux(stream, *container.streams.video[:1]):
+        if cancelled is not None and cancelled():
+            raise Cancelled
+        if packet.stream.index != stream.index:
+            continue
         try:
             frames = packet.decode()
-        except av.error.InvalidDataError:
+        except av.error.FFmpegError as e:   # (not only InvalidDataError: AAC and AC-3 have codes of their own)
+            error = e
             continue
+        any_frames = any_frames or bool(frames)
         yield from frames
+    if error is not None and not any_frames:
+        raise error
 
 
 def _samples(frame) -> np.ndarray:
@@ -180,7 +191,7 @@ def read_envelope(path: str, progress=None, cancelled=None) -> Envelope | None:
         dur = float(stream.duration * tb) if stream.duration and tb else 0.0
         if not dur and container.duration:
             dur = container.duration / 1_000_000
-        return envelope_of(_frames(container, stream), t0, dur, progress, cancelled)
+        return envelope_of(_frames(container, stream, cancelled), t0, dur, progress, cancelled)
 
 
 def envelope_of(frames, t0: float = 0.0, dur: float = 0.0, progress=None, cancelled=None) -> Envelope:

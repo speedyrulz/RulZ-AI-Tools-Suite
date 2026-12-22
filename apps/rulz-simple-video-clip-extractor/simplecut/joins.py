@@ -54,8 +54,9 @@ CHECK_EVERY = 4096
 
 # Where a recording was cut off, the sound packets around the join may be fragments. ffmpeg can't write those of
 # an AAC track into Matroska and gives up: then these are left out (from this many packets before the new
-# part's first one, to this many after; also the last ones of the track).
-FRAGMENTS = (4, 2)
+# part's first one, to this many after: the parser may need several packets to find its feet again, up to 7 were
+# seen; also the last ones of the track).
+FRAGMENTS = (4, 8)
 
 # How far ffmpeg and ffprobe look for tracks: sound may start late in the first recording, or only in the
 # second, and a track found too late has no format (or is missed). And no guessing that a clock which
