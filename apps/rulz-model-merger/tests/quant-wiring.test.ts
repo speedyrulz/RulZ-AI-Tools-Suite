@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { QUANT_VAST_UNAVAILABLE } from '@shared/quant'
+import { QUANT_QUEUE_NO_RENTAL } from '@shared/quant'
 import { QUEUE_KINDS, type QueueKind } from '@shared/queue'
 import { buildAdapters, type AdapterServices } from '../src/main/queue/adapters'
 import { BusyError } from '../src/main/queue/busy'
@@ -216,8 +216,8 @@ describe('the queue runs Quantize on this PC', () => {
   it('a job that asks for a vast.ai rental is refused with the plain text, and nothing is started', async () => {
     const start = vi.fn()
     const { q } = rig({ start, buildMix: start })
-    await expect(q.add({ kind: 'quantize', recipe: { ...recipe, target: 'vast' } } as never)).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
-    await expect(q.add({ kind: 'quantMix', recipe: { reportId: 'r', mixId: 'm', outputName: 'o', target: 'vast' } } as never)).rejects.toThrow('vast.ai rentals are not available on Windows yet.')
+    await expect(q.add({ kind: 'quantize', recipe: { ...recipe, target: 'vast' } } as never)).rejects.toThrow(QUANT_QUEUE_NO_RENTAL)
+    await expect(q.add({ kind: 'quantMix', recipe: { reportId: 'r', mixId: 'm', outputName: 'o', target: 'vast' } } as never)).rejects.toThrow('Measurements on a rented machine are not run from the queue. Start them on the Quantize page.')
     expect(q.get().entries).toHaveLength(0)
     expect(start).not.toHaveBeenCalled()
   })
@@ -233,6 +233,46 @@ describe('the queue runs Quantize on this PC', () => {
 
 describe('the Quantize page texts', () => {
   const base = join(root, 'src', 'renderer', 'src')
+  const below = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? below(join(dir, e.name)) : [join(dir, e.name)]))
+  const text = (f: string): string => readFileSync(f, 'utf8').replace(/\r\n/g, '\n')
+
+  it('the rental switch is gone from the renderer, and no text of it says that rentals are unavailable', () => {
+    for (const f of below(base).filter((x) => /\.(ts|tsx)$/.test(x))) {
+      const src = text(f)
+      expect(src, f).not.toMatch(/VAST_RENTALS_ON|VAST_OFF_TEXT|vastOffReason|QUANT_VAST_UNAVAILABLE/)
+      expect(src, f).not.toMatch(/rentals are not available|not available on Windows|on Windows yet/i)
+    }
+    // the generic "disabled option" of the radio group stays (it is not part of the switch), but the Where card uses none
+    expect(text(join(base, 'components', 'quant', 'VastCards.tsx'))).not.toMatch(/disabled: true|<fieldset disabled/)
+  })
+
+  it('the card of rented machines is on every tab of the page, above the sections, and the store is followed for the whole session', () => {
+    const page = text(join(base, 'pages', 'QuantizePage.tsx'))
+    expect(page).toContain("import { RentalsCard } from '../components/quant/RentalsCard'")
+    const at = page.indexOf('<RentalsCard />')
+    expect(at).toBeGreaterThan(page.indexOf('<PageTitle'))
+    expect(at).toBeLessThan(page.indexOf('<Segmented label="Section"'))
+    // not inside one section: it is written once, in the page itself
+    expect(page.match(/<RentalsCard \/>/g)).toHaveLength(1)
+    expect(text(join(base, 'App.tsx'))).toContain('useEffect(() => useRentals.getState().init(), [])')
+    const store = text(join(base, 'stores', 'quantRentals.ts'))
+    expect(store).toContain("invoke('quant:rentals')")
+    expect(store).toContain("window.rulz.on('quant:rentalsChanged'")
+    expect(store).not.toMatch(/setInterval|setTimeout|window\.setTimeout/)
+  })
+
+  it('the side bar badge reads the same store, and the console link opens like the other links', () => {
+    const rail = text(join(base, 'components', 'shell', 'NavRail.tsx'))
+    expect(rail).toContain('rentalsAliveCount')
+    expect(rail).toContain("it.page === 'quantize'")
+    const card = text(join(base, 'components', 'quant', 'RentalsCard.tsx'))
+    expect(card).toContain('target="_blank" rel="noreferrer"')
+    // the destroy and dismiss calls are made from the store only, and only after a dialog was confirmed
+    expect(card).toMatch(/<DestroyDialog[\s\S]*onConfirm=\{\(\) => \{[\s\S]*onDestroy\(id\)/)
+    expect(card).toMatch(/<DismissDialog[\s\S]*onConfirm=\{\(\) => \{[\s\S]*onDismiss\(\)/)
+    expect(card).not.toMatch(/onClick=\{[^}]*onDestroy\(/)
+    expect(card).not.toMatch(/onClick=\{[^}]*onDismiss\(/)
+  })
   it('has no "not on Windows yet" notice, shows the one-time note, and no text a user reads says WSL', () => {
     const page = readFileSync(join(base, 'pages', 'QuantizePage.tsx'), 'utf8')
     expect(page).toContain('<EarlierRentalsNote />')

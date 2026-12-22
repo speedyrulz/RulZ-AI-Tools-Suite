@@ -1,8 +1,7 @@
 // Model files on Windows: where the models folder is, which output files a merge left, free memory, and moving a
 // finished file into the models folder without ever overwriting anything.
 //
-// The Windows counterpart of wslFiles.ts (which the services that still run in WSL keep using until they are ported).
-// The move keeps that file's contract: a free name (`x.safetensors`, `x-2.safetensors`, ...; the recipe file's name
+// What the move promises: a free name (`x.safetensors`, `x-2.safetensors`, ...; the recipe file's name
 // must be free too), the source deleted only after the file is proven complete under its final name, and a stopped
 // move never leaves a half-written file under a name ComfyUI lists.
 import { createHash, randomBytes } from 'node:crypto'

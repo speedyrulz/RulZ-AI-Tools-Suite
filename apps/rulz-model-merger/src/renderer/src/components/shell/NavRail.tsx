@@ -2,8 +2,10 @@ import { Grid3x3, History, Images, Layers, ListOrdered, Merge, Server, Settings,
 import type { ReactNode } from 'react'
 import { cn } from '../../lib/format'
 import { queueNavLabel, queueWaitingCount } from '../../lib/queue'
+import { quantizeNavLabel, rentalsAliveCount } from '../../lib/quantVast'
 import { useApp, type Page } from '../../stores/app'
 import { useQueue } from '../../stores/queue'
+import { useRentals } from '../../stores/quantRentals'
 import { Tooltip } from '../ui'
 
 interface Item {
@@ -30,11 +32,18 @@ export function NavRail() {
   const page = useApp((s) => s.page)
   const setPage = useApp((s) => s.setPage)
   const waiting = useQueue((s) => queueWaitingCount(s.state))
+  // A rented machine that is still running after its run ended is seen from every page.
+  const alive = useRentals((s) => rentalsAliveCount(s.rentals))
+  return <NavRailView page={page} setPage={setPage} waiting={waiting} alive={alive} />
+}
 
+/** `waiting`: jobs waiting in the queue; `alive`: rentals whose machine vast.ai still lists after their run ended. */
+export function NavRailView({ page, setPage, waiting, alive }: { page: Page; setPage: (p: Page) => void; waiting: number; alive: number }) {
   const item = (it: Item) => {
     // The Queue item carries the number of waiting jobs, in its label as well as in the small count.
-    const label = it.page === 'queue' ? queueNavLabel(waiting) : it.label
+    const label = it.page === 'queue' ? queueNavLabel(waiting) : it.page === 'quantize' ? quantizeNavLabel(alive) : it.label
     const count = it.page === 'queue' && waiting > 0 ? waiting : 0
+    const danger = it.page === 'quantize' && alive > 0
     return (
       <Tooltip key={it.page} content={label} side="right">
         <button
@@ -50,6 +59,15 @@ export function NavRail() {
           {count > 0 && (
             <span aria-hidden="true" className="absolute top-0.5 right-0.5 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] leading-4 font-medium text-accent-fg">
               {count > 99 ? '99+' : count}
+            </span>
+          )}
+          {danger && (
+            <span
+              data-testid="rentals-badge"
+              aria-hidden="true"
+              className="absolute top-0.5 right-0.5 min-w-4 rounded-full border border-danger-border bg-danger-bg px-1 text-center text-[10px] leading-4 font-medium text-danger-text"
+            >
+              {alive > 99 ? '99+' : alive}
             </span>
           )}
         </button>

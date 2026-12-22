@@ -288,7 +288,7 @@ choose **TIES** or **DARE**, read the check and press **Combine and save**.
 
 Makes a smaller copy of a model (int8, nvfp4 or a mix of both) that ComfyUI loads as it is. Your original is never changed.
 
-Quantize works on Windows without WSL (0.29.0). It runs on this PC with your ComfyUI's Python in its own process. A quick quantize and a mix build use the CPU; measuring and verifying use the CPU or a GPU you pick. ComfyUI does not need to run. vast.ai rentals are switched off in this version.
+Quantize works on Windows without WSL (0.29.0). It runs on this PC with your ComfyUI's Python in its own process. A quick quantize and a mix build use the CPU; measuring and verifying use the CPU or a GPU you pick. ComfyUI does not need to run. Measuring on a rented vast.ai GPU works again since 0.30.0 (see "Rented GPUs (vast.ai)" below).
 
 <details>
 <summary>More details</summary>
@@ -427,14 +427,53 @@ Example on an RTX 5060 Ti (Qwen-Image 2.1 Turbo, 3 seeds, 8 steps, a 5.5 GB mix)
 
 ### Rented GPUs (vast.ai)
 
-Not available in this version: the Rented GPU choice, the price check and the SSH key buttons are switched off, and the page says "vast.ai rentals are not available on Windows yet."
+Runs a measurement on a GPU rented on vast.ai, for a model too large for your own cards. It works on Windows again since 0.30.0. The machine is destroyed when the run is over, but nothing can promise that in every case: look at the [vast.ai console](https://cloud.vast.ai/instances/) after a run that ended badly.
 
-- **Rentals of earlier versions** are not checked any more. Look at the [vast.ai console](https://cloud.vast.ai/instances/) once and destroy any machine you no longer need.
-- A queued job that asks for a rental fails with the same message.
+<details>
+<summary>More details</summary>
+
+**Where: Rented GPU (vast.ai)** in the Measure section runs the same measurement on a GPU rented on vast.ai. The bundled engine rents the machine, uploads what it needs, measures, brings the report back and destroys the machine. Example, measured before 0.27.0 under WSL: Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed, all three files from Hugging Face) on an RTX 5090 at $0.685 per hour took 10 minutes and cost $0.12, about 4 of them for setting up the machine and downloading.
+
+- **What you need:** the vast.ai API key under **Settings, Cloud keys**; the app's own SSH key (**Create**, then **Add to my vast.ai account** once, the app asks first); and Windows' own OpenSSH Client (Windows Settings, System, Optional features). The check before a rental says what is missing.
+- **Sources:** files come from this PC (uploaded, billed as traffic) or from a **remote source** (`hf:owner/repo/file.safetensors`, optionally `@revision`, or a Civitai version), which the rented machine downloads itself. Every Hugging Face and Civitai source is looked up before renting, so a mistyped path stops the run before any money is spent.
+- **What is uploaded:** the engine's own files, the workflow, the model and other files you chose to upload from this PC, the workflow's input images, videos and audio, and the custom node packs you ticked.
+- **Rental options** and their defaults: **GPUs** (RTX 5090), **Max $ per hour** (0.90), **Spend cap (USD)** (3), **Time cap (hours)** (2), **Min VRAM (GB)** (32), **Min RAM (GB)** (48), **Disk (GB)** (100) and **Excluded countries** (CN).
+- **Check price** asks vast.ai for the cheapest matching offer without renting and shows the GPU, its hourly price and the estimated cost, for exactly the options on screen.
+- **The tick** ("Rent and spend up to $X, plus traffic") is needed for every rental, for exactly the request being started. The spend cap stops the run; traffic is billed on top.
+- **Tokens:** **Send Hugging Face and Civitai tokens** is off by default, and then the machine gets no token. Turn it on only for private or gated sources: the tokens that are set go to the machine as part of its environment when it is rented, and the tick says so. A build with an upload needs the Hugging Face token, so it stays on then. The vast.ai key never goes to the machine.
+- **Build on the rental** (optional) builds mixes there and can upload them to a Hugging Face bucket.
+- **Not from the queue:** a queued job that asks for a rental fails. Quick quantize, Mixes and Verify never rent.
+- **Rentals of earlier versions** (before 0.27.0, under WSL) are not known to this version. Look at the vast.ai console once and destroy any you no longer need.
+
+**When the machine is destroyed:** when the run ends, with a report or an error; when the spend cap or the time cap is reached; on **Cancel**; and when you close the app (the app waits up to ten minutes for it). The app never kills the engine, because that would skip the destroy.
+
+**What covers a crash:**
+
+1. The process that looks after the rental outlives the app. If the app is closed or killed, it stops the run once itself, so the engine destroys the machine.
+2. A small hidden program on this PC destroys the machine when the run's process is gone, or when the time limit passes.
+3. A time limit on the machine itself destroys it after the time cap, or after the time in which the spend cap would be used up, whichever comes first.
+
+**None of this can promise it in every case.** If vast.ai does not answer, the PC is off or has no connection, and the time limit on the machine fails as well, a machine can keep running and keep costing money. Look at the vast.ai console after a run that ended badly.
+
+**Rented machines:** before anything is rented, the app writes a record of the run (it holds no key); if that fails, nothing is rented. After each run, at every app start and when Windows wakes up, the app asks vast.ai about every record that is not closed. While one is open, the Quantize page shows the card **Rented machines**:
+
+- A machine counts as **gone** only when every machine number the run is known to have had is gone, and a complete list of the account has no machine with the run's label. Anything less is not "gone".
+- The states are **Running**, **Still running after its run ended** (shown in red), **Not known if it is gone** and **Not checked yet**.
+- **Check again** asks vast.ai now. **Destroy it now** destroys a machine vast.ai still lists, after a confirmation. **I checked the vast.ai console** closes a record whose state is not known, when you looked and nothing of the run is there.
+- Machines with the label of this app that this copy has no record of are named under **Machines of another copy of the app?**, without a destroy button.
+- A badge on **Quantize** in the side bar shows how many rentals have a machine that is still running after its run ended.
+
+Windows is kept awake while a rental runs, and for the checks right after it.
+
+- **Tested so far:** before 0.27.0, under WSL, two runs against the real vast.ai service with one model (Qwen-Image 2.1 Turbo on an RTX 5090).
+- RENTAL-LINE
+- **Tested without money:** with a fake vast.ai and the real processes, 34 cases of cancelling, crashing and failing answers. A fake is not vast.ai.
+
+</details>
 
 ### Favorite and ignored machines (0.16.0)
 
-Mark a vast.ai machine as a favorite or ignore it. The lists are shared with every RulZ app that rents on vast.ai. Nothing rents with them in this version, but you can still see and edit them.
+Mark a vast.ai machine as a favorite or ignore it. The lists are shared with every RulZ app that rents on vast.ai.
 
 - **Ignored:** the engine never rents a machine on your ignored list.
 - **Favorite:** the engine picks a favorite machine instead of the cheapest offer when the favorite costs at most 15% more per hour. This app is the only one that picks a machine by itself.
@@ -616,14 +655,22 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
   your ComfyUI venv) and needs internet once. Its weights (about 233 MB) download the first time LPIPS is used.
 - Quantize uses your ComfyUI's Python (torch, safetensors and psutil must work; the Engine card checks them). Verify
   needs the app's base folder on the same drive as the models folder (NTFS). No ComfyUI server has to run.
+- For rented GPUs: Windows' own OpenSSH Client (Windows Settings, System, Optional features: `ssh`, `scp` and
+  `ssh-keygen`), the `requests` package in your ComfyUI Python, a vast.ai API key and the app's SSH key on your vast.ai
+  account. The check before a rental says what is missing.
 
 ## Recent versions
 
+- **0.30.0:** Measuring on a GPU rented on vast.ai works again, now on Windows (OpenSSH of Windows, the app's own SSH
+  key). A record is written before anything is rented, and a new **Rented machines** card on the Quantize page, a badge
+  in the side bar and checks after each run, at app start and when Windows wakes up show any machine that is not known
+  to be gone, with **Destroy it now**. A process that outlives the app and a small hidden program on the PC destroy the
+  machine after a crash, and Windows stays awake during a rental. Nothing can promise this in every case: see Rented GPUs.
 - **0.29.0:** Quantize works again, now on Windows without WSL. It runs with ComfyUI's Python in its own process: quick
   quantize and mix builds on the CPU, measure and verify on the CPU or a GPU you pick. A memory guard stops a run
   before the PC runs out of memory, and a GPU run refuses the card your ComfyUI server on port 8188 uses. Finished
   files go to `models/diffusion_models/quantized/` and never overwrite one. The engine is now Model Quantization
-  Optimizer 0.2.0, which works with ComfyUI's December 2026 workflow runner. vast.ai rentals are off for now.
+  Optimizer 0.2.0, which works with ComfyUI's December 2026 workflow runner. vast.ai rentals were off in this version and came back in 0.30.0.
 - **0.28.0:** **Combine fine-tunes** on the Merge page merges two to five fine-tunes of one base model with TIES or DARE into
   one full model, on the CPU in its own process. The app reads the saved file back and checks some layers again bit for bit.
   Layers that hold no numbers in a fine-tune count as no change for it. Results go into `merged/` and never overwrite a

@@ -30,6 +30,9 @@ The engine (engine/mqo, hash-pinned, never edited) is run from the outside with 
    seconds, and import code there catches a KeyboardInterrupt here and there and goes on (seen: numpy). winhost.py sends
    only one Ctrl+C, so such a run would go on and rent. So until run_vast begins, Ctrl+C ends the process at once
    (exit 130), and a run that was stopped never sends the request that rents, whatever became of the interrupt.
+6. When a machine was asked for. One line each on STDERR, for the app only: "RULZ_RENT_ASKED" right before the engine's
+   one request that rents, "RULZ_RENT_ID <id>" when it gave a machine, "RULZ_RENT_REFUSED" when vast.ai definitely refused
+   (the engine's own words, REFUSED below). A run that ends by itself without the first line rented nothing.
 
 Exit codes of its own: 87 wrong GPU, 88 engine changed / guard did not start (86 comes from the engine's guard).
 Limit: the guard is a polled soft cap (a thread, every 0.25 s). A native call that holds the GIL, or a machine that
@@ -53,6 +56,9 @@ EXIT_ENGINE_CHANGED = 88
 ENGINE_DIR = Path(__file__).resolve().parent.parent  # <app>/engine
 GUARD_OK = "RULZ_GUARD_OK"
 GUARD_NOT_STARTED = "memory guard did not start"
+RENT_ASKED, RENT_REFUSED, RENT_ID = "RULZ_RENT_ASKED", "RULZ_RENT_REFUSED", "RULZ_RENT_ID"
+# engine/mqo/remote/vast.py _create_instance: the RuntimeError for "no machine was rented", and for nothing else.
+REFUSED = "Vast refused the rental request"
 
 # Set once the engine's guard runs (the marker has been printed).
 guard_started = False
@@ -253,8 +259,14 @@ def is_rental(argv: list[str]) -> bool:
     return False
 
 
+def _mark(text: str) -> None:
+    """One whole line on stderr in one write."""
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
 class RentalStop:
-    """Ctrl+C for a rental: see 5. above."""
+    """Ctrl+C for a rental, and the marks around its request: see 5. and 6. above."""
 
     def __init__(self) -> None:
         self.asked = False
@@ -283,7 +295,18 @@ class RentalStop:
         def create_instance(*args, **kwargs):
             if self.asked:
                 raise KeyboardInterrupt
-            return create(*args, **kwargs)
+            _mark(RENT_ASKED)   # when this cannot be said, nothing is asked for
+            try:
+                instance = create(*args, **kwargs)
+            except RuntimeError as exc:
+                if str(exc) == REFUSED:
+                    with contextlib.suppress(OSError, ValueError):
+                        _mark(RENT_REFUSED)
+                raise
+            # The machine exists: a stderr that is gone must not keep its number from the engine.
+            with contextlib.suppress(OSError, ValueError):
+                _mark(f"{RENT_ID} {instance}")
+            return instance
 
         vast.run_vast, vast._create_instance = run_vast, create_instance
 

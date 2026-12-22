@@ -466,10 +466,16 @@ export async function startRun(f: VastFake, over: Partial<QuantMeasureRequest> =
   const p = f.rentals[n]
   return { p, id: job.id, label: p.atStart.job.vast.label as string, runDir: job.runDir as string }
 }
+/** The engine found its offer and sends the request that rents (mqo_run.py's mark on stderr). */
+export function asks(p: FakeRental): void {
+  p.out(OFFER)
+  p.err('RULZ_RENT_ASKED\n')
+}
 /** The engine rented a machine: vast.ai lists it from now on. */
 export async function rented(f: VastFake, r: Run, id = 555): Promise<void> {
-  r.p.out(OFFER)
+  asks(r.p)
   f.vast.machines.push({ id, label: r.label })
+  r.p.err(`RULZ_RENT_ID ${id}\n`)
   r.p.out(`Vast instance ${id} created (${r.label})\n`)
   await until(() => last(f).rental?.instanceId === id, 'created')
 }

@@ -25,6 +25,7 @@ import { useQuant } from './stores/quant'
 import { useQueue } from './stores/queue'
 import { useMeasure } from './stores/quantMeasure'
 import { useMix } from './stores/quantMix'
+import { useRentals } from './stores/quantRentals'
 import { useVerify } from './stores/quantVerify'
 
 function CurrentPage({ page }: { page: Page }) {
@@ -67,6 +68,8 @@ export function App() {
   useEffect(() => useQuant.getState().init(), [])
   useEffect(() => useMeasure.getState().init(), [])
   useEffect(() => useMix.getState().init(), [])
+  // Rented machines are followed for the whole session too: the badge on the Quantize entry is seen from every page.
+  useEffect(() => useRentals.getState().init(), [])
   useEffect(() => useVerify.getState().init(), [])
   useEffect(() => useGrid.getState().init(), [])
   useEffect(() => useScores.getState().init(), [])

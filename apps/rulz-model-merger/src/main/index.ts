@@ -56,7 +56,7 @@ if (!isPrimaryInstance) app.quit()
 let mainWindow: BrowserWindow | null = null
 let quitting = false
 
-/** Set while Windows is kept from going to sleep by itself because a rented machine is open (powerSaveBlocker's id). */
+/** Set while Windows is kept from going to sleep by itself because of a rental run (powerSaveBlocker's id). */
 let awakeBlocker: number | null = null
 /** The engine folder (helpers and the quantizer), unpacked next to app.asar in a build. */
 const engineDir = (): string => (app.isPackaged ? join(process.resourcesPath, 'engine') : join(app.getAppPath(), 'engine'))

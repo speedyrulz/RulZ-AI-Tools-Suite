@@ -7,6 +7,7 @@ import { KeyStore, type KeyEncryption } from '../src/main/keys'
 import type { QuantKeysApi } from '../src/main/quant/service'
 import { pythonOf } from '../src/main/server/launch'
 import {
+  asks,
   called,
   codes,
   destroyed,
@@ -16,7 +17,6 @@ import {
   HELPERS,
   HF_KEY,
   last,
-  OFFER,
   PUB,
   records,
   rented,
@@ -517,7 +517,7 @@ describe('startMeasure on vast.ai', () => {
     const r = await startRun(f, { remoteSource: 'hf:owner/repo/x.safetensors', source: '', build: { targets: [{ kind: 'all', format: 'nvfp4' }], upload: 'hf-bucket:me/bucket' } })
     const { p } = r
     expect(last(f).stage).toBe('rent')
-    p.out(OFFER)
+    asks(p)
     await until(() => last(f).rental?.offer?.offerId === '77', 'offer')
     f.vast.machines.push({ id: 555, label: r.label })
     p.out(`Vast instance 555 created (${r.label})\n`)
@@ -621,10 +621,24 @@ describe('startMeasure on vast.ai', () => {
     expect(r.p.stops).toBe(1)
   })
 
+  it('a cancel after the offer but before the request that rents is sent at once: nothing is rented for it', async () => {
+    const f = setup()
+    const r = await startRun(f)
+    r.p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\n')
+    await until(() => last(f).rental?.offer !== null, 'offer')
+    f.svc.cancelMeasure(r.id)
+    await until(() => r.p.stops === 1, 'stop')
+    r.p.close(130)
+    await ended(f)
+    expect(last(f)).toMatchObject({ status: 'cancelled', error: null, rental: { destroyed: null } })
+    expect(records(f)).toMatchObject([{ state: 'gone', instances: [] }])
+    expect(called(f, 'rental-check')).toHaveLength(0)
+  })
+
   it('a cancel while the create call is out waits for its answer before the stop', async () => {
     const f = setup()
     const r = await startRun(f)
-    r.p.out(OFFER)
+    asks(r.p)
     await until(() => last(f).rental?.offer !== null, 'offer')
     f.svc.cancelMeasure(r.id)
     await tick(30)
@@ -640,7 +654,7 @@ describe('startMeasure on vast.ai', () => {
   it('a stop that went out while the create call was out leaves the rental unconfirmed', async () => {
     const f = setup()
     const r = await startRun(f)
-    r.p.out(OFFER)
+    asks(r.p)
     await until(() => last(f).rental?.offer !== null, 'offer')
     f.svc.cancelMeasure(r.id)
     await until(() => r.p.stops === 1, 'stop after the wait') // createWaitMs passed without an answer
@@ -725,7 +739,7 @@ describe('startMeasure on vast.ai', () => {
   it('an unclear create stays unconfirmed when the label list is empty', async () => {
     const f = setup()
     const r = await startRun(f)
-    r.p.out(OFFER)
+    asks(r.p)
     r.p.out(`Vast create response unclear; looking for instance labelled ${r.label}\n`)
     r.p.err(`mqo: error: Vast create response was unclear and no instance labelled ${r.label} was found; check the vast.ai console and destroy it if present\n`)
     r.p.close(2)
@@ -882,7 +896,8 @@ describe('rental checks', () => {
     const f = setup()
     const r = await startRun(f)
     if (over.unclear) {
-      r.p.out(`${OFFER}Vast create response unclear; looking for instance labelled ${r.label}\n`)
+      asks(r.p)
+      r.p.out(`Vast create response unclear; looking for instance labelled ${r.label}\n`)
       r.p.close(2)
     } else {
       await rented(f, r)
@@ -1307,7 +1322,7 @@ describe('one read of the vast.ai key for the SSH check and the rental', () => {
     expect(bearer(f)).toEqual([`Bearer ${r.reads()[0]}`, `Bearer ${r.reads()[0]}`])
     expect(p.spec.env?.VAST_API_KEY).toBe(r.reads()[0])
     // and the check after the run asks with it too, not with the one stored by then
-    p.out(OFFER)
+    asks(p)
     p.close(1)
     await ended(f)
     expect(called(f, 'rental-check')[0].spec.env?.VAST_API_KEY).toBe(r.reads()[0])

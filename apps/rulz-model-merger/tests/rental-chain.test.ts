@@ -20,7 +20,7 @@ interface Server {
   port: number
   key: string
   account: number
-  state: () => Promise<{ machines: number[]; created: Record<string, { label: string }>; deleted: Record<string, { by: string }> }>
+  state: () => Promise<{ machines: number[]; created: Record<string, { label: string }>; deleted: Record<string, { by: string }>; requests: string[] }>
   child: ChildProcess
 }
 const servers: Server[] = []
@@ -33,8 +33,8 @@ afterEach(async () => {
   for (const s of servers.splice(0)) s.child.stdin!.end()
 })
 
-async function startServer(): Promise<Server> {
-  const child = spawn(VENV_PYTHON, [join(__dirname, 'fixtures', 'win', 'vast_server.py')], { env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+async function startServer(switches: object = {}): Promise<Server> {
+  const child = spawn(VENV_PYTHON, [join(__dirname, 'fixtures', 'win', 'vast_server.py'), JSON.stringify(switches)], { env: pythonEnv({ CUDA_VISIBLE_DEVICES: '-1' }), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
   const lines = createInterface({ input: child.stdout! })[Symbol.asyncIterator]()
   const next = async (): Promise<any> => JSON.parse((await lines.next()).value as string)
   const s: Server = { ...(await next()), child, state: async () => (child.stdin!.write('\n'), next()) }
@@ -126,6 +126,20 @@ describe.runIf(canRun)('the whole chain, offline', () => {
     expect(st.deleted[number].by).toMatch(/^runner:/)
     expect(st.machines).toEqual([])
     expect(records(f)).toMatchObject([{ state: 'gone', instances: [Number(number)] }])
+    expect(everything(f)).not.toContain('RULZ_RENT_')
+    noKeys(f, s)
+  })
+
+  it('Cancel before the request that rents: the real marks say that nothing was asked for, and the record closes by itself', async () => {
+    const s = await startServer({ offers_delay: 3 })
+    const { f } = chain(s, {})
+    const job = await f.svc.startMeasure(vreq(f))
+    await vi.waitFor(async () => expect((await s.state()).requests.join()).toContain('bundles/'), { timeout: 60_000, interval: 50 })
+    f.svc.cancelMeasure(job.id)
+    await vi.waitFor(() => expect(last(f).status).not.toBe('running'), { timeout: 60_000, interval: 50 })
+    expect(last(f)).toMatchObject({ status: 'cancelled', error: null, rental: { destroyed: null } })
+    expect((await s.state()).created).toEqual({})
+    expect(records(f)).toMatchObject([{ state: 'gone', instances: [] }])
     noKeys(f, s)
   })
 

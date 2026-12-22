@@ -135,8 +135,8 @@ export interface QuantProbe {
   warnings: string[]
 }
 
-/** What the main process answers to every vast.ai rental, SSH or dry-run request in this release. */
-export const QUANT_VAST_UNAVAILABLE = 'vast.ai rentals are not available on Windows yet.'
+/** What the queue answers to a job that asks for a rental: each one needs its own price check and confirmations. */
+export const QUANT_QUEUE_NO_RENTAL = 'Measurements on a rented machine are not run from the queue. Start them on the Quantize page.'
 
 /** Stored in <file>.recipe.json next to a quantized file. Secrets never appear here. */
 export interface QuantRecord {
@@ -595,7 +595,8 @@ export interface QuantRentalState {
   rentedAt: number | null
   /** Elapsed time x rate so far (USD; traffic not included). */
   spentUsd: number | null
-  /** true = vast.ai confirmed the destroy; false = not confirmed (check the console); null = not known yet / never rented. */
+  /** true = vast.ai confirmed the destroy; false = not confirmed (check the console); null = not known yet, never rented, or
+   *  closed by the owner after looking at the vast.ai console (the job's error then says so, with the date). */
   destroyed: boolean | null
   /** From uploads.json when the job had a build block. */
   uploads: Array<{ name: string; remotePath: string | null; bytes: number | null; status: 'built' | 'uploaded' | 'failed'; error: string | null }>

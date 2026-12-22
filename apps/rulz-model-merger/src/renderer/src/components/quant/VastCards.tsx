@@ -10,7 +10,7 @@ import {
   defaultSizeTag,
   formatHours,
   formatUsd,
-  VAST_OFF_TEXT,
+  RENTAL_END_NOTE,
   remoteSourceError,
   rentalEndNotice,
   spendSoFarText,
@@ -45,19 +45,15 @@ export function WhereCard() {
           : 'The measurement runs on this PC.'
       }
     >
-      <div className="space-y-2">
-        <Segmented
-          label="Where"
-          value={target}
-          // Rentals are off on Windows: the choice is shown, not selectable.
-          onChange={(v) => patchForm({ target: v })}
-          options={[
-            { value: 'local', label: 'This PC' },
-            { value: 'vast', label: 'Rented GPU (vast.ai)', disabled: true, title: VAST_OFF_TEXT }
-          ]}
-        />
-        <p className="text-xs text-faint">{VAST_OFF_TEXT}</p>
-      </div>
+      <Segmented
+        label="Where"
+        value={target}
+        onChange={(v) => patchForm({ target: v })}
+        options={[
+          { value: 'local', label: 'This PC' },
+          { value: 'vast', label: 'Rented GPU (vast.ai)' }
+        ]}
+      />
     </Card>
   )
 }
@@ -376,6 +372,7 @@ function PriceBlock() {
         </div>
       )}
       {!showOffer && !offerBusy && !offerError && <p className="text-[13px] text-muted">Check the price for these options. Nothing is rented yet.</p>}
+      <p className="text-xs text-faint">{RENTAL_END_NOTE}</p>
       <Checkbox checked={currentKey !== '' && confirmedFor === currentKey && confirmedCapUsd === cap} onChange={setCapTick}>
         <span>{capConfirmLabel(cap, sendTokens)}</span>
       </Checkbox>
@@ -392,9 +389,7 @@ export function RentalCard() {
   }, [form.buildOn, form.vast.sendTokens])
   return (
     <Card title="Rental" description="The cap is the binding limit. The machine that is actually rented can differ from the price check, because the search runs again.">
-      <p className="mb-3 text-[13px] text-warn-text">{VAST_OFF_TEXT}</p>
-      {/* Every control in it is off while rentals are not available on Windows. */}
-      <fieldset disabled aria-label="Rental options" className="min-w-0 space-y-5 border-0 p-0 opacity-60">
+      <div className="space-y-5">
         <SourceChoice />
         <ExtraFilesChoice />
         <div className="space-y-4 border-t border-border pt-4">
@@ -449,7 +444,7 @@ export function RentalCard() {
           <BuildEditor />
         </div>
         <PriceBlock />
-      </fieldset>
+      </div>
     </Card>
   )
 }
@@ -485,7 +480,7 @@ export function VastRunDetails({ job, active }: { job: QuantMeasureJob; active: 
             <a className="text-[13px] text-danger-text underline" href="https://cloud.vast.ai/instances/" target="_blank" rel="noreferrer">vast.ai console</a>
           )}
           {notice.recheck && (
-            <Button size="sm" variant="ghost" disabled title={VAST_OFF_TEXT} onClick={() => void checkRental(job.id)}>
+            <Button size="sm" variant="ghost" disabled={checking} onClick={() => void checkRental(job.id)}>
               {checking ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
               Check again
             </Button>

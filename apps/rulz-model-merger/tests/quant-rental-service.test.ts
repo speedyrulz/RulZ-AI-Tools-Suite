@@ -2,10 +2,11 @@
 // every point, quitting in each stage, the check with every kind of answer, the page's buttons, and a search for the
 // keys in everything the tests wrote. Fakes only (quant-vast-fakes.ts): nothing is started, nobody is asked.
 import { readFileSync, writeFileSync } from 'node:fs'
-import { join, win32 } from 'node:path'
+import { win32 } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { QuantOpenRental, QuantRentals } from '@shared/quant'
 import {
+  asks,
   called,
   destroyed,
   ended,
@@ -129,19 +130,25 @@ describe('the record of a rental', () => {
     expect(await f.svc.checkRental(r.id)).toMatchObject({ destroyed: true, instances: [] })
   })
 
+  // Old: judged by the offer line and by the wording of the engine's refusals. Now by mqo_run.py's marks on stderr.
   it.each<[string, (r: Run) => void, boolean]>([
     ['no offer', (r) => (r.p.err('mqo: error: No matching Vast offer\n'), r.p.close(2)), true],
-    ['a crash of the engine before its offer', (r) => (r.p.err('Traceback (most recent call last):\n  boom\n'), r.p.close(1)), true],
+    ['a crash of the engine before its request', (r) => (r.p.err('Traceback (most recent call last):\n  boom\n'), r.p.close(1)), true],
+    ['the launcher refused the engine', (r) => (r.p.err('mqo_run: engine vast changed, refusing to run\n'), r.p.close(88)), true],
     ['a stop before the offer', (r) => r.p.close(130), true],
     ['a stop in the first instants of Python (0xC000013A)', (r) => r.p.close(3221225786), true],
-    ['a part of its output was left out', (r) => (r.p.out('[winhost: 5000 bytes of output were left out here]\n'), r.p.close(130)), false],
     ['the host refused to start it', (r) => r.p.failStart('Windows did not let the process that looks after the rental leave the app'), true],
-    ['the offer costs more than the cap', (r) => (r.p.out(OFFER), r.p.err('mqo: error: Estimated cost exceeds max_total_usd\n'), r.p.close(2)), true],
-    ['the label could not be checked', (r) => (r.p.out(OFFER), r.p.err('mqo: error: vast.ai did not say whether the label is free, so nothing was rented; try again\n'), r.p.close(2)), true],
+    ['an offer, then a check of the engine that failed (any wording)', (r) => (r.p.out(OFFER), r.p.err('mqo: error: Hugging Face bucket lookup failed\n'), r.p.close(2)), true],
+    ['an offer, then a stop', (r) => (r.p.out(OFFER), r.p.close(130)), true],
+    ['vast.ai refused the request', (r) => (asks(r.p), r.p.err('RULZ_RENT_REFUSED\nmqo: error: Vast refused the rental request\n'), r.p.close(2)), true],
+    ['refused, and the run vanished after that', (r) => (asks(r.p), r.p.err('RULZ_RENT_REFUSED\n'), r.p.close(1)), true],
+    ['a part of its output was left out', (r) => (r.p.out('[winhost: 5000 bytes of output were left out here]\n'), r.p.close(130)), false],
     ['it vanished without a word', (r) => r.p.close(1), false],
     ['it vanished after the offer', (r) => (r.p.out(OFFER), r.p.close(1)), false],
-    ['vast.ai refused the request', (r) => (r.p.out(OFFER), r.p.err('mqo: error: Vast refused the rental request\n'), r.p.close(2)), false],
-    ['an unclear request', (r) => (r.p.out(`${OFFER}Vast create response unclear; looking for instance labelled ${r.label}\n`), r.p.err('mqo: error: Estimated cost exceeds max_total_usd\n'), r.p.close(2)), false]
+    ['asked, and the engine only says that it was refused', (r) => (asks(r.p), r.p.err('mqo: error: Vast refused the rental request\n'), r.p.close(2)), false],
+    ['asked, then stopped', (r) => (asks(r.p), r.p.close(130)), false],
+    ['marks on stdout do not count', (r) => (asks(r.p), r.p.out('RULZ_RENT_REFUSED\n'), r.p.close(2)), false],
+    ['an unclear request', (r) => (asks(r.p), r.p.out(`Vast create response unclear; looking for instance labelled ${r.label}\n`), r.p.close(2)), false]
   ])('a run without a machine number: %s', async (_name, play, certain) => {
     const f = setup()
     const r = await startRun(f)
@@ -159,29 +166,34 @@ describe('the record of a rental', () => {
     }
   })
 
-  it('the refusals that count as "nothing was asked for" are the engine’s own, raised before its rental request', () => {
-    const vast = readFileSync(join(__dirname, '..', 'engine', 'mqo', 'remote', 'vast.py'), 'utf8')
-    const run = vast.slice(vast.indexOf('def run_vast('))
-    const request = run.indexOf('_create_instance(offer, payload, label, key)')
-    expect(request).toBeGreaterThan(0)
-    for (const text of ['Estimated cost exceeds max_total_usd', 'vast.ai did not say whether the label is free, so nothing was rented', 'is in use by instance(s)']) {
-      const at = run.indexOf(text)
-      expect(at, text).toBeGreaterThan(0)
-      expect(at, text).toBeLessThan(request)
-    }
+  it('the number of the mark is on the disk before the engine says it, and no mark reaches the log', async () => {
+    const f = setup()
+    const r = await startRun(f)
+    asks(r.p)
+    r.p.err('RULZ_RENT_ID 555\r\n')
+    await until(() => records(f)[0].instances.length === 1, 'the number')
+    expect(records(f)[0].instances).toEqual([555])
+    expect(last(f).rental?.instanceId).toBeNull() // the engine's own line has not come
+    r.p.close(1) // and never does: the run vanished
+    await ended(f)
+    expect((called(f, 'rental-check')[0].files.request as RentalRequest).entries[0].instances).toEqual([555])
+    expect(records(f)[0].state).toBe('gone')
+    expect(last(f).rental).toMatchObject({ instanceId: 555, destroyed: true })
+    expect(everything(f)).not.toContain('RULZ_RENT_')
   })
 
   it('machine numbers the engine found by the label count, and are looked up', async () => {
     const f = setup()
     const r = await startRun(f)
-    r.p.out(`${OFFER}Interrupted while renting; looking for instance labelled ${r.label} to destroy it\nDestroyed instance 901 (${r.label})\n`)
+    asks(r.p)
+    r.p.out(`Interrupted while renting; looking for instance labelled ${r.label} to destroy it\nDestroyed instance 901 (${r.label})\n`)
     r.p.close(130)
     await ended(f)
     expect((called(f, 'rental-check')[0].files.request as RentalRequest).entries[0].instances).toEqual([901])
     expect(records(f)[0]).toMatchObject({ state: 'gone', instances: [901] })
     const g = setup()
     const q = await startRun(g)
-    q.p.out(OFFER)
+    asks(q.p)
     q.p.err(`mqo: error: Vast create response was unclear; destroyed instance(s) [902, 903] labelled ${q.label}\n`)
     q.p.close(2)
     await ended(g)
@@ -205,7 +217,7 @@ describe('a crash of the app: another start on the same folders', () => {
   const after: Array<[string, (f: VastFake, r: Run) => Promise<void> | void, number[]]> = [
     ['right after the record was written', () => undefined, []],
     ['after the offer', async (f, r) => {
-      r.p.out(OFFER)
+      asks(r.p)
       await until(() => records(f)[0].offer !== null, 'offer')
     }, []],
     ['after the machine was created', async (f, r) => {
@@ -235,7 +247,7 @@ describe('a crash of the app: another start on the same folders', () => {
     const [o] = await open(g)
     expect(o).toMatchObject({ id: r.id, label: r.label, state: 'alive', machines: [{ id: 555, dph: 0.6 }], canDestroy: true, canDismiss: false })
     expect(o.text).toMatch(/still lists instance 555.*costs money/)
-    expect(g.awake).toEqual([true])
+    expect(g.awake).toEqual([]) // an old open record keeps nobody awake
     expect(g.rentals).toHaveLength(0) // looked up only: nothing is destroyed by itself
     expect(called(g, 'rental-destroy')).toHaveLength(0)
   })
@@ -250,7 +262,6 @@ describe('a crash of the app: another start on the same folders', () => {
     // Gone only with a number to look up; without one an empty list proves nothing.
     if (known.length) {
       expect(await open(g)).toEqual([])
-      expect(g.awake).toEqual([true, false])
     } else {
       expect(await open(g)).toMatchObject([{ id: r.id, state: 'unknown' }])
       // what the engine wrote about its end gives the number after all
@@ -348,7 +359,7 @@ describe('quitting', () => {
   it('while the rental request is out: waits for its answer, then stops', async () => {
     const f = setup()
     const r = await startRun(f)
-    r.p.out(OFFER)
+    asks(r.p)
     await until(() => last(f).rental?.offer !== null, 'offer')
     const disposing = f.svc.dispose()
     await tick(20)
@@ -535,7 +546,7 @@ describe('after a run whose machine is not known to be gone', () => {
   it('a machine of an unclear request that turns up late is found', async () => {
     const f = setup({ over: { rentalRetryMs: [10, 10, 10] } })
     const r = await startRun(f)
-    r.p.out(OFFER)
+    asks(r.p)
     r.p.close(1)
     await ended(f)
     expect(await open(f)).toMatchObject([{ state: 'unknown' }])
@@ -634,31 +645,89 @@ describe('the buttons of the page', () => {
     const g = setup({ on: f })
     await expect(g.svc.dismissRental(r.id)).rejects.toThrow(/Check this rental first/)
     await g.svc.checkRentals()
+    const cost = f.history.get(r.id)!.rental!
+    g.clock = new Date(2026, 11, 21, 23, 30).getTime()
     expect((await g.svc.dismissRental(r.id)).open).toEqual([])
+    // its measurement (here a stored one) is settled with it: History and the page hear of it
+    const told = g.mjobs[g.mjobs.length - 1]
+    expect(told).toMatchObject({ id: r.id, rental: { destroyed: null, instanceId: 555, label: r.label, spentUsd: cost.spentUsd } })
+    expect(told.error).toMatch(/Rental closed by you: you checked the vast\.ai console yourself on 2026-12-21\.$/)
+    expect(told.error).not.toMatch(/not confirmed destroyed/i)
+    expect(told.error).toMatch(/^mqo/) // the run's own error stays
+    expect(g.history.get(r.id)).toEqual(told)
     expect(records(f)[0].state).toBe('dismissed')
-    expect(g.awake).toEqual([true, false])
     // asked again it stays closed while nothing new is known ...
-    expect(await g.svc.checkRental(r.id)).toMatchObject({ destroyed: false, instances: null })
+    expect(await g.svc.checkRental(r.id)).toMatchObject({ destroyed: null, instances: null })
+    expect(g.mjobs[g.mjobs.length - 1].rental?.destroyed).toBeNull()
     expect(records(f)[0].state).toBe('dismissed')
     // ... and comes back when its machine is there after all
     f.vast.machines = [{ id: 555, label: r.label }]
     expect(await g.svc.checkRental(r.id)).toMatchObject({ destroyed: false, instances: [555] })
     expect(await open(g)).toMatchObject([{ id: r.id, state: 'alive' }])
+    const back = g.mjobs[g.mjobs.length - 1]
+    expect(back.rental?.destroyed).toBe(false)
+    expect(back.error).toMatch(/not confirmed destroyed/i)
+    expect(back.error).not.toMatch(/closed by you/)
+  })
+
+  it('dismissing a rental of this session settles its measurement in the list too', async () => {
+    const f = setup()
+    const r = await startRun(f)
+    asks(r.p)
+    f.svc.cancelMeasure(r.id)
+    await until(() => r.p.stops === 1, 'stop')
+    r.p.close(130)
+    await ended(f)
+    await f.svc.dismissRental(r.id)
+    const job = f.svc.measureJobs().find((j) => j.id === r.id)!
+    expect(job).toMatchObject({ status: 'cancelled', rental: { destroyed: null } })
+    expect(job.error).toMatch(/^Rental closed by you:/)
+    expect(last(f)).toEqual(job)
   })
 })
 
 describe('keeping Windows awake', () => {
-  it('from before the engine starts until no rental is open', async () => {
+  // Old: as long as any record was open.
+  it('from before the engine starts until the machine is gone', async () => {
     const f = setup()
     const r = await startRun(f)
     expect(f.awake).toEqual([true])
     await rented(f, r)
+    destroyed(f, r, 0)
+    await ended(f)
+    await until(() => f.awake.length === 2, 'sleep')
+    expect(f.awake).toEqual([true, false])
+  })
+
+  it('during the looks after the run, and no longer: not for a machine that stays or a record that stays unknown', async () => {
+    const f = setup({ over: { rentalRetryMs: [60, 60] } })
+    const r = await startRun(f)
+    await rented(f, r)
     r.p.close(2)
     await ended(f)
-    expect(f.awake).toEqual([true]) // its machine is still there
-    f.vast.machines = []
+    await tick(20)
+    expect(f.awake).toEqual([true]) // still looking
+    await until(() => f.awake.length === 2, 'the last look')
+    expect(called(f, 'rental-check')).toHaveLength(3)
+    expect(f.awake).toEqual([true, false])
+    expect(await open(f)).toMatchObject([{ state: 'alive' }])
     await f.svc.checkRentals()
     expect(f.awake).toEqual([true, false])
+  })
+
+  it('ends at once when the rental is closed between two looks, and when nothing was rented', async () => {
+    const f = setup({ over: { rentalRetryMs: [60_000] } })
+    const r = await startRun(f)
+    await rented(f, r)
+    r.p.close(2)
+    await ended(f)
+    await f.svc.destroyRental(r.id, 555)
+    expect(f.awake).toEqual([true, false])
+    const q = await startRun(f)
+    q.p.close(130)
+    await ended(f)
+    await until(() => f.awake.length === 4, 'sleep')
+    expect(f.awake).toEqual([true, false, true, false])
   })
 })
 

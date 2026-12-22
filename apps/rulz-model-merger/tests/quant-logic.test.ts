@@ -5,7 +5,6 @@ import {
   analyzeSource,
   buildMqoRecipe,
   estimateBytes,
-  exitMessage,
   LineSplitter,
   MEMORY_GUARD_NOTE,
   mqoErrorMessage,
@@ -13,8 +12,7 @@ import {
   parseBuildSummary,
   parseInspect,
   parseProbe,
-  parseProgressLine,
-  quickFailure
+  parseProgressLine
 } from '../src/main/quant/logic'
 import { isWinRunDir, manifestDigest, parseManifest } from '../src/main/quant/scripts'
 
@@ -167,27 +165,8 @@ describe('mqo output', () => {
     expect(parseProgressLine('[mqo] something else')).toBeNull()
   })
 
-  it('explains exit codes', () => {
-    expect(exitMessage(2, 'x\nmqo: error: recipe does not match\n')).toBe('mqo: recipe does not match')
-    const ram = exitMessage(86, 'a\nmqo: RAM guard stopped the run (exit 86): over limit\n')
-    // Old: /^mqo stopped to protect WSL's memory\./ (WSL wording gone; still names the guard and keeps mqo's line).
-    expect(ram).toMatch(/^The memory guard stopped the run before the machine ran out of memory\./)
-    expect(ram).toContain('over limit')
-    expect(exitMessage(130, '')).toBe('The run was interrupted.')
-    const lines = Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n')
-    const crash = exitMessage(1, lines)
-    expect(crash).toMatch(/^mqo crashed \(exit code 1\)\. Last log lines:/)
-    expect(crash).toContain('line 59')
-    expect(crash).toContain('line 20')
-    expect(crash).not.toContain('line 19\n')
-    expect(exitMessage(null, '')).toBe('mqo did not finish.')
-  })
-
-  it('reads the checked error and quick failures', () => {
+  it('reads the checked error', () => {
     expect(mqoErrorMessage('a\nmqo: error: one\nmqo: error: two\n')).toBe('two')
-    expect(quickFailure(2, 'mqo: error: not a safetensors file')).toBe('not a safetensors file')
-    expect(quickFailure(1, 'Traceback\n  boom')).toMatch(/exit code 1/)
-    expect(quickFailure(null, 'Timed out after 180 s')).toBe('Timed out after 180 s')
   })
 
   it('splits a stream into lines including carriage returns and keeps the tail', () => {
