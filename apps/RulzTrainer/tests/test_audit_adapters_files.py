@@ -75,6 +75,30 @@ def test_a_lora_file_without_alpha_loads_at_scale_1(tmp_path, keys):
         assert torch.allclose(m.delta_weight(), want[n], atol=1e-5)
 
 
+@pytest.mark.parametrize("kind", ["loha", "glora"])
+def test_a_lycoris_file_without_alpha_loads_at_scale_1(tmp_path, kind):
+    torch.manual_seed(0)
+    base = Net().state_dict()
+    change = []
+    for alpha in (4, 2):  # the file is made at scale 1 (alpha 4 at rank 4), read into layers at scale 0.5
+        net = Net()
+        net.load_state_dict(base)
+        inj = L.inject_lora(net, 4, alpha, [], names=NAMES, kind=kind)
+        path = tmp_path / "x.safetensors"
+        if alpha == 4:
+            for m in inj.values():
+                for p in m.adapter_params().values():
+                    nn.init.normal_(p)
+            L.save_lora(inj, path, dtype=torch.float32)
+            save_file({k: v for k, v in load_file(str(path)).items() if not k.endswith(".alpha")}, str(path))
+        else:
+            assert L.load_lora_weights(inj, path) == 2
+        x = torch.eye(16)
+        change.append([inj[n](x).detach() for n in NAMES])
+    for want, got in zip(*change):
+        assert torch.allclose(got, want, atol=1e-4)
+
+
 def test_a_lokr_file_with_a_decomposed_factor_is_refused_by_name(tmp_path):
     inj = L.inject_lora(Net(), 4, 4, [], names=NAMES, kind="lokr", factor=4)
     path = tmp_path / "k.safetensors"
