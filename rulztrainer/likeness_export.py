@@ -92,6 +92,16 @@ def _reference_levels(probes: list[dict], cfg, face: str = "face") -> dict:
     return out
 
 
+def _sheet_name(wb, name: str) -> str:
+    """The name cut to Excel's 31 characters, numbered when a sheet has it already (names differ in more than case):
+    openpyxl would number it past the 31, which Excel reports as a damaged file."""
+    taken, out, n = {t.lower() for t in wb.sheetnames}, name[:31], 1
+    while out.lower() in taken:
+        n += 1
+        out = f"{name[:31 - len(str(n)) - 1]} {n}"
+    return out
+
+
 def build_workbook(job_dir: Path):
     """The workbook for a job folder (openpyxl Workbook). Raises FileNotFoundError without probes."""
     job_dir = Path(job_dir)
@@ -172,8 +182,8 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
             sa.cell(r, 2 + g).number_format = "0.0"
 
         suffix = f" {label}" if label else ""
-        raw = wb.create_sheet(f"Raw probe scores{suffix}"[:31])
-        ws = wb.create_sheet(f"Updated scores{suffix}"[:31])
+        raw = wb.create_sheet(_sheet_name(wb, f"Raw probe scores{suffix}"))
+        ws = wb.create_sheet(_sheet_name(wb, f"Updated scores{suffix}"))
         score_sheets.append(ws)
         raw_sheets.append(raw)
         rname = raw.title.replace("'", "''")

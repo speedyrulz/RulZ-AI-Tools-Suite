@@ -102,3 +102,14 @@ def test_the_spreadsheet_judges_by_the_face_the_run_judged_by(tmp_path):
 def test_a_gold_face_that_is_only_logged_leaves_arcface_in_the_sheet(tmp_path):
     job, _ = _run(tmp_path, [(20.0, 50.0, 15.0), (60.0, 60.0, 30.0)], face_gold_select=False)
     assert [X.build_workbook(job)["Raw probe scores"].cell(r, 2).value for r in (2, 3)] == [20.0, 60.0]
+
+
+@pytest.mark.parametrize("names", [["learning-rate-1e-4", "learning-rate-2e-4", "learning-rate-3e-4"], ["Lora", "lora"]])
+def test_race_sheet_names_stay_apart_within_excels_31_characters(names):
+    rows = [{"step": s, "face": 20.0 + i, "body": 50.0, "racer": n} for i, n in enumerate(names) for s in (0, 10)]
+    wb = X.build_workbook_from(rows, TrainConfig(), names)
+    titles = wb.sheetnames
+    assert len(titles) == 2 * len(names) + 1 == len({t.lower() for t in titles}) and max(map(len, titles)) <= 31
+    for i in range(len(names)):  # each configuration's scores read its own raw sheet
+        raw = re.match(r"='(.+)'!A2", wb.worksheets[i]["A5"].value)[1]
+        assert wb[raw]["B2"].value == 20.0 + i
