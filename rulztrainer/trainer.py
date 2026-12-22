@@ -3956,7 +3956,8 @@ class Trainer(RaceParallelMixin):
                 "lookahead_stage": self._la_state(optimizer),  # Keel's timestep stage, source and progress mark
             }, tmp)
         log.info("Saved training state %s", state_dir)
-        self.status.data["states"].append(str(state_dir))
+        if str(state_dir) not in self.status.data["states"]:  # (a run stopped at a step whose state was just saved)
+            self.status.data["states"].append(str(state_dir))
         if self.cfg.keep_states > 0:
             import shutil
 
