@@ -51,7 +51,7 @@ When the running app stops with an error, or prints one while it runs, **Fix thi
 
 - One check can have up to 20 steps. The agent names buttons and fields by the labels the report lists.
 - The report says what each step did, stops at the first step that fails (a hidden, disabled or covered button), lists errors after each step, and shows which text appeared or went away.
-- Pop-ups (`alert`, `confirm`, `prompt`) are answered without showing anything. Links and windows that would leave the app are reported, not followed.
+- Pop-ups (`alert`, `confirm`, `prompt`) are answered without showing anything, and since 0.34.0 so are printing and file pickers: the report says they were opened. Links and windows that would leave the app are reported, not followed.
 - A page may send data only to its own server or other servers on this computer. Requests that send data to the internet (fetch, forms, beacons, WebSockets) are blocked. Pictures, styles and scripts from the web still load.
 - A whole check, steps included, takes at most 60 seconds.
 - At the **careful** level the agent asks before clicking and typing in the page (see [Approvals and Safety](Coding-Agent-Approvals-and-Safety#saved-checks)). Afterwards the task's changed files are checked again, because a local server may save what a click sends it.

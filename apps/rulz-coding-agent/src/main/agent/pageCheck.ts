@@ -65,9 +65,9 @@ export interface PageStepResult {
   notes?: string[]
 }
 
-/** A pop-up (alert, confirm, prompt, or a "Leave site?" question) the page opened; it was answered without showing anything. */
+/** A pop-up (alert, confirm, prompt, a "Leave site?" question, a print or a file dialog) the page opened; it was answered without showing anything. */
 export interface PagePopup {
-  kind: 'alert' | 'confirm' | 'prompt' | 'leave'
+  kind: 'alert' | 'confirm' | 'prompt' | 'leave' | 'print' | 'file'
   message: string
   /** What it was answered (confirm: OK; prompt: its default text or nothing). */
   answer?: string
@@ -111,6 +111,33 @@ export interface PageReport {
 
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i
 
+/** Most places where a "?" or "#" in a page's path is tried as the end of the file's name. */
+const MAX_PATH_CUTS = 20
+
+/**
+ * The file part of a page the model gave as a path (or file: address), and its "?query" and "#route" (`tail`, or '').
+ * "#" is allowed in file and folder names ("C# shop"), and a route has slashes of its own ("index.html#/cart"), so the
+ * longest part that is a file in the project is the file. When none is, `path` is only the name to say so about.
+ * Checks nothing for the caller: `path` must still go through resolveInProject.
+ */
+export async function splitPagePath(root: string, raw: string): Promise<{ path: string; tail: string }> {
+  if (/^file:/i.test(raw)) {
+    const url = new URL(raw)
+    return { path: fileURLToPath(url), tail: url.search + url.hash }
+  }
+  const cuts = [...raw.matchAll(/[?#]/g)].map((m) => m.index).filter((i) => i > 0)
+  const ends = [raw.length, ...cuts.slice(0, MAX_PATH_CUTS).reverse()]
+  if (ends.length === 1) return { path: raw, tail: '' }
+  for (const end of ends) {
+    // A part outside the project is refused by its path alone, before the file system is asked about it.
+    const found = await resolveInProject(root, raw.slice(0, end)).catch(() => null)
+    const st = found && (await fs.stat(found.abs).catch(() => null))
+    if (st?.isFile()) return { path: raw.slice(0, end), tail: raw.slice(end) }
+  }
+  const end = ends.find((e) => /\.html?$/i.test(raw.slice(0, e))) ?? ends[ends.length - 1]
+  return { path: raw.slice(0, end), tail: raw.slice(end) }
+}
+
 /** Works out which page to open: a local web address, or an HTML file in the project. */
 export async function pageTarget(root: string, input: unknown): Promise<PageTarget> {
   const raw = typeof input === 'string' ? input.trim().replace(/^["']|["']$/g, '') : ''
@@ -128,11 +155,11 @@ export async function pageTarget(root: string, input: unknown): Promise<PageTarg
     if (url.hostname === '0.0.0.0') url.hostname = 'localhost'
     return { url: url.href, allowedPrefix: `${url.origin}/` }
   }
-  const path = /^file:/i.test(raw) ? fileURLToPath(raw) : raw.replace(/[?#].*$/, '')
+  const { path, tail } = await splitPagePath(root, raw)
   const target = await resolveInProject(root, path)
   const st = await fs.stat(target.abs).catch(() => null)
   if (!st?.isFile()) throw new Error(`"${target.rel || raw}" is not a file in the project. Give an HTML file like "index.html", or a local address like "http://localhost:5173".`)
-  return { url: pathToFileURL(target.abs).href, allowedPrefix: pathToFileURL(root).href.replace(/\/?$/, '/') }
+  return { url: new URL(pathToFileURL(target.abs).href + tail).href, allowedPrefix: pathToFileURL(root).href.replace(/\/?$/, '/') }
 }
 
 /**
@@ -207,7 +234,7 @@ export async function practicePageRefusal(root: string, input: unknown): Promise
   }
   const outside = `"${raw}" is not a file inside this folder.`
   try {
-    const path = /^file:/i.test(raw) ? localFilePath(raw) : raw.replace(/[?#].*$/, '')
+    const path = /^file:/i.test(raw) ? localFilePath(raw) : (await splitPagePath(root, raw)).path
     // By path first (no file system call for a network path or a plain outside path), then by real paths.
     if (!path || !(await insideFolder(root, isAbsolute(path) ? path : resolve(root, path)))) return outside
     const target = await resolveInProject(root, path)
@@ -270,6 +297,8 @@ function blockedLine(b: PageBlocked): string {
 
 function popupLine(p: PagePopup): string {
   if (p.kind === 'leave') return 'a "Leave site?" question (beforeunload) was answered Leave without showing it'
+  if (p.kind === 'print') return 'the page asked to print (window.print): the print dialog was not shown and nothing was printed'
+  if (p.kind === 'file') return 'the page opened a file dialog: it was not shown and no file was chosen'
   const answer = p.kind === 'alert' ? '' : p.kind === 'confirm' ? ' (answered OK)' : ` (answered ${p.answer ? quote(p.answer) : 'with nothing'})`
   return `pop-up message (${p.kind}): ${quote(p.message, 200)}${answer}`
 }
@@ -517,6 +546,8 @@ export interface PageCandidate {
   names: string[]
   /** Text next to it (its row), to tell several with the same label apart. */
   near: string
+  /** The texts `near "text"` is compared with, one after the other, until one picks something (missing: only `near`). */
+  nearby?: string[]
   visible: boolean
 }
 
@@ -602,7 +633,9 @@ function byLabel(text: string, found: PageCollected, nth?: number, near?: string
     let pick = vis
     if (near) {
       const n = near.toLowerCase()
-      pick = vis.filter((x) => x.c.near.toLowerCase().includes(n))
+      const texts = (c: PageCandidate): string[] => c.nearby ?? [c.near]
+      pick = []
+      for (let i = 0; !pick.length && vis.some((x) => i < texts(x.c).length); i++) pick = vis.filter((x) => (texts(x.c)[i] ?? '').toLowerCase().includes(n))
       if (!pick.length) return { error: `None of the ${vis.length} "${label}" is near "${near}".\n${list(vis)}\n${how}` }
     }
     if (pick.length === 1) return { source: 'control', index: pick[0].index, what: named(pick[0].c) }
@@ -626,7 +659,8 @@ export const PAGE_COLLECT_SCRIPT = `(target) => {
     if (el.innerText) out.push(squash(el.innerText))
     return [...new Set(out.filter(Boolean))]
   }
-  const near = (el, own) => {
+  // The nearest text around the control, whatever it is. A saved check may name it, so it is still compared first.
+  const nearest = (el, own) => {
     let p = el.parentElement
     for (let i = 0; p && i < 6; i++, p = p.parentElement) {
       const t = squash(p.innerText)
@@ -635,17 +669,72 @@ export const PAGE_COLLECT_SCRIPT = `(target) => {
     }
     return ''
   }
-  const describe = (el) => { const shown = label(el); return { kind: kind(el), shown, names: names(el), near: near(el, shown), visible: visible(el) } }
-  const els = [...document.querySelectorAll('button, a[href], input, select, textarea, [role=button]')].filter((el) => !(el.tagName === 'INPUT' && el.type === 'hidden')).slice(0, 300)
+  const CONTROLS = 'button, a[href], input, select, textarea, [role=button]'
+  /** Pieces of the page textOf may still look at: a huge page must not use up the step's time (what is left is found by nearest). */
+  let budget = 100000
+  /** The start of the text shown in p, without the parts \`skip\` says yes to. */
+  const textOf = (p, skip) => {
+    let out = ''
+    let gap = false
+    let last = null
+    const walk = document.createTreeWalker(p, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (n) => {
+      if (n.nodeType === 1 && skip(n)) { gap = true; return NodeFilter.FILTER_REJECT }
+      return NodeFilter.FILTER_ACCEPT
+    })
+    for (let n = walk.nextNode(); n && out.length < 200 && budget-- > 0; n = walk.nextNode()) {
+      if (n.nodeType === 1) { if (n.tagName === 'BR') gap = true; continue }
+      let box = n.parentElement
+      if (!n.data.trim()) { if (n.data) gap = true; continue }
+      if (!box.getClientRects().length || getComputedStyle(box).visibility === 'hidden') continue
+      // Words of two cells or lines are kept apart; a word with a bold part stays whole.
+      while (box !== p && getComputedStyle(box).display === 'inline') box = box.parentElement
+      out += (gap || box !== last ? ' ' : '') + n.data
+      gap = false
+      last = box
+    }
+    return squash(out).slice(0, 80)
+  }
+  /**
+   * The text of the control's row: the parts around it that hold no other control with the same label. Other buttons
+   * and links in it (Edit beside Delete) tell nothing, so they count only when the row has no other text.
+   */
+  const near = (el, same) => {
+    const control = (n) => n === el || n.matches(CONTROLS)
+    let withControls = ''
+    let p = el.parentElement
+    for (let i = 0; p && i < 6 && !same.some((o) => o !== el && p.contains(o)); i++, p = p.parentElement) {
+      const text = textOf(p, control)
+      if (text) return text
+      withControls = textOf(p, (n) => n === el) || withControls
+    }
+    if (withControls) return withControls
+    for (let i = 0, q = el.parentElement; q && i < 6; i++, q = q.parentElement) {
+      const text = textOf(q, control)
+      if (text) return text
+    }
+    return ''
+  }
+  const describeAll = (list) => {
+    const labels = list.map(label)
+    const seen = list.map(visible)
+    const groups = new Map()
+    list.forEach((el, i) => { const k = labels[i].toLowerCase(); if (seen[i]) groups.set(k, [...(groups.get(k) || []), el]) })
+    return list.map((el, i) => {
+      const old = nearest(el, labels[i])
+      const row = near(el, groups.get(labels[i].toLowerCase()) || []) || old
+      return { kind: kind(el), shown: labels[i], names: names(el), near: row, nearby: [old, row], visible: seen[i] }
+    })
+  }
+  const els = [...document.querySelectorAll(CONTROLS)].filter((el) => !(el.tagName === 'INPUT' && el.type === 'hidden')).slice(0, 300)
   window.__rulzControls = els
   window.__rulzCss = []
   let css = { valid: false, items: [] }
   try {
     const hits = [...document.querySelectorAll(target)].slice(0, 50)
     window.__rulzCss = hits
-    css = { valid: true, items: hits.map(describe) }
+    css = { valid: true, items: describeAll(hits) }
   } catch (e) {}
-  return { controls: els.map(describe), css }
+  return { controls: describeAll(els), css }
 }`
 
 /**
@@ -670,17 +759,33 @@ export const PAGE_ACT_SCRIPT = `(req) => {
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value)
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }))
   }
+  /** Whether pressing the topmost element reaches el: it is el, something in it, or its label (but not a link in the label). */
+  const reaches = (top, el) => {
+    if (top === el || el.contains(top)) return true
+    const label = top.closest('label')
+    return !!label && label.control === el && top.closest('label, a[href], button, input, select, textarea') === label
+  }
+  /** Where the last control unusable() said yes to can be pressed. */
+  let spot = null
   /** Why a person couldn't use the control (hidden, disabled, covered, out of reach), or '' when they could. */
   const unusable = (el) => {
-    el.scrollIntoView({ block: 'center', inline: 'center' })
+    // At once: a page with "scroll-behavior: smooth" would still be on its way there.
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
     const r = el.getBoundingClientRect()
     const st = getComputedStyle(el)
     if (!(r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none')) return 'it is not visible on the page'
     if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('fieldset:disabled'))) return 'it is disabled (greyed out), so it can\\'t be used yet'
+    // Its middle, or that of one of its pieces: the middle of a link that wraps over two lines can be beside it.
+    for (const b of [r, ...el.getClientRects()]) {
+      if (!(b.width > 0 && b.height > 0)) continue
+      const x = b.left + b.width / 2
+      const y = b.top + b.height / 2
+      const at = document.elementFromPoint(x, y)
+      if (at && reaches(at, el)) { spot = { x, y }; return '' }
+    }
     const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
     if (!top) return 'its middle is outside the page\\'s window even after scrolling, so a person could not reach it'
-    if (top !== el && !el.contains(top) && !(top.tagName === 'LABEL' && top.control === el)) return 'it is covered by ' + short(top) + ', so a person could not click it'
-    return ''
+    return 'it is covered by ' + short(top) + ', so a person could not click it'
   }
   let el = null
   if (req.source === 'focus') {
@@ -696,8 +801,7 @@ export const PAGE_ACT_SCRIPT = `(req) => {
   }
   const notes = []
   if (a.do === 'click') {
-    const r = el.getBoundingClientRect()
-    const at = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }
+    const at = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: spot.x, clientY: spot.y }
     el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ pointerType: 'mouse', isPrimary: true }, at)))
     el.dispatchEvent(new MouseEvent('mousedown', at))
     if (typeof el.focus === 'function') el.focus({ preventScroll: true })
@@ -751,18 +855,22 @@ export const PAGE_ACT_SCRIPT = `(req) => {
     const t = el || document.body
     const ev = (type) => new KeyboardEvent(type, { key: k[0], code: k[1], keyCode: k[2], which: k[2], charCode: type === 'keypress' ? k[2] : 0, bubbles: true, cancelable: true, composed: true, view: window })
     const go = t.dispatchEvent(ev('keydown'))
-    if (go && (a.text === 'Enter' || a.text === 'Space')) t.dispatchEvent(ev('keypress'))
+    // A page can also refuse the key in keypress. As in a browser, that stops typing, sending a form and Enter on a
+    // button; a link follows Enter from keydown, and Space presses a button from keyup, so those still happen.
+    const typed = go && (a.text === 'Enter' || a.text === 'Space') ? t.dispatchEvent(ev('keypress')) : go
     if (go) {
       const clickable = t.tagName === 'BUTTON' || (t.tagName === 'A' && t.hasAttribute('href')) || (t.getAttribute && t.getAttribute('role') === 'button') || (t.tagName === 'INPUT' && ['button', 'submit', 'reset', 'checkbox', 'radio', 'image'].includes(t.type))
       if (a.text === 'Enter') {
-        if (t.tagName === 'INPUT' && textField(t) && t.form) {
+        if (!typed && t.tagName !== 'A') {
+          // refused by the page
+        } else if (t.tagName === 'INPUT' && textField(t) && t.form) {
           // What a browser does: press the form's first submit button, or submit it when there is none.
           const btn = [...t.form.elements].find((e) => (e.tagName === 'BUTTON' && e.type === 'submit') || (e.tagName === 'INPUT' && (e.type === 'submit' || e.type === 'image')))
           if (btn) { if (!btn.disabled) btn.click() } else t.form.requestSubmit()
         } else if (clickable && !(t.tagName === 'INPUT' && (t.type === 'checkbox' || t.type === 'radio'))) t.click()
       } else if (a.text === 'Space') {
         if (clickable && t.tagName !== 'A') t.click()
-        else if (textField(t)) setValue(t, t.value + ' ')
+        else if (typed && textField(t) && !t.readOnly) setValue(t, t.value + ' ')
       } else if (a.text === 'Tab') {
         const all = [...document.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')].filter((e) => !e.disabled && e.tabIndex >= 0 && e.getBoundingClientRect().width > 0)
         const next = all[(all.indexOf(t) + 1) % Math.max(all.length, 1)]
@@ -785,8 +893,9 @@ export const PAGE_ACT_SCRIPT = `(req) => {
 /**
  * Runs in every frame before the page's own scripts. Replaces alert, confirm and prompt so they don't
  * block the hidden window (the window also answers real ones through the DevTools protocol, which
- * covers anything this misses); refuses service workers (they would outlive the check) and WebRTC
- * connections (they reach the internet past the request filter). Each event is logged to the console
+ * covers anything this misses), and print and the file pickers, whose system dialogs would show on the
+ * owner's screen (the window catches the dialog of a file field itself); refuses service workers (they
+ * would outlive the check) and WebRTC connections (they reach the internet past the request filter). Each event is logged to the console
  * with `token` in front, so the window can report it. confirm answers OK; prompt its default text.
  * Frames the page makes itself (about:blank) get the same: the protocol runs it in every new frame,
  * and as a backup it is applied when such a frame is added or the page reaches into it.
@@ -800,9 +909,18 @@ export function popupScript(token: string): string {
     try {
       if (!w || w.__rulzPopups) return
       fix(w, '__rulzPopups', true)
-      fix(w, 'alert', function alert(message) { tell('alert', message) })
-      fix(w, 'confirm', function confirm(message) { tell('confirm', message, 'OK'); return true })
-      fix(w, 'prompt', function prompt(message, value) { const answer = value === undefined || value === null ? '' : String(value); tell('prompt', message, answer); return answer })
+      // Plain assignments: a page may have a \`function confirm\`, \`const prompt\` or \`function print\` of its own, which a
+      // fixed one would break. The browser's own are out of reach once replaced, also after a delete.
+      w.alert = function alert(message) { tell('alert', message) }
+      w.confirm = function confirm(message) { tell('confirm', message, 'OK'); return true }
+      w.prompt = function prompt(message, value) { const answer = value === undefined || value === null ? '' : String(value); tell('prompt', message, answer); return answer }
+      // The events a page may wait for around printing are still sent.
+      const printed = () => { tell('print', ''); for (const type of ['beforeprint', 'afterprint']) w.dispatchEvent(new w.Event(type)) }
+      w.print = function print() { printed() }
+      const exec = w.Document.prototype.execCommand
+      w.Document.prototype.execCommand = function execCommand(name) { if (String(name).toLowerCase() !== 'print') return exec.apply(this, arguments); printed(); return true }
+      // As if the person closed the dialog without choosing.
+      for (const name of ['showOpenFilePicker', 'showSaveFilePicker', 'showDirectoryPicker']) if (name in w) w[name] = function () { tell('file', ''); return Promise.reject(new w.DOMException('The user aborted a request.', 'AbortError')) }
       const refuse = function RTCPeerConnection() { tell('webrtc', 'RTCPeerConnection'); throw new w.DOMException('check_page does not allow WebRTC connections', 'NotAllowedError') }
       for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) if (name in w) fix(w, name, refuse)
       if (w.ServiceWorkerContainer) fix(w.ServiceWorkerContainer.prototype, 'register', function register(url) { tell('serviceworker', String(url)); return Promise.reject(new w.DOMException('check_page does not allow service workers', 'SecurityError')) })

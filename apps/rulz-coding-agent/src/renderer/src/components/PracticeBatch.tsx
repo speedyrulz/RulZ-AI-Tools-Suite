@@ -243,7 +243,9 @@ function BatchBox({
   const [starting, setStarting] = useState(false)
   /** The yes to send a run to a rented computer: asked for every run, never remembered. */
   const [rentalYes, setRentalYes] = useState(false)
-  useEffect(() => setRentalYes(false), [modelId])
+  // This box stays while a run goes, so the yes given for that run must not still be on for the next one.
+  const activeId = active?.id
+  useEffect(() => setRentalYes(false), [modelId, activeId])
   // A tile click picks the family for the run too.
   useEffect(() => setOptions((o) => ({ ...o, family })), [family])
   const patch = (p: Partial<BatchOptions>): void => {

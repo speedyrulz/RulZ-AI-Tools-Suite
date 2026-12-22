@@ -9,6 +9,7 @@ import { Button, IconButton, Input } from './ui'
 /** Output of "Run my app", or help when the app doesn't know how to run the project. */
 export function RunPanel() {
   const run = useWorkspace((s) => s.run)
+  const runStarts = useWorkspace((s) => s.runStarts)
   const running = useWorkspace((s) => s.running)
   const stopRun = useWorkspace((s) => s.stopRun)
   const askHowToRun = useWorkspace((s) => s.askHowToRun)
@@ -23,7 +24,7 @@ export function RunPanel() {
 
   useEffect(() => {
     if (run?.running || run?.opened || run?.unknown) setHidden(false)
-  }, [run?.running, run?.opened, run?.unknown])
+  }, [run?.running, run?.opened, run?.unknown, runStarts])
   useLayoutEffect(() => {
     if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight
   }, [run?.output])

@@ -34,6 +34,8 @@ interface WorkspaceState {
   memory: string
   context: ContextUsage | null
   run: RunState | null
+  /** Counts the presses of "Run my app": each one shows the Run panel again, also when the result is the same as before. */
+  runStarts: number
   /** Task whose steps and files the side panel shows; null = the latest. */
   selectedTaskId: string | null
 
@@ -296,6 +298,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     memory: '',
     context: null,
     run: null,
+    runStarts: 0,
     selectedTaskId: null,
 
     open: async (path) => {
@@ -431,6 +434,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         set({ run: await invoke('run:start', project.path) })
       } catch (e) {
         toast.error(errorMessage(e))
+      } finally {
+        // Also after a refused start: its message tells the owner to type the right command in the panel.
+        set((s) => ({ runStarts: s.runStarts + 1 }))
       }
     },
 
