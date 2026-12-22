@@ -91,7 +91,7 @@ export function commandEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proces
 }
 
 /**
- * PowerShell arguments for a command, passed base64-encoded so no quoting can break it.
+ * PowerShell arguments for a command, its text base64-encoded so no quoting can break it.
  * `waitForStarted` keeps PowerShell running until the programs it started have closed: PowerShell
  * doesn't wait for programs with a window (a packaged .exe, Start-Process), so without it "Stop"
  * would find PowerShell already gone and leave the window open.
@@ -116,8 +116,11 @@ export function powershellArgs(command: string, opts: { waitForStarted?: boolean
     'if ($__code) { exit $__code }',
     'if (-not $__ok) { exit 1 }'
   ].join('\n')
-  // `-OutputFormat Text`: with -EncodedCommand, PowerShell otherwise writes its errors as XML (CLIXML).
-  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-OutputFormat', 'Text', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]
+  // Decoded and run by -Command, not given to -EncodedCommand: with that, Windows PowerShell 5.1 writes its
+  // errors as XML (CLIXML), whatever -OutputFormat says.
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const run = `. ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encoded}'))))`
+  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', run]
 }
 
 /** Kills a process and everything it started; resolves once it has exited (or after 5 s). */

@@ -47,9 +47,10 @@ describe('command output', () => {
 describe('PowerShell settings', () => {
   it('asks for errors as text, and pipes text without a byte-order mark', () => {
     const args = powershellArgs('x')
-    expect(args[args.indexOf('-OutputFormat') + 1]).toBe('Text')
-    expect(args.indexOf('-OutputFormat')).toBeLessThan(args.indexOf('-EncodedCommand'))
-    expect(Buffer.from(args[args.length - 1], 'base64').toString('utf16le')).toContain('$OutputEncoding = New-Object System.Text.UTF8Encoding $false')
+    // Windows PowerShell 5.1 writes errors as XML when it is given -EncodedCommand, also with -OutputFormat Text.
+    expect(args.join(' ')).not.toMatch(/-enc/i)
+    const text = /FromBase64String\('([^']+)'\)/.exec(args[args.length - 1])?.[1] ?? ''
+    expect(Buffer.from(text, 'base64').toString('utf16le')).toContain('$OutputEncoding = New-Object System.Text.UTF8Encoding $false')
   })
 })
 
@@ -59,6 +60,18 @@ describe.runIf(hasShell)('with a real PowerShell', { timeout: T }, () => {
     expect(r.exitCode).toBe(1)
     expect(r.output).toContain('nope-not-here')
     expect(r.output).not.toMatch(/CLIXML|<Objs|_x001B_|_x000A_/)
+  })
+
+  it.each([
+    ['exit 3', 3, ''],
+    ['node -e "process.exit(4)"', 4, ''],
+    ["Write-Output 'é \"x\" $5'; Get-Item nope-not-here; Write-Output fine", 0, 'é "x" $5'],
+    ['throw "went wrong"', 1, 'went wrong'],
+    ['if ($true) {', 1, "'}'"]
+  ])('keeps the exit code and the text of %s', async (command, code, text) => {
+    const r = await runCommand(command, { cwd, timeoutMs: T })
+    expect(r.exitCode, r.output).toBe(code)
+    expect(r.output).toContain(text)
   })
 
   it('pipes text to a program as it is', async () => {
