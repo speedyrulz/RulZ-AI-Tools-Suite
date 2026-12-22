@@ -66,6 +66,11 @@ photos only to the AI server you choose, and asks before sending any to another 
   up/down is less reliable than left/right). Standing and sitting are only decided when the person's ankles
   are in the photo, so head-and-shoulders and waist-up shots never get those; lying down and arms raised
   need only the upper body. Only people whose face was found are covered.
+  **No people** in the same panel shows only photos in which no face was found (photos still waiting to be
+  scanned don't show). **Leave out person…** hides every photo of the people you pick (as many as you like),
+  whatever else you search for: search `Dad` and leave out Mom for the photos of Dad without her. Click a
+  person's chip to bring their photos back. A photo where the person's face was not found, or was not matched
+  to them, still shows.
   When a word could mean two things, the order is: text in quotes, then a person's full name, then dates,
   then `favourites` and `album:`, then a person's whole word, then places, then AI tags and Look for searches,
   then part of a name. So someone named June is found by `june`, while `June 2019` means the year 2019 and

@@ -46,6 +46,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.2.0 | The **Filters** panel on the Photos page has a new **People** row. **No people** shows only photos without anyone in them. **Leave out person...** hides every photo of the people you pick, whatever else you search for. See [[Search and Filters|Image-Organizer-Search-and-Filters#people]]. |
 | 2.1.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to Image Preparer says so, and the Preparer adds the photos without coming in front of your work. |
 | 2.1.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
 | 2.0.1 | The export windows and **Copy to folder** open at once when the folder used last is on a network drive that doesn't answer, and pressing Export no longer freezes the app. While a folder is checked you can wait, choose another one or cancel. |

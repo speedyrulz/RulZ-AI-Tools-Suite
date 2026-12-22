@@ -5,17 +5,17 @@ import sqlite3
 from datetime import datetime, timedelta
 from datetime import time as dtime
 
-from PySide6.QtCore import QStringListModel, Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QSize, QStringListModel, Qt, QTimer
+from PySide6.QtGui import QFontMetrics, QGuiApplication, QIcon
 from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget
 
 from .. import attributes, places, rulz_sendto
 from .. import search as search_module
 from ..search import search
-from . import theme
+from . import dialogs, theme
 from .bgquery import BackgroundQuery
-from .common import (SelectionBar, button, label, media_count, menu_action, month_sections, open_default, photo_tile,
-                     plural, show_in_explorer)
+from .common import (SelectionBar, button, circle_pixmap, face_image, h_scroll, label, media_count, menu_action,
+                     month_sections, open_default, photo_tile, plural, show_in_explorer)
 from .onthisday import OnThisDayRow
 from .tilegrid import TileGrid
 
@@ -152,9 +152,38 @@ class PhotosPage(QWidget):
                 row.addWidget(clear)
             self.chips[title] = group
             fl.addLayout(row)
+        # No people at all, or people to leave out: a chip for each, and clicking it brings their photos back.
+        # The chips scroll sideways when there are many.
+        self._left_out: list[int] = []   # person ids, in the order they were picked
+        self._left_out_shown: list = []  # what the chips were made for
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        lb = label("People", "Muted")
+        lb.setFixedWidth(78)
+        row.addWidget(lb)
+        self.no_people = QPushButton("No people")
+        self.no_people.setObjectName("Chip")
+        self.no_people.setCheckable(True)
+        self.no_people.setCursor(Qt.PointingHandCursor)
+        self.no_people.setToolTip("Only photos in which no face was found")
+        self.no_people.clicked.connect(lambda: self.refresh())
+        row.addWidget(self.no_people)
+        self.leave_out_btn = button("Leave out person…", "add_person", tooltip="Hide every photo this person is in")
+        self.leave_out_btn.clicked.connect(self._pick_left_out)
+        row.addWidget(self.leave_out_btn)
+        host = QWidget()
+        self.left_out_row = QHBoxLayout(host)
+        self.left_out_row.setContentsMargins(0, 0, 0, 0)
+        self.left_out_row.setSpacing(6)
+        self.left_out_row.addStretch(1)
+        self.left_out_area = h_scroll(host, 46)
+        self.left_out_area.hide()
+        row.addWidget(self.left_out_area, 1)
+        row.addStretch(0)
+        fl.addLayout(row)
         hint = label("Filters apply to the people you search for (or anyone, if the search is empty). "
                      "All of these are estimated automatically and won't always be right. Pose needs the "
-                     "person's legs in the photo.",
+                     "person's legs in the photo. People are found by their faces, so someone seen from behind can be missed.",
                      "Muted", wrap=True)
         hint.setStyleSheet("font-size: 12px;")
         fl.addWidget(hint)
@@ -225,7 +254,47 @@ class PhotosPage(QWidget):
         for group in self.chips.values():
             for b in group:
                 b.setChecked(False)
+        self._left_out = []
+        self.no_people.setChecked(False)
         self.refresh()
+
+    def _pick_left_out(self):
+        pid = dialogs.pick_person(self, self.ctx.db, title="Leave out a person", exclude=set(self._left_out),
+                                  allow_new=False, hint="Photos with this person will not be shown.")
+        if pid is not None and pid not in self._left_out:
+            self._left_out.append(pid)
+            self.refresh()
+
+    def _bring_back(self, person_id: int):
+        self._left_out = [i for i in self._left_out if i != person_id]
+        self.refresh()
+
+    def _update_left_out(self):
+        """The chips of the people left out, made again only when something in them changed. Someone who is gone from
+        the library (merged into another person, or their group dissolved) is no longer left out."""
+        people = [p for p in (self.ctx.db.person(i) for i in self._left_out) if p is not None]
+        self._left_out = [p.id for p in people]
+        shown = [(p.id, p.display_name, p.cover_face_id) for p in people]
+        if shown == self._left_out_shown:
+            return
+        self._left_out_shown = shown
+        while self.left_out_row.count() > 1:
+            w = self.left_out_row.takeAt(0).widget()
+            w.hide()
+            w.deleteLater()  # not at once: this may run from the chip's own click
+        for pid, name, cover in shown:
+            b = QPushButton()
+            b.setObjectName("Chip")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(QIcon(circle_pixmap(face_image(cover), 20)))
+            b.setIconSize(QSize(20, 20))
+            short = QFontMetrics(b.font()).elidedText(name, Qt.ElideRight, 160)
+            b.setText(short.replace("&", "&&") + "  ✕")
+            b.setToolTip(f"Show photos with {name} again")
+            b.setAccessibleName(f"{name} is left out. Show their photos again")
+            b.clicked.connect(lambda _=False, i=pid: self._bring_back(i))
+            self.left_out_row.insertWidget(self.left_out_row.count() - 1, b)
+        self.left_out_area.setVisible(bool(shown))
 
     def _active_phrases(self) -> list[str]:
         return [b.property("phrase") for g in self.chips.values() for b in g if b.isChecked()]
@@ -238,9 +307,13 @@ class PhotosPage(QWidget):
         photos, tiles = self._photos_and_tiles()
         text = self.search.text().strip()
         phrases = self._active_phrases()
-        self.filter_btn.setText(f"Filters ({len(phrases)})" if phrases else "Filters")
+        self._update_left_out()
+        no_people = self.no_people.isChecked()
+        active = len(phrases) + len(self._left_out) + no_people
+        self.filter_btn.setText(f"Filters ({active})" if active else "Filters")
         try:
-            result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases], places_limit=places.WINDOW_LIMIT)
+            result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases], places_limit=places.WINDOW_LIMIT,
+                            leave_out=self._left_out, no_people=no_people)
         except places.NotReady:
             # A big library whose places are not worked out yet: the background work does it (not this thread), and
             # this search is made again when it is done.
@@ -261,8 +334,9 @@ class PhotosPage(QWidget):
         if wanted is not None:
             photos = [p for p in photos if p.id in wanted]
         # A new search starts at the top; the same search refreshed (AI results coming in) stays where it was.
-        same = (text, phrases) == getattr(self, "_shown_search", None)
-        self._shown_search = (text, phrases)
+        this_search = (text, phrases, list(self._left_out), no_people)
+        same = this_search == getattr(self, "_shown_search", None)
+        self._shown_search = this_search
         if wanted is None:
             if self._cache_all is None:
                 self._cache_all = month_sections(photos, tiles)
@@ -357,7 +431,8 @@ class PhotosPage(QWidget):
                               on_error=self._otd_failed)
 
     def _on_this_day_loaded(self, today, groups):
-        if self.search.text().strip() or self._active_phrases() or search_module.current_date() != today:
+        if self.search.text().strip() or self._active_phrases() or self._left_out \
+                or self.no_people.isChecked() or search_module.current_date() != today:
             self._otd_key = None
             return  # the page moved on while the photos were being read
         self._otd_groups = groups
