@@ -181,6 +181,21 @@ static class AppTests
 
     static void Mouse(Control c, int msg, int buttons, int x, int y) { SendMessage(c.Handle, msg, (IntPtr)buttons, (IntPtr)(y << 16 | x & 0xFFFF)); }
 
+    [DllImport("user32.dll")]
+    static extern bool GetKeyboardState(byte[] state);
+
+    [DllImport("user32.dll")]
+    static extern bool SetKeyboardState(byte[] state);
+
+    // What Control.MouseButtons says on this thread (WinForms asks for the button's state, not the message's).
+    static void LeftButton(bool down)
+    {
+        var state = new byte[256];
+        GetKeyboardState(state);
+        state[1] = (byte)(down ? 0x80 : 0);
+        SetKeyboardState(state);
+    }
+
     static List<string> Scan(string losers, params string[] paths)
     {
         var m = typeof(MainForm).GetMethod("CollectImages", Any);
@@ -307,23 +322,28 @@ static class AppTests
         Close(form);
     }
 
-    // The scaling WinForms does once at startup on a 150% screen: it scales every control by 1.5.
+    // The scaling WinForms does once at startup on a 150% screen: it scales every control by 1.5. It has been done by then
+    // (by 1, on this screen), and a control is scaled only once, so each is marked as not scaled yet.
     static void StartupScaling()
     {
-        string scaled = "";
-        Func<MainForm, string> sizes = f => ((Control)Get(f.CurrentLayout, "_rail")).Width + "," + ((Control)Get(f.CurrentLayout, "_pickBar")).Height + "," + f.Size;
+        Action<Control> notScaled = null;
+        notScaled = c =>
+        {
+            typeof(Control).GetProperty("RequiredScaling", Any).SetValue(c, BoundsSpecified.All, null);
+            foreach (Control child in c.Controls) notScaled(child);
+        };
+        Func<MainForm, Size> sizes = f => new Size(((Control)Get(f.CurrentLayout, "_rail")).Width, ((Control)Get(f.CurrentLayout, "_pickBar")).Height);
+        Size scaled = Size.Empty;
         var form = Open(f =>
         {
-            scaled = sizes(f);
+            notScaled(f);
             f.AutoScaleDimensions = new SizeF(64f, 64f);
-            scaled += " current " + f.CurrentAutoScaleDimensions;
             f.PerformAutoScale();
-            scaled += " -> " + sizes(f);
+            scaled = sizes(f);
         }, new string[0]);
-        Console.WriteLine("scaling: " + scaled + " shown " + sizes(form));
-        var layout = form.CurrentLayout;
-        int rail = ((Control)Get(layout, "_rail")).Width, bar = ((Control)Get(layout, "_pickBar")).Height;
-        Check(rail == NM.Px(72) && bar == NM.Px(90), "the rail and pick bar aren't scaled twice: " + rail + ", " + bar + " (want " + NM.Px(72) + ", " + NM.Px(90) + ")");
+        var want = new Size(NM.Px(72), NM.Px(90));
+        Check(scaled.Width > want.Width && scaled.Height > want.Height, "the form's own scaling makes them too big: " + scaled);
+        Check(sizes(form) == want, "the rail and pick bar aren't scaled twice: " + sizes(form) + ", want " + want);
         Close(form);
     }
 
@@ -354,6 +374,19 @@ static class AppTests
         SendMessage(slider.Handle, 0x100, (IntPtr)(int)Keys.Left, IntPtr.Zero);
         Pump(900);
         Check(Math.Abs(NM.Page - 0.9f) < 0.001f && Get(form.CurrentLayout, "_openPanel") != null, "an open panel stays open");
+
+        // Pressing another button commits the size; the window isn't rebuilt under the mouse before the button is let go.
+        slider = (NSlider)Get(form.CurrentLayout, "_pageSlider");
+        slider.Focus();
+        SendMessage(slider.Handle, 0x100, (IntPtr)(int)Keys.Right, IntPtr.Zero);
+        var layout = form.CurrentLayout;
+        LeftButton(true);
+        ((Control)Get(layout, "_settingsButton")).Focus();
+        Pump(200);
+        Check(form.CurrentLayout == layout, "no rebuild while a mouse button is down");
+        LeftButton(false);
+        Pump(200);
+        Check(form.CurrentLayout != layout && Math.Abs(NM.Page - 0.95f) < 0.001f, "the rebuild follows once it is up");
         Close(form);
     }
 
@@ -415,8 +448,10 @@ static class AppTests
         {
             var title = (Control)Get(d, "_title");
             Point before = d.Location;
+            LeftButton(true);
             Mouse(title, 0x201, 1, 10, 10);
             Mouse(title, 0x200, 1, 40, 25);
+            LeftButton(false);
             Check(d.Location == new Point(before.X + 30, before.Y + 15), "a dialog can be dragged by its title");
             Mouse(title, 0x202, 0, 10, 10);
         });
