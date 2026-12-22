@@ -102,8 +102,10 @@ class History:
         """Add a change. Returns True when the list of steps changed (not just the newest step's size)."""
         fresh = bool(self.redo)
         self.redo.clear()
-        if group is not None and self.undo and self.undo[-1]["group"] == group:
-            self.undo[-1]["changes"].append(change)
+        # not only the newest step: an edit made during a run must not split the run
+        step = next((s for s in reversed(self.undo) if s["group"] == group), None) if group is not None else None
+        if step is not None:
+            step["changes"].append(change)
             return self._trim() or fresh
         self.undo.append({"group": group, "label": group[1] if group else "edit", "changes": [change]})
         del self.undo[:-UNDO_STEPS]

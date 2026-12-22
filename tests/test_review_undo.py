@@ -68,12 +68,14 @@ def test_changes_of_one_group_are_one_step(tmp_path):
     assert m.undo() == ("find and replace", 2, 0)
     assert [it["caption"] for it in m.items] == ["a", "b", "c"]
     assert m.redo() == ("find and replace", 2, 0) and [it["caption"] for it in m.items] == ["x", "x", "c"]
-    # a job goes on writing after an edit made meanwhile: later changes are a step of their own
+    # a job goes on writing after an edit made meanwhile: the run stays one step (README), before that edit
     job = m.history.group("captioning")
     m.set_caption(0, "one", group=job)
     m.set_caption(2, "by hand")
     m.set_caption(1, "two", group=job)
-    assert [s["label"] for s in m.history.undo][-3:] == ["captioning", "edit", "captioning"]
+    assert [s["label"] for s in m.history.undo][-3:] == ["find and replace", "captioning", "edit"]
+    assert m.undo() == ("edit", 1, 0) and m.undo() == ("captioning", 2, 0)
+    assert [it["caption"] for it in m.items] == ["x", "x", "c"]
 
 
 def test_a_new_change_ends_redo(tmp_path):
