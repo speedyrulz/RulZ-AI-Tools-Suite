@@ -280,8 +280,9 @@ download and load time from the offer's speed, plus a seconds-per-image figure p
 - **Revise existing captions** (2.6.0, under the skip option; a switch in the new look): the model is shown each
   image's caption along with the image and corrects it. What is wrong for the image is changed; what is right stays
   in the same words, names and style words included. Use it when the old captions name things the model can't tell
-  apart by itself. The caption prefix, suffix and trigger word are taken off before it is handed over and put back
-  on the reply. An image with no caption yet is captioned from scratch, and *Caption All* then takes every image
+  apart by itself. The caption prefix and suffix are taken off before it is handed over and put back on the reply.
+  A trigger word in the prefix or suffix goes with them; any other stays in the caption, and the model is told to
+  keep it. An image with no caption yet is captioned from scratch, and *Caption All* then takes every image
   (Skip is off), except a caption file that couldn't be read. It works the same on vast.ai. Undo brings the old
   captions back.
 - Big folders are added in the background, so the window stays usable while they load. Images in subfolders
@@ -293,8 +294,8 @@ download and load time from the offer's speed, plus a seconds-per-image figure p
   kept and the log says so. A caption file that can't be read is shown in red, skipped by *Caption All* when
   "skip existing" is on, and never replaced by a caption you haven't seen.
 - Images you remove (or clear) during a run are skipped instead of captioned for nothing.
-- If `settings.json` or `prompts.json` is broken (not valid JSON, a value of the wrong type, an entry that
-  isn't a prompt), it is moved or copied aside as `settings.bad-<time>.json` / `prompts.bad-<time>.json` (so a
+- If `settings.json` or `prompts.json` is broken (not valid JSON, a value of the wrong type or a number far too large, an
+  entry that isn't a prompt), it is moved or copied aside as `settings.bad-<time>.json` / `prompts.bad-<time>.json` (so a
   hand edit gone wrong can be repaired) and the defaults, or the parts that were fine, are used. A file that
   can't be opened at all (another program has it locked) is left alone: the app doesn't save over it while it
   runs, and says so when you press OK in Settings or save a prompt.
