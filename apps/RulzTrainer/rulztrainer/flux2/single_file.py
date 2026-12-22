@@ -251,7 +251,7 @@ def load_text_encoder_file(path: str | Path, device: str = "auto", quant: str = 
     from ..fibo.loading import place_text_encoder
     from .loading import resolve_text_quant
 
-    fmt = resolve_text_quant(quant)
+    fmt = resolve_text_quant(quant, size)
     state = sf.read_state(path, torch.bfloat16)
     if not any(k.endswith("layers.0.self_attn.q_proj.weight") for k in state):
         raise ValueError(f"{Path(path).name} is not a Qwen3 text encoder")
