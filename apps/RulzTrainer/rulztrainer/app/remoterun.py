@@ -1093,6 +1093,24 @@ class Relay:
 
     # -- what the list and the topics show
 
+    def _settled(self, fl, records: list[dict]) -> list[dict]:
+        """`records` once the Fleet closed the runs on record as running whose instance is not in the Fleet any more,
+        or is marked gone (Fleet.settle_orphans: nothing looks at such a run, so it would stay "Running" with no way
+        to forget it).
+        The Fleet decides from its own state file; this only asks when a record looks like one, so a list read
+        normally writes nothing."""
+        if not hasattr(fl, "settle_orphans"):
+            return records
+        try:
+            known = {str(i) for i, inst in (self.fleet_state()[0].get("instances") or {}).items()
+                     if isinstance(inst, dict) and not inst.get("gone")}
+            if any(r.get("state") == "running" and str(r.get("instance")) not in known for r in records) \
+                    and fl.settle_orphans():
+                return [r for r in fl.runs() if isinstance(r, dict)]
+        except Exception:  # noqa: BLE001  (a state file that cannot be read: the records as they are)
+            pass
+        return records
+
     def overview(self) -> dict:
         """The Fleet's runs and instances for the Runs list and the `fleet` topic: {"records": [run records, newest
         first], "instances": {iid: {...}}, "looked"}; the run records are read again only when their files changed."""
@@ -1113,6 +1131,7 @@ class Relay:
                 records = [r for r in fl.runs() if isinstance(r, dict)] if hasattr(fl, "runs") else []
             except Exception:  # noqa: BLE001
                 records = []
+            records = self._settled(fl, records)
             with self._lock:
                 self._view = (sig, mono, records)
         st, snaps = self.fleet_state()
@@ -1293,17 +1312,38 @@ def _summary(rec: dict) -> dict:
 # the types the page's code expects of a status.json's keys; a key of another type from an instance is left out
 _STATUS_TYPES = {"samples": list, "saved": list, "states": list, "probes": list, "face_scores": list, "losses": list,
                  "grad_norms": list, "step_times": list, "race": dict, "peak_mem": dict, "stage": str, "error": str,
-                 "run_id": str, "step": (int, float), "total": (int, float), "done": bool}
+                 "run_id": str, "step": (int, float), "total": (int, float), "done": bool, "clock": dict,
+                 "clock_racers": dict, "clock_of": str, "lr_pools": dict}
 _ITEM_TYPES = {"samples": str, "saved": str, "states": str, "probes": dict, "face_scores": dict}
 
 
 # the status.json keys the page reads (web/src/runTypes.ts RunStatusData and runview's answers); others are left out
 _STATUS_KEYS = frozenset((
     "stage", "stage_since", "stage_frac", "resolution", "res_stage", "res_stages", "step", "total", "loss",
-    "avg_loss", "lr", "lr_working", "braked_share", "eta", "elapsed", "error", "done", "resume_notice",
+    "avg_loss", "lr", "lr_pools", "lr_working", "braked_share", "eta", "elapsed", "error", "done", "resume_notice",
     "likeness_notice", "merge_notice", "slowdown", "losses", "id_losses", "grad_norm", "grad_norms", "grad_clip", "step_times", "probes", "likeness", "race",
     "race_step", "run_id", "samples", "saved", "states", "face_scores", "region_watch", "loss_watch",
-    "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer"))
+    "near_duplicates", "second_gpu", "peak_mem", "peak_ram", "gpu_total_gb", "optimizer",
+    "clock", "clock_racers", "clock_of"))  # (the training time: the charts' Time axis)
+
+
+def _clock(v) -> dict | None:
+    """A clock of an instance's status read back as the trainer writes it (trainclock.Clock); None when it is not one."""
+    from ..trainclock import Clock
+
+    c = Clock.from_dict(v)
+    return c.to_dict() if c is not None else None
+
+
+def _lr_pools(v: dict) -> dict | None:
+    """The adapted rates of an instance's status (trainer.RateHistory) with rows of plain numbers, one per label; None
+    when there are none to draw."""
+    labels = [str(x)[:80] for x in v.get("labels")[:16]] if isinstance(v.get("labels"), list) else []
+    shares = [_num(x) for x in v.get("shares")] if isinstance(v.get("shares"), list) else []
+    rows = [[_num(x) for x in r] for r in (v.get("rows") if isinstance(v.get("rows"), list) else [])[-LIST_MAX:]
+            if isinstance(r, list) and len(r) == len(labels) + 1]
+    rows = [r for r in rows if None not in r]
+    return {"labels": labels, "shares": shares, "rows": rows} if labels and rows else None
 
 
 def _redact_strings(v, pathy: bool = False):
@@ -1333,6 +1373,12 @@ def clean(raw: dict | None, job: str) -> dict | None:
             continue
         if k in _ITEM_TYPES:
             v = [i for i in v if isinstance(i, _ITEM_TYPES[k])]
+        if k == "clock" and (v := _clock(v)) is None:
+            continue
+        if k == "lr_pools" and (v := _lr_pools(v)) is None:
+            continue
+        if k == "clock_racers":
+            v = {str(n): c for n, c in ((n, _clock(x)) for n, x in v.items()) if c is not None}
         if k == "probes":
             v = [{**p, "images": [i for i in p.get("images") if isinstance(i, str)]
                   if isinstance(p.get("images"), list) else []} for p in v]
@@ -1501,12 +1547,24 @@ def saved_answer(run: Run) -> dict:
         return out
     loras = relay.entry(key)["loras"] or []
     here = relay.cached_rels(key)
+    # the files are on the instance, so their headers are not read: the likeness of a step comes from the run's probe
+    # records, and the best file's step and score from the newest record (the trainer rewrites it at each new best)
+    from .runview import _round, _saved_probe_scores
+
+    st = relay.cleaned(key, str(rec.get("job") or "")) or {}
+    scores = _saved_probe_scores(st)
+    probes = [p for p in st.get("probes") or [] if isinstance(p, dict)]
+    last = probes[-1] if probes else {}
     for f in loras:
         c = ckptnames.parse(f["rel"], job=str(rec.get("job") or "") or None)  # (a job named x_switch1_y)
         kind = c.kind if c else "other"
+        step = c.step if c else None
+        likeness = scores.get(step) if step is not None and kind != "switch" else None
+        if kind == "best" and isinstance(last.get("best_step"), int) and not isinstance(last.get("best_step"), bool):
+            step, likeness = last["best_step"], _round(last.get("best"))
         out["groups"].append({"title": f["rel"], "files": [{
             "name": f["rel"], "url": _url(key, f["rel"]), "size": f["size"], "modified": f["mtime"],
-            "step": c.step if c else None, "kind": kind, "likeness": None,
+            "step": step, "kind": kind, "likeness": likeness, "likeness_of": None,
             "best": kind in ("best", "best_face", "best_body", "holdout_best"), "cached": f["rel"] in here}]})
     return out
 

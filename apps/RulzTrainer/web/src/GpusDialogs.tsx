@@ -6,7 +6,7 @@ import { ApiError } from './api'
 import { CheckBox, Dialog } from './ui'
 import { toast } from './toast'
 import {
-  canDestroy, DESTROY_START, NOT_IN_FLEET_TEXT, destroyBody, destroyReducer, destroyWhyNot, errorText, isRunGoing, perHour, pressNote, rebootAsk, updateLines, updateNeedsDiscard
+  canDestroy, DESTROY_START, NOT_IN_FLEET_TEXT, destroyBody, destroyReducer, destroyWhyNot, errorText, isRunGoing, leftover, perHour, pressNote, rebootAsk, removeLabel, updateLines, updateNeedsDiscard
 } from './gpusModel'
 import type { RenderGpu, RenderView, UpdatePlan, VastInstance } from './gpusModel'
 import {
@@ -274,14 +274,17 @@ export function RemoveFleetDialog({ inst, onClose, onDone }: DialogProps) {
     onDone()
     onClose()
   })
+  const old = leftover(inst)
   return (
     <Dialog
-      title={`Remove ${name(inst)} from the Fleet?`}
-      desc="Its runs stay on record and nothing changes on vast.ai: the Fleet just stops using it and looking at it."
+      title={old ? `Remove ${name(inst)} from this list?` : `Remove ${name(inst)} from the Fleet?`}
+      desc={old
+        ? 'It is not on your vast.ai account any more, so nothing changes there: the Fleet just forgets the instance and its card goes. Its runs stay on the Runs page; one that was still listed as running is listed as stopped.'
+        : 'Its runs stay on record and nothing changes on vast.ai: the Fleet just stops using it and looking at it. A run still going on it goes on there, but is listed as stopped here, because nothing watches it any more.'}
       onClose={onClose}
       foot={<>
         <button type="button" className="rz-btn rz-btn--secondary" onClick={onClose}>Cancel</button>
-        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={c.busy} onClick={go}>Remove from the Fleet</button>
+        <button type="button" className="rz-btn rz-btn--secondary" data-autofocus disabled={c.busy} onClick={go}>{removeLabel(inst)}</button>
       </>}
     >
       <Err text={c.error} />

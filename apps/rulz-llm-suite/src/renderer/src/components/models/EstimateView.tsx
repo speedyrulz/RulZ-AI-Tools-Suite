@@ -38,14 +38,17 @@ export function useEstimate(modelId: string | null, config: LoadConfig, rentalId
   return estimate
 }
 
-/** What the MoE offload and the tensor overrides keep in system RAM, if anything. */
+/** What stays in system RAM, if anything: experts (MoE offload), a per-layer embedding table, tensor overrides. */
 function ramNote(e: MemoryEstimate): string | undefined {
-  const experts = e.cpuExpertBytes
-  const other = e.cpuOverrideBytes ?? 0
-  if (experts > 0 && other > 0) return `${formatBytes(experts + other)} in RAM (experts + overrides)`
-  if (experts > 0) return `${formatBytes(experts)} experts in RAM`
-  if (other > 0) return `${formatBytes(other)} overrides in RAM`
-  return undefined
+  const table = e.cpuTableBytes ?? 0
+  const parts = [
+    { name: 'experts', bytes: e.cpuExpertBytes },
+    { name: 'embedding table', bytes: table },
+    { name: 'overrides', bytes: (e.cpuOverrideBytes ?? 0) - table }
+  ].filter((p) => p.bytes > 0)
+  if (!parts.length) return undefined
+  if (parts.length === 1) return `${formatBytes(parts[0].bytes)} ${parts[0].name} in RAM`
+  return `${formatBytes(parts.reduce((sum, p) => sum + p.bytes, 0))} in RAM (${parts.map((p) => p.name).join(' + ')})`
 }
 
 /**
@@ -89,6 +92,11 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
           Automatic GPU cache: the experts stay in RAM and the rest of the free VRAM becomes their cache. The GPU numbers are for the other weights.
         </p>
       )}
+      {estimate.fill && estimate.fill.cpuLayers > 0 && (
+        <p className="mt-2 text-xs text-faint">
+          {estimate.fill.cpuLayers} of {estimate.fill.layers} layers run from system RAM{estimate.fill.spill === 'cap' ? ', because of the limit on the filled GPU' : ', because the GPUs are full'}.
+        </p>
+      )}
       {estimate.calibration && (
         <p className="mt-2 text-xs text-faint tabular-nums">
           {calibrationNote(estimate, formatBytes)}
@@ -104,7 +112,7 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
       {estimate.perGpu.length > 0 && (
         <div className="mt-3 space-y-2 border-t border-border pt-2.5">
           {estimate.perGpu.map((g) => (
-            <GpuRow key={g.index} gpu={g} />
+            <GpuRow key={g.index} gpu={g} layers={estimate.fill?.gpus.find((f) => f.index === g.index)?.layers} />
           ))}
         </div>
       )}
@@ -120,14 +128,14 @@ export function EstimateView({ estimate }: { estimate: MemoryEstimate | null }) 
   )
 }
 
-function GpuRow({ gpu }: { gpu: GpuEstimate }) {
+function GpuRow({ gpu, layers }: { gpu: GpuEstimate; layers?: number }) {
   const over = gpu.bytes > gpu.freeBytes * 0.95
   const used = gpu.freeBytes > 0 ? Math.min(1, gpu.bytes / gpu.freeBytes) : 1
   return (
     <div className="space-y-1 text-xs">
       <div className="flex items-baseline justify-between gap-2">
         <span className="min-w-0 truncate text-muted">
-          GPU{gpu.index}: {gpu.name} · {Math.round(gpu.share * 100)}%
+          GPU{gpu.index}: {gpu.name} · {Math.round(gpu.share * 100)}%{layers !== undefined && ` · ${layers} layers`}
         </span>
         <span className={cn('shrink-0 tabular-nums', over && 'text-danger-text')}>
           {formatBytes(gpu.bytes)} <span className="text-faint">/ {formatBytes(gpu.freeBytes)} free</span>

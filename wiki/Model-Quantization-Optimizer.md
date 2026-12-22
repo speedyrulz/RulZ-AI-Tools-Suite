@@ -1,0 +1,88 @@
+# RulZ Model Quantization Optimizer
+
+Finds, layer by layer, which parts of a ComfyUI image or video model can go to **nvfp4** (smallest, and fastest on
+RTX 50 cards) and which should stay at **int8** or bf16. It then builds one mixed `.safetensors` file that ComfyUI's own
+loader opens, and checks it against the original on your own workflow (SSIM and LPIPS). The app starts these jobs on
+this PC or on a rented vast.ai GPU and follows each one live. It also has the pages to write a job, choose the mix
+from a measurement and compare the result with the original.
+
+## Recent versions
+
+- **0.4.2**: Safer vast.ai runs. The backup that destroys a rented machine when the run is closed or crashes now also
+  survives the program that started it on Windows, opens no window, and is started again when it ends. A second stop no
+  longer interrupts the destroy, a stop in the moment of renting looks for the machine for about a minute, and the
+  watchdog on the machine keeps trying until it is gone.
+- **0.4.1**: Mixes and all-nvfp4 builds of SDXL models now load in ComfyUI. ComfyUI recognises a model by the width of
+  a few layers, and nvfp4 stores that width halved, so it answered "Could not detect model type". Those layers now stay
+  at int8 or bf16 (two kinds in SD and SDXL models, one in CogVideoX). An older `report.json` still works: open it on
+  **Mix** and save the recipe again, then build again. An old recipe that puts such a layer in nvfp4 is refused with a
+  message that names it.
+- **0.4.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the app then opens no window by itself. Started the usual way, nothing changes.
+- **0.3.0** (launcher 1.47.0): **Job builder**, **Mix** and **Verify** pages, the tools of the old dashboard in the
+  app. Jobs and recipes are saved where you choose, a saved job can be run at once, and a job's results open on Mix
+  and Verify with one click.
+
+- **0.2.0**: first release in the suite (launcher 1.46.0), in the **Models** category, installed from source. The app:
+  New job, Jobs, vast.ai and Settings pages, in the RulZ look with dark and light themes.
+
+## Install and start
+
+1. Have ComfyUI installed on Windows with its own `venv` (the app looks in `C:\ai\ComfyUI` first; **Settings** can
+   point it at another Python). The app installs nothing into it.
+2. In the launcher, open **RulZ Model Quantization Optimizer** and press **Install**, then **Launch**. The app opens in
+   its own window.
+
+The app keeps running in the background while a job runs. **Quit** (the power button at the bottom left) stops it;
+running jobs carry on and show again when you open the app. With nothing running, it quits by itself after 30 minutes.
+
+## Keys
+
+vast.ai jobs need the vast.ai API key; gated Hugging Face models need a Hugging Face token, and most Civitai
+downloads a Civitai token. Save them once in the launcher's **Settings > Keys** and the app uses them. A `.env` file in
+the app's install folder (`VAST_API_KEY`, `HF_TOKEN`, `CIVITAI_TOKEN`) or environment variables win over the
+launcher's keys; `HF_TOKEN=` with nothing after it keeps the launcher's token out of this app. The **Settings** page
+shows where each key comes from, never its value.
+
+The launcher's Hugging Face and Civitai tokens are used on your PC only. A vast.ai run copies tokens to the rented
+machine only when they are in `.env` or the environment (and the job does not set `vast.send_tokens` to `false`), so
+for a gated model on vast.ai put `HF_TOKEN` in `.env`, ideally a token limited to what the job needs. The check before
+renting says so when a model needs a token the rental would not get.
+
+## Pages
+
+- **Job builder**: fill in a job: name, this PC or vast.ai, the model (a file, `hf:`, `civitai:`), the ComfyUI workflow
+  saved in API format, the extra files it needs, the calibration prompts and seeds, what to measure and verify, and the
+  vast.ai limits. **Save job.json** saves it where you choose; **Run this job** then opens it in **New job**. The job
+  builder remembers the last job you were writing.
+- **Mix**: open a measurement's `report.json` (**Open report.json**, or **Choose the mix** on the job). Choose the mix
+  by an error budget or a target size; the summary shows the size, the speed and the expected change in the output.
+  **Layers** lists every layer, where you can pin one to a format. **Save recipe.json** saves the mix (next to the
+  report unless you choose another place); a job with that recipe builds and verifies it.
+- **Verify**: open a `verify.json` (**Open verify.json**, or **Compare images** on the job). The app finds its images
+  from it. It shows the scores of the mix, the all-int8 version and the original with other seeds, and a swipe to
+  compare each image with the original.
+- **New job**: choose a job file (the examples and the ones used before are listed, or **Browse**), then what to do:
+  **Run** (measure; build and verify too when the job has a recipe), **Dry run** (the plan, and for vast.ai the offer and
+  the estimated cost, without renting), **Verify**, **Build** or any other `mqo` command.
+- **Jobs**: every job with its state and step, progress, time, and for vast.ai the GPU, instance and cost so far; the
+  live log; the result files in the run folder. Local jobs that use the graphics card wait in a queue, one at a time.
+- **vast.ai**: every instance on your account, the balance and what you spend now, with the job each instance belongs
+  to. **Destroy** removes an instance that was left behind.
+- **Settings**: the Python that runs the jobs, how many local GPU jobs may run at once, and the key status.
+
+## Stopping a job
+
+- **Stop** works like Ctrl+C. A vast.ai run destroys its instance first, so it costs nothing more.
+- **End at once** is for a job that does not stop. For a vast.ai run the app then looks for the job's instance on your
+  account for about 3 minutes and destroys it. Check the **vast.ai** page afterwards.
+- Starting a vast.ai run, or running one again, asks first and shows the job's spend and time limits. The same job
+  cannot run twice at once.
+
+## Safety
+
+The app is reachable only from this PC, and only from your own Windows account: its page gets its key from the address
+the launcher opens. Its job list, logs and settings are kept in `%LOCALAPPDATA%\RulZ Model Quantization Optimizer`.
+A large model needs a lot of RAM while it is measured; the engine stops a job before Windows runs out of memory.
+
+[README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Model-Quantization-Optimizer/README.md#readme)

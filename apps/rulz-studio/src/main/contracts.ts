@@ -272,7 +272,7 @@ export interface SchedulerDeps {
   /** M3: where the job's input files are read for upload. Optional so M1/M2 test fakes may leave it out; a job with
    *  inputs and no store fails with a plain message. */
   inputs?: InputStore
-  /** Size in bytes of a model file on that server (stat over \\wsl.localhost for WSL servers); undefined if unknown. */
+  /** Size in bytes of a model file on that server (stat on the server's Windows folder, or over \\wsl.localhost for WSL servers); undefined if unknown. */
   fileSize: (server: ServerHandle, folder: string, file: string) => Promise<number | undefined>
   onJobs: (jobs: Job[]) => void
   onPreview: (frame: PreviewFrame) => void
@@ -317,7 +317,8 @@ export type ReadLauncherServers = (appData: string) => ServerConfig[]
 
 /** loras.ts: export function createLoraCatalog(deps): LoraCatalog. Family rules in order: training notes
  *  (modelspec.architecture, ss_base_model), folder name, layer-name patterns from the header (read over
- *  \\wsl.localhost\<distro><wslComfyRoot>\models\loras\... when the server has wslComfyRoot). Trigger words: Studio's
+ *  \\wsl.localhost\<distro><wslComfyRoot>\models\loras\... when the server has wslComfyRoot, or <comfyRoot>\models\loras\...
+ *  for a Windows folder). Trigger words: Studio's
  *  own list (<appDataDir>/triggers.json, by header hash then file name), Model Library (read-only), training notes. */
 export interface LoraCatalog {
   list(server: ServerHandle): Promise<LoraInfo[]>

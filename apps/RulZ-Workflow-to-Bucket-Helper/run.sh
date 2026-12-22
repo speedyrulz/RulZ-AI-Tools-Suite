@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Starts RulZ Workflow to Bucket Helper on http://localhost:7865. Runs inside WSL (or any Linux).
+# Starts RulZ Workflow to Bucket Helper on http://localhost:7865 on Linux (or inside WSL, if you prefer it there).
+# On Windows, start-windows.bat runs the app instead.
 #   run.sh           install what is missing, then start the server
-#   run.sh --setup   only install (the launcher's setup step)
+#   run.sh --setup   only install
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="${WF2BUCKET_VENV:-$HOME/.venvs/comfy-wf2bucket}"

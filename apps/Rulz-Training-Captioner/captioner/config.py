@@ -23,6 +23,12 @@ APP_DIR = (Path(os.environ["RULZ_CAPTIONER_DIR"]) if os.environ.get("RULZ_CAPTIO
 SETTINGS_FILE = APP_DIR / "settings.json"
 PROMPTS_FILE = APP_DIR / "prompts.json"
 
+
+def background_mode() -> bool:
+    """RULZ_BACKGROUND=1 (also true/yes/on): an agent is testing the app, so its window opens minimized on
+    the taskbar and nothing raises or activates it. Unset, or any other value: off."""
+    return os.environ.get("RULZ_BACKGROUND", "").strip().lower() in ("1", "true", "yes", "on")
+
 DEFAULT_SETTINGS = {
     # backend: "managed" (app launches llama-server) or "external" (OpenAI-compatible URLs)
     "backend": "managed",
@@ -48,6 +54,7 @@ DEFAULT_SETTINGS = {
     "video_system": VIDEO_SYSTEM,  # a clip uses these two instead of the main prompt and any folder's own
     "video_user": VIDEO_USER,
     "skip_existing": True,
+    "revise_existing": False,  # the model corrects each image's caption instead of writing a new one (2.6.0)
     "prefix": "",
     "suffix": "",
     "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
@@ -65,6 +72,9 @@ DEFAULT_SETTINGS = {
     "last_dir": "",
     "last_prompt": "Natural language",
     "theme": "",  # "dark" or "light"; blank until the first-run "Choose your look" prompt is answered
+    "ui": "old",  # "old" or "new": the new look is a preview (2.4.0); "old" is not written to the file
+    "page_size": 90,  # the new look's page size in percent (75 to 110 in steps of 5); 90 is not written
+    "prompt_folded": False,  # the new look's prompt panel is folded to a strip; False is not written
     "vast_api_key": "",  # Caption on vast.ai; blank = VAST_API_KEY or the vastai CLI's key file
     "hf_token": "",      # optional, sent only into a vast.ai instance's environment (the models need none)
 }
@@ -208,11 +218,36 @@ def load_settings():
             _set_aside(SETTINGS_FILE, copy=True)
     elif saved is not MISSING and saved is not BAD:
         _set_aside(SETTINGS_FILE)  # valid JSON, but not settings (a list, null…)
+    if s["ui"] not in UI_LOOKS:
+        s["ui"] = "old"
+    s["page_size"] = clean_page_size(s["page_size"])
     return s
 
 
+UI_LOOKS = ("old", "new")
+PAGE_MIN, PAGE_MAX, PAGE_STEP, PAGE_DEFAULT = 75, 110, 5, 90
+
+
+def clean_page_size(value):
+    """A page size the new look can use: a whole 5% step from 75 to 110 (90 for anything else)."""
+    if isinstance(value, bool):
+        return PAGE_DEFAULT
+    try:
+        number = int(round(float(value) / PAGE_STEP)) * PAGE_STEP
+    except (TypeError, ValueError, OverflowError):
+        return PAGE_DEFAULT
+    return min(PAGE_MAX, max(PAGE_MIN, number))
+
+
 def save_settings(s):
-    return _save(SETTINGS_FILE, s)
+    data = dict(s)
+    if data.get("ui") == "old":  # the defaults of the look switch are not written
+        data.pop("ui")
+    if data.get("page_size") == PAGE_DEFAULT:
+        data.pop("page_size")
+    if data.get("prompt_folded") is False:
+        data.pop("prompt_folded")
+    return _save(SETTINGS_FILE, data)
 
 
 def _prompt(x):
@@ -252,6 +287,17 @@ def load_prompts():
 
 def save_prompts(p):
     return _save(PROMPTS_FILE, p)
+
+
+def find_llama_server(base=None):
+    """llama-server.exe in a llama.cpp folder next to the app or beside its folder, else on PATH; "" when it is
+    nowhere. `base` is the app's folder (where main.py is). No widgets: Settings and the job command both use it."""
+    base = os.path.abspath(base or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for d in (os.path.join(os.path.dirname(base), "llama.cpp"), os.path.join(base, "llama.cpp")):
+        p = os.path.join(d, "llama-server.exe")
+        if os.path.isfile(p):
+            return p
+    return shutil.which("llama-server") or ""
 
 
 _gpus = None

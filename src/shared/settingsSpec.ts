@@ -476,6 +476,28 @@ const poseMatch: AppSpec = {
   notIncluded: 'The library, its index, models and the last chosen library are not in a backup.'
 }
 
+// ---------- RulZ Model Quantization Optimizer ----------
+
+const quantizationOptimizer: AppSpec = {
+  appId: 'quantization-optimizer',
+  stores: [
+    {
+      id: 'settings',
+      label: 'Settings',
+      format: 'json',
+      place: { base: 'localAppData', rel: 'RulZ Model Quantization Optimizer/settings.json' },
+      // JobManager._load_settings fills in every missing field (setdefault).
+      missing: 'create',
+      fields: [
+        ask('python', FILE, 'Python that runs the jobs (the ComfyUI venv)', 'Every job is started with this program, so only accept one you trust.'),
+        auto('max_local', int(1, 8), 'Local GPU jobs at once')
+      ],
+      secrets: []
+    }
+  ],
+  notIncluded: 'The job list, job logs, app window and the keys in the .env file are not in a backup.'
+}
+
 // ---------- RulZ Studio ----------
 
 const studioServers: CollectionSpec = {
@@ -502,6 +524,7 @@ const rulzStudio: AppSpec = {
       id: 'settings',
       label: 'Settings',
       format: 'json',
+      // The data folder keeps the name the app had before it became RulZ Render (0.15.0), so that updates find it.
       place: { base: 'appData', rel: 'RulZ Studio/settings.json' },
       // A missing file means the first start: Studio then adds its default servers, which a created file would skip.
       missing: 'startOnce',
@@ -512,7 +535,7 @@ const rulzStudio: AppSpec = {
         auto('promptHelper.url', { t: 'url', max: 300 }, 'Prompt helper address'),
         auto('promptHelper.model', text(300), 'Prompt helper model', { emptyOk: true }),
         ask('phoneEnabled', BOOL, 'Phone access',
-          'Opens Studio to your phone, and to any device that has the pairing code, on your private network.'),
+          'Opens RulZ Render to your phone, and to any device that has the pairing code, on your private network.'),
         ask('phonePort', int(1024, 65535), 'Port for phone access', WARN_PORT)
       ],
       collections: [studioServers],
@@ -540,12 +563,12 @@ const modelMerger: AppSpec = {
         auto('connection.url', URL1, 'ComfyUI address', { emptyOk: true }),
         auto('ownServer.minFreeRamGiB', num(0, 1024), 'Memory to keep free, in gigabytes'),
         auto('ownServer.stopTimeoutSec', int(1, 600), 'Seconds to wait when stopping the server'),
-        ask('ownServer.distro', text(100), 'Linux (WSL) distribution'),
-        ask('ownServer.comfyDir', text(300), 'ComfyUI folder in Linux (WSL)', WARN_PROGRAM_FOLDER),
-        ask('ownServer.python', text(300), 'Python program in Linux (WSL)',
-          'This program is started in Linux (WSL) every time you start the server.'),
-        ask('ownServer.baseDir', text(300), 'Working folder in Linux (WSL)'),
-        ask('ownServer.modelsDir', text(300), 'Models folder in Linux (WSL)', undefined, { emptyOk: true }),
+        // Since 0.27.0 the app runs on Windows: these are Windows folders, and the old WSL distro field is gone.
+        ask('ownServer.comfyDir', text(300), 'ComfyUI folder', WARN_PROGRAM_FOLDER),
+        ask('ownServer.python', text(300), 'Python program',
+          'This program is started every time you start the server.'),
+        ask('ownServer.baseDir', text(300), 'Working folder'),
+        ask('ownServer.modelsDir', text(300), 'Models folder', undefined, { emptyOk: true }),
         ask('ownServer.portStart', int(1024, 65535), 'First port for the server', WARN_PORT),
         // The graphics card is one object in the file, so its three parts are one row.
         ask('ownServer.device.kind', pick('cpu', 'gpu'), 'Run on the graphics card or the processor', undefined, { group: 'Graphics card or processor' }),
@@ -1027,6 +1050,7 @@ export const SETTINGS_SPEC: readonly AppSpec[] = [
   imagePreparer,
   imageCrawler,
   poseMatch,
+  quantizationOptimizer,
   rulzStudio,
   modelMerger,
   llmSuite,

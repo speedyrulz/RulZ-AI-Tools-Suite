@@ -1,0 +1,151 @@
+// Document folders (0.80.0): the embedding model runs as its own small llama-server (--embedding), on the CPU unless
+// GPU layers are set (with 0 the GPUs are hidden from it, so it takes no VRAM at all). Started on first use and stopped
+// after a few idle minutes.
+import { spawn, type ChildProcess } from 'node:child_process'
+import { basename } from 'node:path'
+import { engineEnv, freePort, killTree } from '../engine/process'
+
+export const EMBED_BATCH = 16
+const IDLE_MS = 5 * 60_000
+const START_TIMEOUT_MS = 180_000
+
+export interface Embedder {
+  /** Unit-length vectors, one per text, in order. */
+  embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]>
+  /** The model's name, for the index (null until one is chosen). */
+  name(): string | null
+  dispose(): void
+}
+
+export interface ServerEmbedderDeps {
+  resolveExe: () => Promise<string>
+  /** The embedding model's file and settings, or null when none is chosen. */
+  model: () => { path: string; gpuLayers: number } | null
+  spawnProcess?: (cmd: string, args: string[], env: NodeJS.ProcessEnv) => ChildProcess
+  fetch?: typeof fetch
+  log?: (line: string) => void
+}
+
+export function normalize(v: number[]): Float32Array {
+  let n = 0
+  for (const x of v) n += x * x
+  const s = n > 0 ? 1 / Math.sqrt(n) : 0
+  return Float32Array.from(v, (x) => x * s)
+}
+
+/** llama-server arguments for an embedding server. */
+export function embedServerArgs(model: string, port: number, gpuLayers: number): string[] {
+  return ['-m', model, '--embedding', '--host', '127.0.0.1', '--port', String(port), '--n-gpu-layers', String(gpuLayers), '-c', '8192', '-b', '8192', '-ub', '8192', '--parallel', '1']
+}
+
+export class ServerEmbedder implements Embedder {
+  private proc: ChildProcess | null = null
+  private running: { key: string; ready: Promise<string> } | null = null
+  private idle: NodeJS.Timeout | null = null
+  private busy = 0
+  private tail: string[] = []
+
+  constructor(private readonly deps: ServerEmbedderDeps) {}
+
+  name(): string | null {
+    const m = this.deps.model()
+    return m ? basename(m.path).replace(/\.gguf$/i, '') : null
+  }
+
+  private start(model: { path: string; gpuLayers: number }): Promise<string> {
+    const key = `${model.path}|${model.gpuLayers}`
+    if (this.running?.key === key) return this.running.ready
+    this.dispose()
+    const ready = (async () => {
+      const exe = await this.deps.resolveExe()
+      const port = await freePort()
+      const env = { ...engineEnv() }
+      // CPU only: hide the GPUs, so a CUDA build does not take memory on them either.
+      if (model.gpuLayers === 0) env.CUDA_VISIBLE_DEVICES = ''
+      const args = embedServerArgs(model.path, port, model.gpuLayers)
+      this.deps.log?.(`$ ${exe} ${args.join(' ')}`)
+      const proc = this.deps.spawnProcess ? this.deps.spawnProcess(exe, args, env) : spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      this.proc = proc
+      this.tail = []
+      const keep = (d: Buffer | string): void => {
+        for (const l of String(d).split(/\r?\n/)) if (l.trim()) this.tail.push(l)
+        if (this.tail.length > 12) this.tail.splice(0, this.tail.length - 12)
+      }
+      proc.stdout?.on('data', keep)
+      proc.stderr?.on('data', keep)
+      let exited: string | null = null
+      proc.once('exit', (code) => {
+        exited = `The embedding server ended (exit code ${code}). ${this.tail.slice(-3).join(' ')}`.trim()
+        if (this.proc === proc) {
+          this.proc = null
+          this.running = null
+        }
+      })
+      proc.once('error', (e) => (exited = `The embedding server could not start: ${e.message}`))
+      const base = `http://127.0.0.1:${port}`
+      const f = this.deps.fetch ?? fetch
+      const until = Date.now() + START_TIMEOUT_MS
+      while (Date.now() < until) {
+        if (exited) throw new Error(exited)
+        try {
+          const r = await f(`${base}/health`, { signal: AbortSignal.timeout(2000) })
+          if (r.ok) {
+            return base
+          }
+        } catch {
+          // not up yet
+        }
+        await new Promise((r) => setTimeout(r, 300))
+      }
+      throw new Error('The embedding server did not start within 3 minutes.')
+    })()
+    this.running = { key, ready }
+    ready.catch(() => {
+      if (this.running?.ready === ready) this.dispose()
+    })
+    return ready
+  }
+
+  async embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]> {
+    const model = this.deps.model()
+    if (!model) throw new Error('Choose an embedding model in Settings ▸ Document folders first.')
+    this.busy++
+    if (this.idle) clearTimeout(this.idle)
+    try {
+      const base = await this.start(model)
+      const f = this.deps.fetch ?? fetch
+      const out: Float32Array[] = []
+      for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+        signal?.throwIfAborted()
+        const batch = texts.slice(i, i + EMBED_BATCH)
+        const res = await f(`${base}/v1/embeddings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: batch, encoding_format: 'float' }),
+          signal
+        })
+        if (!res.ok) throw new Error(`The embedding server answered ${res.status}: ${(await res.text()).slice(0, 300)}`)
+        const j = (await res.json()) as { data?: { index?: number; embedding?: number[] }[] }
+        const data = [...(j.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+        if (data.length !== batch.length || data.some((d) => !Array.isArray(d.embedding))) throw new Error('The embedding server gave an unexpected answer. Is the chosen model an embedding model?')
+        for (const d of data) out.push(normalize(d.embedding!))
+      }
+      return out
+    } finally {
+      this.busy--
+      if (!this.busy) {
+        this.idle = setTimeout(() => this.dispose(), IDLE_MS)
+        this.idle.unref?.()
+      }
+    }
+  }
+
+  dispose(sync = false): void {
+    if (this.idle) clearTimeout(this.idle)
+    this.idle = null
+    const p = this.proc
+    this.proc = null
+    this.running = null
+    if (p) killTree(p.pid, sync)
+  }
+}

@@ -1,18 +1,19 @@
 // The job queue (0.25.0): jobs added with "Add to queue" run one after another, unattended, through the same service
 // methods as the start buttons. Shared by the main process and the renderer.
+import type { CombineRecipe } from './combine'
 import type { ExtractRecipe } from './extract'
 import type { GridRequest } from './grid'
 import type { LoraMergeRecipe } from './loraMerge'
 import type { MergeRecipe } from './merge'
 import type { QuantMixBuildRequest, QuickQuantRecipe } from './quant'
 
-export const QUEUE_KINDS = ['merge', 'loraMerge', 'extract', 'quantize', 'quantMix', 'grid'] as const
+export const QUEUE_KINDS = ['merge', 'loraMerge', 'extract', 'combine', 'quantize', 'quantMix', 'grid'] as const
 export type QueueKind = (typeof QUEUE_KINDS)[number]
 
 /** Most entries the queue holds (ended ones count until they are cleared). */
 export const QUEUE_MAX_ENTRIES = 100
-/** The queue file's format version. */
-export const QUEUE_VERSION = 1
+/** The queue file's format version. 2: the WSL settings of a job became the Windows folders (QueuePlace). */
+export const QUEUE_VERSION = 2
 
 /** waiting: not started yet. checking: claimed by the loop, being checked. running: its job runs in a service. interrupted:
  *  the app closed while it was checking or running. */
@@ -21,9 +22,8 @@ export type QueueStatus = 'waiting' | 'checking' | 'running' | 'done' | 'error' 
 /** Jobs that go to a ComfyUI server (merge, sweep) remember which one. */
 export type QueueTarget = { mode: 'own' } | { mode: 'url'; url: string }
 
-/** The WSL settings the job was added under (distro, ComfyUI folder, models folder). */
-export interface QueueWsl {
-  distro: string
+/** The Windows folders the job was added under (ComfyUI folder, models folder). */
+export interface QueuePlace {
   comfyDir: string
   modelsDir: string
 }
@@ -34,8 +34,9 @@ export interface QueueEntryBase {
   addedAt: number
   /** Server jobs only (merge, sweep); null for the others. */
   target: QueueTarget | null
-  /** Jobs that use the app's own WSL set-up; null for a sweep and for a merge on a server by URL. */
-  wsl: QueueWsl | null
+  /** Jobs that use files on this PC (the ComfyUI and models folders); null for a sweep and for a merge on a server by URL.
+   *  The field keeps its old name `wsl` in queue.json for this release. */
+  wsl: QueuePlace | null
   /** What the recipe only refers to, when that can change (a workflow file's text, a saved mix): null otherwise. */
   stamp: string | null
   status: QueueStatus
@@ -53,6 +54,7 @@ export type QueueEntry = QueueEntryBase &
     | { kind: 'merge'; recipe: MergeRecipe }
     | { kind: 'loraMerge'; recipe: LoraMergeRecipe }
     | { kind: 'extract'; recipe: ExtractRecipe }
+    | { kind: 'combine'; recipe: CombineRecipe }
     | { kind: 'quantize'; recipe: QuickQuantRecipe }
     | { kind: 'quantMix'; recipe: QuantMixBuildRequest }
     | { kind: 'grid'; recipe: GridRequest }
@@ -66,6 +68,7 @@ export type QueueAddRequest =
   | { kind: 'merge'; recipe: MergeRecipe }
   | { kind: 'loraMerge'; recipe: LoraMergeRecipe }
   | { kind: 'extract'; recipe: ExtractRecipe }
+  | { kind: 'combine'; recipe: CombineRecipe }
   | { kind: 'quantize'; recipe: QuickQuantRecipe }
   | { kind: 'quantMix'; recipe: QuantMixBuildRequest }
   | { kind: 'grid'; recipe: GridRequest }

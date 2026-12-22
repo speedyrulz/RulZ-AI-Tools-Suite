@@ -3,13 +3,13 @@
 Merges image models with ComfyUI: checkpoint with checkpoint, LoRA with LoRA, and LoRA into a checkpoint, with sample
 grids at different mixes so you can compare results before you save one.
 
-It runs everything through ComfyUI in WSL: its own server on a GPU you pick, or one you already run.
+It runs everything through ComfyUI on Windows: its own server on a GPU you pick, or one you already run.
 
 <details>
 <summary>Everything it does</summary>
 
-It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, shows where two models differ, quantizes
-diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and
+It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, shows where two models differ, combines several fine-tunes with TIES or DARE, quantizes
+diffusion models to int8, nvfp4 or a measured mix of both (measured on your own GPU or on the CPU) and
 checks the result against the original, renders sweeps of a merge or of several model files with your own ComfyUI
 workflow, compares them on a Results page, runs jobs one after another from a queue, and keeps a history.
 
@@ -19,17 +19,19 @@ workflow, compares them on a Results page, runs jobs one after another from a qu
 
 ## What it does
 
-It starts its own ComfyUI in WSL (or uses one you already run), checks memory, ports and GPUs first, and never touches your other servers' queues.
+It starts its own ComfyUI on Windows (or uses one you already run), checks memory, ports and GPUs first, and never touches your other servers' queues.
 
 <details>
 <summary>More details</summary>
 
-- **Its own ComfyUI (default):** the app starts a ComfyUI inside WSL from your ComfyUI folder, on a GPU you pick or on
-  the CPU. It reads your models but keeps its own output, input and user folders, listens on `127.0.0.1` only, and uses
-  the first free port from 8288. Your other ComfyUI servers and their queues are not touched. Closing the app stops it.
+- **Its own ComfyUI (default):** the app starts ComfyUI on Windows from your Windows ComfyUI folder, with its venv
+  Python, on a GPU you pick or on the CPU. It reads your models but keeps its own output, input and user folders,
+  listens on `127.0.0.1` only, and uses the first free port from 8288 (the port 8188 is never used). Your other ComfyUI
+  servers and their queues are not touched. After the start the app checks that the server reports the card you chose.
+  Closing or killing the app, even from Task Manager, ends its ComfyUI and every script it started.
 - **Or a server you already run:** enter its address. Before the first job the app asks once whether it may put jobs in
   that server's queue. It never clears that queue, cancels other jobs or unloads its models.
-- **Checks before starting:** free WSL memory, a free port (checked on Windows and in WSL), which GPUs your other
+- **Checks before starting:** free memory, a free port, which GPUs your other
   ComfyUI servers use, and whether the folders and Python exist. Anything that needs your OK has to be ticked first.
 - **GPU picker** with memory and load, a live server log, and a summary of what the server can do (models found, merge
   and save nodes, per-model block merge nodes).
@@ -47,8 +49,8 @@ Install it from the launcher, open the **Server** page, pick a GPU or the CPU, c
 <summary>Show the steps</summary>
 
 1. Install it from the launcher, under **ComfyUI**.
-2. Open the **Server** page. The defaults expect ComfyUI in `~/ComfyUI` of the `Ubuntu-24.04` distro, with its Python in
-   `venv/bin/python`. Change them if yours differ.
+2. Open the **Server** page. The defaults expect your Windows ComfyUI in `C:\ai\ComfyUI`, with its Python in
+   `venv\Scripts\python.exe`. Change them if yours differ.
 3. Pick **CPU** or a GPU, click **Check**, tick anything that needs your OK, then **Start server**. The top bar shows
    **Connected** when it is ready.
 
@@ -59,14 +61,13 @@ The **Own server** card has these fields (they are locked while the server runs)
 
 | Field | Meaning |
 | --- | --- |
-| WSL distro | The distro ComfyUI lives in (default `Ubuntu-24.04`). |
-| ComfyUI folder | The folder in WSL that holds `main.py` (default `~/ComfyUI`; `~` is your home folder there). |
-| Python | The interpreter that runs it: relative to the ComfyUI folder, or a full path (default `venv/bin/python`). |
-| Base folder | Where the own server keeps its `output`, `input`, `user` and `custom_nodes` folders (default `~/.rulz-model-merger/comfy`). |
+| ComfyUI folder | The Windows folder that holds `main.py` (default `C:\ai\ComfyUI`). |
+| Python | The interpreter that runs it: relative to the ComfyUI folder, or a full path (default `venv\Scripts\python.exe`). |
+| Base folder | Where the own server keeps its `output`, `input`, `user` and `custom_nodes` folders (default: a `comfy` folder in the app's own data folder). It must be outside the ComfyUI folder. |
 | Models folder | The models it reads. Empty means the `models` folder inside your ComfyUI folder. |
 | First port | The first free port at or above this one is used (default 8288). |
 | Extra options | Added to the ComfyUI command line, split on spaces. |
-| Minimum free memory (GiB) | Below this much free WSL memory you must confirm before starting (default 24). |
+| Minimum free memory (GiB) | Below this much free memory you must confirm before starting (default 24). |
 | Stop wait (seconds) | The time between Ctrl+C and forcing the server to stop (default 20). |
 
 The **Device** picker below them chooses the GPU or the CPU (the CPU is the default).
@@ -94,7 +95,7 @@ The **Merge** page merges two models through the connected ComfyUI and saves the
    connected server's model folders.
 2. The check panel reads the files' headers (the weights are not loaded) and blocks the merge if A and B are different
    model types or have layers of different shapes. It also shows whether the files are quantized and how much memory
-   the merge needs against what is free in WSL.
+   the merge needs against what is free.
 3. Set the mix (the multiplier slider of add difference goes up to 2), pick the **Precision** (diffusion models
    only: **Same as the files**, or `fp8_e4m3fn`, `fp8_e4m3fn_fast`, `fp8_e5m2`, which halve the file and lose some
    detail), name the result (**Output name**: letters, digits, spaces and `- _ .` only; ComfyUI saves it as
@@ -102,7 +103,8 @@ The **Merge** page merges two models through the connected ComfyUI and saves the
    only this merge, also on a server you share.
 4. On the own server, **Move into models** puts the file into `models/diffusion_models/merged/` or
    `models/checkpoints/merged/` so ComfyUI lists it. An existing file is never overwritten; the new one is named `-2`,
-   `-3`... instead.
+   `-3`... instead. Moving needs a drive that supports hard links (NTFS). If a file or folder cannot be cleaned up, the
+   job message names it.
 
 - **Quantized files** (int8, fp8, nvfp4) can be merged: ComfyUI unpacks the weights, merges them and saves the result in
   A's format again, which adds a little loss. Merging the bf16 originals is best when you have them.
@@ -246,24 +248,62 @@ in percent and the cosine similarity. Click a block to see its layers.
 
 </details>
 
+## Combining fine-tunes (TIES and DARE)
+
+Merges two to five fine-tunes of one base model into one full model (0.28.0). It runs on the CPU and needs no server.
+
+<details>
+<summary>More details</summary>
+
+Open the **Merge** page and switch to **Combine fine-tunes**. Choose the base model (A) and two to five fine-tunes of it,
+choose **TIES** or **DARE**, read the check and press **Combine and save**.
+
+- **TIES** keeps the strongest part of each fine-tune's changes in every layer (**Keep**, 20% to start with), finds the
+  direction they add up to at every value, and averages the changes that point that way.
+- **DARE** drops a random share of each fine-tune's changes (**Drop**, 50% to start with), scales up the rest and adds them
+  all together. The same **Seed** gives the same file. Weights that total more than 1 can be too strong; the page warns.
+- **Weight** (up to 2) sets how strong each fine-tune's changes are.
+- **What you need:** the base model and unquantized fine-tunes (bf16, fp16 or fp32). Quantized and fp8 files are refused. The
+  check says what does not fit before anything runs.
+- **Layers that only one fine-tune changed** are taken whole, at its weight. Layers nobody changed stay the base model's.
+- **Checkpoints:** the text encoder can be combined too or kept from the base model. If a fine-tune's text encoder lacks a
+  layer, has another shape or stores a layer differently, the base model's whole text encoder is kept and the check says
+  why. The VAE is always the base model's.
+- **Layers with no numbers:** a fine-tune layer whose values are all NaN or infinity counts as no change for that fine-tune
+  (the result has the base model's values there for its share). The job and the `.recipe.json` say which file and layers. A
+  partly broken layer in any file, or a broken base layer, stops the run.
+- **Where it runs and what it needs:** on the CPU, in its own process, not in ComfyUI. The check shows the memory needed.
+- **Saving:** `models/diffusion_models/merged/` or `models/checkpoints/merged/`, with a `.recipe.json`. An existing file is
+  never overwritten: a taken name gets `-2`, `-3`... The app then reads the result back from the saved file (through
+  Windows' file cache), computes up to 16 layers again itself (4 more when a fine-tune had layers with no numbers) and compares them bit for bit; if one differs, the file is not
+  kept.
+- **No sweep before saving**, because ComfyUI has no node for these methods. Save a few versions and compare them on the
+  Sweep page with **Model file**.
+- **Not for LoRAs:** the result does not fit into a LoRA of a normal size.
+- **Not tested yet:** images made with a combined model.
+
+</details>
+
 ## Quantizing
 
 Makes a smaller copy of a model (int8, nvfp4 or a mix of both) that ComfyUI loads as it is. Your original is never changed.
+
+Quantize works on Windows without WSL (0.29.0). It runs on this PC with your ComfyUI's Python in its own process. A quick quantize and a mix build use the CPU; measuring and verifying use the CPU or a GPU you pick. ComfyUI does not need to run. Measuring on a rented vast.ai GPU works again since 0.30.0 (see "Rented GPUs (vast.ai)" below).
 
 <details>
 <summary>More details</summary>
 
 The **Quantize** page makes a smaller copy of a diffusion model that ComfyUI's own **Load Diffusion Model** node opens as
-it is. It uses the Model Quantization Optimizer engine, which comes with the app, and runs it in WSL with your ComfyUI's
-Python, on the CPU. ComfyUI does not need to be running, and your original file is never changed.
+it is. It uses the Model Quantization Optimizer engine, which comes with the app, and runs it on this PC with your
+ComfyUI's Python, in its own process. ComfyUI does not need to be running, and your original file is never changed.
 
 | Format | What you get |
 | --- | --- |
 | int8 (`int8_convrot`) | Close to the original, about half the size of bf16. Runs on any recent NVIDIA card. |
 | nvfp4 | The smallest, about a quarter of bf16. Runs fast only on RTX 50-series (Blackwell) cards, with more quality loss. |
 
-1. The **Engine** card checks your ComfyUI environment (Python, torch, safetensors, comfy_kitchen). The first check copies
-   the app's engine into WSL and checks every file against its checksum.
+1. The **Engine** card checks your ComfyUI environment (Python, torch, safetensors, comfy_kitchen). The app
+   checks every file of its engine against its checksum before a run.
 2. Pick a model in **Source**. The app reads only the file header and shows the model type, stored precision, size, how
    many layers can be quantized, which stay as stored and why, and the estimated size after int8 and after nvfp4. A file
    that is already quantized is blocked: quantize its bf16 or fp16 original instead.
@@ -275,10 +315,21 @@ Python, on the CPU. ComfyUI does not need to be running, and your original file 
 - **Quantize this** on a finished merge opens the page with the merged file, once it was moved into the models folder.
   Merges save in model A's format, so only a merge of unquantized models can be quantized afterwards.
 - Layers that ComfyUI's own quantizer leaves alone (embeddings, the final layer, very narrow layers) stay as stored.
-- Speed on the CPU, a 14 GB bf16 model with 192 layers: int8 in about 2 minutes, nvfp4 in about 4 minutes.
+- Speed on the CPU, a 14 GB bf16 model with 192 layers: int8 in about 2 minutes, nvfp4 in about 4 minutes (measured
+  before 0.27.0, in WSL).
 ![The Quantize page during an int8 run (made-up files)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/07-quantize-dark.png)
 
 The page has three sections: **Quick** (above), **Measure** and **Mixes**.
+
+- **Memory guard:** the engine stops a run before this PC runs out of memory. It checks four times a second, so it is a
+  safety net, not a hard limit. A run without the guard is refused.
+- **Layers ComfyUI recognises a model by** never go to nvfp4: nvfp4 halves a layer's stored width, and ComfyUI reads
+  the width of two SDXL layers to tell what the model is. They go to int8 or stay as stored.
+- **Tested on Windows so far:** on the CPU with a real SDXL model (quick quantize, measure, a mix build and verify) and
+  with a 4 GB image model (quick quantize); on an RTX 4060 Ti a measurement with speed numbers and a verification of an
+  nvfp4 and int8 mix, with an SDXL model.
+- **Not tested yet on Windows:** an RTX 50-series card, a model larger than the card's memory, LPIPS scores in Verify,
+  and models other than SDXL in Measure and Verify.
 
 </details>
 
@@ -290,11 +341,12 @@ Measures, layer by layer, how much each smaller format costs in quality and spee
 <summary>More details</summary>
 
 **Measure** finds out, layer by layer, what each format costs. It runs your own ComfyUI workflow (saved in API format)
-with your prompts and seeds inside WSL, records what goes into every layer while the image is made, then measures each
+with your prompts and seeds on this PC, records what goes into every layer while the image is made, then measures each
 layer's error in int8 and nvfp4 and, with **Measure speed too** on, its speed in each format. The result is a report for
 the **Mixes** section.
 
-1. Pick the model and a workflow with a **Load Diffusion Model** node. The app reduces the workflow to what its image
+1. Pick the model and a workflow with a **Load Diffusion Model** node and a text prompt (a model without a text
+   prompt cannot be measured). The app reduces the workflow to what its image
    output needs, as on the Sweep page, and checks that the text encoder, VAE and LoRAs it loads are in your models
    folder.
 2. Enter 1 to 8 prompts and 1 to 8 seeds (a prompt and a seed are paired, so there are as many runs as the longer list),
@@ -303,13 +355,15 @@ the **Mixes** section.
    (numbers as `nvidia-smi` shows them) or the CPU. Optional **Max RAM used** and **Keep this much RAM free** limits
    guard the engine's memory. Nothing is picked for you. nvfp4 speed can only be timed on an RTX 50-series card.
 3. The check blocks what cannot work and asks you to tick what is risky: measuring on the CPU (hours, no speed
-   numbers), a GPU the app's own server uses, a GPU with little free memory, or no memory cap. When `systemd-run`
-   works in WSL, the run gets a kernel memory cap (48 GiB by default) besides the engine's own RAM guard.
+   numbers), a GPU the app's own server uses, or a GPU with little free memory. Before a GPU run the app also asks your
+   ComfyUI server on port 8188 which card it uses and refuses that card, or any card when that server does not answer in
+   time. The engine then checks that it got the chosen card, by name and by the card's UUID, before any model is
+   loaded. The **Memory cap** only lowers the memory guard's limit.
 4. **Measure** shows the stage, the calibration runs and measured layers, and the log; **Cancel** stops it. When it is
    done, **Delete captures** removes the recorded layer inputs (often GBs) and keeps the report.
 
 **Import report** takes a `report.json` from the Model Quantization Optimizer itself. On an RTX 5060 Ti, measuring
-Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed) took about 6 minutes.
+Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed) took about 6 minutes (before 0.27.0, in WSL).
 
 </details>
 
@@ -354,12 +408,14 @@ workflow with the same prompts and seeds for the original, an optional all-int8 
 compares each image with the original's.
 
 - **SSIM** (1.0 = identical) is always measured. **LPIPS** (0 = identical, closer to how people see differences) needs
-  the `lpips` package in your ComfyUI Python: **Install lpips** on the Engine card installs it there, only when you
-  click it.
+  the `lpips` package: **Install lpips** on the Engine card installs it into a folder of this app (never into ComfyUI's
+  Python), only when you click it.
 - Also shown for every model: file size, step time and the diffusion model's own VRAM while sampling.
 - **Also render an all-int8 reference** (on by default) builds an all-int8 copy in the run folder to compare a mix with plain int8;
   **Delete reference file** removes it afterwards.
-- The quantized file is used as it is, not built again, and the original must still be the file it was made from.
+- The quantized file is used as it is, not built again, and the original must still be the file it was made from. The
+  run folder holds a hard link to it, so the app's base folder must be on the same drive as the models folder (NTFS);
+  otherwise the app says so. The quantized file and the original are never changed.
 - **Verify this** on a finished build opens the section with that file. The results open on the **Results** page.
 
 Example on an RTX 5060 Ti (Qwen-Image 2.1 Turbo, 3 seeds, 8 steps, a 5.5 GB mix): mean SSIM 0.990 for all-int8 and
@@ -369,53 +425,52 @@ Example on an RTX 5060 Ti (Qwen-Image 2.1 Turbo, 3 seeds, 8 steps, a 5.5 GB mix)
 
 </details>
 
-### Measuring on a rented GPU (vast.ai)
+### Rented GPUs (vast.ai)
 
-Runs the measurement on a vast.ai GPU for a model too large for your own cards. The rental is destroyed when it's done.
+Runs a measurement on a GPU rented on vast.ai, for a model too large for your own cards. It works on Windows again since 0.30.0. The machine is destroyed when the run is over, but nothing can promise that in every case: look at the [vast.ai console](https://cloud.vast.ai/instances/) after a run that ended badly.
 
 <details>
 <summary>More details</summary>
 
-**Where: Rented GPU (vast.ai)** in the Measure section runs the same measurement on a GPU rented on vast.ai, for a
-model too large for your own cards. The bundled engine rents the machine, uploads what it needs, measures, brings the
-report back and destroys the machine. Example: Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed, all three
-files from Hugging Face) on an RTX 5090 at $0.685 per hour took 10 minutes and cost $0.12, about 4 of them for setting
-up the machine and downloading.
+**Where: Rented GPU (vast.ai)** in the Measure section runs the same measurement on a GPU rented on vast.ai. The bundled engine rents the machine, uploads what it needs, measures, brings the report back and destroys the machine. Example, measured before 0.27.0 under WSL: Qwen-Image 2.1 Turbo (one prompt, 8 steps, speed timed, all three files from Hugging Face) on an RTX 5090 at $0.685 per hour took 10 minutes and cost $0.12, about 4 of them for setting up the machine and downloading.
 
-> Run against the real vast.ai service twice so far, with one model. Quitting the app during a rental destroyed the
-> machine and confirmed it. Not tried yet: **Cancel** during a measurement, an unclear answer from vast.ai when
-> renting, and building and uploading on the rental. Check the [vast.ai console](https://cloud.vast.ai/instances/)
-> after a rental that ends in an error.
-
-- **Before the first rental:** store the vast.ai API key under **Settings, Cloud keys** (paste it and **Save**, or
-  **Import from a .env file**, which reads `VAST_API_KEY`, `HF_TOKEN` and `CIVITAI_TOKEN`). Since 0.19.0 the app also
-  uses a key saved in the launcher's Settings or set as an environment variable when it has none of its own. Then **Create** the app's
-  own SSH key there and **Add to my vast.ai account** (the app asks first). Keys are stored encrypted with Windows' own
-  data protection, are never shown again, and are hidden in every log, error, report and History entry. Keys shorter
-  than 16 characters are refused. The same card also holds a Hugging Face token and a Civitai token, which are sent to
-  a rental only when **Send Hugging Face and Civitai tokens** is on.
-- **Sources:** files come from this PC (uploaded, billed as traffic) or from a **remote source**
-  (`hf:owner/repo/file.safetensors`, optionally `@revision`, or a Civitai version), which the rented machine downloads
-  itself.
-- **Source lookup** (since 0.15.0): **Check** looks up every Hugging Face and Civitai source on the internet without
-  downloading it, the way the rental will see it (without your tokens unless they are sent). A file that does not
-  exist, or cannot be downloaded, blocks the rental and is named in the message; a lookup that cannot be made is only a
-  note. **Check price** and the start check again before any machine is rented.
-- **Rental options** and their defaults: **GPUs** (RTX 5090), **Max $ per hour** (0.90), **Spend cap (USD)** (3),
-  **Time cap (hours)** (2), **Min VRAM (GB)** (32), **Min RAM (GB)** (48), **Disk (GB)** (100) and **Excluded
-  countries** (CN).
-- **Check price** asks vast.ai for the cheapest matching offer without renting and shows the GPU, its hourly price and
-  the estimated cost, for exactly the options on screen.
-- **The tick** ("Rent and spend up to $X, plus traffic") is needed for every rental, for exactly the request being
-  started. The spend cap stops the run; traffic is billed on top.
-- **Tokens:** **Send Hugging Face and Civitai tokens** is off by default (since 0.11.1); turn it on only for private
-  or gated sources.
+- **What you need:** the vast.ai API key under **Settings, Cloud keys**; the app's own SSH key (**Create**, then **Add to my vast.ai account** once, the app asks first); and Windows' own OpenSSH Client (Windows Settings, System, Optional features). The check before a rental says what is missing.
+- **Sources:** files come from this PC (uploaded, billed as traffic) or from a **remote source** (`hf:owner/repo/file.safetensors`, optionally `@revision`, or a Civitai version), which the rented machine downloads itself. Every Hugging Face and Civitai source is looked up before renting, so a mistyped path stops the run before any money is spent.
+- **What is uploaded:** the engine's own files, the workflow, the model and other files you chose to upload from this PC, the workflow's input images, videos and audio, and the custom node packs you ticked.
+- **Rental options** and their defaults: **GPUs** (RTX 5090), **Max $ per hour** (0.90), **Spend cap (USD)** (3), **Time cap (hours)** (2), **Min VRAM (GB)** (32), **Min RAM (GB)** (48), **Disk (GB)** (100) and **Excluded countries** (CN).
+- **Check price** asks vast.ai for the cheapest matching offer without renting and shows the GPU, its hourly price and the estimated cost, for exactly the options on screen.
+- **The tick** ("Rent and spend up to $X, plus traffic") is needed for every rental, for exactly the request being started. The spend cap stops the run; traffic is billed on top.
+- **Tokens:** **Send Hugging Face and Civitai tokens** is off by default, and then the machine gets no token. Turn it on only for private or gated sources: the tokens that are set go to the machine as part of its environment when it is rented, and the tick says so. A build with an upload needs the Hugging Face token, so it stays on then. The vast.ai key never goes to the machine.
 - **Build on the rental** (optional) builds mixes there and can upload them to a Hugging Face bucket.
-- **Cancel** sends one interrupt and the engine destroys the machine; it never kills the engine, because that would
-  skip the destroy. If the engine hangs, its watchdog destroys the machine at the time cap.
-- **Destroyed or not:** the app says "destroyed" only with proof (the engine's own record, or vast.ai no longer listing
-  the machine). Otherwise the run and its History entry say **Not confirmed destroyed**, with a console link and
-  **Check again**. Rentals of earlier sessions that were not confirmed gone are checked again at every app start.
+- **Not from the queue:** a queued job that asks for a rental fails. Quick quantize, Mixes and Verify never rent.
+- **Rentals of earlier versions** (before 0.27.0, under WSL) are not known to this version. Look at the vast.ai console once and destroy any you no longer need.
+
+**When the machine is destroyed:** when the run ends, with a report or an error; when the spend cap or the time cap is reached; on **Cancel**; and when you close the app (the app waits up to ten minutes for it). The app never kills the engine, because that would skip the destroy.
+
+**What covers a crash:**
+
+1. The process that looks after the rental outlives the app. If the app is closed or killed, it stops the run once itself, so the engine destroys the machine.
+2. A small hidden program on this PC destroys the machine when the run's process is gone, or when the time limit passes.
+3. A time limit on the machine itself destroys it after the time cap, or after the time in which the spend cap would be used up, whichever comes first.
+
+**None of this can promise it in every case.** If vast.ai does not answer, the PC is off or has no connection, and the time limit on the machine fails as well, a machine can keep running and keep costing money. Look at the vast.ai console after a run that ended badly.
+
+**Rented machines:** before anything is rented, the app writes a record of the run (it holds no key); if that fails, nothing is rented. After each run, at every app start and when Windows wakes up, the app asks vast.ai about every record that is not closed. While one is open, the Quantize page shows the card **Rented machines**:
+
+- A machine counts as **gone** only when every machine number the run is known to have had is gone, and a complete list of the account has no machine with the run's label. Anything less is not "gone".
+- The states are **Running**, **Still running after its run ended** (shown in red until vast.ai answers that the machine is gone), **Not known if it is gone** and **Not checked yet**.
+- **Check again** asks vast.ai now. **Destroy it now** destroys a machine vast.ai still lists, after a confirmation. **I checked the vast.ai console** closes a record whose state is not known, when you looked and nothing of the run is there; the app looks again later and opens it again if the machine turns up.
+- Machines with the label of this app that this copy has no record of are named under **Machines of another copy of the app?**, without a destroy button.
+- A badge on **Quantize** in the side bar is red for machines that still run after their run ended, and yellow for rentals that are not known to be gone.
+
+Windows is kept awake while a rental runs, and for the checks right after it.
+
+- **Tested so far:** before 0.27.0, under WSL, two runs against the real vast.ai service with one model (Qwen-Image 2.1 Turbo on an RTX 5090).
+- Renting on Windows (0.30.0) was tried twice against the real vast.ai service with one model (FLUX.2 Klein 4B). On an
+  RTX 5070 Ti the whole measurement finished: 80 of 80 layers, with int8 and nvfp4 speed numbers, in about 6 minutes
+  for $0.02 plus traffic. On a very slow RTX 5060 Ti machine, **Cancel** during an upload destroyed it in 14 seconds.
+  Not tried with a real machine: uploading a large model, Verify, and Windows sleep, shutdown or sign-out during a rental.
+- **Tested without money:** with a fake vast.ai and the real processes, 34 cases of cancelling, crashing and failing answers. A fake is not vast.ai.
 
 </details>
 
@@ -428,7 +483,7 @@ Mark a vast.ai machine as a favorite or ignore it. The lists are shared with eve
 - **Mark a machine:** use **Favorite** or **Ignore this machine** on the checked offer or on a vast.ai run's details.
 - **See and edit the lists:** Settings, **vast.ai machines**, lists both, with **Remove favorite** and **Un-ignore**.
 - **What is marked:** the machine (vast.ai's machine id), not the single offer. A machine is on one list only.
-- **Shared file:** the lists live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. If the file cannot be read, the run goes ahead without the lists, and the price check and run log say so.
+- **Shared file:** the lists live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. If the file is there but cannot be read, the price check and the start are refused, because an ignored machine could be picked.
 
 ## Sweeps
 
@@ -491,7 +546,7 @@ Runs merges, extracts, LoRA merges, quantize runs and sweeps one after another, 
 <details>
 <summary>More details</summary>
 
-**Add to queue** sits next to the start button of a merge, a bake, an extract, a LoRA merge, a quantize run, a mix build and a
+**Add to queue** sits next to the start button of a merge, a bake, an extract, a combine, a LoRA merge, a quantize run, a mix build and a
 sweep. The **Queue** page runs the added jobs one after another.
 
 - **You start it.** Adding a job does not start the queue, and neither does opening the app. Press **Start queue**; jobs added
@@ -502,7 +557,7 @@ sweep. The **Queue** page runs the added jobs one after another.
   file of a sweep or a saved mix changed since you added the job, that job fails and you add it again. Model files are used as
   they are when the job starts.
 - **A failed job stops the queue,** with the reason. Turn off **Stop the queue when a job fails** to go on with the next one.
-- **The server has to be the same one.** If ComfyUI cannot be reached, or you chose another server or other WSL folders since
+- **The server has to be the same one.** If ComfyUI cannot be reached, or you chose another server or other folders since
   you added the job, the queue pauses and the job keeps waiting.
 - **Jobs you start by hand go first:** the queue waits until they are done.
 - **Memory:** before each job the app asks its own ComfyUI server to unload its models, when nothing runs on it. It never does
@@ -539,7 +594,8 @@ image; it uses no merge, so **Save this mix** is not offered for it.
     the connected ComfyUI server, one image per prompt or seed, only when you click. Model file sweeps do not have it.
   - With int8 files even a mix of 100% model A scores a little under 1.0, because ComfyUI rounds the weights of a merged
     model again.
-  - Without the `lpips` package or its weights you get SSIM only, and the page says what is missing.
+  - Without the `lpips` package or its weights you get SSIM only, and the page says what is missing. **Install lpips**
+    installs the package into the app's own folder; its weights download the first time it is used.
 - **Save this mix** sends the picked cell's value (or both values) to the Merge page. **Save grid image** saves one
   labelled PNG of the grid, or of the page shown; **Save image** in the full-size view saves one cell.
 
@@ -554,7 +610,7 @@ Every merge, bake, quantize, measurement and sweep, newest first. Reopen or re-r
 <details>
 <summary>More details</summary>
 
-The **History** page lists every merge, bake, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes.
+The **History** page lists every merge, bake, combine, LoRA merge, extract, quantize run, measurement, verification and sweep, newest first, and keeps them after the app closes.
 Filter by kind or search by name.
 
 - **Reopen** fills the entry's page with its recipe; for a sweep it also sets the Merge page to the sweep's merge and
@@ -570,7 +626,7 @@ Filter by kind or search by name.
 
 ## Good to know
 
-Notes on the app's own server: GPU numbers, custom node packs, WSL memory, extra options and how it stops.
+Notes on the app's own server: GPU numbers, custom node packs, memory, extra options and how it stops.
 
 <details>
 <summary>More details</summary>
@@ -580,27 +636,58 @@ Notes on the app's own server: GPU numbers, custom node packs, WSL memory, extra
   second server on it can run out of memory and slow its renders down.
 - **Node packs:** the own server loads none by default. Turn on **Load my custom nodes** for models whose loaders come
   from a node pack.
-- **Memory:** a second ComfyUI that loads large models can use up WSL's memory, which stops the whole WSL machine. The
-  app asks you to confirm when free memory is below the minimum you set (24 GiB by default).
+- **Memory:** a second ComfyUI that loads large models can use up the memory of your PC. The
+  app asks you to confirm when free memory is below the minimum you set (24 GiB by default). The app's own CPU scripts
+  (LoRA tools, extract, compare, scores) run with a memory cap, so they fail cleanly instead of freezing Windows.
 - **Extra options** may not repeat the flags the app sets itself (port, listen, base or models folder, GPU, CPU).
 - **How it runs:** your ComfyUI's `main.py` is started with `--base-directory`, `--models-directory`, `--port`,
-  `--listen 127.0.0.1` and `--cuda-device` or `--cpu`; the app writes the process number to `server.pid` in the base
-  folder. If the app was closed without stopping its server (a crash, for example), the next start finds the old server
-  by that file and stops it first.
-- **Stopping:** the app sends Ctrl+C, then forces the server to stop after the wait you set. It only ever signals its
-  own server, recognised by its base folder and start time, never one you started yourself.
+  `--listen 127.0.0.1` and `--cuda-device` or `--cpu`, by the venv Python of your Windows ComfyUI; the app writes the
+  process number and start time to `server.json` in the base folder. If the app was closed without stopping its server,
+  the next start finds the old server by that file and stops it first.
+- **Stopping:** the app sends Ctrl+C, then forces the server to stop after the wait you set. If the app is closed or
+  killed, even from Task Manager, Windows ends its ComfyUI and every script it started. It only ever stops processes it
+  started itself, recognised by their start time, never one you started yourself.
 
 </details>
 
 ## Requirements
 
-- Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI. The app installs neither.
+- Windows 10 or 11 with a Windows ComfyUI install that has its venv. No WSL is needed. The app does not install ComfyUI.
 - The NVIDIA driver on Windows (for `nvidia-smi`) to run the server on a GPU.
-- For rented GPUs: `ssh`, `scp`, `ssh-agent` and `ssh-add` in WSL (`sudo apt install openssh-client`) and the
-  `requests` package in your ComfyUI Python; the check before a rental says what is missing.
+- The LPIPS score needs the `lpips` package: the **Install lpips** button puts it into the app's own folder (never into
+  your ComfyUI venv) and needs internet once. Its weights (about 233 MB) download the first time LPIPS is used.
+- Quantize uses your ComfyUI's Python (torch, safetensors and psutil must work; the Engine card checks them). Verify
+  needs the app's base folder on the same drive as the models folder (NTFS). No ComfyUI server has to run.
+- For rented GPUs: Windows' own OpenSSH Client (Windows Settings, System, Optional features: `ssh`, `scp` and
+  `ssh-keygen`), the `requests` package in your ComfyUI Python, a vast.ai API key and the app's SSH key on your vast.ai
+  account. The check before a rental says what is missing.
 
 ## Recent versions
 
+- **0.30.0:** Measuring on a GPU rented on vast.ai works again, now on Windows (OpenSSH of Windows, the app's own SSH
+  key). A record is written before anything is rented, and a new **Rented machines** card on the Quantize page, a badge
+  in the side bar and checks after each run, at app start and when Windows wakes up show any machine that is not known
+  to be gone, with **Destroy it now**. A process that outlives the app and a small hidden program on the PC destroy the
+  machine after a crash, and Windows stays awake during a rental. Nothing can promise this in every case: see Rented GPUs.
+- **0.29.0:** Quantize works again, now on Windows without WSL. It runs with ComfyUI's Python in its own process: quick
+  quantize and mix builds on the CPU, measure and verify on the CPU or a GPU you pick. A memory guard stops a run
+  before the PC runs out of memory, and a GPU run refuses the card your ComfyUI server on port 8188 uses. Finished
+  files go to `models/diffusion_models/quantized/` and never overwrite one. The engine is now Model Quantization
+  Optimizer 0.2.0, which works with ComfyUI's December 2026 workflow runner. vast.ai rentals were off in this version and came back in 0.30.0.
+- **0.28.0:** **Combine fine-tunes** on the Merge page merges two to five fine-tunes of one base model with TIES or DARE into
+  one full model, on the CPU in its own process. The app reads the saved file back and checks some layers again bit for bit.
+  Layers that hold no numbers in a fine-tune count as no change for it. Results go into `merged/` and never overwrite a
+  file. It works with the queue and History.
+- **0.27.0:** The app runs on plain Windows now: WSL is no longer needed. It starts ComfyUI from your Windows ComfyUI
+  folder (default `C:\ai\ComfyUI`) with its venv Python, and the **WSL distro** setting is gone. Settings from an older
+  version are converted once on the first start (the old file is kept as `settings.json.wsl.bak`); waiting queue jobs get
+  the Windows folders and a note, and a waiting Quantize job becomes an error. If the app is closed or killed, its
+  ComfyUI and every script it started end with it. Merges, LoRA tools, extract, compare, scores and the queue run on
+  Windows. Quantize (also on vast.ai) and its Measure and Verify runs are not in this version: they still need WSL and
+  come back later.
+- **0.26.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
+  usual way, nothing changes.
 - **0.25.0:** **Add to queue** for merges, bakes, extracts, LoRA merges, quantize runs, mix builds and sweeps, and a Queue
   page that runs the jobs one after another.
 - **0.24.0:** **Compare models** on the Merge page shows block by block where two models differ, and can turn that into

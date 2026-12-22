@@ -23,6 +23,7 @@ import { DatasetPage } from './pages/DatasetPage'
 import { OpenRouterPage } from './pages/OpenRouterPage'
 import { useCloud } from './stores/cloud'
 import { useJudge } from './stores/judge'
+import { useRag } from './stores/rag'
 import { DiscoverPage } from './pages/DiscoverPage'
 import { useShortcuts } from './hooks/useShortcuts'
 import { useApp } from './stores/app'
@@ -64,6 +65,7 @@ export function App() {
         void useRemote.getState().init()
         void useCloud.getState().init()
         void useJudge.getState().init()
+        void useRag.getState().init().catch(() => undefined)
       } finally {
         if (!cancelled) setReady(true)
       }

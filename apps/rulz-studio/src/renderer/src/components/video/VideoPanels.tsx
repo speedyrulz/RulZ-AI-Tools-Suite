@@ -508,7 +508,7 @@ export function NeedsNote() {
   const rendered = useVideo(effectiveExtendLength)
   return (
     <p className="rounded-lg border border-border bg-panel-2 p-3 text-xs text-muted">
-      Video needs an RTX 50 card and about {VIDEO_RAM_NOTE_BASE_GIB + margin} GiB of free WSL RAM ({VIDEO_RAM_NOTE_BASE_GIB} GiB plus the RAM
+      Video needs an RTX 50 card and about {VIDEO_RAM_NOTE_BASE_GIB + margin} GiB of free RAM ({VIDEO_RAM_NOTE_BASE_GIB} GiB plus the RAM
       margin in Settings).{' '}
       {mode === 'extend'
         ? `${rendered} frames are rendered. Adding 4.3 s to a 1024 x 1024 clip took six to seven minutes on an RTX 5060 Ti.`
@@ -549,7 +549,7 @@ export function VideoBar() {
           ))}
           <p className="text-faint">
             {view.onRental
-              ? 'The rental can only get the models Studio knows. Choose another card or model.'
+              ? 'The rental can only get the models RulZ Render knows. Choose another card or model.'
               : "Install missing files and nodes with RulZFlow's Missing models window."}
           </p>
         </div>

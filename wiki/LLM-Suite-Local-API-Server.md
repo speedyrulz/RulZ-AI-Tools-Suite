@@ -98,7 +98,7 @@ The OpenAI- and Anthropic-compatible endpoints the server answers, and what each
 | `POST /v1/completions` | OpenAI text completion. |
 | `POST /v1/embeddings` | Embeddings, if the loaded model supports them. |
 | `POST /v1/responses` | OpenAI Responses API. |
-| `POST /v1/messages`, `POST /v1/messages/count_tokens` | Anthropic Messages API. |
+| `POST /v1/messages`, `POST /v1/messages/count_tokens` | Anthropic Messages API. PDF and Office files in a request are read for the model, on these and on the Chat Completions and Responses endpoints: see [Documents in requests](#documents-in-requests-0850). |
 | `POST /tokenize`, `/detokenize`, `/apply-template`, `/infill`, `/reranking` | llama.cpp's own helper endpoints. `/completion`, `/completions`, `/embedding`, `/embeddings`, `/rerank`, `/v1/chat/completions/input_tokens` and `/v1/responses/input_tokens` are passed on to llama-server too. |
 | `POST /v1/models/{id}/unload` | Unloads every running copy of that model, including one you loaded from the app, and replies with the model's entry plus `unloaded` (how many it stopped). (0.8.0+) |
 | `GET` / `POST /v1/moe-cache` | Read, free or take back the GPU cache of loaded models. See [Free VRAM](#free-vram-0690). (0.69.0+) |
@@ -119,6 +119,81 @@ curl http://127.0.0.1:1234/v1/messages \
   -H "Content-Type: application/json" -H "anthropic-version: 2023-06-01" \
   -d '{"model":"YOUR-MODEL-NAME","max_tokens":256,"messages":[{"role":"user","content":"Hello!"}]}'
 ```
+
+</details>
+
+## Documents in requests (0.85.0)
+
+Another program can send a file along with its question, and the model gets the file's text. llama-server on its own leaves an Anthropic `document` out without saying so, and refuses the OpenAI kinds with an error.
+
+```
+curl http://127.0.0.1:1234/v1/messages \
+  -H "Content-Type: application/json" -H "anthropic-version: 2023-06-01" \
+  -d '{"model":"YOUR-MODEL-NAME","max_tokens":512,"messages":[{"role":"user","content":[
+        {"type":"document","title":"report.pdf","source":{"type":"base64","media_type":"application/pdf","data":"<the file as base64>"}},
+        {"type":"text","text":"What are the three main points?"}]}]}'
+```
+
+<details>
+<summary>More details</summary>
+
+**What can be sent**
+
+| Request | The part | The file |
+| --- | --- | --- |
+| `/v1/messages`, `/v1/messages/count_tokens` | `{"type":"document","source":{…}}`, also inside a `tool_result` | `source` of type `base64` (`media_type` and `data`), `text` (`data` is the text) or `content` (text and image blocks). `title` and `context` are passed on to the model. |
+| `/v1/chat/completions` | `{"type":"file","file":{"filename":…,"file_data":…}}` | `file_data` is a `data:` URL (`data:application/pdf;base64,…`) or plain base64. |
+| `/v1/responses` | `{"type":"input_file","filename":…,"file_data":…}` | The same as for Chat Completions. |
+
+**Which files are read**
+
+- **PDF**: the text of every page, each under a `--- Page N ---` line. Add `"pages": "1-5,8"` to the part to read only those pages.
+- **Scanned pages**: a page with little or no text is sent as its picture when the loaded model reads images (it has a vision projector). Otherwise the text says that the page has no readable text. At most 50 pictures per document are sent, and fewer when they take more than half a minute to read; the pages after that say so.
+- **Word, PowerPoint, Excel** (`.docx`, `.pptx`, `.xlsx`): the text only. A table row is its cells joined by ` | `, slides and sheets each get a `[slide N]` or `[sheet name]` line, and a spreadsheet cell shows its stored value, so a date shows as a number. Pictures, charts, comments and notes are left out. The old `.doc`, `.xls` and `.ppt` formats are not read.
+- **Text**: plain text, Markdown, CSV, JSON, XML, code and the like, as UTF-8 or UTF-16.
+
+The model sees each file as `<document name="report.pdf" pages="12">` … `</document>` at the place the file had in the message.
+
+**Limits**
+
+- A PDF may have up to 600 pages. For a longer one, name the pages to read with `pages`.
+- The whole request may be up to 64 MiB, and a file as base64 is a third larger than the file, so one file can be about 45 MB.
+- Up to 64 documents per request.
+- The file's text has to fit in the model's context length together with the rest of the request. Use `/v1/messages/count_tokens` to see how many tokens a file comes to.
+
+**What is refused**
+
+A file that cannot be read gets `400` with the reason, and nothing is sent to the model: a PDF with a password, a damaged file, a file type that is not read, or a file given by a `file_id` or a link. The server keeps no files and downloads none, so send the file's bytes.
+
+**Good to know**
+
+- The same file always becomes the same text, and a file that was read is remembered for a while. A program that sends the file again with every message does not wait again, and the model does not re-read the conversation.
+- The [request log](#request-log) shows what was read under **Before sending**, such as "1 document, 12 pages, 2 pictures read".
+- Models at OpenRouter get the request as it was sent; the app reads documents only for models it runs itself, on this PC or on a rental.
+- Reading is done on your PC, in the app. A large scanned PDF can take a few seconds.
+
+</details>
+
+## Fixes to requests (0.86.0)
+
+The server makes four small changes to requests from other programs. None changes what was asked; each removes a way a request goes wrong on a local model.
+
+<details>
+<summary>More details</summary>
+
+| Fix | What went wrong before | What the server does |
+| --- | --- | --- |
+| **Claude Code's first line** | Claude Code starts its system prompt with a line that is different for every conversation. The model server keeps what it has read only while the start of the text stays the same, so every new conversation made it read the whole system prompt and tool list again, many thousands of tokens. | The part of that line that changes is replaced by zeros. Nothing else in the system prompt is touched. |
+| **Tool order** | The same tools sent in another order change the start of the text too, with the same re-reading. | Tools are put in the order they were first sent in. New tools follow at the end. |
+| **Effort levels** | A program asks for an effort level such as `medium` or `max`, the model's chat template does not have it, and llama-server answers `400`. Qwen4's template, for example, has only low, high and xhigh. | The nearest level the model has is sent (the higher of two equally near). This also applies to the app's own chat. |
+| **Room for the answer** | A model that thinks can use a reply's whole token limit for thinking and end without an answer. Claude Code asks for 31,999 thinking tokens of a 32,000 token limit. | Thinking stops while part of the limit is left: a quarter of it, at least 512 tokens and at most half. |
+
+- The [request log](#request-log) shows each change under **Before sending**, such as "thinking limited to 24,000 of 32,000 tokens (31,999 asked)" or "effort "max" sent as "high"".
+- **Room for the answer** can be turned off on the Developer page (**Leave room for the answer**). The other three are always on.
+- A request keeps its own thinking budget when that already leaves room. A budget of `0` (thinking off) or `-1` (no limit) is the request's own choice and is left alone, and so is a request with thinking turned off, without a token limit, or with a limit under 32 tokens.
+- A model loaded with a smaller **Thinking budget** keeps that budget.
+- The fixes apply to models the app runs itself, on this PC or on a rental, on `/v1/messages`, `/v1/chat/completions` and `/v1/responses`. Models at OpenRouter get the request as it was sent.
+- Effort levels need a llama.cpp build that reports them in `/props` (`chat_template_caps`). With an older build the level is sent as asked.
 
 </details>
 
@@ -152,11 +227,13 @@ curl http://127.0.0.1:1234/v1/models/YOUR-MODEL-NAME/load-config -H "Content-Typ
 | `parallel` | 1 to 64 |
 | `cpuMoe` (0.14.0+) | `"off"`, `"all"` (every expert on the CPU), or a number N (the experts of the first N layers) |
 | `moeCache` (0.69.0+) | `true` / `false`: the [automatic GPU cache](LLM-Suite-Loading-Models#automatic-gpu-cache-0690). Sending `cpuMoe` without it turns it off. |
+| `moeCacheKeep` (0.88.0+) | `true` / `false`: with the automatic GPU cache, start it with the experts it held when the model was last unloaded. |
 | `ngramSuffix` (0.69.0+) | `true` / `false`: [Faster repeated text](LLM-Suite-Loading-Models#faster-repeated-text-0690) |
 | `mmprojOnCpu` (0.10.0+) | `true` / `false`: **Keep vision projector on CPU** |
 | `useDraft` | `true` / `false` |
-| `splitMode` (0.3.7+) | `"auto"`, `"single"`, `"custom"` |
-| `mainGpu` (0.3.7+) | GPU index used with `"single"` |
+| `splitMode` (0.3.7+) | `"auto"`, `"single"`, `"custom"`, or `"fill"` (0.83.0+): [fill one GPU first](LLM-Suite-Loading-Models#fill-one-gpu-first-0830) |
+| `mainGpu` (0.3.7+) | GPU index used with `"single"`, and the GPU filled first with `"fill"` |
+| `fillLimitGb` (0.83.0+) | the most VRAM in GB to use on that GPU with `"fill"`, 0.5 to 1024, or `null` for automatic |
 | `tensorSplit` (0.3.7+) | proportions per GPU for `"custom"`, numbers and commas only, e.g. `"60,40"` |
 | `draftTokens`, `draftMinTokens` (0.3.7+) | 1 to 64 and 0 to 64, or `null` for llama.cpp's default |
 | `draftPMin` (0.3.7+) | 0 to 1, or `null` |
@@ -294,6 +371,8 @@ Inside Claude Code, `/status` shows which address it is using. To switch to a di
 
 Claude Code also sends part of its instructions as a system message partway through the conversation, which some chat templates (Qwen 3.5's, for example) refuse with *System message must be at the beginning*. Since **0.9.1** the server moves those messages into the request's system prompt on `/v1/messages`, so those models work too.
 
+Since **0.86.0** the server also keeps Claude Code from making the model read everything again for each new conversation, leaves room for the answer after thinking, and sends an effort level the model does not have as the nearest one it has. See [Fixes to requests](#fixes-to-requests-0860).
+
 Claude Code sends its own temperature with every request. To use the model's recommended settings instead, set its [sampling defaults](LLM-Suite-Loading-Models#api-server-sampling) and turn on **Override what programs send**.
 
 </details>
@@ -318,4 +397,4 @@ By default only this computer can connect. You can open it to your network and r
 
 ## Request log
 
-The right-hand panel lists each request with its time, status, endpoint, model, generated tokens, tokens per second and duration; click one for details. The log keeps the last 300 requests, lives in memory only, and is cleared when the app closes; the eraser button clears it now.
+The right-hand panel lists each request with its time, status, endpoint, model, generated tokens, tokens per second and duration; click one for details. When the app changed a request before the model got it, such as reading a [document](#documents-in-requests-0850) or one of the [fixes](#fixes-to-requests-0860), the details say so under **Before sending** (0.85.0). The details also show the prompt tokens the model took from its cache and, when it drafted (a draft model or MTP), how many drafted tokens it accepted; a NInfer model's own request id is shown as **Server's id** (0.93.0). The log keeps the last 300 requests, lives in memory only, and is cleared when the app closes; the eraser button clears it now.

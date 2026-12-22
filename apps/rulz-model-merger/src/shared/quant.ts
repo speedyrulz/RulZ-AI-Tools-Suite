@@ -1,6 +1,6 @@
-// Quantizing (plan Q0 + Q1): the app runs the bundled Model Quantization Optimizer ("mqo", engine/mqo) in WSL with
-// the ComfyUI venv. mqo writes files ComfyUI's stock UNETLoader opens. Format names are mqo's (docs/CONTRACTS.md):
-// "bf16" = leave the layer as stored, "int8_convrot", "nvfp4".
+// Quantizing (plan Q0 + Q1): the app runs the bundled Model Quantization Optimizer ("mqo", engine/mqo) with the
+// ComfyUI venv's Python on Windows (through engine/win/mqo_run.py). mqo writes files ComfyUI's stock UNETLoader opens.
+// Format names are mqo's (docs/CONTRACTS.md): "bf16" = leave the layer as stored, "int8_convrot", "nvfp4".
 
 export type QuantFormat = 'bf16' | 'int8_convrot' | 'nvfp4'
 /** Formats a quick quantize can put every quantizable layer in. */
@@ -67,11 +67,11 @@ export interface QuickQuantRecipe {
 }
 
 export type QuantJobStatus = 'running' | 'done' | 'error' | 'cancelled'
-/** install = copy the engine into WSL; hash = sha256 of the source; build = mqo build; move = into the models folder. */
+/** install = check the bundled engine; hash = sha256 of the source; build = mqo build; move = into the models folder. */
 export type QuantStage = 'install' | 'hash' | 'build' | 'move'
 
 export interface QuantOutput {
-  /** Final WSL path in <models>/diffusion_models/quantized/. */
+  /** Final path in <models>\diffusion_models\quantized\ (a Windows path; the name is kept from the WSL days). */
   wslPath: string
   /** Name as ComfyUI's UNETLoader lists it, e.g. "quantized/model_int8_convrot.safetensors". */
   modelName: string
@@ -96,7 +96,7 @@ export interface QuantJob {
   progress: { done: number; total: number } | null
   error: string | null
   output: QuantOutput | null
-  /** WSL folder of this run: job files, recipe, log, the built file until it is moved. */
+  /** Folder of this run (`<base folder>\quant\<id>`): recipe, log, the built file until it is moved. */
   runDir: string | null
 }
 
@@ -106,14 +106,14 @@ export interface QuantLogEvent {
   text: string
 }
 
-/** What the engine check found in WSL. */
+/** What the engine check found on this PC. */
 export interface QuantProbe {
   /** The engine can run: Python, torch and safetensors import, the ComfyUI folder exists. */
   ok: boolean
   engineVersion: string | null
   /** Source commit of the bundled mqo (engine/MQO_VERSION.json). */
   engineCommit: string | null
-  /** The engine copy in WSL matches the bundled files. */
+  /** The bundled engine files match engine/MQO_VERSION.json and the Windows wrapper is there (no copy is made). */
   installed: boolean
   python: string | null
   torch: string | null
@@ -121,11 +121,22 @@ export interface QuantProbe {
   comfyKitchen: string | null
   safetensors: string | null
   lpips: string | null
-  /** `systemd-run --user --scope` works (a kernel memory cap can be set for later measuring runs). */
+  /** Always false on Windows (there is no systemd-run). Runs are guarded by the engine's memory guard. */
   systemdRun: boolean
+  /** psutil in ComfyUI's Python (ComfyUI needs it); null when it is missing or not checked. */
+  psutil?: string | null
+  /** The NVIDIA cards nvidia-smi lists, by name (index order); absent when not checked. */
+  gpus?: string[]
+  /** Free bytes: the smaller of the models folder's drive and the drive of the app's run folders. */
+  freeDiskBytes?: number | null
+  /** Memory free for new programs, in bytes. */
+  freeRamBytes?: number | null
   problems: string[]
   warnings: string[]
 }
+
+/** What the queue answers to a job that asks for a rental: each one needs its own price check and confirmations. */
+export const QUANT_QUEUE_NO_RENTAL = 'Measurements on a rented machine are not run from the queue. Start them on the Quantize page.'
 
 /** Stored in <file>.recipe.json next to a quantized file. Secrets never appear here. */
 export interface QuantRecord {
@@ -174,7 +185,11 @@ export interface QuantMeasureRequest {
   /** mqo RAM guard (local.max_ram_gb / local.min_free_ram_gb); null = mqo's own default. */
   maxRamGb: number | null
   minFreeRamGb: number | null
-  /** Kernel memory cap through systemd-run (GiB), used when the probe found systemd-run; null = no cap. */
+  /**
+   * Memory cap in GiB for the engine's process. On Windows it goes to the engine's memory guard (job local.max_ram_gb) and
+   * only ever lowers its limit: with maxRamGb set, the smaller of the two; without it, the cap only when it is below the
+   * guard's default (70 % of the PC's memory). Both null = the guard's own default. The run stops with exit 86 above it.
+   */
   memCapGb: number | null
   /** Issue codes from quant:checkMeasure the user confirmed (e.g. the own server uses the same GPU). */
   confirmed: string[]
@@ -245,7 +260,7 @@ export interface QuantMeasureJob {
   /** calibrate: runs done/total ("[mqo] calibration run i/n"); measure: layers ("[mqo] measured i/n layers"). */
   progress: { done: number; total: number } | null
   error: string | null
-  /** WSL run folder (job.json, workflow.json, calibration captures, report.json, run.log). */
+  /** Run folder (job.json, workflow.json, calibration captures, report.json, run.log): `<base>\quant\<id>` on Windows. */
   runDir: string | null
   /** Bytes of the calibration captures still in the run folder (null = unknown). */
   captureBytes: number | null
@@ -466,6 +481,9 @@ export interface QuantVerifyJob {
   runDir: string | null
   /** Bytes of the all-int8 reference file left in the run folder (null = none); quant:deleteVerifyFiles removes it. */
   referenceBytes: number | null
+  /** The identity (volume, file id) of a file the engine wrote under the link's name during this run, when it did: the only
+   *  file of that name quant:deleteVerifyFiles may delete. Any other file there can be a last copy of the user's model. */
+  engineFile?: { dev: string; ino: string } | null
   /** When done: the numbers and image names; images are copied to <userData>/quant/verify/<id>/. */
   result: QuantVerifyResult | null
 }
@@ -479,8 +497,9 @@ export interface QuantLpipsStatus {
 // ---------------------------------------------------------------------------------------------------------------
 // Q5: measuring (and optionally building + uploading) on a rented vast.ai GPU, through mqo's own runner
 // (engine/mqo/remote/vast.py run_vast: offer search, rent, run, copy results back, ALWAYS destroy; detached local reaper
-// + on-instance watchdog as backups). Keys live encrypted in the app (Electron safeStorage) and reach WSL only as
-// environment variables of the run (WSLENV); never in a file, script, command line, job.json, log, error or history.
+// + on-instance watchdog as backups). Keys live encrypted in the app (Electron safeStorage) and reach the engine only as
+// environment variables of the run; never in a file, command line, job.json, log, error or history. Every started rental
+// has a record in <app data>\quant\rentals until it is known to be gone (src/main/quant/rentals.ts).
 // NOTE: HF_TOKEN and CIVITAI_TOKEN DO go to the rented host (mqo puts them in the instance env) unless
 // vast.sendTokens is false, which build.upload forbids. The UI says so.
 
@@ -503,7 +522,7 @@ export interface QuantKeysStatus {
   /** True when the app's own saved key cannot be read (no encryption on this PC, or it does not decrypt): it is skipped,
    *  and `from` / `set` describe what is used instead (the environment, a file on this PC, or nothing). */
   appUnreadable: Record<QuantKeyName, boolean>
-  /** The app's own SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only). */
+  /** The app's own SSH key pair (<app data>\ssh\id_ed25519; only this user, the administrators and Windows can read it). */
   sshKey: { exists: boolean; publicKey: string | null; fingerprint: string | null }
 }
 
@@ -556,8 +575,6 @@ export interface QuantVastOffer {
   offerId: string
   /** vast.ai machine_id of the offer (null when mqo did not report it). The ignore list is by machine. */
   machineId?: number | null
-  /** Set when the shared machine list could not be read: the price was found without ignored or favorite machines. */
-  machineListError?: string | null
   gpuName: string
   dph: number
   estimateHours: number
@@ -568,7 +585,7 @@ export interface QuantVastOffer {
 export interface QuantRentalState {
   offer: QuantVastOffer | null
   instanceId: number | null
-  /** mqo's instance label (mqo-<name>-<run id>), shown for checking in the vast.ai console. */
+  /** The instance's label (mqo-rmm-<run id>-<random>), shown for checking in the vast.ai console. */
   label: string | null
   /** $/hour of the rented instance. */
   rate: number | null
@@ -576,8 +593,8 @@ export interface QuantRentalState {
   rentedAt: number | null
   /** Elapsed time x rate so far (USD; traffic not included). */
   spentUsd: number | null
-  /** true = the destroy was confirmed (mqo's marker or the API); false = not confirmed (check the console); null = not
-   *  known yet / never rented. */
+  /** true = vast.ai confirmed the destroy; false = not confirmed (check the console); null = not known yet, never rented, or
+   *  closed by the owner after looking at the vast.ai console (the job's error then says so, with the date). */
   destroyed: boolean | null
   /** From uploads.json when the job had a build block. */
   uploads: Array<{ name: string; remotePath: string | null; bytes: number | null; status: 'built' | 'uploaded' | 'failed'; error: string | null }>
@@ -605,10 +622,75 @@ export interface VastMachinesList {
   file: string
 }
 
+/** A machine vast.ai lists. */
+export interface QuantRentalInstance {
+  id: number
+  /** vast.ai's own word for its state ("running", "loading" ...); null when it gave none. */
+  status: string | null
+  /** $/hour; null when not known. */
+  dph: number | null
+}
+
+/** A machine with this app's kind of label that no record of this copy of the app knows (another copy may own it). */
+export interface QuantRentalStranger extends QuantRentalInstance {
+  label: string
+}
+
+/**
+ * One rental that is not known to be over. `running` = its run is going (or is stopping) in this app now; `alive` = the run
+ * is over and vast.ai still lists its machine, which costs money, or listed it when it last gave an answer; `unknown` = it is not known whether the machine is gone;
+ * `unchecked` = not asked yet in this session.
+ */
+export interface QuantOpenRental {
+  /** Also the id of its measurement. */
+  id: string
+  /** The machine's exact label, for finding it in the vast.ai console. */
+  label: string
+  /** The model that was measured. */
+  name: string
+  startedAt: number
+  state: 'running' | 'alive' | 'unknown' | 'unchecked'
+  /** What this means and what to do, in plain sentences. */
+  text: string
+  /** The machines this run is known to have had; for `alive` exactly the ones that are still there. */
+  machines: QuantRentalInstance[]
+  gpuName: string | null
+  dph: number | null
+  capUsd: number
+  maxHours: number
+  /** When vast.ai was last asked about it in this session (ms), whatever came of it. */
+  checkedAt: number | null
+  /** "Destroy it now" may be offered for each of `machines` (quant:destroyRental). */
+  canDestroy: boolean
+  /** "I checked the vast.ai console" may be offered (quant:dismissRental). */
+  canDismiss: boolean
+}
+
+/** Every rental the Quantize page must show (quant:rentals, quant:checkRentals, event quant:rentalsChanged). */
+export interface QuantRentals {
+  /** Newest first. Empty = nothing is open as far as this app knows. */
+  open: QuantOpenRental[]
+  /** Named only: never with a destroy button. From the last check of this session. */
+  strangers: QuantRentalStranger[]
+  /** Plain sentences the page must show as warnings: records that could not be read, a last check that failed. */
+  problems: string[]
+  /** A check or a destroy is going now. */
+  checking: boolean
+  /** When vast.ai last gave an answer in this session (ms); null = not yet. */
+  checkedAt: number | null
+}
+
+export interface QuantRentalDestroy {
+  /** The machine is confirmed destroyed. */
+  ok: boolean
+  message: string
+  rentals: QuantRentals
+}
+
 export interface QuantRentalCheck {
   jobId: string
   label: string | null
-  /** Instances still listed under the run's label (empty = none found); null = the API could not be asked. */
+  /** Instances still listed under the run's label (empty = none found); null = it is not known. */
   instances: number[] | null
   destroyed: boolean | null
   message: string

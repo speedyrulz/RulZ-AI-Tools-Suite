@@ -2,7 +2,7 @@
 id: ltx25
 name: LTX-2.5
 kind: video
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   LTX-2.5 is Lightricks' 22B audio-video model supported for text-to-video LoRAs with sound on stills and clips
   from its gated Hugging Face diffusers repo (Lightricks/LTX-2.5-Diffusers, model_source: hf only). It has never
@@ -45,6 +45,9 @@ facts:
   - text: "AI Toolkit defaults LTX-2.5 to int8 with convrot for both the transformer and the text encoder (its author says to set convrot8 for both). Community statement, not measured here."
     confidence: REP
     sources: [ltx25_community_2026_08]
+  - text: "Character evidence on 2.5 is thin: one user trained a character at rank 32 with much success, one found 2.5 learned a face and voice far better than H3 on the same set while another found 2,000 H3 steps beat 10,000 LTX steps (dataset dependent), and a direct 2.3-vs-2.5 comparison was started but not posted. About 3.1 s/step on an RTX 5090 with offload. No full fine-tune of 2.5 was reported. Community reports, not measured here."
+    confidence: REP
+    sources: [ltx25_char_2026_09]
 base:
   model_source: {value: hf, why: "LTX-2.5 reads Lightricks/LTX-2.5-Diffusers only; single files and split ComfyUI files are refused.", confidence: DOC, sources: [trainer_ltx25]}
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ltx_trainer]}
@@ -68,7 +71,7 @@ steps:
   min: 500
   max: 2000
   round_to: 50
-  why: "A tentative range up to Lightricks' ltx-trainer example's ~2000 steps; character training steps have never been measured on the real model."
+  why: "A tentative range up to Lightricks' ltx-trainer example's ~2000 steps; character training steps have never been measured on the real model. On LTX-2.3 users found photo-only characters peaking at about 1,200-3,200 steps; nobody has posted 2.5 numbers, so raise steps if the probes are still rising."
   confidence: GUESS
   sources: [ltx_trainer, trainer_ltx25]
 adjust: []
@@ -108,3 +111,10 @@ sources:
     people: 4
     url: null
     note: "The author on 2026-08-12: the default download is convrot8, best set for both text encoder and transformer; users 2026-08-11 to 2026-08-14 on reusing 2.3 LoRAs (identity kept, motion broken for two, one pleased)."
+  ltx25_char_2026_09:
+    kind: community
+    where: "AI Toolkit Discord #ltx2 and #new_models, banodoco Discord #minimax_h3_training"
+    date: "2026-09"
+    people: 4
+    url: null
+    note: "Reports from 2026-08 to 2026-09: a rank-32 character trained with much success; 2.5 vs H3 on the same set (better for one, worse for another); 3.1 s/step on an RTX 5090 with offload; no fine-tune reports."

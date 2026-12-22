@@ -5,6 +5,7 @@ import { getJson } from './api'
 import { CheckBox } from './ui'
 import { useRunRoute } from './useRuns'
 import type { ConfigAnswer } from './runTypes'
+import { FoldCard, foldSlug } from './FoldCard'
 
 interface SchemaSetting {
   key: string
@@ -94,8 +95,7 @@ export function RunSettingsView({ id, state }: { id: string; state: string }) {
       {cfg.data.missing.length > 0 && <p className="cv-hint"><I.Info className="rz-icon" aria-hidden /> The record did not keep {cfg.data.missing.length} {cfg.data.missing.length === 1 ? 'setting' : 'settings'}; they are not listed.</p>}
       {!shown.length && <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>Every setting of this run is the default.</span></div>}
       {sections.map((sec) => (
-        <section key={sec} className="rp-card cv-sec" aria-label={sec}>
-          <div className="rp-card__h"><h2>{sec}</h2></div>
+        <FoldCard key={sec} fold={`settings:${foldSlug(sec)}`} title={sec} className="cv-sec">
           <dl className="rs-list">
             {shown.filter((r) => r.section === sec).map((r) => (
               <div key={r.key} className={`rs-row${r.changed ? ' rs-row--changed' : ''}`}>
@@ -104,7 +104,7 @@ export function RunSettingsView({ id, state }: { id: string; state: string }) {
               </div>
             ))}
           </dl>
-        </section>
+        </FoldCard>
       ))}
     </div>
   )

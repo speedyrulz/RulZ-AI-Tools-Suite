@@ -12,7 +12,9 @@ import type { EngineService } from '../src/main/engine/engine'
 import { EngineOptions } from '../src/main/engine/engineOptions'
 import { InstanceManager, latestCacheSplit, parseMoeCache, type InstanceManagerDeps } from '../src/main/engine/instances'
 
-const FORK_HELP = '--spec-type [none|ngram-suffix|draft-mtp]\n--moe-cache-fit\n--moe-cache-cpu-share N\n--endpoint-moe-cache\n'
+const FORK_HELP = '--spec-type [none|ngram-suffix|draft-mtp]\n--moe-cache-fit\n--moe-cache-cpu-share N\n--endpoint-moe-cache\n--moe-cache-file FNAME\n'
+/** A build of the fork from before the cache could be remembered. */
+const FORK_HELP_NO_FILE = FORK_HELP.replace('--moe-cache-file FNAME\n', '')
 const OLD_HELP = '--spec-type [none|draft-mtp]\n--threads N\n'
 const MiB = 1024 ** 2
 const G = 1024 ** 3
@@ -64,6 +66,10 @@ class Rig {
   /** A POST waits for this before it answers. */
   hold: Promise<void> | null = null
   posts: string[] = []
+  /** The POSTs and the kills, in the order they happened. */
+  events: string[] = []
+  /** What the server answers to a save: false = its cache holds no experts yet; null = HTTP 501. */
+  saveOk: boolean | null = true
   /** How many reads of /moe-cache fail before one is answered. */
   failReads = 0
   mgr: InstanceManager
@@ -117,6 +123,7 @@ class Rig {
       },
       killProcess: (proc) => {
         const p = proc as unknown as FakeServer
+        this.events.push('kill')
         setTimeout(() => p.emit('exit', 0), 1)
       },
       ...over
@@ -153,6 +160,12 @@ vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
   if (init?.method !== 'POST') return r.failReads-- > 0 ? new Response('', { status: 500 }) : r.json(r.cache)
   const action = (JSON.parse(String(init.body)) as { action: string }).action
   r.posts.push(action)
+  r.events.push(action)
+  if (action === 'save') {
+    // Aborted like a real request when the caller stops waiting.
+    await Promise.race([r.hold, new Promise((_res, rej) => init.signal?.addEventListener('abort', () => rej(new Error('The operation was aborted')), { once: true }))])
+    return r.saveOk === null ? new Response('{}', { status: 501 }) : r.json(r.cache, { applied: true, ok: r.saveOk })
+  }
   await r.hold
   if (action === 'release') r.cache = { ...r.cache, state: 'released', reclaimed: r.cache.configured }
   else if (!r.refuseRestore) r.cache = { ...r.cache, state: 'active', reclaimed: 0 }
@@ -224,6 +237,153 @@ describe('a load with the fork options', () => {
     // A model that fitted whole has no cache: the server says disabled.
     r.cache = { state: 'disabled', configured: 0, reclaimed: 0 }
     expect((await r.load('moe', { moeCache: true, parallel: 2 })).moeCache).toBeUndefined()
+  })
+})
+
+describe('a cache that is remembered for the next load', () => {
+  const dir = (): string => mkdtempSync(join(tmpdir(), 'rulz-eoi-experts-'))
+  const fileArg = (r: Rig): string | undefined => (r.args.includes('--moe-cache-file') ? r.args[r.args.indexOf('--moe-cache-file') + 1] : undefined)
+
+  it('gives the server a file of its own in the folder, and asks it to write the file before it is killed', async () => {
+    const folder = dir()
+    const r = new Rig(FORK_HELP, { moeCacheDir: folder })
+    const inst = await r.load('moe', { moeCache: true })
+    const file = fileArg(r)!
+    expect(file.startsWith(folder)).toBe(true)
+    expect(file).toMatch(/[0-9a-f]{20}\.bin$/)
+    expect(r.mgr.getLog(inst.instanceId).filter((l) => l.includes('[option skipped]'))).toEqual([])
+    expect(r.events).toEqual([])
+    await r.mgr.unload(inst.instanceId)
+    expect(r.events).toEqual(['save', 'kill'])
+  })
+
+  it('uses the same file for the same model whatever the settings, and another one for another model', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir() })
+    await r.load('moe', { moeCache: true })
+    const first = fileArg(r)
+    await r.load('moe', { moeCache: true, parallel: 2, contextLength: 4096 })
+    expect(fileArg(r)).toBe(first)
+    const other = new Rig(FORK_HELP, { moeCacheDir: dir(), getModel: () => ({ ...moe, path: 'C:\\LLM\\other.gguf' }) })
+    await other.load('moe', { moeCache: true })
+    expect(fileArg(other)!.slice(-24)).not.toBe(first!.slice(-24))
+    await r.mgr.unloadAll()
+    rig = other
+  })
+
+  it('passes no file and asks for nothing when the setting is off, the cache is off, or the model has no experts', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir() })
+    const off = await r.load('moe', { moeCache: true, moeCacheKeep: false })
+    expect(fileArg(r)).toBeUndefined()
+    expect(r.args).toContain('--moe-cache-fit')
+    expect(r.mgr.getLog(off.instanceId).filter((l) => l.includes('[option skipped]'))).toEqual([])
+    await r.load('moe', { moeCache: false })
+    expect(fileArg(r)).toBeUndefined()
+    await r.load('dense', { moeCache: true })
+    expect(fileArg(r)).toBeUndefined()
+    await r.mgr.unloadAll()
+    expect(r.posts).toEqual([])
+  })
+
+  it('on a build without the option the load says so, passes no file and the unload asks for nothing', async () => {
+    const r = new Rig(FORK_HELP_NO_FILE, { moeCacheDir: dir() })
+    const inst = await r.load('moe', { moeCache: true })
+    expect(fileArg(r)).toBeUndefined()
+    expect(r.args).toContain('--moe-cache-fit')
+    expect(inst.moeCache?.state).toBe('active')
+    expect(r.mgr.getLog(inst.instanceId).filter((l) => l.startsWith('[option skipped]'))).toEqual(['[option skipped] Remember the cached experts: this llama.cpp build does not have it'])
+    await r.mgr.unload(inst.instanceId)
+    expect(r.events).toEqual(['kill'])
+  })
+
+  it('a benchmark load neither reads nor writes the file, so every run starts with an empty cache', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir() })
+    const inst = await r.mgr.load('moe', { ...DEFAULT_LOAD_CONFIG, moeCache: true }, undefined, undefined, { noDiskCache: true })
+    expect(fileArg(r)).toBeUndefined()
+    expect(r.args).toContain('--moe-cache-fit')
+    await r.mgr.unload(inst.instanceId)
+    expect(r.events).toEqual(['kill'])
+  })
+
+  it('without a folder no load remembers the cache', async () => {
+    const r = new Rig(FORK_HELP)
+    const inst = await r.load('moe', { moeCache: true })
+    expect(fileArg(r)).toBeUndefined()
+    await r.mgr.unload(inst.instanceId)
+    expect(r.events).toEqual(['kill'])
+  })
+
+  it('does not ask a server whose model fitted whole, so that it has no cache', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir() })
+    r.cache = { state: 'disabled', configured: 0, reclaimed: 0 }
+    const inst = await r.load('moe', { moeCache: true })
+    expect(fileArg(r)).toBeDefined()
+    await r.mgr.unload(inst.instanceId)
+    expect(r.events).toEqual(['kill'])
+  })
+
+  it('says in the log what the server answered, and unloads the model whatever it was', async () => {
+    for (const [saveOk, line] of [
+      [true, '[GPU cache] kept for the next load'],
+      [false, '[GPU cache] not kept for the next load: it holds no experts yet'],
+      [null, '[GPU cache] not kept for the next load (HTTP 501)']
+    ] as const) {
+      let exit!: () => void
+      const r = new Rig(FORK_HELP, {
+        moeCacheDir: dir(),
+        killProcess: (proc) => {
+          exit = () => (proc as unknown as FakeServer).emit('exit', 0)
+        }
+      })
+      r.saveOk = saveOk
+      const inst = await r.load('moe', { moeCache: true })
+      const gone = r.mgr.unload(inst.instanceId)
+      await vi.waitFor(() => expect(exit).toBeDefined())
+      expect(r.mgr.getLog(inst.instanceId).at(-1)).toBe(line)
+      exit()
+      await gone
+      expect(r.mgr.list()).toEqual([])
+    }
+  })
+
+  it('does not wait long for a server that does not answer: the model is unloaded all the same', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir(), moeCacheSaveMs: 30 })
+    const inst = await r.load('moe', { moeCache: true })
+    r.hold = new Promise<void>(() => undefined)
+    const started = Date.now()
+    await r.mgr.unload(inst.instanceId)
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(r.events).toEqual(['save', 'kill'])
+    expect(r.mgr.list()).toEqual([])
+    r.hold = null
+  })
+
+  it('a cache that was given back to the GPU is written too: the server keeps what it held', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir() })
+    const inst = await r.load('moe', { moeCache: true })
+    await r.mgr.setMoeCache(inst.instanceId, 'release')
+    await r.mgr.unload(inst.instanceId)
+    expect(r.events).toEqual(['release', 'save', 'kill'])
+  })
+
+  it('asks before the app quits as well', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir() })
+    await r.load('moe', { moeCache: true })
+    await r.mgr.closeForQuit()
+    expect(r.events).toEqual(['save', 'kill'])
+  })
+
+  it('a second unload while the first one waits for the server asks only once', async () => {
+    const r = new Rig(FORK_HELP, { moeCacheDir: dir() })
+    const inst = await r.load('moe', { moeCache: true })
+    let go!: () => void
+    r.hold = new Promise<void>((res) => (go = res))
+    const a = r.mgr.unload(inst.instanceId)
+    const b = r.mgr.unload(inst.instanceId)
+    await vi.waitFor(() => expect(r.posts).toEqual(['save']))
+    go()
+    await Promise.all([a, b])
+    r.hold = null
+    expect(r.events).toEqual(['save', 'kill'])
   })
 })
 

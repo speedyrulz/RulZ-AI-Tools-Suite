@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildLayout, changedKeys, expertOptions, gpuLabel, groupSummary, isOn, itemState, moveRow, normPath, numText, newPair, oddText, pairFromValue, pairValue,
+  addRefPath, buildLayout, changedKeys, expertOptions, gpuLabel, groupSummary, isOn, itemState, moveRow, normPath, numText, newPair, oddText, pairFromValue, pairValue,
   ownerSetting, parseNumberText, parseTrainRoute, raceOffer, raceRowsFromValue, raceSpecs, raceValueFromRows, sameValue, sectionCounts, setRowMember, shownItems,
   sortIssues, tickDataset, toggleDevice, trainHref, untickDataset, controlKind, controlLabel, itemLabel, followsText, levelShows, editorShouldTake, summaryWait, draftKey
 } from './trainModel'
@@ -275,5 +275,27 @@ describe('the list editors and the summary check', () => {
     expect(summaryWait(p({ error: 'boom' }), d, false)).toBe('boom')
     expect(summaryWait(p({ summary: null }), d, false)).toBe('Checking the settings...')
     expect(draftKey(d)).toBe('x:3')
+  })
+})
+
+describe('addRefPath (a reference line added from a dataset or a Browse)', () => {
+  it('adds the path on its own line, after the lines that are there and without blank lines between', () => {
+    expect(addRefPath('', 'D:/refs/a')).toBe('D:/refs/a')
+    expect(addRefPath('D:/refs/a', 'D:/refs/b')).toBe('D:/refs/a\nD:/refs/b')
+    expect(addRefPath('D:/refs/a\n\n  \n', 'D:/refs/b')).toBe('D:/refs/a\nD:/refs/b')
+    expect(addRefPath('D:/refs/a\r\nD:/refs/b\r\n', 'D:/refs/c')).toBe('D:/refs/a\nD:/refs/b\nD:/refs/c')
+  })
+  it('strips the path, and leaves the text alone for an empty one', () => {
+    expect(addRefPath('x', '  D:/refs/a  ')).toBe('x\nD:/refs/a')
+    expect(addRefPath('x\n', '')).toBe('x\n')
+    expect(addRefPath('x\n', '   ')).toBe('x\n')
+  })
+  it('leaves the text alone when a line already names the path: slash style, a trailing slash, blanks and case do not matter', () => {
+    const text = 'D:\\Refs\\Elena\n  d:/other/  \n'
+    expect(addRefPath(text, 'd:/refs/elena')).toBe(text)
+    expect(addRefPath(text, 'D:/refs/elena/')).toBe(text)
+    expect(addRefPath(text, 'D:/other')).toBe(text)
+    expect(addRefPath(text, 'D:/./refs//elena')).toBe(text)
+    expect(addRefPath(text, 'D:/refs/elena2')).toBe('D:\\Refs\\Elena\n  d:/other/  \nD:/refs/elena2')
   })
 })

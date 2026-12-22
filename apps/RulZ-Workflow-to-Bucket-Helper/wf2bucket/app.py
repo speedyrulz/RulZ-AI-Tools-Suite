@@ -1,4 +1,4 @@
-"""FastAPI app: one static page plus a small JSON API. Run with run.sh (127.0.0.1:7865)."""
+"""FastAPI app: one static page plus a small JSON API. Started by start-windows.bat (or run.sh) on 127.0.0.1:7865."""
 from __future__ import annotations
 
 import copy
@@ -7,12 +7,14 @@ import re
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import __version__, bucket
-from .config import comfy_dir
+from .config import comfy_dir, detect_folders
 from .models import sha256_file
 from .plan import analyze, build_plan, default_selection
 
@@ -22,6 +24,37 @@ PLANS: dict[str, dict] = {}      # plan_id -> {"plan", "analysis_id", "token_use
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,95}$")
 
 app = FastAPI(title="RulZ Workflow to Bucket Helper", version=__version__)
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+
+
+def _hostname(netloc: str) -> str:
+    """'localhost:7865' -> 'localhost', '[::1]:7865' -> '[::1]'."""
+    v = netloc.strip().lower()
+    if v.startswith("["):
+        return v[: v.find("]") + 1] if "]" in v else v
+    return v.split(":", 1)[0]
+
+
+@app.middleware("http")
+async def own_page_only(request: Request, call_next):
+    """Only this app's own page may use it. Other web pages must not: the API reads any folder it is given (on Windows
+    a \\\\host\\share path makes Windows log in to that host) and builds buckets with your Hugging Face login.
+    - Host must be localhost: a site that makes its own name point at 127.0.0.1 (DNS rebinding) is refused.
+    - Origin, which browsers send with cross-site requests, must be this app itself.
+    - Anything but GET must be JSON: another site cannot send JSON without asking the app first, and it never agrees."""
+    host = request.headers.get("host", "")
+    if _hostname(host) not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "open this app at http://localhost"}, status_code=403)
+    origin = request.headers.get("origin")
+    if origin is not None:
+        u = urlparse(origin)
+        if u.scheme != "http" or u.netloc.lower() != host.strip().lower():
+            return JSONResponse({"detail": "only this app's own page may use it"}, status_code=403)
+    if request.method not in ("GET", "HEAD"):
+        ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            return JSONResponse({"detail": "send JSON"}, status_code=415)
+    return await call_next(request)
 
 
 class AnalyzeReq(BaseModel):
@@ -82,7 +115,14 @@ def icon():
 
 @app.get("/api/config")
 def config():
-    return {"comfy_dir": comfy_dir()}
+    return {"comfy_dir": comfy_dir(), "version": __version__}
+
+
+@app.post("/api/comfy-folders")
+def comfy_folders():
+    """The ComfyUI folders found on this computer (the Find button). Can take seconds: it may start a WSL distro, so it
+    is a POST: a picture or link on another site cannot start it."""
+    return {"folders": detect_folders()}
 
 
 @app.get("/api/whoami")

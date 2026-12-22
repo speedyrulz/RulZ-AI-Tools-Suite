@@ -42,6 +42,8 @@ static class TournamentTests
     static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--exe") return CheckExe(args[1]);
+        foreach (var on in new[] { "1", "true", "TRUE", " yes ", "On" }) Check(BackgroundMode.Parse(on), "RULZ_BACKGROUND '" + on + "' is on");
+        foreach (var off in new[] { null, "", "0", "false", "no", "off", "2", "maybe" }) Check(!BackgroundMode.Parse(off), "RULZ_BACKGROUND '" + off + "' is off");
         var t = new Tournament();
         t.Start(Images(10));
         Check(PlayLeft(t) == "1:1v2 1:3v4 1:5v6 1:7v8 1:9v10 2:1v3 2:5v7 3:9v1 4:5v9", "10 images bracket order");
@@ -290,6 +292,9 @@ static class TournamentTests
         LaunchInboxTests();
         BecomeFirstTests();
         LockSecurityTests();
+        LaunchFlagTests();
+        InboxFlagTests();
+        OldCopyTests();
         SendToTests.Run(Check);
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
@@ -604,6 +609,171 @@ static class TournamentTests
     // A copy running as administrator created the lock with a security that left the normal user out: a normal
     // launch couldn't wait for it and ran a second window when the hand-off failed. The lock now lets the user
     // wait on it and release it, and one this copy can't open at all counts as taken.
+    // A launch started with RULZ_BACKGROUND tells the running copy so (it then doesn't bring its window forward); a
+    // launch without it doesn't, whatever the running copy's own environment says.
+    static void LaunchFlagTests()
+    {
+        string name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name, name))
+        {
+            var seen = new List<string>();
+            first.Listen((paths, background) => { seen.Add(Path.GetFileName(paths[0]) + ":" + background); return true; });
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            try
+            {
+                using (var later = new SingleInstance(@"Local\" + name, name))
+                {
+                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                    Check(later.SendToFirst(new[] { "a" }), "a background launch is taken by the running copy");
+                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null);
+                    Check(later.SendToFirst(new[] { "b" }), "a normal launch is taken by the running copy");
+                }
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            Check(seen.Count == 2 && seen[0] == "a:True" && seen[1] == "b:False", "the running copy hears whether each launch was a background one (" + string.Join(",", seen) + ")");
+        }
+    }
+
+    // A running copy from before the background bit (1.7 and older) hangs up on a flagged message. The background launch
+    // then sends once more without the flag, so the old copy takes the paths instead of the launch waiting for it to end
+    // and saying it isn't responding. A copy that understands the flag and turns the launch away says so (Declined), and
+    // is not asked again.
+    static void OldCopyTests()
+    {
+        // Many times: the old copy's hang-up must be seen on every run, not only when the timing happens to suit.
+        for (int round = 0; round < 20; round++)
+        {
+            string name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+            using (var first = new SingleInstance(@"Local\" + name, name))
+            {
+                var lengths = new List<int>();
+                // As 1.7's Serve: a length over 16 MB is turned away without an answer; otherwise the paths are taken.
+                var server = new System.Threading.Thread(() =>
+                {
+                    for (int i = 0; i < 2; i++)
+                    {
+                        using (var pipe = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1))
+                        {
+                            pipe.WaitForConnection();
+                            var size = new byte[4];
+                            int got = 0;
+                            while (got < 4) { int n = pipe.Read(size, got, 4 - got); if (n <= 0) break; got += n; }
+                            int length = BitConverter.ToInt32(size, 0);
+                            lock (lengths) lengths.Add(length);
+                            if (length < 0 || length > (1 << 24)) continue;
+                            var data = new byte[length];
+                            got = 0;
+                            while (got < length) { int n = pipe.Read(data, got, length - got); if (n <= 0) break; got += n; }
+                            pipe.WriteByte(1);
+                            pipe.Flush();
+                            pipe.WaitForPipeDrain();
+                            return;
+                        }
+                    }
+                }) { IsBackground = true };
+                server.Start();
+                string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+                bool taken;
+                try
+                {
+                    Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                    using (var later = new SingleInstance(@"Local\" + name, name))
+                        taken = later.SendToFirst(new[] { "a" });
+                }
+                finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+                server.Join(5000);
+                Check(taken, "an old running copy takes a background launch after all (round " + round + ")");
+                lock (lengths)
+                    Check(lengths.Count == 2 && (lengths[0] & (1 << 30)) != 0 && (lengths[1] & (1 << 30)) == 0,
+                        "first with the flag, then once without it (" + string.Join(",", lengths) + ")");
+            }
+        }
+
+        // As 1.8.0 refusing, or a copy that took the paths and whose answer was lost: it reads the whole message and
+        // hangs up without an answer. Never sent again (the paths could be taken twice, or the window come forward).
+        string name3 = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name3, name3))
+        {
+            int messages = 0;
+            var server = new System.Threading.Thread(() =>
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    using (var pipe = new System.IO.Pipes.NamedPipeServerStream(name3, System.IO.Pipes.PipeDirection.InOut, 1))
+                    {
+                        pipe.WaitForConnection();
+                        var size = new byte[4];
+                        int got = 0;
+                        while (got < 4) { int n = pipe.Read(size, got, 4 - got); if (n <= 0) break; got += n; }
+                        int length = BitConverter.ToInt32(size, 0) & ~(1 << 30);
+                        var data = new byte[length];
+                        got = 0;
+                        while (got < length) { int n = pipe.Read(data, got, length - got); if (n <= 0) break; got += n; }
+                        System.Threading.Interlocked.Increment(ref messages);
+                    }
+                }
+            }) { IsBackground = true };
+            server.Start();
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            bool taken;
+            try
+            {
+                Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                using (var later = new SingleInstance(@"Local\" + name3, name3))
+                    taken = later.SendToFirst(new[] { "c" });
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            System.Threading.Thread.Sleep(500); // a second message, if one were sent, would have arrived by now
+            Check(!taken && messages == 1, "silence after the paths were read is not sent again (" + messages + ")");
+        }
+
+        string name2 = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name2, name2))
+        {
+            int asked = 0;
+            first.Listen((paths, background) => { System.Threading.Interlocked.Increment(ref asked); return false; });
+            string old = Environment.GetEnvironmentVariable("RULZ_BACKGROUND");
+            bool taken;
+            try
+            {
+                Environment.SetEnvironmentVariable("RULZ_BACKGROUND", "1");
+                using (var later = new SingleInstance(@"Local\" + name2, name2))
+                    taken = later.SendToFirst(new[] { "b" });
+            }
+            finally { Environment.SetEnvironmentVariable("RULZ_BACKGROUND", old); }
+            Check(!taken && asked == 1, "a copy that turns a background launch away is asked once (" + asked + ")");
+        }
+    }
+
+    // Each launch keeps its own background flag through the inbox: queued ones are delivered together and bring the
+    // window forward if any was a normal launch; later ones carry their own.
+    static void InboxFlagTests()
+    {
+        var inbox = new LaunchInbox(1000);
+        inbox.Receive(new[] { "a" }, true);
+        inbox.Receive(new[] { "b" }, true);
+        var got = new List<string>();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => { got.Add("late:" + p[0] + ":" + bg); return true; },
+            (p, bg) => { got.Add("queued:" + string.Join("", p) + ":" + bg); return true; });
+        Check(inbox.Receive(new[] { "c" }, false) && inbox.Receive(new[] { "d" }, true), "launches after ready are taken");
+        Check(string.Join(",", got) == "queued:ab:True,late:c:False,late:d:True", "queued background launches stay quiet, later ones keep their own flag (" + string.Join(",", got) + ")");
+
+        inbox = new LaunchInbox(1000);
+        inbox.Receive(new[] { "a" }, true);
+        inbox.Receive(new[] { "b" }, false);
+        inbox.Receive(new[] { "c" }, true);
+        got.Clear();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => true, (p, bg) => { got.Add(string.Join("", p) + ":" + bg); return true; });
+        Check(string.Join(",", got) == "abc:False", "one normal launch among the queued ones brings the window forward (" + string.Join(",", got) + ")");
+
+        inbox = new LaunchInbox(1000);
+        inbox.Preload(new[] { "x" });
+        inbox.Receive(new[] { "a" }, true);
+        got.Clear();
+        inbox.SetReady(run => { run(); return true; }, (p, bg) => true, (p, bg) => { got.Add(string.Join("", p) + ":" + bg); return true; });
+        Check(string.Join(",", got) == "xa:False", "preloaded paths, whose launch is unknown, count as normal (" + string.Join(",", got) + ")");
+    }
+
     static void LockSecurityTests()
     {
         var me = System.Security.Principal.WindowsIdentity.GetCurrent().User;

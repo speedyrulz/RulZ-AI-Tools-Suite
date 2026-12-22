@@ -30,6 +30,22 @@ tick files in a table, click a button, done.
 It runs on your own computer and only listens to your own computer by default (and only to its own names, so other
 websites in your browser can't reach it). Your Hugging Face token is kept on your computer too.
 
+## The new look (preview)
+
+Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** at the top right to switch, and
+**Settings > Back to the old UI** to go back at any time. The pages, your repos and your settings stay the same.
+
+![My Hub in the new look](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulZ-Huggingface-Manager/docs/screenshots/02-new-look.png)
+
+- A rail on the left with **My Hub** and **vast.ai**, your **pinned** repos (favourites, then up to five recent
+  ones) and Settings at its foot.
+- The **Activity card** shows what is running. Click it for the Activity panel, which no longer opens by itself;
+  Esc closes it.
+- A meter shows the free space where downloads go, and **Open a repo or URL** sits in the rail (Ctrl+K).
+- My Hub shows its totals under the title and the types as chips with counts. In a repo, the actions for ticked
+  files appear only while files are ticked. The vast.ai page has three views: Send, Command prompt and Connection.
+- **Page size** (75 to 110 %) is in Settings and kept per browser.
+
 ## Start here
 
 | If you want to… | Read |
@@ -59,6 +75,9 @@ websites in your browser can't reach it). Your Hugging Face token is kept on you
 
 | Version | Highlights |
 | --- | --- |
+| **1.14.0** | **Try the new UI.** A preview of the new RulZ look: a rail with My Hub, vast.ai and your pinned repos, an Activity card that shows what is running, a disk meter, the open box in the rail (Ctrl+K), type chips with counts, view tabs on the vast.ai page and a page size setting. **Try the new UI** at the top right switches; **Settings > Back to the old UI** goes back. See [The new look](#the-new-look-preview). |
+| **1.13.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
+| **1.12.1** | **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself. |
 | **1.12.0** | The launcher (1.39.0 or newer) can stop this app: **Stop** on its page in the launcher asks the tray icon to quit. If a job is running, or the app does not say whether one is, the tray asks first on its own Yes/No box (**No** keeps it running). **Quit** on the tray icon now also asks when it cannot tell whether a job is running. |
 | **1.11.0** | **Quit stops the app properly.** Tray **Quit** now asks the app to shut down on its own first and waits for it (up to 10 seconds) before it falls back to ending it by force, so the app can close its connections and clean up. Then it ends anything the app started that is still running. |
 | **1.10.0** | **Tray icon instead of a console window.** The app now runs with an icon in the system tray (notification area) instead of a console window on the taskbar. Right-click the icon for **Open in browser**, **Open log** and **Quit**; Quit asks first while an upload, a download, a sync, a copy or a delete on the Hub is running, then stops the app and everything it started. Starting it a second time opens the browser instead of a second copy. Output goes to a log file in the app's `logs` folder. The launcher's **Show console window** switch (or `--console`) brings the console back. An install made before this version keeps the console until its next update. In tray mode a port taken by another program gives an error naming the port; with `--console` the app still moves to the next free port. |

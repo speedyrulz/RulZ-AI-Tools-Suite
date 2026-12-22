@@ -58,29 +58,42 @@
    "ltx-2-3"
   ]
  },
+ "audio_preservation_weight": {
+  "long": "Experimental, MiniMax H3 only. Default `0` (off). H3 has no audio-only layers: a LoRA trained on pictures or silent clips changes layers that also make the sound of its videos, and can wear that sound down. With a weight above 0, each batch without sound (pictures, silent clips, and clips whose sound is left out at an audio loss weight of 0; never sound recordings) gets a second pass: the model is given made-up sound at a random noise level on a short silent clip (56 frames, 2.3 s) with the batch's captions, and its audio prediction is held to the one it makes there with the LoRA off, weighted by this (0.1 is a start). The step line reports it as `audio keep`. It costs one forward with the LoRA off and one forward and backward with it on, on a small input. Not with a full fine-tune or a parallel race. Not tested on the real weights. Ported from AkaneTendo25's musubi-tuner.",
+  "topics": [
+   "minimax-h3",
+   "datasets"
+  ]
+ },
+ "audio_preservation_every": {
+  "long": "How often the audio preservation pass runs: every this many steps (default 1, every step; minimum 1). Only with an [audio preservation weight](setting:audio_preservation_weight) above 0, MiniMax H3 only.",
+  "topics": [
+   "minimax-h3"
+  ]
+ },
  "automagic_clip_threshold": {
-  "long": "How large an Automagic update may be before it is trimmed: the update's trust region. Default 1.0. Applies to Automagic 3, Automagic 4 and the Keel family.",
+  "long": "How large an Automagic update may be before it is trimmed: the update's trust region. Default 1.0. Applies to Automagic 3 and `keel3` / `keel3_fb`; Automagic 5 normalises every step to the same size instead.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
- "automagic_compile_slabs": {
-  "long": "For fine-tunes with Automagic 4, `keel` or `keel_fb` (not the `keel3` names): runs the large-weight update through torch.compile. About twice as fast on that part (measured -49 to -53% on an RTX 5090), for a few seconds of compiling at the start and about 90 MB more GPU memory. The results are the same. It needs Triton (Linux); without Triton or a GPU it runs as before. It has no effect on a LoRA. Off by default.",
+ "automagic_depth_rates": {
+  "long": "Automagic 5 and Keel 5 only. On (default), the optimizer adapts one learning rate for about the first 7/8 of the layers and another for the last 1/8 (more parts on a fine-tune), as in ai-toolkit. Off, it adapts a single rate for every layer (or one per layer type, with [Automagic lr groups](setting:automagic_groups) at `by_type`). The Monitor's Learning rate tile and chart show each rate. Which of the two trains a better LoRA has not been measured. You can change it when you resume a run: each part then starts at the middle of its layers' saved rates.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_groups": {
-  "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03).",
+  "long": "Whether Automagic and Keel use one learning rate for every layer (`single`, default) or one each for text-side layers (Krea's text fusion), attention, feed-forward and the rest (`by_type`). `by_type` keeps a small, slower group from being outvoted by the large ones; Fizgig trains Krea 2 that way, with a polarity history of 16. With Keel, use `single`: it beat `by_type` by 4.4 body points over 8 seeds on one body-only set (p = 0.03). Automagic 5 and `keel5` split each group further into pools of layers with a rate each.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_lr_reset": {
-  "long": "Each time the self-tuned rate reaches Max lr, it drops back to **Reset to** (or the start rate) and the run goes on: a saw-tooth. Off by default. Not measured yet. Applies to Automagic 3, Automagic 4 and Keel.",
+  "long": "Each time the self-tuned rate reaches Max lr, it drops back to **Reset to** (or the start rate) and the run goes on: a saw-tooth. Off by default. Not measured yet. Applies to Automagic 3, Automagic 5 and Keel (with Automagic 5, each pool of layers on its own).",
   "topics": [
    "optimizers-automagic",
    "optimizers"
@@ -93,43 +106,36 @@
    "optimizers"
   ]
  },
- "automagic_max_lr": {
-  "long": "The ceiling of the self-tuned learning rate. Default 1e-3. Keel climbs to it by about step 200. In a race over 8 seeds on one body-only set, 1e-3, 5e-4 and 3e-4 tied at 1000 steps, so keep the default or use 3e-4 for the gentlest setting at the same score. Upstream's rate ran into a 1e-3 ceiling by step 100 on a real Krea 2 LoRA and stayed there.",
+ "automagic_taper": {
+  "long": "For Automagic 3, Automagic 5 and Keel, which ignore the learning-rate schedule. The last share of the run over which the learning rate falls smoothly to [Taper to](setting:automagic_taper_to), so the weights settle: `0.25` is the last quarter of the steps. Default `0` (off). The fall starts from the rate the optimizer had when the taper begins. The optimizer goes on adapting, but it can only go lower than the taper, not above it. Useful mostly with a high Min lr, which the rate cannot go under by itself. It takes learning away from the last steps, so give the run enough of them: in a small synthetic test the taper ended level once learning had levelled off, and clearly behind while the model was still improving. A run that stops early never reaches it. Not measured on a real model: race it against 0, with [Drop the lowest after each round](setting:race_drop_lowest) off so every configuration reaches its taper.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
- "automagic_max_lr_change": {
-  "long": "The most the learning rate may move in one step, as a fraction: 0.05 is about 5%. Default 0.05, range 0.001 to 1. The signs that judge a step only arrive over the next polarity-history steps, so this bounds how far the rate can overshoot meanwhile. Automagic 4, `keel` and `keel_fb` only (not Automagic 3 or the `keel3` names); ai-toolkit's v4 had no such bound and raised the rate 1.6% a step on gradient noise.",
+ "automagic_taper_to": {
+  "long": "The learning rate the [late taper](setting:automagic_taper) ends on. `0` (default) means Min lr. A value below Min lr is allowed: Min lr then comes down with the taper, and only there. It must be below Max lr. A rate that is already lower when the taper begins is left where it is.",
+  "topics": [
+   "optimizers-automagic",
+   "optimizers"
+  ]
+ },
+ "automagic_max_lr": {
+  "long": "The ceiling of the self-tuned learning rate. Default 1e-3. The first Keel (on Automagic 4) climbed to it by about step 200. In a race over 8 seeds on one body-only set, 1e-3, 5e-4 and 3e-4 tied at 1000 steps, so keep the default or use 3e-4 for the gentlest setting at the same score. Upstream's rate ran into a 1e-3 ceiling by step 100 on a real Krea 2 LoRA and stayed there.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_min_lr": {
-  "long": "The floor of the self-tuned learning rate. Default 2e-5. A floor not below the learning rate drops to a fifth of the learning rate. Before 3.24.0 the floor was 1e-8, and the community saw the rate sink to 1e-5 and below and learning stop. Raise it if the rate keeps sinking; lowering it risks the same stall.",
+  "long": "The floor of the self-tuned learning rate. Default 2e-5. The default floor, when it is not below the learning rate, drops to a fifth of the learning rate; a floor you set yourself always holds (the rate then starts on it). Before 3.24.0 the floor was 1e-8, and the community saw the rate sink to 1e-5 and below and learning stop. Raise it if the rate keeps sinking; lowering it risks the same stall.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
   ]
  },
  "automagic_polarity_history": {
-  "long": "How many steps of update signs the self-tuning optimizer remembers when it decides whether to raise or lower the rate. Default 8, range 2 to 64. At 8 the state is 1 byte per weight. A longer history reacts more slowly and averages more noise; Fizgig uses 16 for Krea 2 with `by_type` groups. Applies to Automagic 3, Automagic 4 and the Keel family.",
-  "topics": [
-   "optimizers-automagic",
-   "optimizers"
-  ]
- },
- "automagic_sensitivity_quantile": {
-  "long": "Automagic 4 (and `keel` and `keel_fb`) takes a smaller, Newton-like step for the most sensitive weights. Weights whose gradient power is above this share of the LoRA's elements count as sensitive. Default 0.9 (the top 10%; on Krea 2 the attention values and keys of the early blocks and the timestep path), range 0.05 to 1. Automagic 3 and the `keel3` names have no such cap and ignore it.",
-  "topics": [
-   "optimizers-automagic",
-   "optimizers"
-  ]
- },
- "automagic_vote": {
-  "long": "How the weights vote on raising or lowering the learning rate, for Automagic 4 (and `keel` and `keel_fb`; the `keel3` names do not use it). `graded` (default) uses the mean update sign squared minus the sign-flip rate: zero on noise, up on a trend, down on overshoot. It holds the rate on a noisy diffusion loss, climbs while there is signal and anneals after. `extremes` is Automagic 3's rule: only unanimous windows vote up and perfectly alternating ones down. Ostris' v4 rule raised the rate on noise; graded fixes that.",
+  "long": "How many steps of update signs the self-tuning optimizer remembers when it decides whether to raise or lower the rate. Default 8, range 2 to 64. At 8 the state is 1 byte per weight. A longer history reacts more slowly and averages more noise; Fizgig uses 16 for Krea 2 with `by_type` groups. Applies to Automagic 3 and `keel3` / `keel3_fb`; Automagic 5 and `keel5` keep no sign history.",
   "topics": [
    "optimizers-automagic",
    "optimizers"
@@ -245,7 +251,7 @@
   ]
  },
  "body_weight": {
-  "long": "How much the body counts in the combined likeness score. Default: 0.3. Minimum 0, step 0.1. The combined score is a weighted mix of the face score and the body score, with [Face weight (combined score)](setting:face_weight) at 0.7 by default. The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
+  "long": "How much the body counts in the combined likeness score. Default: 0.3. Minimum 0, step 0.1. The combined score is a weighted mix of the face score and the body score, with [Face weight (combined score)](setting:face_weight) at 0.7 by default. The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel5_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
   "topics": [
    "likeness-probes",
    "optimizers"
@@ -625,10 +631,17 @@
   ]
  },
  "face_weight": {
-  "long": "How much the face counts in the combined likeness score. Default: 0.7. Minimum 0, step 0.1. The combined score mixes it with [Body weight (combined score)](setting:body_weight) (default 0.3). The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
+  "long": "How much the face counts in the combined likeness score. Default: 0.7. Minimum 0, step 0.1. The combined score mixes it with [Body weight (combined score)](setting:body_weight) (default 0.3). The best-checkpoint, stop and lookahead decisions follow this combined score. With the `keel5_fb` or `keel3_fb` optimizer, set the face and body weights equal.",
   "topics": [
    "likeness-probes",
    "optimizers"
+  ]
+ },
+ "ffn_chunk_rows": {
+  "long": "Experimental, MiniMax H3 models only (MiniMax H3, P-H3-Image and MiniMax-H3-Image). Default `0` (off); otherwise 256 to 65536 tokens, and 2048 is a start. Each main block's feed-forward then runs that many tokens at a time, and each piece is recomputed in the backward. The feed-forward's temporaries are the largest of a block (about 1.2 GB at 10k tokens and 4 GB on a long clip, in bf16), and chunked they are never all alive at once: less VRAM on long clips and large pictures, for one more pass of the feed-forward per step. The result is the same as without it (nvfp4 layers on the FP4 path differ slightly: each piece is scaled by its own largest value). It does nothing inside compiled blocks, in block-swapped blocks, or while Keel's face gain or Hull's region gains are on. Not measured on a GPU: compare the step time and peak VRAM with a run without it. Ported from AkaneTendo25's musubi-tuner.",
+  "topics": [
+   "memory-and-speed",
+   "minimax-h3"
   ]
  },
  "finetune": {
@@ -726,13 +739,19 @@
   ]
  },
  "holdout_images": {
-  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. A held-out photo that nearly matches a training photo is not unseen. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and cannot be combined with resolution step-up. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "long": "Experimental. Keeps N photos, and every crop made from them, out of training. They are spread evenly through the set by file name. In a sweep the model is run on them at three fixed noise levels and compared with the training pictures: what the model learns on photos it never trained on, it has learned of the subject and not of the photos. The gap to the training pictures is memorising. Default: 0 (none). Needs at least 10 photos, and at most a fifth held out; 2 or 3 of a set of 20 or more is typical. To hold out a share of the photos instead of a fixed number, use [Or hold out N% of photos](setting:holdout_percent); the two cannot both be set. A held-out photo that nearly matches a training photo is not unseen. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. In a race the sweeps only report. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "holdout_percent": {
+  "long": "Experimental. Holds out a share of the photos instead of a fixed number: the same photos, spread evenly through the set by file name, kept out of training with every crop made from them and swept like [Hold out N photos](setting:holdout_images). The count is the percentage of the set's photos, but at least 10 photos and never more than a fifth of the set, so a set under 50 photos holds out a fifth (fewer than 10), and 12% of 140 photos is 17. Default: 0 (off). From 0 to 20. Needs at least 10 photos. Cannot be set together with Hold out N photos; the run log says how many photos were held out. Sweeps run every epoch unless set otherwise. Needs MediaPipe, and runs with resolution step-up only when [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Related: [Keep the held-out best](setting:holdout_track_best) and [Stop after N sweeps](setting:holdout_patience).",
   "topics": [
    "likeness-probes"
   ]
  },
  "holdout_patience": {
-  "long": "Ends training when the held-out subject score has not improved for this many sweeps in a row. Default: 0, which never stops. With two or three held-out photos that score rests on very few pictures, so a small number can stop a run too early. Off during a race (the sweeps only report). Needs [Hold out N photos](setting:holdout_images) above 0. Experimental.",
+  "long": "Ends training when the held-out subject score has not improved for this many sweeps in a row. Default: 0, which never stops. With two or three held-out photos that score rests on very few pictures, so a small number can stop a run too early. Off during a race (the sweeps only report). With [Step up on the held-out photos](setting:step_up_holdout) on it is replaced by the count at the highest resolution. Needs [Hold out N photos](setting:holdout_images) above 0. Experimental.",
   "topics": [
    "likeness-probes"
   ]
@@ -980,7 +999,7 @@
   ]
  },
  "keel_band_weights": {
-  "long": "A multiplier on the step's update per noise band. Empty (default) is 1 everywhere. `identity` is a hump over the face bands, sigma 0.12 to 0.5. `subject` is a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82, meant for `keel_fb` and `keel3_fb`. Or give one number per band, comma-separated (as many as Noise bands, all above 0).",
+  "long": "A multiplier on the step's update per noise band. Empty (default) is 1 everywhere. `identity` is a hump over the face bands, sigma 0.12 to 0.5. `subject` is a plateau over the face's and the body's bands alike, sigma 0.18 to 0.82, meant for `keel5_fb` and `keel3_fb`. Or give one number per band, comma-separated (as many as Noise bands, all above 0).",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -994,7 +1013,7 @@
   ]
  },
  "keel_body_weight": {
-  "long": "For `keel_fb` and `keel3_fb`: the weight of the body's tokens against the face's in the token gain. 1 (default) is equal; 0 is face only; range 0 to 4. It needs Face gain above 0: without it the `_fb` names differ from the plain versions by the consensus vote alone. Set the probes' face and body weights equal too.",
+  "long": "For `keel5_fb` and `keel3_fb`: the weight of the body's tokens against the face's in the token gain. 1 (default) is equal; 0 is face only; range 0 to 4. It needs Face gain above 0: without it the `_fb` names differ from the plain versions by the consensus vote alone. Set the probes' face and body weights equal too.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1015,7 +1034,7 @@
   ]
  },
  "keel_consensus_mode": {
-  "long": "How the step's gradients vote on an element. `sign`: one vote per micro-batch, 1 byte per weight for the step. `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes, at 4 bytes per weight. `auto` (default): sign for `keel` and `keel3`, magnitude for `keel_fb` and `keel3_fb`. It only matters while the Consensus gate is above 0.",
+  "long": "How the step's gradients vote on an element. `sign`: one vote per micro-batch, 1 byte per weight for the step. `magnitude`: votes weighted by gradient size, so a photo that says little about a weight barely votes, at 4 bytes per weight. `auto` (default): sign for `keel5` and `keel3`, magnitude for `keel5_fb` and `keel3_fb`. It only matters while the Consensus gate is above 0.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1029,7 +1048,7 @@
   ]
  },
  "keel_face_gain": {
-  "long": "Scales each LoRA pair's step by how much of its gradient comes from the face's tokens, against the median pair, so the weights that serve the face move more and the background's less. 0 (default) is off; try 0.5. It needs region maps with faces. `keel_fb` and `keel3_fb` measure the body's tokens too (Body weight). Not available on SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B (must stay 0).",
+  "long": "Scales each LoRA pair's step by how much of its gradient comes from the face's tokens, against the median pair, so the weights that serve the face move more and the background's less. 0 (default) is off; try 0.5. It needs region maps with faces. `keel5_fb` and `keel3_fb` measure the body's tokens too (Body weight). Not available on SDXL, LTX-2.3, LTX-2.5 or Wan 2.2 A14B (must stay 0).",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1063,6 +1082,13 @@
    "optimizers"
   ]
  },
+ "keel_history": {
+  "long": "Keel 5 only (`keel5`, `keel5_fb`). Default `0` (off). It asks the [consensus gate](setting:keel_consensus)'s question over the last steps instead of inside one, so it also works at gradient accumulation 1: a weight whose updates kept pointing one way over about the last 64 steps takes its full step, and one that keeps flipping from photo to photo takes a smaller one, down to about 1 minus 0.9 times this value. It uses no extra memory. It is off for the first 64 steps, reaches full strength at step 128, and starts over after a lookahead pull. The log shows the mean gate every 250 steps. Not measured on a real model: in two small synthetic tests it learned a little slower at first and ended level, so race it against 0 before you rely on it. 0.5 is a start.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
  "keel_lookahead": {
   "long": "Anchors the weights when a probe's smoothed score beats the anchor's by more than the noise band. After the grace probes without such a gain, the weights are pulled part of the way back toward the anchor and the learning rate is changed (by the rate factor, or set to the pull-to rate); no pull happens while the score is rising. It needs likeness probes with face references. Off by default. The settings that follow it (grace, pull-back, rate factor, pull to lr, lock) only matter while it is on.",
   "topics": [
@@ -1078,7 +1104,14 @@
   ]
  },
  "keel_lookahead_holdout": {
-  "long": "Makes the lookahead follow the held-out photos' subject score from the region sweeps instead of the likeness probes: what the model learns of the subject on photos it never trained on. Off by default. Needs Hold out N photos (`holdout_images` above 0) and a Keel optimizer with Lookahead on; it is refused with a race, and on LTX-2 and Wan 2.2 A14B. The grace count then counts held-out sweeps. The sweeps read four noise levels (0.25, 0.5, 0.75 and 0.9; the first three are drawn as before), so the held-out best, `holdout_patience` and `region_steer_holdout` read a mean over four levels, and their scores are not comparable with runs on three. Turn on Pull lowers Max lr so the rate cannot climb back after a pull. If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log.",
+  "long": "Makes the lookahead follow the held-out photos' subject score from the region sweeps instead of the likeness probes: what the model learns of the subject on photos it never trained on. Off by default. Needs Hold out N photos (`holdout_images` above 0) and a Keel optimizer with Lookahead on; it is refused with a race, and on LTX-2 and Wan 2.2 A14B. The grace count then counts held-out sweeps. The sweeps read four noise levels (0.25, 0.5, 0.75 and 0.9; the first three are drawn as before), so the held-out best, `holdout_patience` and `region_steer_holdout` read a mean over four levels, and their scores are not comparable with runs on three. Turn on Pull lowers Max lr so the rate cannot climb back after a pull. If the held-out sweeps stop working, the lookahead falls back to the probes and says so in the log. Not with Step up resolution at each pull. With Resolution step-up it needs [Step up on the held-out photos](setting:step_up_holdout).",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_holdout_band": {
+  "long": "With Use held-out photos on, how far the held-out photos' subject score must rise, in percent points, to count as a gain (a new anchor) and to count as still rising (no pull). Default 0.5, the value used before this setting existed. 0 counts any rise at all, so the lookahead pulls back only when the score did not go up; a larger value pulls back sooner on a slow climb. Between 0 and 10. Stop after N sweeps without a better score and the held-out best file keep their own 0.5. Ignored unless Lookahead and Use held-out photos are on.",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1135,6 +1168,13 @@
  },
  "keel_lookahead_stage2_min": {
   "long": "The fewest steps the second timestep type (the one after the first switch) runs before a lookahead pull can switch it, counted from the step it began. Default 0 (no limit). Before it, nothing is pulled: a pull that is due waits, and the first check after the minimum that is still a miss (and not rising) pulls at once. Needs the second timestep switch and Lookahead on; otherwise it is ignored. Must not be above the maximum when both are set.",
+  "topics": [
+   "optimizers-keel",
+   "optimizers"
+  ]
+ },
+ "keel_lookahead_step_up": {
+  "long": "Each Keel lookahead pull also moves training to the next resolution of Resolution step-up, so a pull can change the timestep sampling (its timestep switch, when one is set) and the resolution together. Default off. The pulls then decide the step-ups: Resolution step-up's own count of probes without improvement before the next resolution is not used, except when the lookahead has no likeness probes to follow, so that a run is never kept at its lowest resolution. A pull at the highest resolution changes nothing more, and the stop after probes without improvement at the highest resolution still applies. A pull made at a timestep type's maximum steps steps up too. The log says each one, for example \"Lookahead pull 2: timestep sampling style -> logit_normal, resolution 0.5 -> 1 MP (stage 3 of 3)\". A resume from a training state keeps the resolution and the count of pulls. Acts only with a Keel optimizer, Lookahead and Resolution step-up on; otherwise it is ignored and the log says so at the start. Refused with Use held-out photos, and with Step up on the held-out photos (one of the two steps the resolution up).",
   "topics": [
    "optimizers-keel",
    "optimizers"
@@ -1233,7 +1273,7 @@
   ]
  },
  "likeness_lr_control": {
-  "long": "Experimental. Lets the probe trend move the learning rate within limits: the rate is scaled by a multiplier (0.5x to 2x by default) that goes up while the likeness score rises and down when it falls, each time by more than the noise band. Default: off. Needs the likeness probes. Refused with the Hull and ProdigyPlus optimizers. With the automagic4 optimizer its own controller may pull the rate back. It follows ArcFace, not the gold scorer. No gain in the one test: the rate climbed to 2x and it read 30.4 combined on one seed of one small Krea 2 set, level with plain and below its own base. Limits: [Min factor](setting:likeness_lr_min), [Max factor](setting:likeness_lr_max); change per decision: [Step](setting:likeness_lr_step).",
+  "long": "Experimental. Lets the probe trend move the learning rate within limits: the rate is scaled by a multiplier (0.5x to 2x by default) that goes up while the likeness score rises and down when it falls, each time by more than the noise band. Default: off. Needs the likeness probes. Refused with the Hull and ProdigyPlus optimizers. With an Automagic or Keel optimizer its own controller may pull the rate back. It follows ArcFace, not the gold scorer. No gain in the one test: the rate climbed to 2x and it read 30.4 combined on one seed of one small Krea 2 set, level with plain and below its own base. Limits: [Min factor](setting:likeness_lr_min), [Max factor](setting:likeness_lr_max); change per decision: [Step](setting:likeness_lr_step).",
   "topics": [
    "likeness-probes",
    "optimizers"
@@ -1667,7 +1707,7 @@
   ]
  },
  "optimizer": {
-  "long": "Picks the optimizer: the rule that decides how far each weight moves on every step. The starting choice is `adamw8bit` (AdamW with 8-bit state). A config that names no optimizer uses `adamw`, which keeps full-precision state. Others: `adafactor` (smaller state, the fine-tune choice), `came`, `muon`, `normuon`, `automagic3`, `automagic4`, `keel`, `keel_fb`, `keel3`, `keel3_fb`, `hull` and `prodigyplus`. The self-tuning ones find their own learning rate. Which one reaches likeness first is not measured for most of them, so race them (not `prodigyplus`, which cannot be raced). `normuon` is experimental and untested, `came` has not run in real training, and `keel3` and `keel3_fb` have never run on a real model. `keel_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B.",
+  "long": "Picks the optimizer: the rule that decides how far each weight moves on every step. The starting choice is `adamw8bit` (AdamW with 8-bit state). A config that names no optimizer uses `adamw`, which keeps full-precision state. Others: `adafactor` (smaller state, the fine-tune choice), `came`, `muon`, `normuon`, `automagic3`, `automagic5`, `keel5`, `keel5_fb`, `keel3`, `keel3_fb`, `hull` and `prodigyplus`. The self-tuning ones find their own learning rate. Which one reaches likeness first is not measured for most of them, so race them (not `prodigyplus`, which cannot be raced). `normuon` is experimental and untested, `came` has not run in real training, and `automagic5` (experimental in ai-toolkit too), `keel5`, `keel5_fb`, `keel3` and `keel3_fb` have not been raced yet. `automagic4`, `keel` and `keel_fb` were removed in 4.159.0: a config naming one loads as `automagic5`, `keel5` or `keel5_fb`. `keel5_fb`, `keel3_fb` and `hull` are refused on SDXL, LTX-2.3, LTX-2.5 and Wan 2.2 A14B.",
   "topics": [
    "optimizers"
   ]
@@ -1686,7 +1726,7 @@
   ]
  },
  "per_image_lr": {
-  "long": "Acts on the loss watch's verdicts: lowers the learning rate of pictures that are stuck or learned. Default: off. A stuck picture's rate is multiplied by 0.5, then 0.25; an exhausted one by 0.6. Not with the automagic3 or automagic4 optimizers (it is turned off with a warning). The healthy pictures' multiplier is [Healthy multiplier](setting:loss_watch_healthy_mult). Turning it on starts the loss watch by itself. With a batch size above 1, gradient accumulation, several GPUs or a fine-tune that steps in the backward pass, it weights the loss instead of changing the learning rate. The ProdigyPlus optimizer refuses it.",
+  "long": "Acts on the loss watch's verdicts: lowers the learning rate of pictures that are stuck or learned. Default: off. A stuck picture's rate is multiplied by 0.5, then 0.25; an exhausted one by 0.6. Not with the Automagic or Keel optimizers (it is turned off with a warning). The healthy pictures' multiplier is [Healthy multiplier](setting:loss_watch_healthy_mult). Turning it on starts the loss watch by itself. With a batch size above 1, gradient accumulation, several GPUs or a fine-tune that steps in the backward pass, it weights the loss instead of changing the learning rate. The ProdigyPlus optimizer refuses it.",
   "topics": [
    "likeness-probes",
    "optimizers"
@@ -1761,7 +1801,14 @@
   ]
  },
  "probe_every": {
-  "long": "Renders the likeness probes every N steps. Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "long": "Renders the likeness probes every N steps, or epochs: the choice beside the box ([Probe every: counted in](setting:probe_every_unit)). Default: 0, which is off. It needs face references and/or body references ([Face reference images](setting:face_refs), [Body reference images](setting:body_refs)). An ordinary run is also probed once at the last step, so the final LoRA has its own score (not in a race). The probes feed the best checkpoint, early stop, the controller options and race decisions.",
+  "topics": [
+   "likeness-probes",
+   "identity-training"
+  ]
+ },
+ "probe_every_unit": {
+  "long": "What **Probe every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step. A race counts its probe rounds in steps: it refuses epochs here.",
   "topics": [
    "likeness-probes",
    "identity-training"
@@ -2091,7 +2138,13 @@
   ]
  },
  "region_sweep_every": {
-  "long": "Experimental. Runs the model again on the training pictures at three fixed noise levels with fixed noise, so a picture's learned share is measured against its own first sweep: a cleaner reading than the region watch's. Default: 0, which is off (with held-out photos, a sweep runs every epoch). The cost is 3 forward passes per picture per sweep, so sweeping every picture every epoch about doubles the training time; the first sweep takes all of them (all training pictures included in the sweep). In a race the sweeps only report. Not with the resolution step-up. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Limit the cost with [Pictures per sweep](setting:region_sweep_pictures).",
+  "long": "Experimental. Runs the model again on the training pictures at three fixed noise levels with fixed noise, so a picture's learned share is measured against its own first sweep: a cleaner reading than the region watch's. N counts epochs, or steps when [Region sweep every: counted in](setting:region_sweep_every_unit) is Steps. Default: 0, which is off (with held-out photos, a sweep runs every epoch). The cost is 3 forward passes per picture per sweep, so sweeping every picture every epoch about doubles the training time; the first sweep takes all of them (all training pictures included in the sweep). In a race the sweeps only report. Not with the resolution step-up, unless [Step up on the held-out photos](setting:step_up_holdout) is on. Not available for LTX-2.3, LTX-2.5 or Wan 2.2 A14B. Limit the cost with [Pictures per sweep](setting:region_sweep_pictures).",
+  "topics": [
+   "likeness-probes"
+  ]
+ },
+ "region_sweep_every_unit": {
+  "long": "Whether Region sweep every N counts epochs (a pass over the dataset; the default, as before 4.149.0) or steps. With held-out photos and N at 0, a sweep runs every epoch either way.",
   "topics": [
    "likeness-probes"
   ]
@@ -2137,7 +2190,7 @@
   ]
  },
  "resolution_step_up": {
-  "long": "**Resolution step-up** (`resolution_step_up`) trains the lowest selected resolution first. When the probe likeness score stops improving it moves to the next selected resolution. When it stops improving at the highest one, training stops and the final LoRA is saved. Default off. It is experimental.\n\nIt needs likeness probes (face/body references, probe every N steps) and replaces their early-stop patience. It is not used in a race, and it cannot be combined with region sweeps or held-out pictures. One run on one small Krea 2 set stalled at 0.25 MP until step 1600, nothing clearly moved after 0.5 MP began, and steps took twice as long, so the result is not settled. Two counts, **Probes w/o improvement before next resolution** and **at the highest before stopping**, control it (default 1 each).",
+  "long": "**Resolution step-up** (`resolution_step_up`) trains the lowest selected resolution first. When the probe likeness score stops improving it moves to the next selected resolution. When it stops improving at the highest one, training stops and the final LoRA is saved. Default off. It is experimental.\n\nIt needs likeness probes (face/body references, probe every N steps) and replaces their early-stop patience. It is not used in a race, and it cannot be combined with region sweeps or held-out pictures unless [Step up on the held-out photos](setting:step_up_holdout) is on: the held-out photos' score then decides the step-up and the stop instead of the probes. One run on one small Krea 2 set stalled at 0.25 MP until step 1600, nothing clearly moved after 0.5 MP began, and steps took twice as long, so the result is not settled. Two counts, **Probes w/o improvement before next resolution** and **at the highest before stopping**, control it (default 1 each).",
   "topics": [
    "training-resolutions"
   ]
@@ -2193,7 +2246,7 @@
   ]
  },
  "reward_probe_every": {
-  "long": "Gives the reward stage its own probe cadence. 0 (the default) means [Probe every N steps](setting:probe_every). Otherwise the likeness probes run after every this many reward steps (1 means each step, even when Probe every is 0) and only watch: they never end the stage. Each one reports the likeness and how much the pictures changed since the stage began. A baseline probe at the stage's start is run, or the last probe is reused when it scored the same weights. Needs face or body references. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
+  "long": "Gives the reward stage its own probe cadence. 0 (the default) means [Probe every N (steps or epochs)](setting:probe_every). Otherwise the likeness probes run after every this many reward steps (1 means each step, even when Probe every is 0) and only watch: they never end the stage. Each one reports the likeness and how much the pictures changed since the stage began. A baseline probe at the stage's start is run, or the last probe is reused when it scored the same weights. Needs face or body references. Only used when [Reward steps](setting:reward_steps) is above 0. Experimental.",
   "topics": [
    "reward-fine-tuning",
    "likeness-probes"
@@ -2275,7 +2328,13 @@
   ]
  },
  "sample_every": {
-  "long": "Renders the sample prompts every this many steps. Default 250. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "long": "Renders the sample prompts every this many steps, or epochs: the choice beside the box ([Sample every: counted in](setting:sample_every_unit)). Default 250 steps. 0 renders none during the run; with sample prompts set, the final samples are still made at the end.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "sample_every_unit": {
+  "long": "What **Sample every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2344,7 +2403,7 @@
   ]
  },
  "sample_prompts": {
-  "long": "The prompts rendered as previews, one per line. Empty (default) means no samples. They are rendered every **Sample every N steps** and at the end. A line may end in `--seed N` to give that prompt its own seed; other flags are dropped.",
+  "long": "The prompts rendered as previews, one per line. Empty (default) means no samples. They are rendered every **Sample every N (steps or epochs)** and at the end. A line may end in `--seed N` to give that prompt its own seed; other flags are dropped.",
   "topics": [
    "getting-started"
   ]
@@ -2411,7 +2470,13 @@
   ]
  },
  "save_every": {
-  "long": "Saves a checkpoint every this many steps. Default 250. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "long": "Saves a checkpoint every this many steps, or epochs: the choice beside the box ([Save every: counted in](setting:save_every_unit)). Default 250 steps. 0 saves the final file only. Use **Checkpoints to keep** to limit how many step checkpoints stay on disk.",
+  "topics": [
+   "getting-started"
+  ]
+ },
+ "save_every_unit": {
+  "long": "What **Save every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "getting-started"
   ]
@@ -2423,7 +2488,13 @@
   ]
  },
  "save_state_every": {
-  "long": "Steps between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N steps**). Set a value to save states less often than LoRAs.",
+  "long": "Steps or epochs (the choice beside the box, [State every: counted in](setting:save_state_every_unit)) between state saves. Default 0, which saves a state with each LoRA save (the same as **Save every N**, in its own unit). Set a value to save states less often than LoRAs.",
+  "topics": [
+   "training-states"
+  ]
+ },
+ "save_state_every_unit": {
+  "long": "What **State every N** counts: steps (the default) or epochs. Since 4.149.0 each \"every N\" setting has its own choice, beside its box; a config saved before then, with one choice for all four, gives each of them that choice. Epochs: one epoch is a pass over the dataset, so with 2 epochs it comes every 2 passes, however big the dataset is. The trainer works the steps out when the run starts, from the dataset it trains (with its repeats, crops and regularisation pictures), and writes them in the log, for example *Saves every 2 epochs = 340 steps*. At least one step.",
   "topics": [
    "training-states"
   ]
@@ -2562,14 +2633,20 @@
    "multi-gpu"
   ]
  },
+ "step_up_holdout": {
+  "long": "**Step up on the held-out photos** (`step_up_holdout`) makes **Resolution step-up** follow the held-out photos' subject score from the region sweeps instead of the probe likeness score: what the model learns of the subject on photos it never trained on. Default off. It is experimental.\n\nWhen that score has not risen by more than half a point for **Probes w/o improvement before next resolution** sweeps in a row, the next resolution starts; at the highest resolution, **Probes w/o improvement at the highest before stopping** such sweeps end training. Both counts then count sweeps, not probes: one sweep an epoch unless [Region sweep every](setting:region_sweep_every) says otherwise. Each stage starts its own count with its first sweep.\n\nThe sweeps read every picture at the highest selected resolution for the whole run, whatever resolution is training, so one score runs through every stage and the held-out best file compares like with like. A sweep therefore costs what it would in a run at that resolution, and the gap between training and held-out pictures stays small until the last stage, because the training pictures are not trained at that size before it.\n\nIt needs [Hold out N photos](setting:holdout_images) or [Or hold out N% of photos](setting:holdout_percent). [Stop after N sweeps without a better score](setting:holdout_patience) is replaced by the count at the highest resolution. The likeness probes are still needed: if the sweeps cannot start or fail, the probes decide the step-up and the stop as they do without this setting, and the log says so. Not with Step up resolution at each pull, not in a race, and not available for LTX-2.3, LTX-2.5, Wan 2.2 A14B or Ostris MGIT. Ignored while Resolution step-up is off. No run on a real GPU has tried it yet.",
+  "topics": [
+   "training-resolutions"
+  ]
+ },
  "step_up_patience": {
-  "long": "**Probes w/o improvement before next resolution** (`step_up_patience`) is how many likeness probes in a row may show no gain before **Resolution step-up** moves to the next resolution. Default 1, minimum 1.\n\nIt applies only with Resolution step-up on, and it is experimental.",
+  "long": "**Probes w/o improvement before next resolution** (`step_up_patience`) is how many likeness probes in a row may show no gain before **Resolution step-up** moves to the next resolution. Default 1, minimum 1. With [Step up on the held-out photos](setting:step_up_holdout) on it counts held-out sweeps instead of probes.\n\nIt applies only with Resolution step-up on, and it is experimental.",
   "topics": [
    "training-resolutions"
   ]
  },
  "step_up_stop_patience": {
-  "long": "**Probes w/o improvement at the highest before stopping** (`step_up_stop_patience`) is how many likeness probes in a row may show no gain at the highest selected resolution before training stops. Default 1, minimum 1. It is a separate count from the one for moving to the next resolution.\n\nIt applies only with **Resolution step-up** on, and it is experimental.",
+  "long": "**Probes w/o improvement at the highest before stopping** (`step_up_stop_patience`) is how many likeness probes in a row may show no gain at the highest selected resolution before training stops. Default 1, minimum 1. With [Step up on the held-out photos](setting:step_up_holdout) on it counts held-out sweeps instead of probes, and one sweep is one epoch unless Region sweep every says otherwise, so 1 can end a run early. It is a separate count from the one for moving to the next resolution.\n\nIt applies only with **Resolution step-up** on, and it is experimental.",
   "topics": [
    "training-resolutions"
   ]
@@ -2692,7 +2769,13 @@
   ]
  },
  "training_maps_every": {
-  "long": "Steps between training-map captures. Default 0, which means once per epoch.",
+  "long": "Steps between training-map captures, or epochs when [Training maps every: counted in](setting:training_maps_every_unit) is Epochs. Default 0, which means once per epoch.",
+  "topics": [
+   "training-maps"
+  ]
+ },
+ "training_maps_every_unit": {
+  "long": "Whether the training maps' Every N counts steps or epochs (a pass over the dataset). With epochs the trainer works the steps out from the dataset when the run starts and writes them in the log. Default steps.",
   "topics": [
    "training-maps"
   ]
@@ -2821,6 +2904,36 @@
   "long": "**Z-Image variant** (`zimage_variant`) is Base or Turbo. Values: `auto` (default), `base`, `turbo`.\n\nIt sets the training adapter (Turbo only), the sample steps and CFG, and the fine-tune warning. `auto` reads the model name: \"turbo\" in it, but not \"de-turbo\" (trained as Base). Set it by hand when the file name does not say.\n\nOnly Z-Image has this choice. For every other family it is ignored.",
   "topics": [
    "turbo-lora"
+  ]
+ },
+ "high_noise_downscale": {
+  "long": "Experimental (arXiv 2608.04448). Above `high_noise_sigma` the fine detail is buried in the noise, so a batch whose sigmas are all above it trains on a second cached latent of each picture whose edges are this share of its bucket's (0.5 to 0.95; 0 = off, the default), after the first `high_noise_from` share of the steps. The sigma draw, the loss and the optimizer are unchanged. The paper: 1024 to 896 (0.875) at sigma above 0.5 from 25% of the steps cut training time by 14.6% with the LoRA close to a full-size run, measured on Anima LoRAs only. Costs a second latent cache per picture (more caching time and disk). Batches that use face or identity losses, id or body alignment, attention localization, background_kept, element boost, LoRA Isolation pairs or DOP, edit references, clips or sound train at full size. Untested here on a GPU.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "high_noise_from": {
+  "long": "Needs `high_noise_downscale`. The share of the run's steps (0 to 0.9, default 0.25) trained at full size first; the smaller latents start after it. The paper's late schedule, 0.25, kept the LoRA closest to a full-size run. Experimental.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "high_noise_sigma": {
+  "long": "Needs `high_noise_downscale`. A batch trains on the smaller latents only when every sigma in it is above this (0.05 to 0.95, default 0.5, the paper's value). Lower means more steps train small: faster, with more risk to fine detail. Experimental.",
+  "topics": [
+   "noise-levels"
+  ]
+ },
+ "nvfp4_stabilizer_rank": {
+  "long": "Experimental (FourTune, arXiv 2607.05711). Keeps each nvfp4 layer's top-r SVD part in bf16 beside the 4-bit residual, so the outliers leave the 4-bit part and the FP4 matmuls and the FP4 backward round less. 0 (default) is off; 16 to 64 is typical. Only when the model is quantized to nvfp4 on load, not for an already-nvfp4 file; needs nvfp4 layers computed natively (`nvfp4_matmul`). Adds r x (in + out) x 2 bytes per layer and one SVD per layer at load. Untested on a GPU so far.",
+  "topics": [
+   "memory-and-speed"
+  ]
+ },
+ "nvfp4_fused_lora": {
+  "long": "Experimental (FourTune, arXiv 2607.05711). Runs a plain LoRA's projections (and the stabilizer's) inside the FP4 path, with a custom FP4 matmul whose output adds them before storing. The paper measured 2.27x faster steps than bf16 LoRA on an RTX 5090, 1.82x of it from the LoRA fusion. Blackwell (RTX 50 / B200) only, plain LoRA only (not DoRA, LoKr or OFT); elsewhere the normal path runs. Needs nvfp4 layers computed natively (`nvfp4_matmul`). Off by default; untested on a GPU so far.",
+  "topics": [
+   "memory-and-speed"
   ]
  }
 }

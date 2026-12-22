@@ -23,6 +23,7 @@ const APP_DIRS: Record<string, string> = {
   'image-preparer': 'RulZ-Image-Preparer',
   'rulz-image-crawler': 'rulz-image-crawler',
   'pose-match': 'RulZ-Pose-and-Body-Match',
+  'quantization-optimizer': 'RulZ-Model-Quantization-Optimizer',
   'rulz-studio': 'rulz-studio',
   'model-merger': 'rulz-model-merger',
   'llm-suite': 'rulz-llm-suite',
@@ -49,6 +50,7 @@ const SOURCES: Record<string, string[]> = {
   'image-preparer/settings': ['rulz/ui/main_window.py', 'rulz/ui/editor_page.py', 'rulz/ui/theme.py', 'rulz/ui/auto_crop.py', 'rulz/filters.py'],
   'rulz-image-crawler/export': ['crawler_app/dataset_export.py'],
   'pose-match/settings': ['posematch/ui/settings.py'],
+  'quantization-optimizer/settings': ['mqo/app/jobs.py'],
   'rulz-studio/settings': ['src/main/settings.ts'],
   'model-merger/settings': ['src/main/settings.ts'],
   'llm-suite/settings': ['src/main/settings/schema.ts'],
@@ -68,7 +70,8 @@ const CREATE_OK = new Set([
   'rulz-trainer/settings', 'rulz-trainer/market', 'music-trainer/settings', 'music-trainer/ledger', 'llm-trainer/settings',
   'trainer-optimizer/settings', 'hf-manager/settings', 'training-captioner/settings', 'rulz-image-crawler/export', 'pose-match/settings',
   'model-merger/settings', 'llm-suite/settings', 'llm-suite/presets', 'llm-suite/model-defaults', 'coding-agent/settings',
-  'image-organizer/look', 'image-organizer/ai', 'image-tournament/settings', 'image-grid/settings', 'comfyui-launcher/config'
+  'image-organizer/look', 'image-organizer/ai', 'image-tournament/settings', 'image-grid/settings', 'comfyui-launcher/config',
+  'quantization-optimizer/settings'
 ])
 
 /** Stores whose missing file means "never started", where a created file would change what the first start does. */
@@ -365,6 +368,7 @@ const BAD_WORDS = new Set([
 const NAMED_EXCEPTIONS: Record<string, string> = {
   // "python" is not a bad word, but it is a program: a question with a warn text (checked above), named here so it stays seen.
   'model-merger/settings: ownServer.python': 'a program in Linux, a question with a warning',
+  'quantization-optimizer/settings: python': 'the Python that runs the jobs, a question with a warning',
   // a number of minutes, not a command
   'coding-agent/settings: commandTimeoutMin': 'a time limit for commands the agent runs'
 }
@@ -540,16 +544,18 @@ describe('the field table: every name is in the source of its app', () => {
     }
     // the Electron apps use their product name for the userData folder
     const products: [string, string, string][] = [
-      ['rulz-studio', 'rulz-studio/package.json', 'RulZ Studio'],
+      ['rulz-studio', 'rulz-studio/package.json', 'RulZ Render'],
       ['model-merger', 'rulz-model-merger/package.json', 'RulZ Model Merger'],
       ['llm-suite', 'rulz-llm-suite/package.json', 'RulZ LLM Suite'],
       ['coding-agent', 'rulz-coding-agent/package.json', 'RulZ Coding Agent']
     ]
+    // RulZ Render (called RulZ Studio up to 0.14.0) keeps its data folder under the old name, so that updates find it.
+    const dataFolder: Record<string, string> = { 'rulz-studio': 'RulZ Studio' }
     for (const [appId, rel, product] of products) {
       const pkg = JSON.parse(readFileSync(join(ROOT, 'apps', rel), 'utf8')) as { build?: { productName?: string }; productName?: string }
       expect(pkg.productName ?? pkg.build?.productName, appId).toBe(product)
       const app = SETTINGS_SPEC.find((a) => a.appId === appId)!
-      for (const s of app.stores) expect(s.place!.rel.startsWith(`${product}/`), `${appId}/${s.id}`).toBe(true)
+      for (const s of app.stores) expect(s.place!.rel.startsWith(`${dataFolder[appId] ?? product}/`), `${appId}/${s.id}`).toBe(true)
     }
   })
 })

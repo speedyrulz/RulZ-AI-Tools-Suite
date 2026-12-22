@@ -22,6 +22,29 @@ through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/Ru
 | --- | --- |
 | ![Problems](docs/screenshots/03-problems.png) | ![Settings](docs/screenshots/04-settings.png) |
 
+## The new look (preview)
+
+Since 0.12.0 there is a preview of the new look of the RulZ AI Tools Suite. Click **Try the new UI** in the top bar to
+open it; **Settings**, **Appearance**, **Back to the old UI** goes back. The choice is kept for every browser tab and the
+next start, and switching keeps the page you were on, your search, the Library's filters and the selected file. Scans,
+hashing and file actions carry on while the page is drawn again.
+
+![The new look: the left rail with the places, the free space on the drive and search; the Library with the selected file's panel beside the table](docs/screenshots/07-new-look.png)
+
+- **A left rail** with five places: **Library**, **Inbox** (while the Downloads inbox is on), **Clean up** (Duplicates,
+  Problems and Runs, with counts), **Space** and **Holding**. At its foot: Help, the theme and Settings. Under 1240
+  pixels wide the rail shows icons only; under 700 pixels the places move to a bar at the bottom.
+- **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
+  **Cancel**. Under it, the free space of each drive that holds a folder you scan.
+- **Search** is in the rail: **Ctrl+K** jumps to it.
+- **Rescan** and **Hash all** are at the top of the Library; **Check a workflow** and **Export CSV** are in its **...**
+  menu. The selected file's panel stays beside the table, and on a narrower window it slides in from the right.
+- **Settings** is a page with a tile for each section. **Appearance** has the **page size**, from 75% to 110% (90% by
+  default), kept for this browser only.
+- Larger text and controls, and **Help** as a panel at the side.
+
+Everything else (what is scanned, every action and setting, the data folder) is the same in both looks.
+
 ## Quick start
 
 ### With the RulZ AI Tools Suite launcher
@@ -352,3 +375,5 @@ Set `RULZ_ML_HOME` before starting the app to use another folder.
 ## License
 
 MIT (see `LICENSE`), except the RulZ name and logo: see `LOGO-NOTICE.md`.
+
+The new look's icons are from [Lucide](https://lucide.dev) 0.544.0 (ISC license): see `THIRD_PARTY_NOTICES.md`.

@@ -4,13 +4,15 @@ sections 7, 9 and 10).
 
 A send is one run on its way to an instance: rent (or start, or pick) the instance -> wait for vast.ai -> reach it by ssh
 -> wait for RulZ AI Trainer there -> (update it) -> model files -> datasets -> the agent's dry run -> the Fleet's queue ->
-the run -> its downloads -> the after-run action (stop, destroy or leave running). `SendManager.tick()` moves every send
+the run -> its downloads -> (save the dataset caches) -> the after-run action (stop, destroy or leave running). `SendManager.tick()` moves every send
 one step on and never blocks for long: uploads, the dry run and an update run on a worker per instance. A restart of the
 program continues where it was (every step that was going starts again; all of them can be repeated).
 
 Money (contract section 2): only `create()` rents or starts, from a click. `tick()` can only stop (a failed setup, the
 after-run action) and destroy (the after-run action, an instance this app rented). Nothing here keeps a token, an
-address or an environment value; what is shown is scrubbed (rulz_files.scrub).
+address or an environment value; what is shown is scrubbed (rulz_files.scrub). A rental with after-run stop or destroy
+also has a timer in its own start command (rulz_boot, contract section 14): it stops the machine when this PC does not
+connect, until the watchdog guards it. A send keeps what it knows of it in `timer`.
 
 State: sends.json (+ .lock) in the state folder, send.lock (the one process that runs the sends). Standard library only."""
 from __future__ import annotations
@@ -34,6 +36,7 @@ for _path in (str(HERE), str(HERE.parents[1])):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+import rulz_boot  # noqa: E402
 import rulz_files  # noqa: E402
 import rulz_fleet  # noqa: E402
 import rulz_market  # noqa: E402
@@ -47,7 +50,7 @@ from rulztrainer.train_queue import QueueLock  # noqa: E402  (standard library o
 STEPS = (("rent", "Rent the instance"), ("boot", "Instance starting"), ("reach", "Connect"),
          ("setup", "RulZ AI Trainer ready"), ("update", "Update RulZ AI Trainer"), ("files", "Model files"),
          ("datasets", "Datasets"), ("check", "Check the run"), ("queue", "Queue the run"), ("run", "Training"),
-         ("download", "Download results"), ("after", "After the run"))
+         ("download", "Download results"), ("cache", "Save dataset caches"), ("after", "After the run"))
 STEP_KEYS = tuple(k for k, _ in STEPS)
 LABELS = dict(STEPS)
 WORK_STEPS = ("update", "files", "datasets", "check")  # the steps a worker does (the rest are looks of tick())
@@ -64,6 +67,16 @@ IDLE_STEP_CAP = 120.0  # the most one tick adds to the queue deadline (a long ga
 STOP_EVERY = rulz_market.STOP_EVERY
 STOP_LIMIT = rulz_market.STOP_LIMIT
 RENT_GRACE = 120.0  # a rent call in flight is waited for this long before no intent and no rental means failure
+# The "cache" step (contract section 13) is in a send only when one of its Hugging Face zip datasets saves its cache:
+# a send without it (every send made before it existed included) has the same steps as before.
+OPTIONAL_STEPS = ("cache",)
+CACHE_LIMIT = 60 * 60.0  # the most the cache step may keep the after-run action waiting (from the step's start)
+CACHE_TRIES = 2  # tries per dataset when the instance drops out of reach while its cache is saved
+RESTORE_LIMIT = 20 * 60.0  # the most putting a saved cache back (fetch, unzip, place) may hold up the datasets step
+STANDBY_HOLDS = 600.0  # seconds: how long "the watchdog guards" is believed without another look that says so
+STOPPING_HOLDS = 300.0  # seconds: a machine that said it was about to stop may answer once more before it goes down
+CANNOT_STOP = "The instance cannot stop itself: keep this PC on until the run is done."
+UPLOADS = "cache_uploads"  # in the state folder: the packs pulled here while they go up to Hugging Face
 
 
 def job_name_problem(job) -> str:
@@ -195,6 +208,28 @@ def zip_password(source: dict) -> str | None:
     return hfzip.password_for(source["repo_type"], source["repo_id"], source["path"])
 
 
+def reached_training(rec: dict | None) -> bool:
+    """Whether a run got past its caching (its cache is whole then): it finished, or it counted training steps."""
+    if not rec:
+        return False
+    if rec.get("state") == "done":
+        return True
+    return (rec.get("step") or 0) > 0 and not str(rec.get("stage") or "").startswith("caching")
+
+
+def cache_text(s: dict) -> str:
+    """The cache step's text: each dataset's word on it ("anna: saved (12 MB)")."""
+    return "; ".join(f"{k}: {v}" for k, v in (s.get("cache_saved") or {}).items())
+
+
+def own_cache_dir(config: dict) -> bool:
+    """A run config (or one of its race rows) that keeps its cache outside the datasets' folders on the instance: a
+    relative cache_dir (an absolute one is cleared for the instance, rulz_plan's changes)."""
+    rows = [config] + [row for _, row in rulz_plan.race_rows(config)]
+    return any(isinstance(r.get("cache_dir"), str) and r["cache_dir"].strip() and not rulz_plan._absolute(r["cache_dir"])
+               for r in rows)
+
+
 def strip_link_token(link: str) -> str:
     """A model link without a pasted token= (rulztrainer.modellink.strip_token), as it may be kept in a send."""
     try:
@@ -244,6 +279,12 @@ class SendManager:
         self._rows_ok = False
         self._noted: dict[str, float] = {}
         self._gone_seen: dict[int, float] = {}
+        self._caching: set[str] = set()  # sends whose cache step has a worker now
+        self._cache_halt: set[str] = set()  # sends whose cache step is over: their worker stops at its next look
+        self._staged: set[str] = set()  # the folders below UPLOADS whose upload runs in this process
+        # uploader(func): runs a pulled pack's upload to Hugging Face after the cache step ended (a thread of this
+        # process: the instance is not kept for it; a process that exits mid-upload records nothing)
+        self.uploader = lambda func: threading.Thread(target=func, daemon=True, name="rulz-cache-upload").start()
 
     # ---------------------------------------------------------------- the lock
 
@@ -271,6 +312,11 @@ class SendManager:
                 if (s.get("dcheck") or {}).get("state") == "going":
                     s["dcheck"] = None
         self._running.clear()
+        uploads = self.home / UPLOADS  # packs of uploads a closed program never finished: the next run saves again
+        if uploads.is_dir():
+            for stage in uploads.iterdir():
+                if str(stage) not in self._staged:
+                    shutil.rmtree(stage, ignore_errors=True)
         try:
             with self._edit() as data:
                 reset(data)
@@ -389,7 +435,7 @@ class SendManager:
                 pass
             data = good
         data = data or {}
-        for name in ("sends", "stops", "pending_stops", "alerted"):
+        for name in ("sends", "stops", "pending_stops", "alerted", "timer_offs"):
             if not isinstance(data.get(name), list):
                 data[name] = []
         return data
@@ -494,7 +540,8 @@ class SendManager:
             row = s["steps"][key]
             row.update(state="done", ended=now, frac=1.0, text=clean(text) or row["text"])
             s["fails"] = 0
-            later = [k for k in STEP_KEYS[STEP_KEYS.index(key) + 1:] if s["steps"][k]["state"] != "skipped"]
+            later = [k for k in STEP_KEYS[STEP_KEYS.index(key) + 1:]
+                     if k in s["steps"] and s["steps"][k]["state"] != "skipped"]
             if not later:
                 s["state"] = "done"
                 return
@@ -823,6 +870,12 @@ class SendManager:
         if not update:
             steps["update"].update(state="skipped")
         steps[first].update(state="going", started=now)
+        caches = [{"name": d["name"], "source": {k: d["source"][k] for k in ("repo_type", "repo_id", "path")},
+                   "protected": bool(d.get("protected"))}
+                  for d in plan.datasets if d.get("kind") == "hf_zip" and d.get("save_cache")]
+        if not caches:
+            for k in OPTIONAL_STEPS:
+                steps.pop(k)
         send = {"id": sid, "job": job, "created": now, "instance": int(instance) if instance else None, "label": "",
                 "after": after, "idle_minutes": idle, "update": bool(update), "state": "going", "step": first,
                 "steps": steps, "error": None, "warnings": {}, "per_hour": per_hour, "rented": bool(rent),
@@ -831,17 +884,44 @@ class SendManager:
                 "countdown_at": None, "action": None, "result": "", "joined": None, "queue_idle": 0.0,
                 "queue_tick": None, "renting_since": now if rent else None, "watch": {}, "failed_step": None,
                 "started_event": False, "tree": None, "after_at": None, "links": dict(plan.links),
-                "press": press if isinstance(press, str) and press else None}
+                "press": press if isinstance(press, str) and press else None,
+                "timer": self._rental_timer(instance) if instance else None}
+        if caches:  # the datasets whose cache is saved after the run (their sources are asked again then)
+            send["caches"] = caches
         with self._edit() as data:  # the taken-name check and the save are one step: two dialogs cannot both pass
-            if job.casefold() in queued | {x["job"].casefold() for x in data["sends"] if x["state"] in LIVE}:
-                raise SendError(f"A run called {job} is already being sent or queued.")
+            live = [x for x in data["sends"] if x["state"] in LIVE]
+            # a send of this name that has not queued its run yet (it rents, boots, uploads): refused, as ever. That
+            # is the same click made twice, or a second try while the first still waits, and a second send could
+            # rent a second instance
+            if any(x["job"].casefold() == job.casefold() and not x.get("queued") for x in live):
+                raise SendError(f"A run called {job} is already being sent: wait until its run is queued (or cancel "
+                                f"that send), then send again.")
+            taken = queued | {x["job"].casefold() for x in live}
+            if job.casefold() in taken:
+                # a run of this name waits in the Fleet queue or is running from an earlier send: not refused since
+                # 4.140.0 ("... is already being sent or queued"). The send takes the next free name (the trainer's
+                # own numbering), here where two sends cannot both take one, and says so on its card
+                from rulztrainer import runplan
+
+                was, job = job, next(c for c in runplan.numbered(job) if c.casefold() not in taken)
+                send["job"], send["config_in"] = job, dict(config, job_name=job)
+                send["renamed_from"] = was
+                send["warnings"]["renamed"] = clean(f"This run is named {job}: a run called {was} is already queued "
+                                                    f"or running.")
             data["sends"].append(send)  # saved before anything bills
         if instance and start:
             self.clear_stop(instance)  # a stop asked for earlier must not stop this start again
+        off_added = False
+        if instance and after == "leave" and self._timer_there(send):  # "nothing stops this machine by itself"
+            off_added = not any(x["instance"] == int(instance) for x in self._offs())
+            self._add_off(send)
+        if instance and start:
             try:
                 self.market.start(int(instance))
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
+                    if off_added:  # (one that another send asked for stays)
+                        self._drop_off(int(instance), sid)
                     self._drop(sid)
                     raise
                 # no clear answer: the start may have been made, so the send stays and boot's deadline stops it
@@ -853,7 +933,8 @@ class SendManager:
         if rent:
             try:
                 rental = self.market.rent(rent.get("offer"), rent.get("filters"), rent.get("template"),
-                                          rent.get("disk"), f"send {job}", rent.get("bid"), sid)
+                                          rent.get("disk"), f"send {job}", rent.get("bid"), sid,
+                                          boot_minutes=None if after == "leave" else rulz_boot.wait_minutes(idle))
             except Exception as e:  # noqa: BLE001
                 if isinstance(e, MarketError) and e.definite:
                     self._drop(sid)
@@ -881,7 +962,13 @@ class SendManager:
             s["per_hour"] = rental.get("real_price") or rental.get("price")
             if rental.get("price_over") and rental.get("note"):
                 s["warnings"]["price"] = clean(rental["note"])
-        self._mut(sid, change)
+            s["timer"] = self._timer_record(rental, s["created"])
+            text = rulz_boot.record_text(s["timer"]) if s["timer"] and s["after"] != "leave" else ""
+            if text:
+                s["warnings"]["boot_timer"] = clean(text)
+        s = self._mut(sid, change)
+        if s is not None and s["after"] == "leave" and self._timer_there(s):  # changed while the rent was unsettled
+            self._add_off(s)
 
     def sends(self, active: bool = False) -> list[dict]:
         """Every send, newest first (active: only those under way: going, waiting, running, interrupted)."""
@@ -897,7 +984,8 @@ class SendManager:
     def _view(self, s: dict) -> dict:
         now = self.now()
         steps = [{"key": k, "label": LABELS[k], **{f: s["steps"][k].get(f) for f in
-                                                  ("state", "text", "frac", "started", "ended")}} for k in STEP_KEYS]
+                                                  ("state", "text", "frac", "started", "ended")}} for k in STEP_KEYS
+                 if k in s["steps"]]
         return {"id": s["id"], "job": s["job"], "created": s["created"], "instance": s["instance"],
                 "label": s["label"], "after": s["after"], "idle_minutes": s["idle_minutes"], "state": s["state"],
                 "step": s["step"], "steps": steps, "error": s["error"], "warnings": list(s["warnings"].values()),
@@ -949,8 +1037,8 @@ class SendManager:
         if instance_action == "stop" and (s.get("rented") or s.get("started")) and not any(
                 o["instance"] == s["instance"] and o["state"] not in FINAL for o in self._all()):
             stopped = self._request_stop(s["instance"], [sid], after_run=False) != "failed"
-        if not stopped:
-            self._disarm(s)
+        if not stopped and (instance_action == "keep" or not (s.get("rented") or s.get("started"))):
+            self._disarm(s)  # (a stop that was asked for and did not get through leaves the machine's own guards on)
         self._mut(sid, lambda x: x.update(result="Cancelled; the instance was stopped." if stopped else
                                           "Cancelled; the instance keeps running."))
         return self.get(sid)
@@ -985,16 +1073,24 @@ class SendManager:
         elif rec is not None and step in ("queue", "run"):
             step = "run"
         fresh_queue = rec is None and not in_queue
+        failed_at = (s["steps"].get(s.get("failed_step") or s["step"]) or {}).get("ended") or 0
 
         def change(x):
             now = self.now()
             x["state"], x["error"], x["step"], x["fails"], x["countdown_at"] = "going", None, step, 0, None
             for k in STEP_KEYS[STEP_KEYS.index(step):]:
-                if x["steps"][k]["state"] != "skipped":
+                if k in x["steps"] and x["steps"][k]["state"] != "skipped":
                     x["steps"][k].update(state="waiting", ended=None, text="", frac=None)
             x["steps"][step].update(state="going", started=now)
             x["queue_idle"], x["queue_tick"], x["failed_step"] = 0.0, None, None
             x["warnings"].pop("interrupted", None)
+            # the machine may have been started again since: what was known of its guards is from before
+            x.pop("stop_asked", None)
+            if x["after"] != "leave":
+                x["watch"] = {}
+            if x.get("timer"):
+                started = x["timer"].get("from") or 0  # (by clear_stop: the Start button)
+                self._timer_anew(x["timer"], started if started > failed_at else now)
             if fresh_queue and STEP_KEYS.index(step) <= STEP_KEYS.index("queue"):
                 x["queued"] = x["queueing"] = None  # nothing of it is queued or running: it queues once more
                 x["entry"] = None
@@ -1020,9 +1116,14 @@ class SendManager:
             x["after"], x["countdown_at"], x["action"] = after, None, None
             if after == "leave":
                 x["watch"]["need_disarm"] = bool(x["watch"].get("armed"))
+                x["warnings"].pop("boot_timer", None)
+            elif x.get("timer"):
+                x["timer"]["phase"] = ""  # an `off` that is there has to go: the next look tells the machine
         self._mut(sid, change)
         if after == "leave":
             self._disarm(self._raw(sid))
+        elif s["instance"] is not None:
+            self._drop_off(s["instance"])
         return self.get(sid)
 
     def dismiss(self, sid: str) -> None:
@@ -1042,6 +1143,11 @@ class SendManager:
         with self._edit() as data:
             data["stops"] = [x for x in data["stops"] if x["instance"] != int(instance_id)]
             data["pending_stops"] = [x for x in data["pending_stops"] if x["instance"] != int(instance_id)]
+            for x in data["sends"]:
+                if x["instance"] == int(instance_id):
+                    x.pop("stop_asked", None)
+                    if x.get("timer"):
+                        self._timer_anew(x["timer"], self.now())
 
     def _stale_stop(self, stop: dict, row: dict | None) -> bool:
         """A stop asked for before the instance was started again: for a newer send, from the Start button, or with a
@@ -1060,6 +1166,7 @@ class SendManager:
         still-running instance after ten minutes is a loud alert (amendment 6)."""
         now = self.now()
         with self._edit() as data:
+            self._mark_stop(data, int(instance_id))
             if not any(x["instance"] == int(instance_id) for x in data["stops"]):
                 data["stops"].append({"instance": int(instance_id), "requested": now, "next": now + STOP_EVERY,
                                       "alerted": False, "after_run": False, "sends": []})
@@ -1092,7 +1199,7 @@ class SendManager:
                         self._warn(s["id"], "internal", f"Internal error: {type(e).__name__}")
                     except SendError:
                         pass
-            for part in (self._after_runs, self._pending_stops, self._follow_stops):
+            for part in (self._after_runs, self._pending_stops, self._pending_offs, self._follow_stops):
                 try:
                     part()
                 except Exception as e:  # noqa: BLE001
@@ -1116,7 +1223,7 @@ class SendManager:
                 if self.executor(s["instance"], ("send", s["id"]), lambda sid=s["id"]: self._work(sid)) is False:
                     self._running.discard(s["id"])  # not taken (the lane still had its mark): next tick again
             return
-        if step in ("download", "after") and self._late_guard(s):
+        if step in ("download", "cache", "after") and self._late_guard(s):
             return
         handler = getattr(self, "_do_" + step, None)
         if handler is not None:
@@ -1125,7 +1232,8 @@ class SendManager:
     # ---- instance guard: gone and interrupted
 
     def _late_guard(self, s: dict) -> bool:
-        """The download and after steps: an instance that stopped (the watchdog, by hand, outbid) or is gone ends them;
+        """The download, cache and after steps: an instance that stopped (the watchdog, by hand, outbid) or is gone ends
+        them;
         one that is running but out of reach for 30 minutes is an alert, and is stopped (never destroyed) when the run
         is over and the choice is stop or destroy. True when the send is over."""
         sid, iid, now = s["id"], s["instance"], self.now()
@@ -1137,6 +1245,8 @@ class SendManager:
             self._mut(sid, lambda x: x.update(result=(x["result"] + " " + text.capitalize() + ".").strip()))
             if s["step"] == "download":
                 self._advance(sid, "download", text)
+            self._cache_halt.add(sid)
+            self._advance(sid, "cache", "not saved: " + text)  # (nothing unless the send is at that step now)
             self._mut(sid, lambda x: x.update(countdown_at=None, action=None))
             self._advance(sid, "after", "the instance is gone" if gone else "already stopped")
             self._release_reserved(s)
@@ -1175,6 +1285,11 @@ class SendManager:
                 return True
             return False
         running = row["status"] == "running" or row["billing"]
+        # (one already seen at rest before the wait was over was stopped by somebody: more time does not change that)
+        itself = "" if running or s["state"] == "interrupted" else self._stopped_itself(s, row)
+        if itself:
+            self._fail(s["id"], itself, stop=False)
+            return True
         if s["state"] == "interrupted":
             if not running:
                 return True
@@ -1215,6 +1330,8 @@ class SendManager:
             if watch.get("armed") or watch.get("need_disarm"):
                 self._disarm(s)
             return
+        if self._timer_look(s, snap):
+            watch = dict(watch, armed=False)  # an `off` nobody wants any more: arming takes it away
         if snap.get("ok") and snap.get("autostop", {}).get("armed"):
             self._warn(s["id"], "autostop", "AutoStop is armed on the instance and may stop it before the last "
                                             "download.")
@@ -1243,19 +1360,217 @@ class SendManager:
         self._mut(s["id"], lambda x: x["watch"].update(armed=True, minutes=s["idle_minutes"], can_stop=can,
                                                        need_disarm=False))
         if not can:
-            self._warn(s["id"], "can_stop", "The instance cannot stop itself: keep this PC on until the run is done.")
+            self._warn(s["id"], "can_stop", CANNOT_STOP)
         else:
             self._warn(s["id"], "can_stop", None)
+            self._warn(s["id"], "boot_timer", None)  # the watchdog guards now, whatever became of the boot timer
+            self._still_wanted(s["id"])
 
     def _disarm(self, s: dict | None) -> None:
+        """Nothing on the machine is to stop it any more: the watchdog off, and the boot timer (the agent's disarm
+        writes its `off` too). What does not get through now is tried again at each look (_pending_offs), also after the
+        send ended."""
         if not s or s.get("instance") is None:
             return
-        try:
-            self.fleet.remote_for(self._fleet_inst(s["instance"])).agent("watchdog", "disarm")
-        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError, ValueError):
+        armed = bool(s["watch"].get("armed"))
+        if armed or self._timer_there(s):  # kept before the machine is asked: this app may be closed while ssh tries
             self._mut(s["id"], lambda x: x["watch"].update(need_disarm=True))
+            self._add_off(s)
+        if any(x["instance"] == s["instance"] and x["id"] != s["id"] and x["state"] in LIVE and x["after"] != "leave"
+               for x in self._all()):  # another send still needs the guards: this one's turn comes when that is over
             return
-        self._mut(s["id"], lambda x: x["watch"].update(armed=False, need_disarm=False))
+        if self._switch_off(s["instance"], self._timer_there(s), armed):
+            self._mut(s["id"], lambda x: x["watch"].update(armed=False, need_disarm=False))
+            self._drop_off(s["instance"])
+            return
+        self._mut(s["id"], lambda x: x["watch"].update(need_disarm=True))
+
+    # ---- the boot timer in the machine's own start command (contract section 14)
+
+    @staticmethod
+    def _timer_record(rental: dict | None, since: float) -> dict | None:
+        """A send's `timer` from its instance's rental record: {"minutes", "state", "why"} of the record, "from" (the
+        start of the machine or this PC's last contact, whichever is later, as far as this PC knows), "contact" (the last
+        contact since that start), "seen" (the machine itself answered), "phase" (what it said last), "stopping" (when it
+        said that it was about to stop, at the last contact or just before it)."""
+        timer = (rental or {}).get("boot_timer")
+        if not isinstance(timer, dict):
+            return None
+        return {"minutes": timer.get("minutes"), "state": timer.get("state"), "why": timer.get("why") or "",
+                "from": since, "contact": None, "seen": False, "phase": "", "stopping": False}
+
+    def _rental_timer(self, iid) -> dict | None:
+        try:
+            rental = next((r for r in self.market.rentals() if r["id"] == int(iid) and not r.get("destroyed")), None)
+        except MarketError:  # the file cannot be read just now: there may be one, the first contact says so
+            rental = {"boot_timer": {"minutes": None, "state": "unknown"}}
+        return self._timer_record(rental, self.now())
+
+    @staticmethod
+    def _timer_anew(timer: dict, since: float) -> None:
+        """The machine is started again: what it said before says nothing about this start."""
+        timer.update({"from": since, "contact": None, "phase": "", "stopping": False})
+
+    @staticmethod
+    def _timer_there(s: dict) -> bool:
+        """Whether the send's machine has, or may have, a boot timer."""
+        timer = s.get("timer")
+        return bool(timer) and (bool(timer.get("seen")) or timer.get("state") != "uncovered")
+
+    def _mark_stop(self, data: dict, iid: int) -> None:
+        """A stop of ours, kept on the sends: the entry in `stops` goes as soon as vast.ai shows the machine at rest, and
+        it must not read as a machine that stopped itself then."""
+        for x in data["sends"]:
+            if x["instance"] == iid and x["state"] not in FINAL:
+                x["stop_asked"] = self.now()
+
+    def _timer_line(self, iid, line: str) -> tuple[bool, dict | None]:
+        """One of rulz_boot's shell lines, which need no install there: (ssh answered, what the timer answered)."""
+        try:
+            done = self.fleet.remote_for(self._fleet_inst(iid)).run(line, in_folder=False, timeout=30)
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError):
+            return False, None
+        return done.returncode == 0, rulz_boot.parse_answer(done.stdout) if done.returncode == 0 else None
+
+    def _timer_look(self, s: dict, snap: dict) -> bool:
+        """At each look while the choice is stop or destroy: the snapshot told the timer about this PC and carries its
+        state; while no install answers one (or one from before the boot timer does), the shell line does, unless the
+        machine itself said a short time ago that the watchdog guards. True: an `off` is there that has to go."""
+        if snap.get("ok") and "boot_timer" in snap:
+            state = rulz_boot.timer_state(snap["boot_timer"])
+            self._timer_said(s["id"], state)
+            return bool(state and state["off"])
+        timer = s.get("timer") or {}
+        guarded = timer.get("phase") == "standby" and self.now() - (timer.get("contact") or 0) < STANDBY_HOLDS
+        if self._timer_there(s) and not guarded:
+            answered, state = self._timer_line(s["instance"], rulz_boot.CONTACT_LINE)
+            if answered:
+                self._timer_said(s["id"], state)
+                self._still_wanted(s["id"])
+        return False
+
+    def _still_wanted(self, sid: str) -> None:
+        """After something that switches the machine's guards on: a Keep running (or a cancel that keeps the machine)
+        clicked while that was under way wins, so they are switched off again."""
+        s = self._raw(sid)
+        if s is not None and (s["after"] == "leave" or (s["state"] == "cancelled" and s.get("keep_ok"))):
+            self._add_off(s)
+
+    def _timer_said(self, sid: str, state: dict | None) -> None:
+        """What the machine said about its timer at a contact (None: it has none): kept on the send, and its warning
+        says what is true now."""
+        def change(x):
+            timer, text = x.get("timer"), ""
+            if state is None:
+                if not timer:
+                    return
+                timer["phase"], timer["stopping"] = "", False
+                text = rulz_boot.NO_TIMER_TEXT if timer.get("state") != "uncovered" else x["warnings"].get("boot_timer")
+            else:
+                if not timer:  # a timer this PC has no record of
+                    timer = x["timer"] = {"minutes": state["minutes"], "state": "found", "why": ""}
+                now, said = self.now(), timer.get("stopping")
+                timer.update({"from": now, "contact": now, "seen": True, "phase": state["phase"],
+                              "stopping": now if state["phase"] == "stopping" else
+                              said if said and now - said < STOPPING_HOLDS else False})
+                text = "" if state["alive"] else rulz_boot.NO_TIMER_TEXT
+                if state["stop_failed"]:
+                    x["warnings"]["can_stop"] = CANNOT_STOP
+                elif x["watch"].get("can_stop") is not False:  # (that one is the watchdog's own answer)
+                    x["warnings"].pop("can_stop", None)
+            if text and not x["watch"].get("armed"):
+                x["warnings"]["boot_timer"] = clean(text)
+            else:
+                x["warnings"].pop("boot_timer", None)
+        s = self._mut(sid, change)
+        if s is not None and state is not None:
+            self.market.boot_timer_switched(s["instance"], state["off"])
+
+    def _stopped_itself(self, s: dict, row: dict) -> str:
+        """The failure text when the machine's own timer stopped it before the watchdog ever guarded it, else "" (then an
+        instance at rest is what it always was: interrupted, or late). vast.ai does not say who stopped an instance, so
+        everything has to fit: a timer that was there and in charge, a stop on request that is none of ours, before
+        any run was queued, and no contact for as long as the timer waits (or the timer said it was about to stop)."""
+        timer, iid = s.get("timer") or {}, s["instance"]
+        if not (s.get("rented") or s.get("started")) or s.get("queued") or s.get("stop_asked") or self._stopping(iid):
+            return ""
+        if not (timer.get("seen") or timer.get("state") in ("set", "unknown")):
+            return ""
+        if s["watch"].get("armed") or timer.get("phase") in ("standby", "off"):
+            return ""
+        if row["billing"] or row["status"] not in rulz_market.STOPPED_STATUSES or row.get("intended_status") != "stopped":
+            return ""
+        minutes = int(timer.get("minutes") or rulz_boot.wait_minutes(s["idle_minutes"]))
+        if not timer.get("stopping") and self.now() - (timer.get("from") or s["created"]) < (minutes - 1) * 60:
+            return ""
+        return rulz_boot.stopped_itself_text(minutes, contacted=bool(timer.get("contact")))
+
+    def _switch_off(self, iid, timer: bool, armed: bool) -> bool:
+        """Watchdog and boot timer off on the machine; False when that did not get through. The shell line writes the
+        timer's `off` besides the agent: without an install there the agent cannot run (enough then, unless a watchdog
+        was armed), and an install from before the boot timer does not know it."""
+        try:
+            code = self.fleet.remote_for(self._fleet_inst(iid)).agent("watchdog", "disarm").returncode
+        except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError, ValueError):
+            return False
+        if not timer or code in (remote.SSH_FAILED, remote.TIMED_OUT):
+            return code == 0
+        _, state = self._timer_line(iid, rulz_boot.OFF_LINE)
+        done = bool(state and state["done"])
+        if done:
+            self.market.boot_timer_switched(iid, True)
+        return done and (code == 0 or not armed)
+
+    def _add_off(self, s: dict) -> None:
+        """Remember that this machine is to be left running, apart from the send: that may end and be dismissed first."""
+        now = self.now()
+        with self._edit() as data:
+            known = [x for x in data["timer_offs"] if x["instance"] == s["instance"]]
+            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != s["instance"]]
+            data["timer_offs"].append({
+                "instance": s["instance"], "send": s["id"], "next": now,
+                "since": known[0]["since"] if known and known[0]["send"] == s["id"] else now,  # (when it was chosen)
+                "timer": self._timer_there(s) or any(x["timer"] for x in known),
+                "armed": bool(s["watch"].get("armed")) or any(x["armed"] for x in known)})
+
+    def _offs(self) -> list[dict]:
+        with self._locked():
+            return copy.deepcopy(self._read()["timer_offs"])
+
+    def _drop_off(self, iid, send: str | None = None) -> None:
+        """`send`: only when that send asked for it last."""
+        with self._edit() as data:
+            data["timer_offs"] = [x for x in data["timer_offs"] if x["instance"] != int(iid)
+                                  or (send is not None and x["send"] != send)]
+
+    def _pending_offs(self) -> None:
+        """The machines to be left running that could not be told yet: told as soon as they answer, also after a stop and
+        start (an `off` that got through outlasts those too). Over when the instance is gone, or when it is to stop after
+        all (the choice changed back, or a later send)."""
+        now = self.now()
+        for p in self._offs():
+            if now < p["next"]:
+                continue
+            iid = p["instance"]
+            wants = [x for x in self._all() if x["instance"] == iid and x["state"] in LIVE and x["after"] != "leave"]
+            if any(x["id"] == p["send"] or x["created"] > p["since"] for x in wants):
+                self._drop_off(iid)
+                continue
+            row = self._rows().get(iid)
+            if row is None:
+                if self._confirmed_gone(iid):
+                    self._drop_off(iid)
+                continue
+            if row["status"] != "running" or wants:
+                continue  # an earlier send still uses its guards; this one's turn comes when that is over
+            if self._switch_off(iid, p["timer"], p["armed"]):
+                self._drop_off(iid)
+                self._mut(p["send"], lambda x: x["watch"].update(armed=False, need_disarm=False))
+                continue
+            with self._edit() as data:
+                for x in data["timer_offs"]:
+                    if x["instance"] == iid:
+                        x["next"] = now + LOOK_EVERY
 
     # ---- rent, boot, reach, setup
 
@@ -1286,6 +1601,10 @@ class SendManager:
             self._mut(sid, lambda x: x.update(per_hour=row["per_hour"] or x["per_hour"]))
             self._advance(sid, "boot", "vast.ai says it is running")
             return
+        itself = self._stopped_itself(s, row) if row else ""
+        if itself:  # (before the deadline: this PC may have been off since the rent)
+            self._fail(sid, itself, stop=False, step="boot")
+            return
         text = f"vast.ai says: {row['status']}" if row else "waiting for vast.ai to list it"
         if self._late(s, "boot"):
             self._fail(sid, "The instance did not start within 25 minutes.", step="boot")
@@ -1298,16 +1617,23 @@ class SendManager:
 
     def _do_reach(self, s: dict) -> None:
         sid, iid = s["id"], s["instance"]
-        error = ""
+        error, state = "", None
         try:
             target = self.fleet.remote_for(self._fleet_inst(iid))
-            done = target.run("true", in_folder=False, timeout=30)
+            # the first contact: it also tells the boot timer that this PC is here (a plain answer where there is none)
+            done = target.run("true" if s["after"] == "leave" else rulz_boot.CONTACT_LINE, in_folder=False, timeout=30)
             if done.returncode != 0:
                 error = (done.stderr or b"").decode("utf-8", "replace").strip() or "ssh did not answer"
+            elif s["after"] != "leave":
+                state = rulz_boot.parse_answer(done.stdout)
         except (remote.Unreachable, SystemExit, OSError, subprocess.SubprocessError) as e:
             error = str(e) or "ssh did not answer"
         if not error:
             self._join(s)
+            if s["after"] != "leave":
+                self._timer_said(sid, state)
+                if state is not None:
+                    self._still_wanted(sid)
             self._advance(sid, "reach", "ssh answers")
             return
         if self._late(s, "reach"):
@@ -1567,17 +1893,24 @@ class SendManager:
         never the token) and unpacks it into datasets/<name> with the mark hfzip:<sha256>. The same mark there: nothing
         to do. That name there with other files: datasets/<name>_<sha8> (recorded in renames), so nothing is ever
         unpacked over a folder a run may be reading. The password is read from this PC's password file only now, for
-        the unpack call's ssh stdin, and kept nowhere."""
+        the unpack call's ssh stdin, and kept nowhere. Then, when a cache was saved for its source (contract section
+        13), that cache is put back (_put_back_cache: a failure there is only a warning)."""
+        final = self._hf_zip_folder(s, ds, have, marks, base, total)
+        if isinstance(ds["source"].get("cache"), dict):
+            self._put_back_cache(s, ds, final)
+
+    def _hf_zip_folder(self, s: dict, ds: dict, have: set, marks: dict, base: int, total: int) -> str:
+        """_hf_zip's dataset part; returns the folder's name on the instance."""
         sid, name, src = s["id"], ds["name"], ds["source"]
         mark, final = hf_mark(ds), name
         if name in have and marks.get(name) == mark:
-            return
+            return final
         if name in have:
             final = hf_versioned(ds)
             self._mut(sid, lambda x, a=name, b=final: x["renames"].__setitem__(a, b))
             if final in have:
                 if marks.get(final) == mark:
-                    return
+                    return final
                 raise _Fatal(f"{name}: datasets/{final} on the instance holds other files; rename or remove it there.")
         size = max(1, int(src["size"]))
         cancel = lambda: self._cancelled(sid)  # noqa: E731
@@ -1607,9 +1940,288 @@ class SendManager:
                                          sleep=self.sleep, note=noted)
         finally:
             password = None
+        return final
+
+    # ---- saved dataset caches (contract section 13)
+
+    def _put_back_cache(self, s: dict, ds: dict, final: str) -> None:
+        """The cache saved for an hf_zip dataset goes back into datasets/<final>/.rulz_cache: nothing when the folder's
+        cache-state already names this pack; else the instance downloads the pack zip (fetch_from_repo, pinned to its
+        commit), unpacks it into datasets/<final>.rulzcache with the mark hfzip:<pack sha256> and the DATASET's
+        password (read only now), and cache-place (at most twice) moves it in. All of it within RESTORE_LIMIT. Any
+        failure, and running out of time, is a warning: the run still goes and computes its cache. A cancel of the
+        send goes through. A pack made in another folder (root_same false) is a warning too: only the caches keyed
+        by name (face and body analysis, text features) are found there."""
+        sid, name, src = s["id"], ds["name"], ds["source"]
+        cache = src["cache"]
+        key = f"cache_put:{name}"
+        began = self.now()
+        cancel = lambda: self._cancelled(sid) or self.now() - began > RESTORE_LIMIT  # noqa: E731
+        try:
+            remote_ = self._remote(s)
+            mark = "hfzip:" + str(cache.get("sha256") or "").lower()
+            if self.files.cache_mark(remote_, final, cancel=cancel, sleep=self.sleep) == mark:
+                self._warn(sid, key, None)
+                return
+            self._note(sid, f"{name}: putting back the saved cache")
+            pack_src = {"repo_type": src["repo_type"], "repo_id": src["repo_id"],
+                        **{k: cache.get(k) for k in ("path", "sha256", "size", "commit")}}
+            dest = self.files.zip_dest(pack_src)
+            if not rulz_plan.remote_ok(dest):
+                raise rulz_files.FilesError("its name is not one the instance accepts", "local")
+            pack = f"{final}.rulzcache"
+            self.files.fetch_from_repo(remote_, pack_src, dest, cancel=cancel, sleep=self.sleep)
+            password = zip_password(src)
+            try:
+                self.files.unzip_on_instance(remote_, dest, pack, mark, password, cancel=cancel, sleep=self.sleep)
+            finally:
+                password = None
+            left = max(60.0, RESTORE_LIMIT - (self.now() - began))
+            placed = self.files.place_cache(remote_, final, pack, cancel=cancel, sleep=self.sleep, timeout=left)
+            self._warn(sid, key, None)
+            placed = placed if isinstance(placed, dict) else {}
+            if placed.get("root_same") is False:
+                self._warn(sid, f"cache_root:{name}", f"{name}: the saved cache was made in another folder, so only "
+                                                      "face and body analysis and text features are reused.")
+            matched = placed.get("matched")
+            self._note(sid, f"{name}: the saved cache is back" + (
+                f" ({matched} pictures matched)" if isinstance(matched, int) else ""))
+        except rulz_files.Cancelled:
+            if self._cancelled(sid):
+                raise
+            self._warn(sid, key, f"Putting back the saved cache of {name} took longer than "
+                                 f"{int(RESTORE_LIMIT // 60)} minutes, so it was left: the run computes it again.")
+        except (Exception, SystemExit) as e:  # noqa: BLE001  (optional: the run computes its cache instead)
+            why = rulz_files.scrub(getattr(e, "message", None) or str(e) or type(e).__name__)
+            self._warn(sid, key, f"The saved cache of {name} could not be put back ({why}): the run computes it again.")
+
+    def _datasets_root(self, s: dict) -> Path:
+        """The WebUI's datasets folder of a send (where its Hugging Face zip sources are kept: rulz_plan's default)."""
+        return Path(s["root"]).resolve() / "datasets"
+
+    def _cache_note(self, sid: str, text: str, frac=None) -> None:
+        """A note on the cache step only while the send is at it (a worker that outlived its step writes nothing)."""
+        now = time.monotonic()
+        if frac is not None and frac < 1.0 and now - self._noted.get(sid, -1e9) < 2.0:
+            return
+        self._noted[sid] = now
+
+        def change(s):
+            if s["state"] in FINAL or s["step"] != "cache":
+                return
+            row = s["steps"]["cache"]
+            row["text"] = clean(text)
+            if frac is not None:
+                row["frac"] = round(max(0.0, min(1.0, frac)), 4)
+        self._mut(sid, change)
+
+    def _cache_skip(self, s: dict) -> str:
+        """Why the cache step saves nothing for this send ("" when it goes on): the run did not get past its caching,
+        or the run keeps its cache outside the dataset folders."""
+        if not reached_training(self._run_of(s)):
+            return "not saved: the run did not reach training"
+        if own_cache_dir(s.get("config_in") or {}):
+            self._warn(s["id"], "cache", "The dataset caches were not saved: the run sets its own cache folder "
+                                         "(cache_dir), so they are not in the dataset folders.")
+            return "not saved: the run sets its own cache folder"
+        return ""
+
+    def _do_cache(self, s: dict) -> None:
+        """Save the dataset caches (the worker _w_cache). The after-run action waits for this step (it acts only on
+        sends at "after"), but never longer than CACHE_LIMIT from the step's start, across restarts: then the step
+        ends with a warning and the worker is told to stop."""
+        sid = s["id"]
+        started = s["steps"]["cache"].get("started") or self.now()
+        if self.now() - started > CACHE_LIMIT:
+            self._cache_halt.add(sid)
+            self._warn(sid, "cache", f"Saving the dataset caches took longer than {int(CACHE_LIMIT // 60)} minutes, so "
+                                     "it was left: the next run computes what is missing.")
+            self._advance(sid, "cache", "not saved: it took too long")
+            return
+        if sid in self._caching:
+            return
+        skip = self._cache_skip(s)
+        if skip:
+            self._advance(sid, "cache", skip)
+            return
+        self._cache_halt.discard(sid)
+        self._caching.add(sid)
+        if self.executor(s["instance"], ("cache", sid), lambda: self._w_cache(sid)) is False:
+            self._caching.discard(sid)  # not taken (the lane still had its mark): next tick again
+
+    def _w_cache(self, sid: str) -> None:
+        """The worker of the cache step: each dataset of the send that saves its cache, in turn (one already done
+        before a restart is not done again). Never fails the send: what goes wrong is a warning and the step ends."""
+        uploads = []
+        try:
+            s = self._raw(sid)
+            if s is None or s["state"] in FINAL or s["step"] != "cache":
+                return
+            items = [i for i in s.get("caches") or [] if isinstance(i, dict) and i.get("name")]
+            for n, item in enumerate(items):
+                name = item["name"]
+                if self._cache_over(sid):
+                    return
+                if not (s.get("cache_saved") or {}).get(name):
+                    result, upload = self._save_cache(s, item, n, len(items))
+                    self._mut(sid, lambda x, a=name, b=result: x.setdefault("cache_saved", {}).__setitem__(a, b))
+                    if upload is not None:
+                        uploads.append(upload)
+            s = self._raw(sid) or s
+            if not self._cache_over(sid):
+                self._advance(sid, "cache", cache_text(s) or "nothing to save")
+        except rulz_files.Cancelled:
+            return
+        except Exception as e:  # noqa: BLE001  (a bug: the send goes on to its after-run action all the same)
+            self.errors.append(f"{sid}: {e!r}")
+            self._warn(sid, "cache", f"The dataset caches were not saved: internal error {type(e).__name__}.")
+            self._advance(sid, "cache", "not saved")
+        finally:
+            self._caching.discard(sid)
+            for upload in uploads:  # the instance is not needed for these: they go up while "after" goes on
+                self.uploader(upload)
+
+    def _cache_result(self, sid: str, name: str, result: str) -> None:
+        """An upload's end: its word in the send's cache_saved and the cache step's text (the send may have ended)."""
+        def change(x):
+            x.setdefault("cache_saved", {})[name] = result
+            row = x["steps"].get("cache")
+            if row is not None and row.get("state") != "waiting":
+                row["text"] = clean(cache_text(x))
+        self._mut(sid, change)
+
+    def _cache_over(self, sid: str) -> bool:
+        return sid in self._cache_halt or self._cancelled(sid)
+
+    def _cache_source(self, s: dict, item: dict) -> tuple[dict | None, str]:
+        """The dataset's source as it is now ((source, "") or (None, why not)): still saving its cache, and still the
+        same zip the send unpacked (a name pointed at another zip since is not saved over)."""
+        try:
+            from rulztrainer import hfzip
+            src = next((x for x in hfzip.list_sources(self._datasets_root(s), digests=False)
+                        if x["name"] == item["name"]), None)
+        except Exception as e:  # noqa: BLE001
+            return None, f"its source could not be read ({type(e).__name__})"
+        if src is None:
+            return None, "its source is no longer in the list"
+        if not src.get("save_cache"):
+            return None, "save cache was turned off"
+        if any(src.get(k) != item["source"].get(k) for k in ("repo_type", "repo_id", "path")):
+            return None, "its source points at another zip now"
+        return src, ""
+
+    def _save_cache(self, s: dict, item: dict, n: int, count: int):
+        """One dataset: the instance packs its .rulz_cache (with the zip's password, read only now) and the pack comes
+        to a folder below the state folder's UPLOADS, checked. Returns (the step's word on it, the upload job or None):
+        the job (run by `uploader` once the step is over) uploads it to the source's repository, records it in the
+        source and deletes the folder. Not saved, with the reason: the dataset sits in a renamed folder there (its cache
+        would not match later), nothing new was computed since the saved pack was placed (cache-state: the same mark
+        and the same listing), a password-protected zip whose password is no longer here (never uploaded
+        unencrypted). A dropped connection is tried again CACHE_TRIES times in all; anything else is a warning."""
+        sid, name = s["id"], item["name"]
+        folder = (s.get("renames") or {}).get(name, name)
+        key = f"cache:{name}"
+        if folder != name:
+            return (f"not saved: on the instance it is in another folder ({folder}), whose cache would not match "
+                    "later", None)
+        src, why = self._cache_source(s, item)
+        if src is None:
+            return f"not saved: {why}", None
+        over = lambda: self._cache_over(sid)  # noqa: E731
+        share = 1.0 / max(1, count)
+
+        def part(lo, hi, text):
+            def progress(d, t):
+                self._cache_note(sid, text, (n + lo + (hi - lo) * (min(d, t) / t if t else 0)) * share)
+            return progress
+
+        saved = src.get("cache") if isinstance(src.get("cache"), dict) else None
+        if saved and saved.get("sha256"):
+            try:
+                state = self.files.cache_state(self._remote(s), folder, cancel=over, sleep=self.sleep)
+            except rulz_files.Cancelled:
+                raise
+            except (Exception, SystemExit):  # noqa: BLE001  (not known: it is packed)
+                state = {}
+            if (state.get("mark") == "hfzip:" + str(saved["sha256"]).lower() and state.get("listing")
+                    and state.get("listing") == state.get("placed_listing")):
+                return "cache unchanged: nothing to save", None
+        password = zip_password(src)
+        try:
+            if not password and (item.get("protected") or src.get("has_password")):
+                self._warn(sid, key, f"The dataset cache of {name} was not saved: the zip's password is no longer on "
+                                     "this PC, and a password-protected dataset's cache is never uploaded unencrypted.")
+                return "not saved: no password", None
+            tries = 0
+            while True:
+                stage = None
+                try:
+                    self._cache_note(sid, f"{name}: packing the cache on the instance", n * share)
+                    remote_ = self._remote(s)
+                    state = self.files.pack_on_instance(remote_, folder, password, cancel=over, sleep=self.sleep,
+                                                        progress=part(0.0, 0.5, f"{name}: packing the cache on the "
+                                                                                "instance"))
+                    stage = self.home / UPLOADS / f"{sid}-{n}"
+                    shutil.rmtree(stage, ignore_errors=True)
+                    stage.mkdir(parents=True)
+                    local = self.files.pull_pack(remote_, state["path"], stage, size=state["bytes"],
+                                                 sha256=state["sha256"], cancel=over,
+                                                 progress=part(0.5, 1.0, f"{name}: copying the cache to this PC"))
+                    upload = self._upload_job(s, name, src, local, stage)
+                    stage = None  # the upload job owns it now
+                    return "uploading to Hugging Face", upload
+                except rulz_files.Cancelled:
+                    raise
+                except rulz_files.FilesError as e:
+                    if e.kind == "empty":
+                        return "nothing to save (no cache on the instance)", None
+                    why = rulz_files.scrub(e.message)
+                    again = e.kind == "ssh"
+                except (SystemExit, remote.Unreachable, OSError, subprocess.SubprocessError) as e:
+                    why, again = clean(str(e) or type(e).__name__), True
+                finally:
+                    if stage is not None:
+                        shutil.rmtree(stage, ignore_errors=True)
+                tries += 1
+                if again and tries < CACHE_TRIES and not over():
+                    self._cache_note(sid, f"{name}: trying again after a failure: {why}")
+                    continue
+                if over():
+                    raise rulz_files.Cancelled()
+                self._warn(sid, key, f"The dataset cache of {name} was not saved: {why}")
+                return "not saved", None
+        finally:
+            password = None
+
+    def _upload_job(self, s: dict, name: str, src: dict, local: Path, stage: Path):
+        """The job that uploads a pulled pack (no instance needed): upload_pack, hfzip.set_cache, the folder deleted;
+        its result goes to the send (_cache_result, and a warning when it failed)."""
+        sid, root, key = s["id"], self._datasets_root(s), f"cache:{name}"
+        self._staged.add(str(stage))
+
+        def job():
+            try:
+                info = self.files.upload_pack(src, local, name=name)
+                from rulztrainer import hfzip
+                hfzip.set_cache(name, info, root=root)
+                result = f"saved ({info['size'] / 1e6:.0f} MB)"
+                self._warn(sid, key, None)
+            except Exception as e:  # noqa: BLE001  (FilesError, a source forgotten meanwhile, a bug: all say so)
+                if not isinstance(e, (rulz_files.FilesError, ValueError)):
+                    self.errors.append(f"{sid}: {e!r}")
+                why = rulz_files.scrub(getattr(e, "message", None) or str(e) or type(e).__name__)
+                result = "not saved"
+                self._warn(sid, key, f"The dataset cache of {name} was not saved: {why}")
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+                self._staged.discard(str(stage))
+            self._cache_result(sid, name, result)
+        return job
 
     def _entry(self, s: dict, config: dict) -> dict:
         modes = kinds_for(s["after"], self.fleet.read()["settings"]["download"])
+        if isinstance(config, dict) and "job_name" in config:  # (the send's name, which the check may have numbered)
+            config = dict(config, job_name=s["job"])
         try:
             return self.fleet.plan(s["job"], config, instance=s["instance"], push=[], download=modes, overwrite=False,
                                    label=f"send {s['job']}", entry_id=s["id"], send=s["id"])[0]
@@ -1620,14 +2232,33 @@ class SendManager:
         sid = s["id"]
         self._note(sid, "the instance checks the run")
         entry = self._entry(s, self._final_config(s))
+        # (the other sends under way hold their names too: a new name never takes one of theirs)
+        others = {x["job"] for x in self._all() if x["id"] != sid and x["state"] in LIVE}
         try:
-            plans = rulz_fleet.check_entries(self.fleet, [entry])
+            plans = rulz_fleet.check_entries(self.fleet, [entry], taken=others)
         except Refused as e:
             message = re.sub(r"^\S+ on instance \d+: ", "", str(e))
             raise _Fatal(f"The instance refused the run: {clean(message)}") from None
         if not plans or plans[0].get("arch") is None:  # the instance dropped out of reach: asked again
             raise _Retry((plans[0].get("note") if plans else "") or "the instance did not answer")
-        self._advance(sid, "check", f"{plans[0].get('arch')}, {plans[0].get('steps')} steps")
+        named = ""
+        if entry["job"] != s["job"]:
+            # the job name is taken on the instance (a run of it runs or waits there, or its folder holds an earlier
+            # run's files): not refused since 4.140.0. The check gave the entry the next free name, which the instance
+            # passed: the send takes it before anything is queued, so the run is looked for under the name it has
+            was, new = s["job"], entry["job"]
+            why = (plans[0].get("note") or "").split(". ")[0].removeprefix(f"named {new}: ")
+
+            def rename(x):
+                x.setdefault("renamed_from", x["job"])
+                x["job"] = new
+                if isinstance(x.get("config_in"), dict):
+                    x["config_in"] = dict(x["config_in"], job_name=new)
+                x["warnings"]["renamed"] = clean(f"This run is named {new}, not {was}: "
+                                                 f"{why or 'that name is taken on the instance'}.")
+            self._mut(sid, rename)
+            named = f", named {new}"
+        self._advance(sid, "check", f"{plans[0].get('arch')}, {plans[0].get('steps')} steps{named}")
 
     # ---- queue, run, download
 
@@ -1852,7 +2483,7 @@ class SendManager:
 
     def _disarm_group(self, group: list[dict]) -> None:
         for s in group:
-            if s["watch"].get("armed") or s["watch"].get("need_disarm"):
+            if s["watch"].get("armed") or s["watch"].get("need_disarm") or self._timer_there(s):
                 self._disarm(s)
 
     def _after_facts(self, iid: int, group: list[dict], others: list[dict], action: str, need: float = 0.0) -> dict:
@@ -1991,6 +2622,7 @@ class SendManager:
 
         def keep(failed: bool, alerted: bool) -> None:
             with self._edit() as data:
+                self._mark_stop(data, iid)
                 known = next((x for x in data["stops"] if x["instance"] == iid), None)
                 if known is None:
                     data["stops"].append({"instance": iid, "requested": now, "next": now + STOP_EVERY,

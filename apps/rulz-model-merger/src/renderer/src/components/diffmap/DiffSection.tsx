@@ -26,7 +26,9 @@ import {
 import { cn } from '../../lib/format'
 import { formatSize } from '../../lib/loraMerge'
 import { formatElapsed } from '../../lib/merge'
+import { combineJobIsActive } from '../../lib/combine'
 import { extractFraction, extractJobIsActive } from '../../lib/extract'
+import { useCombine } from '../../stores/combine'
 import { useDiff } from '../../stores/diffmap'
 import { useExtract } from '../../stores/extract'
 import { useMerge } from '../../stores/merge'
@@ -134,7 +136,7 @@ function CheckCard({ check, checking, checkError, ready, storedProblem }: { chec
               <dd className={cn('text-[13px] tabular-nums', tightRam && 'text-warn-text')}>{formatSize(check.ramNeededBytes)}</dd>
             </div>
             <div>
-              <dt className="text-xs text-faint">Memory free in WSL</dt>
+              <dt className="text-xs text-faint">Memory free</dt>
               <dd className={cn('text-[13px] tabular-nums', tightRam && 'text-warn-text')}>{formatSize(check.ramFreeBytes)}</dd>
             </div>
           </dl>
@@ -457,6 +459,7 @@ export function DiffSection() {
   const runCheck = useDiff((s) => s.runCheck)
   const start = useDiff((s) => s.start)
   const extractJobs = useExtract((s) => s.jobs)
+  const combineJobs = useCombine((s) => s.jobs)
 
   // The model list and the check are read from disk each time the page opens: the files may have changed.
   useEffect(() => {
@@ -465,7 +468,19 @@ export function DiffSection() {
   }, [])
 
   const running = job?.status === 'running'
-  const reason = diffStartReason({ recipe, otherRunning: extractJobs.some((j) => extractJobIsActive(j.status)), running, starting, check, checkKey, checking, checkError })
+  const extractActive = extractJobs.some((j) => extractJobIsActive(j.status))
+  const combineActive = combineJobs.some((j) => combineJobIsActive(j.status))
+  const reason = diffStartReason({
+    recipe,
+    otherRunning: extractActive || combineActive,
+    otherKind: extractActive ? 'extract' : 'combine',
+    running,
+    starting,
+    check,
+    checkKey,
+    checking,
+    checkError
+  })
   const button = (
     <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
       <GitCompareArrows size={18} />

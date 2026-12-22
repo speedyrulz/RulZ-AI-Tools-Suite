@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import torch
 
+from . import lrtaper
 from . import race as race_mod
 from .config import AUTOMAGIC, effective_optimizer
 from .h3.model import placeholder_seed, same_placeholder_noise
@@ -374,6 +375,7 @@ class RaceParallelMixin:
             st, cfg = v.state, v.cfg
             race_mod.collect_grads(v, [self.replicas[r][1] for r in reps])
             grad_norm = step_grad_norm(st["params"], cfg.clip_norm)
+            taper = lrtaper.before_step(cfg, st["optimizer"], st["step"], who=f"[{v.name}] ")
             if bad_gradients(st["params"], grad_norm):  # the step counts, but nothing of it reaches the LoRA
                 st["bad_steps"] = st.get("bad_steps", 0) + 1  # each configuration's own streak
                 self._skip_bad_step(st["step"] + 1, st["bad_steps"])
@@ -404,6 +406,8 @@ class RaceParallelMixin:
                     self._apply_weight_noise(cfg, st["injected"], st["step"], False,  # (not on the audio layers
                                              skip=() if v.idx in sounding  # of a step without sound)
                                              else getattr(self, "audio_gradless_names", ()))
+            if taper is not None:
+                lrtaper.after_step(cfg, st["optimizer"], st["step"], taper)
             st["optimizer"].zero_grad(set_to_none=True)
             st["scheduler"].step()
             for r in reps:
@@ -419,16 +423,20 @@ class RaceParallelMixin:
         self._rp_log(lanes, by_lane, current_lr)
 
     def _rp_log(self, lanes, by_lane, current_lr) -> None:
-        from .trainer import LR_READ_EVERY, format_grad_norm, round_norms
+        from .trainer import LR_READ_EVERY, RateHistory, format_grad_norm, round_norms
 
         elapsed = time.time() - self.rp_t0
         total = self.race.estimate["total"]
         eta = elapsed / max(1, self.rp_done) * max(0, total - self.rp_done)
+        if getattr(self, "rp_rates", None) is None:
+            self.rp_rates = RateHistory()
         for k, (v, reps) in enumerate(lanes):
             st = v.state
             losses = st["losses"]
             avg = sum(losses[-50:]) / len(losses[-50:])
             lr_now = current_lr(st["optimizer"], st["scheduler"])
+            if st["step"] % LR_READ_EVERY == 0 or st["step"] >= v.cfg.steps or v.name not in self.rp_rates.runs:
+                self.rp_rates.note(st["optimizer"], st["step"], v.name)
             if st["step"] % LR_READ_EVERY == 0 and effective_optimizer(v.cfg)[0] in AUTOMAGIC and v.cfg.automagic_lr_reset:
                 self._poll_lr_resets(v.cfg, st["optimizer"], who=f"[{v.name}] ")
             if st["step"] % 5 == 0 or self.rp_done <= len(lanes):
@@ -443,7 +451,7 @@ class RaceParallelMixin:
                                    eta=eta, lr=lr_now, losses=losses[-2000:], grad_norm=st["grad_norms"][-1],
                                    grad_norms=round_norms(st["grad_norms"][-2000:]), grad_clip=v.cfg.clip_norm,
                                    step_times=[round(t, 3) for t in self.rp_times[-2000:]], race=self._race_status(),
-                                   race_step=st["step"],
+                                   race_step=st["step"], **self.rp_rates.status(v.name),
                                    **clock_status(getattr(self, "race_clocks", {}), v))
 
     # ------------------------------------------------------------ events of a lane after a step

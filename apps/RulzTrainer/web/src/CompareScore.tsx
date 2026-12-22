@@ -12,7 +12,7 @@ import {
 import { followScore, followedScore, scoreAttempt } from './extrasStore'
 import * as I from './icons'
 import { PanelRun, Swatch } from './TestLoras'
-import { Dialog, useModal } from './ui'
+import { Dialog, ScrollBox, useModal } from './ui'
 import { useJson, usePoll } from './useExtras'
 import { whenText } from './testsModel'
 
@@ -26,7 +26,7 @@ function ScoreResult({ run }: { run: ScoreRun }) {
   const steps = hasSteps(run.by_step)
   return (
     <div className="ex-result">
-      {run.summary.length > 0 && <pre className="ex-summary" aria-label="Summary">{run.summary.join('\n')}</pre>}
+      {run.summary.length > 0 && <ScrollBox pre className="ex-summary" label="Summary">{run.summary.join('\n')}</ScrollBox>}
       {run.by_step.length > 0 && (
         <>
           <div className="ex-chartbar">
@@ -42,7 +42,7 @@ function ScoreResult({ run }: { run: ScoreRun }) {
             </div>
           )}
           {(!steps || table) && (
-            <div className="ex-scroll">
+            <ScrollBox className="ex-scroll" label="Scores by step, table">
               <table className="cv-table ex-table" aria-label="Scores by step">
                 <thead><tr><th className="cv-left" scope="col">Run</th><th scope="col">Step</th><th scope="col">Face</th><th scope="col">Gold</th><th scope="col">Body</th><th scope="col">Face pictures</th><th scope="col">Body pictures</th></tr></thead>
                 <tbody>
@@ -51,7 +51,7 @@ function ScoreResult({ run }: { run: ScoreRun }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollBox>
           )}
         </>
       )}
@@ -152,7 +152,7 @@ export function ScorePanel({ runs, onClose }: { runs: PanelRun[]; onClose: () =>
 
   return (
     <div className="rz-overlay cp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeGuard() }}>
-      <aside className="cp-panel tl-panel ex-panel" role="dialog" aria-modal="true" aria-label="Score sample folders" ref={box}>
+      <section className="cp-panel tl-panel ex-panel" role="dialog" aria-modal="true" aria-label="Score sample folders" ref={box}>
         <div className="cp-panel__head">
           <div>
             <h2 className="cp-panel__title">Score sample folders</h2>
@@ -272,7 +272,7 @@ export function ScorePanel({ runs, onClose }: { runs: PanelRun[]; onClose: () =>
             </ul>
           </section>
         </div>
-      </aside>
+      </section>
 
       {confirm && answer && (
         <Dialog title="Score these pictures?" desc={`${answer.pictures} pictures from ${answer.runs.filter((r) => r.ok).length} run${answer.runs.filter((r) => r.ok).length === 1 ? '' : 's'} and folders${estimateText(answer.estimate_s) ? `, ${estimateText(answer.estimate_s)}` : ''}. ${gpuText(answer.gpu)}`}

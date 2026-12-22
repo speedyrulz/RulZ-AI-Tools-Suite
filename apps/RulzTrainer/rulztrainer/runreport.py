@@ -47,17 +47,18 @@ SUMMARY_KEYS = (
     ("Steps", "steps"), ("Batch size", "batch_size"), ("Resolution", lambda c: _resolution(c)),
     ("Trigger word", "trigger_word"), ("Seed", "seed"), ("Noise levels", "timestep_sampling"),
     ("Caption dropout", "caption_dropout"), ("Weight average (EMA)", "lora_ema"),
-    ("Probes", lambda c: f"every {c.get('probe_every')} steps, {c.get('probe_seeds')} seeds" if c.get("probe_every") else "off"),
+    ("Probes", lambda c: f"every {c.get('probe_every')} {c.get('probe_every_unit') or c.get('every_unit') or 'steps'}, {c.get('probe_seeds')} seeds" if c.get("probe_every") else "off"),
 )
 SWITCHES = (  # settings worth naming on the summary when they are on
     ("race", "configuration race"), ("region_watch", "region watch"), ("region_steer", "region steering"),
-    ("region_class_weights", "region class weights"), ("holdout_images", "held-out photos"),
+    ("region_class_weights", "region class weights"), ("holdout_images", "held-out photos"), ("holdout_percent", "held-out photos (percent)"),
     ("training_maps", "training maps"), ("likeness_curriculum", "face / body curriculum"),
     ("likeness_lr_control", "likeness lr control"), ("likeness_track_best", "best checkpoint kept"),
     ("region_weights", "region-weighted loss"), ("element_boost", "element boost"), ("loss_watch", "loss watch"), ("per_image_lr", "per-image lr"),
     ("isolation", "LoRA Isolation"), ("finetune", "full fine-tune"), ("dora", "DoRA"),
     ("block_audit_every", "block audit"), ("resolution_shift", "resolution shift"),
     ("weight_noise", "weight noise"), ("module_dropout", "module dropout"), ("automagic_lr_reset", "LR reset at Max lr"),
+    ("automagic_taper", "late lr taper"),
 )
 
 

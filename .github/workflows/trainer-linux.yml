@@ -31,9 +31,26 @@ jobs:
         run: |
           python -m pip install --quiet pytest
           python -m pytest -q -p no:cacheprovider -rs tests/test_vast_template.py
+      - name: The idle watchdog of a rented machine, before psutil is installed (/proc, real symlinks)
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        # the agent's own snapshot needs psutil (it always has it on a machine): it runs in the step after psutil below
+        run: |
+          python -m pip uninstall --quiet -y psutil
+          python -m pytest -q -p no:cacheprovider -rs tests/test_vast_watchdog.py --deselect tests/test_vast_watchdog.py::test_snapshot_carries_the_watchdog_tests_and_autostop
       - name: Deleting downloaded models (the Hugging Face cache's links)
         env:
           CUDA_VISIBLE_DEVICES: '-1'
         run: |
           python -m pip install --quiet "huggingface_hub>=2.4" psutil pyyaml pillow
           python -m pytest -q -p no:cacheprovider -rs tests/test_modelstore.py -k "shared or symlink or hub_repo"
+      - name: The idle watchdog of a rented machine, with psutil
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m pytest -q -p no:cacheprovider -rs tests/test_vast_watchdog.py
+      - name: The boot timer of a rented machine (its start command is sh, its lock is fcntl)
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+        run: |
+          python -m pytest -q -p no:cacheprovider -rs tests/test_vast_boot_timer.py

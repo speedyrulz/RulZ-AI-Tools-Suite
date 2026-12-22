@@ -52,6 +52,7 @@ export function parseSendArg(argv: readonly string[]): boolean {
 /** "Look at the waiting Send to requests": what a second copy started with `--rulz-send` hands over. */
 export interface SendData {
   send: true
+  rulzBackground?: boolean
 }
 
 /** A start asked for from outside the window: an app's id, null for a plain open, or a look at the Send to requests. */
@@ -66,11 +67,14 @@ export function isSendData(data: unknown): data is SendData {
 /** What a second copy hands to the first through the single-instance lock. */
 export interface LaunchData {
   launch: string
+  /** The sender was started with RULZ_BACKGROUND (see main/backgroundMode.ts). */
+  rulzBackground?: boolean
 }
 
 /** What a second copy started with `--rulz-tray` hands over: nothing to do (the launcher is running already). */
 export interface TrayData {
   tray: true
+  rulzBackground?: boolean
 }
 
 /** True for the data of a second copy started with `--rulz-tray` (and no app to start). */

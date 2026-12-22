@@ -74,10 +74,10 @@ RACE_KEYS: dict[str, tuple[str, ...]] = {
         "weight_noise", "weight_noise_mode", "weight_noise_bound_norm",
         "warmup_fraction", "lr_min_factor", "lr_cycles", "adam_beta1",
         "adam_beta2", "adam_eps", "max_grad_norm", "lora_plus_ratio", "oftlora_oft_lr_ratio", "combined_lokr_lr_ratio", "lora_ema", "automagic_min_lr",
-        "automagic_max_lr", "automagic_lr_reset", "automagic_lr_reset_to", "automagic_polarity_history",
-        "automagic_clip_threshold", "automagic_groups", "automagic_sensitivity_quantile", "automagic_vote",
-        "automagic_max_lr_change", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
-        "keel_band_weights", "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead",
+        "automagic_max_lr", "automagic_lr_reset", "automagic_lr_reset_to", "automagic_taper",
+        "automagic_taper_to", "automagic_polarity_history",
+        "automagic_clip_threshold", "automagic_groups", "automagic_depth_rates", "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands",
+        "keel_band_weights", "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_history", "keel_lookahead",
         "keel_lookahead_pullback", "keel_lookahead_lr", "keel_lookahead_lr_to", "keel_lookahead_lock", "keel_lookahead_grace", "keel_face_gain", "keel_face_gain_max",
         "keel_face_gain_beta", "keel_body_weight", "hull_rho", "hull_betas", "hull_state_dtype", "hull_clip",
         "hull_factor_cap", "hull_safety_cap", "hull_gain_max", "hull_ns_iters", "hull_damping", "hull_regions",
@@ -863,6 +863,7 @@ def configure_backward(cfg, models) -> None:
         Q.configure_int8(m, cfg.int8_matmul, cfg.int8_backward)
         Q.configure_nvfp4(m, cfg.nvfp4_matmul, cfg.nvfp4_backward)
         L.configure_fused_lora(m, getattr(cfg, "fused_lora", False))
+        L.configure_nvfp4_fused_lora(m, getattr(cfg, "nvfp4_fused_lora", False))
 
 
 @torch.no_grad()

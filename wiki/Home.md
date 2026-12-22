@@ -5,18 +5,34 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.45.1**. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
+**Latest version: 1.53.1**, a fix for the **Maintenance** check. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
 put them back on this PC or another one.
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.53.0**: [Workflows (preview)](Workflows), behind a setting: one workflow collects pictures, prepares and captions
+  them, trains a LoRA and tests it, on this PC. Not yet tried with real models.
+- **1.52.0**: the Image Crawler, Image Preparer, Training Captioner and RulZ AI Trainer can each do their workflow step
+  without a window. There is nothing new to see or use yet.
+- **1.51.0**: groundwork for workflows, which will run several apps one after the other. There is nothing new to see or
+  use yet.
+- **1.50.0**: [RulZ Workflow to Bucket Helper](Workflow-to-Bucket) 0.2.0 runs on Windows instead of inside WSL.
+  It needs Python 3.10 or newer; **Find** on its page still reaches a ComfyUI inside WSL.
+- **1.49.0**: **RulZ Studio is now RulZ Render**, and its phone app RulZ Render for Android. Update it like any other
+  app: its shortcuts and the entry in Windows' installed apps get the new name, and your settings and pictures stay.
+  An older launcher does not offer RulZ Render 0.15.0: update the launcher first. See
+  [RulZ Render](RulZ-Render).
 - **1.45.1** brings four app guides in the launcher up to date (LLM Suite, LLM Trainer, Coding Agent, ComfyUI
   Launcher) and corrects the Music Trainer and Model Library pages.
 - **1.45.0** adds **Settings backup** to the Maintenance page. One file holds the settings of your installed apps, never a
   key. A restore shows what changes, asks for a tick where a setting belongs to one PC or opens something, and can be
   undone. See [Settings backup](Settings-and-Launcher-Updates#settings-backup).
+- **1.47.0**: [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) 0.3.0 has the **Job builder**, **Mix**
+  and **Verify** pages: write a job, choose the mix from its measurement and compare the result, all in the app.
+- **1.46.0** adds [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) to the **Models** category: it
+  measures which layers of a model can go to nvfp4, builds the mix and checks it, as jobs on your GPU or on vast.ai.
 - **1.44.0** adds **Send to**: seven apps can hand their work to the next app, from found pictures up to a trained LoRA.
   The launcher asks before it opens anything, and nothing is moved or copied. See
   [Send to](Settings-and-Launcher-Updates#send-to).
@@ -40,13 +56,13 @@ What changed in every version is in the [release history](Settings-and-Launcher-
   Apps started from an .exe close cleanly, with **Force stop** if they don't; Python window apps close cleanly only.
   **Open in browser** opens a running browser app's page, and the **Graphics cards** panel shows each card's memory and
   load.
-- **1.38.0** adds the **Studio for Android** button and QR code for
-  [RulZ Studio for Android](Studio-Android-App), on the home page and on RulZ Studio's page. It also carries the
+- **1.38.0** adds the **Render for Android** button and QR code for
+  [RulZ Render for Android](Render-Android-App), on the home page and on RulZ Render's page. It also carries the
   1.37.0 changes, which were not released on their own: RulZ Workflow to Bucket Helper in the **ComfyUI** category, and
   a **ComfyUI Remote for Android** button and QR code for the RulZ ComfyUI Android Remote phone app.
 - **1.36.0** adds **Other versions** and **Hold** to an installed app's page: install one of its 10 newest releases
   (an older one too), and keep the app at that version until you release the hold.
-- **1.34.0** adds [RulZ Studio](RulZ-Studio) to the **ComfyUI** category: text to image, LoRA tests, image edits,
+- **1.34.0** adds [RulZ Render](RulZ-Render) to the **ComfyUI** category: text to image, LoRA tests, image edits,
   video and a prompt helper on your own ComfyUI servers.
 - **1.33.0** adds [RulZ Pose and Body Match](Pose-Match): ranks reference images by how closely the body pose and
   facing direction match an input image, with a compare view and drag-and-drop into ComfyUI.
@@ -119,6 +135,7 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [Rulz Training Captioner](Training-Captioner) | Datasets | Writes captions for training images with a vision model on your GPUs or a rented one |
 | [RulZ Image Preparer](Image-Preparer) | Datasets | Cleans up training images (noise, JPEG damage, dark shadows) and crops them to what you describe |
 | [RulZ Huggingface Manager](HF-Manager) | Models | Manages your Hugging Face repos and buckets, and sends models to a vast.ai instance |
+| [RulZ Model Quantization Optimizer](Model-Quantization-Optimizer) | Models | Measures which layers of a model can go to nvfp4, builds the mix and checks it, on your GPU or a rented vast.ai one |
 | [RulZ Model Library](Model-Library) | Models | Lists every model file on your PC, finds duplicates and damaged copies, and renames, moves or deletes them safely |
 | [RulZ Image Organizer](Image-Organizer) | Images | Groups the faces in your photo library by person and searches it, fully offline |
 | [RulZ Image Tournament](Image-Tournament) | Images | Finds your favourite picture, two at a time |
@@ -131,18 +148,18 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [RulZ ComfyUI Launcher](ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL |
 | [RulZ Model Merger](Model-Merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids |
 | [RulZ Workflow to Bucket Helper](Workflow-to-Bucket) | ComfyUI | Turns a ComfyUI workflow into a Hugging Face bucket with its models, custom nodes and install script, for a cloud GPU pod |
-| [RulZ Studio](RulZ-Studio) | ComfyUI | Renders pictures and video clips with your own models and LoRAs, without building workflows |
+| [RulZ Render](RulZ-Render) | ComfyUI | Renders pictures and video clips with your own models and LoRAs, without building workflows |
 
 ### Phone apps
 
-These are not installed by the launcher: press **Coding Agent for Android**, **Writer for Android**, **Studio for
+These are not installed by the launcher: press **Coding Agent for Android**, **Writer for Android**, **Render for
 Android** or **ComfyUI Remote for Android** on its home page and scan the QR code with your phone.
 
 | App (guide) | What it does |
 | --- | --- |
 | [RulZ Coding Agent for Android](Coding-Agent-Android-App) | Follow and steer RulZ Coding Agent from your phone, over Tailscale |
 | [RulZ Writer for Android](Writer-Android-App) | Write in RulZ LLM Suite's Writing mode, and play Adventure mode stories, from your phone |
-| [RulZ Studio for Android](Studio-Android-App) | Start renders, watch the queue and browse the gallery of RulZ Studio from your phone |
+| [RulZ Render for Android](Render-Android-App) | Start renders, watch the queue and browse the gallery of RulZ Render from your phone |
 | [RulZ ComfyUI Android Remote](ComfyUI-Android-Remote) | Run your saved ComfyUI workflows from your phone and follow the live preview, over Tailscale |
 
 Every app's source is in [apps/](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps) in this

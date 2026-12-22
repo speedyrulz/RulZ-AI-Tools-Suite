@@ -5,6 +5,7 @@ inside the Trainer's calibration method (it needs the model, step_once, keep_cou
 below drives the real checkpointing.verify_kept_counts / verify_outcomes with a runner that mirrors verify_round's
 accounting instead.
 """
+import logging
 import sys
 from types import SimpleNamespace
 
@@ -14,7 +15,7 @@ import torch
 from torch import nn
 
 from simgpu import GIB, SimGPU
-from rulztrainer import checkpointing, measured, multigpu, oom_recovery, renderhelper
+from rulztrainer import blockswap, checkpointing, measured, multigpu, oom_recovery, renderhelper
 from rulztrainer.blockswap import BlockSwap
 from rulztrainer.config import TrainConfig
 import webui
@@ -158,9 +159,9 @@ def _pin_env(monkeypatch, available):
 
 def test_low_host_ram_leaves_weights_pageable(monkeypatch, caplog):
     # BlockSwap._enough_ram_to_pin: with 1 GiB available (under the weights plus PIN_HEADROOM_GB) nothing is pinned.
-    # Breaking it (ignoring free RAM) calls pin_memory, which fails this test.
+    # Breaking it (ignoring free RAM) asks for a pinned slab, which fails this test.
     _pin_env(monkeypatch, GIB)
-    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: pytest.fail("low RAM must prevent pinning"))
+    monkeypatch.setattr(blockswap, "_pinned_empty", lambda n: pytest.fail("low RAM must prevent pinning"))
     with SimGPU([("RTX 5060 Ti", 16)]).use(), caplog.at_level("WARNING", logger="rulztrainer"):
         swap = BlockSwap(_swap_model(), [0, 1], "cuda:0", prefetch=False)
     assert swap.bytes == 160 and swap.pinned_bytes == 0 and not swap.pinned
@@ -168,37 +169,305 @@ def test_low_host_ram_leaves_weights_pageable(monkeypatch, caplog):
 
 
 def test_plenty_of_ram_pins_every_swapped_weight_and_makes_the_stream_on_its_card(monkeypatch):
-    # With 64 GiB available all four tensors (2 blocks x weight+bias) are pinned. The prefetch stream is created on the
-    # swap's own card. Breaking it: pinned_bytes short of bytes, or a stream made on card 0 / none.
+    # With 64 GiB available all four tensors (2 blocks x weight+bias) are pinned, in one slab (4 KiB: four tensors
+    # at 1 KiB offsets). The prefetch stream is created on the swap's own card. Breaking it: pinned_bytes short of
+    # bytes, or a stream made on card 0 / none.
     _pin_env(monkeypatch, 64 * GIB)
     pinned = []
-    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: pinned.append(self.numel()) or self)
+    monkeypatch.setattr(blockswap, "_pinned_empty",
+                        lambda n: pinned.append(n) or torch.empty(n, dtype=torch.uint8))
     with SimGPU([("RTX 5060 Ti", 16), ("RTX 5090", 32)]).use():
         swap = BlockSwap(_swap_model(), [0, 1], "cuda:1", prefetch=True)
-    assert len(pinned) == 4 and swap.pinned and swap.pinned_bytes == swap.bytes == 160
+    assert pinned == [4096] and swap.pinned and swap.pinned_bytes == swap.bytes == 160 and swap.locked_bytes == 4096
     assert swap.stream is not None and swap.stream.device == torch.device("cuda:1")
 
 
 def test_pin_failure_falls_back_to_pageable_for_the_rest(monkeypatch, caplog):
-    # The pin_failed RuntimeError fallback: pinning raises on the second tensor, so only the first (64 bytes) counts as
-    # pinned, pin_memory is not retried, every weight still ends up in swap.bytes, pinned is False and a warning is
-    # logged. Breaking it: the RuntimeError escapes, pin_memory is tried again for later tensors (calls == 2), or
-    # pinned wrongly reads True.
+    # The pin_failed RuntimeError fallback: with 1 KiB slabs each tensor has its own, and the second slab fails, so
+    # only the first weight (64 bytes) counts as pinned, no slab is asked for after the failure, every weight still
+    # ends up in swap.bytes, pinned is False and a warning is logged. Breaking it: the RuntimeError escapes, slabs
+    # are asked for again for later tensors (calls != 2), or pinned wrongly reads True.
     _pin_env(monkeypatch, 64 * GIB)
+    monkeypatch.setattr(blockswap, "SLAB_BYTES", 1024)
     calls = []
 
-    def flaky(self):
-        calls.append(1)
+    def flaky(n):
+        calls.append(n)
         if len(calls) > 1:
             raise RuntimeError("CUDA error: out of memory (pinned)")
-        return self
+        return torch.empty(n, dtype=torch.uint8)
 
-    monkeypatch.setattr(torch.Tensor, "pin_memory", flaky)
+    monkeypatch.setattr(blockswap, "_pinned_empty", flaky)
     with SimGPU([("RTX 5060 Ti", 16)]).use(), caplog.at_level("WARNING", logger="rulztrainer"):
         swap = BlockSwap(_swap_model(), [0, 1], "cuda:0", prefetch=False)
     assert len(calls) == 2
     assert swap.pinned_bytes == 64 and swap.bytes == 160 and not swap.pinned
     assert "pinning failed" in caplog.text
+
+
+class _Chain(nn.Module):
+    """Checkpointed blocks of LayerNorm + Linear (4 frozen tensors each) behind a trainable head."""
+
+    def __init__(self, n=4, d=8):
+        super().__init__()
+        torch.manual_seed(0)
+        self.layers = nn.ModuleList(nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d)) for _ in range(n))
+        self.requires_grad_(False)
+        self.head = nn.Linear(d, d)
+
+    def forward(self, x):
+        from torch.utils.checkpoint import checkpoint
+
+        for b in self.layers:
+            x = checkpoint(b, x, use_reentrant=False) if torch.is_grad_enabled() else b(x)
+        return self.head(x)
+
+
+def _chain_step(m):
+    """Forward and backward (the backward recomputes every checkpointed block): output and input gradient."""
+    x = torch.randn(3, 8, generator=torch.Generator().manual_seed(2)).requires_grad_(True)
+    out = m(x)
+    out.pow(2).mean().backward()
+    return out.detach(), x.grad.detach()
+
+
+def _stream_env(monkeypatch, sim, pin_fail_on=None, oom_on=None, copy_fail_on=None):
+    """BlockSwap's CUDA work on CPU tensors under the fake: allocations on a 'cuda' device (empty_like, .to) give CPU
+    tensors, and they, the asynchronous copies and record_stream go into sim.log with the stream current at the
+    time: ("alloc", stream, tensor), ("copy", stream, destination), ("record_stream", stream, tensor). A pinned slab
+    is ordinary CPU memory, one per block (4 KiB slabs: a block's four tensors at 1 KiB offsets), and the
+    pin_fail_on-th fails; empty_like fails on call oom_on, an asynchronous copy_ on call copy_fail_on."""
+    _pin_env(monkeypatch, 64 * GIB)
+    monkeypatch.setattr(blockswap, "SLAB_BYTES", 4096)
+    pins, allocs, copies = [], [], []
+
+    def fake_pin(nbytes):
+        pins.append(1)
+        if pin_fail_on is not None and len(pins) == pin_fail_on:
+            raise RuntimeError("cudaHostAlloc failed: out of memory")
+        return torch.empty(nbytes, dtype=torch.uint8)
+
+    real_empty_like, real_to, real_copy = torch.empty_like, torch.Tensor.to, torch.Tensor.copy_
+
+    def fake_empty_like(t, *a, device=None, **k):
+        allocs.append(1)
+        if oom_on is not None and len(allocs) == oom_on:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (simulated)")
+        out = real_empty_like(t, *a, **k)
+        sim.log.append(("alloc", torch.cuda.current_stream(device), out))
+        return out
+
+    def fake_to(self, *a, **k):
+        dev = a[0] if a else k.get("device")
+        if isinstance(dev, (str, torch.device)) and torch.device(dev).type == "cuda":
+            out = self.clone()
+            sim.log.append(("alloc", torch.cuda.current_stream(dev), out))
+            sim.log.append(("copy", torch.cuda.current_stream(dev), out))
+            return out
+        return real_to(self, *a, **k)
+
+    def fake_copy(self, src, non_blocking=False):
+        if non_blocking:
+            copies.append(1)
+            if copy_fail_on is not None and len(copies) == copy_fail_on:
+                raise RuntimeError("CUDA error: an illegal memory access was encountered (simulated)")
+            sim.log.append(("copy", torch.cuda.current_stream(), self))
+        return real_copy(self, src, non_blocking)
+
+    monkeypatch.setattr(blockswap, "_pinned_empty", fake_pin)
+    monkeypatch.setattr(torch, "empty_like", fake_empty_like)
+    monkeypatch.setattr(torch.Tensor, "to", fake_to)
+    monkeypatch.setattr(torch.Tensor, "copy_", fake_copy)
+    monkeypatch.setattr(torch.Tensor, "record_stream",
+                        lambda self, stream: sim.log.append(("record_stream", stream, self)))
+
+
+def _entries(log, kind):
+    return [(n, e) for n, e in enumerate(log) if e[0] == kind]
+
+
+def _check_pinned_copy_order(sim, swap):
+    """Every asynchronous copy into a compute-stream allocation is ordered after that allocation: the allocation, then
+    an event recorded on the compute stream, then the side stream waiting for it, then the copy. Breaking it (the
+    allocation on the side stream, the event recorded before the allocation, no wait) fails one of the asserts."""
+    log, compute = sim.log, sim.default_streams[0]
+    allocated = {id(e[2]): n for n, e in _entries(log, "alloc") if e[1] is compute}
+    copies = [(n, e) for n, e in _entries(log, "copy") if id(e[2]) in allocated]
+    assert copies
+    for n, (_, stream, dst) in copies:
+        assert stream is swap.stream
+        a = allocated[id(dst)]
+        waits = [w for w, e in _entries(log, "wait_event") if e[1] is swap.stream and a < w < n]
+        assert waits, "a copy into a new allocation without the side stream waiting first"
+        event = log[waits[-1]][2]
+        assert any(e[1] is event and e[2] is compute and a < r < waits[-1] for r, e in _entries(log, "record")), \
+            "the side stream waited for an event recorded before the allocation, or not on the compute stream"
+
+
+def test_pinned_copies_take_the_compute_streams_memory_and_need_no_record_stream(monkeypatch):
+    # The fix for released copies held back by record_stream (rental 2026-12-17): with every weight pinned, each copy
+    # is allocated while the compute stream is current, filled on the side stream after waiting for that allocation,
+    # waited for by the compute stream before use, and never tagged with record_stream. Same outputs and gradients as
+    # without swapping. Breaking it: an allocation on the side stream, a record_stream call, a copy that does not
+    # wait, or a block used without the compute stream waiting for its copy.
+    ref = _chain_step(_Chain())
+    sim = SimGPU([("RTX 5090", 32)])
+    _stream_env(monkeypatch, sim)
+    with sim.use():
+        m = _Chain()
+        swap = BlockSwap(m, [0, 1, 2], "cuda:0")
+        assert swap.pinned and swap.pinned_blocks == {0, 1, 2}
+        out, grad = _chain_step(m)
+    assert torch.allclose(out, ref[0]) and torch.allclose(grad, ref[1])
+    compute = sim.default_streams[0]
+    allocs = _entries(sim.log, "alloc")
+    assert len(allocs) == 2 * 3 * 4  # three blocks of four tensors, in the forward and again in the recomputation
+    assert all(e[1] is compute for _, e in allocs)
+    assert not _entries(sim.log, "record_stream")
+    _check_pinned_copy_order(sim, swap)
+    # every copy-done event recorded on the side stream is waited for by the compute stream (each copy was used)
+    done = [e[1] for _, e in _entries(sim.log, "record") if e[2] is swap.stream]
+    waited = {id(e[2]) for _, e in _entries(sim.log, "wait_event") if e[1] is compute}
+    assert len(done) == 6 and all(id(ev) in waited for ev in done)
+    assert not swap.ready
+
+
+@pytest.mark.parametrize("pin_fail_on, pinned", [(None, set()), (2, {0})])
+def test_blocks_in_pageable_ram_keep_the_side_stream_path(monkeypatch, pin_fail_on, pinned):
+    # pin=False, or pinning that fails at block 1's slab (block 0 pinned, blocks 1 and 2 not): a
+    # block with any pageable weight is copied as before the fix, allocated on the side stream and tagged with
+    # record_stream for the compute stream where it is used (a copy from pageable RAM holds the CPU, so waiting for
+    # the compute stream as well would idle the GPU). A fully pinned block takes the new path. Breaking it: the path
+    # picked for the whole swap, or a block judged pinned when its pinning failed partway.
+    ref = _chain_step(_Chain())
+    sim = SimGPU([("RTX 5090", 32)])
+    _stream_env(monkeypatch, sim, pin_fail_on=pin_fail_on)
+    with sim.use():
+        m = _Chain()
+        swap = BlockSwap(m, [0, 1, 2], "cuda:0", pin=pin_fail_on is not None)
+        assert swap.pinned_blocks == pinned and not swap.pinned
+        out, grad = _chain_step(m)
+    assert torch.allclose(out, ref[0]) and torch.allclose(grad, ref[1])
+    compute = sim.default_streams[0]
+    allocs = _entries(sim.log, "alloc")
+    on_side = [e[2] for _, e in allocs if e[1] is swap.stream]
+    on_compute = [e[2] for _, e in allocs if e[1] is compute]
+    assert len(on_side) == 2 * 4 * (3 - len(pinned)) and len(on_compute) == 2 * 4 * len(pinned)
+    tagged = {id(e[2]) for _, e in _entries(sim.log, "record_stream") if e[1] is compute}
+    assert {id(t) for t in on_side} == tagged
+    if pinned:
+        _check_pinned_copy_order(sim, swap)
+
+
+@pytest.mark.parametrize("path", ["reset", "remove", "set_extras_enabled"])
+def test_unused_prefetched_copies_are_waited_for_before_they_go(monkeypatch, path):
+    # A prefetched copy dropped unused (reset from the OOM handler or set_extras_enabled, remove) goes back to the
+    # compute stream's pool at once, while the side stream may still be writing into it; and set_extras_enabled then
+    # writes norm offsets into the pinned weights a queued copy may still read. So the CPU waits for the whole side
+    # stream first, while ready still holds the copy and before any weight is written. Breaking it (_wait_unused a
+    # no-op, ready cleared first, a stream wait instead of the CPU one, a path that skips the wait, the offsets written
+    # before the wait) fails the asserts.
+    from rulztrainer import lora as L
+    from simgpu import SimStream
+
+    sim = SimGPU([("RTX 5090", 32)])
+    _stream_env(monkeypatch, sim)
+    m = _Chain()
+    waits = []
+    real_sync = SimStream.synchronize
+    with sim.use():
+        swap = BlockSwap(m, [0, 1, 2], "cuda:0")
+        m._rz_block_swap = swap
+        norm = m.layers[2][0].weight  # block 2 at rest: its parameter is the pinned RAM copy the side stream reads
+        assert norm.data_ptr() == swap.entries[2][0][3].data_ptr()
+        m._rz_param_diffs = [(norm, torch.full_like(norm, 5.0), torch.zeros_like(norm))]  # a sampling LoRA's offset
+        swap._pre(m.layers[0], (torch.zeros(1, 8),))  # block 0 runs; block 1 is prefetched and not used yet
+        assert list(swap.ready) == [1]
+
+        def sync(stream):
+            waits.append((stream, 1 in swap.ready, bool((norm == 5.0).all())))
+            return real_sync(stream)
+
+        monkeypatch.setattr(SimStream, "synchronize", sync)
+        if path == "reset":
+            swap.reset()
+        elif path == "remove":
+            swap.remove()
+            assert not swap.hooks
+        else:
+            L.set_extras_enabled(m, False)
+            assert bool((norm == 5.0).all())  # (the offset really was written, after the wait)
+    assert (swap.stream, True, False) in waits and not swap.ready
+
+
+def test_an_allocation_failure_mid_block_queues_no_copy(monkeypatch):
+    # Block 0 runs (four allocations, copied), then the prefetch of block 1 runs out of memory on its second tensor.
+    # All of a block's tensors are allocated before anything is queued, so nothing of block 1 was queued that could
+    # still write into the memory being given back, and ready does not hold it. Breaking it (allocating and copying
+    # tensor by tensor) puts block 1's first copy or a side-stream wait in the log.
+    sim = SimGPU([("RTX 5090", 32)])
+    _stream_env(monkeypatch, sim, oom_on=6)
+    m = _Chain()
+    with sim.use():
+        swap = BlockSwap(m, [0, 1, 2], "cuda:0")
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            swap._pre(m.layers[0], (torch.zeros(1, 8),))
+    assert len(_entries(sim.log, "alloc")) == 5
+    assert len(_entries(sim.log, "copy")) == 4  # block 0's four tensors only
+    assert len([e for _, e in _entries(sim.log, "wait_event") if e[1] is swap.stream]) == 1
+    assert len([e for _, e in _entries(sim.log, "record") if e[2] is swap.stream]) == 1
+    assert not swap.ready and swap.installed == {0}
+
+
+def test_an_error_while_queueing_copies_waits_for_the_side_stream(monkeypatch):
+    # An error after some of a block's copies were queued: the side stream is synchronized before the error goes on,
+    # so the copies already queued have landed before their memory can go back to the pool. Breaking it (no
+    # synchronize) leaves no stream_synchronize in the log.
+    sim = SimGPU([("RTX 5090", 32)])
+    _stream_env(monkeypatch, sim, copy_fail_on=2)
+    m = _Chain()
+    with sim.use():
+        swap = BlockSwap(m, [0, 1, 2], "cuda:0")
+        with pytest.raises(RuntimeError, match="illegal memory access"):
+            swap._copy(0)
+    assert [e for _, e in _entries(sim.log, "stream_synchronize")] == [("stream_synchronize", swap.stream)]
+
+
+def test_a_failing_wait_after_a_copy_error_keeps_the_copy_error(monkeypatch, caplog):
+    # After a CUDA error the side stream's synchronize can fail too: the copy's own error is the one raised, and the
+    # failed wait is logged. Breaking it (a bare synchronize) raises the synchronize's error instead.
+    sim = SimGPU([("RTX 5090", 32)])
+    _stream_env(monkeypatch, sim, copy_fail_on=2)
+    m = _Chain()
+    with sim.use():
+        swap = BlockSwap(m, [0, 1, 2], "cuda:0")
+
+        def sync_fails():
+            raise RuntimeError("CUDA error: unspecified launch failure")
+
+        monkeypatch.setattr(swap.stream, "synchronize", sync_fails)
+        with caplog.at_level(logging.WARNING, logger="rulztrainer"), \
+                pytest.raises(RuntimeError, match="illegal memory access"):
+            swap._copy(0)
+    assert "failed too" in caplog.text
+
+
+def test_a_copy_used_on_another_stream_is_tagged_for_it(monkeypatch):
+    # A prefetched copy took the memory of the stream current when it was made; used while another stream is current
+    # it is tagged with record_stream for that one, so its memory waits for that stream too. The trainer runs every
+    # pass on one stream, so this only guards a future change. Breaking it: no record_stream for the other stream.
+    sim = SimGPU([("RTX 5090", 32)])
+    _stream_env(monkeypatch, sim)
+    m = _Chain()
+    with sim.use():
+        swap = BlockSwap(m, [0, 1, 2], "cuda:0")
+        swap._pre(m.layers[0], (torch.zeros(1, 8),))
+        assert not _entries(sim.log, "record_stream")
+        other = torch.cuda.Stream(torch.device("cuda:0"))
+        with torch.cuda.stream(other):
+            swap._pre(m.layers[1], (torch.zeros(1, 8),))
+    tagged = [e for _, e in _entries(sim.log, "record_stream")]
+    assert len(tagged) == 4 and all(e[1] is other for e in tagged)
 
 
 def test_fake_oom_drives_per_card_verification_and_recovery():

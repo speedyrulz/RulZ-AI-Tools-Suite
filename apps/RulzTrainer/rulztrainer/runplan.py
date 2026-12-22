@@ -77,7 +77,7 @@ def check_edit_settings(cfg) -> None:
         (cfg.id_loss_weight > 0, "id_loss_weight"),
         (cfg.region_weights or bool(cfg.region_class_weights) or cfg.region_steer or cfg.element_boost,
          "region-weighted loss / element boost"),
-        (cfg.wants_region_sweep(), "region_sweep_every / holdout_images"),
+        (cfg.wants_region_sweep(), "region_sweep_every / holdout_images / holdout_percent"),
         (cfg.training_maps, "training_maps"),
         (cfg.isolation, "isolation (LoRA Isolation / DOP)"),
         (cfg.train_frames > 1, "train_frames"),
@@ -176,12 +176,14 @@ WAN14_CONFIG = dict(in_channels=16, out_channels=16, num_attention_heads=40, att
                     ffn_dim=13824)
 
 
-def first_checks(cfg, say=None) -> list[str]:
+def first_checks(cfg, say=None, wait=None) -> list[str]:
     """The trainer's first checks before it reads any model (Trainer._run, after a model link's download): an edit
-    run's settings and refusals, Wan 2.2 A14B's settings and refusals, then TrainConfig.validate(), in that order.
-    Changes cfg in place as the trainer's own run needs (edit_run_settings, expert_pair_settings, validate): a caller
-    that only asks (the new UI's blocking) gives it a copy. Raises what the checks raise, unwrapped. Returns the notes
-    on what was changed; say(note) is called with each as it comes (the trainer logs them)."""
+    run's settings and refusals, Wan 2.2 A14B's settings and refusals, TrainConfig.validate(), then the settings that
+    would fail only after the start (latechecks), in that order. Changes cfg in place as the trainer's own run needs
+    (edit_run_settings, expert_pair_settings, validate): a caller that only asks (the new UI's blocking) gives it a
+    copy. Raises what the checks raise, unwrapped. Returns the notes on what was changed; say(note) is called with
+    each as it comes (the trainer logs them). wait: how long latechecks may wait for a model layout it builds (None:
+    until done, as the trainer does; seconds, or False for not at all: what is not built yet refuses nothing)."""
     notes: list[str] = []
     for note in edit_run_settings(cfg):  # an edit run: probes, remote render and side-GPU jobs off (said once)
         notes.append(note)
@@ -193,6 +195,9 @@ def first_checks(cfg, say=None) -> list[str]:
         if say is not None:
             say(note)
     cfg.validate()
+    from . import latechecks
+
+    latechecks.check(cfg, wait)
     return notes
 
 
@@ -224,9 +229,11 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
 #   adamw8bit  bitsandbytes AdamW8bit: two 8-bit moments (its block scales, a few % more, are left out)     2
 #   adafactor  transformers Adafactor without beta1: factored row + column second moments for a matrix,
 #              a vanishing share of its elements                                                            0
-#   automagic3 / automagic4 / keel / keel_fb / keel3 / keel3_fb: the sign history, polarity_history bits per element
+#   automagic3 / keel3 / keel3_fb: the sign history, polarity_history bits per element
 #              (H / 8 bytes), plus factored row / column moments                                     history / 8
-#   keel / keel_fb / keel3 / keel3_fb with keel_lookahead: plus an fp32 anchor copy of the weights                             +4
+#   automagic5 / keel5 / keel5_fb: the recent moves, int8 per element (a bf16 weight adds its int8 rounding
+#              remainder, not saved), plus factored row / column moments and two direction vectors          1
+#   any Keel with keel_lookahead: plus an fp32 anchor copy of the weights                                  +4
 #   hull       fp32 momentum "m" per element (per-channel "v" left out)                                     4
 #   muon / normuon: fp32 momentum buffer (normuon's per-row second moment left out)                         4
 #   came       fp32 first moment per element (the factored row / column statistics, a vanishing share, left out) 4
@@ -234,7 +241,9 @@ FAMILY_MODEL = {"moss_image": ("moss", "MOSSImageTransformer"), "fibo2": ("fibo"
 #              Prodigy's bf16 start point and running sum on every 11th element (2 x 2 / 11)                    4.4
 OPTIMIZER_STATE_BYTES = {"adamw": 8.0, "adamw8bit": 2.0, "adafactor": 0.0, "hull": 4.0, "muon": 4.0, "normuon": 4.0,
                          "came": 4.0, "prodigyplus": 4.4}
-_AUTOMAGIC = ("automagic3", "automagic4", "keel", "keel_fb", "keel3", "keel3_fb")
+_AUTOMAGIC = ("automagic3", "keel3", "keel3_fb")  # the sign history's size follows polarity_history
+_AUTOMAGIC5 = ("automagic5", "keel5", "keel5_fb")
+_KEEL = ("keel5", "keel5_fb", "keel3", "keel3_fb")
 WEIGHT_BYTES, GRAD_BYTES, EMA_BYTES = 4.0, 4.0, 4.0  # fp32 adapter weight, its gradient, the average's fp32 shadow
 
 # The run the flat step allowance (webui.STEP_HEADROOM_GB) was set for: TrainConfig's defaults
@@ -244,9 +253,9 @@ BASE_RANK, BASE_OPTIMIZER, BASE_EMA = 16, "adamw", True
 def optimizer_state_bytes(optimizer: str, polarity_history: int = 8, lookahead: bool = False) -> float:
     """Bytes of optimizer state per trainable parameter (OPTIMIZER_STATE_BYTES; unknown names count as AdamW's 8)."""
     name = str(optimizer or "adamw").lower()
-    if name in _AUTOMAGIC:
-        state = max(1, int(polarity_history or 8)) / 8.0
-        return state + (4.0 if lookahead and name in ("keel", "keel_fb", "keel3", "keel3_fb") else 0.0)
+    if name in _AUTOMAGIC or name in _AUTOMAGIC5:
+        state = 1.0 if name in _AUTOMAGIC5 else max(1, int(polarity_history or 8)) / 8.0
+        return state + (4.0 if lookahead and name in _KEEL else 0.0)
     return OPTIMIZER_STATE_BYTES.get(name, 8.0)
 
 
@@ -850,18 +859,36 @@ def name_in(name: str, names) -> bool:
     return name_key(name) in {name_key(n) for n in names}
 
 
-def next_free_name(name: str, busy, output_dir) -> str:
-    """The next job name after `name` that no running or waiting run uses (busy) and whose folder under output_dir
-    holds no output: name_2, name_3, ...; a name that already ends in _N counts on from N (run_7 -> run_8, keeping
-    leading zeros: run_007 -> run_008)."""
+def _number_of(name: str) -> tuple[str, int, int]:
+    """(stem, number, digits) of a job name: ("run", 7, 3) for run_007; a name without a number is (name, 0, 3)."""
     m = re.fullmatch(r"(.*)_(\d+)", name)
-    stem, n, width = (m.group(1), int(m.group(2)), len(m.group(2))) if m else (name, 1, 1)
-    busy = {name_key(b) for b in busy}
+    return (m.group(1), int(m.group(2)), len(m.group(2))) if m else (name, 0, 3)
+
+
+def numbered(name: str):
+    """The job names after `name`, in order, without end: name_001, name_002, ... (since 4.140.0; name_2, name_3
+    before); a name that already ends in _N counts on from N with as many digits as it has (run_7 -> run_8,
+    run_007 -> run_008, run_999 -> run_1000). The one rule every numbered job name follows."""
+    stem, n, width = _number_of(name)
     while True:
         n += 1
-        candidate = f"{stem}_{n:0{width}d}"
-        if name_key(candidate) not in busy and not holds_output(Path(output_dir) / candidate):
-            return candidate
+        yield f"{stem}_{n:0{width}d}"
+
+
+def is_numbered_from(name: str, other: str) -> bool:
+    """Is `other` one of numbered(name)'s names?"""
+    stem, n, width = _number_of(name)
+    m = re.fullmatch(re.escape(stem) + r"_(\d+)", other)
+    return bool(m) and int(m.group(1)) > n and other == f"{stem}_{int(m.group(1)):0{width}d}"
+
+
+def next_free_name(name: str, busy, output_dir=None) -> str:
+    """The next job name after `name` (numbered) that no running or waiting run uses (busy) and whose folder under
+    output_dir holds no output. output_dir None: no folder is looked at (the vast.ai Fleet on this PC, which asks the
+    instance about its folders)."""
+    busy = {name_key(b) for b in busy}
+    return next(c for c in numbered(name)
+                if name_key(c) not in busy and (output_dir is None or not holds_output(Path(output_dir) / c)))
 
 
 def job_name_taken(job_name: str, output_dir, resume_state: str = "", busy=()) -> str | None:
@@ -872,6 +899,39 @@ def job_name_taken(job_name: str, output_dir, resume_state: str = "", busy=()) -
     if not holds_output(job_dir) or carries_on(job_dir, resume_state):
         return None
     return next_free_name(job_name, set(busy) | {job_name}, output_dir)
+
+
+IN_USE = "is already running or queued"
+HAS_FILES = "already has an earlier run's files"
+
+
+def settle_job_name(cfg, busy=(), in_use=()) -> tuple[str, str] | None:
+    """Since 4.140.0 a new run whose job name is taken is not refused: it takes the next free name (next_free_name).
+    Gives cfg that name and returns (the name it had, why: IN_USE or HAS_FILES); None when the name stays. Taken: a
+    running or waiting run uses it (in_use; a start gives none, as one run goes at a time), or its folder holds an
+    earlier run's output. A run that carries an earlier run on from one of that run's own states keeps its name (it is
+    that run): its callers' other checks speak for it. busy: names the new name must skip too."""
+    job_dir = Path(cfg.output_dir) / cfg.job_name
+    if carries_on(job_dir, cfg.resume_state):
+        return None
+    old = cfg.job_name
+    if name_in(old, in_use):
+        cfg.job_name = next_free_name(old, set(busy) | set(in_use), cfg.output_dir)
+        return old, IN_USE
+    free = job_name_taken(old, cfg.output_dir, cfg.resume_state, set(busy) | set(in_use))
+    if free is None:
+        return None
+    cfg.job_name = free
+    return old, HAS_FILES
+
+
+def renamed_note(old: str, new: str, why: str, done: bool = False) -> str:
+    """What the pages say about settle_job_name's new name: before the click, and (done) after it."""
+    reason = f"'{old}' {why}"
+    if done:
+        return f"It is named '{new}' because {reason}."
+    return (f"This run will be named '{new}': {reason}, and a new run never writes into an earlier run's folder. "
+            f"Give it another job name if you want one of your own.")
 
 
 def name_taken_message(job_name: str, job_dir, free: str) -> str:

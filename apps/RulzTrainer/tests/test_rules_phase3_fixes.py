@@ -19,7 +19,7 @@ from rulztrainer.config import ARCH_FULL_SAMPLE, ARCH_SAMPLE_DEFAULTS, TrainConf
 DEFAULT_LIMITED = {"probe_frames", "sample_frames", "sdxl_prediction", "sdxl_zero_terminal_snr", "still_lora_blocks",
                    "still_lora_targets", "train_frames", "train_video_mode", "zimage_variant",
                    "mgit_first_step_chance", "mgit_feature_weight", "mgit_feature_cutoff", "mgit_temperature",
-                   "mgit_temperature_end"}
+                   "mgit_temperature_end", "ffn_chunk_rows", "audio_preservation_weight", "audio_preservation_every"}
 FLAGS = ("hf_source_by_family", "turbo_none_by_family", "explicit_arch")
 
 
@@ -271,7 +271,7 @@ def test_reset_notices_name_the_settings_labels_in_the_pages_order():
     assert rules.setting_label("race_configs") == "Race configurations"
     assert rules.setting_label("not_a_setting") == "not_a_setting"  # (a name the list does not hold: kept)
     f = webui.headless_form()
-    f.from_config(TrainConfig(model_path="stabilityai/stable-diffusion-xl-base-1.0", optimizer="keel",
+    f.from_config(TrainConfig(model_path="stabilityai/stable-diffusion-xl-base-1.0", optimizer="keel5",
                               keel_face_gain=0.5, finetune=True))
     assert [text for text, _ in f.notices] == [
         "Fine-tune the whole model, then extract a LoRA; Face gain reset: not available for SDXL"]

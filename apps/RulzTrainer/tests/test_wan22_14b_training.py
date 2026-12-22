@@ -156,7 +156,7 @@ def test_both_experts_alternate_inside_their_noise_ranges(rig):
 
 
 def test_keel_pair_sigma_and_accumulation_keep_one_expert_per_step(rig):
-    cfg = rig(steps=4, expert_switch_every=1, optimizer="keel", keel_pair_sigma=True, gradient_accumulation=2,
+    cfg = rig(steps=4, expert_switch_every=1, optimizer="keel5", keel_pair_sigma=True, gradient_accumulation=2,
               weight_decay=0.0)
     _run(cfg)
     steps = _steps_of(CALLS, 2)
@@ -215,9 +215,10 @@ def test_the_idle_expert_is_left_alone_in_the_loop(rig):
         assert torch.equal(saved[key + ".lora_down.weight"].float(), m.lora_down.weight.detach().to(torch.bfloat16).float())
 
 
-def test_keel_keeps_one_sensitivity_reference_per_expert(rig, monkeypatch):
-    """Keel through the loop, the experts switching every 2 steps: each expert's groups are a reference domain of
-    their own, and after the switches each expert's params carry their own expert's reference."""
+def test_keel5_keeps_each_experts_vote_pools_to_that_expert(rig, monkeypatch):
+    """Keel5 through the loop, the experts switching every 2 steps: Automagic 5 builds its vote pools inside a param
+    group, and the pair's groups are per expert, so no pool (and no pooled lr) mixes the two experts' weights, and
+    both experts' weights get optimizer state."""
     built = []
     real = T.build_optimizer
 
@@ -227,17 +228,18 @@ def test_keel_keeps_one_sensitivity_reference_per_expert(rig, monkeypatch):
         return opt
 
     monkeypatch.setattr(T, "build_optimizer", build)
-    cfg = rig(steps=8, expert_switch_every=2, optimizer="keel")
+    cfg = rig(steps=8, expert_switch_every=2, optimizer="keel5")
     tr = _run(cfg)
     assert {c[0] for c in CALLS} == {"high", "low"}
     opt = built[-1]
-    assert {g.get("ref_domain") for g in opt.param_groups} == {"high", "low"}
-    assert all(g["ref_domain"] == g["name"].split(".")[0] for g in opt.param_groups if "name" in g)
-    assert set(opt._refs) == {"high", "low"} and opt._ref is None
+    expert = {}
     for n, m in tr.injected.items():
         for p in m.adapter_params().values():
-            assert torch.equal(opt.state[p]["sens_ref"], opt._refs[n.split(".")[0]])
-    assert not torch.equal(opt._refs["high"], opt._refs["low"])
+            expert[p] = n.split(".")[0]
+            assert "lr" in opt.state[p]
+    assert set(expert.values()) == {"high", "low"}
+    for _, pool, _, _ in opt._pools:
+        assert len({expert[p] for p in pool if p in expert}) <= 1
 
 
 def test_samples_swap_experts_and_put_the_training_one_back(rig, monkeypatch):

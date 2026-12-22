@@ -62,6 +62,7 @@ UTF-8 JSON without a BOM, at most 8 MB:
 | `paths` | Absolute paths on this PC, as the path rule below |
 | `version`, `at` | Whole numbers. `at` is when this file was written: a hand-over gets a time of its own, because a question can stay open for long |
 | `lora` | Only with kind `lora`: the name ComfyUI lists it by, relative to its `loras` folder, with `/`. `paths` then holds the trained file in the run's own folder, because the ComfyUI folder is often a `\\wsl.localhost` path |
+| `background` | Optional, and counts only when it is `true`: the sender runs with `RULZ_BACKGROUND` (a coding agent is testing it). The launcher keeps it in the hand-over and starts the receiver with `RULZ_BACKGROUND=1` (minimized, without focus); the receiver adds what arrived without coming forward. Other fields that a reader does not know are ignored |
 
 ### The path rule
 
@@ -90,6 +91,8 @@ character, no `:` and no empty, `.` or `..` part.
    the launcher directly: it would be a child of the app, and quitting the app could end the launcher and every program
    the launcher started (the Crawler's job object does exactly that).
 3. Say "Asked the launcher to open this in <app>".
+
+A sender that runs with `RULZ_BACKGROUND` (1, true, yes or on, any case) adds `"background": true`. The launcher still asks.
 
 ## The launcher
 

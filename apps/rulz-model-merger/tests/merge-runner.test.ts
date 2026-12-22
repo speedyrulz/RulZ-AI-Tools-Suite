@@ -1,9 +1,11 @@
+import { win32 } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_RECIPE, type MergeJob, type MergeRecipe } from '@shared/merge'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import type { ComfyEventHandlers } from '../src/main/comfy/client'
 import { MergeRunner, URL_MODE_MESSAGE, parseLoraNotLoaded, type MergeClient, type MergeConnection } from '../src/main/merge/runner'
-import type { WslResult, WslRunner } from '../src/main/server/wsl'
+import type { MergeFiles } from '../src/main/merge/runner'
+import type { MoveResult } from '../src/main/merge/modelFiles'
 
 const hdr = (keys: string[], metadata: Record<string, string> = {}): unknown => ({
   tensors: Object.fromEntries(keys.map((k) => [k, { dtype: 'BF16', shape: [1], offsets: [0, 2] }])),
@@ -45,19 +47,20 @@ vi.mock('../src/main/merge/graph', () => ({
   })
 }))
 
-const BASE = '/home/jeff/.rulz/comfy'
-const MODELS = '/home/jeff/ComfyUI/models'
+const BASE = 'C:\\Users\\jeff\\AppData\\Roaming\\rulz-model-merger\\comfy'
+const MODELS = 'C:\\ai\\ComfyUI\\models'
 const recipe: MergeRecipe = { ...DEFAULT_RECIPE, a: 'a.safetensors', b: 'b.safetensors', outputName: 'merged' }
-const unc = (_d: string, p: string): string => `UNC:${p}`
 
 interface Fake {
   client: MergeClient & { handlers: ComfyEventHandlers | null; closed: number; queued: unknown[]; deleted: string[][]; interrupted: Array<string | undefined>; queueState: { running: string[]; pending: string[] }; historyResult: unknown }
-  wsl: WslRunner
+  files: MergeFiles
   outputs: string[]
-  moveReply: Partial<WslResult>
+  /** What a move answers: a result, or an error it throws. */
+  moveReply: MoveResult | Error
+  moves: Array<{ from: string; toDir: string }>
   sidecar: { path: string; text: string } | null
   conn: MergeConnection
-  ownRecord: { distro: string; baseDir: string } | null
+  ownRecord: { baseDir: string } | null
   runner: MergeRunner
   events: MergeJob[]
   logListeners: Set<(text: string) => void>
@@ -67,10 +70,15 @@ interface Fake {
 function setup(over: { conn?: Partial<MergeConnection>; own?: boolean; pollMs?: number } = {}): Fake {
   const f = {} as Fake
   f.outputs = []
-  f.moveReply = { stdout: `RULZ_SIDECAR=${MODELS}/diffusion_models/merged/merged_00001_.safetensors.recipe.json\nRULZ_MOVED=${MODELS}/diffusion_models/merged/merged_00001_.safetensors\n` }
+  f.moveReply = {
+    path: `${MODELS}\\diffusion_models\\merged\\merged_00001_.safetensors`,
+    sidecar: `${MODELS}\\diffusion_models\\merged\\merged_00001_.safetensors.recipe.json`,
+    sourceKept: null
+  }
+  f.moves = []
   f.sidecar = null
   f.conn = { url: 'http://127.0.0.1:8288', reachable: true, own: true, sharedQueueAccepted: true, version: '0.46.0', ...over.conn }
-  f.ownRecord = over.own === false ? null : { distro: 'Ubuntu-24.04', baseDir: BASE }
+  f.ownRecord = over.own === false ? null : { baseDir: BASE }
   f.events = []
   const client = {
     handlers: null as ComfyEventHandlers | null,
@@ -103,24 +111,21 @@ function setup(over: { conn?: Partial<MergeConnection>; own?: boolean; pollMs?: 
     })
   }
   f.client = client as unknown as Fake['client']
-  f.wsl = {
-    run: async (_d, script) => {
-      if (script.includes('RULZ_FILE')) {
-        const stdout = f.outputs.map((n) => `RULZ_FILE|1000|${1700000000 + f.outputs.indexOf(n)}|${n}\n`).join('')
-        return { code: 0, stdout, stderr: '' }
-      }
-      if (script.includes('mv -n')) return { code: 0, stdout: '', stderr: '', ...f.moveReply }
-      if (script.includes('MemAvailable')) return { code: 0, stdout: 'RULZ_MEM=1024\n', stderr: '' }
-      return { code: 0, stdout: `${MODELS}\n`, stderr: '' }
-    },
-    spawn: () => {
-      throw new Error('not used')
+  f.files = {
+    resolveModelsDir: async () => MODELS,
+    freeMemoryBytes: async () => 1024 * 1024,
+    listOutputCandidates: async (dir, sub, _stem) =>
+      f.outputs.map((n, i) => ({ name: n, path: win32.join(dir, sub, n), sizeBytes: 1000, mtime: 1700000000 + i })),
+    moveNoOverwrite: async (from, toDir) => {
+      f.moves.push({ from, toDir })
+      if (f.moveReply instanceof Error) throw f.moveReply
+      return f.moveReply
     }
   }
   f.logListeners = new Set()
   f.runner = new MergeRunner({
     client: () => f.client,
-    wsl: f.wsl,
+    files: f.files,
     getConnection: async () => f.conn,
     getOwnRecord: () => f.ownRecord,
     ownSettings: () => DEFAULT_SETTINGS.ownServer,
@@ -133,7 +138,6 @@ function setup(over: { conn?: Partial<MergeConnection>; own?: boolean; pollMs?: 
     appVersion: '0.2.0',
     now: () => 1700000000000,
     newId: () => 'job-1',
-    toUnc: unc,
     writeText: async (p, t) => {
       f.sidecar = { path: p, text: t }
     },
@@ -155,8 +159,8 @@ async function waitFor(fn: () => boolean, ms = 2000): Promise<void> {
   }
 }
 
-const A_PATH = `UNC:${MODELS}/diffusion_models/a.safetensors`
-const OUT_PATH = `UNC:${BASE}/output/diffusion_models/merged_00001_.safetensors`
+const A_PATH = `${MODELS}\\diffusion_models\\a.safetensors`
+const OUT_PATH = `${BASE}\\output\\diffusion_models\\merged_00001_.safetensors`
 
 beforeEach(() => {
   files.clear()
@@ -167,7 +171,7 @@ beforeEach(() => {
   validate.mockReset()
   validate.mockReturnValue([])
   files.set(A_PATH, hdr(['diffusion_model.x.weight', 'diffusion_model.y.weight']))
-  files.set(`UNC:${MODELS}/diffusion_models/b.safetensors`, hdr(['diffusion_model.x.weight']))
+  files.set(`${MODELS}\\diffusion_models\\b.safetensors`, hdr(['diffusion_model.x.weight']))
 })
 
 describe('start: refusals', () => {
@@ -235,19 +239,19 @@ describe('start: own server', () => {
     f.client.handlers!.onError!({ promptId: 'other', message: 'x', nodeId: null })
     expect(f.runner.jobs()[0].status).toBe('running')
 
-    files.set(`UNC:${BASE}/output/diffusion_models/merged_00001_.safetensors`, outHdr(['diffusion_model.x.weight', 'diffusion_model.y.weight']))
+    files.set(`${BASE}\\output\\diffusion_models\\merged_00001_.safetensors`, outHdr(['diffusion_model.x.weight', 'diffusion_model.y.weight']))
     f.outputs = ['merged_00000_.safetensors', 'merged_00001_.safetensors']
     f.client.handlers!.onSuccess!('p1')
     await waitFor(() => f.runner.jobs()[0].status === 'done')
     const done = f.runner.jobs()[0]
     expect(done.output).toMatchObject({
       relPath: 'diffusion_models/merged_00001_.safetensors',
-      wslPath: `${BASE}/output/diffusion_models/merged_00001_.safetensors`,
-      sidecarPath: `${BASE}/output/diffusion_models/merged_00001_.safetensors.recipe.json`,
+      wslPath: `${BASE}\\output\\diffusion_models\\merged_00001_.safetensors`,
+      sidecarPath: `${BASE}\\output\\diffusion_models\\merged_00001_.safetensors.recipe.json`,
       movedTo: null,
       verify: { ok: true, missingKeys: 0, extraKeys: 0, recipeInHeader: true, tensorCount: 2 }
     })
-    expect(f.sidecar!.path).toBe(`UNC:${BASE}/output/diffusion_models/merged_00001_.safetensors.recipe.json`)
+    expect(f.sidecar!.path).toBe(`${BASE}\\output\\diffusion_models\\merged_00001_.safetensors.recipe.json`)
     expect(JSON.parse(f.sidecar!.text).app).toBe('RulZ Model Merger')
     expect(f.client.closed).toBeGreaterThan(0)
     expect(done.finishedAt).not.toBeNull()
@@ -337,7 +341,7 @@ describe('start: safety', () => {
   it("ignores another job's file and takes the newest one that carries this job's id", async () => {
     const f = setup()
     await f.runner.start(recipe)
-    const dir = `UNC:${BASE}/output/diffusion_models/`
+    const dir = `${BASE}\\output\\diffusion_models\\`
     files.set(`${dir}merged_00003_.safetensors`, hdr(['diffusion_model.x.weight']))
     files.set(`${dir}merged_00002_.safetensors`, outHdr(['diffusion_model.x.weight'], 'someone-else'))
     files.set(`${dir}merged_00001_.safetensors`, outHdr(['diffusion_model.x.weight', 'diffusion_model.y.weight']))
@@ -350,7 +354,7 @@ describe('start: safety', () => {
   it("errors when no new file is this merge's, writes no sidecar and allows no move", async () => {
     const f = setup()
     await f.runner.start(recipe)
-    files.set(`UNC:${BASE}/output/diffusion_models/merged_00002_.safetensors`, outHdr(['diffusion_model.x.weight'], 'someone-else'))
+    files.set(`${BASE}\\output\\diffusion_models\\merged_00002_.safetensors`, outHdr(['diffusion_model.x.weight'], 'someone-else'))
     f.outputs = ['merged_00002_.safetensors']
     f.client.handlers!.onSuccess!('p1')
     await waitFor(() => f.runner.jobs()[0].status === 'error')
@@ -382,9 +386,9 @@ describe('start: safety', () => {
     const { join } = await import('node:path')
     const dir = mkdtempSync(join(tmpdir(), 'sidecar-'))
     const f = setup()
-    const deps = (f.runner as unknown as { d: { writeText?: unknown; toUnc: (d: string, p: string) => string } }).d
+    const deps = (f.runner as unknown as { d: { writeText?: unknown } }).d
     deps.writeText = undefined
-    deps.toUnc = (_d, p) => join(dir, p.split('/').pop()!)
+    f.files.listOutputCandidates = async () => f.outputs.map((n, i) => ({ name: n, path: join(dir, n), sizeBytes: 1000, mtime: 1700000000 + i }))
     writeFileSync(join(dir, 'merged_00001_.safetensors.recipe.json'), 'KEEP')
     await f.runner.start(recipe)
     files.set(join(dir, 'merged_00001_.safetensors'), outHdr(['diffusion_model.x.weight', 'diffusion_model.y.weight']))
@@ -533,23 +537,41 @@ describe('moveToModels', () => {
   }
   it('moves into <models>/<kind>/merged without overwriting and records the new paths', async () => {
     const f = setup()
-    const scripts: string[] = []
-    const orig = f.wsl.run
-    f.wsl.run = async (d, s, o) => {
-      scripts.push(s)
-      return orig(d, s, o)
-    }
     f.moveReply = {
-      stdout: `RULZ_SIDECAR=${MODELS}/diffusion_models/merged/merged_00001_-2.safetensors.recipe.json\nRULZ_MOVED=${MODELS}/diffusion_models/merged/merged_00001_-2.safetensors\n`
+      path: `${MODELS}\\diffusion_models\\merged\\merged_00001_-2.safetensors`,
+      sidecar: `${MODELS}\\diffusion_models\\merged\\merged_00001_-2.safetensors.recipe.json`,
+      sourceKept: null
     }
     await finished(f)
     const j = await f.runner.moveToModels('job-1')
-    const mv = scripts.find((s) => s.includes('mv -n'))!
-    expect(mv).toContain(`DIR='${MODELS}/diffusion_models/merged'`)
-    expect(mv).toContain(`SRC='${BASE}/output/diffusion_models/merged_00001_.safetensors'`)
-    expect(j.output!.movedTo).toBe(`${MODELS}/diffusion_models/merged/merged_00001_-2.safetensors`)
-    expect(j.output!.sidecarPath).toBe(`${MODELS}/diffusion_models/merged/merged_00001_-2.safetensors.recipe.json`)
+    expect(f.moves).toEqual([{ from: `${BASE}\\output\\diffusion_models\\merged_00001_.safetensors`, toDir: `${MODELS}\\diffusion_models\\merged` }])
+    expect(j.output!.movedTo).toBe(`${MODELS}\\diffusion_models\\merged\\merged_00001_-2.safetensors`)
+    expect(j.output!.sidecarPath).toBe(`${MODELS}\\diffusion_models\\merged\\merged_00001_-2.safetensors.recipe.json`)
     await expect(f.runner.moveToModels('job-1')).rejects.toThrow(/already moved/)
+  })
+  it('says so when the original could not be deleted after the move (both copies kept)', async () => {
+    const f = setup()
+    f.moveReply = {
+      path: `${MODELS}\\diffusion_models\\merged\\merged_00001_.safetensors`,
+      sidecar: null,
+      sourceKept: 'The original file could not be deleted (EBUSY), so it is still at X as well.'
+    }
+    await finished(f)
+    const j = await f.runner.moveToModels('job-1')
+    expect(j.output!.movedTo).toBe(`${MODELS}\\diffusion_models\\merged\\merged_00001_.safetensors`)
+    expect(j.output!.verify!.message).toContain('could not be deleted (EBUSY)')
+  })
+  it('says so when the recipe file stayed at the source, so it is not a silent leak', async () => {
+    const f = setup()
+    f.moveReply = {
+      path: `${MODELS}\\diffusion_models\\merged\\merged_00001_.safetensors`,
+      sidecar: null,
+      sourceKept: null,
+      sidecarKept: `${BASE}\\output\\diffusion_models\\merged_00001_.safetensors.recipe.json`
+    }
+    await finished(f)
+    const j = await f.runner.moveToModels('job-1')
+    expect(j.output!.verify!.message).toContain(`so it is still at ${BASE}\\output\\diffusion_models\\merged_00001_.safetensors.recipe.json.`)
   })
   it('refuses before the merge is done and for a URL server', async () => {
     const f = setup()
@@ -563,7 +585,7 @@ describe('moveToModels', () => {
   })
   it('surfaces a failed move', async () => {
     const f = setup()
-    f.moveReply = { code: 3, stdout: 'RULZ_ERR=The file is no longer there.\n' }
+    f.moveReply = new Error('The file is no longer there.')
     await finished(f)
     await expect(f.runner.moveToModels('job-1')).rejects.toThrow('no longer there')
     expect(f.runner.jobs()[0].output!.movedTo).toBeNull()
@@ -626,7 +648,7 @@ describe('parseLoraNotLoaded', () => {
 
 describe('LoRAs', () => {
   const lora = (name: string): MergeRecipe['loras'][number] => ({ name, strength: 1, clipStrength: 1 })
-  const L1 = `UNC:${MODELS}/loras/one.safetensors`
+  const L1 = `${MODELS}\\loras\\one.safetensors`
   const loraRecipe = (over: Partial<MergeRecipe> = {}): MergeRecipe => ({ ...recipe, loras: [lora('one.safetensors'), lora('two.safetensors')], ...over })
   const finish = async (f: Fake, keys = ['diffusion_model.x.weight', 'diffusion_model.y.weight']): Promise<MergeJob> => {
     files.set(OUT_PATH, outHdr(keys))
@@ -669,7 +691,7 @@ describe('LoRAs', () => {
 
   it('start stores the LoRA header hashes in recipe order (null when unreadable) and skips B in bake mode', async () => {
     const f = setup()
-    files.delete(`UNC:${MODELS}/diffusion_models/b.safetensors`)
+    files.delete(`${MODELS}\\diffusion_models\\b.safetensors`)
     await f.runner.start(loraRecipe({ mode: 'bake', b: '' }))
     const q = f.client.queued[0] as { extra: { extra_pnginfo: { modelmerger_recipe: { sourceHeaderSha256: unknown } } } }
     expect(q.extra.extra_pnginfo.modelmerger_recipe.sourceHeaderSha256).toEqual({ a: 'sha-2', b: null, c: null, loras: ['sha-3', null] })
@@ -703,8 +725,8 @@ describe('LoRAs', () => {
   })
   it('counts text-encoder keys as not loaded for a checkpoint', async () => {
     const f = setup()
-    files.set(`UNC:${MODELS}/checkpoints/a.safetensors`, hdr(['model.diffusion_model.x.weight']))
-    files.set(`UNC:${MODELS}/checkpoints/b.safetensors`, hdr(['model.diffusion_model.x.weight']))
+    files.set(`${MODELS}\\checkpoints\\a.safetensors`, hdr(['model.diffusion_model.x.weight']))
+    files.set(`${MODELS}\\checkpoints\\b.safetensors`, hdr(['model.diffusion_model.x.weight']))
     await f.runner.start(loraRecipe({ kind: 'checkpoint' }))
     f.emitLog('lora key not loaded: lora_te1_x.lora_down.weight\n')
     const job = await finish(f, ['model.diffusion_model.x.weight'])

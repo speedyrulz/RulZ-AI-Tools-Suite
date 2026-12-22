@@ -7,6 +7,7 @@ import { extendProblem, isVideoFile, isVideoTask } from '@shared/video'
 import { isAllowedExternal } from './trust'
 import type { LikenessGate } from './likeness/service'
 import type { ModelService } from './models'
+import type { ModelsCheckApi } from '@shared/modelsCheck'
 import type { PromptHelper } from './promptHelper'
 import { isRentalServerId } from './rental/contract'
 import type { ServerRegistry } from './servers'
@@ -52,6 +53,8 @@ export interface IpcDeps {
   /** The library folder is another one now; the old folder is given. */
   libraryMoved?: (from: string) => void
   settings: SettingsStore
+  /** The Models check. Optional so older fakes may leave it out; its calls then fail in plain words. */
+  modelsCheck?: ModelsCheckApi
   /** M5: the prompt helper client (LLM Suite). */
   promptHelper: PromptHelper
   version: string
@@ -103,6 +106,11 @@ function parseSettingsPatch(v: unknown): Partial<StudioSettings> {
   return out
 }
 
+function needCheck(d: IpcDeps): ModelsCheckApi {
+  if (!d.modelsCheck) throw new Error('The Models check is not available.')
+  return d.modelsCheck
+}
+
 export function createHandlers(d: IpcDeps): Record<string, Handler> {
   const needItem = (itemId: string): LibraryItem => {
     const item = d.library.get(itemId)
@@ -124,6 +132,17 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       if (typeof enabled !== 'boolean') throw new Error('Enabled must be true or false.')
       return serversDone(d.servers.setEnabled(serverId(sid), enabled))
     },
+    'servers.setComfyFolder': async (sid, folder) => {
+      if (folder !== null && typeof folder !== 'string') throw new Error('The folder must be text.')
+      const r = await d.servers.setComfyFolder(serverId(sid), folder)
+      if (r.saved) {
+        d.models.forgetLoras() // sizes and headers were read from the old place
+        d.serversChanged()
+      }
+      return r
+    },
+    'modelsCheck.run': () => needCheck(d).run(),
+    'modelsCheck.openFolder': (sid) => needCheck(d).openFolder(serverId(sid)),
     'servers.openPage': async (sid) => {
       const c = d.servers.config(serverId(sid))
       if (!c) throw new Error('That server is not in the list.')
@@ -192,7 +211,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
       if (!item) throw new Error('That clip is not in the library.')
       if (item.kind !== 'video') throw new Error('Only a clip can be extended.')
       if (item.settings.recipeId === WORKFLOW_RECIPE_ID || !isVideoTask(d.recipes.get(item.settings.recipeId)?.task)) {
-        throw new Error("Only a clip made with Studio's own MiniMax H3 video settings can be extended, not one made with a workflow or another model.")
+        throw new Error("Only a clip made with RulZ Render's own MiniMax H3 video settings can be extended, not one made with a workflow or another model.")
       }
       const frames = item.video?.frames
       if (!frames) throw new Error('The length of this clip is not known, so it cannot be extended.')

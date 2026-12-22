@@ -12,6 +12,8 @@ from pathlib import Path
 
 from .platform_utils import IS_WINDOWS, config_dir, default_download_dir
 
+LOOKS = ('old', 'new')  # the values of Settings.ui
+
 
 @dataclass
 class Settings:
@@ -19,6 +21,7 @@ class Settings:
     download_dir: str = ''
     dark_mode: str = 'dark'  # 'dark' | 'light' ('auto', from older versions, follows the system)
     look_chosen: bool = False  # False until the first-start "Choose your look" dialog was answered
+    ui: str = 'old'  # 'old' | 'new': the new look (1.14.0 preview). Left out of the file while it is 'old'
     show_hidden: bool = True
     repo_dates: bool = True  # fill in each repo file's "Updated" date after the list shows (one more listing)
     page_size: int = 100
@@ -113,6 +116,8 @@ def _load() -> Settings:
     for k, v in data.items():
         if k in known and isinstance(v, type(getattr(defaults, k))):  # a wrong type falls back to the default
             values[k] = v
+    if values.get('ui') not in (None, *LOOKS):  # an unknown look: the old one
+        del values['ui']
     return Settings(**values)
 
 
@@ -131,7 +136,10 @@ def save() -> None:
                 # the OSError propagates and nothing is written over the original
         _unread = False
         tmp = path.with_suffix('.tmp')
-        text = json.dumps(asdict(settings), indent=2)
+        data = asdict(settings)
+        if data.get('ui') == 'old':  # the default look is not written, so older versions read the file unchanged
+            del data['ui']
+        text = json.dumps(data, indent=2)
         if IS_WINDOWS:
             tmp.write_text(text, encoding='utf-8')
         else:

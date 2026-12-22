@@ -10,6 +10,15 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
+  `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
+  usual way, nothing changes.
+- **0.2.0**: a preview of the new RulZ look. **Try the new UI** in the top bar switches at once and keeps the input,
+  the library, the results and a running analysis. The new look has a rail on the left (Help, the theme, Settings,
+  and a ring while a library is analysed), a header with the counts, the engine and **Unload**, a controls bar over
+  the results with **-** and **+** buttons for the numbers, and a compare view with **Copy image**, **Open folder**
+  and **Save copy** buttons. Settings and Help open as panels on the right, with **Light mode**, a page size from
+  75% to 110% (90% by default) and **Back to the old UI**. The old look is unchanged and stays the default for now.
 - **0.1.4**: scanning a library's folders is faster, most of all on network drives: the app no longer asks the
   drive where every subfolder really lives, only for the library folder itself and for junctions. On a local
   disk a 3,600-folder library lists about three times faster; the list of images found is unchanged.
@@ -52,6 +61,19 @@ Outside the launcher, run `install.bat`, then `Setup models.bat`, then `start-wi
    poses** also finds mirror-image poses, and a minimum score and top-N limit trim the list.
 5. **Use a match:** double-click it for the compare view, drag it onto ComfyUI, or right-click it to copy the image
    or its path, open its folder or save a copy.
+
+## The new look (preview)
+
+Click **Try the new UI** in the top bar to see the new RulZ look; **Settings** > **Back to the old UI** returns. The
+choice is remembered. Everything works the same in both: only the layout and the sizes change.
+
+- **Rail** (left): **Help**, the theme and **Settings** at the foot; a ring shows the progress of an analysis.
+- **Header**: what the results show, the engine, and **Unload**.
+- **Controls bar** over the results: the **Pose** and **Facing** sliders, **Match mirrored poses**, and
+  **Minimum score** and **Show top** with **-** and **+** buttons. **Remove library** is in the library's **...** menu.
+- **Settings** panel: the engine, card and idle time wait for **Apply**; **Light mode**, the **page size** (75% to
+  110%, in 5% steps) and **Back to the old UI** apply at once.
+- **Compare**: a header with the score, **Show flipped**, **Copy image**, **Open folder** and **Save copy**.
 
 ## Engines and graphics cards
 

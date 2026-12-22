@@ -121,8 +121,13 @@ export interface LoadSettings {
   cacheTypeV: KvCacheType
   parallel: number
   /** GPU split; missing from RulZ LLM Suite before 0.3.7. */
-  splitMode?: 'auto' | 'single' | 'custom'
+  /** 'fill' (RulZ LLM Suite 0.83.0) = as many layers as fit on GPU `mainGpu` (up to fillLimitGb), then the other GPUs, then system RAM. */
+  splitMode?: 'auto' | 'single' | 'custom' | 'fill'
+  /** The GPU used when splitMode is 'single', and the one filled first when it is 'fill'. */
   mainGpu?: number
+  /** Most VRAM in GB (0.5 to 1024) on GPU `mainGpu` when splitMode is 'fill'; null = automatic.
+   *  Missing from RulZ LLM Suite before 0.83.0, which doesn't know 'fill'. */
+  fillLimitGb?: number | null
   /** Proportions per GPU when splitMode is 'custom', e.g. "60,40". */
   tensorSplit?: string
   useDraft: boolean
@@ -164,6 +169,24 @@ export interface LoadEstimate {
   totalBytes: number
   verdict: 'fits' | 'partial' | 'tight' | 'unknown'
   perGpu: { index: number; name: string; share: number; bytes: number; freeBytes: number; totalBytes: number }[]
+  /** Where the layers go when splitMode is 'fill'; missing when the load behaves like the automatic split. */
+  fill?: FillEstimate
+  /** The automatic GPU cache for experts is part of this load (RulZ LLM Suite's own setting). */
+  moeCache?: boolean
+}
+
+/** What "Fill GPU n first" came to, as RulZ LLM Suite 0.83.0 reports it. */
+export interface FillEstimate {
+  gpus: { index: number; layers: number }[]
+  /** Layers that run from system RAM. */
+  cpuLayers: number
+  contextLength: number | null
+  /** The context was picked to fit (the setting was left empty). */
+  autoContext: boolean
+  /** Why layers are in system RAM: the GPUs are full, or only the limit on the filled GPU. */
+  spill: 'none' | 'cap' | 'memory'
+  /** The automatic GPU cache is on, but the whole model fits without it. */
+  cacheUnneeded?: boolean
 }
 
 export interface ModelLoadInfo {

@@ -4,6 +4,7 @@
 - [Installing and Updating Apps](Installing-and-Updating-Apps)
 - [Prerequisites](Prerequisites)
 - [Settings and Launcher Updates](Settings-and-Launcher-Updates)
+- [Workflows (preview)](Workflows)
 - [Development and Releases](Development-and-Releases)
 
 **The apps**
@@ -270,10 +271,10 @@
 </details>
 
 <details>
-<summary>RulZ Studio</summary>
+<summary>RulZ Render</summary>
 
-- [[Overview|RulZ-Studio]]
-- [Studio for Android](Studio-Android-App)
+- [[Overview|RulZ-Render]]
+- [RulZ Render for Android](Render-Android-App)
 
 [README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-studio/README.md#readme)
 
@@ -340,6 +341,15 @@
 - [[Overview|Model-Library]]
 
 [README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Model-Library/README.md#readme)
+
+</details>
+
+<details>
+<summary>RulZ Model Quantization Optimizer</summary>
+
+- [[Overview|Model-Quantization-Optimizer]]
+
+[README (full reference)](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulZ-Model-Quantization-Optimizer/README.md#readme)
 
 </details>
 

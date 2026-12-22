@@ -52,6 +52,8 @@ def edit_training(family: str) -> bool:
 SOUND_FAMILIES = ("ltx2", "ltx25", "minimax_h3")
 # families that also learn a voice from plain sound recordings in the dataset folder (Arch.trains_recordings)
 RECORDING_FAMILIES = ("minimax_h3",)
+# the families whose main blocks' feed-forward runs in token chunks (ffn_chunk_rows; all run h3/model.py's transformer)
+FFN_CHUNK_FAMILIES = ("minimax_h3", "p_h3_image", "minimax_h3_image")
 
 
 def trains_sound(family: str) -> bool:
@@ -149,11 +151,11 @@ _SDXL = [
                       "that way", False),
     _only("body_align", "it reads the transformer blocks' attention and states, which SDXL's UNet does not expose "
                         "that way", False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains of the transformer "
-                         "blocks; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains of the transformer "
+                         "blocks; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain hooks the transformer blocks' outputs, which SDXL does not have in "
-                            "that form", 0.0, when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+                            "that form", 0.0, when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("training_maps", "its attention heat maps are read inside the transformer blocks, which SDXL's UNet does "
                            "not expose that way", False),
     _only("transformer_quant", "nvfp4 is not available for SDXL's UNet; use auto, none, int8 or int8_convrot (the "
@@ -212,11 +214,11 @@ _LTX2 = [
     _only("id_align", _LTX_TAPS, False),
     _only("body_align", _LTX_TAPS, False),
     _only("training_maps", _LTX_TAPS, False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which LTX-2.3 does not "
-                         "have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains, which LTX-2.3 does not "
+                         "have; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain needs the taps' token layout, which LTX-2.3 does not set", 0.0,
-          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+          when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("id_loss_weight", f"the identity loss needs a face region map and a differentiable decode: {_LTX_CELLS}",
           0.0),
     _only("region_weights", _LTX_CELLS, False),
@@ -226,8 +228,11 @@ _LTX2 = [
     _only("region_steer", _LTX_CELLS, False),
     _only("region_sweep_every", f"the region sweeps read the parts maps: {_LTX_CELLS}", 0),
     _only("holdout_images", f"held-out pictures are read by the region sweeps: {_LTX_CELLS}", 0),
+    _only("holdout_percent", f"held-out pictures are read by the region sweeps: {_LTX_CELLS}", 0.0),
     _only("keel_lookahead_holdout", f"the lookahead's held-out score is read by the region sweeps: {_LTX_CELLS}", False,
           when=("keel_lookahead", (True,))),
+    _only("step_up_holdout", f"the step-up's held-out score is read by the region sweeps: {_LTX_CELLS}", False,
+          when=("resolution_step_up", (True,))),
     _only("reward_steps", "reward fine-tuning renders on a 16 px latent grid; LTX-2.3's is 32 px", 0),
     _only("train_text_embedder", "LTX-2.3's text projection (its connectors) runs while the captions are cached, "
                                  "outside the transformer", False),
@@ -255,11 +260,11 @@ _WAN22_14B = [
     _only("id_align", _WAN14_TAPS, False),
     _only("body_align", _WAN14_TAPS, False),
     _only("training_maps", _WAN14_TAPS, False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which Wan 2.2 A14B does "
-                         "not have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains, which Wan 2.2 A14B does "
+                         "not have; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain needs the taps' token layout, which Wan 2.2 A14B does not set", 0.0,
-          when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+          when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("id_loss_weight", f"the identity loss needs a face region map and a differentiable decode: {_WAN14_CELLS}",
           0.0),
     _only("region_weights", _WAN14_CELLS, False),
@@ -269,8 +274,11 @@ _WAN22_14B = [
     _only("region_steer", _WAN14_CELLS, False),
     _only("region_sweep_every", f"the region sweeps read the parts maps: {_WAN14_CELLS}", 0),
     _only("holdout_images", f"held-out pictures are read by the region sweeps: {_WAN14_CELLS}", 0),
+    _only("holdout_percent", f"held-out pictures are read by the region sweeps: {_WAN14_CELLS}", 0.0),
     _only("keel_lookahead_holdout", f"the lookahead's held-out score is read by the region sweeps: {_WAN14_CELLS}",
           False, when=("keel_lookahead", (True,))),
+    _only("step_up_holdout", f"the step-up's held-out score is read by the region sweeps: {_WAN14_CELLS}", False,
+          when=("resolution_step_up", (True,))),
     _only("keel_lookahead_switch1", _WAN14_SWITCH, "", when=("keel_lookahead", (True,))),
     _only("keel_lookahead_switch2", _WAN14_SWITCH, "", when=("keel_lookahead", (True,))),
     _only("reward_steps", "reward fine-tuning renders through one model; the expert pair swaps", 0),
@@ -360,11 +368,11 @@ _MGIT = [
     _only("attn_localize", _MGIT_TAPS, False),
     _only("id_align", _MGIT_TAPS, False),
     _only("body_align", _MGIT_TAPS, False),
-    _forbid("optimizer", "keel_fb, keel3_fb and hull read the face-token taps and region gains, which Ostris MGIT does not "
-                         "have; use adamw, adamw8bit, adafactor, automagic3/4, keel, keel3, muon or normuon",
-            "keel_fb", "keel3_fb", "hull", default="adamw8bit"),
+    _forbid("optimizer", "keel5_fb, keel3_fb and hull read the face-token taps and region gains, which Ostris MGIT does not "
+                         "have; use adamw, adamw8bit, adafactor, automagic3/5, keel5, keel3, muon or normuon",
+            "keel5_fb", "keel3_fb", "hull", default="adamw8bit"),
     _only("keel_face_gain", "the face-token gain needs the taps' hidden states, which Ostris MGIT's model does not "
-                            "record", 0.0, when=("optimizer", ("keel", "keel_fb", "keel3", "keel3_fb"))),
+                            "record", 0.0, when=("optimizer", ("keel5", "keel5_fb", "keel3", "keel3_fb"))),
     _only("loss_type", "the band loss splits the noise and the picture into frequency bands, and Ostris MGIT's loss is the "
                        "cross-entropy on the hidden codes; use mse", "mse"),
     _only("loss_weighting", "min_snr and sigma_sqrt weight a step by its noise level, which means nothing for a loss on "
@@ -384,6 +392,8 @@ _MGIT = [
     _only("holdout_patience", "it stops the run on the held-out score, " + _MGIT_WATCH_ONLY, 0),
     _only("keel_lookahead_holdout", "Keel's lookahead would follow the held-out score, " + _MGIT_WATCH_ONLY, False,
           when=("keel_lookahead", (True,))),
+    _only("step_up_holdout", "the resolution step-up would follow the held-out score, " + _MGIT_WATCH_ONLY, False,
+          when=("resolution_step_up", (True,))),
     _only("lora_init", "the EVA start runs the model on noised pictures to pick each LoRA's starting directions, which "
                        "Ostris MGIT does not have; use default", "default"),
     _only("resolution_shift", "Ostris MGIT's hidden share is not an image-size noise level, which no shift moves", False,
@@ -454,6 +464,11 @@ _ONLY_READ_BY: list[tuple[list[Rule], tuple]] = [
             [], ignored=True),
       _only("still_lora_blocks", "only video models mix clips and stills (it picks what a batch of stills trains)",
             "", ignored=True)], VIDEO_FAMILIES),
+    ([_only("ffn_chunk_rows", "only the MiniMax H3 models run their feed-forward in token chunks", 0, ignored=True)],
+     FFN_CHUNK_FAMILIES),
+    ([_only("audio_preservation_weight", "only MiniMax H3 generates sound with its pictures", 0.0, ignored=True),
+      _only("audio_preservation_every", "only MiniMax H3 generates sound with its pictures", 1, ignored=True)],
+     ("minimax_h3",)),
     # refused, not ignored: a thinned run on another family would silently train every token
     # ({background_kept} is filled in by rules_for: the names come from archs.py, which imports this module)
     ([_only("background_kept", "reducing the background sent through the model is built for {background_kept} so far: "

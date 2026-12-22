@@ -3,6 +3,7 @@ import { clampScale } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
 import type { EngineBuildRecord } from '@shared/engineUpdate'
 import { PYTHON_TIMEOUT_MAX, PYTHON_TIMEOUT_MIN } from '@shared/python'
+import { RAG_BUDGET_MAX, RAG_BUDGET_MIN, RAG_TOPK_MAX } from '@shared/rag'
 import { APP_MODES, modeDefaultsEmpty, type AllModeDefaults, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type AppSettings, type LoadAdapter, type LoadConfig, type Preset, type SamplingParams } from '@shared/types'
 
@@ -37,10 +38,12 @@ export const loadConfigSchema = z.object({
   gpuLayers: z.union([z.literal('auto'), z.literal('all'), z.number().int().min(0)]).catch(L.gpuLayers),
   cpuMoe: z.union([z.literal('off'), z.literal('all'), z.number().int().min(1)]).catch(L.cpuMoe),
   moeCache: z.boolean().catch(L.moeCache),
+  moeCacheKeep: z.boolean().catch(L.moeCacheKeep),
   overrideTensors: z.string().catch(L.overrideTensors),
-  splitMode: z.enum(['auto', 'single', 'custom']).catch(L.splitMode),
+  splitMode: z.enum(['auto', 'single', 'custom', 'fill']).catch(L.splitMode),
   mainGpu: z.number().int().min(0).catch(L.mainGpu),
   tensorSplit: z.string().catch(L.tensorSplit),
+  fillLimitGb: z.number().min(0.5).max(1024).nullable().catch(L.fillLimitGb),
   flashAttention: z.enum(['auto', 'on', 'off']).catch(L.flashAttention),
   cacheTypeK: kvType.catch(L.cacheTypeK),
   cacheTypeV: kvType.catch(L.cacheTypeV),
@@ -59,6 +62,9 @@ export const loadConfigSchema = z.object({
   draftSampling: z.enum(['auto', 'greedy', 'probabilistic']).catch(L.draftSampling),
   draftGpu: z.enum(['auto', 'gpu', 'cpu']).catch(L.draftGpu),
   ngramSuffix: z.boolean().catch(L.ngramSuffix),
+  decensor: z.enum(['off', 'auto', 'file']).catch(L.decensor),
+  decensorFile: z.string().min(1).max(1000).nullable().catch(L.decensorFile),
+  decensorStrength: z.number().min(0.1).max(2).catch(L.decensorStrength),
   draftCacheTypeK: kvType.catch(L.draftCacheTypeK),
   draftCacheTypeV: kvType.catch(L.draftCacheTypeV),
   seed: z.number().int().nullable().catch(L.seed),
@@ -140,6 +146,27 @@ export const settingsSchema = z.object({
       timeoutSeconds: z.number().int().min(PYTHON_TIMEOUT_MIN).max(PYTHON_TIMEOUT_MAX).catch(D.python.timeoutSeconds)
     })
     .catch(D.python),
+  rag: z
+    .object({
+      embeddingModelId: z.string().max(2000).nullable().catch(D.rag.embeddingModelId),
+      gpuLayers: z.number().int().min(0).max(999).catch(D.rag.gpuLayers),
+      topK: z.number().int().min(1).max(RAG_TOPK_MAX).catch(D.rag.topK),
+      budgetTokens: z.number().int().min(RAG_BUDGET_MIN).max(RAG_BUDGET_MAX).catch(D.rag.budgetTokens),
+      allowCloud: z.boolean().catch(D.rag.allowCloud)
+    })
+    .catch(D.rag),
+  voice: z
+    .object({
+      whisperServer: z.string().max(2000).catch(D.voice.whisperServer),
+      whisperModel: z.string().max(2000).catch(D.voice.whisperModel),
+      language: z.string().regex(/^(auto|[a-z]{2,3})$/).catch(D.voice.language),
+      whisperGpu: z.boolean().catch(D.voice.whisperGpu),
+      ttsModel: z.string().max(2000).catch(D.voice.ttsModel),
+      ttsVocoder: z.string().max(2000).catch(D.voice.ttsVocoder),
+      ttsGpuLayers: z.number().int().min(0).max(999).catch(D.voice.ttsGpuLayers),
+      autoRead: z.boolean().catch(D.voice.autoRead)
+    })
+    .catch(D.voice),
   defaultLoadConfig: loadConfigSchema.catch(D.defaultLoadConfig),
   defaultSampling: samplingSchema.catch(D.defaultSampling),
   defaultSystemPrompt: z.string().catch(D.defaultSystemPrompt),
@@ -174,7 +201,8 @@ export const settingsSchema = z.object({
       idleUnloadMinutes: z.number().min(0).max(100000).catch(D.apiServer.idleUnloadMinutes),
       defaultModelId: z.string().catch(D.apiServer.defaultModelId),
       unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback),
-      autoUnloadIdle: z.boolean().optional().catch(false)
+      autoUnloadIdle: z.boolean().optional().catch(false),
+      answerRoom: z.boolean().optional().catch(true)
     })
     .catch(D.apiServer),
   promptCache: z

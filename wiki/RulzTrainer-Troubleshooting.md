@@ -80,6 +80,25 @@ A failed sample, probe or self-training round does not stop the run: the log sho
 
 </details>
 
+## "terminate called without an active exception" after a finished run (4.129.1)
+
+Nothing was lost. The line comes after "Done. Final LoRA", once the LoRA is saved and the run is marked finished, and the
+Monitor and the queue count the run as finished. Fixed in 4.129.1.
+
+<details>
+<summary>More details</summary>
+
+Before 4.129.1 a run that kept its weight average in system memory (*Weight average in system memory* on, or on auto
+with block swap) could end this way, with exit code -6 (134 in a shell). The average's background thread still held its
+last update, the average's own copies among it, and freed it while Python was shutting down; Python then ended the
+thread in the middle of that, and the C++ runtime stopped the process. It was seen on one rented RTX 5090 machine only,
+with block swap on, in 4.128.0 to 4.129.0; why it needed those is not known. Since 4.129.1 the thread lets go of each
+update as soon as it is done, and the run ends the thread before the process exits: on that machine 5 of 6 runs
+aborted before the fix and none of 3 after. Only tools that read the exit code noticed: the benchmark script counted
+such runs as failed.
+
+</details>
+
 ## "Step left out: its gradients are not finite"
 
 That step held broken numbers, so it was skipped and the LoRA is unchanged. An odd one is harmless. 25 in a row stop the
@@ -144,10 +163,9 @@ Usually an old text cache or the wrong sampler settings for a turbo LoRA.
   now stops the run with an error.
 - Check that the sample VAE matches the model (MOSS-Image uses the Flux2 "small" VAE).
 - With ai-toolkit's Automagic 4 the learning rate climbs 1.6% a step on a noisy loss (doubling every 44 to 100 steps)
-  and the LoRA turns to noise after a few hundred steps (ai-toolkit issues #1084 and #1091). RulZ AI Trainer's
-  `automagic4` (v2.15.0) has a fixed controller; if you train MiniMax H3 or FLUX Klein in ai-toolkit, copy
-  `rulztrainer/optimizers/automagic4.py` over its `toolkit/optimizers/automagic4.py` (see the README). Capping
-  ai-toolkit's `max_lr` at the start rate stops the noise but under-trains (issue #1084).
+  and the LoRA turns to noise after a few hundred steps (ai-toolkit issues #1084 and #1091). ostris has since taken
+  Automagic 4 out of ai-toolkit's UI, and RulZ AI Trainer removed its own `automagic4` in 4.159.0: a config naming it
+  loads as `automagic5`, ai-toolkit's newer Automagic 5 (experimental, not yet run on a real model here).
 - Look at the Monitor's **Gradient norm** chart (since 2.26.0). A norm that climbs steadily, sits above the dashed clip
   line on most steps, or shows "not finite" means the learning rate is too high for this run; lower it or keep
   **Max grad norm** on.
@@ -233,7 +251,8 @@ refuses loads only with the environment variable `RULZ_ALLOW_UNSAFE_STATE=1`; se
 
 ## A vast.ai send, download or Render on this PC does not go through
 
-Read the message first: a refused send now says why, for example that a run of that name is already being sent (4.25.1).
+Read the message first: a refused send now says why (4.25.1). Since 4.140.0 a job name that is taken is no reason any
+more: the send takes the next free name (`my_lora_001`, ...) and says so on its card.
 
 <details>
 <summary>More details</summary>

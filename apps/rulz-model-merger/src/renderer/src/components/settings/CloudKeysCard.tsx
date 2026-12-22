@@ -2,7 +2,7 @@ import { AlertTriangle, Copy, KeyRound, Loader2, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { QUANT_KEY_NAMES, type QuantKeyName } from '@shared/quant'
 import { KEY_LABEL, keySourceLabel } from '../../lib/keys'
-import { keysInputDisabled, keysStorageReason } from '../../lib/quantVast'
+import { canAddSshKey, keysInputDisabled, keysStorageReason } from '../../lib/quantVast'
 import { useKeys } from '../../stores/keys'
 import { copyText } from '../quant/RunCard'
 import { Button, Card, Dialog, Field, Input, StatusChip } from '../ui'
@@ -113,7 +113,7 @@ export function CloudKeysCard() {
   const locked = keysInputDisabled(status, loading)
   const storage = keysStorageReason(status)
   const ssh = status?.sshKey
-  const canAdd = !!status?.set.VAST_API_KEY && !!ssh?.exists && !busy
+  const canAdd = canAddSshKey(status, busy)
 
   useEffect(() => {
     void load()
@@ -153,7 +153,7 @@ export function CloudKeysCard() {
 
         <div className="space-y-3 border-t border-border pt-4">
           <div className="text-[13px] font-medium">App SSH key</div>
-          <p className="text-xs text-faint">A key this app creates in WSL, used only to reach a machine it rents. It is not added to your vast.ai account until you ask.</p>
+          <p className="text-xs text-faint">A key this app creates, used only to reach a machine it rents. It is not added to your vast.ai account until you ask.</p>
           <StatusChip tone={ssh?.exists ? 'ok' : 'idle'} label={ssh?.exists ? 'Created' : 'Not created'} />
           {!ssh?.exists && (
             <div>

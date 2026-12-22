@@ -8,6 +8,7 @@ settings:
 - gradient_checkpointing
 - checkpoint_keep_blocks
 - checkpoint_save_attention
+- ffn_chunk_rows
 - attention_backend
 - int8_matmul
 - int8_backward
@@ -15,6 +16,8 @@ settings:
 - nvfp4_matmul
 - nvfp4_backward
 - nvfp4_backward_cache
+- nvfp4_stabilizer_rank
+- nvfp4_fused_lora
 - oom_retries
 - transformer_quant
 - text_encoder_quant
@@ -43,6 +46,8 @@ These settings trade GPU memory, speed and accuracy. Start with the defaults. Ch
 
 **Keep attention outputs** (`checkpoint_save_attention`, off, experimental): checkpointed blocks keep their attention outputs so recomputing skips attention, using extra GPU memory. The automatic kept-block measurement includes that memory. Compiling takes longer; compiled block-swapped blocks use plain checkpointing. Measured 6% faster per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain when most blocks are kept.
 
+**Feed-forward chunk tokens** (`ffn_chunk_rows`, 0 = off, experimental; the MiniMax H3 models only): each block's feed-forward runs that many tokens at a time (256 to 65536; 2048 is a start) and each piece is recomputed in the backward. Its temporaries are the largest of a block (about 1.2 GB at 10k tokens, 4 GB on a long clip), and chunked they are never all alive at once. It costs one more pass of the feed-forward per step and gives the same result. Not in compiled or block-swapped blocks, and not while Keel's face gain or Hull's region gains are on. Not measured on a GPU.
+
 **Activation offloading** (`activation_offload`, off, experimental) and **Block swap** (`block_swap`) are on their own page: [Block swap](topic:block-swap). Compile is on [Compile](topic:compile) (`compile_model`, `compile_cache`, `block_swap_compile`).
 
 **Out-of-memory retries** (`oom_retries`, default 3, 0 = off) restarts a run that ran out of memory, on smaller settings, from the newest saved state. See [Training states](topic:training-states).
@@ -70,6 +75,10 @@ These apply to `int8` and `int8_convrot` layers (see [Quantization](topic:quanti
 **nvfp4 backward** (`nvfp4_backward`, default `bf16`): `fp4` quantizes the gradient to NVFP4 with stochastic rounding (unbiased) and runs it on the FP4 tensor cores. Krea 2 on an RTX 5060 Ti: 9% faster per step, LoRA gradients at cosine 0.93 to 0.99 to the exact ones, same loss over 20 steps. The gradients are noisier: compare samples before a final run. A race can race the two.
 
 **Keep FP4 backward weights** (`nvfp4_backward_cache`, off; untested on a GPU so far): FP4 backward only. Keeps each layer's requantized weight on the GPU instead of making it again in every backward: about half a byte more per weight (about 6.8 GB for Krea 2), built before the kept-block memory is measured. Not with full fine-tune or block swap.
+
+**nvfp4 stabilizer rank** (`nvfp4_stabilizer_rank`, default 0 = off; experimental, untested on a GPU so far): FourTune (arXiv 2607.05711). Keeps each nvfp4 layer's top-r SVD part in bf16 beside the 4-bit residual, so the outliers leave the 4-bit part and the FP4 matmuls and the FP4 backward round less. 16 to 64 is typical. Only when the model is quantized to nvfp4 on load, not for an already-nvfp4 file; shown with native FP4 compute on. It adds r x (in + out) x 2 bytes per layer and one SVD per layer at load.
+
+**Fused LoRA in FP4** (`nvfp4_fused_lora`, off; experimental, untested on a GPU so far): FourTune. Runs a plain LoRA's (and the stabilizer's) projections inside the FP4 path, with a custom FP4 matmul whose output adds them before storing. The paper measured 2.27x faster steps than bf16 LoRA on an RTX 5090, 1.82x of it from the LoRA fusion; those are the paper's numbers, not measured here. Blackwell (RTX 50 / B200) only and plain LoRA only (not DoRA, LoKr or OFT); elsewhere the normal path runs. Shown with native FP4 compute on.
 
 ## Quantization of the model
 

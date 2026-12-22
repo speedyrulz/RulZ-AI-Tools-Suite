@@ -254,7 +254,10 @@ def _arch_of(cfg, arch):
 
 
 def _spec_base(spec) -> str:
-    return str(spec or "").split("/")[0].strip().lower()
+    """The family part of a modelspec.architecture, lower case with letters and digits only ("minimax-h3-image/lora"
+    -> "minimaxh3image"): other trainers spell a family their own way (ai-toolkit writes "minimaxh3image/lora" for
+    MiniMax-H3-Image), and no two families the trainer knows differ only in punctuation (tests check)."""
+    return "".join(c for c in str(spec or "").split("/")[0].lower() if c.isascii() and c.isalnum())
 
 
 def _known_specs() -> dict[str, str]:
@@ -746,8 +749,7 @@ class _Plan:
                 w, b = self.merge(name, qw, module.bias)
                 if w is not qw:
                     new = Q.quantize_weight(w.to(module.qdata.device), qw.fmt, qw.group)
-                    module.qdata, module.scale = new.qdata, new.scale
-                    module.scale2 = new.scale2 if new.scale2 is not None else torch.zeros(0, device=new.scale.device)
+                    module.set_weight(new)  # (codes, scales and an nvfp4 stabilizer together)
                     self.requantized += 1
                 if b is not None and b is not module.bias:
                     module.bias = b.to(module.bias.device)

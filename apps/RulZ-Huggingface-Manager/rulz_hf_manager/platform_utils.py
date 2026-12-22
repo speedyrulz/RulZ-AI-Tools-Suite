@@ -126,6 +126,12 @@ def quick_locations() -> list[tuple[str, str, Path]]:
     return locations
 
 
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so it opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get('RULZ_BACKGROUND', '')).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
 def open_url(url: str) -> None:
     """Open a URL in the user's browser (handles WSL by delegating to Windows)."""
     if is_wsl():

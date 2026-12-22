@@ -13,6 +13,7 @@ import {
   type WorkflowLayout
 } from '@shared/workflows'
 import { copyAside, readJsonFile, setAside, writeJsonFile } from '../likeness/files'
+import { rootKeyOf } from '../integrations/wslFiles'
 import { hostKey } from '../scheduler/util'
 import { isRecord } from '../validate'
 import { holdsKey, looksLikeKey } from './keys'
@@ -34,7 +35,9 @@ export interface FormRecord {
 
 /** The workflows folder a server reads: two servers of one ComfyUI install share it. A hash, as it goes into the
  *  snapshots and those carry no address or path. */
-export function workflowsFolderOf(c: Pick<ServerConfig, 'url' | 'wslDistro' | 'wslComfyRoot'>): string {
+export function workflowsFolderOf(c: Pick<ServerConfig, 'url' | 'wslDistro' | 'wslComfyRoot' | 'comfyRoot'>): string {
+  // a Windows folder: one install whatever its address, as for a WSL folder (case and slashes of the path do not matter)
+  if (c.comfyRoot) return sha256(JSON.stringify(['win', rootKeyOf(c)])).slice(0, 16)
   const root = c.wslComfyRoot?.replace(/\/+$/, '')
   return sha256(JSON.stringify(root ? [hostKey(c.url, c.wslDistro), c.wslDistro ?? '', root] : [c.url])).slice(0, 16)
 }
@@ -56,7 +59,7 @@ export function cleanLayout(v: unknown, fields: WorkflowField[] | undefined): Wo
   for (const [id, label] of isRecord(v.labels) ? Object.entries(v.labels).slice(0, FIELDS_MAX) : []) {
     if (!known(id) || typeof label !== 'string') continue
     const text = label.replace(/\s+/g, ' ').trim().slice(0, WORKFLOW_LABEL_MAX).trim()
-    if (looksLikeKey(label)) throw new Error('One of the names looks like an API key. Studio never stores keys: remove it.')
+    if (looksLikeKey(label)) throw new Error('One of the names looks like an API key. RulZ Render never stores keys: remove it.')
     if (text) labels.set(id, text)
   }
   layout.labels = Object.fromEntries(labels)

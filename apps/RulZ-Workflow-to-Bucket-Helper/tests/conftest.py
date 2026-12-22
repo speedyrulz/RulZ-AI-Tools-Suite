@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+LOCAL = "http://127.0.0.1:7865"   # the API answers only its own page, at localhost (see app.own_page_only)
+
 
 @pytest.fixture
 def comfy(tmp_path, monkeypatch):

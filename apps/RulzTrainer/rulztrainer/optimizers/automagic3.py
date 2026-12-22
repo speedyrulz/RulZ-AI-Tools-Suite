@@ -8,7 +8,7 @@ log instead of stdout.
 
 
 import logging
-from typing import List
+from typing import List, Optional
 import torch
 
 log = logging.getLogger("rulztrainer")
@@ -195,6 +195,7 @@ class Automagic3(torch.optim.Optimizer):
         weight_decay: float = 0.0,
         polarity_history: int = 8,  # sign-history window length (2-64)
         fused: bool = True,
+        batch: bool = True,  # RulzTrainer: step the tensors of one shape together (step, _update_batch)
     ):
         if min_lr > max_lr:
             raise ValueError(
@@ -210,6 +211,7 @@ class Automagic3(torch.optim.Optimizer):
         # A multiplier on this step's update (not on the weight decay), set per step by a subclass (Keel on Automagic 3:
         # the noise-band weight) and None otherwise; applied after the vote, which a positive gain leaves unchanged.
         self.update_gain = None
+        self.batch = bool(batch)
         defaults = dict(
             lr=lr,
             min_lr=min_lr,
@@ -597,6 +599,11 @@ class Automagic3(torch.optim.Optimizer):
         # Fused mode already updated every param in the backward hook; nothing
         # left to do. Non-fused mode does the real work here.
         if not self.fused:
+            # RulzTrainer: the tensors that share a _batch_key (shape, dtype, group, device, and what else a
+            # subclass's step needs equal) step together in _update_batch, in chunks of up to BATCH_CHUNK_NUMEL
+            # elements: one set of batched operations instead of one per tensor. The rest step one at a time.
+            batches: dict = {}
+            groups: dict = {}
             for group in self.param_groups:
                 for p in group["params"]:
                     if not p.requires_grad:
@@ -609,9 +616,157 @@ class Automagic3(torch.optim.Optimizer):
                         del p._accum_grad
                     if p.grad is None:
                         continue
-                    self._update_param(p, group)
+                    key = None
+                    if self.batch and self._batchable(p):
+                        if len(self.state[p]) == 0:
+                            self._init_state(p, group)
+                        key = self._batch_key(p, group)
+                    if key is None:
+                        self._update_param(p, group)
+                        continue
+                    batches.setdefault(key, []).append(p)
+                    groups[key] = group
+            for key, ps in batches.items():
+                per = max(1, self.BATCH_CHUNK_NUMEL // max(ps[0].numel(), 1))
+                for i in range(0, len(ps), per):
+                    chunk = ps[i:i + per]
+                    if len(chunk) == 1:
+                        self._update_param(chunk[0], groups[key])
+                    else:
+                        self._update_batch(chunk, groups[key], key)
         self._apply_group_votes()
         return loss
+
+    # ---------------------------------------------------- batched step (RulzTrainer)
+
+    # A tensor up to this many elements steps in a batch with the others of its shape (a LoRA's are far smaller);
+    # a larger one keeps its own step, where the work, not the launches, is the cost
+    BATCH_MAX_NUMEL = 1 << 20
+    # The most elements one batch stacks: its fp32 working copies stay a few hundred MB at most
+    BATCH_CHUNK_NUMEL = 1 << 23
+
+    def _batchable(self, p: torch.Tensor) -> bool:
+        return (
+            not p.grad.is_sparse
+            and p.is_contiguous()
+            and p.numel() <= self.BATCH_MAX_NUMEL
+            and p.dtype in (torch.float32, torch.bfloat16, torch.float16)
+        )
+
+    def _batch_key(self, p: torch.Tensor, group: dict):
+        """The key a tensor batches under (its state made), or None for its own step: the sign-history window must
+        be at the same place and fill for every tensor of a batch."""
+        st = self.state[p]
+        moment = st["exp_avg_sq_row"] if p.dim() >= 2 else st["exp_avg_sq"]
+        return (id(group), tuple(p.shape), p.dtype, p.device, moment.dtype, tuple(st["sign_history"].shape),
+                st["hist_idx"], st["hist_fill"])
+
+    @torch.no_grad()
+    def _update_batch(self, ps: list, group: dict, key) -> None:
+        """_update_param's non-fused step for tensors that share a _batch_key, stacked: each tensor's own second
+        moment, RMS clip, sign plane, vote and lr, with every operation run once for the batch. The state and the
+        weights go back with torch._foreach_copy_ (only the sign plane written this step, not the whole history)."""
+        n = len(ps)
+        p0 = ps[0]
+        dev = p0.device
+        states = [self.state[p] for p in ps]
+        numel = p0.numel()
+        dims = tuple(range(1, p0.dim() + 1))
+        bshape = (n,) + (1,) * p0.dim()
+        beta2, eps, clip = group["beta2"], group["eps"], group["clip_threshold"]
+
+        grad = torch.stack([p.grad for p in ps]).to(torch.float32)
+        grad.nan_to_num_(nan=0.0, posinf=0.0, neginf=0.0)
+        sq = grad * grad
+        if p0.dim() >= 2:
+            row_states = [st["exp_avg_sq_row"] for st in states]
+            col_states = [st["exp_avg_sq_col"] for st in states]
+            row = torch.stack(row_states).to(torch.float32)
+            col = torch.stack(col_states).to(torch.float32)
+            row.mul_(beta2).add_(sq.mean(dim=-1).add_(eps), alpha=1.0 - beta2)
+            col.mul_(beta2).add_(sq.mean(dim=-2).add_(eps), alpha=1.0 - beta2)
+            torch._foreach_copy_(row_states, list(row.to(row_states[0].dtype).unbind(0)))
+            torch._foreach_copy_(col_states, list(col.to(col_states[0].dtype).unbind(0)))
+            update = self._approx_sq_grad(row, col).mul_(grad)
+        else:
+            v_states = [st["exp_avg_sq"] for st in states]
+            v = torch.stack(v_states).to(torch.float32)
+            v.mul_(beta2).add_(sq, alpha=1.0 - beta2)
+            torch._foreach_copy_(v_states, list(v.to(v_states[0].dtype).unbind(0)))
+            update = v.add(eps).rsqrt().mul_(grad)
+
+        rms = update.norm(2, dim=dims).div_(numel ** 0.5)
+        update.div_((rms / clip).clamp_(min=1.0).view(bshape))
+        update.clamp_(-clip, clip)
+        gains = [self._element_gain(p) for p in ps]
+        if any(g is not None for g in gains):
+            one = torch.ones((), dtype=torch.float32, device=dev)
+            update.mul_(torch.stack([(g if g is not None else one).to(dev, torch.float32).expand(p0.shape)
+                                     for g in gains]))
+
+        # the sign plane of each tensor, packed 8 to a byte as _pack_bits packs one
+        weights, shifts = self._pack_consts(dev)
+        flat = update.gt(0.0).view(n, -1).to(torch.uint8)
+        pad = (-numel) % 8
+        if pad:
+            flat = torch.cat([flat, flat.new_zeros(n, pad)], dim=1)
+        packed = (flat.view(n, -1, 8) * weights).sum(-1, dtype=torch.uint8)
+        idx = states[0]["hist_idx"]
+        H = states[0]["sign_history"].shape[0]
+        torch._foreach_copy_([st["sign_history"][idx] for st in states], list(packed.unbind(0)))
+        new_idx = (idx + 1) % H
+        fill = min(H, states[0]["hist_fill"] + 1)
+        for st in states:
+            st["hist_idx"] = new_idx
+            st["hist_fill"] = fill
+
+        if fill == H:
+            hist = torch.stack([st["sign_history"] for st in states])  # (n, H, numel/8)
+            chron = torch.roll(hist, -new_idx, dims=1)
+            bits = (chron.unsqueeze(-1) >> shifts).bitwise_and_(1).view(n, H, -1)[:, :, :numel]
+            s1 = bits.sum(1, dtype=torch.int16)
+            flips = (bits[:, 1:] ^ bits[:, :-1]).sum(1, dtype=torch.int16)
+            up = s1.eq(H).logical_or_(s1.eq(0))
+            down = flips.eq(H - 1)
+            w = update.abs().view(n, -1)
+            num = (w * up).sum().sub_((w * down).sum())
+            den = w.sum()
+            gi = self._param_group_index.get(p0)
+            if gi is not None:
+                if self._group_num[gi] is None:
+                    self._group_num[gi] = num
+                    self._group_den[gi] = den
+                else:
+                    acc = self._group_num[gi]
+                    if num.device != acc.device:
+                        num = num.to(acc.device)
+                        den = den.to(acc.device)
+                    acc.add_(num)
+                    self._group_den[gi].add_(den)
+
+        for st in states:
+            st["step"] += 1
+
+        if self.update_gain is not None:
+            update.mul_(self.update_gain)
+
+        wd = group["weight_decay"]
+        lr_t = torch.stack([st["lr"] for st in states]).view(bshape)
+        pw = torch.stack(ps)
+        if p0.dtype == torch.float32:
+            if wd != 0.0:
+                update.add_(pw, alpha=wd)
+            new_p = pw.addcmul_(update, lr_t, value=-1.0)
+        else:
+            new_p_fp32 = pw.to(torch.float32)
+            if wd != 0.0:
+                update.add_(new_p_fp32, alpha=wd)
+            new_p_fp32.addcmul_(update, lr_t, value=-1.0)
+            new_p = torch.empty_like(pw)
+            self._stochastic_copy_(new_p, new_p_fp32)
+        torch._foreach_copy_(ps, list(new_p.unbind(0)))
+        for p in ps:
+            p.grad = None
 
     def _apply_group_votes(self) -> None:
         # ONE lr nudge per group per step, from the pooled vote of every
@@ -627,17 +782,20 @@ class Automagic3(torch.optim.Optimizer):
             den = self._group_den[gi]
             signal = num.div_(den.clamp_(min=1e-30)).clamp_(-1.0, 1.0)
             factor = torch.exp(signal)
+            by_dev: dict = {}  # (RulzTrainer: each device's lrs in three foreach launches, not two per tensor)
             for p in group["params"]:
                 st = self.state.get(p)
-                if st is None or "lr" not in st:
-                    continue
-                lr_t = st["lr"]
-                f = factor if factor.device == lr_t.device else factor.to(lr_t.device)
+                if st is not None and "lr" in st:
+                    by_dev.setdefault(st["lr"].device, []).append(st["lr"])
+            for dev, lrs in by_dev.items():
+                f = factor if factor.device == dev else factor.to(dev)
                 # Keep the adapted lr inside [min_lr, max_lr]. At the defaults
                 # this is a numerical overflow guard only (decades outside the
                 # usable range); tighter user-set bounds act as hard rails on
                 # the controller.
-                lr_t.mul_(f).clamp_(min=group["min_lr"], max=group["max_lr"])
+                torch._foreach_mul_(lrs, f)
+                torch._foreach_clamp_min_(lrs, group["min_lr"])
+                torch._foreach_clamp_max_(lrs, group["max_lr"])
             self._group_num[gi] = None
             self._group_den[gi] = None
 
@@ -666,6 +824,25 @@ class Automagic3(torch.optim.Optimizer):
     def get_avg_learning_rate(self) -> float:
         lrs = self.get_learning_rates()
         return sum(lrs) / len(lrs) if lrs else float(self.defaults["lr"])
+
+    # RulzTrainer: what the trainer calls the param groups (build_optimizer), for pool_rates; None = unnamed
+    group_names: Optional[List[str]] = None
+    depth_ordered = True  # the parameters run in layer order (not all lora_down, then all lora_up)
+
+    def _rate_label(self, gi: int, part: str = "") -> str:
+        """The name of a rate: its param group (when there are several) and `part`, the place within it."""
+        name = ""
+        if len(self.param_groups) > 1:
+            names = self.group_names or []
+            name = names[gi] if gi < len(names) else f"group {gi + 1}"
+        return " ".join(x for x in (name, part) if x) or "all layers"
+
+    def pool_rates(self) -> list:
+        """RulzTrainer: one {"label", "lr", "share", "group"} per adapted lr (here one per param group), in order."""
+        sizes = [sum(p.numel() for p in g["params"]) for g in self.param_groups]
+        total = max(1, sum(sizes))
+        return [{"label": self._rate_label(gi), "lr": lr, "share": n / total, "group": gi}
+                for gi, (lr, n) in enumerate(zip(self.get_learning_rates(), sizes))]
 
     def _saved_fp32(self, state_dict, key: str) -> dict:
         # {param: saved state[key] as fp32}, read before the parent's load

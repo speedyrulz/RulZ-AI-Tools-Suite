@@ -37,7 +37,9 @@ timestep_shift: 1.0
 resolution_shift: false  # true: shift the noise levels by the image size, as the model's sampler does (not with reference)
 
 save_every: 250
+save_every_unit: steps  # steps | epochs: what save_every counts (each interval has its own)
 sample_every: 250
+sample_every_unit: steps
 sample_prompts:
   - "a photo of a cat sitting on a windowsill, soft morning light"
 sample_width: 1024

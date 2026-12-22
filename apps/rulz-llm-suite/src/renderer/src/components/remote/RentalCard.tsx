@@ -7,6 +7,7 @@ import {
   CirclePause,
   EyeOff,
   FileText,
+  Gauge,
   LoaderCircle,
   Play,
   Plug,
@@ -16,8 +17,10 @@ import {
   Timer,
   Trash2
 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
-import type { RemoteModelDef, Rental, RentalModel } from '@shared/remote'
+import { useEffect, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
+import { engineOfSource, type NinferStats, type RemoteModelDef, type Rental, type RentalModel } from '@shared/remote'
+import { errorMessage, invoke } from '../../lib/api'
 import { cn, formatBytes } from '../../lib/format'
 import {
   autoStopLine,
@@ -29,6 +32,9 @@ import {
   inUseText,
   modelStateWords,
   money,
+  ninferQualityLine,
+  ninferRoomLine,
+  ninferStatsLine,
   perHour,
   rentalActions,
   rentalLabel,
@@ -211,6 +217,7 @@ export function RentalCard({ rental: r, models }: { rental: Rental; models: Remo
                     rental={r}
                     state={r.models.find((x) => x.modelId === m.id)}
                     loadedAs={here.filter((i) => i.modelId === m.id)}
+                    othersLoaded={here.some((i) => i.modelId !== m.id)}
                     onRemove={() => setConfirm({ removeFiles: m.id })}
                   />
                 ))}
@@ -432,17 +439,23 @@ function ModelRow({
   rental,
   state,
   loadedAs,
+  othersLoaded,
   onRemove
 }: {
   def: RemoteModelDef
   rental: Rental
   state: RentalModel | undefined
-  loadedAs: { instanceId: string; status: string }[]
+  loadedAs: { instanceId: string; status: string; tokenCapacity?: number | null; contextLength: number | null }[]
+  /** Another model is loaded on this rental (the quality check needs the whole GPU). */
+  othersLoaded: boolean
   onRemove: () => void
 }) {
   const run = useRemote((s) => s.run)
   const unload = useModels((s) => s.unload)
   const [loading, setLoading] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const ninfer = engineOfSource(def.source) === 'ninfer'
+  const quality = ninfer ? ninferQualityLine(def, rental.gpuName) : null
   const words = modelStateWords(state?.state ?? 'none')
   const ready = canLoadOn(rental, def.id)
   const loaded = loadedAs.length > 0
@@ -459,7 +472,7 @@ function ModelRow({
         {ready && !loaded && (
           <Button
             size="sm"
-            disabled={loading}
+            disabled={loading || checking}
             onClick={async () => {
               setLoading(true)
               try {
@@ -471,6 +484,35 @@ function ModelRow({
           >
             {loading ? <LoaderCircle size={13} className="animate-spin" /> : <Play size={13} />} Load
           </Button>
+        )}
+        {ninfer && ready && !loaded && (
+          <Tooltip
+            content={
+              othersLoaded
+                ? 'Eject the model loaded on this instance first: the check needs the whole GPU.'
+                : 'Runs NInfer\'s perplexity test on 500 KB of public-domain books (about a minute on an RTX 5090, plus the first download of the text) and compares the score with what was measured for this file.'
+            }
+          >
+            <span>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={checking || loading || othersLoaded}
+                onClick={async () => {
+                  setChecking(true)
+                  try {
+                    await invoke('remote:ninferQuality', rental.id, def.id)
+                  } catch (e) {
+                    toast.error(errorMessage(e), { duration: 15000 })
+                  } finally {
+                    setChecking(false)
+                  }
+                }}
+              >
+                {checking ? <LoaderCircle size={13} className="animate-spin" /> : <Gauge size={13} />} {checking ? 'Checking quality...' : 'Check quality'}
+              </Button>
+            </span>
+          </Tooltip>
         )}
         {loaded && (
           <Button size="sm" variant="ghost" onClick={() => loadedAs.forEach((i) => void unload(i.instanceId))}>
@@ -498,6 +540,44 @@ function ModelRow({
         </div>
       )}
       {state?.state === 'failed' && state.error && <div className="text-[11px] text-danger-text">{state.error}</div>}
+      {quality && <div className={cn('text-[11px] tabular-nums', quality.tone === 'warn' ? 'text-warn' : 'text-muted')}>{quality.text}</div>}
+      {ninfer &&
+        loadedAs
+          .filter((i) => i.status === 'ready')
+          .map((i) => {
+            const room = ninferRoomLine(i.tokenCapacity, i.contextLength)
+            return (
+              <div key={i.instanceId}>
+                {room && <div className="text-[11px] text-muted tabular-nums">{room}</div>}
+                <NinferStatsRow instanceId={i.instanceId} />
+              </div>
+            )
+          })}
     </li>
   )
+}
+
+/** How often a loaded NInfer model's counters are read while its card is on screen. */
+const NINFER_STATS_MS = 5000
+
+/** A loaded NInfer model's draft acceptance and prompt cache reuse, read from its /metrics while the card is shown. */
+function NinferStatsRow({ instanceId }: { instanceId: string }) {
+  const [stats, setStats] = useState<NinferStats | null>(null)
+  useEffect(() => {
+    let alive = true
+    const read = (): void => {
+      invoke('instances:ninferStats', instanceId).then(
+        (s) => alive && setStats(s),
+        () => undefined
+      )
+    }
+    read()
+    const timer = setInterval(read, NINFER_STATS_MS)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [instanceId])
+  const line = ninferStatsLine(stats)
+  return line ? <div className="text-[11px] text-muted tabular-nums">{line}</div> : null
 }

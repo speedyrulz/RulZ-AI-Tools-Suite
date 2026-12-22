@@ -45,6 +45,12 @@ export function sciText(v: number | null | undefined): string {
   return `${m}e${sign}${e.replace(/^[+-]/, '').padStart(2, '0')}`
 }
 
+/** sciText with one digit after the point: "2.3e-04". */
+export function sciShort(v: number): string {
+  const [m, e] = v.toExponential(1).split('e')
+  return `${m}e${e.startsWith('-') ? '-' : '+'}${e.replace(/^[+-]/, '').padStart(2, '0')}`
+}
+
 /** One decimal, "n/a" when there is no number (the classic's likeness text, without a percent sign unless asked). */
 export function oneDecimal(v: number | null | undefined, suffix = ''): string {
   return v == null || !Number.isFinite(v) ? 'n/a' : `${v.toFixed(1)}${suffix}`
@@ -71,8 +77,17 @@ export function whenText(epoch: number | null | undefined): string {
   return WHEN.format(new Date(epoch * 1000))
 }
 
+/**
+ * A share (0 to 1) as a whole-number percent that says 100 only when the whole is reached: step 399 of 400 is 99%,
+ * not 100% (rounding said the run was done while it still trained).
+ */
+export function wholePercent(frac: number): number {
+  if (!(frac > 0)) return 0
+  return frac >= 1 ? 100 : Math.min(99, Math.round(frac * 100))
+}
+
 /** A whole-number percent of step over total, or null. */
 export function percentOf(step: number | null | undefined, total: number | null | undefined): number | null {
   if (step == null || total == null || !(total > 0)) return null
-  return Math.max(0, Math.min(100, Math.round((100 * step) / total)))
+  return wholePercent(step / total)
 }

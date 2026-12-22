@@ -9,6 +9,8 @@ import { FastResumeSection } from '../components/settings/FastResumeSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { WebToolsSection } from '../components/settings/WebToolsSection'
 import { PythonToolSection } from '../components/settings/PythonToolSection'
+import { RagSection } from '../components/settings/RagSection'
+import { VoiceSection } from '../components/settings/VoiceSection'
 import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
 import { invoke } from '../lib/api'
@@ -22,6 +24,8 @@ const SECTIONS = [
   ['chats', 'New chats'],
   ['web', 'Web tools'],
   ['python', 'Python tool'],
+  ['documents', 'Document folders'],
+  ['voice', 'Voice'],
   ['writing', 'Writing'],
   ['resume', 'Fast resume'],
   ['phone', 'Phone access'],
@@ -158,6 +162,14 @@ export function SettingsPage() {
             </div>
           )}
           <EngineUpdateSection />
+          {info?.decensorDir && (
+            <div className="mt-3 flex items-center gap-2 text-xs text-muted">
+              Decensor maps: <span className="font-mono">{info.decensorDir}</span>
+              <Button size="sm" variant="ghost" onClick={() => void invoke('shell:openPath', info.decensorDir!)}>
+                <FolderOpen size={12} /> Open folder
+              </Button>
+            </div>
+          )}
         </Card>
 
         <Card id="models" title="Models" description="Folder scanned (recursively) for .gguf files. Changes are picked up automatically.">
@@ -230,6 +242,14 @@ export function SettingsPage() {
 
         <Card id="python" title="Python tool" description="A built-in tool that lets a model run Python in a sandbox, for chats with tools on.">
           <PythonToolSection />
+        </Card>
+
+        <Card id="documents" title="Document folders" description="Folders of notes, PDFs and code that chats can draw on: tick them in a chat's side panel, and each message gets their most relevant parts.">
+          <RagSection />
+        </Card>
+
+        <Card id="voice" title="Voice" description="Dictate into the chat box and have replies read aloud, on this PC.">
+          <VoiceSection />
         </Card>
 
         <Card id="writing" title="Writing" description="Folder that holds your novel projects, one folder per project. They are plain Markdown files you can also edit in other apps.">

@@ -3,7 +3,7 @@
 id: moss_image
 name: MOSS-Image
 kind: image
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   Train on the Base transformer, not SFT (SFT gives a smooth, bright, artificial look), judge on Base without the 8-step
   DMD2 turbo LoRA at about 25 steps and CFG 3.5-4, and train on mixed 512/768/1024 buckets (512-only is terrible for skin
@@ -44,7 +44,7 @@ facts:
   - text: "Likeness varies more between seeds than on Krea 2 (use several seeds; one regular evaluates at LoRA strength 1.5). The last 10% of likeness against Krea 2 is unsolved as of late October; whose LoRAs win is disputed."
     confidence: DISP
     sources: [moss_eval_2026_11, moss_vs_krea_2026_11]
-  - text: "Automagic's effective LR on MOSS sank to about 5e-6 (and 'often 2e-6 after only 100 steps' on MOSS and FIBO for others); floors of 3e-5 up to 2.5e-4 and 1e-3 were reported to work. Automagic v4 climbs and 'fries' MOSS for one user and was closer to AdamW for another."
+  - text: "Automagic's effective LR on MOSS sank to about 5e-6 (and 'often 2e-6 after only 100 steps' on MOSS and FIBO for others); floors of 3e-5 up to 2.5e-4 and 1e-3 were reported to work. Automagic v4 climbed and 'fried' MOSS for one user and was closer to AdamW for another; the Trainer removed v4 in 4.159.0 and its replacement, Automagic 5, has never run on MOSS."
     confidence: CONF
     sources: [atk_automagic_floor_2026_10, moss_stackA_2026_10, atk_automagic4_2026_11]
   - text: "LoKr factor 4 (full-rank second factor) is the most common network among users with finished faces (at least five, 'my standard with other models, and seems to work well with moss too'); LoRA rank 32 and LoRA rank 8 also locked faces. Since mid-November two more users say LoKr works better than LoRA on MOSS for some things. One heavy user trains character LoKrs on blocks 24-41 only and style LoRAs on 0-33, found by training all blocks and reading where the change sat; that excludes block 22, which others found helps when trained."
@@ -62,6 +62,18 @@ facts:
   - text: "JSON captions converge slowly or blow up on MOSS: SimpleTuner's author says JSON structured captions take forever to converge and trigger tokens worked better, and a OneTrainer maintainer relayed a MOSS fine-tune that blew up on long JSON captions; plain natural-language captions worked fine for another user. This is against the one user whose likeness hole JSON captions fixed (above). Community reports, not measured here."
     confidence: CONF
     sources: [moss_community_2026_10]
+  - text: "LoRA or LoKr by set size: one heavy user's current best for about 30 images is a rank-32 LoRA, with LoKr 4 better for 70-100+ images, and in their tests EMA helped LoKr 4 but a LoRA was better without it. Rank 16 was not enough for another user (MOSS is small, so double the usual rank). Community reports, not measured here."
+    confidence: REP
+    sources: [moss_late_2026_11, moss_community_2026_10]
+  - text: "The 'reference' timestep curve is the same as KohakuMOSS's built-in 'moss' preset (mu -1.09, s 0.95), which 'worked ok' for a rank-32 AdamW 1e-4 character LoRA; the only direct use of this curve reported. Batch 2 with accumulation 2 was 'much more stable for high step counts' for one user (about 3.6 times the step time). One user found AdamW at 1e-4 and 5e-5 mangled the output after a few hundred steps, against the about-32-run AdamW stack. Community reports, not measured here."
+    confidence: REP
+    sources: [moss_kohaku_2026_10]
+  - text: "A large set can lock identity fast and bleed: over 100 images locked the face at 250 steps with heavy bleed onto other people, fixed with a lower rate, regularisation images and DOP on the class 'person'. Two characters in one LoRA came out sharing a face. Community reports, not measured here."
+    confidence: REP
+    sources: [moss_late_2026_11]
+  - text: "Full fine-tunes: one full fine-tune of MOSS collapsed after a few epochs on a small many-concept set; a relayed AdamW full fine-tune (batch 64, betas 0.9/0.99, 9e-6) 'spontaneously combusted' on JSON captions up to 7,000 characters, grad clipping did not save it, and MOSS reads at most about 4k tokens, so overlong captions are the leading suspect; keep fine-tune captions short. Community fine-tunes of Base exist with no settings posted. An SFT-minus-Base LoRA extraction could not fully capture SFT even at rank 512. Muon then AdamW (matching pre-training) was suggested without results. Community reports, not measured here."
+    confidence: REP
+    sources: [moss_ft_2026_11]
 base:
   network_type:
     value: lora
@@ -116,7 +128,7 @@ base:
     sources: [moss_stackB_2026_10, moss_net_2026_10]
   lora_ema:
     value: 0.98
-    why: "The stack-A user runs EMA 0.98 and calls it a big difference; others used 0.99 and one suspected EMA off is better. 0.98 is also the trainer's default."
+    why: "The stack-A user runs EMA 0.98 and calls it a big difference; others used 0.99; one heavy user found a LoRA better without EMA (LoKr 4 better with it) in their own tests. 0.98 is also the trainer's default."
     confidence: DISP
     sources: [moss_nov_2026_11, doc_trainer_3_28]
     race_sides:
@@ -126,8 +138,8 @@ base:
         set:
           lora_ema: {value: 0.99}
       - name: ema-off
-        why: "One user suspected EMA off is better."
-        sources: [moss_nov_2026_11]
+        why: "One user suspected EMA off is better; another found a LoRA better without EMA in their own tests."
+        sources: [moss_nov_2026_11, moss_late_2026_11]
         set:
           lora_ema: {value: 0.0}
   lr_scheduler:
@@ -231,7 +243,7 @@ adjust:
     set:
       holdout_images: {value: 8, why: "Up to a fifth of the set may be held out; eight photos give a steadier held-out curve.", confidence: MEAS, sources: [meas_region_2026_11]}
       region_sweep_every: {value: 4, why: "As for the small set.", confidence: MEAS, sources: [meas_region_2026_11]}
-    note: "80+ images: the cap (4,000 steps) gives under 50 epochs; the best likeness came from 100-200 image sets, but a large set burns early (near burnt at 1,500 steps for about 650 images) and shows no identity at 250 steps."
+    note: "80+ images: one heavy user prefers LoKr 4 over a rank-32 LoRA from about 70 images (race it). The cap (4,000 steps) gives under 50 epochs; the best likeness came from 100-200 image sets, but a large set burns early (near burnt at 1,500 steps for about 650 images) and shows no identity at 250 steps."
   - id: goal_quick
     when: {goal: quick}
     set:
@@ -345,7 +357,12 @@ flaws:
   - symptom: everyone_same_face
     causes:
       - "identity absorbed the class word: with no trigger a 'woman wearing glasses' became that person"
+      - "a large set locking identity fast (over 100 images locked at 250 steps with heavy bleed)"
     fixes:
+      - set: {learning_rate: {op: mul, value: 0.5}, isolation: {value: true}}
+        why: "A lower rate plus regularisation images and DOP on the class 'person' fixed the bleed for one user with over 100 images; DOP needs the trigger in every caption."
+        confidence: REP
+        sources: [moss_late_2026_11]
       - action: "Caption the rest of the image and expect bleed on class prompts; one regular uses the class word as the trigger on purpose, another a unique token without digits. Pick one deliberately."
         why: "Both behaviours were reported."
         confidence: DISP
@@ -502,6 +519,27 @@ sources:
     people: null
     url: https://github.com/bghira/SimpleTuner/blob/main/documentation/quickstart/MOSS_IMAGE.md
     note: "Rank 32, alpha 32, 1e-4; 4,000 steps at 512-px area; validation shift 5, 50 steps, CFG 3; an aggregator entry (min LR 2e-5 to 3e-5, wd 1e-5, 3,000 steps, 40-100+ images, EMA 0.99); one tool's defaults say train on SFT (disputed)."
+  moss_late_2026_11:
+    kind: community
+    where: "AI Toolkit Discord #moss_image"
+    date: "2026-11"
+    people: 3
+    url: null
+    note: "Read after 2026-11-19: rank-32 LoRA best for about 30 images, LoKr 4 for 70-100+; EMA helped LoKr 4 and hurt a LoRA (own tests); over 100 images locked at 250 steps with heavy bleed, fixed by a lower rate, regularisation and DOP; two characters in one LoRA shared a face."
+  moss_kohaku_2026_10:
+    kind: community
+    where: "AI Toolkit Discord #moss_image"
+    date: "2026-10"
+    people: 3
+    url: null
+    note: "KohakuMOSS 'moss' timestep preset (mu -1.09, s 0.95) with rank 32, AdamW 1e-4, cosine: worked ok; batch 2 with accumulation 2 more stable for long runs; AdamW 1e-4 and 5e-5 mangled output for one user."
+  moss_ft_2026_11:
+    kind: community
+    where: "banodoco Discord #moss-image, OneTrainer Discord #training-discussion and AI Toolkit Discord #moss_image"
+    date: "2026-11"
+    people: 5
+    url: null
+    note: "October-November: a full fine-tune collapsed after a few epochs; an AdamW full fine-tune (batch 64, 9e-6) diverged on 7,000-character JSON captions; MOSS context about 4k tokens; SFT-minus-Base extraction short of SFT even at rank 512; Muon plus AdamW suggested."
   moss_community_2026_10:
     kind: community
     where: "Discord training channels of the AI Toolkit, OneTrainer and banodoco servers (SimpleTuner's author and a OneTrainer maintainer among them)"

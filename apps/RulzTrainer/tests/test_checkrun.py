@@ -123,6 +123,8 @@ MESSAGES = {
     "h3_clips_audio": ['f" and {len(clips)} video clips of {clips[0].frames} frames" if clips',
                        '"Clips with sound: %d of %d (they train the sound too; %s)"'],
     "h3_recordings": ['"Sound recordings: %d file%s, %.1f s in all, each a clip of 17n + 5 frames (audio loss only, no "'],
+    "h3_ffn_chunk_rows": ['"ffn_chunk_rows is experimental: the feed-forward of %d main blocks runs %d tokens at a time and "'],
+    "h3_audio_preservation": ['f" | audio keep {sum(self.audio_keep_values) / len(self.audio_keep_values):.4f}"'],
     "run_report": ['"Run report: %s"', '"Run report not written (%s: %s).'],
     "fibo2_edit": ['EDIT_PROBES_NOTE = "Edit training: likeness probes are off; judge the samples"',
                    '"Edit samples: %d pair(s) rendered at every sample point beside the sample prompts (%s)"'],
@@ -266,9 +268,9 @@ def test_job_names_are_unique(tmp_path):
     (out / "check_t1_baseline" / "check_t1_baseline.safetensors").write_bytes(b"x")  # an earlier run's file
     (out / "check_t1_normuon").mkdir()  # a folder whose run saved nothing is free
     manifest = planned(tmp_path, ["baseline", "normuon", "reg_dir"], busy={"check_t1_reg_dir"})
-    assert entry_of(manifest, "baseline")["job"] == "check_t1_baseline_2"
+    assert entry_of(manifest, "baseline")["job"] == "check_t1_baseline_001"
     assert entry_of(manifest, "normuon")["job"] == "check_t1_normuon"
-    assert entry_of(manifest, "reg_dir")["job"] == "check_t1_reg_dir_2"
+    assert entry_of(manifest, "reg_dir")["job"] == "check_t1_reg_dir_001"
     with pytest.raises(ValueError):
         planned(tmp_path, ["baseline"], tag="bad tag!")
     with pytest.raises(ValueError):
@@ -441,6 +443,9 @@ LINES = {
                        "Clips with sound: 2 of 3 (they train the sound too; the others have no sound stream)"],
     "h3_recordings": ["Sound recordings: 3 files, 21.4 s in all, each a clip of 17n + 5 frames (audio loss only, no "
                       "picture)"],
+    "h3_ffn_chunk_rows": ["ffn_chunk_rows is experimental: the feed-forward of 25 main blocks runs 2048 tokens at a time "
+                          "and recomputes each piece in the backward; the 25 block-swapped blocks run it whole"],
+    "h3_audio_preservation": ["step 5/30 loss 0.1312 avg 0.1420 lr 1.00e-04 grad 0.0121 | audio keep 0.0004"],
     "run_report": ["Run report: /out/job/report/job_report.png, /out/job/report/job_report.pdf"],
     "fibo2_edit": ["Edit training: likeness probes are off; judge the samples",
                    "Edit samples: 3 pair(s) rendered at every sample point beside the sample prompts (edit_00.png)"],
@@ -608,8 +613,8 @@ def test_a_feature_that_never_got_to_act_is_not_a_pass(tmp_path):
     assert res["verdict"] == "fail" and any("is not retried" in n for n in res["notes"])
     # an optimizer the scaled OFT rate does not act on
     entry = entry_of(manifest, "oft_scaled_lr")
-    res = checkrun.evaluate(entry, make_job(jobs, entry, lines=["oft_scaled_lr is ignored with keel (it sets its own"]))
-    assert res["verdict"] == "not exercised" and "keel" in res["notes"][0]
+    res = checkrun.evaluate(entry, make_job(jobs, entry, lines=["oft_scaled_lr is ignored with keel5 (it sets its own"]))
+    assert res["verdict"] == "not exercised" and "keel5" in res["notes"][0]
 
 
 def test_probe_checks_read_the_likeness_records(tmp_path):
@@ -757,7 +762,7 @@ def test_the_names_the_webui_runs_or_holds_are_taken(tmp_path):
     assert checkrun.waiting_names(q, job_file) == {"check_t1_normuon", "check_t1_baseline"}
     assert checkrun.waiting_names(q, tmp_path / "none.json") == {"check_t1_normuon"}
     manifest = planned(tmp_path, ["baseline", "normuon"], busy=checkrun.waiting_names(q, job_file))
-    assert [e["job"] for e in manifest["cases"]] == ["check_t1_baseline_2", "check_t1_normuon_2"]
+    assert [e["job"] for e in manifest["cases"]] == ["check_t1_baseline_001", "check_t1_normuon_001"]
     assert len(checkrun.plan(base(tmp_path), [])["tag"]) == 13  # the default tag: date and time to the second
 
 
@@ -824,7 +829,7 @@ def test_list_and_dry_run_queue_nothing(cli, tmp_path, capsys):
     assert checkrun.main(["queue", "--config", str(config), "--dry-run", "--vram", "16", "--reg-dir",
                           str(tmp_path / "reg"), "--tag", "dry"]) == 0
     out = capsys.readouterr().out
-    assert "dry run: nothing is queued" in out and "20 of 36 cases" in out
+    assert "dry run: nothing is queued" in out and "20 of 38 cases" in out
     assert out.count(": job check_dry_") >= 8  # a plan for at least eight cases
     assert "optimizer: \"normuon\"  (was \"adamw\")" in out and "steps: 30  (was 2000)" in out
     assert "block_swap: 12  (was 0)" in out and "h3_image_likeness: SKIPPED" in out

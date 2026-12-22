@@ -2,6 +2,7 @@ import { effectiveKvTypes } from '@shared/kv'
 import { planLoopSplit } from '@shared/loopSplit'
 import type { LoadConfig, ModelEntry } from '@shared/types'
 import { splitArgs } from './process'
+import { explicitConfig, type FillPlan } from '../models/fillSplit'
 import type { EngineOptionsPlan } from './engineOptions'
 import { PROMPT_CACHE_MIN_TOKENS, type CacheGrant } from './promptCache'
 
@@ -25,13 +26,24 @@ export interface ServerArgsInput {
   /** Fast resume: where llama-server keeps long processed prompts on disk, when this load takes part. */
   cacheDisk?: CacheGrant | null
   /** The engine options this load gets (see engineOptionsFor); absent = none, as for rentals. */
-  engineOptions?: Pick<EngineOptionsPlan, 'moeCache' | 'ngramSuffix'>
+  engineOptions?: Pick<EngineOptionsPlan, 'moeCache' | 'ngramSuffix'> & Partial<Pick<EngineOptionsPlan, 'decensor' | 'decensorFile' | 'decensorStrength'>>
+  /** Where the server keeps which experts its GPU cache holds, for a load that gets the cache and remembers it (--moe-cache-file). */
+  moeCacheFile?: string | null
+  /**
+   * "Fill one GPU first": the plan this load follows (planFill, worked out once from one reading of the free memory). Without
+   * it a fill config passes no split at all, like Auto: that is what rentals and a failed reading get.
+   */
+  fillPlan?: FillPlan | null
 }
 
 /** Turns a LoadConfig into llama-server arguments. Unset values are left to llama.cpp (incl. --fit). */
-export function buildServerArgs({ model, config: c, port, alias, adapters = [], gpus, cacheDisk, engineOptions }: ServerArgsInput): string[] {
+export function buildServerArgs({ model, config, port, alias, adapters = [], gpus, cacheDisk, engineOptions, fillPlan, moeCacheFile }: ServerArgsInput): string[] {
+  // A fill plan is passed as the equivalent custom split, so the arguments are exactly what the plan's estimate rated.
+  const c = config.splitMode === 'fill' ? (fillPlan ? explicitConfig(config, fillPlan) : { ...config, splitMode: 'auto' as const }) : config
   const args = [
     '--model', model.path,
+    // A model whose per-layer embedding table ships as a file of its own (Qwen4) fails to load without it.
+    ...(model.ple ? ['--ple', model.ple.path] : []),
     '--host', '127.0.0.1',
     '--port', String(port),
     '--alias', alias,
@@ -50,8 +62,11 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
   if (c.gpuLayers !== 'auto') args.push('--n-gpu-layers', String(c.gpuLayers))
 
   // The cache sizes itself from free memory and keeps the experts in RAM; --cpu-moe / --n-cpu-moe would fight it.
-  if (engineOptions?.moeCache) args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
-  else if (c.cpuMoe === 'all') args.push('--cpu-moe')
+  // A fill plan that holds the whole model needs no cache, and the cache would not keep to the plan or its limit.
+  if (engineOptions?.moeCache && !(config.splitMode === 'fill' && fillPlan?.cacheUnneeded)) {
+    args.push('--moe-cache-fit', '--moe-cache-cpu-share', '0', '--endpoint-moe-cache')
+    if (moeCacheFile) args.push('--moe-cache-file', moeCacheFile)
+  } else if (c.cpuMoe === 'all') args.push('--cpu-moe')
   else if (typeof c.cpuMoe === 'number') args.push('--n-cpu-moe', String(c.cpuMoe))
   const rules = overrideTensorRules(c.overrideTensors)
   if (rules.length) args.push('--override-tensor', rules.join(','))
@@ -90,6 +105,12 @@ export function buildServerArgs({ model, config: c, port, alias, adapters = [], 
     if (kv.draftV !== 'f16') args.push('--spec-draft-type-v', kv.draftV)
   } else if (engineOptions?.ngramSuffix) {
     args.push('--spec-type', 'ngram-suffix')
+  }
+  // The fork's decensor: only from the engine-options plan (so never on a rental), never --decensor-repo or pull.
+  if (engineOptions?.decensor === 'auto') args.push('--decensor', 'auto')
+  else if (engineOptions?.decensor === 'file' && engineOptions.decensorFile) args.push('--decensor', engineOptions.decensorFile)
+  if (engineOptions?.decensor && engineOptions.decensor !== 'off' && engineOptions.decensorStrength !== undefined && engineOptions.decensorStrength !== 1) {
+    args.push('--decensor-strength', String(engineOptions.decensorStrength))
   }
   // Plain --lora (scale 1): --lora-scaled splits on ':' and breaks on Windows paths. Scales are set after loading.
   for (const a of adapters) args.push('--lora', a.path)

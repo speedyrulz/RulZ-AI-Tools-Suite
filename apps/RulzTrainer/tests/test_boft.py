@@ -349,7 +349,7 @@ def test_the_trainers_parameter_lists_mark_the_blocks_for_muon():
     assert groups[0]["params"][0].rz_block_stack is True
 
 
-@pytest.mark.parametrize("name", ["came", "automagic3", "automagic4", "keel", "keel3", "adafactor"])
+@pytest.mark.parametrize("name", ["came", "automagic3", "automagic5", "keel5", "keel3", "adafactor"])
 def test_other_optimizers_step_boft_blocks_like_oft_blocks(name):
     """Their factored second moments run over the last two axes with any leading ones, so [m, n, b, b] is OFT's
     [n, b, b] with one more batch axis; the state shapes show it and a step moves finite weights."""
@@ -360,12 +360,13 @@ def test_other_optimizers_step_boft_blocks_like_oft_blocks(name):
                                                               relative_step=False)
     else:
         from rulztrainer.optimizers.automagic3 import Automagic3
-        from rulztrainer.optimizers.automagic4 import Automagic4
+        from rulztrainer.optimizers.automagic5 import Automagic5
         from rulztrainer.optimizers.came import CAME
-        from rulztrainer.optimizers.keel import Keel, Keel3
+        from rulztrainer.optimizers.keel import Keel5, Keel3
 
-        cls = {"came": CAME, "automagic3": Automagic3, "automagic4": Automagic4, "keel": Keel, "keel3": Keel3}[name]
-        kw = {} if name == "came" else dict(polarity_history=4, fused=False)
+        cls = {"came": CAME, "automagic3": Automagic3, "automagic5": Automagic5, "keel5": Keel5, "keel3": Keel3}[name]
+        kw = ({} if name == "came" else dict(fused=False) if name in ("automagic5", "keel5")
+              else dict(polarity_history=4, fused=False))
         make = lambda ps: cls(ps, lr=1e-3, **kw)  # noqa: E731
     p4 = nn.Parameter(torch.randn(2, 4, 8, 8) * 0.1)
     L.mark_block_stack(p4)
@@ -377,7 +378,9 @@ def test_other_optimizers_step_boft_blocks_like_oft_blocks(name):
     assert torch.isfinite(p4).all() and not torch.equal(p4, before)
     st = opt.state[p4]
     row = st.get("exp_avg_sq_row")
-    if row is not None:
+    if name in ("automagic5", "keel5"):  # ai-toolkit's Automagic 5 factors any tensor as shape[0] rows x the rest
+        assert tuple(row.shape) == (2,) and tuple(st["exp_avg_sq_col"].shape) == (4 * 8 * 8,)
+    elif row is not None:
         assert tuple(row.shape) == (2, 4, 8)
 
 

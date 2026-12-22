@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import type { AutoStop, RemoteModelDef } from '@shared/remote'
+import { NINFER_ARTIFACTS, NINFER_TAG, ninferAssetName, type AutoStop, type RemoteModelDef } from '@shared/remote'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from '@shared/types'
 import type { RemoteLaunch } from '../src/main/engine/serverHandle'
 import type { RentalDirectory, RentalInfo, Secrets } from '../src/main/remote/contract'
@@ -154,6 +154,89 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+})
+
+describe('starting a NInfer model', () => {
+  const Q = NINFER_ARTIFACTS[0]
+  const ndef: RemoteModelDef = { id: 'vast/q4', name: 'Qwen4', source: { kind: 'hf', repo: Q.repo, bucket: false, revision: 'main', file: Q.file, mmproj: '' }, createdAt: 1, engine: 'ninfer' }
+  const nentry = toModelEntry(ndef, getModel)
+  const nharness = (over: Partial<RemoteLauncherDeps> = {}): Harness => {
+    const h = harness({ getDef: (id) => (id === ndef.id ? ndef : undefined), ...over })
+    h.reply.check = { code: 0, stdout: checkOut({ complete: [[Q.file, Q.sizeBytes]] }) }
+    h.launch = { ...h.launch, model: nentry, alias: 'qwen4' }
+    return h
+  }
+
+  it('starts ninfer-serve from the NInfer engine folder with its own arguments, and no memory estimate', async () => {
+    const estimate = vi.fn((): MemoryEstimate | null => ({ gpuBytes: 99 * 2 ** 30 }) as MemoryEstimate)
+    const h = nharness({ estimate })
+    const handle = await createRemoteLauncher(h.deps).start(7, h.launch)
+    await tick(10)
+    expect(h.seen.map((s) => s.kind).slice(0, 2)).toEqual(['check', 'start'])
+    expect(h.seen[0].text).toContain(`'${NINFER_TAG}'`)
+    const start = h.seen[1].text
+    expect(start).toContain(`E="$R/engine/"'${NINFER_TAG}'`)
+    expect(start).toContain(`'${ROOT}/models/q4/${Q.file}'`)
+    expect(start).toContain("'--spec' 'dflash2'")
+    expect(start).toContain("'--model-id' 'qwen4'")
+    expect(start).toContain(`'--port' '${PORT_PLACEHOLDER}'`)
+    expect(start).not.toContain("'--model'")
+    expect(start).toContain('ninfer-serve stopped right after starting.')
+    // A .ninfer file has no GGUF metadata: no estimate, so no warning and an unknown expectation for the watchdog.
+    expect(estimate).not.toHaveBeenCalled()
+    expect(start).toContain("printf '%s' '-1' >\"$D/expect\"")
+    expect(h.notes.some((n) => n.includes('Starting ninfer-serve'))).toBe(true)
+    expect(h.notes.some((n) => n.startsWith('Warning'))).toBe(false)
+    expect(h.tunnels).toHaveLength(1)
+    handle.detachSync()
+  })
+
+  it('checks the weights NInfer puts on the first GPU against its free memory: refused on an attached instance, a warning on an app rental', async () => {
+    // 24000 MiB with 5000 used leaves 18.6 GiB; Qwen4 needs 20.2 GiB of weights + 512 MiB.
+    const attached = nharness()
+    attached.info.value = rental({ origin: 'attached' })
+    attached.reply.check = { code: 0, stdout: checkOut({ complete: [[Q.file, Q.sizeBytes]], used: 5000 }) }
+    await expect(createRemoteLauncher(attached.deps).start(7, attached.launch)).rejects.toThrow(/NInfer needs about 20\.7 GiB of GPU memory for the weights alone and GPU 0 of rulz-llm-ab12 has 18\.6 GiB free/)
+    expect(count(attached, 'start')).toBe(0)
+
+    const app = nharness()
+    app.reply.check = { code: 0, stdout: checkOut({ complete: [[Q.file, Q.sizeBytes]], used: 5000 }) }
+    const handle = await createRemoteLauncher(app.deps).start(7, app.launch)
+    expect(app.notes.filter((n) => n.startsWith('Warning: NInfer needs'))).toHaveLength(1)
+    expect(count(app, 'start')).toBe(1)
+    handle.detachSync()
+  })
+
+  it('needs the NInfer engine on the instance, whatever llama.cpp build the rental has', async () => {
+    const h = nharness()
+    h.reply.check = { code: 0, stdout: checkOut({ engine: false, complete: [[Q.file, Q.sizeBytes]] }) }
+    await expect(createRemoteLauncher(h.deps).start(7, h.launch)).rejects.toThrow(new RegExp(`engine ${NINFER_TAG} is not installed`))
+    expect(count(h, 'start')).toBe(0)
+  })
+
+  it('refuses settings NInfer cannot honour before anything starts', async () => {
+    const h = nharness()
+    await expect(createRemoteLauncher(h.deps).start(7, { ...h.launch, config: { ...DEFAULT_LOAD_CONFIG, cacheTypeK: 'q4_0', cacheTypeV: 'q4_0' } })).rejects.toThrow(/KV cache/)
+    expect(count(h, 'start')).toBe(0)
+  })
+
+  it('says ninfer-serve, not llama-server, when it stops, and never reads its log as llama.cpp\'s', async () => {
+    const h = nharness()
+    const handle = await createRemoteLauncher(h.deps).start(7, h.launch)
+    const exits: Array<{ reason?: string }> = []
+    handle.onExit((e) => exits.push(e))
+    const text = "2026-12-21 10:00:00.000  ERROR  unknown model architecture: 'inkling2_loop'\n"
+    h.logs.push({ stdout: logOut(text, text.length, false) })
+    await tick(1500)
+    expect(exits).toHaveLength(1)
+    expect(exits[0].reason).toMatch(/^ninfer-serve stopped on rulz-llm-ab12\./)
+    expect(exits[0].reason).not.toMatch(/llama\.cpp build/)
+  })
+
+  it('a NInfer server and a llama-server of the same files never share a hash', () => {
+    const files = [{ name: Q.file, size: Q.sizeBytes, sha256: '-', source: '-' }]
+    expect(serverHash(NINFER_TAG, ['a'], files)).not.toBe(serverHash('b12407', ['a'], files))
+  })
 })
 
 describe('starting', () => {
@@ -790,6 +873,56 @@ describe('the engine', () => {
     o.setReply(() => ({ stdout: '@rz ENGINE_OK=b12407\n' }))
     await o.ops.installEngine(7, 'b12407', () => undefined, new AbortController().signal)
     await o.ops.installEngine(7, 'b12407', () => undefined, new AbortController().signal)
+    expect(f).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('NInfer engine through ops', () => {
+  const asset = ninferAssetName()
+  const release = (digest = `sha256:${'d'.repeat(64)}`): typeof fetch =>
+    (async (url: string | URL | Request) => {
+      expect(String(url)).toBe('https://api.github.com/repos/speedyrulz/RulZ-AI-Tools-Suite/releases/tags/ninfer-engine-06013e643f84')
+      return new Response(JSON.stringify({ assets: [{ name: `${asset}.sha256`, digest: `sha256:${'0'.repeat(64)}`, size: 90 }, { name: asset, digest, size: 600_000_000 }] }), { status: 200 })
+    }) as typeof fetch
+
+  it('installs the pinned build from the release of this repository, with its digest, and reports progress', async () => {
+    const o = opsHarness(release())
+    const progress: Array<{ stage: string; bytesDone: number; bytesTotal: number }> = []
+    o.setReply(() => ({ stdout: `@rz ENGINE_OK=${NINFER_TAG}\n` }))
+    const real = o.ssh.run
+    o.ssh.run = async (id, text, opts) => {
+      opts?.onLine?.('@rz STAGE=Downloading NInfer')
+      opts?.onLine?.('@rz PROG=NInfer|300000000|600000000')
+      return real(id, text, opts)
+    }
+    await o.ops.installEngine(7, NINFER_TAG, (p) => progress.push(p), new AbortController().signal)
+    const script = o.runs[0].text
+    expect(script).toContain('d'.repeat(64))
+    expect(script).toContain(`https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases/download/ninfer-engine-06013e643f84/${asset}`)
+    expect(script).toContain('ninfer-serve')
+    expect(script).not.toContain('llama-server')
+    expect(progress[0].stage).toBe('Looking up the NInfer build')
+    expect(progress.some((p) => p.stage === 'Downloading NInfer' && p.bytesDone === 300_000_000 && p.bytesTotal === 600_000_000)).toBe(true)
+    expect(progress[progress.length - 1].stage).toBe('Engine ready')
+  })
+
+  it('says what is wrong when the build is not published or has no digest, and refuses another NInfer commit', async () => {
+    const miss = (async () => new Response('{}', { status: 404 })) as typeof fetch
+    await expect(opsHarness(miss).ops.installEngine(7, NINFER_TAG, () => undefined, new AbortController().signal)).rejects.toThrow(/not published yet/)
+    await expect(opsHarness(release('')).ops.installEngine(7, NINFER_TAG, () => undefined, new AbortController().signal)).rejects.toThrow(/no sha256 digest/)
+    const none = (async () => new Response(JSON.stringify({ assets: [] }), { status: 200 })) as typeof fetch
+    await expect(opsHarness(none).ops.installEngine(7, NINFER_TAG, () => undefined, new AbortController().signal)).rejects.toThrow(/has no package/)
+    const f = vi.fn(release())
+    await expect(opsHarness(f as unknown as typeof fetch).ops.installEngine(7, 'n0123456789ab', () => undefined, new AbortController().signal)).rejects.toThrow(/installs NInfer/)
+    expect(f).not.toHaveBeenCalled()
+  })
+
+  it('looks the release up once', async () => {
+    const f = vi.fn(release())
+    const o = opsHarness(f as unknown as typeof fetch)
+    o.setReply(() => ({ stdout: `@rz ENGINE_OK=${NINFER_TAG}\n` }))
+    await o.ops.installEngine(7, NINFER_TAG, () => undefined, new AbortController().signal)
+    await o.ops.installEngine(7, NINFER_TAG, () => undefined, new AbortController().signal)
     expect(f).toHaveBeenCalledTimes(1)
   })
 })

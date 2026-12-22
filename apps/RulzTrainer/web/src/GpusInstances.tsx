@@ -8,12 +8,15 @@ import { PopMenu } from './ui'
 import type { MenuItem } from './ui'
 import { RUNS_HREF, runHref } from './route'
 import { toast } from './toast'
-import { etaText } from './format'
+import { etaText, wholePercent } from './format'
 import {
-  applyOverrides, chainedPoll, errorText, instanceMenu, markText, newerText, openInstanceWebui, overlayFleet, perHour, releasedRemoved, runIdFor, runLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
+  applyOverrides, chainedPoll, errorText, instanceMenu, leftover, markText, newerText, openInstanceWebui, overlayFleet, perHour, releasedRemoved, removeLabel, runIdFor, runLine, sendLine, settledPending, STARTING_POLL_MS, stateLook, trainerText, webuiGate
 } from './gpusModel'
 import type { FleetTopic, MenuId, RenderAnswer, VastInstance, WebuiLink } from './gpusModel'
 import { sendJson } from './api'
+import type { Send } from './sendModel'
+import { useSends } from './useSends'
+import { SendStripView } from './SendProgress'
 import { DestroyDialog, MarkDialog, RebootDialog, RemoveFleetDialog, RenderDialog, StartDialog, StopDialog, UpdateDialog } from './GpusDialogs'
 import type { DialogProps } from './GpusDialogs'
 import { forgetOverrides, freshInstances, getOverrides, setRender, unmark, useFleetTopic, useInstances, useOverrides, useRender } from './useGpus'
@@ -24,10 +27,11 @@ const MENU_ICON: Record<MenuId, keyof typeof I> = {
 
 type Open = { id: MenuId; inst: VastInstance } | null
 
-export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | null; local: boolean; render: RenderAnswer | null; onPick: (id: MenuId, inst: VastInstance) => void }) {
+export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | null; local: boolean; render: RenderAnswer | null; /** The send going to this instance, from the sends list (its steps). */ send?: Send | null; onPick: (id: MenuId, inst: VastInstance) => void }) {
   const { inst, topic, local } = props
   const look = stateLook(inst)
   const run = runLine(inst, topic)
+  const sending = sendLine(inst.send, props.send)
   const runId = runIdFor(topic, inst.id)
   const rv = props.render?.instances[String(inst.id)] ?? null
   const items: MenuItem[] = instanceMenu(inst, local, rv).map((m) => ({
@@ -65,10 +69,32 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
           <I.Activity className="rz-icon" aria-hidden />
           {runId ? <AppLink href={runHref(runId)} className="gp-run__link" title="Open this run">{run.job}</AppLink> : <AppLink href={RUNS_HREF} className="gp-run__link" title="Open the runs">{run.job}</AppLink>}
           <span className="rz-muted gp-small">{[run.progress, run.eta ? `${etaText(run.eta)} left` : ''].filter(Boolean).join(' · ')}</span>
-          {run.frac != null && <span className="rz-progress gp-run__bar" role="progressbar" aria-label="Progress" aria-valuenow={Math.round(run.frac * 100)}><span className="rz-progress__fill" style={{ width: `${Math.round(run.frac * 100)}%` }} /></span>}
+          {run.frac != null && <span className="rz-progress gp-run__bar" role="progressbar" aria-label="Progress" aria-valuenow={wholePercent(run.frac)}><span className="rz-progress__fill" style={{ width: `${wholePercent(run.frac)}%` }} /></span>}
         </div>
       )}
-      {!run && inst.in_fleet && fl && !inst.stopped && <p className="rz-faint gp-small">No run going.</p>}
+      {sending && (
+        <div className={`gp-send gp-send--${sending.tone}`} role="status" data-testid={`inst-send-${inst.id}`}>
+          <I.Send className="rz-icon" aria-hidden />
+          <div className="gp-send__t">
+            <b>{sending.tone === 'failed' ? sending.headline : `Sending ${sending.job || 'a run'} here`}</b>
+            {sending.tone !== 'failed' && <span>{sending.headline}</span>}
+            {sending.text && <span className="rz-muted gp-small">{sending.text}</span>}
+            {sending.tone === 'going' && (
+              <span className="rz-progress gp-send__bar" role="progressbar" aria-label="Progress of this step" aria-valuenow={sending.frac != null ? Math.round(sending.frac * 100) : undefined} aria-valuemin={0} aria-valuemax={100}>
+                {sending.frac == null ? <span className="rz-progress__fill rz-progress__fill--busy" /> : <span className="rz-progress__fill" style={{ width: `${Math.max(2, Math.round(sending.frac * 100))}%` }} />}
+              </span>
+            )}
+            <span className="rz-faint gp-small">The run starts by itself when the send is through. Every step is listed above.</span>
+          </div>
+        </div>
+      )}
+      {!run && !sending && inst.in_fleet && fl && !inst.stopped && <p className="rz-faint gp-small">No run going.</p>}
+      {leftover(inst) && (
+        <div className="gp-left" data-testid={`inst-left-${inst.id}`}>
+          <span className="rz-muted gp-small">It is not on your vast.ai account any more (destroyed, or the rental ended). It is listed because the Fleet still remembers it. Its runs stay on the Runs page.</span>
+          <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => props.onPick('fleet_remove', inst)}><I.ListX className="rz-icon" aria-hidden />{removeLabel(inst)}</button>
+        </div>
+      )}
       <div className="gp-tags">
         {mark && <span className="rz-badge rz-badge--sm">{inst.mark === 'favorite' ? <I.Sparkles className="rz-icon" aria-hidden /> : <I.EyeOff className="rz-icon" aria-hidden />}{mark}</span>}
         {inst.in_fleet && fl && !fl.accept && <span className="rz-badge rz-badge--sm" title="The Fleet queue does not send runs here">Queue off</span>}
@@ -90,11 +116,19 @@ export function InstanceCard(props: { inst: VastInstance; topic: FleetTopic | nu
   )
 }
 
+/** The send that goes to this instance: the one its own note names, else the one the sends list says is for it. */
+export function sendFor(i: VastInstance, sends: Send[] | undefined): Send | null {
+  if (!sends) return null
+  return (i.send ? sends.find((s) => s.id === i.send?.id) : undefined) ?? sends.find((s) => s.instance === i.id) ?? null
+}
+
 /** The instance cards. `local` is whether this browser is on the PC (the instances answer says it). */
 export function InstancesPanel({ onLocal }: { onLocal?: (local: boolean) => void }) {
   const inst = useInstances(true)
   const topic = useFleetTopic(true)
   const render = useRender(!!inst.data?.instances.some((i) => i.in_fleet))
+  // the sends that are going: the strip above the cards lists their steps, and each card names the step of its own
+  const sends = useSends(true, true)
   const [open, setOpen] = useState<Open>(null)
   const ov = useOverrides()
   const listed = inst.data?.instances
@@ -165,12 +199,14 @@ export function InstancesPanel({ onLocal }: { onLocal?: (local: boolean) => void
   const dp: DialogProps = { inst: open?.inst as VastInstance, onClose: close, onDone: done }
   return (
     <div className="gp-instances">
+      {/* a send that is going: its steps, as on Runs (a send that rents has no card below until the instance exists) */}
+      <SendStripView s={sends} local={local} />
       {a?.error && <p className="gp-note"><I.Warn className="rz-icon" aria-hidden />{`vast.ai could not be read lately: ${a.error}`}</p>}
       {a?.fleet_error && <p className="gp-note"><I.Warn className="rz-icon" aria-hidden />{a.fleet_error}</p>}
       {a?.machines_error && <p className="gp-note"><I.Warn className="rz-icon" aria-hidden />{a.machines_error}</p>}
       {list.length === 0 && <div className="rp-empty">You have no vast.ai instances. Rent one under Rent.</div>}
       <div className="gp-grid">
-        {list.map((i) => <InstanceCard key={i.id} inst={i} topic={topic} local={local} render={render.data} onPick={pick} />)}
+        {list.map((i) => <InstanceCard key={i.id} inst={i} topic={topic} local={local} render={render.data} send={sendFor(i, sends.data?.sends)} onPick={pick} />)}
       </div>
       {open?.id === 'stop' && <StopDialog {...dp} />}
       {open?.id === 'start' && <StartDialog {...dp} />}

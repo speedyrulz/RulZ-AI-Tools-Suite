@@ -56,7 +56,7 @@ export function WildcardListsBody() {
   return (
     <div className="space-y-4">
       <p className="text-xs text-muted">
-        A list holds one entry per line. Write __name__ in a prompt, with the list's name between two underscores on each side, and Studio picks one
+        A list holds one entry per line. Write __name__ in a prompt, with the list's name between two underscores on each side, and RulZ Render picks one
         line for each picture. Lines cannot hold braces or another __name__.
       </p>
       <div className="grid gap-5 md:grid-cols-[220px_1fr]">

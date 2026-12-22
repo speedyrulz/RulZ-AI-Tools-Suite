@@ -1,7 +1,7 @@
 // Extract a LoRA (Merge page, mode "Extract"): "what B changed from A", saved as a LoRA.
 //
-// Computed by an app-owned Python script in WSL with the ComfyUI venv, on the CPU only, as its own process. It needs the
-// app's WSL settings (distro, ComfyUI folder, Python, models folder), not a running ComfyUI server. ComfyUI's own
+// Computed by an app-owned Python script on Windows with the ComfyUI venv, on the CPU only, as its own process. It needs
+// the app's settings (ComfyUI folder, Python, models folder), not a running ComfyUI server. ComfyUI's own
 // "Extract and Save Lora" node is not used: it does a full SVD per layer (55 to 199 s for one large layer on the CPU,
 // measured 2026-12-15) and clips the largest 1% of the factors.
 //
@@ -75,7 +75,7 @@ export interface ExtractKept {
 }
 
 export interface ExtractOutput {
-  /** Final WSL path in <models>/loras/extracted/. */
+  /** Final path in <models>\loras\extracted\ (a Windows path; the field keeps its name from the WSL days). */
   wslPath: string
   /** Name as ComfyUI lists it, e.g. "extracted/my-lora.safetensors". */
   loraName: string

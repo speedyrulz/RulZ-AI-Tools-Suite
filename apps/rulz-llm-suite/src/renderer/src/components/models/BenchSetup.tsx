@@ -1,13 +1,20 @@
 import { Play, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { BENCH_AXIS_NAMES, BENCH_PROMPT_TOKENS, comboCount, type BenchAxisKey } from '@shared/benchmark'
-import type { LoadConfig, ModelEntry } from '@shared/types'
+import { BENCH_AXIS_NAMES, BENCH_KIND_HINTS, BENCH_KIND_NAMES, BENCH_PROMPT_TOKENS, BENCH_TEXT_KINDS, comboCount, type BenchAxisKey } from '@shared/benchmark'
+import { benchBuildLabels } from '@shared/benchmark'
+import type { EngineBuildChoice, LoadConfig, ModelEntry } from '@shared/types'
 import {
   availableAxes,
   AXIS_SPECS,
+  axisChoices,
   baseSummary,
+  benchGpuList,
+  benchHasDraft,
   buildBenchRequest,
   defaultBenchForm,
+  runSizeNote,
+  toggleKind,
+  type AxisContext,
   type AxisForm,
   type BenchForm
 } from '../../lib/bench'
@@ -15,22 +22,28 @@ import { toast } from 'sonner'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import { errorMessage, invoke } from '../../lib/api'
 import { useApp } from '../../stores/app'
+import { useModels } from '../../stores/models'
 import { cn } from '../../lib/format'
 import { activeBenchRun, useBench } from '../../stores/bench'
 import { Button, Field, Input, NumberInput, Select, Switch } from '../ui'
 
 const HINTS: Record<BenchAxisKey, string> = {
   gpuLayers: 'How many layers sit on the GPU.',
-  cpuMoe: 'Keeps expert weights in system RAM; frees VRAM, usually slower.',
+  gpus: 'Which GPUs hold the model. Fill puts whole layers on one card up to its limit, then the rest on the other cards.',
+  cpuMoe: 'Keeps expert weights in system RAM; frees VRAM, usually slower. The automatic GPU cache keeps the most used experts in free VRAM.',
   cacheType: 'Precision of the KV cache. Smaller types save VRAM.',
-  draft: 'Speculative decoding with the model’s draft.',
+  draft: 'Speculative decoding with the model’s draft. It gains most on predictable text, so compare the kinds of text in the results.',
+  ngramSuffix:
+    'Copies passages that repeat earlier text. It helps on the structured text, which repeats itself; conversation and prose show what it does to ordinary writing.',
   contextLength: 'Context size to load with.',
   batchSize: 'Tokens processed per batch.',
-  ubatchSize: 'Tokens processed per micro-batch.'
+  ubatchSize: 'Tokens processed per micro-batch.',
+  engineDir: 'The llama.cpp build the model loads with. Builds that lack a setting you vary are skipped for it.'
 }
 
-function AxisCard({ axisKey, form, onChange }: { axisKey: BenchAxisKey; form: AxisForm; onChange: (f: AxisForm) => void }) {
+function AxisCard({ axisKey, form, ctx, onChange }: { axisKey: BenchAxisKey; form: AxisForm; ctx: AxisContext; onChange: (f: AxisForm) => void }) {
   const spec = AXIS_SPECS[axisKey]
+  const choices = axisChoices(axisKey, ctx)
   return (
     <div className={cn('rounded-lg border p-3', form.vary ? 'border-accent/40 bg-accent-soft/20' : 'border-border bg-panel-2/40')}>
       <div className="flex items-center justify-between gap-3">
@@ -44,8 +57,8 @@ function AxisCard({ axisKey, form, onChange }: { axisKey: BenchAxisKey; form: Ax
       </div>
       {form.vary && (
         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-          {spec.choices.map((c) => (
-            <label key={c.id} className="flex items-center gap-1.5 text-[12.5px]">
+          {choices.map((c) => (
+            <label key={c.id || 'app'} className="flex items-center gap-1.5 text-[12.5px]">
               <input
                 type="checkbox"
                 checked={form.picks.includes(c.id)}
@@ -63,6 +76,15 @@ function AxisCard({ axisKey, form, onChange }: { axisKey: BenchAxisKey; form: Ax
               aria-label={`${BENCH_AXIS_NAMES[axisKey]}: numbers to try`}
             />
           )}
+          {spec.limits && form.picks.some((p) => p.startsWith('fill:')) && (
+            <Input
+              className="h-7.5 w-72 text-xs"
+              value={form.custom}
+              placeholder="Limits in GB for Fill, e.g. 10, 12.5 (empty = automatic)"
+              onChange={(e) => onChange({ ...form, custom: e.target.value })}
+              aria-label="GPUs: limits in GB to try for the Fill choices"
+            />
+          )}
         </div>
       )}
     </div>
@@ -78,6 +100,22 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
   const [base, setBase] = useState<LoadConfig | null>(null)
   const [custom, setCustom] = useState(false)
   const [form, setForm] = useState<BenchForm>(defaultBenchForm)
+  const [builds, setBuilds] = useState<EngineBuildChoice[]>([])
+  const engine = useApp((s) => s.engine)
+  const hardware = useModels((s) => s.hardware)
+  const library = useModels((s) => s.models)
+
+  // The builds the load form's picker offers; the build is only varied when there is a choice.
+  useEffect(() => {
+    let live = true
+    invoke('engine:builds').then(
+      (c) => live && setBuilds(c),
+      () => live && setBuilds([])
+    )
+    return () => {
+      live = false
+    }
+  }, [])
 
   useEffect(() => {
     let live = true
@@ -100,8 +138,15 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
     }
   }, [model.id])
 
-  const available = useMemo(() => availableAxes({ moe: !!model.info?.expertCount, hasDraft: !!model.draft }), [model])
-  const built = useMemo(() => (base ? buildBenchRequest(form, { modelId: model.id, base, available }) : null), [form, base, model.id, available])
+  const gpus = useMemo(() => benchGpuList(engine?.devices, hardware?.gpus), [engine?.devices, hardware?.gpus])
+  const axisCtx = useMemo<AxisContext>(() => ({ gpus, builds }), [gpus, builds])
+  const hasDraft = useMemo(() => benchHasDraft(model, base, library), [model, base, library])
+  const buildCount = builds.filter((b) => b.ok).length
+  const available = useMemo(
+    () => availableAxes({ moe: !!model.info?.expertCount, hasDraft, gpuCount: gpus.length, buildCount }),
+    [model, hasDraft, gpus.length, buildCount]
+  )
+  const built = useMemo(() => (base ? buildBenchRequest(form, { modelId: model.id, base, available, ...axisCtx }) : null), [form, base, model.id, available, axisCtx])
   const count = built ? comboCount(built.request.axes) : 0
   const setAxis = (k: BenchAxisKey, f: AxisForm): void => setForm((cur) => ({ ...cur, axes: { ...cur.axes, [k]: f } }))
   const set = <K extends keyof BenchForm>(k: K, v: BenchForm[K]): void => setForm((cur) => ({ ...cur, [k]: v }))
@@ -111,7 +156,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
       <div>
         <div className="font-[family-name:var(--font-display)] text-[13px] font-semibold">New benchmark</div>
         <div className="mt-0.5 text-xs text-muted">
-          Runs one fixed prompt with every combination of the settings you vary, and shows speed and VRAM for each, so you can pick settings
+          Runs the same prompts with every combination of the settings you vary, and shows speed and VRAM for each, so you can pick settings
           by measurement.
         </div>
       </div>
@@ -120,13 +165,13 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
         <div className="mb-0.5 text-[13px] font-medium">
           Starts from this model’s saved load settings <span className="font-normal text-faint">({custom ? 'custom' : 'app defaults'})</span>
         </div>
-        <div className="text-muted">{base ? baseSummary(base) : 'Reading the settings…'}</div>
+        <div className="text-muted">{base ? baseSummary(base, benchBuildLabels(builds)) : 'Reading the settings…'}</div>
         <div className="mt-0.5 text-faint">Settings you do not vary keep these values.</div>
       </div>
 
       <div className="space-y-2">
         {available.map((k) => (
-          <AxisCard key={k} axisKey={k} form={form.axes[k]} onChange={(f) => setAxis(k, f)} />
+          <AxisCard key={k} axisKey={k} form={form.axes[k]} ctx={axisCtx} onChange={(f) => setAxis(k, f)} />
         ))}
       </div>
 
@@ -155,6 +200,28 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
             <Switch checked={form.skipLikelyOom} onCheckedChange={(v) => set('skipLikelyOom', v)} /> Skip combinations the estimate says won’t fit
           </label>
         </div>
+        <div>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px]">
+            <span>Text to write</span>
+            {BENCH_TEXT_KINDS.map((k) => (
+              <label key={k} className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={form.kinds.includes(k)}
+                  // The last ticked kind stays ticked: a run has to write something.
+                  disabled={form.kinds.length === 1 && form.kinds[0] === k}
+                  onChange={(e) => set('kinds', toggleKind(form.kinds, k, e.target.checked))}
+                />
+                {BENCH_KIND_NAMES[k]} <span className="text-faint">({BENCH_KIND_HINTS[k]})</span>
+              </label>
+            ))}
+          </div>
+          <div className="mt-1 text-[11px] text-faint">
+            Each kind is timed on its own. Its prompt is filled to the prompt length with made-up notes in which no passage repeats, and ends
+            with the start of what to write. Conversation and prose are written at temperature 0.6 with a fixed seed, structured text at
+            temperature 0. Three kinds take about three times as long as one.
+          </div>
+        </div>
         <Field label="Label" hint="Optional, shown in the list of runs">
           <Input className="h-7.5 max-w-80 text-xs" value={form.label} maxLength={80} placeholder="e.g. 5090 layers and cache" onChange={(e) => set('label', e.target.value)} />
         </Field>
@@ -170,7 +237,7 @@ export function BenchSetup({ model }: { model: ModelEntry }) {
 
       <div className="flex items-center gap-3">
         <div className={cn('min-w-0 flex-1 text-[11.5px] tabular-nums', built?.problem ? 'text-danger' : 'text-faint')}>
-          {built?.problem ?? `${count} combination${count === 1 ? '' : 's'}, each ${form.repeats} timed run${form.repeats === 1 ? '' : 's'} after a warm-up`}
+          {built?.problem ?? runSizeNote(count, form.repeats, form.kinds.length)}
         </div>
         <Button
           variant="primary"

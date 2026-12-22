@@ -6,6 +6,7 @@ import { draftStore, type EstimatesState } from './trainData'
 import { itemLabel, type Layout } from './trainModel'
 import type { Draft, Schema, TrainOptions } from './trainTypes'
 import type { Mark } from './draftStore'
+import type { Conflicts } from './conflictsModel'
 
 export interface TrainCtx {
   schema: Schema | null
@@ -24,6 +25,10 @@ export interface TrainCtx {
   resetting: Record<string, true>
   /** The summary panel's VRAM / Time / Disk lines (release 3b); a page that does not fetch them leaves it out. */
   estimates?: EstimatesState
+  /** The settings that cannot be picked now (GET /train/conflicts, for this draft's rev only); a page that does not ask leaves it out: nothing is blocked. */
+  conflicts?: Conflicts | null
+  /** Changes and issues per section (the page counts them once); a page that does not count leaves it out. */
+  counts?: Record<string, { changed: number; issues: number }>
 }
 
 export const Ctx = createContext<TrainCtx | null>(null)
@@ -95,13 +100,13 @@ export function useReset(key: string, retake: () => void): void {
 
 export function Switch({ on, onChange, label, disabled, describedBy }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; describedBy?: string }) {
   return (
-    <button type="button" role="switch" className="rz-switch tf-switch" aria-checked={on} aria-label={label} aria-describedby={describedBy} disabled={disabled} onClick={() => onChange(!on)} />
+    <button type="button" role="switch" className="rz-switch tf-switch" aria-checked={on} aria-label={label} aria-describedby={describedBy} aria-disabled={disabled || undefined} disabled={disabled} onClick={() => onChange(!on)} />
   )
 }
 
 export function TickBox({ on, onChange, label, disabled, describedBy }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean; describedBy?: string }) {
   return (
-    <button type="button" role="checkbox" className="rz-check__box tf-tick" aria-checked={on} aria-label={label} aria-describedby={describedBy} disabled={disabled} onClick={() => onChange(!on)}>
+    <button type="button" role="checkbox" className="rz-check__box tf-tick" aria-checked={on} aria-label={label} aria-describedby={describedBy} aria-disabled={disabled || undefined} disabled={disabled} onClick={() => onChange(!on)}>
       {on && <I.Check className="rz-icon" aria-hidden />}
     </button>
   )

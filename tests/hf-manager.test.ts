@@ -37,7 +37,7 @@ describe('RulZ Huggingface Manager', () => {
     for (const f of ['static/logo-dark.png', 'static/logo-light.png', 'static/icon.png'])
       expect(existsSync(join(appDir, 'rulz_hf_manager', f)), f).toBe(true)
     expect(read('apps/RulZ-Huggingface-Manager/LOGO-NOTICE.md')).toContain('rulz_hf_manager/static/logo-dark.png')
-    expect(read('apps/RulZ-Huggingface-Manager/pyproject.toml')).toContain('rulz_hf_manager = ["static/*"]')
+    expect(read('apps/RulZ-Huggingface-Manager/pyproject.toml')).toContain('rulz_hf_manager = ["static/*", "ui/design/*.json"]')
     const ignore = read('apps/RulZ-Huggingface-Manager/.gitignore')
     for (const p of ['.venv/', '__pycache__/', '.nicegui/']) expect(ignore).toContain(p)
   })

@@ -277,6 +277,7 @@ export class Store {
     if ('warnIdleRentals' in s && typeof s.warnIdleRentals !== 'boolean') delete s.warnIdleRentals
     if ('quickLaunchKey' in s) s.quickLaunchKey = cleanAccelerator(s.quickLaunchKey)
     if ('jobNotifications' in s && typeof s.jobNotifications !== 'boolean') delete s.jobNotifications
+    if ('workflowsPreview' in s && typeof s.workflowsPreview !== 'boolean') delete s.workflowsPreview
     const off = cleanOffList(s.jobNotificationsOff)
     if (off) s.jobNotificationsOff = off
     else delete s.jobNotificationsOff

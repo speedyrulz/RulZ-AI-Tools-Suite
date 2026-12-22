@@ -72,6 +72,23 @@ function nonQuantBytes(report: QuantReport): number {
 }
 
 /**
+ * Layers whose width ComfyUI reads to recognise the model (comfy/model_detection.py). nvfp4 stores two numbers in a byte,
+ * so the stored width is half, and ComfyUI then answers "Could not detect model type" for the whole file:
+ * - label_emb.0.0 and the first block's attn2.to_k of SD / SDXL models (tried with every 2D layer of an SDXL model against
+ *   ComfyUI's own code: these two, alone, break it; the same layer of the later input blocks is left out with them, and
+ *   so is its name in a diffusers-format UNet, down_blocks.N.attentions.N...),
+ * - blocks.0.norm1.linear of CogVideoX.
+ * int8 keeps the width. The same test found no such layer in MOSS-Image, Krea2 and Kandinsky ImageSR models; the other
+ * model types are recognised by layers the engine never quantizes (embedders, in and out layers), as far as read.
+ */
+const WIDTH_LAYERS = /(?:^|\.)(?:label_emb\.0\.0|input_blocks\.\d+\.1\.transformer_blocks\.0\.attn2\.to_k|down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k|blocks\.0\.norm1\.linear)$/
+
+/** The formats a layer may really get: `allowed` without nvfp4 where that would stop ComfyUI from loading the file. */
+export function loadableFormats(name: string, allowed: QuantFormat[]): QuantFormat[] {
+  return allowed.length > 1 && WIDTH_LAYERS.test(name) ? allowed.filter((f) => f !== 'nvfp4') : allowed
+}
+
+/**
  * Checks and normalises a parsed report.json (throws an Error with a plain message when it is not usable). Returns a
  * normalised copy (the input is not changed); unknown fields are kept. Use reportWarnings for the soft problems.
  */
@@ -97,7 +114,7 @@ export function normalizeReport(raw: unknown): QuantReport {
     }
     if (!allowed.length) throw new Error('Invalid report.json: layer "' + src.name + '" allows no known format.')
     const l = { ...src } as Record<string, unknown>
-    l.allowed = allowed
+    l.allowed = loadableFormats(src.name, allowed)
     l.block = typeof l.block === 'string' && l.block ? l.block : 'other'
     l.kind = typeof l.kind === 'string' && l.kind ? l.kind : 'other'
     if (!isNum(l.params)) l.params = 0

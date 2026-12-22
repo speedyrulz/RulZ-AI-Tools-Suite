@@ -56,6 +56,8 @@ export interface VastInstance {
   up: boolean
   stopped: boolean
   on_account: boolean
+  /** not on the account, and the account's list can be believed on that (a whole read made well after it joined the Fleet) */
+  left_account?: boolean
   in_fleet: boolean
   fleet: FleetLine | null
   mark: Mark
@@ -210,6 +212,8 @@ export interface RentPreview {
   can_rent: boolean
   local: boolean
   billing_note: string
+  /** The sentence for a rent that has no run (rulz_boot.LEAVE_TEXT): nothing stops this machine by itself. Absent from an older server. */
+  no_timer_note?: string | null
 }
 
 export interface MachineEntry { machine_id: number; gpu: string; note: string; added: string; app: string; dph: number | null }
@@ -466,6 +470,32 @@ export function runLine(i: VastInstance, topic: FleetTopic | null): RunLine | nu
   return { job: r.job, progress, frac, eta: live?.eta ?? r.eta }
 }
 
+/** What an instance's card says about the send that is going to it: which step it is on, that step's own words and share. */
+export interface SendLine { job: string; headline: string; text: string; frac: number | null; tone: 'going' | 'waiting' | 'failed' }
+
+const SEND_OVER = new Set(['done', 'cancelled'])
+
+/**
+ * `tag` is the instance's own note of its send ({id, job, state}); `send` the same send from the sends list, when it is
+ * there (it holds the steps). null: no send to speak of (none, or it is over). Without the steps the line still names
+ * the job and the state, so the card never says "No run going" while a send is on its way.
+ */
+export function sendLine(tag: { id: string; job: string; state: string } | null | undefined, send: { job: string; state: string; step: string | null; error: string | null; steps: { key: string; label: string; state: string; text: string | null; frac: number | null }[] } | null | undefined): SendLine | null {
+  if (!tag && !send) return null
+  const state = send?.state ?? tag?.state ?? ''
+  if (SEND_OVER.has(state) || state === 'running') return null  // (running: the run line below says how far it is)
+  const job = send?.job || tag?.job || ''
+  if (state === 'failed' || state === 'interrupted') {
+    return { job, headline: state === 'failed' ? 'The send failed' : 'The send was interrupted', text: send?.error ?? '', frac: null, tone: 'failed' }
+  }
+  const steps = (send?.steps ?? []).filter((s) => s.state !== 'skipped')
+  const at = steps.findIndex((s) => s.state === 'going')
+  const cur = at >= 0 ? steps[at] : steps.find((s) => s.key === send?.step) ?? null
+  if (!cur) return { job, headline: state === 'waiting' ? 'Waiting for its turn' : 'Sending', text: '', frac: null, tone: state === 'waiting' ? 'waiting' : 'going' }
+  const n = steps.indexOf(cur) + 1
+  return { job, headline: `Step ${n} of ${steps.length}: ${cur.label || cur.key}`, text: cur.text ?? '', frac: cur.frac != null ? Math.max(0, Math.min(1, cur.frac)) : null, tone: state === 'waiting' ? 'waiting' : 'going' }
+}
+
 export function trainerText(i: VastInstance): string {
   const t = i.fleet?.trainer
   if (!t || (!t.version && !t.commit)) return i.in_fleet ? 'Trainer: not read yet' : 'Not in the Fleet'
@@ -486,6 +516,19 @@ export type MenuId = 'stop' | 'start' | 'reboot' | 'update' | 'favorite' | 'igno
 
 export interface MenuEntry { id: MenuId; label: string; danger?: boolean; disabled: boolean; note?: string; sep?: boolean }
 
+/** A card the Fleet still remembers of an instance that is not on the vast.ai account any more (destroyed, or its
+ *  rental ended): nothing can be done with it but taking it off the list, so the card says so and offers it. Only
+ *  when the server says the account's list can be believed (left_account): with no key, before the first read of the
+ *  account, after a failed one or just after a rental, an instance missing from the list may well be alive. */
+export function leftover(i: VastInstance): boolean {
+  return !i.on_account && !!i.left_account && i.in_fleet && !i.placeholder && i.actions.remove_from_fleet
+}
+
+/** What taking an instance out of the Fleet is called: for a leftover card it is simply taking it off the list. */
+export function removeLabel(i: VastInstance): string {
+  return leftover(i) ? 'Remove from this list' : 'Remove from the Fleet'
+}
+
 /** The card's menu: every action, the ones that cannot be taken greyed with the reason (never silently left out). */
 export function instanceMenu(i: VastInstance, local: boolean, render: RenderView | null): MenuEntry[] {
   const lo = localGate(local)
@@ -500,7 +543,7 @@ export function instanceMenu(i: VastInstance, local: boolean, render: RenderView
     off('render', render?.running ? 'Stop rendering on this PC' : 'Render on this PC', i.in_fleet && !!render, !i.in_fleet ? 'It is not in the Fleet.' : 'Rendering on this PC is not available here.'),
     { id: 'favorite', label: i.mark === 'favorite' ? 'Remove from favorite machines' : 'Favorite this machine', disabled: !i.actions.favorite, note: i.actions.favorite ? undefined : 'Its machine is not known.', sep: true },
     { id: 'ignore', label: i.mark === 'ignored' ? 'Stop ignoring this machine' : 'Ignore this machine', disabled: !i.actions.ignore, note: i.actions.ignore ? undefined : 'Its machine is not known.' },
-    off('fleet_remove', 'Remove from the Fleet', i.actions.remove_from_fleet, 'It is not in the Fleet.', { sep: true }),
+    off('fleet_remove', removeLabel(i), i.actions.remove_from_fleet, 'It is not in the Fleet.', { sep: true }),
     off('destroy', 'Destroy', i.actions.destroy && !localOnly('destroy'), localOnly('destroy') ? LOCAL_REASON : 'It is not on the account.', { danger: true })
   ]
   return out

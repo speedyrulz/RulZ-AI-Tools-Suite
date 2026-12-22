@@ -10,7 +10,7 @@ export const SUITE_REPO = 'speedyrulz/RulZ-AI-Tools-Suite'
 export const CATEGORIES: { name: string; blurb: string }[] = [
   { name: 'Training', blurb: 'Train LoRAs for image, video, music and language models' },
   { name: 'Datasets', blurb: 'Caption and clean up training images' },
-  { name: 'Models', blurb: 'Find, check and share your model files' },
+  { name: 'Models', blurb: 'Find, check, share and shrink your model files' },
   { name: 'Images', blurb: 'Collect, sort, compare and lay out pictures' },
   { name: 'Video', blurb: 'Cut and repair clips' },
   { name: 'LLM', blurb: 'Run local language models and build apps with them' },
@@ -68,6 +68,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'RulzTrainer',
     receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    jobs: { file: 'rulz-jobs.json', module: 'rulztrainer.jobs', python: 'venv\\Scripts\\python.exe', kinds: ['dataset-check', 'train', 'lora-test'] },
     webui: { port: 7870, trayName: 'RulZ AI Trainer' },
     gpuHeavy: true,
     needsTorch: true,
@@ -307,7 +308,8 @@ export const CATALOG: CatalogApp[] = [
     ],
     worksWith: [
       { id: 'rulz-trainer', why: 'Trains the LoRAs that this app lists and links to their runs.' },
-      { id: 'llm-suite', why: 'Stores its models in a folder this app lists.' }
+      { id: 'llm-suite', why: 'Stores its models in a folder this app lists.' },
+      { id: 'quantization-optimizer', why: 'Builds the nvfp4 and int8 mixed models that this app lists.' }
     ],
     highlights: ['Every model folder in one table', 'Duplicates and damaged copies', 'Civitai and HF names', 'LoRA to training run', 'Safe rename, move and delete'],
     keywords: ['models', 'checkpoints', 'safetensors', 'gguf', 'duplicates', 'civitai']
@@ -483,6 +485,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'Rulz Training Captioner',
     receives: { file: 'rulz-receive.json', kinds: ['folder'] },
+    jobs: { file: 'rulz-jobs.json', module: 'captioner.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['caption'] },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -586,6 +589,7 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'RulZ Image Crawler',
+    jobs: { file: 'rulz-jobs.json', module: 'crawler_app.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['crawl'] },
     webui: { port: 8000, trayName: 'RulZ Image Crawler' },
     gpuHeavy: true,
     longJob: true,
@@ -634,6 +638,7 @@ export const CATALOG: CatalogApp[] = [
     ],
     folderName: 'RulZ Image Preparer',
     receives: { file: 'rulz-receive.json', kinds: ['folder', 'pictures'] },
+    jobs: { file: 'rulz-jobs.json', module: 'rulz.jobs', python: '.venv\\Scripts\\python.exe', kinds: ['prepare'] },
     notes: [
       'Setup installs the app’s Python packages (about 250 MB).',
       'Best quality JPEG mode is optional: the first time you pick it, the app offers to install CUDA PyTorch ' +
@@ -777,6 +782,48 @@ export const CATALOG: CatalogApp[] = [
     keywords: ['hf', 'hugging face', 'hub', 'upload', 'repos', 'buckets']
   },
   {
+    id: 'quantization-optimizer',
+    name: 'RulZ Model Quantization Optimizer',
+    tagline: 'Measures which layers of a model can go to nvfp4 and builds the mix',
+    description:
+      'Finds, layer by layer, which parts of a ComfyUI image or video model can go to nvfp4 (smallest and fastest on ' +
+      'RTX 50 cards) and which should stay at int8 or bf16, then builds one mixed .safetensors file that ComfyUI loads ' +
+      'as it is, and checks it against the original with SSIM and LPIPS on your own workflow. Write the job in the ' +
+      'job builder, choose the mix from the measurement and compare the result with the original, all in the app. ' +
+      'Start a measurement, ' +
+      'a dry run with the cost estimate, a verify or a build on this PC or on a rented vast.ai GPU, and follow each ' +
+      'job live: its step, progress, time, cost and log. A vast.ai job destroys its instance when it ends or is ' +
+      'stopped, and the vast.ai page shows every instance on your account.',
+    category: 'Models',
+    repo: SUITE_REPO,
+    path: 'apps/RulZ-Model-Quantization-Optimizer',
+    tagPrefix: 'quantization-optimizer-v',
+    branch: 'app/quantization-optimizer',
+    install: { kind: 'source', setup: [] },
+    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    requirements: [
+      { id: 'python', note: 'Jobs run with the Python of your ComfyUI folder (C:\\ai\\ComfyUI\\venv by default)' },
+      { id: 'nvidia', optional: true, note: 'Local jobs need an NVIDIA card; nvfp4 speed is measured on RTX 50 cards only' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
+    folderName: 'RulZ Model Quantization Optimizer',
+    gpuHeavy: true,
+    longJob: true,
+    notes: [
+      'Needs a Windows ComfyUI install with its own venv (C:\\ai\\ComfyUI by default; another one can be set in Settings). The app installs nothing into it.',
+      'Launch opens the app in its own window. It keeps running in the background while a job runs; Quit (the power button) stops it, and jobs keep running without it.',
+      'It uses the vast.ai, Hugging Face and Civitai keys saved in Settings > Keys; a .env file in the install folder wins over them. The saved Hugging Face and Civitai tokens stay on this PC: a vast.ai run gets only tokens put in .env.',
+      'Local jobs that use the graphics card wait in a queue, one at a time. A large model also needs a lot of RAM: close other memory-heavy programs first.',
+      'Its job list, logs and settings are kept in %LOCALAPPDATA%\\RulZ Model Quantization Optimizer, separate from the program.'
+    ],
+    worksWith: [
+      { id: 'model-merger', why: 'Also quantizes to int8, nvfp4 or a measured mix, with the same engine.' },
+      { id: 'model-library', why: 'Lists the mixed models this app builds next to your other model files.' }
+    ],
+    highlights: ['Per-layer nvfp4 / int8 mix', 'Checked on your own workflow', 'Local or vast.ai jobs', 'Live step, cost and log'],
+    keywords: ['quantize', 'quantization', 'nvfp4', 'int8', 'fp4', 'mixed precision', 'vast', 'mqo']
+  },
+  {
     id: 'comfyui-launcher',
     name: 'RulZ ComfyUI Launcher',
     tagline: 'Starts and manages ComfyUI servers that run inside WSL',
@@ -845,17 +892,18 @@ export const CATALOG: CatalogApp[] = [
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
     worksWith: [
-      { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' }
+      { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' },
+      { id: 'quantization-optimizer', why: 'Runs the same measurement as a tracked job, here or on a rented vast.ai GPU.' }
     ],
     highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
     keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
   },
   {
     id: 'rulz-studio',
-    name: 'RulZ Studio',
+    name: 'RulZ Render',
     tagline: 'Renders pictures and clips on your ComfyUI servers without workflows',
     description:
-      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and Studio queues ' +
+      'Pick a recipe, write a prompt, stack LoRAs and choose how many pictures and on which card, and RulZ Render queues ' +
       'the work over your ComfyUI servers, shows live previews and files every result in a gallery that remembers ' +
       'exactly how it was made. It also edits pictures (image to image, inpaint, upscale), makes video clips, tests ' +
       'LoRAs in labelled grids, and can expand, rewrite or vary a prompt with a model in RulZ LLM Suite. It reads the ' +
@@ -867,30 +915,35 @@ export const CATALOG: CatalogApp[] = [
     branch: 'main',
     install: {
       kind: 'installer',
-      asset: '^RulZ-Studio-Setup-[\\d.]+\\.exe$',
-      uninstallName: 'RulZ Studio',
-      shortcutName: 'RulZ Studio'
+      // Version 0.15.0 renamed the app: its setup file, installed-apps entry and shortcuts say RulZ Render now, while the
+      // program file (launch.target below) and the data folder kept the old name so that updates keep working. The
+      // older setup files stay installable from "Other versions".
+      asset: '^RulZ-(?:Render|Studio)-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ Render',
+      shortcutName: 'RulZ Render',
+      formerNames: ['RulZ Studio']
     },
     launch: { target: 'RulZ Studio.exe' },
     requirements: [
       { id: 'nvidia', optional: true, note: 'The ComfyUI servers it sends work to need a graphics card; the video recipes need an RTX 50 card' }
     ],
-    folderName: 'RulZ Studio',
+    // Only new installs use this folder; an install made before 0.15.0 stays where it is.
+    folderName: 'RulZ Render',
     receives: { file: 'resources\\rulz-receive.json', kinds: ['lora'] },
     notes: [
-      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. Studio never starts or stops a server; use RulZ ComfyUI Launcher for that.',
-      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio. Pictures are kept in the library folder you choose (by default RulZ Studio in your Pictures folder), each with a settings file.',
+      'Needs one or more running ComfyUI servers (version 0.48.0 or newer) with the models of the recipe you pick. RulZ Render never starts or stops a server; use RulZ ComfyUI Launcher for that.',
+      'Settings, the job list and the tests are kept in %APPDATA%\\RulZ Studio (the app was called RulZ Studio up to version 0.14.0). Pictures are kept in the library folder you choose (new libraries are called RulZ Render in your Pictures folder by default; an existing one keeps its name), each with a settings file.',
       'The prompt helper talks to RulZ LLM Suite on this PC (http://127.0.0.1:1234 by default). Start its server and share a model in its Developer tab.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.',
-      'The phone app (RulZ Studio for Android) needs Tailscale on this computer and the phone (same account), and phone access turned on under Settings ▸ Phone access.'
+      'The phone app (RulZ Render for Android) needs Tailscale on this computer and the phone (same account), and phone access turned on under Settings ▸ Phone access.'
     ],
     phoneApp: 'studio-android',
     worksWith: [
-      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that Studio sends its pictures to.' },
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers that RulZ Render sends its pictures to.' },
       { id: 'llm-suite', why: 'Its local server writes the prompts for Expand, Rewrite and Variations.' }
     ],
     highlights: ['Recipes instead of workflows', 'Batches over several servers', 'Edits, video and LoRA test grids', 'Prompt helper'],
-    keywords: ['studio', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
+    keywords: ['studio', 'render', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
   },
   {
     id: 'workflow-to-bucket',
@@ -909,17 +962,19 @@ export const CATALOG: CatalogApp[] = [
     branch: 'app/workflow-to-bucket',
     install: {
       kind: 'source',
-      setup: [{ label: 'Installing the Python environment inside WSL', run: ['setup.bat'] }]
+      setup: [{ label: 'Installing the Python environment', run: ['setup.bat'] }]
     },
     launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
-    requirements: [{ id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }],
+    requirements: [
+      { id: 'python', note: 'Python 3.10 or newer' },
+      { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
+    ],
     folderName: 'RulZ Workflow to Bucket Helper',
     notes: [
-      'Needs Windows 10 or 11 with WSL 2. The app runs inside your default WSL distro, next to ComfyUI, with its own python3 (on Ubuntu: sudo apt install python3-venv). The launcher does not install WSL.',
-      'Setup creates a Python environment in ~/.venvs/comfy-wf2bucket inside WSL and installs FastAPI and huggingface_hub.',
+      'Runs on Windows. Setup creates a Python environment in the app folder (.venv) and installs FastAPI and huggingface_hub (about 60 MB).',
       'Launch opens a console window that runs the app and opens http://localhost:7865 in your browser. Close the window to stop it.',
-      'It uses the Hugging Face login of hf auth login inside WSL, or a token you paste into the page, which stays in your browser.',
-      'Your ComfyUI folder (~/ComfyUI in WSL by default) is only read, never changed. Buckets it builds are public.'
+      'It uses the Hugging Face login of hf auth login on Windows, or a token you paste into the page, which stays in your browser.',
+      'Your ComfyUI folder (C:\\ai\\ComfyUI by default) is only read, never changed. Find on the page also lists the ComfyUI folders of the RulZ ComfyUI Launcher, inside WSL. Buckets it builds are public.'
     ],
     worksWith: [
       { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers whose workflows you pack into a bucket here.' },

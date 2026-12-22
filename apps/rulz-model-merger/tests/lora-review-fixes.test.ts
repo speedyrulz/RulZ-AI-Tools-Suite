@@ -1,16 +1,15 @@
 // Review fixes of the one-LoRA shrink and rank table: component balancing, the stacked-rank limit, Re-run of a one-LoRA
 // shrink, stopping a table before a merge starts, cancelling at once, request ids, and weights in the check.
 import { resolve } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { layerEnergyAtRanks, shrinkLayer, svdSmall } from '../src/main/loras/linalg'
 import { checkLoraMerge, computeRankTable, describeMergeInput } from '../src/main/loras/merge'
 import { LoraMergeService, type WorkerHandle } from '../src/main/loras/service'
 import type { LoraWorkerMessage, RankTableWorkerMessage } from '../src/main/loras/workerTypes'
 import type { SafetensorsHeader } from '../src/main/models/safetensors'
-import type { WslRunner } from '../src/main/server/wsl'
 import { buildInspectRequest } from '../src/renderer/src/lib/loraMerge'
 import { MAX_SHRINK_STACKED_RANK, type LoraRankTable } from '../src/shared/loraMerge'
-import { DEFAULT_SETTINGS } from '../src/shared/types'
+import { makeLoraEnv } from './lora-env'
 
 vi.setConfig({ testTimeout: 30000 })
 const toast = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), success: vi.fn() }))
@@ -211,8 +210,8 @@ describe('stores', () => {
 
 // ---- service: 4, 5 ----
 
-const MODELS = '/home/jeff/ComfyUI/models'
-const STAGING = '/home/jeff/.rulz/comfy/lora-merge'
+const env = makeLoraEnv()
+afterAll(() => env.cleanup())
 
 function loraHeader(): SafetensorsHeader {
   return {
@@ -237,20 +236,9 @@ function setupService(opts: { gateHeaders?: Promise<void>; failHeaders?: boolean
     tableMessage: (_m: RankTableWorkerMessage): void => undefined,
     progress: [] as Array<{ id: string; done: number; total: number }>
   }
-  const wsl: WslRunner = {
-    run: async (_d, script) => {
-      if (script.includes('RULZ_STAGING')) return { code: 0, stdout: `RULZ_STAGING=${STAGING}\n`, stderr: '' }
-      return { code: 0, stdout: `${MODELS}\n`, stderr: '' }
-    },
-    spawn: () => {
-      throw new Error('no spawn')
-    }
-  }
   const svc = new LoraMergeService({
-    wsl,
-    settings: () => DEFAULT_SETTINGS.ownServer,
+    settings: env.settings,
     appVersion: '9.9.9',
-    toUnc: (_d, p) => `UNC:${p}`,
     progressMs: 0,
     newId: () => 'job1',
     readHeader: async () => {

@@ -45,6 +45,9 @@ Steps
    streams weights between RAM and VRAM, so its step time includes transfer time.
 5. Shards are written to ``<out_dir>/calibration/``: ``shards/NNNN.pt`` (``{"name", "x", "bucket"}``,
    x is ``[rows, in_features]`` bf16) and ``meta.json``.
+6. With ``measure.sensitivity`` on, the model-output test (:mod:`mqo.sensitivity`) runs last, models
+   still loaded, capture hooks removed, ``meta.json`` rewritten with the baseline first. It writes
+   ``calibration/sensitivity.json``; any failure is a note and never loses the calibration.
 """
 
 from __future__ import annotations
@@ -232,12 +235,15 @@ class WorkflowRunner:
         if not valid:
             raise RuntimeError(rejection_message(error, node_errors, comfy_env.state().get("custom_nodes", False)))
         self._last_prompt = prompt
-        self.executor.execute(prompt, pid, {}, outputs)
-        if not self.executor.success:
-            msgs = [d for (e, d) in self.executor.status_messages if e == "execution_error"]
+        self._last_pid = pid
+        res = self.executor.execute(prompt, pid, {}, outputs)
+        # ComfyUI since 2026-12 returns a PromptRun holding the result; older ones keep it on the executor
+        state = res if hasattr(res, "success") else self.executor
+        if not state.success:
+            msgs = [d for (e, d) in state.status_messages if e == "execution_error"]
             detail = msgs[-1] if msgs else "unknown error"
             raise RuntimeError(f"workflow failed: {detail}")
-        return getattr(self.executor, "history_result", {}).get("outputs", {})
+        return (getattr(state, "history_result", None) or {}).get("outputs", {})
 
     def reset(self) -> None:
         self.executor.reset()
@@ -271,18 +277,34 @@ class WorkflowRunner:
                 if c not in down:
                     down.add(c)
                     stack.append(c)
+        # ComfyUI since 2026-12 binds cache keys per prompt through a context variable that is only
+        # set inside the executor's own event loop; bind it to the last prompt while dropping entries
+        # (the binding stays readable until the next prompt binds). Older ComfyUI has no such variable.
+        token = var = None
+        try:
+            from comfy_execution.utils import current_prompt_id as var
+
+            token = var.set(getattr(self, "_last_pid", None))
+        except Exception:
+            var = None
         dropped = 0
-        for cache in self.executor.caches.all:
-            keys = getattr(cache, "cache_key_set", None)
-            if keys is None or not getattr(cache, "initialized", False):
-                continue
-            for nid in down:
-                try:
-                    key = keys.get_data_key(nid)
-                except Exception:
+        try:
+            for cache in self.executor.caches.all:
+                if not getattr(cache, "initialized", False):
                     continue
-                if cache.cache.pop(key, None) is not None:
-                    dropped += 1
+                keys = getattr(cache, "cache_key_set", None)
+                if keys is None:
+                    continue
+                for nid in down:
+                    try:
+                        key = keys.get_data_key(nid)
+                    except Exception:
+                        continue
+                    if cache.cache.pop(key, None) is not None:
+                        dropped += 1
+        finally:
+            if var is not None and token is not None:
+                var.reset(token)
         return dropped
 
 
@@ -816,9 +838,17 @@ def _vram_after(col, model, device, ok: bool) -> None:
 
 
 class Probe:
-    """Wraps ``BaseModel.apply_model`` so a :class:`Collector` sees every model evaluation."""
+    """Wraps ``BaseModel.apply_model`` so a :class:`Collector` sees every model evaluation.
+
+    With no active collector, ``sensitivity`` (a :class:`mqo.sensitivity.SensitivityTest`) may be
+    set: its ``before`` runs ahead of the normal call (it arms the hook that reads the raw
+    ``diffusion_model`` output of a call it will measure), its ``after`` runs after it with the
+    model, the inputs, the output and the unwrapped ``apply_model``. The normal output is always
+    what is returned.
+    """
 
     active: Collector | None = None
+    sensitivity = None
     _orig = None
 
     @classmethod
@@ -833,7 +863,18 @@ class Probe:
         def apply_model(self, x, t, *args, **kwargs):
             col = Probe.active
             if col is None:
-                return orig(self, x, t, *args, **kwargs)
+                sens = Probe.sensitivity
+                if sens is None:
+                    return orig(self, x, t, *args, **kwargs)
+                ticket = sens.before(self, x, t, args, kwargs)
+                try:
+                    out = orig(self, x, t, *args, **kwargs)
+                finally:
+                    if ticket is not None:
+                        ticket.disarm()
+                if ticket is not None:
+                    sens.after(self, orig, x, t, args, kwargs, out, ticket)
+                return out
             dm = getattr(self, "diffusion_model", None)
             if isinstance(dm, torch.nn.Module):
                 col.maybe_attach(dm)
@@ -873,6 +914,7 @@ class Probe:
         mb.BaseModel.apply_model = cls._orig
         cls._orig = None
         cls.active = None
+        cls.sensitivity = None
 
 
 # --- the calibration run -----------------------------------------------------------------------
@@ -893,10 +935,16 @@ def run_calibration(job: dict, job_dir, files: dict, out_dir, layers: list[dict]
     prompts = list(cal.get("prompts") or ["a photo"])
     seeds = list(cal.get("seeds") or [1])
     steps = int(cal.get("steps") or 8)
+    from . import sensitivity
+
+    sens_cfg = sensitivity.validate_config(job)  # ValueError before any model loads
     workflow = read_json(Path(job_dir) / job["workflow"])
     out_dir = Path(out_dir)
     cal_dir = out_dir / "calibration"
     cal_dir.mkdir(parents=True, exist_ok=True)
+    stale = cal_dir / sensitivity.FILE_NAME
+    if stale.exists():
+        stale.unlink()  # measure must never merge an earlier run's model-output test
 
     comfy_env.ensure(init_nodes=True)
     register_job_files(files)
@@ -980,6 +1028,31 @@ def run_calibration(job: dict, job_dir, files: dict, out_dir, layers: list[dict]
                 notes.append(msg)
                 print(f"[mqo] warning: {msg}", file=sys.stderr, flush=True)
         off_bytes, model_bytes = collector.baseline_offload() if baseline is not None else (None, None)
+        if sens_cfg is not None and runs and not refused:
+            # The test is long: the baseline from the timing run goes to disk before it starts.
+            write_json(cal_dir / "meta.json", build_meta(baseline, off_bytes, model_bytes))
+            for h in collector.handles:  # layer stats are final; no capture hooks during the test
+                h.remove()
+            collector.handles.clear()
+            collector.hooks_enabled = False
+            Probe.active = None
+            print(f"[mqo] model-output test: {sens_cfg['granularity']} targets, formats {sens_cfg['formats']}, "
+                  f"{sens_cfg['steps']} step(s) x {sens_cfg['runs']} run(s)", flush=True)
+            try:
+                specs = []
+                for i in range(sens_cfg["runs"]):
+                    prompt, seed = prompts[i % len(prompts)], seeds[i % len(seeds)]
+                    wf, info = patch_workflow(workflow, prompt=prompt, seed=seed, steps=steps,
+                                              model_name=Path(files["model"]).name, model_node=job.get("model_node"))
+                    specs.append({"workflow": wf, "model_node": info["model_node"], "seed": seed, "prompt": prompt})
+                matched = [l for l in layers if l["name"] in layer_meta]
+                sensitivity.run_in_calibration(sens_cfg, runner, specs, files["model"], matched, cal_dir, steps)
+            except Exception as e:
+                msg = (f"model-output test failed: {type(e).__name__}: {str(e)[:500]}; "
+                       "the report has no model scores")
+                notes.append(msg)
+                print(f"[mqo] warning: {msg}", file=sys.stderr, flush=True)
+            gc.collect()
     finally:
         # Never strict here: a model left over must not throw the finished calibration away before
         # meta.json is written, and measure reads one layer at a time. It is recorded as a note;

@@ -177,7 +177,7 @@ describe('scheduler: input uploads', () => {
     inputs.drop(mask)
     await h!.scheduler.start()
     await waitState(a, 'failed')
-    expect(h!.job(a).error).toBe("The picture to edit is gone from Studio's input folder")
+    expect(h!.job(a).error).toBe("The picture to edit is gone from RulZ Render's input folder")
     expect(h!.fakes[0].log.queued).toEqual([])
   })
 
@@ -220,7 +220,7 @@ describe('scheduler: input uploads', () => {
     f.uploadGate = undefined
     open()
     // rolled back and decided again at once: now a cold load, which does not fit
-    await waitFor(() => /needs 28\.0 GiB free WSL RAM, has 5\.0/.test(h!.job(b).waitReason ?? ''), 4000, 'cold RAM wait')
+    await waitFor(() => /needs 28\.0 GiB free RAM, has 5\.0/.test(h!.job(b).waitReason ?? ''), 4000, 'cold RAM wait')
     expect(state(b)).toBe('waiting')
     expect(h!.job(b).promptId).toBeUndefined()
     expect(f.log.uploads.length).toBe(1) // the picture went through, then the change was seen before the mask
@@ -345,14 +345,14 @@ describe('scheduler: submit checks, tags and source', () => {
   it('refuses a ref that is not in the store, a missing picture or mask, and a store that is not there', async () => {
     const { image, mask } = await setup({ servers: [{ name: 'fast' }] })
     const unknown = `input:${'c'.repeat(64)}`
-    expect(() => h!.submit({ settings: edit(unknown, mask) })).toThrow("The picture to edit is gone from Studio's input folder")
+    expect(() => h!.submit({ settings: edit(unknown, mask) })).toThrow("The picture to edit is gone from RulZ Render's input folder")
     expect(() => h!.submit({ settings: edit('' as InputRef, mask) })).toThrow('Pick a picture to edit first')
     expect(() => h!.submit({ settings: makeSettings({ recipeId: 'test-edit', values: { prompt: 'p', seed: 1, image } }) })).toThrow(
       'Paint a mask first'
     )
     expect(() =>
       h!.scheduler.submitJobs({ jobs: [{ settings: makeSettings() }, { settings: edit(image, unknown) }], gpu: 'both' })
-    ).toThrow(/gone from Studio's input folder/)
+    ).toThrow(/gone from RulZ Render's input folder/)
     expect(h!.scheduler.list()).toEqual([]) // nothing queued by the refusals
     h!.close()
     h = createHarness({ servers: [{ name: 'fast' }] }) // no input store

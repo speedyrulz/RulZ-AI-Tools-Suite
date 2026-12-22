@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import * as I from './icons'
 import { useKept } from './kept'
+import { FoldCard } from './FoldCard'
 import { Viewer, ViewerItem } from './Viewer'
 import { RemoteImg } from './RemoteFile'
 import { groupInt, whenText } from './format'
@@ -8,14 +9,21 @@ import { pictureClarityText } from './clarityModel'
 import type { PictureImage, PictureStep, Pictures } from './runTypes'
 import type { Loaded } from './useRuns'
 
-const COLS_KEY = 'rulz.samplecols'
+/** The picture size of this tab, kept per browser: the least width of one picture in px (the row fills with as many as fit). */
+export const SIZE_KEY = 'rulz.picsize'
+export const SIZE_MIN = 100
+export const SIZE_MAX = 640
+export const SIZE_STEP = 20
+export const SIZE_DEFAULT = 280
 
-function readCols(): number {
+export function readSize(store?: { getItem(k: string): string | null } | null): number {
   try {
-    const v = Number(localStorage.getItem(COLS_KEY))
-    return v >= 2 && v <= 8 ? v : 4
+    const s = store ?? (typeof localStorage === 'undefined' ? null : localStorage)
+    const raw = s?.getItem(SIZE_KEY)
+    const v = raw == null || raw === '' ? NaN : Number(raw)
+    return Number.isFinite(v) ? Math.max(SIZE_MIN, Math.min(SIZE_MAX, Math.round(v / SIZE_STEP) * SIZE_STEP)) : SIZE_DEFAULT
   } catch {
-    return 4
+    return SIZE_DEFAULT
   }
 }
 
@@ -43,7 +51,7 @@ export function groupByRacer(images: PictureImage[]): { name: string; images: { 
   return [...groups.entries()].map(([name, list]) => ({ name, images: list }))
 }
 
-function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: PictureStep[]; empty: string; cols: number; /** The run, so the step looked at comes back with the page. */ run?: string }) {
+function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: PictureStep[]; empty: string; size: number; /** The run, so the step looked at comes back with the page. */ run?: string }) {
   const { steps, kind } = props
   const kk = `run:${props.run ?? ''}:pictures:${kind}`
   const [follow, setFollow] = useKept(`${kk}:follow`, true)
@@ -68,9 +76,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
   const groups = groupByRacer(cur?.images ?? [])
   const raced = groups.length > 1 || (groups[0]?.name ?? '') !== ''
   return (
-    <section className="rp-card pv-gal" aria-label={props.title}>
-      <div className="rp-card__h">
-        <h2>{props.title}</h2>
+    <FoldCard fold={`pictures:${kind}`} title={props.title} className="pv-gal" head={<>
         {cur && <span className="rz-muted rp-small">{cur.summary}</span>}
         <span className="grow" />
         {steps.length > 0 && (
@@ -83,7 +89,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
             <button type="button" className="rz-chip" aria-pressed={follow && idx === newest} title="Show the newest step and follow new ones" onClick={() => { setFollow(true); setPick(null) }}>Newest</button>
           </div>
         )}
-      </div>
+      </>}>
       {steps.length > 1 && (
         <input className="pv-slider" type="range" min={0} max={newest} value={idx} aria-label={`${props.title}: step slider`} onChange={(e) => go(Number(e.target.value))} />
       )}
@@ -94,10 +100,10 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
           {groups.map((g) => (
             <div key={g.name} className="pv-col">
               {raced && <div className="rp-grplabel">{g.name || 'winner'}</div>}
-              <div className="pv-grid" style={{ ['--pv-cols' as string]: raced ? 2 : props.cols }}>
+              <div className="pv-grid" style={{ ['--pv-size' as string]: `${props.size}px` }}>
                 {g.images.map(({ image, n }) => (
                   <figure key={image.url} className="pv-fig">
-                    <button type="button" className="rp-pic" aria-label={`${label(image, n, kind)}, step ${cur.step}`} onClick={() => setAt(n)}>
+                    <button type="button" className="rp-pic" aria-label={`${label(image, n, kind)}${image.media === 'video' || image.media === 'clip' ? ` (${image.media})` : ''}, step ${cur.step}`} onClick={() => setAt(n)}>
                       <RemoteImg url={image.poster ?? image.url} />
                       {(image.media === 'video' || image.media === 'clip') && <span className="rp-pic__cap">{image.media}</span>}
                     </button>
@@ -114,12 +120,12 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
         </div>
       )}
       {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
-    </section>
+    </FoldCard>
   )
 }
 
 export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: Loaded<Pictures>; state: string; sampleEvery: number | null; id?: string }) {
-  const [cols, setCols] = useState(readCols)
+  const [size, setSize] = useState(() => readSize())
   const [at, setAt] = useState<number | null>(null)
   const d = pictures.data
   const newest = d?.newest ?? []
@@ -128,10 +134,10 @@ export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: L
   if (!pictures.loaded) return <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Loading the pictures.</span></div>
   if (pictures.error && !d) return <div className="rp-empty rp-empty--page"><I.Error className="rz-icon" aria-hidden /><span>The pictures could not be read: {pictures.error}</span></div>
   if (!d || d.source === 'none') return <div className="rp-empty rp-empty--page"><I.Image className="rz-icon" aria-hidden /><span>This run kept no pictures.</span></div>
-  const setColsKept = (n: number) => {
-    setCols(n)
+  const setSizeKept = (n: number) => {
+    setSize(n)
     try {
-      localStorage.setItem(COLS_KEY, String(n))
+      localStorage.setItem(SIZE_KEY, String(n))
     } catch {
       /* blocked storage */
     }
@@ -139,21 +145,19 @@ export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: L
   return (
     <div className="pv">
       {d.source === 'kept' && <p className="rz-muted rp-small pv-note"><I.Info className="rz-icon" aria-hidden /> The run's folder is gone: these are the probe pictures kept with its record. Samples were not kept.</p>}
-      <Gallery run={id} title="Probe pictures" kind="probe" steps={d.probes} cols={cols} empty="Probe pictures appear after the first likeness probe." />
-      <Gallery run={id} title="Sample pictures" kind="sample" steps={d.samples} cols={cols} empty={sampleEvery ? `Samples appear every ${groupInt(sampleEvery)} steps.` : 'Samples appear every "Sample every" steps.'} />
+      <div className="pv-bar">
+        <label className="pv-size rp-small" title="How large the pictures of this tab are drawn. A picture is always shown whole. Kept for this browser.">
+          <span className="rz-faint">Picture size</span>
+          <I.Image className="rz-icon pv-size__s" aria-hidden />
+          <input type="range" min={SIZE_MIN} max={SIZE_MAX} step={SIZE_STEP} value={size} aria-label="Picture size" aria-valuetext={`${size} pixels wide at least`} onChange={(e) => setSizeKept(Number(e.target.value))} />
+          <I.Image className="rz-icon pv-size__l" aria-hidden />
+        </label>
+      </div>
+      <Gallery run={id} title="Probe pictures" kind="probe" steps={d.probes} size={size} empty="Probe pictures appear after the first likeness probe." />
+      <Gallery run={id} title="Sample pictures" kind="sample" steps={d.samples} size={size} empty={sampleEvery ? `Samples appear every ${groupInt(sampleEvery)} steps.` : 'Samples appear every "Sample every" steps.'} />
       {newest.length > 0 && (
-        <section className="rp-card pv-gal" aria-label="Newest sample files">
-          <div className="rp-card__h">
-            <h2>Newest sample files</h2>
-            <span className="rz-muted rp-small">{newest.length} newest, newest first</span>
-            <span className="grow" />
-            <label className="pv-cols rp-small">Pictures per row
-              <select className="rz-select pv-colsel" value={cols} onChange={(e) => setColsKept(Number(e.target.value))}>
-                {[2, 3, 4, 5, 6, 8].map((n) => <option key={n} value={n}>{n}</option>)}
-              </select>
-            </label>
-          </div>
-          <div className="pv-grid" style={{ ['--pv-cols' as string]: cols }}>
+        <FoldCard fold="pictures:newest-files" title="Newest sample files" className="pv-gal" head={<span className="rz-muted rp-small">{newest.length} newest, newest first</span>}>
+          <div className="pv-grid" style={{ ['--pv-size' as string]: `${size}px` }}>
             {newest.map((n, i) => (
               <figure key={n.url} className="pv-fig">
                 <button type="button" className="rp-pic" aria-label={n.name} onClick={() => setAt(i)}>
@@ -165,7 +169,7 @@ export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: L
             ))}
           </div>
           {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
-        </section>
+        </FoldCard>
       )}
     </div>
   )

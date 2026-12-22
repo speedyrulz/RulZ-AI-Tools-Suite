@@ -231,7 +231,7 @@ describe('vast run text', () => {
 
   it('names each rental stage', () => {
     expect(measureStageText(job('rent'))).toBe('Renting a GPU')
-    expect(measureStageText(job('upload'))).toBe('Uploading')
+    expect(measureStageText(job('upload'))).toBe('Starting the machine and uploading files')
     expect(measureStageText(job('calibrate'))).toBe('Calibrating')
     expect(measureStageText(job('measure'))).toBe('Measuring')
     expect(measureStageText(job('build'))).toBe('Building')
@@ -261,6 +261,10 @@ describe('vast run text', () => {
     expect(rentalEndNotice(rental(), true)?.text).toBe('Not confirmed destroyed: check the vast.ai console for mqo-measure-a')
     expect(rentalEndNotice(rental(), true)?.tone).toBe('danger')
     expect(rentalEndNotice(rental(), false)).toBeNull()
+    // Closed by the owner after a look at the console: no warning, unless the machine turns up again (destroyed false).
+    const closed = 'Rental closed by you: you checked the vast.ai console yourself on 2026-12-21.'
+    expect(rentalEndNotice(rental({ destroyed: null }), true, closed)).toBeNull()
+    expect(rentalEndNotice(rental({ destroyed: false }), true, closed)?.tone).toBe('danger')
     expect(rentalEndNotice(rental({ destroyed: null, instanceId: null, label: null }), true)).toBeNull()
     // destroyed false is a warning even with no instance and no label (app start could not list earlier rentals).
     expect(rentalEndNotice(rental({ destroyed: false, instanceId: null, label: null }), true)?.tone).toBe('danger')

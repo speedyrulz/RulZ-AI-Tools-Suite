@@ -53,7 +53,7 @@ from .atomic import save_safetensors
 log = logging.getLogger("rulztrainer")
 
 BYTES_PER_PARAM = {"adafactor": 10, "adamw8bit": 12, "adamw": 18, "automagic3": 18,  # fp32 w + grad + state + bf16
-                   "automagic4": 12, "keel": 12, "keel_fb": 12,  # 1 byte of sign history per weight; row slabs
+                   "automagic5": 18, "keel5": 18, "keel5_fb": 18,  # 1 byte of recent moves; whole-tensor fp32 transients
                    "keel3": 18, "keel3_fb": 18,  # Keel on Automagic 3: its step, whole-tensor transients, as automagic3's
                    "muon": 14,  # one fp32 momentum; Newton-Schulz works on a bounded batch at a time
                    "normuon": 14}  # muon plus one fp32 number per row (a rounding error next to the momentum)
@@ -233,8 +233,7 @@ class FineTuner:
             inner = _inner(model, name)
             if isinstance(inner, Q.QuantLinear):
                 qw = inner.qw
-                base = Q.QuantWeight(qw.fmt, qw.qdata.to("cpu"), qw.scale.to("cpu"),
-                                     None if qw.scale2 is None else qw.scale2.to("cpu"), qw.orig_shape, qw.group)
+                base = qw.to("cpu")  # (an nvfp4 stabilizer's factors with it: they are part of the weight)
                 flags = {k: getattr(inner, k) for k in ("int8_matmul", "int8_backward", "nvfp4_matmul",
                                                         "nvfp4_backward")}
                 shape, fmt, cdt = tuple(qw.orig_shape), qw.fmt, inner.compute_dtype
@@ -267,10 +266,7 @@ class FineTuner:
         dev = device or self.device
         if slot.fmt == "bf16":
             return slot.base.to(dev, dtype, copy=True)
-        qw = slot.base
-        qw = Q.QuantWeight(qw.fmt, qw.qdata.to(dev), qw.scale.to(dev), None if qw.scale2 is None else
-                           qw.scale2.to(dev), qw.orig_shape, qw.group)
-        return qw.dequantize(torch.float32).to(dtype)
+        return slot.base.to(dev).dequantize(torch.float32).to(dtype)
 
     def delta_of(self, slot: Slot, device=None) -> torch.Tensor:
         """The slot's update as fp32 on `device` (the live window's weights against its base while it trains)."""
@@ -344,11 +340,7 @@ class FineTuner:
 
     def _to_device(self, slot: Slot):
         """The slot's original weight on the device in its own format (bf16, or the quantized data and scales)."""
-        if slot.fmt == "bf16":
-            return slot.base.to(self.device)
-        qw = slot.base
-        return Q.QuantWeight(qw.fmt, qw.qdata.to(self.device), qw.scale.to(self.device),
-                             None if qw.scale2 is None else qw.scale2.to(self.device), qw.orig_shape, qw.group)
+        return slot.base.to(self.device)  # (a tensor's .to, or QuantWeight.to)
 
     @torch.no_grad()
     def pull_to_base(self, rate: float) -> None:

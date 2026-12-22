@@ -128,8 +128,8 @@ def test_availability_kinds():
     assert avail["block_swap"]["sdxl"]["reason"] == capabilities.reason("sdxl", "block_swap")
     assert avail["max_token_length"]["ltx2"]["kind"] == "ignored"
     kg = avail["keel_face_gain"]["sdxl"]  # conditional: holds only while the optimizer is a Keel one
-    assert kg["kind"] == "limited" and kg["when"]["field"] == "optimizer" and "keel" in kg["when"]["values"]
-    assert avail["optimizer"]["sdxl"]["forbid"] == ["keel_fb", "keel3_fb", "hull"]
+    assert kg["kind"] == "limited" and kg["when"]["field"] == "optimizer" and "keel5" in kg["when"]["values"]
+    assert avail["optimizer"]["sdxl"]["forbid"] == ["keel5_fb", "keel3_fb", "hull"]
     assert set(avail["train_frames"]) == FAMILIES - VIDEO
     served = {s["key"]: s["restricted"] for s in schema.build()["settings"]}
     assert served["seed"] == {} and set(served["sample_shift"]) == FAMILIES - {"moss_image"}
@@ -190,6 +190,8 @@ def parse_available(note: str):
 # Notes capabilities does not back: the page shows the setting for these families only, and capabilities has no rule
 # for the key (nothing is refused or ignored at the start, the setting just means nothing elsewhere).
 PAGE_ONLY = {
+    "keel_lookahead_holdout_band": "acts only with keel_lookahead_holdout, which capabilities refuses on these families "
+                                   "(the note is that setting's); the band itself has no rule",
     "transformer_file_2": "the second expert's file: a Wan 2.2 A14B pair setting, read only by the pair loader",
     "wan_experts": "which experts to train: a Wan 2.2 A14B pair setting, read only by the pair loader",
     "expert_switch_every": "how often the pair swaps: a Wan 2.2 A14B pair setting, read only by the pair loader",

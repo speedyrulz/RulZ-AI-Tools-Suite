@@ -124,6 +124,8 @@ def recipe_hash(cfg_dict: dict, files: dict) -> str:
     if arch == "ostris_mgit" or (arch in (None, "", "auto") and family_named_in(
             f"{cfg_dict.get('model_path') or ''} {cfg_dict.get('transformer_file') or ''}") == "ostris_mgit"):
         cfg.update({k: cfg_dict.get(k) for k in MGIT_RECIPE_FIELDS})
+    if cfg_dict.get("nvfp4_stabilizer_rank"):  # it changes the nvfp4 base; counted only when set, so that every
+        cfg["nvfp4_stabilizer_rank"] = cfg_dict.get("nvfp4_stabilizer_rank")  # other recipe keeps the hash it had
     blob = {"cfg": cfg, "files": {k: pair(v) for k, v in sorted((files or {}).items())}}
     return hashlib.sha256(json.dumps(blob, sort_keys=True, default=str).encode()).hexdigest()[:16]
 

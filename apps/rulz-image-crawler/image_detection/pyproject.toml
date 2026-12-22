@@ -1,6 +1,6 @@
 [project]
 name = "image-detection"
-version = "1.15.0"
+version = "1.17.0"
 description = "Local Qwen3-VL service that matches images against tag rubrics"
 requires-python = ">=3.11"
 # Security floors: the launcher's Update runs `pip install -e` without --upgrade, so only a raised minimum

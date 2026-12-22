@@ -1,11 +1,12 @@
 // Kept results of "Compare models": <dir>/<sha256 of the identity>.json, one file per pair of files as they are now.
-// Written with tmp + rename. The newest DIFF_KEEP are kept. A damaged file, one of another format version or one whose
+// Written with tmp + rename (retried while Windows reports the file as in use). The newest DIFF_KEEP are kept. A damaged file, one of another format version or one whose
 // identity differs reads as "no result"; only a missing file (ENOENT) means "not there", and any other read error is
 // reported, never treated as empty. The file name comes from the identity, never from the renderer.
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DIFF_FORMAT, DIFF_KEEP, type DiffIdentity, type DiffLayer, type DiffRecipe, type DiffResult, type DiffStored } from '@shared/diffmap'
+import { renameWithRetry, type RetryOptions } from '../win/retry'
 import { parseLayer, parseSummary } from './scripts'
 
 const NAME = /^[0-9a-f]{64}\.json$/
@@ -57,7 +58,8 @@ export class DiffStore {
 
   constructor(
     private readonly dir: string,
-    private readonly keep: number = DIFF_KEEP
+    private readonly keep: number = DIFF_KEEP,
+    private readonly retry?: RetryOptions
   ) {}
 
   /** The kept result, or null. Rejects when the file exists but could not be read. */
@@ -88,7 +90,7 @@ export class DiffStore {
       const tmp = `${target}.${process.pid}.${++this.seq}.tmp`
       try {
         await writeFile(tmp, `${JSON.stringify(body)}\n`, 'utf8')
-        await rename(tmp, target)
+        await renameWithRetry(tmp, target, this.retry)
       } catch (e) {
         await unlink(tmp).catch(() => undefined)
         throw e

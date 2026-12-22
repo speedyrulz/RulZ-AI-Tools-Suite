@@ -1494,6 +1494,35 @@ class Library:
         records, _ = self._assemble()
         return [dict(r) for r in records if any(f != 'duplicate' for f in r['flags'])]
 
+    # ------------------------------------------------------------------ free space for the new look's meters (0.12.0)
+
+    def disk_space(self) -> list[dict]:
+        """Free and total bytes of each disk that holds a turned-on folder: one entry per Windows drive (label 'C:')
+        and one for WSL (label 'WSL'), in the order of the folders. A disk that cannot be read now is left out. Only
+        asks the file system for its size; nothing is read or written. Can wait on a slow disk: call it off the event
+        loop."""
+        out: list[dict] = []
+        seen: set[str] = set()
+        for r in list(self._settings.roots):
+            if not r.enabled:
+                continue
+            if r.side == 'wsl':
+                label = 'WSL'
+                local = self._local_path('wsl', r.path)
+            else:
+                drive = ntpath.splitdrive(r.path)[0]
+                label = drive.upper() if drive else r.path
+                local = r.path if fsops.IS_WINDOWS else ''
+            if label in seen or not local:
+                continue
+            seen.add(label)
+            try:
+                usage = shutil.disk_usage(fsops.nearest_existing(local))
+            except (OSError, ValueError):
+                continue
+            out.append({'label': label, 'free': int(usage.free), 'total': int(usage.total)})
+        return out
+
     # ------------------------------------------------------------------ space overview (0.6.0)
 
     def space(self) -> dict:

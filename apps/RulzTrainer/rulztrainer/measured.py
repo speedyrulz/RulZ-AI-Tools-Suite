@@ -82,7 +82,7 @@ CLOSE_GB = 4.0  # a row adjusted by more than this (blocks and adapter together)
 # rounded): the run's peak is allocated memory, so what it took beyond the calibration can hide under the difference
 UNSEEN_GB = 0.5
 RECENT_ROWS = 5  # of equally comparable runs the newest few are weighed, so one old heavy run does not hold the plan
-INFLIGHT_BLOCKS = 2  # swapped blocks whose weights are on the GPU at a time (blockswap.BlockSwap max_inflight)
+INFLIGHT_BLOCKS = 2  # swapped blocks whose weights are on the GPU at a time (the running one, the next: blockswap.py)
 GIB_PER_GB = 1e9 / 2 ** 30  # peak_mem is in GB of 10^9 bytes; a card's memory and the calibration are in GiB
 LOCK_WAIT, LOCK_STALE = 10.0, 30.0  # seconds a writer waits for the record's lock; the age a left-over lock is taken at
 
@@ -93,10 +93,15 @@ EXTRAS = {"id_loss": lambda get: float(get("id_loss_weight", 0) or 0) > 0,
           "isolation": lambda get: bool(get("isolation", False)),
           "activation_offload": lambda get: bool(get("activation_offload", False)),
           "checkpoint_save_attention": lambda get: bool(get("checkpoint_save_attention", False)),
+          # ffn_chunk_rows (H3): a lower peak than the same run without it, so neither plans the other
+          "ffn_chunks": lambda get: int(get("ffn_chunk_rows", 0) or 0) > 0,
           "reward": lambda get: int(get("reward_steps", 0) or 0) > 0,
           # its kept W^T copies (half a byte per nvfp4 weight) are in the step's measured memory; a run's own row takes
           # whether they were really kept from its status.json (measurement)
           "nvfp4_backward_cache": lambda get: bool(get("nvfp4_backward_cache", False)),
+          # nvfp4_stabilizer_rank: every nvfp4 layer quantized on load keeps 2 * rank * (in + out) bytes of bf16
+          # factors beside its codes (a few percent of the model), in the frozen weights block swap moves too
+          "nvfp4_stabilizer": lambda get: int(get("nvfp4_stabilizer_rank", 0) or 0) > 0,
           # background_kept: fewer tokens a step, but a changing count (Windows holds up to 1 GB more); one flag per
           # share, so a quarter run's row never plans a half run (more tokens) or the reverse; a row from before the
           # setting reads as all

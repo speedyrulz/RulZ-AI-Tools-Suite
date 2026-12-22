@@ -64,8 +64,7 @@ def strip_prefix(state: dict, prefixes: tuple[str, ...]) -> dict:
 
 
 def _qw_to(w: Q.QuantWeight, device) -> Q.QuantWeight:
-    return Q.QuantWeight(w.fmt, w.qdata.to(device), w.scale.to(device),
-                         w.scale2.to(device) if w.scale2 is not None else None, w.orig_shape, w.group)
+    return w.to(device)  # (every tensor, an nvfp4 stabilizer's factors included)
 
 
 _STAGING = threading.local()  # .gpu: where a model staged in RAM quantizes (quantize_staged_on), per thread

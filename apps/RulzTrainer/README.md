@@ -139,12 +139,150 @@ python webui.py --port 7870
 Open http://127.0.0.1:7870.
 
 **The new UI (preview, since 4.72.0).** A new web UI is being built beside this one, at http://127.0.0.1:7870/app/
-(the **Try the new UI** button in the header opens it). It has the top bar with the five places (Train, Runs, Compare,
-Datasets, GPUs), the live run pill and the light/dark switch. Since 4.75.0 **Runs** works: one list of every run on
+(the **Try the new UI** button in the header opens it). It has the five places (Train, Runs, Compare,
+Datasets, GPUs), the live run and the light/dark switch, in a left rail since 4.130.0 (a top bar before). Since 4.75.0 **Runs** works: one list of every run on
 this PC and in Previous Runs, grouped by state, with the queue; and a page per run with its numbers, loss and likeness
-charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop, Kill, Drop
-and Continue from for a race, rename, remove and Keep newest N. A Settings page (gear menu) holds notifications, what
+charts, newest pictures, every picture by step, the training maps, the log and the saved files, plus Stop and save
+(named Stop before 4.133.0), Kill, Drop and Continue from for a race, rename, remove and Keep newest N. A Settings
+page (gear menu) holds notifications, what
 happens when the queue ends, the Previous Runs save folder and the ComfyUI LoRA folder. It works on a phone too.
+Since 4.133.0 a **run's page** opens on a progress band: a ring with the share done, the step and the time left,
+beside tiles for the likeness, face and body, the loss, the learning rate and (when measured) the clarity. Its views
+(Overview, Pictures, Charts, Training maps, Log, Files, Settings) are a row of buttons with icons, the newest pictures
+and the likeness and loss charts sit under the band, and the **Runs** list shows each run as a row with a small ring.
+Nothing a run reports was dropped.
+Since 4.134.0 **Compare**, **Blind compare**, **Your votes** and **Test LoRAs** are at the same scale: no text under
+14 px, taller charts with larger axis text, wider pictures on a test's page (a column grows up to 320 px when the test
+has few) and larger vote buttons in the blind view. The layout is the same.
+Since 4.135.0 **Datasets**, **GPUs** (your instances, Rent, Spend, Automation), **Send to vast.ai** and the folder
+browser are at that scale too: a dataset's card shows its first pictures 120 px high (64 before), no text is under
+14 px, and the Send dialog's parts stand apart under larger headings. Two faults went with it: the GPUs page had worn a
+stray border and fill since 4.131.0, and the folder browser's list was cut off at the right edge of its dialog.
+Since 4.136.0 the rest is: **Settings**, the **Help** panel, **search**, the first-run guide, the picture viewer, the
+toasts and every dialog. No style sheet of the new UI sets a text size of its own any more, so nothing is under 14 px
+anywhere, the phone's bottom bar and the narrow rail included (their names and counts were 11 and 12 px). The small
+icon button (a setting's (i), an instance's **...** menu, the small buttons of Compare, Datasets, the charts and the
+toasts) is 40 px to press instead of 28 px, and the first-run guide shows Guided's three pictures on the step that
+tells Guided from All settings. One keyboard fault went with it: in the picture viewer the Tab key left the viewer for
+the page hidden under it; it stays inside now, as in every dialog.
+Since 4.141.0 Resolution step-up can follow the held-out photos instead of the likeness probes: the switch *Step up
+on the held-out photos* in its block (`step_up_holdout`, experimental, not tried on a real GPU yet). See "Training
+resolutions and resolution step-up" below.
+Since 4.151.0 the charts of a run on vast.ai can go **by Time** as well as by Steps: the run's training time
+(its clock) now reaches the run page (it was left out, so *Charts by Time* drew nothing and said "The loss chart
+appears when the run starts."). A run that truly has no training time recorded now says so in Time mode, and to
+switch the charts to Steps.
+Since 4.149.0 each "every N" setting has **its own Steps / Epochs choice**, in place of the one *Count saves, samples
+and probes in* for all of them: *Save every N* (`save_every_unit`), *State every N* (`save_state_every_unit`),
+*Sample every N* (`sample_every_unit`), *Probe every N* (`probe_every_unit`) and, new, the training maps' *Every N*
+(`training_maps_every_unit`) and *Region sweep every N* (`region_sweep_every_unit`, which counts epochs by default, as
+before). In the new UI the choice is two buttons inside the setting's tile; on the classic page
+a *Counted in* list beside the box. A config, draft or recipe from before keeps working: its one `every_unit` becomes
+each interval's unit (the training maps stay in steps and the region sweeps in epochs, as they were). An instance
+whose Trainer is older than 4.149.0 does not know the new names: a run that counts an interval in a unit such a Trainer
+would not is refused there with "update it first", never started counting the wrong thing.
+On **Runs**, runs on vast.ai can be ticked too, so *Tick all* and **Remove** clear them with the rest: they are
+forgotten 50 at a time (the files you downloaded stay unless *Also delete the files* is ticked; nothing on an instance
+is touched); a run whose instance is gone counts as ended. A downloaded vast.ai run removed from the list no longer
+comes straight back as its Fleet's row ("Instance gone"), and one removed while its instance is still up stays out
+when the Fleet records it again. A run on vast.ai cannot be compared until it is downloaded,
+so Compare says to untick it. And on a vast.ai run's page the line "The next look at the instance is queued." no
+longer pushes the page down and back up each time it comes and goes: its place is kept.
+Since 4.148.0 a **FLUX.2 Klein** full fine-tune is recommended 2e-6 (was 1e-5), after the same logs: a Klein
+fine-tune learned at 1e-6 and failed at 1e-5.
+Since 4.147.0 the **character** set-up was checked against the same community logs (runs people trained and
+showed results for). Most defaults held up, the measured ones included; three changed: **Ideogram 4.6** trains a
+character at rank 128 with plain AdamW at 1e-5 and 1024 px for 4000-7000 steps (was rank 16, AdamW8bit 1e-4, 512 +
+768 px), and **Z-Image Base** at 2e-4, the top of Fizgig's 1e-4 to 2e-4 range (at least eight trainers found 1e-4
+never locked a face on). The reasons also say what the community found on H3 (Ref2VA learned a face far better than
+FL2VA; photos teach the face, clips the voice), FLUX 3 Klein (weaker identity than FLUX.2 Klein), Krea 2's OFT (one
+trainer found it breaks Turbo) and Qwen-Image 2.1's buckets. Not measured in RulZ AI Trainer.
+Since 4.146.0 the **Style** and **Object** set-ups (the Wizard, Guided and the built-in recipes) follow what the
+training community reported for styles and objects in its Discord channels: a **style's steps** now stay where people
+kept their style checkpoints on each model (Krea 2 1000-1500, MOSS-Image 1000-2000, FIBO 2 400-800, Z-Image Turbo up to
+2500, LTX up to 10000 ...), Ideogram 4 starts a style and an object at 5e-5, a Z-Image Base and an LTX-2.3 style train
+at rank 64, and the reasons say what was found (and for objects, mostly what failed). Not measured in RulZ AI Trainer;
+see "Style and object goals" below.
+Since 4.145.0 the new UI's **Guided** path was gone over as someone opening it for the first time would see it,
+from an empty draft to Start (the third part of the overhaul's last phase). What holds the run back now reads as
+**one line that says what to do, with a link to the place that puts it right**. With no dataset the ticket used to
+list three errors in the classic UI's words ("Dataset folder not found: (none picked)", a setting's internal name,
+"Photos page"); it now reads "No dataset picked yet. Add or tick one under Dataset." with **Go to Dataset**, in the
+list of issues and over the Start button. The check's own words are kept, folded under **What the check said**.
+The same goes for a run already going (**Open Runs**), a missing regularisation folder or model file (the link opens
+that setting), no reference pictures (**Go to Likeness**), no pictures or no captions (**Open Datasets**); a cause
+the page does not know is printed as it came. With no dataset on the PC at all, the Dataset step says how to get
+one and links to the Datasets page. Smaller ones: a message at the bottom right no longer opens over the ticket's
+Start button; a recommendation reads "Now 0.25 MP" instead of "Now 1 item"; *Your changes* names the dataset's
+folder; the model list is labelled "Model"; the estimates' long explanation is folded under *How this is worked
+out*; and the Help panel's topic is **Guided setup**, written from the steps as they are drawn.
+Since 4.144.0 the new UI is easier to use **with the keyboard and with a screen reader** (the second part of the
+overhaul's last phase). The **focus ring** is two screen pixels thick again at every page size: since the page was
+drawn at 90% it had been one. The first press of Tab shows **Skip to the page**, which jumps past the rail to the
+page itself. With **reduce motion** on in your system or browser nothing fades, slides, turns or pulses; a busy
+ring or bar stays drawn, still. For a screen reader: a table or summary that scrolls by itself can be reached and
+scrolled with the keys, Runs and Compare keep their heading on a phone, the cards of Guided are headed one level
+under the page, a picture's button says the score or the word printed on it, and a search with no result says so
+outside the list of results.
+Since 4.143.0 the new UI has had its **light theme** gone over, screen by screen (the first part of the overhaul's
+last phase). The words an empty field shows are dark enough to read in light. Every field, drop-down and search box
+has a clearer outline, in dark as well, so it can be told from the page around it. A red button that cannot be pressed
+now keeps a label you can read (it was white on a faded red), and a greyed entry in a menu no longer greys the line
+under it that says why it is off. Smaller ones: a link under the pointer, the label of a setting that does not apply
+now, and the red button under the pointer in dark all reach the 4.5:1 the plan asks for. And a run at step 399 of 400
+reads **99%**, not 100%: it says 100% only when it is done.
+Since 4.142.0 the new UI is drawn at **90%** until you choose another size in **Settings > Display > Page size**
+(it was 100%; a size you chose before is kept, and 100% can be chosen like any other). An instance card on the GPUs
+page whose instance is **not on the account** any more (destroyed, or the rental ended) says why it is still listed
+and has a **Remove from this list** button (only once your account was read without an error well after the instance
+joined the Fleet; until then the card keeps the plain *Remove from the Fleet* in its menu). The card's **...** menu had never shown two of its entries, *Favorite this
+machine* and *Remove from the Fleet*: each was drawn as a dividing line only, so an instance could not be taken out of
+the Fleet from the new UI; both are there now. And a vast.ai run no longer stays **Running** with **Instance gone**
+on the Runs page for good: a run on record as running whose instance is out of the Fleet, or gone, had nothing looking
+at it any more, while *Forget* and *Remove with downloaded files* refuse a run that is still going. Such a run is now
+listed as stopped and can be forgotten or removed; one already stuck is put right the next time the list is read.
+A chart's hover line and tooltip are under the mouse at every page size: below 100% they landed to the left of it,
+further the smaller the page.
+Since 4.140.0 a job name that is taken no longer stops a run: the run is numbered. *Start*, *Add to queue* and
+*Send to vast.ai* give it the next free name (`my_lora_001`, `my_lora_002`, ...) and say so, where they used to refuse
+it ("... already exists and holds an earlier run's files: pick a new job name"). The earlier run's folder is never
+written into; see **One name, one run** below.
+Since 4.139.0 the new UI leaves more of a phone's screen to the page. In All settings on the Train page the title,
+the Guided / All settings switch and the search box scroll away with the settings (they stayed put, so with two GPUs
+only about a quarter of the screen scrolled). The GPUs and memory under the top bar are one line ("VRAM 0.0/16 ·
+1.2/16 GB · Mem 20/96 GB"); tap it for every GPU's own line, and the browser remembers that it is open. The Start bar
+is lower, and the Runs list scrolls its filters away with the runs. Nothing changed in a wider window.
+Since 4.138.0 the new UI has seven changes asked for while testing it. **Settings > Display > Page size** draws the
+whole page at 75 to 110% (the RulZ design guide's range, since 4.150.0; it was 50 to 100%), in this browser only (90%
+until you choose, since 4.142.0): smaller shows more at once on a
+large monitor, like the browser's own zoom, and the page comes up at that size from its first moment. A run's **Pictures** tab has a **Picture size** slider
+(100 to 640 px a tile; it replaces "Pictures per row"), and a picture that is not square is shown whole instead of
+being cut to a square. Every card of a run's page (Overview, Charts, Pictures, LoRA files, Settings) has a small arrow
+beside its title that folds the card away; a folded card stays folded on every run until you open it. The run's
+progress says how long it has trained beside the time left ("12 min elapsed, 1 h 42 min left"). In **LoRA files**
+the best files now show their step and likeness (read from the file itself) and say which best they are (Best, Best
+face, Best body, Best held-out); a run on a vast.ai instance shows the likeness of its step files too. The **Timestep
+switches at a Lookahead pull** settings moved from Training > Optimizer to Training > Timesteps and noise, and say
+that they need Lookahead on and whether it is on now. On the **GPUs** page an instance's card says which run is being
+sent to it and which step the send is on ("Step 6 of 8: Upload the datasets, 212 of 540 MB") in place of "No run
+going.", and the steps of every send are listed above the cards; the progress bars on those cards show their fill
+(they were empty).
+Since 4.137.0 the Remove dialog on the Runs page has a tick box, **Also delete the files of these runs**. It is off
+until you tick it. Ticked, the dialog first says what would go: how many job folders and how large they are together,
+that the trained LoRA files, the pictures, the saved training state and the logs are in them, and whether they go to
+the Recycle Bin or are deleted for good (Windows also deletes a folder for good when it is larger than the Recycle
+Bin's limit). Only a run's own job folder inside the runs folders is deleted. A run that is
+running or waiting in the queue, a folder that holds other job folders, a link, and the downloaded files of a vast.ai
+run are kept, with the reason. A LoRA you copied somewhere else (ComfyUI, an upload) is not touched. A run whose
+files could not be deleted stays in the list. The buttons of the dialogs opened from **Config** on the Train page
+(Save as a config file, Load, Save as a recipe) fit again: Cancel was pushed off the dialog's left edge.
+Since 4.136.1 **Remove** on the Runs page works on every run you tick. Before, a run that is only a job folder (no
+saved record) made the server refuse the whole request, so nothing was removed; and a removed run came back, as a
+folder row at once or as an "imported" run at the next start. Now a removed run stays out of the list (the classic
+Previous Runs tab's Remove too): its job folder and files are not touched, it shows again when a new run is trained
+in that folder, and **Import old runs** brings back every run whose folder is still there. A ticked run that is
+running stays and the dialog says so, and more than 500 runs can go at once. The **Add a training dataset** menu
+under the face and body reference boxes is no longer cut off at its left edge.
 Since 4.84.0 **Train** works too, with every setting (All settings): eight sections with their sub-groups, the
 same show/hide and greyed-out rules as the classic Train tab, a summary of what will run with its problems, Start and
 Add to queue, the config menu (load, upload, save, download, Undo, reset, and moving the settings to and from the classic
@@ -154,7 +292,16 @@ the Trainer itself, so a second tab or your phone sees the same ones. Since 4.94
 (the switch at the top: Guided / All settings), the new UI's version of the setup Wizard and run by the same code: pick
 what you train (character, style or object) and, for a character, what the likeness covers; the app sets the
 recommended values and lists every other recommendation with its reason and a **Use** button (**Apply recommended**
-takes them all as one Undo). A value you set yourself is never changed unless you ask. The experimental extras each show
+takes them all as one Undo). A value you set yourself is never changed unless you ask. Since 4.131.0 Guided is drawn
+as a **path of steps** across the top (each step shows its value now, an amber mark where something is missing, and a
+Start flag at the end; press a step to go to it), with a picture for each goal and each likeness cover, the
+recommendations as cards, and the summary as a **Your run** ticket: a tick or an amber mark for each part of the run,
+the estimates, one line that says whether the run is ready, then Start, Add to queue, Config and Send to vast.ai. In a
+window narrower than 1,240 px the ticket is a bar at the bottom that opens as a sheet. Since 4.132.0 **All settings**
+has the eight sections as a **strip of tiles** across the top (icon, name, how many settings and how many are yours),
+each section's groups as **tabs**, and every setting as a **tile** with its hint printed under the control, two or
+three to a row. **Find a setting** at the top opens the search. Small whole numbers have a minus and a plus button,
+the learning-rate schedule is five small curves to pick from, and warm-up steps shows its ramp. The experimental extras each show
 how well they were tested (a badge) and a **What is this?** panel. **Recipes** start you from a saved set of settings:
 the three built-in ones (the goals) and your own (**Save as recipe** in the config menu; one file each in the Trainer's
 settings folder, without your folders, files, datasets, trigger word or any token). **Check probe noise** beside Start
@@ -248,8 +395,8 @@ faces, Check body references, Preview region maps, Download / verify model, Down
 presets. Instance cards have **Open the instance's WebUI**.
 Every file and folder box has **Browse**, the block setting has one tick box per block with presets, the
 Training settings show the classic readouts and shortcuts (epochs, alpha, clean-end presets, sample size), Guided
-has **Suggest prompts** and the race editor has **Fill a grid** and the race-length line. A bar under the top bar
-shows the GPUs and memory on every page, and switching tabs keeps what each page showed (an open run or dataset,
+has **Suggest prompts** and the race editor has **Fill a grid** and the race-length line. The GPUs and memory
+show on every page (in the left rail since 4.130.0), and switching tabs keeps what each page showed (an open run or dataset,
 filters, the list) instead of loading it again.
 Since 4.109.0 a dataset warns when its `control` folder is not set as its control folder, Train shows the
 edit-training note under the datasets, and on a phone the GPU bar shows every GPU without scrolling sideways.
@@ -295,6 +442,23 @@ at 5e-5 learned no style on MOSS-Image in 50 epochs while CAME had it by epoch 2
 people into the style where Automagic v3 left them nearly photographic). Z-Image Base keeps Muon at 1.5e-4, where CAME
 learned no style. Fizgig compared CAME with Muon and Automagic v3, not with AdamW8bit (the wizard's earlier style pick),
 and **CAME has not run on a real model in RulZ AI Trainer yet**; other models keep their earlier style picks.
+Since 4.146.0 the style and object values also follow what the training community reported in its Discord channels
+(banodoco, AI Toolkit and OneTrainer, to 12 December 2026): runs people trained and showed results for, not guesses.
+None of it is measured in RulZ AI Trainer, and every reason says where it comes from.
+- **Style steps per model.** The usual 100 epochs is kept inside a range where the community kept its style
+  checkpoints: Krea 2 1000-1500 (an anime style was the keeper at 1500 and over-cooked at 3500), MOSS-Image 1000-2000 (a
+  650-picture set was almost burnt by 1500), FIBO 2 400-800 (converged at 300-500), Ideogram 4 1000-3000, Z-Image Turbo
+  1000-2500 (one style good at 2250, ruined by 2750), Z-Image Base 2000-6000 (it converges slowly), LTX-2.3 and LTX-2.5
+  4000-10000 (a style picks up at 2000-5000 steps, the whole of it took 10000-20000 on a 600-clip set). Other models keep
+  the usual 1000-4000.
+- **Rates and ranks.** Ideogram 4 starts a style and an object at **5e-5** (was 8e-5 for a style, 1e-4 for an object):
+  1e-4 burnt characters and 2e-4 destroyed a model by step 1500. A Z-Image Base style trains at **rank 64** (a style
+  stalled at about 70-75% of the look at rank 32 and below, and reached about 95% at 64), and an LTX-2.3 style at
+  **rank 64** (it fixed rank 32's washed-out colours).
+- **Notes.** MOSS-Image SFT as the training model gets "train on Base": style LoRAs trained on SFT turned to a mess by
+  about 500 steps, while Base-trained ones work on SFT too. A MiniMax H3 style is told that pictures alone kill the
+  motion. An object on Krea 2, FLUX 3 Klein, FLUX.2 Klein, Z-Image, Ideogram 4 and LTX gets what the community found
+  for objects there (often that objects were hard: no trained object recipe was posted for any model).
 **There is no automatic likeness score** (a planned automatic look score did not pass its measurement), so you pick the
 best checkpoint by eye: from the samples, on the **Test LoRAs** tab, or with **Blind compare** on **Previous Runs**.
 The Samples page then has no likeness-check controls, and the Extras page leaves out the likeness boosters and the
@@ -386,18 +550,41 @@ Both are shown only on a page opened on the PC the WebUI runs on (not over Tails
 on this PC, and a test message can reach any address this PC can. A saved URL is never sent back to the page: the
 dialog shows it masked, and you type a new one to replace it.
 
-**One name, one run.** *Start training* and *Add to queue* also refuse a job name whose folder already holds an
-earlier run's files, and name the next free one (`my_lora_2`, `my_lora_3`, ...; a name that ends in a number counts on
-from it). Two runs in one folder mix their checkpoints, training states, samples and probe records, and the later one
-writes over files of the same step. What takes a folder: a LoRA file (`.safetensors`), a `state_XXXXXX` folder, or a
+**One name, one run.** A new run never goes into a folder that already holds an earlier run's files. Since 4.140.0
+*Start training* and *Add to queue* do not refuse such a job name any more (they did from 3.20.0): the run takes the
+next free name, `my_lora_001`, `my_lora_002`, ... (a name that already ends in a number counts on from it with as many
+digits as it has: `my_lora_007` becomes `my_lora_008`, `my_lora_2` becomes `my_lora_3`). The message after the click
+says so ("Started job 'my_lora_001' ... It is named 'my_lora_001' because 'my_lora' already has an earlier run's
+files."), and before the click the review lists it as a warning ("This run will be named 'my_lora_001' ..."). The
+job name on the page stays as you typed it, so the run after that is `my_lora_002`; type another name whenever you
+want one of your own. *Add to queue* does the same for a name that a running or waiting run uses, *Start* for a
+name that waits in the queue (the waiting run keeps the name and its folder), and so do *Run again* and *Queue
+again*. A run that already waits in the queue is never renamed when its turn comes: if its folder was filled since
+(by hand, or by a start outside this WebUI), it is refused then, with the free name. Two runs in one folder would
+mix their checkpoints, training states, samples and probe records, and the later one would write over files of the
+same step. What takes a folder: a LoRA file (`.safetensors`), a `state_XXXXXX` folder, or a
 picture or clip under `samples`, `probes` or `training_maps` from after step 0. A folder whose run saved none of
 these is free: a run that failed while loading, or one you stopped in its first minutes to fix a setting (it has its
 settings, logs, and the step-0 sample and probe a run makes before it trains). Carrying the same run on is not a new
 run: *Resume from training state* with a state folder of that job (or a file in it), and out-of-memory recovery's
-restarts, start as before. A run that starts from a LoRA file (*Resume from*), a fine-tune's *Continue from deltas*,
-a probe-picked seed soup and a probe noise check are runs of their own and need their own name: each would replace
-the earlier run's settings and logs in that folder. On Windows, names that differ only in upper and lower case are
-one folder and count as one name. After Fizgig's "one name, one run" (November 2026).
+restarts, start as before and keep their name (such a run cannot wait in the queue beside itself: that is still
+refused). A run that starts from a LoRA file (*Resume from*) or from another job's training state, a fine-tune's
+*Continue from deltas*, a probe-picked seed soup and a probe noise check are runs of their own and are numbered like
+any other: each would replace the earlier run's settings and logs in that folder. On Windows, names that differ only
+in upper and lower case are one folder and count as one name. After Fizgig's "one name, one run" (November 2026).
+
+On vast.ai the same holds (4.140.0). **Send to vast.ai** numbers a run whose name waits in the Fleet queue or runs
+from an earlier send, and, at the instance's own check before anything is queued, a run whose name is taken on that
+instance (a run of that name runs or waits there, or its folder there holds an earlier run's files): the send's card
+and its *The instance checks the run* step name the new name. One refusal stays: while a send of that name is still
+on its way (it rents, boots or uploads and has not queued its run), a second send of the name is refused ("A run
+called my_lora is already being sent: wait until its run is queued ..."), so that a click made twice, or a second
+try while the first still waits for vast.ai, never rents a second instance. Adding to the Fleet queue (the Fleet tab's *Add*, *Queue
+again*) does the same when the run can go to one instance only. Left as before: a run that several instances could
+take (another instance may have the name free; the run is set aside only when every one of them refuses it), a part
+of a split race, a run that carries on from a training state, and `--overwrite`, which still moves the earlier run's
+folder aside. The instance's own `start --job` command still refuses a taken name and names the free one: it is this
+PC that picks the new name, so the run is looked for under the name it really has.
 
 The Train tab shows one section at a time: pick it in the list on the left (a *Section* dropdown on a narrow
 screen). Each setting's explanation sits beside it; click a long one to read all of it.
@@ -437,6 +624,11 @@ and datasets can be uploaded on the Dataset tab.
 ```bash
 python -m rulztrainer.train --config configs/example.yaml --set steps=1000 --set job_name=cat_lora
 ```
+
+A config file can be saved in any encoding an editor uses (since 4.156.0, as Fizgig reads its prompt files): UTF-8
+with or without a byte-order mark, UTF-16 (Notepad's "Unicode", PowerShell's `>` and `Set-Content`) or the Windows
+ANSI code page. Before, the last two stopped with a `UnicodeDecodeError` when the file held a letter outside ASCII
+(`café`). When a newer version adds the missing options to an older file, the file keeps its own encoding.
 
 `python -m rulztrainer.checkrun` queues short runs of the features that have not run on a real model yet and reports
 which passed: see [Check run](#check-run-the-untested-features-on-a-real-model-rulztrainercheckrun).
@@ -601,7 +793,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 | `status`, `jobs`, `job NAME` | GPU, disk and queue; every run; one run's numbers |
 | `log`, `probes`, `config NAME --diff OTHER` | Logs, likeness scores, and the settings two runs differ in |
 | `pull NAME` | Copies `--what logs` (default), `probes`, `samples`, `maps` (training maps), `loras`, `best` or `all`, optionally of one `--step`. Files already here at their size and time are skipped, so it can repeat during a run (a LoRA of a run made again under the same name has the same size: its time tells) |
-| `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. It refuses a job name in use, and a job folder that holds an earlier run's files (it names the next free name; a folder whose run saved nothing is free). `--overwrite` starts afresh under that name: the earlier run's folder is first moved aside to `<job>_replaced_<date-time>`, nothing is deleted (if it cannot be moved, nothing is queued) |
+| `start --job NAME` | Queues a run from `--from JOB` or a local `--config FILE`, with `--set KEY=VALUE` and `--preset`. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. It refuses a job name in use, and a job folder that holds an earlier run's files (it names the next free name, `<job>_001`, `<job>_002` ... since 4.140.0; a folder whose run saved nothing is free; Send to vast.ai and the Fleet queue take that name for the run instead of failing). `--overwrite` starts afresh under that name: the earlier run's folder is first moved aside to `<job>_replaced_<date-time>`, nothing is deleted (if it cannot be moved, nothing is queued) |
 | `wait NAME` | Blocks until the run ends (or `--step N`), riding out dropped connections. Exit status 0 finished, 1 failed, 2 `--timeout`, 3 unreachable |
 | `stop`, `stop --kill`, `queue` | The WebUI's Stop and Kill; the queue, with `queue pause`, `resume` and `remove ID` |
 | `sync` | Copies this checkout's code to the instance, to test a change before a release. It refuses while a job runs unless `--force`; `--restart-webui` restarts the WebUI on the new code. It only adds and overwrites |
@@ -684,6 +876,18 @@ A send that fails before its run starts stops the instance it rented or started 
 running* was chosen. With stop or destroy a small watchdog on the instance stops it after 60 idle minutes (adjustable),
 so a closed computer does not keep the GPU billing; it needs the instance's own API key, and the send says when there is
 none. Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
+
+**A machine this computer never reaches stops itself** (4.153.0). A machine rented with stop or destroy carries a timer in
+its own start-up: when this computer does not connect within the idle minutes chosen in the dialog (never less than 30),
+because it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once
+the trainer is installed there the watchdog above takes over. The same timer runs again each time such a machine is
+started later, for as long as this computer does not connect; **Keep running** switches it off for good. While the
+Trainer is open and sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing
+until you stop it. The timer never stops a machine on which a RulZ trainer is training or testing, and it never destroys
+one: the disk of a stopped machine still bills until you destroy it. Other work of yours there (a terminal, Jupyter,
+ComfyUI) it cannot see: leave the Trainer open while you do that. *Leave it running* and a rent from the Rent GPUs tab without a run have no timer, and the dialogs say so.
+They also say when the timer cannot be added to your own vast.ai template (its start command is too long, or is not a
+shell script), and when a stopped machine you start has none.
 
 `python scripts/vast/rulz_market.py search|account|templates|instances|rentals` prints the same as JSON (it only reads).
 The rules all of this keeps to are in [docs/vast-send-contract.md](docs/vast-send-contract.md).
@@ -805,7 +1009,7 @@ python scripts/vast/rulz_fleet.py webui 1234 --open        # its own WebUI in th
 
 | Command | What it does |
 |---|---|
-| `instances --refresh`, `add ID`, `remove ID` | The fleet's instances. `disable` / `enable ID` stop and resume looking at one; `hold` / `accept ID` keep the queue's runs off it or let them back |
+| `instances --refresh`, `add ID`, `remove ID` | The fleet's instances. `disable` / `enable ID` stop and resume looking at one; `hold` / `accept ID` keep the queue's runs off it or let them back. `remove ID` changes nothing on vast.ai; since 4.142.0 a run still going there is recorded as lost (nothing watches it any more) and is taken up again if the instance is added back while it goes |
 | `status`, `metrics` | Everything in one look; the numbers a watch can read, with each instance's values now |
 | `queue`, `queue add`, `queue remove ID`, `queue move ID --delta N`, `queue pause` / `resume` / `clear` | The fleet's queue. `add` takes `--job`, `--config FILE` or `--from JOB[@INSTANCE]`, `--set KEY=VALUE`, `--preset`, `--instance ID`, `--push FOLDER`, `--split [PARTS]`, `--download KIND=RULE`, `--overwrite`, `--upload-local-files` (send the files of this computer the run names, after printing their paths, kinds and sizes, which the JSON answer also lists under `uploads`; without it a run that would upload any is refused with that list). It runs the trainer's own checks on a reachable instance first (`--no-check` skips them) |
 | `runs`, `run NAME`, `group NAME` | The history (`--state`, `--job`, `--instance`, `--group`); one run (`--full` with settings and loss, `--forget` drops it); a split race's parts, best first |
@@ -909,6 +1113,20 @@ section) and samples with its own turbo LoRA by default where it has one ([Turbo
     family's own way and is not bucketed (the run logs a warning).
   - **Resume and race:** a training state saves the deck, so a resume continues it. It is a race setting, so race
     `timestep_buckets: 10` against `0` on your own data; 16 buckets scored below plain on one seed of one set.
+- **Smaller latents on high-noise steps** (`high_noise_downscale`, 0 = off, 0.5 to 0.95; experimental, after arXiv
+  2608.04448; untested here on a GPU). Above a high noise level the fine detail is buried in the noise, so a batch
+  whose sigmas are all above `high_noise_sigma` (0.05 to 0.95, default 0.5) trains on a second cached latent of each
+  picture whose edges are `high_noise_downscale` of its bucket's (pixel downscale, then VAE encode), once the first
+  `high_noise_from` share of the run's steps (0 to 0.9, default 0.25) has trained at full size. The sigma draw, the
+  loss and the optimizer are unchanged. The paper's numbers, not measured here: 1024 to 896 (0.875) at sigma above
+  0.5 from 25% of the steps cut training time by 14.6% with the LoRA close to a full-size run, measured on Anima
+  LoRAs only.
+  - **Cost:** a second latent cache per picture, so more caching time and disk.
+  - **Full size regardless:** batches that use features needing the full-size grid (face or identity losses, id or
+    body alignment, attention localization, `background_kept`, element boost, LoRA Isolation pairs or DOP, edit
+    references, clips, sound) train at full size.
+  - **Where:** the Train tab's Timesteps and noise group; the sigma and the full-size share show once the downscale
+    is above 0.
 - **Clean-end share** (`clean_share`, after Fizgig's MOSS-Image "Slide"; off by default). It sets the share of
   training steps at the clean end, where sigma is below 0.5 and faces and fine detail are refined, and it can change
   by epoch.
@@ -1407,6 +1625,20 @@ goes on without them. With `nvfp4_backward: bf16` the setting does nothing (in a
 fine-tune (it trains the base weights) and block swap (the copies would stay on the GPU) refuse the setting; for a Wan
 2.2 A14B expert pair it is switched off with a warning. Not measured on a GPU yet: what it saves per step is open.
 
+**Stabilizer and fused LoRA (`nvfp4_stabilizer_rank`, `nvfp4_fused_lora`, experimental, both off by default).** After
+FourTune (arXiv 2607.05711). Neither has run on a GPU here; the speed figures below are the paper's.
+
+- `nvfp4_stabilizer_rank: r` (0 = off, 16 to 64 typical) keeps each nvfp4 layer's top-r SVD part in bf16 beside the
+  4-bit residual, so the outliers leave the 4-bit part and the FP4 matmuls and the fp4 backward round less. It only
+  applies when the model is quantized to nvfp4 on load, not for an already-nvfp4 file. It adds r x (in + out) x 2
+  bytes per layer and one SVD per layer at load.
+- `nvfp4_fused_lora: true` runs a plain LoRA's (and the stabilizer's) projections inside the FP4 path, with a custom
+  FP4 matmul whose output adds them before storing. The paper measured steps 2.27x faster than bf16 LoRA on an RTX
+  5090, 1.82x of it from the LoRA fusion. Blackwell (RTX 50 / B200) only and plain LoRA only (not DoRA, LoKr, OFT);
+  elsewhere the normal path runs.
+- Like `nvfp4_backward_cache` they only matter with nvfp4 weights and `nvfp4_matmul` on; the WebUI hides them
+  otherwise.
+
 ### Attention kernel (`attention_backend`)
 
 The DiT blocks run PyTorch's scaled-dot-product attention. `torch` lets PyTorch pick the kernel (flash where it
@@ -1535,11 +1767,11 @@ and a run cannot disagree. There are two kinds:
 
 - **Refused**: the run would fail or train something other than you asked. The setting is put back to its default
   (once, with a message naming it), a choice list loses the values the model refuses (for SDXL the optimizer list has
-  no `keel_fb`, `keel3_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
+  no `keel5_fb`, `keel3_fb` or `hull`, the quantization list no `nvfp4`), and a config file that sets one stops the run at the start
   with the reason. Today these are SDXL's (see [SDXL](#sdxl)); Anima's: no full fine-tune, no text projection, no
   quantized text encoder (see [Anima](#anima)), where LoKr, LoHa, GLoRA, OFT, DeLoRA and DoRA are refused too (the
   LoRA file is kohya's plain layout; PSOFT and HRA save exactly that layout, so they are allowed on SDXL and Anima);
-  LTX-2.3's and LTX-2.5's (the settings that read the attention taps or the region maps, the `keel_fb`, `keel3_fb` and
+  LTX-2.3's and LTX-2.5's (the settings that read the attention taps or the region maps, the `keel5_fb`, `keel3_fb` and
   `hull` optimizers, the identity loss, reward steps and the text projection); Wan 2.2 A14B's (the same, plus what
   needs one model, since its two experts swap through the GPU, such as block swap, compile, a full fine-tune, two
   GPUs, races, the async helpers, seed soups and probe noise checks); and clip frames above 1 on a model that is
@@ -1594,6 +1826,35 @@ learning-rate control, curriculum and best-checkpoint actions keep working acros
 (`probe_every > 0` with face and/or body references); the trainer refuses to start otherwise. The current
 resolution and stage are logged, shown in the monitor line and written to `likeness.jsonl` (`stage`,
 `stage_best`, `stage_since_improve`) and to training states, so a resumed run continues at the same stage.
+
+**Step up on the held-out photos** (`step_up_holdout: true`, since 4.141.0; off by default, experimental) has the
+held-out photos decide instead of the probes. It needs `holdout_images` or `holdout_percent` (see "Region sweeps and
+held-out photos"), which without it are still refused beside `resolution_step_up`:
+
+* the score is the held-out photos' subject score from the region sweeps: what the model learns of the subject on
+  photos it never trained on. A rise counts when it is more than half a point (the same band as `holdout_patience`);
+* `step_up_patience` and `step_up_stop_patience` then count sweeps, not probes: one sweep an epoch unless
+  `region_sweep_every` says otherwise. A stage's first sweep is its baseline, as a stage's first probe is. With the
+  default of 1 a stage lasts at least two sweeps;
+* the sweeps read every picture (held-out and training) at the highest resolution for the whole run, whatever stage
+  is training. One score therefore runs through every stage, `<job>_holdout_best.safetensors` compares like with
+  like, and a sweep's reading is still against its own first sweep at one resolution. A sweep costs what it would in
+  a run at the highest resolution, also while the run trains at the lowest, and the gap between training and
+  held-out pictures stays small until the last stage (the training pictures are not trained at that size before it);
+* `holdout_patience` is replaced by `step_up_stop_patience` at the highest resolution, as `likeness_patience` is in
+  the probes' mode; the log says so. The stop still waits while a Keel timestep switch is pending;
+* the likeness probes are still required. If the sweeps cannot start (no parts maps) or fail during the run, the
+  probes decide the step-up and the stop as they do without the setting, from a fresh baseline, and the log says so;
+* a sweep that comes in late (read on the second GPU before a step-up) counts nothing for the new stage;
+* a resume keeps the stage (the training state) and the stage's count (`region_sweep.json`, with the resolution the
+  sweeps read at: a state read at another one is not carried on);
+* not with `keel_lookahead_step_up` (one of the two steps the resolution up), not in a race, and not for LTX-2.3,
+  LTX-2.5, Wan 2.2 A14B or Ostris MGIT. Keel's lookahead on the held-out photos (`keel_lookahead_holdout`) runs
+  beside it and reads the same sweeps. Without `resolution_step_up` the setting is ignored.
+
+The log names each decision: "Resolution step-up: the held-out subject score stalled for 1 sweep(s) at stage 1 (stage
+best 31.2%)", and at the end "Held-out pictures: no better subject score for 1 sweep(s) at the highest resolution".
+No run on a real GPU has tried this setting yet: it is tested on small stand-in models only.
 
 ## Training states
 
@@ -1656,7 +1917,10 @@ over, and the log says so. The image order, the per-image loss watch and the ide
 
 ## Checkpoints to keep (`keep_checkpoints`)
 
-`save_every` writes a LoRA or LoKr file every N steps (`<job>_000250.safetensors`, and `_r<rank>` files beside it for a
+`save_every` writes a LoRA or LoKr file every N steps, or every N epochs with `save_every_unit: epochs` (since 4.149.0
+each interval has its own unit: `save_state_every_unit`, `sample_every_unit`, `probe_every_unit`; the log says how many
+steps the epochs come to; a race counts its probes in steps)
+(`<job>_000250.safetensors`, and `_r<rank>` files beside it for a
 fine-tune's extra ranks). `keep_checkpoints: N` keeps only the newest N of those and deletes the oldest each time a new
 one is saved; 0 (the default) keeps them all. The final file (`<job>.safetensors`), the best-likeness file
 (`<job>_best`), a race's dropped and winner files and the training states are never deleted: states have their own
@@ -1790,6 +2054,10 @@ module_dropout: 0.1             # 0 = off (0 to 0.9). 0.1 to 0.3 is the range to
 that ends in `--seed 77` (also `--seed=77` or kohya's `--d 77`) renders on seed 77 at every sample point instead, so a
 prompt with the trigger word and the same prompt without it can share a seed; the other prompts keep the seeds they had.
 Any other flag at the end of a line is dropped, and a `--` inside the sentence that no letter follows stays in the prompt.
+`{trigger}` in a prompt (since 4.154.0, as in Fizgig) is filled in when the run starts: with `trigger_word`, else the
+first dataset's own trigger, else the first word of the first caption; with none of them it is taken out together with
+the comma beside it (`{trigger}, a photo of a woman` renders as `a photo of a woman`). The log says which word it read,
+and the saved config keeps the placeholder, so one prompt list serves every run.
 `sample_before_training` renders a sample set at step 0 for comparison. The log reports each prompt and the
 Monitor page shows the sampling step.
 
@@ -1835,6 +2103,11 @@ No C++ compiler is needed: the blocks are compiled with Dynamo's `specialize_flo
 multiplier stay Python constants instead of becoming CPU tensors (which would make Inductor emit C++ and fail with
 "InvalidCxxCompiler: cl is not found" on a machine without MSVC on PATH), and the fused W8A8 kernels run eagerly
 behind a graph break, so int8 layers keep their fused triton path inside compiled blocks.
+
+**Learning rate** (since 4.168.0). With a self-tuning optimizer (any Automagic or Keel) the *Learning rate* chart draws
+the rate over the run, read every 20 steps. When the optimizer adapts more than one (Automagic 5 and Keel 5: one for the
+early and middle layers and one for the late ones; any of them with `automagic_groups: by_type`: one per group), there is
+a line for each and the tile names them. A race shows the configuration it is training.
 
 **Gradient norm** (after musubi-tuner's `--log_grad_metrics`). Every step's gradient norm before clipping goes to the
 log line (`grad 0.412`, or `grad 3.2 (clipped)` above `max_grad_norm`) and to the Monitor's *Gradient norm* chart, with
@@ -1954,7 +2227,7 @@ step); otherwise it becomes a per-sample loss weight. `loss_watch_exclude_after:
 at the lowest throttle for N more epochs; exclusions are remembered in `<dataset>/.rulz_cache/excluded.json`
 and cleared by editing the image's caption. Output: `per_image_loss.jsonl` (every observation),
 `per_image_loss.json` (the table), a Monitor table and verdict badges on the Dataset tab. The per-image rate is not
-used with the self-tuning optimizers (`automagic3`, `automagic4`, `keel`, `keel_fb`, `keel3`, `keel3_fb`), whose step normalisation would
+used with the self-tuning optimizers (`automagic3`, `automagic5`, `keel5`, `keel5_fb`, `keel3`, `keel3_fb`), whose step normalisation would
 absorb the per-image scaling; the watch then only observes. Verdicts need a few epochs to mean
 anything, so this suits typical character sets trained for thousands of steps.
 
@@ -1997,9 +2270,9 @@ With the RulZ AI Tools Suite launcher on this PC, apps hand things to each other
   your other settings do not change. The first answer counts for every open page, and an unanswered line stays while a
   training runs. Only a page open on this PC shows the folder; a page opened over the network or Tailscale never sees it.
   If the folder is refused (the datasets folder itself, for example) the line stays so you can dismiss it.
-- **A LoRA you send.** In the Files list, **Send to RulZ Studio** (beside Copy to ComfyUI, one LoRA file, on this PC) does
+- **A LoRA you send.** In the Files list, **Send to RulZ Render** (beside Copy to ComfyUI, one LoRA file, on this PC) does
   the same copy as Copy to ComfyUI (same folder, same question when a different file is already there), then asks the
-  launcher to open the copy in RulZ Studio. It says "Asked the launcher to open this in RulZ Studio". It refuses, with what to
+  launcher to open the copy in RulZ Render. It says "Asked the launcher to open this in RulZ Render". It refuses, with what to
   do instead, an expert pair (it needs both files), the families Copy to ComfyUI warns about, a fine-tune delta file (extract
   a LoRA first) and a file that is not a LoRA. Files of a vast.ai run must be downloaded first.
 
@@ -2213,6 +2486,7 @@ between two sweeps only the weights change and a picture's learned share is meas
 | `region_sweep_every` | 0 (off) | Epochs between sweeps of the training pictures. With `holdout_images` a sweep runs every epoch unless this says otherwise. |
 | `region_sweep_pictures` | 0 | Training pictures per sweep: 0 = all, K = K in turn, -1 = none (the held-out photos only). The first sweep always takes all of them. |
 | `holdout_images` | 0 | Photos kept out of training (with every crop made from them) and swept every time. |
+| `holdout_percent` | 0 (off) | Hold out a share of the photos instead of a fixed number: N% of the set, at least 10 photos and at most a fifth (0 to 20). Not together with `holdout_images`. |
 | `holdout_track_best` | off | Saves `<job>_holdout_best.safetensors` at each new best of the held-out subject score (face, hair and skin together). |
 | `holdout_patience` | 0 (never) | Stops training after this many sweeps without the held-out subject score rising more than 0.5 points (counted from its last such rise, so a slow creep does not stop the run). The best checkpoint and the chart's "best" marker follow every rise. |
 | `region_steer_signal` | `steps` | With region steering: `sweep` makes the per-picture rules read the sweeps' contrast, not the training steps'. |
@@ -2239,7 +2513,8 @@ dataset folders; a photo not on this PC shows a placeholder with its name and sc
 
 Like the training maps, a sweep changes nothing about training (no gradients, eval mode and back, the RNG restored, the
 weight average used), and a failed sweep turns the sweeps off for the rest of the run (in a race: of that configuration).
-They are measured against a first sweep at one resolution, so not with `resolution_step_up`. A resumed run reads
+They are measured against a first sweep at one resolution, so not with `resolution_step_up`, unless `step_up_holdout`
+(4.141.0) has the step-up follow the held-out photos: the sweeps then read at the highest resolution throughout. A resumed run reads
 `region_sweep.json` back; without one its first sweep is of the already trained model and the log says so. Output:
 `region_sweep.jsonl` (one line per sweep), the Monitor's Region watch section (a sweep line, and the sweeps' contrast
 beside the training steps' in the table).
@@ -2463,35 +2738,96 @@ are ignored. Saves, samples, probes, maps and sweeps all use the averaged weight
 the resume state keeps those. Its options go in `prodigyplus_args` (space-separated `key=value`); the default is
 Fizgig's recipe `d0=1e-5 use_orthograd=True eps=None`, with weight decay from the Weight decay field. Bias correction
 is left out on purpose: Fizgig found it held the rate at its 1e-5 start through a whole 312-step Krea 2 run;
-`use_bias_correction=True` puts it back. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
+`use_bias_correction=True` puts it back. `orthograd_per_row=True` (4.155.0, opt-in) applies OrthoGrad to each row of a
+weight matrix on its own instead of to the whole tensor (adv_optm's per-row mode; 1D tensors stay whole), untested on a
+real run here. Refused with it: the weight average (`lora_ema`), gradient clipping, races, a
 full fine-tune, `model_split`, per-picture and likeness lr control, LoRA+ and OFT scaled rates, weight noise, the reward
 stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0), vendored from Fizgig into
 `rulztrainer/optimizers/prodigy_plus.py`. The Wizard never picks it, and **it has not run on a real model here yet**.
 
-## Self-tuning optimizers: Automagic 3 and 4 (`optimizer: automagic3 | automagic4`)
+## Self-tuning optimizers: Automagic 3 and 5 (`optimizer: automagic3 | automagic5`)
 
 Both are ported from ai-toolkit (Ostris, MIT) and run unfused, so gradient clipping and accumulation still apply. The
-learning rate you set is only the start: every weight keeps the signs of its last `automagic_polarity_history` updates
-(1 bit each), and the group's rate is nudged once per step by their pooled vote, within `automagic_min_lr` /
-`automagic_max_lr`. The LR schedule, warm-up, LoRA+ and the per-image learning rate do not apply. `automagic_groups:
+learning rate you set is only the start: the optimizer nudges it every step within `automagic_min_lr` /
+`automagic_max_lr`. The LR schedule, warm-up, LoRA+ and the per-image learning rate do not apply (the late taper below
+lowers the rate at the end of the run instead). `automagic_groups:
 by_type` gives the text-side, attention, feed-forward and other layers their own rate (see the identity levers below).
+
+**Automagic 3**: every weight keeps the signs of its last `automagic_polarity_history` updates (1 bit each), and the
+group's rate follows their pooled extremes-only vote: unanimous sign windows vote up, perfectly alternating ones vote
+down. Its update is clipped to the trust region `automagic_clip_threshold`. Since 4.163.0 the tensors of one shape step
+together as one batch, as Automagic 5's do (a LoRA's down and up factors of each size; tensors over a million elements
+keep their own step): counted on CPU for a LoRA of 600 tensors, a step dispatches about 3 operations per tensor with
+`automagic3` and 6 with `keel3`, where it took about 50 and 55. In fp32 it is the per-tensor step exactly (weights, lr
+and sign windows checked equal); in bf16 only the random rounding draws differ. Not timed on a GPU here yet.
+
+**Automagic 5** (since 4.159.0; ai-toolkit's version 5 of 20 December 2026, which ai-toolkit marks experimental and
+under active development): the step is Adafactor's with each matrix's dominant gradient direction tracked by a power
+iteration and rotated out of the way first (a Householder reflection) and back after, so one strong direction cannot
+swamp the per-element scaling, and every tensor's step is normalised to unit RMS. The rate is one per vote pool: the
+1-D tensors of a param group, then its matrices (each its own pool when there are 6 or fewer, else early, middle and
+late chunks of depth). Each step it measures the cosine between the raw gradient and every weight's recent moves
+(an int8 copy) and nudges the pool's rate up while they agree and down while they disagree. bf16 weights get a
+transient Kahan remainder, so small steps are not lost to rounding. Its state is 1 byte per weight plus the factored
+second moments; `automagic_polarity_history` and `automagic_clip_threshold` do not apply to it. On a CUDA GPU with
+Triton the step runs as ai-toolkit's fused kernels (since 4.161.0 Keel5's gains and final mask run in them too);
+elsewhere it runs the eager path (the same maths: the port was checked against ai-toolkit's file on CPU). Since 4.161.0
+the eager path no longer waits on the GPU twice per matrix: upstream added each matrix's new direction with a GPU
+number as `alpha`, which PyTorch reads back to the host. Since 4.162.0 the tensors of one shape step together as one
+batch (a LoRA's down and up factors of each size): a few hundred GPU operations a step in all, where one tensor at a
+time took about 160 per tensor; tensors over a million elements keep their own step. It has not been raced here yet:
+race it against `automagic3` and `adamw8bit`. Since 4.160.0 its stochastic rounding draws
+from a random stream of its own, seeded from the run's `seed`, so an Automagic 5 run leaves the trainer's own random
+draws (timesteps, noise) where a run with any other optimizer and the same seed has them: optimizer races compare like
+with like.
+
+**Separate rates by depth** (`automagic_depth_rates`, on by default, since 4.168.0; Automagic 5, `keel5` and `keel5_fb`):
+Automagic 5 gives the matrices of a param group one learning rate per vote pool, and a LoRA has enough of them for two:
+the early and middle layers (0-88% of the depth) and the late ones (88-100%). Off, every layer shares one rate, voted
+on by all of them, as Automagic 3 does. Which is better is not measured; it can be raced. A resume with the switch
+flipped starts each new rate at the median of the saved ones. The Monitor shows the rates apart: the *Learning rate*
+tile names both, the *Learning rate* chart draws a line for each (also with `by_type` groups; up to 8 lines, one per
+group when there are more rates than that), and the log writes them every 100 steps (`learning rates: layers 0-88%
+2.31e-04, layers 88-100% 1.12e-04`). The tile's main number stays their mean, weighted by size.
+
+**Automagic 4 is gone** (4.159.0): ostris took it out of ai-toolkit's UI as not working right, and this port's fixed
+controller did not rescue it in practice. A config naming `automagic4` loads as `automagic5` (and `keel` / `keel_fb` as
+`keel5` / `keel5_fb`); its settings `automagic_sensitivity_quantile`, `automagic_vote`, `automagic_max_lr_change` and
+`automagic_compile_slabs` are dropped on load. A training state saved by Automagic 4 or the first Keel resumes under
+Automagic 5 / Keel5: the weights, the second moments and each pool's learning rate (the geometric median of its
+saved rates) carry over, the sign history and the sensitivity reference go, and the log says so.
 
 **The floor** (`automagic_min_lr`, also Keel's) is 2e-5 since 3.24.0; it was 1e-8. Trainers using ai-toolkit
 reported the adapted rate sinking to 1e-5 and below until learning stopped (its author confirmed it on MiniMax H3;
 users on Qwen-Image 2.1, FLUX.3 Klein, MOSS-Image, FIBO 2 and Ideogram 4), and fixed it with a floor of 2e-5 to 3e-5.
-A floor at or above `learning_rate` drops to a fifth of it, so a low start rate can still go down. When the rate sits
+The default floor at or above `learning_rate` drops to a fifth of it, so a low start rate can still go down; a floor
+you set yourself holds even then (the rate starts on it; since 4.164.0, before which it dropped to a fifth too). When the rate sits
 on its floor for 100 steps the log says so once: check the samples, and raise the floor or switch to `adamw` if
 learning has stalled. Set `automagic_min_lr: 1e-8` for the old behaviour (the Keel results in
-[docs/keel-test-results.md](docs/keel-test-results.md) were measured with it). **Automagic 4** logs a warning when
-picked: ai-toolkit's author advised staying on Automagic 3 until a rework (8 November 2026), and a P-H3-Image run it
-ruined trained fine on Automagic 3. Both were ai-toolkit's v4; this port's changes below are untested against them.
+[docs/keel-test-results.md](docs/keel-test-results.md) were measured with it).
 
 **Reset lr at Max lr** (`automagic_lr_reset`, off by default; `automagic_lr_reset_to: 0` = the start rate): opt-in for
-Automagic 3, Automagic 4 and every Keel variant (silently ignored with other optimizers). Each time a param group's
-adapted rate reaches `automagic_max_lr`, it drops back to `automagic_lr_reset_to` (or `learning_rate` when 0) and
-training continues, forming a saw-tooth. With `automagic_groups: by_type`, only the group that hit the ceiling resets.
-The reset value must be below `automagic_max_lr`; if it is below the floor (`automagic_min_lr`), the run warns once and
-the reset lands on the floor. Both keys can be raced; not measured yet.
+Automagic 3, Automagic 5 and every Keel variant (silently ignored with other optimizers). Each time a param group's
+adapted rate (with Automagic 5, a vote pool's) reaches `automagic_max_lr`, it drops back to `automagic_lr_reset_to`
+(or `learning_rate` when 0) and training continues, forming a saw-tooth. With `automagic_groups: by_type`, only the
+group that hit the ceiling resets. The reset value must be below `automagic_max_lr`; if it is below the floor
+(`automagic_min_lr`), the run warns once and the reset lands on the floor. Both keys can be raced; not measured yet.
+
+**Late taper** (`automagic_taper`, 0 = off, the default; `automagic_taper_to: 0` = Min lr; since 4.169.0): for Automagic
+3, Automagic 5 and every Keel variant (ignored with other optimizers, which have the LR schedules). Over the last
+`automagic_taper` share of the steps (`0.25` = the last quarter) the learning rate falls along a cosine to
+`automagic_taper_to`, so the weights settle. It matters mostly with a high floor: with `automagic_min_lr: 1e-4` the rate
+cannot settle under 1e-4 by itself. The curve starts at the rate the optimizer has when the taper begins, one curve per
+rate (a vote pool, a `by_type` group). The optimizer goes on adapting, but the taper caps it: it can go lower, not higher.
+The end rate must be below `automagic_max_lr` and may be below `automagic_min_lr`: the floor then comes down on the same
+curve, and only during the taper. The log says when it starts and where it ends, and the *Learning rate* chart shows it.
+A resume inside the taper goes on from the saved rate; a finished run resumed with more `steps` gets its floor back and
+adapts again until the new last share. A lookahead pull and the likeness controller still act on the rate, and it falls
+on from there. A run that stops early (likeness, held-out photos, the stop button) never reaches the end of it. **It
+takes learning away from the last steps, so give the run enough of them.** Not tried on a real model; in a small
+synthetic test (1000 steps, 3 seeds, `0.25`) it ended level to about 1% better where learning had levelled off, and with
+an error about 1.5 to 1.7 times as large where the run was still improving fast. Both keys can be raced, but with
+`race_drop_lowest: false`: a row dropped before the taper begins is judged without it.
 
 **With LoRA Isolation** (and its pull-back on, `dop_weight` above 0) an Automagic or Keel pick trains with AdamW instead (at the learning rate when it is between
 1e-6 and 1e-3, else 2e-4; after Fizgig 9.7.6): Isolation's pull-back step every `dop_every` steps flips each weight's
@@ -2501,76 +2837,30 @@ Since 4.30.0 **Keep Automagic / Keel** (`isolation_keep_optimizer`, experimental
 picked under Isolation, within its own min and max lr. It is untested: Keel's behaviour under the pull-back has not been
 measured, so watch the lr in the log.
 
-**Automagic 4's working rate**: its rate sits at the cap while the sensitivity balance brakes each weight's step, so
-the log and the Monitor's lr tile also show the rate times the mean brake and the share of weights braked
-(`lr 2.50e-04 (working 1.2e-04, 18% braked)`), with each param group's working rate and reference every 100 steps.
+With either Automagic the next fine-tune window starts at the adapted rate instead of the configured one. A relay
+from a `by_type` winner into a single-group racer starts that racer at the median of the winner's rates. A training
+state saved by Automagic 3 resumes under Automagic 5 and the other way round (the rates and the second moments carry over,
+the sign history or the recent moves start fresh); a state of any other optimizer is refused with a message. Automagic hyper-parameters are not restored from a
+state, so the rails can change on resume (a lowered `automagic_max_lr` applies from the first step);
+`automagic_groups` must match, and a changed polarity history restarts Automagic 3's sign windows.
 
-**Automagic 4** adds two things. *Sensitivity-balanced steps*: a weight's gradient power (the second moment the
-optimizer keeps anyway) measures how far one step moves the model's output; weights above the
-`automagic_sensitivity_quantile` (0.9) of the LoRA's elements take a smaller, Newton-like step, so a timestep embedder,
-a modulation projection or an early attention value (measured 3x to 135x the bulk's gradient power on Krea 2) is not
-overcooked at the rate the bulk needs. The first step only measures. *A controller that holds on noise*: ai-toolkit's
-v4 votes every weight's sign-flip rate against a neutral point above 50%, so on a noise-dominated diffusion loss (flip
-rate 0.50 on Krea 2 at batch 1) the rate climbed 1.6% per step whatever the loss did, until the LoRA blew up
-(ai-toolkit issues #1084 and #1091: 1e-4 to 5.7e-3 by step 422 on MiniMax H3, Krea 2 to noise after about 400 steps).
-This port replaces the vote (`automagic_vote: graded`) by the mean update sign squared minus the flip rate, which is
-exactly zero on noise, positive on a consistent trend and negative on overshoot, and the rate moves at most
-`automagic_max_lr_change` (5%) per step. In a LoRA least-squares simulation with diffusion-like noise the upstream vote
-took the rate from 1e-4 to 2e-3 by step 200 and 21 by step 1500 (loss 1e13); the graded vote held it at about 1e-4
-(0.96 to 1.4e-4) and reached the best constant rate's loss, raised the rate 3.3x when the gradients carried signal,
-and walked a 30x too high start down 10x in 1500 steps (Automagic 3's rule: 3x). `extremes` is Automagic 3's vote
-rule with the balance (a third of the gain, no annealing on signal). Two more upstream bugs are fixed: a group whose
-LoRA downs were 90% or more of its elements (zero gradient while the ups are zero) got a reference of 1e-15 and never
-trained, and a layer that receives its first gradient late (a relay follower, a resume) started at the configured
-rate instead of the adapted one.
+Whether either beats adamw8bit on the likeness probes is not measured, so the Wizard keeps recommending adamw8bit;
+race them (`race` rows with `optimizer`). A reasonable start: `learning_rate: 1e-4` with `automagic_max_lr: 1e-3`,
+`automagic_groups: by_type` (with Keel use `single`, see below) on Krea 2, Qwen-Image 2.1, MOSS-Image and FIBO
+(their text-side layers are a small minority that one pooled vote drowns out; `txt_in` counts as text-side on Krea 2
+and FIBO's timestep embedder as "other"), and for Automagic 3 a polarity history of 8 to 16. The likeness
+controller's rate multiplier scales the adapted rate.
 
-On a real Krea 2 rank-16 LoRA (6 images, 160 steps, `learning_rate: 1e-4`, `automagic_max_lr: 1e-3`, `by_type`, the
-same seed, nvfp4 on an RTX 5060 Ti) the rate went: upstream v4 1.8e-4 at step 20, 7.3e-4 at 70, the 1e-3 ceiling at
-100 and pinned there to the end; this port 1.7e-4, a peak of 6.0e-4 at step 70 while the fresh LoRA's gradients held
-one direction, then back down to 3.2e-4 at 160 as the signs started to alternate; Automagic 3 rose to 2.6e-4 and
-held. Losses at step 160 were within noise of each other (0.078 / 0.079 / 0.081 averaged), too short a run to rank
-likeness. A whole training step took 1.6 s with this port, 2.2 s with Automagic 3 and 2.2 to 2.9 s with upstream v4.
+### Keel (`optimizer: keel5`): Automagic 5 for character LoRAs
 
-Speed and memory (RTX 4060 Ti, a rank-16 LoRA on the attention and feed-forward layers of Krea 2's 28 blocks: 392
-tensors, 48M elements; the default targets add the attention gate and text fusion): upstream v4 594 ms per step,
-Automagic 3 511 ms, this port 48 ms (adamw8bit 47 ms, fused AdamW 9 ms): the weights of one shape are updated as one
-stacked tensor, the flip counts are read from the packed sign planes, and the reference's bookkeeping never leaves the
-GPU. Rank 64: 564 to 174 ms. For a full fine-tune the step works in row slabs, so the transient over the largest
-weight (2.8 GB for upstream v4 and 3.8 GB for Automagic 3 on a 16384x6144 Krea 2 weight) is 61 MB.
-`automagic_compile_slabs` (off; fine-tunes with `automagic4`, `keel` or `keel_fb`) runs that row-slab update through
-torch.compile: about twice as fast on that part (measured -49 to -53% on an RTX 5090: 5.5 to 2.8 ms on a 6144x6144
-bf16 weight, 14.9 to 7.0 ms on 16384x6144), a few seconds of compiling on the first steps, about 90 MB more GPU
-memory. The results are the same (the sign history byte for byte, the rates to rounding). It needs Triton and the
-weights on a CUDA GPU; without them, for weights other than fp32 / bf16 / fp16, and after any compile failure (one
-warning, then the rest of the run) the step runs eagerly as before. A LoRA, `automagic3` and `keel3` ignore it (the
-log says so once), and races do not vary it. With either
-Automagic the next fine-tune window starts at the adapted rate instead of the configured one, and Automagic 4 keeps
-its sensitivity reference, so the window's first step trains. Optimizer state is 1 byte per weight at the default
-polarity history of 8 (H/8 bytes in general) plus the tiny Adafactor row and column factors.
-`automagic_sensitivity_quantile`, `automagic_vote` and `automagic_max_lr_change` can be raced; a relay from a `by_type`
-winner into a single-group racer starts that racer at the median of the winner's rates. A training state saved by
-Automagic 3 resumes under Automagic 4 (one measurement-only step) and the other way round; a state of any other
-optimizer is refused with a message. Automagic hyper-parameters are not restored from a state, so the rails, quantile,
-vote and step cap can change on resume (a lowered `automagic_max_lr` applies from the first step); `automagic_groups`
-must match, and a changed polarity history restarts the sign windows. On bf16 weights (the ai-toolkit drop-in) the
-adapted rate and the reference come back exactly instead of rounded to bf16 at each resume.
-
-For character likeness the balance throttles exactly the tensors identity training leans on (on Krea 2 the attention
-values and keys of blocks 1 to 9, the text-fusion output projections, the timestep path), which is the point: they get
-a Newton-like step instead of the bulk's. Whether that beats Automagic 3 or adamw8bit on the likeness probes is not
-measured yet, so the Wizard keeps recommending adamw8bit; race them (`race` rows with `optimizer`). A reasonable
-start: `learning_rate: 1e-4` with `automagic_max_lr: 1e-3`, `automagic_groups: by_type` (with Keel use `single`, see
-below) on Krea 2, Qwen-Image 2.1,
-MOSS-Image and FIBO (their text-side layers are a small minority that one pooled vote drowns out; `txt_in` now counts
-as text-side on Krea 2 and FIBO's timestep embedder as "other"), polarity history 8 to 16. The likeness controller's
-rate multiplier scales the adapted rate; on a noise-dominated loss the vote leaves it alone, and when the gradients
-carry signal the vote may pull the rate back toward its own fixed point over the following steps.
-
-### Keel (`optimizer: keel`): Automagic 4 for character LoRAs
-
-Keel is Automagic 4 with six additions aimed at identity (the design and the race plan that decides them are in
-`docs/keel-optimizer.md`), and `keel_fb` is the same optimizer for the face and the body alike (below the list).
-Every Automagic 4 setting applies; with every switch of its own off it is Automagic 4 to the bit (a test asserts it).
+Keel5 is Automagic 5 with seven additions aimed at identity (the design and the race plan that decides them are in
+`docs/keel-optimizer.md`, written for the first Keel on Automagic 4, which 4.159.0 removed), and `keel5_fb` is the
+same optimizer for the face and the body alike (below the list). Every Automagic 5 setting applies; with every switch
+of its own off it is Automagic 5 to the bit (a test asserts it). It has trained real LoRAs, but no race has compared
+its likeness with another optimizer's yet. On Automagic 5 two
+of the additions do less: Automagic 5 divides each tensor's gradient by its own RMS, so the noise bands' scaling only
+matters between the micro-batches of one step, and its rotated step is not sign-preserving (since 4.160.0 the cautious
+mask runs again on that final step, below). The measurements below were taken with the first Keel.
 
 - **Gauge preconditioner** (`keel_gauge`, on): a LoRA's delta is `lora_up x lora_down`, and `(B S)(S^-1 A)` is the
   same delta for any invertible r x r `S`; Adam-style steps are not invariant to that split, so one factor tends to
@@ -2581,18 +2871,24 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   suffice (LoRA+ is not needed). `keel_gauge_eps` (0.01) is the solve's floor as a fraction of the larger Gram's
   mean diagonal: `lora_up` starts at zero, so the still-small factor is scaled by about the identity until it has
   grown. The solves run in `step()`, after gradient clipping; LoKr, OFT, DeLoRA, PSOFT and a fine-tune have no pairs, so there Keel
-  is Automagic 4 (the log says so). Since 4.11.0 the pairs are done in batches, not one at a time: pairs of the same
+  is its Automagic (the log says so). Since 4.11.0 the pairs are done in batches, not one at a time: pairs of the same
   shape are stacked (at most 256 MB at once), their r x r matrices inverted together and applied with one batched
   matrix multiply, the cautious mask on the stack. Same results to rounding (5e-7 to 3e-6 relative). One pair at a
   time was thousands of small GPU launches per step: on an RTX 5090 with a rank-64 Krea 2 LoRA (1 MP, compiled) a
   step went from 1.285 to 1.200 s (-6.6%), and a slower CPU gains more.
 - **Cautious mask** (`keel_cautious`, on): Cautious Optimizers (ICLR 2026) zero an update element whose sign
-  disagrees with the gradient's, so a step never climbs the loss along a weight. Every scaling in Automagic 4's step
+  disagrees with the gradient's, so a step never climbs the loss along a weight. Every scaling in Automagic 3's step
   is positive, so on its own its update has the gradient's sign and the mask would never fire; what can flip a
   sign is the gauge preconditioner, which mixes the r directions of a factor. Keel therefore masks the
   preconditioned gradient against the raw one (the same as masking the update, since everything after it is
   positive; the masked elements also leave the second moment). The kept share is logged every 250 steps; well
-  under 100% means the preconditioner is fighting the gradient (raise `keel_gauge_eps`).
+  under 100% means the preconditioner is fighting the gradient (raise `keel_gauge_eps`). Automagic 5's rotation can
+  flip a sign too, after that mask, so since 4.160.0 Keel5 masks Automagic 5's final update direction against the
+  step's gradient as well (before its unit-RMS scaling, so the kept elements carry the step, and before its recent
+  moves, so the lr controller sees the masked step): no element of a `keel5` step climbs its gradient, with the gauge
+  on or off. That share is logged every 250 steps too. Since 4.161.0 the mask and Keel's gains run inside Automagic 5's
+  fused Triton kernels where they run (a CUDA GPU with Triton), and both kept shares are summed on the GPU and read
+  back once per log line, not every step.
 - **Noise bands** (`keel_bands` 8, `keel_pair_sigma` on, `keel_band_weights`): gradient power varies a lot with the
   noise level (Min-SNR; *Addressing Negative Transfer in Diffusion Models*; EDM2's learned per-level weights), and
   one second moment per weight is set by the loudest band, usually not the one where the face forms (sigma 0.2 to
@@ -2624,8 +2920,21 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   by its size: the update is gated by the size of the gradients' sum over the sum of their sizes, 4 bytes per weight
   for the step). The difference shows in a step that mixes face crops and full shots: for a weight serving the body
   a crop's gradient is tiny with a random sign, a full vote against it under the sign rule and almost none under the
-  magnitude rule. `auto` is sign for `keel` and magnitude for `keel_fb`. The mean gate is logged every 250 steps;
+  magnitude rule. `auto` is sign for `keel5` / `keel3` and magnitude for `keel5_fb` / `keel3_fb`. The mean gate is logged every 250 steps;
   the copy check (`copy_check: on`) is where its effect on memorised backgrounds shows.
+- **History gate** (`keel_history` 0 = off, `keel5` / `keel5_fb` only, since 4.168.0): the consensus gate's question
+  asked of time instead of the step, so it works at `gradient_accumulation` 1, where the consensus gate has one vote
+  and does nothing. Automagic 5 keeps an average of each element's recent moves (about 64 steps); an element whose
+  moves keep one direction over many photos has a large average, one that flips with every photo an average near 0.
+  The step of each element is scaled by `(1 - c) + c * a^2`, `c` the setting and `a` its average (this step included)
+  over three times what random moves of this size would average, at most 1. So a steady element keeps its full step
+  and pure noise about `1 - 0.89 c` of it (never less than `1 - c`). It costs no memory. The first 64 steps are
+  untouched and the gate reaches full strength at step 128; a lookahead pull starts the warm-up again. Only the
+  step's size is scaled: the lr vote and the recent moves see the step without it. The mean gate is logged every 250
+  steps, next to what pure noise would give. **Off by default and never raced**: in two small synthetic tests on CPU
+  (3 seeds each) runs with it learned a little slower at first and ended level or very slightly worse, because the
+  self-tuned rate rose to make up for the smaller steps, and it did not reduce memorising. Try 0.5 in a race before
+  relying on it.
 - **Lookahead** (`keel_lookahead` off, `keel_lookahead_pullback` 0.5, `keel_lookahead_lr` 0.7, `keel_lookahead_lr_to`
   0, `keel_lookahead_lock` off, `keel_lookahead_grace` 2): the likeness probes with the held-out judge are the one
   signal nothing trains on, and lookahead (Zhang et al. 2019) keeps slow weights and pulls the fast weights toward
@@ -2634,7 +2943,8 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   moves it to the weights that scored (the weight average when `lora_ema` is on), and after more than
   `keel_lookahead_grace` probes without a gain the weights are pulled `keel_lookahead_pullback` of the way back toward
   the anchor (the average too) and every Automagic lr mirror is multiplied by `keel_lookahead_lr`; the second moments
-  and sign histories stay. Set `keel_lookahead_lr_to` above 0 to set every lr mirror to that absolute rate at each pull
+  and sign histories stay (on Automagic 5, since 4.160.0, its record of recent moves shrinks with the pull and its
+  bf16 rounding remainder is dropped, since both describe the weights before it). Set `keel_lookahead_lr_to` above 0 to set every lr mirror to that absolute rate at each pull
   instead of multiplying (clamped to `[automagic_min_lr, automagic_max_lr]`; must be below `automagic_max_lr`, and may
   be below `learning_rate`). Turn `keel_lookahead_lock` on so each pull also lowers every group's `max_lr` ceiling to
   the pulled rate for the rest of the run (persisted across a resume), preventing Keel from climbing back to the
@@ -2665,39 +2975,37 @@ Every Automagic 4 setting applies; with every switch of its own off it is Automa
   still descends the diffusion loss and cannot be gamed toward features that fool a face recognizer (what the
   identity loss can do). Pairs without a report keep their gain, so batches without a face change nothing; the
   gain's spread is logged every 250 steps. The LoRA layers' hook runs uncompiled (`compile_model` is turned off
-  with it); the parallel race and a data-parallel replica's micro-batches are not tapped. Under `keel_fb` the tap
+  with it); the parallel race and a data-parallel replica's micro-batches are not tapped. Under `keel5_fb` / `keel3_fb` the tap
   also measures the body's tokens (the person's cells outside the face box, so it needs the person masks) and a
   pair's gain combines its face share and its body share, each against its own median pair (the body covers many
   more tokens than the face), as a geometric mean weighted by `keel_body_weight` (1 = equal); a step of person-only
   photos moves the gain by the body alone, a step of face crops by the face alone.
 
-**Keel (face + body)** (`optimizer: keel_fb`) is the same optimizer for a LoRA that should hold the build as firmly
+**Keel (face + body)** (`optimizer: keel5_fb`) is the same optimizer for a LoRA that should hold the build as firmly
 as the face: the consensus gate votes by magnitude and the face-token gain measures the body's tokens too (both
 above), and `subject` band weights are its plateau over the face's and the body's noise levels. With the magnitude
-vote switched off (`keel_consensus_mode: sign`) and the gain off it is `keel` to the bit, and a `keel` state resumes
-under it and back (one class). The gain is off by default in both, so with the defaults `keel_fb` differs from `keel`
+vote switched off (`keel_consensus_mode: sign`) and the gain off it is `keel5` to the bit, and a `keel5` state resumes
+under it and back (one class). The gain is off by default in both, so with the defaults `keel5_fb` differs from `keel5`
 by the vote alone: set `keel_face_gain` (0.5 or 1) to bring the body share in, which also builds the person masks
 (SAM 3 or MediaPipe) for the region maps. The probes' combined score, which the lookahead and the best / stop decisions
 follow, is weighted `face_weight` 0.7 / `body_weight` 0.3 by default: set them equal for an equal focus (the log
-says so when the lookahead is on). Race it against `keel`, then its parts one at a time (`keel_consensus_mode`,
+says so when the lookahead is on). Race it against `keel5`, then its parts one at a time (`keel_consensus_mode`,
 `keel_body_weight`, `keel_band_weights`); not measured yet. Use gradient accumulation of 2 or more, or the vote has
 nothing to compare.
 
 **Keel on Automagic 3** (`optimizer: keel3`, and `keel3_fb` for the face and the body) puts the same mechanisms on
-Automagic 3's learning-rate controller instead of Automagic 4's, for the models where Automagic 4 is unstable (ostris
-advises Automagic 3). The gauge preconditioner, cautious mask, paired sigma, noise bands, consensus gate, lookahead
+Automagic 3's step and learning-rate controller instead of Automagic 5's. The gauge preconditioner, cautious mask, paired sigma, noise bands, consensus gate, lookahead
 and face gain are the same code with the same settings; what changes is the lr: it follows Automagic 3's
-extremes-only vote, with no cap on the most sensitive weights and none of `automagic_vote`,
-`automagic_sensitivity_quantile` or `automagic_max_lr_change` (they do not apply). Its step is slower, as Automagic
-3's is. With every switch off it is `automagic3` to the bit. Not run on a real model yet: race it against `keel` and
+extremes-only vote, with Automagic 3's polarity history and clip threshold. With every switch off it is
+`automagic3` to the bit. Not raced yet: race it against `keel5` and
 `automagic3` before relying on it (`docs/keel-optimizer.md`, section 6.1).
 
 All of it can be raced (`race` rows with `keel_gauge`, `keel_gauge_eps`, `keel_cautious`, `keel_pair_sigma`,
-`keel_bands`, `keel_band_weights`, `keel_consensus`, `keel_consensus_power`, `keel_consensus_mode`,
+`keel_bands`, `keel_band_weights`, `keel_consensus`, `keel_consensus_power`, `keel_consensus_mode`, `keel_history`,
 `keel_lookahead` and its three settings, `keel_face_gain` and its two, `keel_body_weight`, and `optimizer` itself:
-`keel` against `keel_fb`, or against `keel3`), and a Keel state resumes under Automagic 4 and the other way round (the
+`keel5` against `keel5_fb`, or against `keel3`), and a Keel state resumes under its Automagic and the other way round (the
 band statistics start fresh when `keel_bands` changes; the anchor is dropped when the lookahead is off, the face
-gains when the face gain is). Against adamw8bit on one small Krea 2 set, Keel repeated a face gain on two seeds but not
+gains when the face gain is). Against adamw8bit on one small Krea 2 set, the first Keel (on Automagic 4) repeated a face gain on two seeds but not
 a body gain, so the Wizard keeps recommending adamw8bit. [Results](docs/experimental-test-results.md) for this and the
 other experimental settings.
 
@@ -2707,10 +3015,8 @@ and 3e-4 tied at 1000 steps with every racer still improving. Use `single`, keep
 plan on more than 1000 steps. The other Keel settings have no results yet.
 
 **For ai-toolkit users** (MiniMax H3 and FLUX Klein were trained there before RulZ AI Trainer had its own ports):
-`rulztrainer/optimizers/automagic4.py` depends only
-on `automagic3.py` next to it and keeps ai-toolkit's constructor (`step_target` is accepted and ignored), so copying it
-over `ai-toolkit/toolkit/optimizers/automagic4.py` gives ai-toolkit the fixed controller, including in its fused mode
-(where no gradient clipping runs, so set `max_lr` about 10x the start rate). On H3, the `adaln_proj` layers call their
+`rulztrainer/optimizers/automagic5.py` is ai-toolkit's own Automagic 5 with Keel's two gain hooks added (unset, it
+runs ai-toolkit's code path), so there is nothing to copy back. On H3, the `adaln_proj` layers call their
 raw weight, so a LoRA injected there receives no gradient (exclude them with `ignore_if_contains: ["adaln_proj"]`), and
 Fizgig's ablations put identity in blocks 20 to 49.
 
@@ -2761,23 +3067,22 @@ These levers change the training objective and data for likeness, all off by def
   Crops are ordinary items (own latents, captions, region maps, loss-watch verdicts) and count as face-heavy for
   the curriculum; `crop_augment_weight` scales how often they are drawn.
 - **LoRA+** (`lora_plus_ratio`, 16 = paper): the `lora_up` matrices train at lr x ratio for faster convergence
-  (AdamW-style optimizers; ignored by automagic3/4). Resuming a state requires the same ratio.
-- **Automagic lr groups** (`automagic_groups: by_type`, Automagic 3 and 4): text-side layers (Krea's text fusion and
+  (AdamW-style optimizers; ignored by automagic3/5). Resuming a state requires the same ratio.
+- **Automagic lr groups** (`automagic_groups: by_type`, Automagic 3 and 5): text-side layers (Krea's text fusion and
   `txt_in`, MOSS's text projection, FIBO's perceiver, Qwen's `txt_in`), attention, feed-forward and the rest each adapt
   their own learning rate instead of one shared rate the largest group dominates. Fizgig trains Krea 2 this way (its
   text fusion is the slow minority), with `automagic_polarity_history: 16`. Resuming a state requires the same setting.
-- **Automagic 4** (`optimizer: automagic4`): sensitivity-balanced steps (the most sensitive weights take smaller ones)
-  and a learning rate that holds on noise instead of drifting up; see *Self-tuning optimizers* above.
-- **Keel** (`optimizer: keel`): Automagic 4 plus a preconditioner that keeps either LoRA factor from taking the whole
+- **Automagic 5** (`optimizer: automagic5`): ai-toolkit's newest self-tuning optimizer, a rotated Adafactor step with
+  one learning rate per pool of layers; experimental, not raced yet; see *Self-tuning optimizers* above.
+- **Keel** (`optimizer: keel5`): Automagic 5 plus a preconditioner that keeps either LoRA factor from taking the whole
   update, a mask against steps that point away from the gradient, noise bands so the quiet noise levels (where the
   face forms) step as far as the loud ones, a consensus gate that moves a weight by how far the step's photos agree
   on it, a probe-gated lookahead (off by default) that pulls a run back toward its best-scoring weights, and a
   face-token gain (off by default) that moves the weights serving the face more than the background's; see *Keel*
   above and `docs/keel-optimizer.md`.
-- **Keel (face + body)** (`optimizer: keel_fb`): the same with the body's tokens in the gain and a consensus vote
+- **Keel (face + body)** (`optimizer: keel5_fb`): the same with the body's tokens in the gain and a consensus vote
   weighted by gradient size, for a LoRA that should hold the build as firmly as the face; see *Keel* above.
-- **Keel on Automagic 3** (`optimizer: keel3`, `keel3_fb`): the same on Automagic 3's lr controller, for models where
-  Automagic 4 is unstable; never run on a real model; see *Keel* above.
+- **Keel on Automagic 3** (`optimizer: keel3`, `keel3_fb`): the same on Automagic 3's step and lr controller; not raced yet; see *Keel* above.
 
 The face analysis cache is `<dataset>/.rulz_cache/faces.json`; the Train tab has preview buttons for region
 maps and crops.
@@ -2906,8 +3211,7 @@ consecutive probes (see [Probe noise check](#probe-noise-check-noise_files)). Th
   best files. Either way early stop and the resolution step-up count only a rise beyond the band as progress;
 - hill-climbs a bounded learning-rate multiplier (`likeness_lr_control`, `likeness_lr_min/max/step`): up while
   the smoothed score rises, down when it falls. It works with AdamW-style optimizers (through the scheduler)
-  and with Automagic 3 and 4 (by scaling their adaptive lr tensors), which keep doing their own per-step adaptation
-  (Automagic 4's vote may pull a scaled rate back toward its own fixed point while the gradients carry signal);
+  and with Automagic 3 and 5 (by scaling their adaptive lr tensors), which keep doing their own per-step adaptation;
 - applies a face/body curriculum (`likeness_curriculum`): when the face score lags the body score, close-up
   dataset images (largest face >= 3% of the image, classified once with the face detector) are sampled more
   often and the timestep distribution shifts toward lower noise where facial detail forms; the reverse when the
@@ -3158,7 +3462,7 @@ with the raw numbers goes next to it, in `output/_compare/`. Without the WebUI:
 
 ```
 python -m rulztrainer.score_folders --face-refs <folder> --body-refs <folder> --baseline <folder>
-    --run "keel_fb=F:/results/rulz keel_fb" --run "Fizgig=F:/results/Fizgig" --out likeness_runs.xlsx
+    --run "keel5_fb=F:/results/rulz keel5_fb" --run "Fizgig=F:/results/Fizgig" --out likeness_runs.xlsx
 ```
 
 Five 2,000-step runs (10 checkpoints each, one face and one body picture per checkpoint) take about a minute and a
@@ -4372,7 +4676,7 @@ the tests check the forward and the weight change against PEFT's own formula lin
   lambda 15), which is 0.064 x lambda, and the unit test checks that size at two very different B scales. The learning
   rate then only turns the directions (and lambda itself, which moved by under 0.1 of its 15 in 100 steps); it does not
   grow the change, so it is a rate of rotation, not of strength. So a lambda far above the default, or a layer with a
-  small rank and a small input size, starts far from the base; lower lambda to make the change smaller. Measured over 100 steps with Muon, NorMuon, AdamW, Adafactor, CAME, Automagic 3 and 4, Keel and Keel 3 on
+  small rank and a small input size, starts far from the base; lower lambda to make the change smaller. Measured over 100 steps with Muon, NorMuon, AdamW, Adafactor, CAME, Automagic 3 and 4 (since removed), Keel (on Automagic 4) and Keel 3 on
   that layer (weight decay 0.01, a rank-4 target change): the size after step 1 is the same for all of them (0.063 to
   0.064 x lambda), except Automagic 4 and Keel, whose first step moves nothing, and it
   drifts to 0.08 to 0.14 x lambda by step 100 as the directions align. All stayed finite.
@@ -4648,7 +4952,13 @@ the work; extraction is one SVD per layer. Unmeasured here.
 which get 5e-5 with Adafactor (also after Fizgig; the Train tab's check does not warn about those two). For
 MiniMax-H3-Image, Fizgig's pod test (a 53-photo person set at 0.25 MP) found 3e-5 kept the pictures clean but barely
 moved the face in 6 epochs, and 5e-5 had the face by epoch 4: 5e-5 is its Fine-tune preset. Not tested in RulZ AI
-Trainer. A LoRA on that model is not changed.
+Trainer. A LoRA on that model is not changed. Since 4.148.0 **FLUX.2 Klein** (9B and 4B) fine-tunes at 2e-6: in the
+training community's logs a Klein full fine-tune learned at 1e-6 (slowly: about 25k steps for 250 pictures) and failed
+at 1e-5 (OneTrainer's maintainer); 2e-6 lies between, and the Train tab's check does not warn about it either. Not
+tested in RulZ AI Trainer. The same logs hold almost no other full fine-tunes with settings and a result, so every
+other model keeps the values above. (They also confirm two things this fine-tune already does: plain bf16 weights lose
+small updates, which the fp32 windows and bf16 deltas avoid, and a large fine-tune loses detail in a low-rank
+extraction: raise `finetune_extract_ranks` for a fine-tune of many concepts.)
 
 **How it fits one card.** The model stays as it was loaded (its int8 / nvfp4 trunk, or bf16). The target layers (the
 same `lora_targets` / `lora_blocks` / `train_text_embedder` as a LoRA's) are grouped into *components*, one Linear
@@ -4843,6 +5153,10 @@ your own) without first making a merged checkpoint.
 - **Status.** Never run on real weights yet.
 
 ## Dataset page
+
+A dataset's pictures are PNG, JPEG, WebP or BMP files, and AVIF (`.avif`, since 4.154.0, as in Fizgig) wherever the
+installed Pillow reads it (11.3 and later do; the Trainer installs 13 on Python 3.11 and later). Without the codec an
+AVIF file is left out, as other files are.
 
 Caption dropout (`caption_dropout`, 5% of batches) trains on the trigger word alone rather than the empty prompt
 (`caption_dropout_keep_trigger`, on by default, as ai-toolkit does): the trigger by itself then summons the subject,
@@ -5457,7 +5771,7 @@ file, train again, and keep the file's name or date with the LoRA.
   What they showed on the real model is under [Measured readings](#measured-readings-ostris-mgit) below.
 - **Switched off, with the reason shown** (see [Settings a model cannot use](#settings-a-model-cannot-use)): LoRA
   Isolation's trigger-free pass (`dop_weight`), the region prior, the identity and body losses, reward steps, the
-  attention and alignment boosters, `keel_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
+  attention and alignment boosters, `keel5_fb` / `keel3_fb` / `hull` and Keel's face gain, Band loss and the
   min-SNR and sigma-sqrt weightings, turbo, sampling and training adapters, a full fine-tune, edit pairs, video frames,
   parallel races, region watch and steering, region class weights and element boost (they change or read the step's loss
   region by region, not built for this model), the held-out best checkpoint, the held-out stop and Keel's lookahead on the
@@ -5611,14 +5925,21 @@ Editing (before / after pair) training is not in this release, nor are slider Lo
   logit-normal, mean 1 shifted by the picture's size, std 1.
 - **Wizard setup** (Ideogram's recipe and Fizgig's values; none has been run in RulZ AI Trainer yet): LoRA rank 16,
   alpha 16, AdamW8bit at 1e-4 (Fizgig's tested Fast preset used rank 16 at 1e-4 to 2e-4; Ideogram's own recipe is rank
-  256, AdamW at 1e-5, batch 48 on 8 GPUs), `reference` timesteps, 512 + 768 px buckets for a character, batch size 1.
+  256, AdamW at 1e-5, batch 48 on 8 GPUs), `reference` timesteps, batch size 1. A **character** (since 4.147.0, after
+  the community's 4.6 character runs, not run here either) trains a rank-128 / alpha-128 LoRA with plain AdamW at
+  1e-5 (adamw8bit on a card under 22 GB) at 1024 px for 4000-7000 steps: AdamW8bit at 1e-4 burnt and distorted a
+  character very quickly, and the best real-person runs used rank 128 at 1e-5 at 1024 px only, with no overbaking at
+  5000 steps.
 - **Samples** are 12 steps at CFG 1 (Ideogram's V4_6_TURBO_12 sampling): one pass per step, no unconditional model, so
   the negative prompt is not used. There is no turbo LoRA.
 - **Training adapter.** On by default since 4.83.0: `training_adapter: auto` downloads Fizgig's
-  `fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter),
-  on at strength 1 while the LoRA trains, off for samples and probes, never saved. Fizgig's test (24 photos of one
-  person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture; the two met by
-  epoch 70. Not compared here yet. A full fine-tune keeps it on too, as Fizgig trains it (never in the fine-tune's saved changes or the
+  `fizgig_ideogram_4.6_training_adapter_v2.safetensors` (rank 4, 21 MB; v2 since 4.154.0, as in Fizgig since
+  2026-12-10) from [ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter](https://huggingface.co/ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter),
+  on at strength 1 while the LoRA trains, off for samples and probes, never saved. Fizgig's test of v1 (24 photos of
+  one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture; the two met
+  by epoch 70. In his v1-against-v2 comparison v2 kept more skin texture and followed the lighting better, v1 was a
+  little ahead on likeness. v1 (`fizgig_ideogram_4.6_training_adapter.safetensors`, rank 16, 85 MB) is still in the
+  repo: download it and set *Training adapter* to the file to use it. Not compared here yet. A full fine-tune keeps it on too, as Fizgig trains it (never in the fine-tune's saved changes or the
   LoRA extracted from them); *Training adapter: none* turns it off. To try
   ostris' adapter instead, download `ideogram46_training_adapter_v1.safetensors` from [ostris/ideogram_4_training_adapter](https://huggingface.co/ostris/ideogram_4_training_adapter)
   and set *Training adapter* to that file.
@@ -6018,7 +6339,7 @@ from diffusers' `minimax_h3_image` modular pipeline, ComfyUI's `MiniMaxH3ImageMo
 - **Likeness optimization** (Fizgig 9.7.0's MiniMax-H3-Image Standard preset, 12 November 2026; the Train tab's *H3
   Image likeness* button, since 3.15.0). The clean-end share changes by epoch: `clean_share: "16.67,75,33.33,75,50,75"`,
   the even share (1 in 6) in epoch 1, then 75%, 33%, 75%, 50%, 75%, and 75% after epoch 6 (the low share climbs to 50 on
-  the odd epochs, alternating with 75). With it Fizgig trains on `optimizer: automagic4` at `learning_rate: 2.5e-4`
+  the odd epochs, alternating with 75). With it Fizgig trains on Automagic 4 (`automagic5` here: RulZ AI Trainer removed Automagic 4 in 4.159.0) at `learning_rate: 2.5e-4`
   with `automagic_max_lr: 2.5e-4` (the rate never climbs above where it starts), at `resolutions: [0.25]`, for 30
   epochs; a run peaked around epoch 15. The button sets all of these except the steps (30 epochs is 30 times the
   pictures in an epoch). Fizgig reports its best likeness on three people's sets with it: the face shape came earliest
@@ -6407,9 +6728,9 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
   are drawn evenly inside each expert's range (ai-toolkit's method), so `timestep_sampling`, `timestep_shift` and the
   sigma bounds are ignored (the run logs it).
 - **Optimizer.** `adamw8bit` is recommended (ai-toolkit's documented choice; the wizard and the Optimizer suggest it).
-  Keel and Automagic 4 are allowed: each expert's parameter groups are their own reference domain, so they keep a
-  separate sensitivity reference per expert, the idle expert's reference stays untouched, and each expert's first step
-  only measures. Their effect on likeness is still unmeasured.
+  Keel and Automagic are allowed: each expert's parameter groups are their own, so Automagic 5's vote pools and
+  learning rates never mix the two experts, and the idle expert's state stays untouched. Their effect on likeness is
+  still unmeasured.
 - **Resume.** A saved state stores each expert's content fingerprint: it moves between this PC and vast.ai, but
   another expert file is refused, even with `resume_force`.
 - **Frames, I2V and starting points.** Clips run at 16 fps with 4k + 1 frames, and sizes are multiples of 16. For
@@ -6430,7 +6751,7 @@ python -m rulztrainer.checkrun queue --config my_wan22_14b.yaml --only wan22_14b
 - **Not available for Wan 2.2 A14B.** Refused by `capabilities.py` / `runplan.py`: block swap, compile, kept blocks,
   model split, data parallel, races, remote render, async probes, EMA, fine-tune, region weights / watch / steer /
   sweeps, held-out photos, identity loss and alignment, attention localization, training maps, Keel face gain,
-  `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit, activation offload, self-training, region and identity
+  `keel5_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit, activation offload, self-training, region and identity
   features, reward steps, and text-embedder training. Also not available for A14B LoRAs yet: Test LoRAs, Seed soup,
   Post-hoc EMA and Probe noise check.
 
@@ -6480,7 +6801,7 @@ python -m rulztrainer.checkrun queue --config my_ltx2.yaml --only ltx23_stills,l
   ComfyUI's LTX-2 workflows. Not yet tested in ComfyUI.
 - **Not available for LTX-2.3.** Because LTX-2.3's video VAE uses 32 px latent cells and sets no attention token
   layout, these features are refused: region weights / watch / steer / sweeps, held-out images, identity loss and
-  alignment, attention localization, training maps, Keel face gain and `keel_fb` / `keel3_fb` / Hull, reward steps, and
+  alignment, attention localization, training maps, Keel face gain and `keel5_fb` / `keel3_fb` / Hull, reward steps, and
   text-embedder training. `max_token_length` is fixed at 1024.
 - **Licence.** LTX-2.3 is under the **LTX-2 Community License Agreement**: free under $10M yearly revenue (companies
   with $10M or more need a paid licence). LoRAs are derivatives and must be shared under the same licence with a full
@@ -6549,6 +6870,25 @@ the rules.
 | `train_video_mode` | `fps` (default): the clip is the start of the video in real time at 24 fps, so motion keeps its speed and the rest of a longer video is left out; a video too short for that is spread instead. `spread`: the whole video squeezed onto the clip's frames, evenly spaced, which speeds motion up (on LTX-2.3 and LTX-2.5, `spread` clips train video only without sound). These are ai-toolkit's two modes (`auto_frame_count` + `trim_auto_frame_count_tail`, which it recommends for MiniMax H3, and `shrink_video_to_frames`). Trim your videos to the part you want |
 | `video_resolution` | A clip's size as a square-equivalent side in px, the video's aspect ratio kept (default 512; 0 = the run's first training resolution). A clip costs about one picture per latent frame (PAN 2 and Wan 2.2 TI2V-5B: one per 4 frames, LTX-2.3 and LTX-2.5: one per 8 frames, H3: 5 per 17), so a 39-frame H3 clip at 512 holds 12 latent frames |
 | `audio_loss_weight` | LTX-2.3, LTX-2.5 and MiniMax H3 only: weight of the audio loss on clips with sound (`loss = video + audio_loss_weight x audio`, default 1.0; 0 trains video only). On MiniMax H3 it also weights sound recordings (0 leaves them out); H3 sound is experimental and not tested on the real weights |
+| `audio_preservation_weight`, `audio_preservation_every` | MiniMax H3 only, experimental (4.158.0): after each batch without sound, hold the LoRA's sound to the model's own; see [Audio preservation](#audio-preservation-audio_preservation_weight-experimental). Default 0 (off) and every step |
+
+#### Audio preservation (`audio_preservation_weight`, experimental)
+
+MiniMax H3 has no audio-only layers: every layer a LoRA changes also carries the audio stream, so a LoRA trained on
+pictures or silent clips can wear down the sound the model makes with its videos. With `audio_preservation_weight`
+above 0 (0.1 is a start), each batch without sound (pictures, silent clips, and clips whose sound is left out at
+`audio_loss_weight: 0`; never sound recordings) gets a second pass after its backward, on the steps
+`audio_preservation_every` picks (default 1, every step): the model is given made-up sound (Gaussian latents) at a random
+noise level on a 56-frame zeros clip of 128 px, with the batch's captions, and its audio prediction is held to the one it
+makes there with the LoRA at 0 (mean squared error, times the weight, scaled like the batch's own loss). The video side
+is never in the loss. The levels follow the two schedulers (a uniform base time on shift 12 for the video and 3 for the
+audio), and the draws come from a generator of their own seeded by the run's seed, the step and the batch's items, so
+the run's other random draws are the same with or without it. The step line reports it as `audio keep`: 0 while the
+LoRA is fresh, and small after. It costs one forward with the LoRA off and one forward and backward with it on, on
+about 190 audio rows and 270 video tokens per item beside the captions. Not with a full fine-tune or a parallel race;
+other families ignore it. Ported from AkaneTendo25's musubi-tuner (`--h3_audio_preservation_loss_weight`, which draws
+it with a probability instead of every N steps and leaves the video side out). Not run on the real weights: listen to
+clip samples with and without it.
 
 **Training data presets.** For a video model the Train tab has a *Training data* menu beside the model:
 
@@ -6748,7 +7088,7 @@ its header, so a file named `ponyDiffusionV6XL.safetensors` or `illustrious.safe
 file that sets one stops the run at the start with a message naming the setting (since 3.26.0 both read one table,
 see [Settings a model cannot use](#settings-a-model-cannot-use)): `block_swap`, `multi_gpu: model_split`,
 `activation_offload`, `checkpoint_save_attention`, `checkpoint_keep_blocks` above 0, `attn_localize`, `id_align`, `body_align`, `training_maps`,
-the `keel_fb`, `keel3_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quant` or `sample_model_quant`
+the `keel5_fb`, `keel3_fb` and `hull` optimizers, a Keel face gain above 0, `transformer_quant` or `sample_model_quant`
 other than auto, none, int8 or int8_convrot (so `nvfp4`),
 `loss_type` other than mse, `loss_weighting: sigma_sqrt`, `finetune`, `network_type` other than lora, psoft or hra,
 `dora`, `train_text_embedder`, a set `sample_lora` or `training_adapter`, and video clips. Data parallel on two
@@ -6822,7 +7162,7 @@ ComfyUI's `custom_nodes` and load `workflows/RulzTrainer Likeness Scoring.json`;
 ### Scoring likeness from the command line
 
 `python -m rulztrainer.scorecli` (since 4.117.0) runs the same likeness scoring on the CPU, for another app to start as
-a child process: RulZ Studio uses it to score its pictures. `check` lists which model files are present (the
+a child process: RulZ Render uses it to score its pictures. `check` lists which model files are present (the
 InsightFace pack, the AdaFace second face, the body models) without loading anything, `download` fetches the missing
 ones, and `score --request REQ.json --out RESULT.json` scores the pictures of a JSON request (references, pictures,
 groups, optional base-model pictures that set the 0 of the scale) and writes the result file. `score` never downloads
@@ -6836,7 +7176,7 @@ score, never the body score alone. The full description is in [docs/score-contra
 |---|---|
 | Gradient checkpointing | on |
 | Batch size | 1 (use gradient accumulation instead) |
-| Optimizer | `adamw8bit`, or `automagic3` / `automagic4` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight at the default polarity history; Automagic 4's step is as fast as adamw8bit's on a rank-16 LoRA, about 3x slower at rank 64 and 6x on a full fine-tune; Automagic 3's about 10x slower than Automagic 4's), or `keel` / `keel_fb` (Automagic 4 plus identity mechanisms for character LoRAs, `keel_fb` for the face and the body alike; ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; never run on a real model), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested), or `came` (Adafactor-style factored statistics plus a confidence-guided first moment; LoRA, LoKr, OFT and DeLoRA; steps run larger than AdamW's at the same rate, so use about 5e-5; untested on a real model) |
+| Optimizer | `adamw8bit`, or `automagic3` / `automagic5` (self-tuning lr, ported from ai-toolkit; 1 byte of state per weight; Automagic 5 is experimental and not raced yet), or `keel5` / `keel5_fb` (Automagic 5 plus identity mechanisms for character LoRAs, `keel5_fb` for the face and the body alike; not raced yet; the first Keel, on the removed Automagic 4, was ahead on FaceNet in races on Krea 2 and Qwen-Image 2.1, see the test results), or `keel3` / `keel3_fb` (the same on Automagic 3's lr controller; not raced yet), or `muon` (orthogonalized momentum at AdamW's learning rates, Fizgig's default since Nov 2026; one fp32 state per weight; level with adamw8bit on Qwen-Image 2.1 at twice the step time), or `normuon` (Muon with each row's step evened out; experimental, untested), or `came` (Adafactor-style factored statistics plus a confidence-guided first moment; LoRA, LoKr, OFT and DeLoRA; steps run larger than AdamW's at the same rate, so use about 5e-5; untested on a real model) |
 | Resolution | 1024 |
 | Text encoder device | `auto` (spreads over all GPUs + CPU during caching only) |
 | Max caption tokens | 512 to 1024 unless you train on very long prompts |
@@ -6951,6 +7291,22 @@ the token count. With `checkpoint_keep_blocks: -1` on a card with spare memory i
 memory cost one kept block, which used up the time saved. So turn it on when most blocks are checkpointed (a large
 model, a 16 GB card, 2 MP and up), not by default.
 
+### Feed-forward chunk tokens (`ffn_chunk_rows`, experimental)
+
+The MiniMax H3 models only (MiniMax H3, P-H3-Image and MiniMax-H3-Image), since 4.158.0. A block's feed-forward makes
+the largest temporaries of the block: its first layer's output is two halves of 14336 per token, about 1.2 GB at 10k
+tokens and 4 GB on a long clip in bf16, and the backward's recomputation keeps them for the whole sequence until the
+layer's backward is done. `ffn_chunk_rows: N` (0 = off, else 256 to 65536; 2048 is a start) runs each main block's
+feed-forward N tokens at a time, each piece in its own non-reentrant checkpoint inside the block's own, so only one
+piece's temporaries are alive at a time in the forward and in the backward. Rows are independent, so the result is the
+same (nvfp4 layers on the FP4 path scale each piece by its own largest value, a small difference); it costs one more
+pass of the feed-forward per step. Not in compiled blocks (torch.compile traces the block whole), not in block-swapped
+blocks (their weights are back in RAM by the time a piece is recomputed; the log says how many ran whole), and not
+while Keel's face gain or Hull's region gains read the layer's tokens. Inputs of N tokens or fewer, and passes without
+gradients (samples, probes), run whole. Ported from AkaneTendo25's musubi-tuner (`--h3_swiglu_chunk_rows` with
+`MUSUBI_TUNER_H3_SWIGLU_CHUNK_RECOMPUTE=1`). Not measured on a GPU: compare the step time and peak VRAM against a run
+without it.
+
 ### Block swap (`block_swap`)
 
 For a card the model does not fit, after musubi-tuner's block swap. `block_swap: N` keeps the frozen weights of the
@@ -6962,7 +7318,14 @@ stay on the GPU.
 - **Pinned only when RAM allows (since 4.7.0).** Pinned memory cannot be paged out, so the blocks are pinned only when
   the RAM they newly take plus 4 GB stays free; otherwise, or when pinning fails part way, they stay in ordinary
   memory (copies to the GPU are slower) and the log says so with the numbers. The start line shows how much was
-  pinned.
+  pinned, and since 4.158.0 the page-locked RAM that took.
+- **Packed into slabs (since 4.158.0).** PyTorch's pinned-memory allocator rounds every allocation up to the next power
+  of two, and the large DiTs' weights sit just above one: MiniMax H3's int8 block is 385 MB in four layers that, each
+  pinned on its own, took 604 MB, 57% more page-locked RAM than the weights, which neither the RAM check nor the log
+  counted. The weights are now packed block by block into slabs of 1 GiB and smaller powers of two, so the allocator
+  rounds nothing: about 4% more than the weights for 10 to 49 H3 int8 blocks, 3 to 9% for int8 and bf16 in general,
+  1 to 4% for nvfp4 (computed from the tensor sizes, not measured on a machine). The RAM check counts the slabs, and
+  a block whose slab could not be pinned keeps the older pageable path. After AkaneTendo25's musubi-tuner (1ec9888).
 
 - **Why it needs gradient checkpointing.** In training it relies on checkpointing: a checkpointed block keeps no
   weights for its backward, its recomputation streams them in again, and they go once that block's backward is done.
@@ -7167,6 +7530,8 @@ The dry run lists every setting it changes and its value before. `--set key=valu
 | `body_smplx_ratio` | `body_score: smplx_ratio` | `body_refs`, and NLF's model in `models/nlf` |
 | `relay_race_pick` | a relay race of two seeds over two rounds with `race_pick`; each round waits a minute for a pick on the Monitor, then the highest score leads, so it also finishes unattended | `face_refs` or `body_refs` |
 | `h3_image_likeness` | the *H3 Image likeness* recipe of the Train tab | a MiniMax-H3-Image base config |
+| `h3_ffn_chunk_rows` | [feed-forward chunk tokens](#feed-forward-chunk-tokens-ffn_chunk_rows-experimental) at 2048 (step time and peak VRAM beside the baseline's) | a MiniMax H3, P-H3-Image or MiniMax-H3-Image base config |
+| `h3_audio_preservation` | [audio preservation](#audio-preservation-audio_preservation_weight-experimental) at 0.1, every step | a MiniMax H3 base config with pictures or silent clips |
 | `run_report` | `run_report` | matplotlib |
 
 A case whose needs are not met is left out and the plan says why; so is a case whose settings the trainer's own
@@ -7208,8 +7573,8 @@ failed checks and the comparison with the baseline in the notes. The verdicts:
 (`output/_checkrun/<tag>/manifest.json`, written by `queue`: every case's job name, settings and what counts as a
 pass). Its exit status is 0 when nothing failed, 1 with a failed case and 2 when runs have not finished. Job names are
 `check_<tag>_<case>` (`--tag`, default the date and time); a tag that an earlier check run used is refused, and a
-name that is running, waiting or whose folder already holds a run's files gets the next free one, as the trainer
-refuses to start a run there.
+name that is running, waiting or whose folder already holds a run's files gets the next free one (`..._001`,
+`..._002`), as the trainer never starts a run there.
 
 
 **`--vram`** is the card size in GB the block swap is planned for; without it the card is asked through nvidia-smi.

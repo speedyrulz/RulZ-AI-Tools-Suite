@@ -1,6 +1,8 @@
 import { Diff } from 'lucide-react'
 import { useEffect } from 'react'
+import { combineJobIsActive } from '../../lib/combine'
 import { extractQueueReason, extractStartReason } from '../../lib/extract'
+import { useCombine } from '../../stores/combine'
 import { useExtract } from '../../stores/extract'
 import { AddToQueueButton } from '../queue/AddToQueueButton'
 import { Button, Tooltip } from '../ui'
@@ -26,8 +28,10 @@ export function ExtractSection() {
     useExtract.getState().runCheck()
   }, [])
 
-  const reason = extractStartReason({ recipe, jobs, check, checkKey, checking, checkError, starting })
-  const queueReason = extractQueueReason({ recipe, jobs, check, checkKey, checking, checkError, starting })
+  const combineRunning = useCombine((s) => s.jobs.some((j) => combineJobIsActive(j.status)))
+
+  const reason = extractStartReason({ recipe, jobs, check, checkKey, checking, checkError, starting, combineRunning })
+  const queueReason = extractQueueReason({ recipe, jobs, check, checkKey, checking, checkError, starting, combineRunning })
   const button = (
     <Button variant="primary" size="lg" disabled={reason !== null} onClick={() => void start()}>
       <Diff size={18} />

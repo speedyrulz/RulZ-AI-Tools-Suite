@@ -1,9 +1,12 @@
+import './useDataFolder'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, protocol, safeStorage, screen, shell, Tray } from 'electron'
 import type { InputStore, Scheduler, Library } from './contracts'
+import { defaultLibraryFolder } from './dataFolder'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
 import { clipRefFromMediaUrl, createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
 import { isVideoPath, videoResponse } from './media'
@@ -19,6 +22,8 @@ import { createLoraCatalog } from './integrations/loras'
 import { modelLibraryIndexPath } from './integrations/modelLibrary'
 import { createHandlers, registerIpc } from './ipc'
 import { createModelService } from './models'
+import { createModelsCheck } from './modelsCheck'
+import { loadManifest, type Manifest } from './rental/manifest'
 import { createLikenessHandlers } from './likeness/handlers'
 import { createPresetHandlers } from './presets/handlers'
 import { createFormStore } from './workflows/forms'
@@ -51,7 +56,7 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'studio-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }
 ])
 
-const primary = app.requestSingleInstanceLock()
+const primary = app.requestSingleInstanceLock(backgroundLockData())
 if (!primary) app.quit()
 
 let mainWindow: BrowserWindow | null = null
@@ -89,10 +94,10 @@ function showMainWindow(): void {
 function ensureTray(): void {
   if (tray) return
   tray = new Tray(appIcon())
-  tray.setToolTip('RulZ Studio')
+  tray.setToolTip('RulZ Render')
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Open RulZ Studio', click: showMainWindow },
+      { label: 'Open RulZ Render', click: showMainWindow },
       { type: 'separator' },
       { label: 'Quit', click: () => app.quit() }
     ])
@@ -109,10 +114,10 @@ function destroyTray(): void {
 function trayNote(): void {
   if (!phoneSettings || phoneSettings.noteShown()) return
   phoneSettings.setNoteShown()
-  const content = 'RulZ Studio keeps running in the tray so your phone can reach it. Quit it from the tray icon.'
+  const content = 'RulZ Render keeps running in the tray so your phone can reach it. Quit it from the tray icon.'
   try {
-    if (process.platform === 'win32' && tray) tray.displayBalloon({ title: 'RulZ Studio', content, iconType: 'info' })
-    else if (Notification.isSupported()) new Notification({ title: 'RulZ Studio', body: content }).show()
+    if (process.platform === 'win32' && tray) tray.displayBalloon({ title: 'RulZ Render', content, iconType: 'info' })
+    else if (Notification.isSupported()) new Notification({ title: 'RulZ Render', body: content }).show()
   } catch {
     /* a note is not worth failing over */
   }
@@ -171,7 +176,7 @@ function createWindow(theme: 'dark' | 'light'): void {
     minWidth: 960,
     minHeight: 620,
     show: false,
-    title: 'RulZ Studio',
+    title: 'RulZ Render',
     backgroundColor: theme === 'dark' ? '#050505' : '#ffffff',
     autoHideMenuBar: true,
     icon: appIcon(),
@@ -185,7 +190,8 @@ function createWindow(theme: 'dark' | 'light'): void {
   mainWindow = win
   if (b.maximized) win.maximize()
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
   const saveBounds = (): void => {
     if (win.isDestroyed() || win.isMinimized()) return
     const n = win.getNormalBounds()
@@ -203,7 +209,7 @@ function createWindow(theme: 'dark' | 'light'): void {
     try {
       ensureTray()
     } catch (err) {
-      console.error('RulZ Studio: no tray icon, so the window closes:', err)
+      console.error('RulZ Render: no tray icon, so the window closes:', err)
       return
     }
     e.preventDefault()
@@ -306,25 +312,42 @@ async function main(): Promise<void> {
   await app.whenReady()
   const userData = app.getPath('userData')
   const appData = app.getPath('appData')
-  const settings = loadSettings(join(userData, 'settings.json'), { defaultLibraryDir: join(app.getPath('pictures'), 'RulZ Studio') })
+  const settings = loadSettings(join(userData, 'settings.json'), { defaultLibraryDir: defaultLibraryFolder(app.getPath('pictures'), existsSync) })
   nativeTheme.themeSource = settings.get().theme
 
   const noServers = process.env.STUDIO_NO_SERVERS === '1'
+  const rentalsDir = app.isPackaged ? join(process.resourcesPath, 'rentals') : join(app.getAppPath(), 'rentals')
   const recipesDir = app.isPackaged ? join(process.resourcesPath, 'recipes') : join(app.getAppPath(), 'recipes')
   const recipes = createRecipes(recipesDir)
   try {
     rental = startRental({
       userDataDir: userData,
-      rentalsDir: app.isPackaged ? join(process.resourcesPath, 'rentals') : join(app.getAppPath(), 'rentals'),
+      rentalsDir,
       safeStorage,
       recipes: () => recipes.list()
     })
   } catch (e) {
     // Everything else works without it.
-    console.error('RulZ Studio: renting is not available:', e instanceof Error ? e.message : e)
+    console.error('RulZ Render: renting is not available:', e instanceof Error ? e.message : e)
   }
   const rented = rental
-  const servers = createServerRegistry({ appData, settings, noServers, rental: () => rented?.server() })
+  // WSL's defaults are looked up lazily, once, when a launcher profile needs them: a PC with no such profile never starts
+  // wsl.exe, and a profile added later is met at the next re-read of the launcher's list.
+  const servers = createServerRegistry({
+    appData,
+    settings,
+    noServers,
+    rental: () => rented?.server(),
+    detectWsl: () => detectWsl(),
+    onWsl: () => {
+      try {
+        models.forgetLoras()
+      } catch {
+        /* the model service is not made yet: it has no lists to forget */
+      }
+      void scheduler?.refresh().catch(() => undefined)
+    }
+  })
   serverUrls = () => servers.list().map((c) => c.url)
   if (settings.firstStart) servers.seedDefaults()
 
@@ -490,7 +513,27 @@ async function main(): Promise<void> {
     }
   }
 
+  // RulZ Render's list of downloadable model files, read once when the Models check first needs it
+  let fileList: Manifest | undefined | null = null
+  const modelsCheck = createModelsCheck({
+    handles: () => servers.handles(),
+    recipes,
+    isOnline: (id) => sched.status().some((s) => s.id === id && s.online),
+    manifest: () => {
+      if (fileList === null) {
+        try {
+          fileList = loadManifest(rentalsDir)
+        } catch {
+          fileList = undefined // the check still works: every missing file is then "not known"
+        }
+      }
+      return fileList
+    },
+    openPath: (p) => shell.openPath(p)
+  })
+
   const handlers = createHandlers({
+    modelsCheck,
     servers,
     scheduler: sched,
     tests: testService,
@@ -596,7 +639,7 @@ async function main(): Promise<void> {
   )
   // The rental spends money and knows the keys: the window's alone as well.
   const noRental = new Proxy({} as RentalApi, {
-    get: () => () => Promise.reject(new Error('Renting is not available: a file of RulZ Studio is missing or damaged. Install Studio again.'))
+    get: () => () => Promise.reject(new Error('Renting is not available: a file of RulZ Render is missing or damaged. Install the app again.'))
   })
   const rentalHandlers = createRentalHandlers(rented ?? noRental)
   registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access), ...sendHandlers, ...likenessHandlers, ...presetHandlers, ...workflowHandlers, ...rentalHandlers }, (e) =>
@@ -625,22 +668,16 @@ async function main(): Promise<void> {
     void rented
       ?.begin({ jobs: (id) => sched.rentalJobs(id), localLora: (file) => localLoras.path(file) })
       .then(() => forgetGoneRental(settings, (id) => rented.unavailable(id)))
-      .catch((e) => console.error('RulZ Studio: the rental could not be read:', e instanceof Error ? e.message : e))
+      .catch((e) => console.error('RulZ Render: the rental could not be read:', e instanceof Error ? e.message : e))
   }
   // the scheduler has its jobs back: records are checked against the tests, unfinished scorings start again
   likenessService.start()
-  void access.start().catch((e) => console.error('RulZ Studio: phone access could not start:', e instanceof Error ? e.message : e))
-  // WSL detection takes a few seconds at worst: it runs after the window is up, and the servers pick it up when done.
-  if (!noServers) {
-    void detectWsl().then((info) => {
-      servers.setWsl(info)
-      models.forgetLoras()
-      void sched.refresh().catch(() => undefined)
-    })
-  }
+  void access.start().catch((e) => console.error('RulZ Render: phone access could not start:', e instanceof Error ? e.message : e))
 }
 
-app.on('second-instance', () => {
+app.on('second-instance', (_e, _argv, _cwd, data) => {
+  // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+  if (sentInBackground(data)) return
   // the window may be hidden in the tray: show() brings it back
   showMainWindow()
 })
@@ -673,8 +710,8 @@ async function askAboutRental(service: RentalService): Promise<boolean> {
   try {
     return await askBeforeQuit(
       service,
-      async (q) => (await show({ type: 'warning', title: 'RulZ Studio', noLink: true, ...q })).response,
-      (sentence) => show({ type: 'error', title: 'RulZ Studio', message: 'The rental still runs, so Studio stays open.', detail: sentence, buttons: ['OK'] })
+      async (q) => (await show({ type: 'warning', title: 'RulZ Render', noLink: true, ...q })).response,
+      (sentence) => show({ type: 'error', title: 'RulZ Render', message: 'The rental still runs, so RulZ Render stays open.', detail: sentence, buttons: ['OK'] })
     )
   } catch {
     return false
@@ -700,10 +737,10 @@ function quitNow(): void {
     inputStore ? Promise.race([inputStore.whenCopied(), new Promise<void>((r) => setTimeout(r, 5000))]) : undefined
   )
   void stopped
-    .catch((e) => console.error('RulZ Studio: scheduler stop failed:', e))
+    .catch((e) => console.error('RulZ Render: scheduler stop failed:', e))
     // last: results are fetched through the rental's connection until the scheduler has stopped
     .then(() => rental?.dispose())
-    .catch((e) => console.error('RulZ Studio: closing the connection to the rental failed:', e))
+    .catch((e) => console.error('RulZ Render: closing the connection to the rental failed:', e))
     .finally(() => {
       try {
         library?.close()
@@ -718,8 +755,8 @@ app.on('window-all-closed', () => app.quit())
 
 if (primary) {
   main().catch((e) => {
-    console.error('RulZ Studio could not start:', e)
-    dialog.showErrorBox('RulZ Studio could not start', e instanceof Error ? e.message : String(e))
+    console.error('RulZ Render could not start:', e)
+    dialog.showErrorBox('RulZ Render could not start', e instanceof Error ? e.message : String(e))
     app.quit()
   })
 }

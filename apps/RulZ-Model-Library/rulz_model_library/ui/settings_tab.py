@@ -27,6 +27,7 @@ class SettingsTab:
         self.library = library
         self.look = look
         self.on_roots_changed = on_roots_changed
+        self.appearance_extra: Callable[[], None] | None = None  # set by the new look's frame (0.12.0)
 
         self._roots_box: Any = None
         self._side_select: Any = None
@@ -380,6 +381,8 @@ class SettingsTab:
                     on_change=lambda e: self._on_theme_toggle(e.value),
                 ).props('unelevated no-caps')
                 self.look.on_change(self._on_look_changed)
+                if self.appearance_extra is not None:  # 0.12.0: the new look adds the page size and the way back
+                    self.appearance_extra()
 
         if locked:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,

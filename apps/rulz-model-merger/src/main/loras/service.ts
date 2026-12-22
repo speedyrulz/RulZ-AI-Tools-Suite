@@ -1,11 +1,12 @@
 // LoRA + LoRA merges computed by the app itself (worker thread, CPU). Only one merge runs at a time.
 //
-// Files: the worker writes into a private staging folder `<baseDir>/lora-merge/<jobId>/` inside WSL (through the UNC
-// path). When it finishes, the result and its `.recipe.json` sidecar are moved with `mv -n` into `<models>/loras/merged/`
-// under a free name. The service only ever deletes files inside its own `<jobId>` staging folder (two files and an
-// rmdir of the then-empty folder); it never deletes recursively and never touches the models folder except for the move.
+// Files: the worker writes into a private staging folder `<baseDir>\lora-merge\<jobId>\`. When it finishes, the result and
+// its `.recipe.json` sidecar are moved (never overwriting) into `<models>\loras\merged\` under a free name. The service
+// only ever deletes files inside its own `<jobId>` staging folder (two files and an rmdir of the then-empty folder); it
+// never deletes recursively and never touches the models folder except for the move.
 import { EventEmitter } from 'node:events'
-import { mkdir, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { promises as fs } from 'node:fs'
+import { win32 } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { MAX_LORA_MERGE_INPUTS, ONE_LORA_EXACT_PROBLEM } from '@shared/loraMerge'
 import type {
@@ -20,9 +21,11 @@ import type {
 import type { OwnServerSettings } from '@shared/types'
 import { sanitizeOutputName } from '../merge/graph'
 import { BusyError } from '../queue/busy'
-import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
+import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sidecarKeptNote, sourcePath } from '../merge/modelFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
-import type { WslRunner } from '../server/wsl'
+import { namePartProblem } from '../win/paths'
+import { Leftovers, withNote } from '../win/leftovers'
+import { rmdirWithRetry, unlinkWithRetry } from '../win/retry'
 import { listLoras, resolveStagingDir } from './files'
 import { checkLoraMerge, describeMergeInput } from './merge'
 import type { LoraWorkerMessage, LoraWorkerRequest, RankTableWorkerMessage, RankTableWorkerRequest } from './workerTypes'
@@ -32,10 +35,11 @@ export interface WorkerHandle<M = LoraWorkerMessage> {
   terminate(): void | Promise<void>
   /** Resolves with the worker's last message ('done' or 'error'); also resolves (with an error) when it stops early. */
   done: Promise<M>
+  /** Resolves when the worker thread has exited (its files are closed). A handle without it counts as exited. */
+  exited?: Promise<void>
 }
 
 export interface LoraMergeServiceDeps {
-  wsl: WslRunner
   settings: () => OwnServerSettings
   /** How long app quit waits for a LoRA merge that is being moved into loras/ (default 60 s). */
   disposeWaitMs?: number
@@ -43,16 +47,18 @@ export interface LoraMergeServiceDeps {
   /** Path of the bundled worker file (used by the default runWorker). */
   workerPath?: string
   /** Test hooks. */
-  readHeader?: (uncPath: string) => Promise<SafetensorsHeader>
+  readHeader?: (path: string) => Promise<SafetensorsHeader>
   runWorker?: (req: LoraWorkerRequest, onMessage: (m: LoraWorkerMessage) => void) => WorkerHandle
   runRankTableWorker?: (req: RankTableWorkerRequest, onMessage: (m: RankTableWorkerMessage) => void) => WorkerHandle<RankTableWorkerMessage>
   newId?: () => string
   now?: () => number
-  toUnc?: (distro: string, absWslPath: string) => string
-  writeText?: (uncPath: string, text: string) => Promise<void>
-  unlinkFile?: (uncPath: string) => Promise<void>
-  removeDir?: (uncPath: string) => Promise<void>
-  makeDir?: (uncPath: string) => Promise<void>
+  writeText?: (path: string, text: string) => Promise<void>
+  moveFile?: typeof moveNoOverwrite
+  unlinkFile?: (path: string) => Promise<void>
+  removeDir?: (path: string) => Promise<void>
+  makeDir?: (path: string) => Promise<void>
+  /** Where notes about leftover files go (default: the console). */
+  log?: (text: string) => void
   /** Minimum milliseconds between progress events. Default 200. */
   progressMs?: number
 }
@@ -63,24 +69,22 @@ interface Active {
   cancelled: boolean
   /** Settles when the run has cleaned up. */
   finished: Promise<void>
-  jobDirUnc: string
+  jobDir: string
   files: string[]
-}
-
-const ENOENT_OK = async (fn: () => Promise<void>): Promise<void> => {
-  try {
-    await fn()
-  } catch {
-    // Already gone, or still held by a stopping worker: nothing else to do for a partial file.
-  }
+  /** What could not be removed from the job's folder (only "already gone" is silent). */
+  left: Leftovers
 }
 
 type WorkerMessageBase = { type: 'progress'; done: number; total: number } | { type: 'error'; message: string } | { type: string }
 
-function spawnWorker<Req, M extends WorkerMessageBase>(workerPath: string, req: Req, onMessage: (m: M) => void): WorkerHandle<M> {
+/** Starts a worker thread on the bundled worker file (also used by the later releases' services). */
+export function spawnWorker<Req, M extends WorkerMessageBase>(workerPath: string, req: Req, onMessage: (m: M) => void): WorkerHandle<M> {
   const worker = new Worker(workerPath, { workerData: req })
   let terminating = false
   const fail = (message: string): M => ({ type: 'error', message }) as unknown as M
+  const exited = new Promise<void>((resolve) => {
+    worker.once('exit', () => resolve())
+  })
   const done = new Promise<M>((resolve) => {
     let last: M | null = null
     worker.on('message', (m: M) => {
@@ -100,8 +104,10 @@ function spawnWorker<Req, M extends WorkerMessageBase>(workerPath: string, req: 
     terminate: async () => {
       terminating = true
       await worker.terminate().catch(() => undefined)
+      await exited
     },
-    done
+    done,
+    exited
   }
 }
 
@@ -137,14 +143,9 @@ export class LoraMergeService extends EventEmitter {
     return (this.d.now ?? Date.now)()
   }
 
-  private unc(distro: string, p: string): string {
-    return (this.d.toUnc ?? toUncPath)(distro, p)
-  }
-
   async list(): Promise<string[]> {
-    const s = this.d.settings()
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    return listLoras(this.d.wsl, s.distro, modelsAbs)
+    const modelsAbs = await resolveModelsDir(this.d.settings())
+    return listLoras(modelsAbs)
   }
 
   /** A merge is starting or running (the flag is cleared after the last job event, so an event is not proof of a free service). */
@@ -163,7 +164,6 @@ export class LoraMergeService extends EventEmitter {
 
   private async readInputs(
     modelsAbs: string,
-    distro: string,
     names: string[],
     check: {
       mode: LoraMergeRecipe['mode']
@@ -180,7 +180,7 @@ export class LoraMergeService extends EventEmitter {
       // A cancelled caller throws its own error afterwards; the headers still to read are not read.
       if (shouldStop?.()) break
       try {
-        const header = await read(this.unc(distro, sourcePath(modelsAbs, 'lora', name)))
+        const header = await read(sourcePath(modelsAbs, 'lora', name))
         headers.push(header)
         infos.push(describeMergeInput(name, header, null))
       } catch (e) {
@@ -192,9 +192,8 @@ export class LoraMergeService extends EventEmitter {
   }
 
   async inspect(req: LoraMergeInspectRequest): Promise<LoraMergeCheck> {
-    const s = this.d.settings()
-    const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
-    const r = await this.readInputs(modelsAbs, s.distro, req.names, { mode: req.mode, rank: req.rank, dtype: req.dtype, weights: req.weights })
+    const modelsAbs = await resolveModelsDir(this.d.settings())
+    const r = await this.readInputs(modelsAbs, req.names, { mode: req.mode, rank: req.rank, dtype: req.dtype, weights: req.weights })
     return r.check
   }
 
@@ -227,12 +226,11 @@ export class LoraMergeService extends EventEmitter {
       await this.waitTableStopped()
       if (run.cancelled || this.disposed) throw cancelled()
       const s = this.d.settings()
-      const modelsAbs = await resolveModelsDir(this.d.wsl, s.distro, s)
+      const modelsAbs = await resolveModelsDir(s)
       if (run.cancelled || this.disposed) throw cancelled()
       const names = req.names.map((x) => x.trim())
       const { check } = await this.readInputs(
         modelsAbs,
-        s.distro,
         names,
         { mode: 'shrink', rank: req.rank, dtype: 'source', weights: req.weights },
         () => run.cancelled || this.disposed
@@ -242,7 +240,7 @@ export class LoraMergeService extends EventEmitter {
       if (check.problems.length) throw new Error(check.problems.join(' '))
       const workerReq: RankTableWorkerRequest = {
         kind: 'rankTable',
-        inputs: names.map((name, i) => ({ name, uncPath: this.unc(s.distro, sourcePath(modelsAbs, 'lora', name)), weight: req.weights[i] })),
+        inputs: names.map((name, i) => ({ name, path: sourcePath(modelsAbs, 'lora', name), weight: req.weights[i] })),
         rank: req.rank
       }
       const runWorker = this.d.runRankTableWorker ?? defaultRunRankTableWorker(this.d.workerPath ?? '')
@@ -334,21 +332,22 @@ export class LoraMergeService extends EventEmitter {
         dtype: recipeIn.dtype,
         outputName: stem
       }
+      // A name Windows cannot use as a file name (CON, NUL, ...) is refused before anything is started.
+      const nameProblem = namePartProblem(`${stem}.safetensors`)
+      if (nameProblem) throw new Error(`The name "${stem}" cannot be used as a file name: ${nameProblem}.`)
       const s = this.d.settings()
-      const distro = s.distro
-      const modelsAbs = await resolveModelsDir(this.d.wsl, distro, s)
+      const modelsAbs = await resolveModelsDir(s)
       const { check, headers } = await this.readInputs(
         modelsAbs,
-        distro,
         recipe.inputs.map((i) => i.name),
         { mode: recipe.mode, rank: recipe.rank, dtype: recipe.dtype, weights: recipe.inputs.map((i) => i.weight) }
       )
       if (check.problems.length) throw new Error(check.problems.join(' '))
-      const staging = await resolveStagingDir(this.d.wsl, distro, s.baseDir)
+      const staging = await resolveStagingDir(s.baseDir)
       if (this.disposed) throw new Error('The app is closing.')
       const id = (this.d.newId ?? (() => `lora-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
-      const jobDir = `${staging}/${id}`
-      const outPath = `${jobDir}/${stem}.safetensors`
+      const jobDir = win32.join(staging, id)
+      const outPath = win32.join(jobDir, `${stem}.safetensors`)
       const job: LoraMergeJob = {
         id,
         recipe,
@@ -364,16 +363,15 @@ export class LoraMergeService extends EventEmitter {
         handle: null,
         cancelled: false,
         finished: Promise.resolve(),
-        jobDirUnc: this.unc(distro, jobDir),
-        files: [this.unc(distro, outPath), this.unc(distro, `${outPath}.recipe.json`)]
+        jobDir,
+        files: [outPath, `${outPath}.recipe.json`],
+        left: new Leftovers(this.d.log)
       }
       this.active = active
       this.list_.push(job)
       this.emitJob(job)
       active.finished = this.run(active, {
-        distro,
         modelsAbs,
-        jobDir,
         outPath,
         headerShas: headers.map((h) => h?.headerSha256 ?? null)
       }).finally(() => {
@@ -392,32 +390,58 @@ export class LoraMergeService extends EventEmitter {
     this.emit('job', { ...job })
   }
 
-  private async cleanup(a: Active): Promise<void> {
-    const unlinkFile = this.d.unlinkFile ?? unlink
-    const removeDir = this.d.removeDir ?? rmdir
-    for (const f of a.files) await ENOENT_OK(() => unlinkFile(f))
-    await ENOENT_OK(() => removeDir(a.jobDirUnc))
+  /** Waits (a few seconds at most) until the worker thread has exited, so it holds none of the job's files any more. */
+  private async workerExited(handle: WorkerHandle | null): Promise<void> {
+    if (!handle?.exited) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      handle.exited.catch(() => undefined),
+      new Promise<void>((r) => {
+        timer = setTimeout(r, this.d.disposeWaitMs ?? 10_000)
+        timer.unref?.()
+      })
+    ])
+    clearTimeout(timer)
+  }
+
+  /**
+   * Removes this job's two files and its (then empty) folder; a locked file is retried for a few seconds. Only a file or
+   * folder that is already gone is silent: anything else that stays is logged and returned as one sentence naming it
+   * (null when nothing is left).
+   */
+  private async cleanup(a: Active): Promise<string | null> {
+    await this.workerExited(a.handle)
+    const unlinkFile = this.d.unlinkFile ?? ((p: string) => unlinkWithRetry(p))
+    for (const f of a.files) await a.left.attempt(f, () => unlinkFile(f))
+    // A file that stays keeps its folder from being removed: the file is named, not the folder as well.
+    if (!a.left.any) await this.removeJobDir(a)
+    return a.left.sentence()
+  }
+
+  private async removeJobDir(a: Active): Promise<void> {
+    const removeDir = this.d.removeDir ?? ((p: string) => rmdirWithRetry(p))
+    await a.left.attempt(a.jobDir, () => removeDir(a.jobDir))
   }
 
   private async fail(a: Active, message: string): Promise<void> {
-    await this.cleanup(a)
+    const note = await this.cleanup(a)
     a.job.status = 'error'
-    a.job.error = message
+    a.job.error = withNote(message, note)
     a.job.finishedAt = this.now()
     this.emitJob(a.job)
   }
 
   private async run(
     a: Active,
-    ctx: { distro: string; modelsAbs: string; jobDir: string; outPath: string; headerShas: Array<string | null> }
+    ctx: { modelsAbs: string; outPath: string; headerShas: Array<string | null> }
   ): Promise<void> {
     const { job } = a
-    const makeDir = this.d.makeDir ?? (async (p: string) => void (await mkdir(p, { recursive: true })))
-    // Set when the move into loras/ failed: the finished merge then stays in the staging folder.
+    const makeDir = this.d.makeDir ?? (async (p: string) => void (await fs.mkdir(p, { recursive: true })))
+    // Set once the merged file is complete and until it has been moved into loras/: a failure then keeps it in the staging folder.
     let keepStaged = false
     try {
       // The staging folder exists already (resolveStagingDir made `lora-merge`); the job folder is made here.
-      await makeDir(a.jobDirUnc)
+      await makeDir(a.jobDir)
       if (a.cancelled) {
         await this.cleanup(a)
         return
@@ -425,11 +449,11 @@ export class LoraMergeService extends EventEmitter {
       const req: LoraWorkerRequest = {
         inputs: job.recipe.inputs.map((i) => ({
           name: i.name,
-          uncPath: this.unc(ctx.distro, sourcePath(ctx.modelsAbs, 'lora', i.name)),
+          path: sourcePath(ctx.modelsAbs, 'lora', i.name),
           weight: i.weight
         })),
         recipe: job.recipe,
-        outUncPath: a.files[0],
+        outPath: ctx.outPath,
         appVersion: this.d.appVersion,
         inputHeaderSha256: ctx.headerShas
       }
@@ -447,38 +471,51 @@ export class LoraMergeService extends EventEmitter {
       })
       const result = await a.handle.done
       if (a.cancelled) return
+      // The worker thread must have let go of its files before they are moved or deleted (Windows refuses otherwise).
+      await this.workerExited(a.handle)
+      if (a.cancelled) return
       if (result.type === 'progress') throw new Error('The merge worker ended without a result.')
       if (result.type === 'error') throw new Error(result.message)
 
+      // From here on the merged file is complete: whatever fails next (the recipe file, the move) keeps it, and the
+      // message says where it is. Only a successful move gives the staging folder up again.
+      keepStaged = true
       job.status = 'saving'
       job.progress = null
       this.emitJob(job)
       const record = this.recordFrom(result.metadata, job.recipe, ctx.headerShas)
-      const sidecarUnc = a.files[1]
-      await (this.d.writeText ?? ((p, t) => writeFile(p, t, 'utf8')))(sidecarUnc, JSON.stringify(record, null, 2) + '\n')
-      const lorasDir = `${ctx.modelsAbs.replace(/\/+$/, '')}/loras`
+      const sidecar = a.files[1]
+      try {
+        await (this.d.writeText ?? ((p, t) => fs.writeFile(p, t, 'utf8')))(sidecar, JSON.stringify(record, null, 2) + '\n')
+      } catch (e) {
+        throw new Error(`The recipe file could not be written (${(e as Error).message}). The merged LoRA was kept at ${ctx.outPath}.`)
+      }
+      const lorasDir = win32.join(ctx.modelsAbs, 'loras')
       let moved: Awaited<ReturnType<typeof moveNoOverwrite>>
       try {
-        moved = await moveNoOverwrite(this.d.wsl, ctx.distro, ctx.outPath, `${lorasDir}/merged`)
+        moved = await (this.d.moveFile ?? moveNoOverwrite)(ctx.outPath, win32.join(lorasDir, 'merged'))
       } catch (e) {
         // Any failed move (a full disk, a name taken meanwhile) keeps the finished merge in the staging folder.
-        keepStaged = true
         if (e instanceof MoveUnfinishedError) throw e
         throw new Error(`${(e as Error).message} The merged LoRA was kept at ${ctx.outPath}.`)
       }
-      const removeDir = this.d.removeDir ?? rmdir
-      // Empty now (both files moved); rmdir only, so a folder that still holds anything is left alone.
-      await ENOENT_OK(() => removeDir(a.jobDirUnc))
-      const loraName = moved.path.startsWith(`${lorasDir}/`) ? moved.path.slice(lorasDir.length + 1) : `merged/${moved.path.split('/').pop()}`
+      // Moved: the staging folder is only leftovers now.
+      keepStaged = false
+      // Empty now (both files moved); rmdir only, so a folder that still holds anything is left alone (and named below).
+      await this.removeJobDir(a)
+      const loraName = await this.nameInLoras(lorasDir, moved.path)
+      // What the move or the cleanup left behind is said in the verify message, so it is never a silent leak.
+      const notes = [moved.sourceKept, moved.leftover, sidecarKeptNote(moved), a.left.sentence()].filter((n): n is string => !!n)
       // A verify with ok=false still moves the file: the user may want it anyway. The job is "done" and the UI warns.
       job.output = {
+        // The stored field keeps its old name for this release; it holds a Windows path now.
         wslPath: moved.path,
         loraName,
         sizeBytes: result.sizeBytes,
         modules: result.modules,
         rank: result.rank,
         energyKept: result.energyKept,
-        verify: result.verify,
+        verify: notes.length ? { ...result.verify, message: [result.verify.message, ...notes].join(' ') } : result.verify,
         sidecarPath: moved.sidecar
       }
       job.status = 'done'
@@ -487,15 +524,25 @@ export class LoraMergeService extends EventEmitter {
     } catch (e) {
       if (a.cancelled) return
       if (keepStaged) {
-        // The finished file (and its sidecar) stay in the staging folder: never delete them after a failed move.
+        // The finished file (and its sidecar) stay in the staging folder: never delete them after a failed recipe write or move.
         a.job.status = 'error'
-        a.job.error = (e as Error).message
+        const message = (e as Error).message || 'The merge failed.'
+        a.job.error = message.includes(ctx.outPath) ? message : withNote(message, `The merged LoRA was kept at ${ctx.outPath}.`)
         a.job.finishedAt = this.now()
         this.emitJob(a.job)
         return
       }
       await this.fail(a, (e as Error).message || 'The merge failed.')
     }
+  }
+
+  /** The name ComfyUI lists the moved file by (`merged/x.safetensors`): its path below the loras folder, with "/". */
+  private async nameInLoras(lorasDir: string, movedPath: string): Promise<string> {
+    // moveNoOverwrite reports the real path, so the loras folder is resolved the same way (it may be a junction).
+    const base = await fs.realpath(lorasDir).catch(() => lorasDir)
+    const rel = win32.relative(base, movedPath)
+    if (rel && !rel.startsWith('..') && !win32.isAbsolute(rel)) return rel.split('\\').join('/')
+    return `merged/${win32.basename(movedPath)}`
   }
 
   /** The record saved in the file's metadata when it parses, else built from the recipe. */
@@ -526,10 +573,12 @@ export class LoraMergeService extends EventEmitter {
     if (a.job.status === 'saving') throw new Error('The merge is being saved and can no longer be cancelled.')
     a.cancelled = true
     await a.handle?.terminate()
-    // Let a stopping worker release its files, then remove only this job's partial output.
+    // Let a stopping worker release its files (cleanup waits for its exit), then remove only this job's partial output.
     await a.handle?.done.catch(() => undefined)
-    await this.cleanup(a)
+    const note = await this.cleanup(a)
     a.job.status = 'cancelled'
+    // A cancelled job has no error; only a file that could not be removed is said.
+    if (note) a.job.error = note
     a.job.progress = null
     a.job.finishedAt = this.now()
     this.emitJob(a.job)
@@ -559,7 +608,7 @@ export class LoraMergeService extends EventEmitter {
       await a.finished.catch(() => undefined)
     }
     // A LoRA file moves in seconds; never hold the quit for long, also when stopping the worker or removing the
-    // partial file hangs (the move script stops cleanly when WSL is closed).
+    // partial file hangs.
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([
       stop().catch(() => undefined),

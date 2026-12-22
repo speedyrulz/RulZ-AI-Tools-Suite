@@ -21,7 +21,9 @@ namespace RulZImageGrid
         public bool IsLight;
         public Color Back, Panel, Control, Hover, Border, BorderStrong, Text, Dim;
         public Color Accent, AccentText, AccentFill, AccentFillHover, AccentPressed, OnAccent, Workspace, WarnText, DangerText;
-        public string LogoResource;
+        // Only the new look uses these (NewUi/NewPalettes.cs); the old palettes leave them empty.
+        public Color Rail, Body, Faint, AccentSoft, AccentDisabledBg, AccentDisabledFg, Ok, DangerBg, DangerBorder, DangerHover;
+        public string LogoResource, MarkResource;
 
         public static readonly Palette Dark = new Palette
         {
@@ -79,14 +81,48 @@ namespace RulZImageGrid
         public static bool IsLight => Current.IsLight;
         public static event Action Changed;
 
-        static ResourceDictionary brushes;
+        /// <summary>True while the new look (the design guide's comfortable look, src/NewUi) is in use.</summary>
+        public static bool NewLook { get; private set; }
 
-        /// <summary>Loads the control styles (embedded Theme.xaml) and the starting palette.</summary>
+        /// <summary>
+        /// The new look's page size, 0.75 to 1.10 (the design guide's slider, 90% until the user picks another). It
+        /// scales each window's content on top of Windows' own scaling; the old look is always drawn at 100%.
+        /// </summary>
+        public static double Page = 0.9;
+
+        static ResourceDictionary brushes, styles;
+
+        /// <summary>Loads the control styles of the look in use (Theme.xaml or NewUi/NewTheme.xaml) and the starting palette.</summary>
         public static void Init(Application app, Palette palette)
         {
-            using (var s = typeof(Theme).Assembly.GetManifestResourceStream("RulZ.ImageGrid.Theme.xaml"))
-                app.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(s));
+            LoadStyles();
             Apply(palette);
+        }
+
+        /// <summary>The dark or light palette of the look in use.</summary>
+        public static Palette PaletteFor(bool light) =>
+            NewLook ? (light ? NewPalettes.Light : NewPalettes.Dark) : (light ? Palette.Light : Palette.Dark);
+
+        /// <summary>Switches between the old and the new look, keeping dark or light. Open windows restyle at once.</summary>
+        public static void SetLook(bool newLook)
+        {
+            if (newLook == NewLook) return;
+            bool light = IsLight;
+            NewLook = newLook;
+            LoadStyles();
+            Apply(PaletteFor(light));
+        }
+
+        static void LoadStyles()
+        {
+            string name = NewLook ? "RulZ.ImageGrid.NewTheme.xaml" : "RulZ.ImageGrid.Theme.xaml";
+            ResourceDictionary d;
+            using (var s = typeof(Theme).Assembly.GetManifestResourceStream(name))
+                d = (ResourceDictionary)XamlReader.Load(s);
+            var merged = Application.Current.Resources.MergedDictionaries;
+            if (styles != null) merged.Remove(styles);
+            styles = d;
+            merged.Insert(0, d);
         }
 
         public static void Apply(Palette p)
@@ -111,6 +147,16 @@ namespace RulZImageGrid
             Add("Workspace", p.Workspace);
             Add("WarnText", p.WarnText);
             Add("DangerText", p.DangerText);
+            Add("Rail", p.Rail);
+            Add("Body", p.Body);
+            Add("Faint", p.Faint);
+            Add("AccentSoft", p.AccentSoft);
+            Add("AccentDisabledBg", p.AccentDisabledBg);
+            Add("AccentDisabledFg", p.AccentDisabledFg);
+            Add("Ok", p.Ok);
+            Add("DangerBg", p.DangerBg);
+            Add("DangerBorder", p.DangerBorder);
+            Add("DangerHover", p.DangerHover);
 
             var merged = Application.Current.Resources.MergedDictionaries;
             if (brushes != null) merged.Remove(brushes);
@@ -127,9 +173,21 @@ namespace RulZImageGrid
             w.SetResourceReference(Window.BackgroundProperty, "Back");
             w.SetResourceReference(Window.ForegroundProperty, "Text");
             w.FontFamily = new FontFamily(UiFont);
-            w.FontSize = 14;
+            w.FontSize = NewLook ? 16 : 14;
             w.SourceInitialized += (s, e) => UseDarkTitleBar(w, !IsLight);
+            w.Loaded += (s, e) => ScaleContent(w);
         }
+
+        /// <summary>Draws the window's content at the page size in the new look, and at 100% in the old one.</summary>
+        public static void ScaleContent(Window w)
+        {
+            if (!(w.Content is FrameworkElement content)) return;
+            content.LayoutTransform = NewLook && Math.Abs(Page - 1) > 0.001 ? new ScaleTransform(Page, Page) : Transform.Identity;
+        }
+
+        /// <summary>The R mark alone, for the top of the new look's rail.</summary>
+        public static BitmapSource LoadMark(Palette p) =>
+            LoadResourceImage(p.MarkResource ?? (p.IsLight ? "RulZ.ImageGrid.mark-light.png" : "RulZ.ImageGrid.mark.png"));
 
         // The wordmark, embedded in the .exe by build.ps1: white lettering for dark, the original black for light.
         public static BitmapSource LoadLogo(Palette p) => LoadResourceImage(p.LogoResource);
@@ -263,5 +321,7 @@ namespace RulZImageGrid
         public string Get(string key, string fallback) => values.TryGetValue(key, out var v) ? v : fallback;
 
         public void Set(string key, object value) => values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
+
+        public void Remove(string key) => values.Remove(key);
     }
 }

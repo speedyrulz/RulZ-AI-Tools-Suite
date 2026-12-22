@@ -1,6 +1,6 @@
-/* Copied from the RulZ design guide export of 2026-12-06 (the copy the owner chose). Do not edit by hand: change the guide, then copy again.
-   This file is exempt from the "no raw colour values" test; nothing else in web/src is.
-   Added after the copy (owner's rule for Compare, release 4a): --chart-1 to --chart-6 in both themes, the same values as the guide's chart-1 to chart-6 (added there 2026-12-11). */
+/* Written by scripts/guide-tokens.mjs from tokens.json, a byte-for-byte copy of the RulZ design guide's tokens.json
+   (SOURCE.md says when it was copied). Do not edit by hand: change the guide, copy its tokens.json here, run the script.
+   This file is exempt from the "no raw colour values" test; nothing else in web/src is. */
 
 /* RulZ AI Tools — generated from tokens.json */
 :root, [data-theme="dark"] {
@@ -15,7 +15,7 @@
   --muted: #a3a3ab; /* Secondary text: taglines, descriptions, dialog descriptions, ghost-button labels, the top bar's AI TOOLS SUITE label. */
   --faint: #82828c; /* Small labels, version text, hints, placeholders, the Ctrl K hint. Chosen for at least 4.5:1 on panel and panel-2 (was 3.8:1 before). */
   --accent: #ed000d; /* RulZ red, the logo's red, in both themes. Primary buttons, active chips, checked checkboxes and switches, progress fill, focus ring, list markers, the slanted h2 tick. */
-  --accent-hover: #ff2633; /* Primary button hover: lighter on dark, darker on light. */
+  --accent-hover: #ff2633; /* Primary button hover: lighter on dark, darker on light. In the new look the dark theme does not use it (white on it is 3.8:1): the button darkens to 86% accent over the page instead. */
   --accent-soft: rgba(237, 0, 13, 0.13); /* Translucent red wash behind accent badges, the highlighted Updates chip and outline-button hover. */
   --accent-fg: #ffffff; /* Text and icons on accent fills (white on #ed000d is 4.6:1). */
   --accent-text: #ff6b72; /* Red text on bg, panel and accent-soft: accent badges, the hero's AI TOOLS SUITE eyebrow, the highlighted chip. */
@@ -28,12 +28,12 @@
   --warn: #fbbf24; /* Warning badges (Files missing, Setup incomplete) and their icons; text on panel. */
   --warn-text: #fcd679; /* Longer warning copy on panel and bg. */
   --ok: #4ade80; /* Installed and Running badges, the running pulse dot; text on panel. Told apart from danger by its word and icon, not only by hue. */
-  --chart-1: #338ced; /* Data line 1 (Compare run slot 1; slot 7 again in the second chart row). Colour only on the line, dot and swatch, never on text; never red. */
-  --chart-2: #e76624; /* Data line 2. */
-  --chart-3: #00a888; /* Data line 3. */
-  --chart-4: #9887ef; /* Data line 4. */
-  --chart-5: #d28e05; /* Data line 5. */
-  --chart-6: #e24d8b; /* Data line 6. */
+  --chart-1: #338ced; /* Run colour 1 (blue): the first run's line, dot and chip mark when several runs share a chart. Marks only, never text. Also the fill of memory and VRAM meters, and of drawings on picture cards. */
+  --chart-2: #e76624; /* Run colour 2 (orange). Marks only; the run's name beside it is in text or muted. */
+  --chart-3: #00a888; /* Run colour 3 (aqua). Marks only. */
+  --chart-4: #9887ef; /* Run colour 4 (violet). Marks only. */
+  --chart-5: #d28e05; /* Run colour 5 (yellow). Marks only; not the warn amber, which always comes with a word and an icon. */
+  --chart-6: #e24d8b; /* Run colour 6 (magenta). Marks only. A seventh run gets no new colour: fold it into a second chart. */
   --banner-bg: rgba(42, 7, 9, 0.8); /* Background of the red notice banner (self-update, errors across the top). */
   --banner-text: #ffb3b6; /* Text on banner-bg. */
   --code-bg: #0a0a0c; /* Code blocks (pre) in README text and the install log. */
@@ -44,6 +44,36 @@
   --media-bg: #000000; /* Behind screenshots and gallery images while they load or letterbox. */
   --scrim: rgba(0, 0, 0, 0.7); /* Overlay behind dialogs (with a 2px backdrop blur). */
   --shadow: rgba(0, 0, 0, 0.9); /* The colour inside the dialog, menu and icon-tile shadows; very dense on dark so shadows still read on near-black. */
+  --ok-bg: #143a24; /* Fill behind good news (ready, finished, best so far), with ok-text or text on it. */
+  --ok-text: #86efac; /* Longer good-news copy and the state word on ok-bg, panel and comfortable-panel. */
+  --warn-bg: #3a2a05; /* Fill behind a warning line or tile, with warn-text or text on it. */
+  --accent-disabled-bg: #5c0a0f; /* A primary button that cannot be pressed yet, where 45% opacity would be too faint to read (Start, with its reason beside it). */
+  --accent-disabled-fg: #f0b4b7; /* Label and icon on accent-disabled-bg. */
+  --tint-blue-bg: #16304f; /* Section tint, blue: fill of the icon tile that names a section (RulZ AI Trainer: Goal and model). Tints colour the tile only, never text, buttons or borders that carry meaning. */
+  --tint-blue-fg: #7db8f7; /* Icon on tint-blue-bg. */
+  --tint-amber-bg: #3a2a05; /* Section tint, amber (Dataset). */
+  --tint-amber-fg: #fbbf24; /* Icon on tint-amber-bg. */
+  --tint-orange-bg: #3f2413; /* Section tint, orange (Training). */
+  --tint-orange-fg: #f5a070; /* Icon on tint-orange-bg. */
+  --tint-violet-bg: #2a2550; /* Section tint, violet (Adapter). */
+  --tint-violet-fg: #c0b6fb; /* Icon on tint-violet-bg. */
+  --tint-teal-bg: #0b3d34; /* Section tint, teal (Likeness). */
+  --tint-teal-fg: #4fd9bf; /* Icon on tint-teal-bg. */
+  --tint-pink-bg: #44203a; /* Section tint, pink (Previews and saving). */
+  --tint-pink-fg: #f29bc0; /* Icon on tint-pink-bg. */
+  --tint-neutral-bg: #2e2e35; /* Section tint, neutral: sections with no colour of their own (Experiment, Where to run). */
+  --tint-neutral-fg: #d6d6dc; /* Icon on tint-neutral-bg. */
+  --comfortable-bg: #111114; /* Comfortable density: page background. Lighter than bg so large panels and the rail read as layers. */
+  --comfortable-rail: #0a0a0c; /* Comfortable density: the left rail, a step away from the page. */
+  --comfortable-panel: #1a1a1e; /* Comfortable density: cards, dialogs, inputs, the running card in the rail. */
+  --comfortable-panel-2: #242429; /* Comfortable density: raised surfaces inside a panel (secondary buttons, menus, input fills) and the current place in the rail. */
+  --comfortable-hover: #2e2e35; /* Comfortable density: hover fill. */
+  --comfortable-border: #33333b; /* Comfortable density: 1px hairline around cards and between regions; the empty part of a meter. */
+  --comfortable-border-strong: #6e6e79; /* Comfortable density: the outline of inputs, unchecked boxes and other controls. At least 3:1 on comfortable-panel and comfortable-bg. */
+  --comfortable-text: #f5f5f6; /* Comfortable density: headings, labels and values on every comfortable surface. */
+  --comfortable-body: #d6d6dc; /* Comfortable density: long text and secondary values, on comfortable-bg, comfortable-panel and comfortable-panel-2. */
+  --comfortable-muted: #bcbcc4; /* Comfortable density: hints and secondary lines, on comfortable-bg, comfortable-rail, comfortable-panel and comfortable-panel-2. */
+  --comfortable-faint: #9a9aa5; /* Comfortable density: placeholders and the smallest labels, on comfortable-bg, comfortable-panel and comfortable-panel-2. */
   --shadow-accent-glow: 0 6px 20px -8px rgba(237, 0, 13, 0.8); /* Under primary buttons; removed when disabled. */
   --shadow-card-hover: 0 0 0 1px rgba(237, 0, 13, 0.55), 0 12px 40px -12px rgba(237, 0, 13, 0.35); /* App card hover: a red hairline ring plus a red glow (the card also lifts 2px). */
   --shadow-dialog: 0 30px 80px -20px rgba(0, 0, 0, 0.9); /* Dialogs. */
@@ -91,6 +121,36 @@
   --media-bg: #ececef;
   --scrim: rgba(0, 0, 0, 0.35);
   --shadow: rgba(0, 0, 0, 0.18);
+  --ok-bg: #dcf5e4;
+  --ok-text: #166534;
+  --warn-bg: #fdf1d0;
+  --accent-disabled-bg: #f7c1c4;
+  --accent-disabled-fg: #7d1017;
+  --tint-blue-bg: #dbeafc;
+  --tint-blue-fg: #1558a8;
+  --tint-amber-bg: #fbecc6;
+  --tint-amber-fg: #7d5200;
+  --tint-orange-bg: #fde2d2;
+  --tint-orange-fg: #a3410e;
+  --tint-violet-bg: #e7e2fc;
+  --tint-violet-fg: #553fc2;
+  --tint-teal-bg: #cdf1e9;
+  --tint-teal-fg: #00695a;
+  --tint-pink-bg: #fcdcea;
+  --tint-pink-fg: #ad2a66;
+  --tint-neutral-bg: #e3e3e9;
+  --tint-neutral-fg: #44454d;
+  --comfortable-bg: #f3f3f6;
+  --comfortable-rail: #e8e8ed;
+  --comfortable-panel: #ffffff;
+  --comfortable-panel-2: #eeeef2;
+  --comfortable-hover: #e2e2e8;
+  --comfortable-border: #d5d5dc;
+  --comfortable-border-strong: #85858f;
+  --comfortable-text: #111114;
+  --comfortable-body: #2a2a30;
+  --comfortable-muted: #55565e;
+  --comfortable-faint: #64656d;
   --shadow-dialog: 0 30px 80px -20px rgba(0, 0, 0, 0.18);
   --shadow-menu: 0 16px 40px -10px rgba(0, 0, 0, 0.18);
   --shadow-tile: 0 8px 20px -6px rgba(0, 0, 0, 0.18);
@@ -114,12 +174,27 @@
   --radius-xl: 12px; /* App cards, list rows, dialogs, the app icon tile. */
   --radius-2xl: 16px; /* The home hero banner. */
   --radius-full: 9999px; /* Badges, chips, switch, progress bar. */
+  --comfortable-radius-sm: 6px; /* Comfortable density: checkbox, inline code, kbd. */
+  --comfortable-radius-md: 10px; /* Comfortable density: small buttons, menu items, the buttons at the foot of the rail. */
+  --comfortable-radius-lg: 12px; /* Comfortable density: buttons, inputs, menus, a place row in the rail, a section icon tile. */
+  --comfortable-radius-xl: 16px; /* Comfortable density: cards, dialogs, the running card in the rail. */
+  --comfortable-radius-2xl: 18px; /* Comfortable density: the large panel around a section of a page. */
   --control-sm: 32px; /* Small buttons, chips, the search field. */
   --control-md: 36px; /* Medium buttons, icon buttons. */
   --control-lg: 44px; /* Large buttons; the app icon tile on cards; the hero logo height. */
   --topbar: 48px; /* Top bar height (it is also the window's drag area). */
   --icon-md: 16px; /* Lucide icons in buttons, menus and the top bar. */
   --icon-sm: 12px; /* Lucide icons inside badges. */
+  --icon-lg: 20px; /* Lucide icons inside an icon tile (SectionIcon). */
+  --comfortable-control-sm: 40px; /* Comfortable density: small buttons, chips. */
+  --comfortable-control-md: 48px; /* Comfortable density: buttons, icon buttons, inputs, the search field, a section icon tile. */
+  --comfortable-control-lg: 58px; /* Comfortable density: the one large button of a page (Start), the round step markers. */
+  --comfortable-icon-sm: 16px; /* Comfortable density: icons inside badges. */
+  --comfortable-icon-md: 20px; /* Comfortable density: icons in buttons, menus and inputs. */
+  --comfortable-icon-lg: 24px; /* Comfortable density: icons beside a place in the rail and inside a section icon tile. */
+  --rail-width: 256px; /* Width of the left rail (comfortable density), 1240px and wider. */
+  --rail-width-collapsed: 72px; /* Width of the rail when it shows icons only, from 700 to 1239px wide. */
+  --rail-row: 52px; /* Height of one place in the rail. */
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
@@ -137,6 +212,22 @@
   --text-badge: 500 11.5px/24px var(--font-sans); /* Badge and chip-count text. */
   --text-code: 400 12px/1.5 var(--font-mono); /* Inline code and code blocks in README text, install logs, paths. */
   --text-kbd: 400 11px/20px var(--font-sans); /* Keyboard hints such as the search field's Ctrl K, on panel-2 with a border. */
+  --text-comfortable-page-title: 700 34px/1.2 var(--font-display); /* Comfortable density: the one title at the top of a page. */
+  --text-comfortable-section-title: 700 28px/1.25 var(--font-display); /* Comfortable density: the title of a section of a page, beside its tinted icon tile. */
+  --text-comfortable-card-title: 600 24px/1.3 var(--font-display); /* Comfortable density: the title of a card or of a question. */
+  --text-comfortable-dialog-title: 600 22px/30px var(--font-display); /* Comfortable density: dialog titles. */
+  --text-comfortable-number: 700 28px/1.15 var(--font-display); /* Comfortable density: a key number in a tile (score, step, time left). Set tabular-nums. */
+  --text-comfortable-brand-label: 600 14px/20px var(--font-display); /* Comfortable density: the uppercase label beside the mark at the top of the rail, in comfortable-muted. */
+  --text-comfortable-body: 400 16px/24px var(--font-sans); /* Comfortable density: the base size of the whole window. */
+  --text-comfortable-readme: 400 16px/1.7 var(--font-sans); /* Comfortable density: long help and README text, in comfortable-body colour. */
+  --text-comfortable-hint: 400 15px/22px var(--font-sans); /* Comfortable density: hints under a field, secondary lines, menu descriptions. Takes the place of ui. */
+  --text-comfortable-label: 600 18px/26px var(--font-sans); /* Comfortable density: the name of a field or setting, above or beside its control. */
+  --text-comfortable-nav: 400 17px/24px var(--font-sans); /* Comfortable density: a place in the rail, in comfortable-muted; the current place is comfortable-text at weight 600. */
+  --text-comfortable-button: 600 16px/24px var(--font-sans); /* Comfortable density: button labels (small buttons: 15px; large: 18px). */
+  --text-comfortable-caption: 400 14px/20px var(--font-sans); /* Comfortable density: the smallest text: meter labels, time stamps, table notes. Nothing but a keyboard hint is smaller. */
+  --text-comfortable-badge: 600 14px/24px var(--font-sans); /* Comfortable density: badge and chip-count text. */
+  --text-comfortable-code: 400 14px/1.5 var(--font-mono); /* Comfortable density: paths, logs and code. */
+  --text-comfortable-kbd: 400 13px/22px var(--font-sans); /* Comfortable density: keyboard hints. */
 }
 .page-title {
   font-family: var(--font-display);
@@ -233,6 +324,118 @@
   font-family: var(--font-sans);
   font-size: 11px;
   line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.comfortable-page-title {
+  font-family: var(--font-display);
+  font-size: 34px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.comfortable-section-title {
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 1.25;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.comfortable-card-title {
+  font-family: var(--font-display);
+  font-size: 24px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.comfortable-dialog-title {
+  font-family: var(--font-display);
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.comfortable-number {
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.comfortable-brand-label {
+  font-family: var(--font-display);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+}
+.comfortable-body {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.comfortable-readme {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.7;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.comfortable-hint {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.comfortable-label {
+  font-family: var(--font-sans);
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.comfortable-nav {
+  font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.comfortable-button {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.comfortable-caption {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.comfortable-badge {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.comfortable-code {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.comfortable-kbd {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 22px;
   font-weight: 400;
   letter-spacing: 0;
 }

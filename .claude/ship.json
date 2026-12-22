@@ -132,7 +132,12 @@
       "id": "training-captioner",
       "name": "Rulz Training Captioner",
       "paths": ["apps/Rulz-Training-Captioner/**"],
-      "version": { "source": "tags" },
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/Rulz-Training-Captioner/captioner/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
       "release": { "expectAssets": [] },
       "wiki": { "pages": ["Training-Captioner*.md"] }
     },
@@ -239,7 +244,7 @@
     },
     {
       "id": "studio-android",
-      "name": "RulZ Studio for Android",
+      "name": "RulZ Render for Android",
       "paths": ["apps/rulz-studio-android/**"],
       "version": {
         "source": "files",
@@ -250,8 +255,8 @@
           { "path": "apps/rulz-studio-android/android/app/build.gradle", "regex": "versionName\\s+\"([^\"]+)\"" }
         ]
       },
-      "release": { "expectAssets": ["RulZ-Studio-*.apk", "SHA256SUMS"] },
-      "wiki": { "pages": ["Studio-Android-App.md", "RulZ-Studio.md"] }
+      "release": { "expectAssets": ["RulZ-Render-*.apk", "SHA256SUMS"] },
+      "wiki": { "pages": ["Render-Android-App.md", "RulZ-Render.md"] }
     },
     {
       "id": "clip-extractor",
@@ -380,7 +385,7 @@
     },
     {
       "id": "rulz-studio",
-      "name": "RulZ Studio",
+      "name": "RulZ Render",
       "paths": ["apps/rulz-studio/**"],
       "version": {
         "source": "files",
@@ -390,8 +395,8 @@
           { "path": "apps/rulz-studio/package-lock.json", "json": ["packages", "", "version"] }
         ]
       },
-      "release": { "expectAssets": ["RulZ-Studio-Setup-*.exe", "RulZ-Studio-Setup-*.exe.blockmap", "SHA256SUMS"] },
-      "wiki": { "pages": ["RulZ-Studio*.md"] },
+      "release": { "expectAssets": ["RulZ-Render-Setup-*.exe", "RulZ-Render-Setup-*.exe.blockmap", "SHA256SUMS"] },
+      "wiki": { "pages": ["RulZ-Render*.md"] },
       "notes": "In the launcher catalog since M5 (catalog.ts entry, catalog/rulz-studio, README row): re-run tools/sync_catalog.py rulz-studio after a README change, which makes it a launcher change too. Tags rulz-studio-v<version> release it through apps.yml."
     },
     {
@@ -406,6 +411,19 @@
       },
       "release": { "expectAssets": [] },
       "wiki": { "pages": ["Workflow-to-Bucket*.md"] }
+    },
+    {
+      "id": "quantization-optimizer",
+      "name": "RulZ Model Quantization Optimizer",
+      "paths": ["apps/RulZ-Model-Quantization-Optimizer/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/RulZ-Model-Quantization-Optimizer/mqo/__init__.py", "regex": "^__version__\\s*=\\s*\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": [] },
+      "wiki": { "pages": ["Model-Quantization-Optimizer*.md"] }
     },
     {
       "id": "comfyui-android-remote",

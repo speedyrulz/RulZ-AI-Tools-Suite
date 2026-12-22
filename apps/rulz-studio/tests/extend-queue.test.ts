@@ -209,7 +209,7 @@ describe('an extension in the queue', () => {
     inputs.read = async () => null // the file is gone after the check at submit
     const gone = H().submit({ count: 1, settings: makeExtendSettings(ref2) }).jobIds[0]
     await waitState(gone, 'failed')
-    expect(H().job(gone).error).toBe("The clip to extend is gone from Studio's input folder")
+    expect(H().job(gone).error).toBe("The clip to extend is gone from RulZ Render's input folder")
     expect(H().fakes[0].log.queued).toEqual([])
   })
 })
@@ -266,7 +266,7 @@ describe('an extension that cannot work is refused before it is queued', () => {
     H().fakes[0].online = true
     await H().scheduler.refresh()
     await waitState(id, 'failed')
-    expect(H().job(id).error).toBe("The clip to extend is gone from Studio's input folder")
+    expect(H().job(id).error).toBe("The clip to extend is gone from RulZ Render's input folder")
     expect(H().fakes[0].log.queued).toEqual([])
   })
 

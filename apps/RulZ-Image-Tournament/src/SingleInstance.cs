@@ -30,6 +30,11 @@ namespace RulZ.ImageTournament
         const int AnswerTimeoutMs = 60000;
         const int ASFW_ANY = -1;
         const int PollMs = 250;
+        // Bit 30 of the message's length: the launch that sent it runs with RULZ_BACKGROUND (an agent testing the app),
+        // so the running copy takes the paths without coming to the front. A copy from before this was added turns
+        // such a launch away (the length is too big) and hangs up without an answer: the launch then sends once more
+        // without the bit (see SendToFirst), so an old copy takes the paths instead of the launch waiting for it to end.
+        const int BackgroundBit = 1 << 30;
 
         enum LockState { Have, Denied, Missing }
 
@@ -113,6 +118,23 @@ namespace RulZ.ImageTournament
         public bool SendToFirst(string[] args)
         {
             var paths = args.Select(Absolute).Where(p => p != null).ToArray();
+            bool background = BackgroundMode.IsOn();
+            Answer answer = Send(paths, background, background);
+            // A copy from before the background bit hangs up on a flagged length before it reads any path, so nothing
+            // has been taken: once more without the bit. The running copy still gets no right to the foreground, so at
+            // most its taskbar button flashes. Silence after the paths were read (a refusal by 1.8.0, an answer that was
+            // lost) is never sent again: the paths could be taken twice, or a busy copy could come forward.
+            if (background && answer == Answer.RefusedLength) answer = Send(paths, false, true);
+            return answer == Answer.Accepted;
+        }
+
+        // RefusedLength: the running copy read the length and hung up before reading the paths.
+        enum Answer { Accepted, Declined, None, TimedOut, RefusedLength }
+
+        // One try. flagged: the length carries BackgroundBit. quiet: the running copy is not allowed to take the
+        // foreground (AllowSetForegroundWindow is not called).
+        Answer Send(string[] paths, bool flagged, bool quiet)
+        {
             try
             {
                 // Asynchronous, so a write or read that never completes can be given up on (and the pipe closed).
@@ -126,39 +148,63 @@ namespace RulZ.ImageTournament
                         try { pipe.Connect(1000); break; }
                         catch (TimeoutException)
                         {
-                            if (TryBecomeFirst(0) || waited.ElapsedMilliseconds >= ConnectTimeoutMs) return false;
+                            if (TryBecomeFirst(0) || waited.ElapsedMilliseconds >= ConnectTimeoutMs) return Answer.TimedOut;
                         }
                     }
-                    AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
-                    byte[] data = Encoding.UTF8.GetBytes(string.Join("\n", paths));
-                    var message = new byte[4 + data.Length];
-                    BitConverter.GetBytes(data.Length).CopyTo(message, 0);
-                    data.CopyTo(message, 4);
-                    // The pipe has no buffer: the write waits until the running copy reads it, which a frozen copy
+                    if (!quiet) AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
+                    // A launch without paths sends one newline (read as no paths by every copy): the paths are then
+                    // never empty, and their write below tells an old copy's hang-up apart.
+                    byte[] data = Encoding.UTF8.GetBytes(paths.Length == 0 ? "\n" : string.Join("\n", paths));
+                    byte[] length = BitConverter.GetBytes(flagged ? data.Length | BackgroundBit : data.Length);
+                    // The pipe has no buffer: a write waits until the running copy reads it, which a frozen copy
                     // never does. Without a time limit this launch hung, invisibly, for good.
-                    if (!pipe.WriteAsync(message, 0, message.Length).Wait(AnswerTimeoutMs)) return false;
+                    var writing = Stopwatch.StartNew(); // both writes share one time limit, as the single write did
+                    if (!pipe.WriteAsync(length, 0, 4).Wait(AnswerTimeoutMs)) return Answer.TimedOut;
+                    // In a write of its own: a copy that hangs up after the length (one from before the background
+                    // bit, refusing a flagged length) makes this write fail, before any path was read.
+                    try
+                    {
+                        int left = (int)Math.Max(0, AnswerTimeoutMs - writing.ElapsedMilliseconds);
+                        if (!pipe.WriteAsync(data, 0, data.Length).Wait(left)) return Answer.TimedOut;
+                    }
+                    catch (AggregateException e)
+                    {
+                        if (e.InnerException is IOException) return Answer.RefusedLength;
+                        throw;
+                    }
+                    catch (IOException) { return Answer.RefusedLength; }
                     var answer = new byte[1];
                     var read = pipe.ReadAsync(answer, 0, 1);
-                    return read.Wait(AnswerTimeoutMs) && read.Result == 1 && answer[0] == Accepted;
+                    if (!read.Wait(AnswerTimeoutMs)) return Answer.TimedOut;
+                    if (read.Result != 1) return Answer.None;
+                    return answer[0] == Accepted ? Answer.Accepted : answer[0] == Declined ? Answer.Declined : Answer.None;
                 }
             }
-            catch (TimeoutException) { return false; }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
-            catch (AggregateException) { return false; } // the read failed: the running copy hung up
+            catch (TimeoutException) { return Answer.TimedOut; }
+            catch (IOException) { return Answer.None; }  // hung up while this launch was still writing
+            catch (UnauthorizedAccessException) { return Answer.None; }
+            catch (AggregateException) { return Answer.None; } // the write or read failed: the running copy hung up
         }
 
         const byte Accepted = 1;
+        // Sent since the background bit, when the paths were not taken. Older launches treat it as no answer.
+        const byte Declined = 2;
         const int MaxMessage = 1 << 24; // 16 MB of paths is far more than any launch passes
 
         // Starts taking paths from later launches on a background thread. received runs on that thread and
         // returns whether the paths were taken (see LaunchInbox); only then is the launch told so.
         public void Listen(Func<string[], bool> received)
         {
+            Listen((paths, background) => received(paths));
+        }
+
+        // The same, and received is also told whether that launch was started in the background (RULZ_BACKGROUND).
+        public void Listen(Func<string[], bool, bool> received)
+        {
             new Thread(() => Serve(received)) { IsBackground = true, Name = "Later launches" }.Start();
         }
 
-        void Serve(Func<string[], bool> received)
+        void Serve(Func<string[], bool, bool> received)
         {
             var security = new PipeSecurity();
             security.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
@@ -172,11 +218,20 @@ namespace RulZ.ImageTournament
                         pipe.WaitForConnection();
                         byte[] size = ReadExactly(pipe, 4);
                         int length = size == null ? -1 : BitConverter.ToInt32(size, 0);
+                        bool background = length >= 0 && (length & BackgroundBit) != 0;
+                        if (background) length &= ~BackgroundBit;
                         if (length < 0 || length > MaxMessage) continue;
                         byte[] data = ReadExactly(pipe, length);
                         if (data == null) continue;
                         string[] paths = Encoding.UTF8.GetString(data).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                        if (!received(paths)) continue; // no answer: the launch runs itself
+                        if (!received(paths, background))
+                        {
+                            // Said, so a background launch does not take the silence for an old copy and send again.
+                            pipe.WriteByte(Declined);
+                            pipe.Flush();
+                            pipe.WaitForPipeDrain();
+                            continue; // the launch runs itself
+                        }
                         pipe.WriteByte(Accepted);
                         pipe.Flush();
                         pipe.WaitForPipeDrain();
@@ -276,9 +331,10 @@ namespace RulZ.ImageTournament
         readonly object _lock = new object();
         readonly List<string> _queued = new List<string>();
         bool _anyQueued; // a launch with no paths still brings the window forward
+        bool _queuedNormal; // one of the queued launches was not a background one: the window comes forward
         bool _ready;
         Func<Action, bool> _post;
-        Func<string[], bool> _add;
+        Func<string[], bool, bool> _add;
 
         public LaunchInbox(int holdMs) : this(holdMs, null)
         {
@@ -300,6 +356,7 @@ namespace RulZ.ImageTournament
             {
                 _queued.AddRange(paths);
                 _anyQueued = true;
+                _queuedNormal = true; // who started them isn't known: as before, they bring the window forward
             }
         }
 
@@ -313,8 +370,15 @@ namespace RulZ.ImageTournament
         // addQueued takes the launches queued before now (they are also in launches.txt), add the later ones.
         public void SetReady(Func<Action, bool> post, Func<string[], bool> add, Func<string[], bool> addQueued)
         {
+            SetReady(post, (paths, background) => add(paths), (paths, background) => addQueued(paths));
+        }
+
+        // The window is also told whether the launch was a background one (RULZ_BACKGROUND). For addQueued that is
+        // true only when every queued launch was: one normal launch among them brings the window forward.
+        public void SetReady(Func<Action, bool> post, Func<string[], bool, bool> add, Func<string[], bool, bool> addQueued)
+        {
             string[] queued;
-            bool any;
+            bool any, allBackground;
             lock (_lock)
             {
                 _post = post;
@@ -322,23 +386,32 @@ namespace RulZ.ImageTournament
                 _ready = true;
                 queued = _queued.ToArray();
                 any = _anyQueued;
+                allBackground = !_queuedNormal;
                 _queued.Clear();
                 _anyQueued = false;
+                _queuedNormal = false;
             }
             // These launches were already told their paths were taken, so nothing waits for the result.
-            if (any) post(() => addQueued(queued));
+            if (any) post(() => addQueued(queued, allBackground));
         }
 
         public bool Receive(string[] paths)
         {
+            return Receive(paths, false);
+        }
+
+        // background: the launch was started with RULZ_BACKGROUND (an agent testing the app).
+        public bool Receive(string[] paths, bool background)
+        {
             Func<Action, bool> post;
-            Func<string[], bool> add;
+            Func<string[], bool, bool> add;
             lock (_lock)
             {
                 if (!_ready)
                 {
                     _queued.AddRange(paths);
                     _anyQueued = true;
+                    if (!background) _queuedNormal = true;
                     // On disk before the launch is told they were taken (it then ends), so a crash or kill before
                     // the window is shown doesn't lose them. Under the lock, so SetReady (which then waits for
                     // this one small write) can't hand these paths to the window, which may save and delete
@@ -356,7 +429,7 @@ namespace RulZ.ImageTournament
             {
                 // Lost to the listening thread: the launch already runs itself, so the paths must not be added.
                 if (Interlocked.CompareExchange(ref handoff.State, Claimed, Pending) != Pending) return;
-                try { handoff.Added = add(paths); }
+                try { handoff.Added = add(paths, background); }
                 finally { handoff.Done.Set(); }
             };
             if (!post(run)) return false;

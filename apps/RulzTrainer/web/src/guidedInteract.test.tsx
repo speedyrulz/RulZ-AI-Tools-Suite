@@ -109,6 +109,8 @@ async function mount(s: Server, ready = '.gv', keep = false): Promise<void> {
 }
 
 beforeEach(() => {
+  // a desktop window: beside the rail the Train page keeps its ticket column from 1240 px up (happy-dom starts at 1024)
+  ;(window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1280, height: 800 })
   forgetFetched()
   forgetRecipes()
   dismissNote()
@@ -595,5 +597,52 @@ describe('Suggest prompts (slice L)', () => {
     await click(q('[data-act="suggest-prompts"]'))
     await click(q('[data-act="suggest-replace"]'))
     await until(() => prompts().value === 'p1\np2\np3', 'the replaced prompts')
+  })
+})
+describe('the ticket\'s way to a fix (first-time pass, 4.145.0)', () => {
+  const NONE = 'Dataset folder not found: (none picked)'
+  const NO_REFS = 'No face or body references: likeness scores, the best checkpoint and early stop need them (Photos page, Advanced).'
+  /** Guided, with no dataset ticked and no reference pictures; the reference boxes are a setting only All settings draws. */
+  const blocked = () => {
+    const s = fresh({ set_up: true })
+    s.draft.values.face_refs = ''
+    s.summary = { ...s.summary!, issues: [{ level: 'error', message: NONE, blocks: ['start'] }, { level: 'warning', message: NO_REFS, blocks: [] }], start: { can: false, why: NONE } }
+    const base = s.schema()
+    const more = {
+      ...base,
+      settings: [...base.settings, setting({ key: 'face_refs', type: 'str', section: 'Likeness', section_order: 5, subgroup: 'References', label: 'Face references', form_keys: ['face_refs'] })],
+      controls: { ...base.controls, face_refs: { kind: 'textarea', label: 'Face references' } }
+    }
+    s.schema = () => more as ReturnType<Server['schema']>
+    return s
+  }
+  const fixLink = (rule: string) => q<HTMLButtonElement>(`.tp-sum .sp-issue[data-rule="${rule}"] button.sp-go`)
+
+  it('goes to the step\'s card for a part of the run, and stays in Guided', async () => {
+    const s = blocked()
+    await mount(s)
+    await summaryIn()
+    await until(() => document.querySelector('.tp-sum .sp-issue[data-rule="no-dataset"]') != null, 'the issue')
+    expect(q('.tp-sum .sp-foot .sp-status').textContent).toBe('No dataset picked yet. Add or tick one under Dataset.Go to Dataset')
+    await click(fixLink('no-dataset'))
+    expect(document.activeElement).toBe(q('.gv-card[data-step="dataset"]'))
+    expect(document.querySelector('.gv')).not.toBeNull()
+    expect(location.pathname).toBe('/app/train')
+  })
+
+  it('opens a setting Guided does not draw in All settings, at the setting, and leaves the remembered view Guided', async () => {
+    const s = blocked()
+    await mount(s)
+    await summaryIn()
+    await until(() => document.querySelector('.tp-sum .sp-issue[data-rule="no-refs"]') != null, 'the warning')
+    expect(document.querySelector('.gv-card[data-step="likeness"] [data-key="face_refs"]')).toBeNull()
+    expect(fixLink('no-refs').textContent).toBe('Go to Likeness')
+    await click(fixLink('no-refs'))
+    await until(() => document.querySelector('.tp-outline') != null && document.querySelector('[data-key="face_refs"]') != null, 'All settings at the setting')
+    expect(location.pathname).toBe('/app/train/likeness')
+    await until(() => q('[data-key="face_refs"]').contains(document.activeElement), 'the focus')
+    // shown for this visit; what the browser remembers is still Guided
+    expect(q('.gv-seg__b[data-view="all"]').getAttribute('aria-pressed')).toBe('true')
+    expect(localStorage.getItem(VIEW_KEY)).toBe('guided')
   })
 })

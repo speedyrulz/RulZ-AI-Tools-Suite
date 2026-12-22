@@ -3,7 +3,7 @@
 id: krea2
 name: Krea 2
 kind: image
-updated: 2026-12-12
+updated: 2026-12-19
 summary: >-
   Train on Raw and judge on Raw with the turbo LoRA at about 0.45-0.7: Turbo is a sampling aid, and a LoRA trained on
   the distilled weights looks plastic and low in variety. Krea 2 learns a person fast (likeness often by 500-1,500
@@ -19,33 +19,33 @@ facts:
   - text: "Train on Raw; use the Turbo checkpoint or the turbo LoRA only for sampling. A LoRA trained on Raw works on Turbo, while Turbo-trained LoRAs looked worse and less varied than a Raw run. One user trains and generates on Turbo with short captions and raises strength toward 1.0 instead of training longer (one thumbs-up). RulZ AI Trainer has no Krea 2 training adapter, so Raw is the supported base."
     confidence: CONF
     sources: [bano_krea_raw_2026_09, web_hf_krea_turbo_2026_07, web_earngenix_2026_08, atk_distilled_guard_2026_09]
-  - text: "Krea 2 learns fast: 4-6 images showed likeness under 500 steps, 18-37 images in 1,100-1,500, 30-40 images in 30-50 epochs; one user finds any set size 'incredible' by 2,500. But a hard 100+ image set can show nothing at 500, and a 300+ image set first showed similarity at 2,500-2,750. 80 face images trained to 3,000 steps made the person look older."
+  - text: "Krea 2 learns fast: 4-6 images showed likeness under 500 steps, 18-37 images in 1,100-1,500, 30-40 images in 30-50 epochs; one user finds any set size 'incredible' by 2,500. But a hard 100+ image set can show nothing at 500, and a 300+ image set first showed similarity at 2,500-2,750. 80 face images trained to 3,000 steps made the person look older. Several users train automagic v3 runs to 3,000 steps and keep a checkpoint at about 1,750-2,250."
     confidence: CONF
-    sources: [bano_krea_steps_2026_09, bano_krea_tiny_2026_11, atk_steps_per_image_2026_06]
+    sources: [bano_krea_steps_2026_09, bano_krea_tiny_2026_11, atk_steps_per_image_2026_06, atk_krea_steps_2026_07]
   - text: "Captions are the lever for fine detail: write long natural sentences about everything that is NOT the person (clothes, pose, place, light, camera), put the trigger early in every caption, and leave out the person's physical traits. Moles, tattoos, pores and scars that were never named in a caption were learned from close-ups at odd angles; one named caption broke the detail. The teacher's mix was about 60% very long (near the token cap), 20% medium, 10% short."
     confidence: CONF
     sources: [bano_krea_captions_2026_10, atk_captions_2026_06, web_caption_what_changes]
-  - text: "Dataset: 20-35 varied images (close-up, half-body, full-body, left, right, above, below) is the sweet spot and culling beats adding (170 images were no better than 30). Ten full-body shots in 40 did not teach body shape; a LoRA built only from head shots guesses the body. Include a few high-resolution close-ups at odd angles for skin marks."
+  - text: "Dataset: 20-35 varied images (close-up, half-body, full-body, left, right, above, below) is the sweet spot and culling beats adding (170 images were no better than 30). Ten full-body shots in 40 did not teach body shape; a LoRA built only from head shots guesses the body. Include a few high-resolution close-ups at odd angles for skin marks. Four to five different aspect ratios in the set gave one user the best characters (another agreed) and more than six or seven was worse."
     confidence: CONF
-    sources: [atk_dataset_size_2026_07, atk_dataset_mix_2026_06, bano_krea_captions_2026_10]
+    sources: [atk_dataset_size_2026_07, atk_dataset_mix_2026_06, bano_krea_captions_2026_10, bano_krea_ar_2026_09]
   - text: "Use a trigger that reads like a real name with no digits or symbols: gibberish triggers such as 'm@d4 woman' print as text on signs and shirts (about 1% of renders even then). A trigger kept in every training caption helps complex scenes even if you do not prompt it."
     confidence: CONF
     sources: [atk_trigger_text_2026_07, bano_krea_captions_2026_10]
-  - text: "Network: LoRA rank 8-32 or LoKr full-rank factor 4-8 all gave faces; the teacher says rank can be surprisingly low. December races (shared races against LoRA 16, AdamW 8-bit, 0.25/0.5/1 MP, 2,000 steps, two seeds; gains in mean combined likeness from step 1,000): LoKr factor 4 +17.7 and +25.2 (face +24 and +33, body +2 and +7), above every base run on both seeds, but 781M trained weights (1.56 GB files against 114 MB) and the highest copy scores (up to 0.62); OFT block 32 +12.6 and +13.0 at LoRA 16's size; LoRA 32 +2.9 and +19.5 (not shown); LoRA 4 a tie. In November (rank-32 base, 0.25 MP) OFT was +12 on two seeds and pulled training-photo clothing into headshots; LoKr 8 tied there; DoRA and Keel gained 3-6 points on one seed each."
+  - text: "Network: LoRA rank 8-32 or LoKr full-rank factor 4-8 all gave faces; the teacher says rank can be surprisingly low. December races (shared races against LoRA 16, AdamW 8-bit, 0.25/0.5/1 MP, 2,000 steps, two seeds; gains in mean combined likeness from step 1,000): LoKr factor 4 +17.7 and +25.2 (face +24 and +33, body +2 and +7), above every base run on both seeds, but 781M trained weights (1.56 GB files against 114 MB) and the highest copy scores (up to 0.62); OFT block 32 +12.6 and +13.0 at LoRA 16's size; LoRA 32 +2.9 and +19.5 (not shown); LoRA 4 a tie. In November (rank-32 base, 0.25 MP) OFT was +12 on two seeds and pulled training-photo clothing into headshots; LoKr 8 tied there; DoRA and the first Keel (on Automagic 4, removed in 4.159.0) gained 3-6 points on one seed each."
     confidence: MEAS
     sources: [meas_krea_race_2026_12, meas_krea_race_2026_11, bano_krea_rank_2026_10, atk_rank_lokr_2026]
-  - text: "Optimizer: automagic v3 at 1e-4 (weight decay 1e-5) is the community default (six users). Raced here against AdamW 8-bit 1e-4 on three seeds: -0.5, +30.3, +12.6, two clear wins and a tie (face +2.5/+42.3/+21.8, body -7.6/+2.3/-8.5), so it is the better bet for the face and can cost some body. prodigyplus was ahead of the base-run means on all three seeds (+4.8, +29.1, +5.9), but on two its own rate climbed to 2e-3 or more, the run peaked around step 1,200-1,400 and then broke (grain over every picture at step 1,600); it ran without clipping or EMA. Muon was mixed (-4.5, +10.4). Automagic's effective LR can fall below 1e-5 and stop learning, and automagic v4 is considered unsafe. RulZ AI Trainer's automagic floor is 2e-5 since 3.24.0 (our Keel numbers used 1e-8)."
+  - text: "Optimizer: automagic v3 at 1e-4 (weight decay 1e-5) is the community default (six users). Raced here against AdamW 8-bit 1e-4 on three seeds: -0.5, +30.3, +12.6, two clear wins and a tie (face +2.5/+42.3/+21.8, body -7.6/+2.3/-8.5), so it is the better bet for the face and can cost some body. prodigyplus was ahead of the base-run means on all three seeds (+4.8, +29.1, +5.9), but on two its own rate climbed to 2e-3 or more, the run peaked around step 1,200-1,400 and then broke (grain over every picture at step 1,600); it ran without clipping or EMA. Muon was mixed (-4.5, +10.4). Automagic's effective LR can fall below 1e-5 and stop learning, and automagic v4 was considered unsafe (the Trainer removed it in 4.159.0; Automagic 5 has never run on a real model). RulZ AI Trainer's automagic floor is 2e-5 since 3.24.0 (our first-Keel numbers used 1e-8)."
     confidence: MEAS
     sources: [meas_krea_race_2026_12, atk_krea_optimizer_2026_09, atk_automagic_floor_2026_10, atk_automagic4_2026_11]
-  - text: "Timestep: sigmoid, which is RulZ AI Trainer's logit_normal at its default scale (the same bell curve). Among about 15 settings one user tried, linear was clearly worse for likeness; sigmoid gives the best face composition and weighted the best fine detail. A recipe with 'Linear Balanced' also exists."
+  - text: "Timestep: sigmoid, which is RulZ AI Trainer's logit_normal at its default scale (the same bell curve). Among about 15 settings one user tried, linear was clearly worse for likeness; sigmoid gives the best face composition and weighted the best fine detail. A recipe with 'Linear Balanced' also exists, and linear is AI Toolkit's Krea 2 default; one later A/B found linear kept texture and background better than sigmoid but gave a worse likeness."
     confidence: CONF
-    sources: [atk_timestep_2026_07, web_earngenix_2026_08]
-  - text: "Resolution: mixed 512/768/1024 buckets are the common advice and 1024-only gave softer faces; one writeup says avoid 768 because Krea's training used 256/512/1024. Sizes of 512 alone transfer to 1024 for some users. Raced here as separate runs on two seeds against 0.25/0.5/1 MP: 0.25+1 MP possible but not shown (47.7 and 41.9: above every seed-42 base run, inside seed 1234's 33.8-51.1), 1 MP alone not shown and 40% slower, 0.25 MP alone a tie (opposite directions) in 22-23 min against 37."
+    sources: [atk_timestep_2026_07, web_earngenix_2026_08, atk_krea_timestep_ab_2026_10]
+  - text: "Resolution: mixed 512/768/1024 buckets are the common advice and 1024-only gave softer faces; one writeup says avoid 768 because Krea's training used 256/512/1024. Sizes of 512 alone transfer to 1024 for some users. Raced here as separate runs on two seeds against 0.25/0.5/1 MP: 0.25+1 MP possible but not shown (47.7 and 41.9: above every seed-42 base run, inside seed 1234's 33.8-51.1), 1 MP alone not shown and 40% slower, 0.25 MP alone a tie (opposite directions) in 22-23 min against 37. Community, not measured here: four users call 768 px a weak spot because Krea 2 was pretrained at 256, 512 and 1024 with no 768 (no A/B; two others trained 768 fine); one A/B of 512 against 1024 gave the same face and clothes but better skin and hair at 1024 for over twice the time; three users start at 256 or 512 and finish at 1024; adding 1280-1536 to 1024 gave finer skin marks for one user, while 1536 alone learned slower."
     confidence: MEAS
-    sources: [meas_krea_race_2026_12, bano_krea_raw_2026_09, atk_soft_faces_2026_06, web_earngenix_2026_08]
-  - text: "Blocks: training only blocks 4-23, 6-13 or 0-19 of 28 (text-fusion layers kept), on three seeds against the base row in the same race: 4-23 +15.6/-6.0/+8.6, 6-13 +16.1/-2.6/+1.5, 0-19 +14.9/-3.6/+2.6. The losses came on the seed where that base row scored 51.1, the highest of 13 base runs, and all nine block results (45.1-52.3) sit above 12 of those 13 runs: no range is proven better alone, but as a group they did not cost likeness. Files are 73% (4-23, 0-19: 84 MB against 114 MB at rank 16) or 33% (6-13) of full size; headshot framing was better than base on two seeds. Turning the text-fusion layers off made no difference (+0.5, -1.0 against the base-run means)."
+    sources: [meas_krea_race_2026_12, bano_krea_raw_2026_09, atk_soft_faces_2026_06, web_earngenix_2026_08, atk_krea_res_2026_07]
+  - text: "Blocks: training only blocks 4-23, 6-13 or 0-19 of 28 (text-fusion layers kept), on three seeds against the base row in the same race: 4-23 +15.6/-6.0/+8.6, 6-13 +16.1/-2.6/+1.5, 0-19 +14.9/-3.6/+2.6. The losses came on the seed where that base row scored 51.1, the highest of 13 base runs, and all nine block results (45.1-52.3) sit above 12 of those 13 runs: no range is proven better alone, but as a group they did not cost likeness. Files are 73% (4-23, 0-19: 84 MB against 114 MB at rank 16) or 33% (6-13) of full size; headshot framing was better than base on two seeds. Turning the text-fusion layers off made no difference (+0.5, -1.0 against the base-run means). One AI Toolkit user also lost no likeness keeping only layers 4-23 of a trained Krea 2 LoRA (community, not measured here)."
     confidence: MEAS
-    sources: [meas_krea_race_2026_12]
+    sources: [meas_krea_race_2026_12, atk_krea_blocks_2026_06]
   - text: "Noise in our measurements: the same recipe on the same seed starts identically but ended anywhere from 33.8 to 51.1 over six runs (36.2-42.8 on another seed), so a single race or seed is a lead, not a result. The gains we measured were mostly face (LoKr 4: face +24/+33, body +2/+7; automagic v3 cost body on two seeds). Batch 2 with accumulation 2 (same photos seen, a quarter of the updates) was not better (+5.7, -1.9), started slower, scored lower on the body, saved no time and took 20.0 GB a step against 16.5 GB."
     confidence: MEAS
     sources: [meas_krea_race_2026_12]
@@ -61,6 +61,24 @@ facts:
   - text: "One user said OFTv2 'seems to break' the Turbo LoRA and trains and judges on Raw only. Our December races sampled every row, the OFT b32 row included, with the Turbo LoRA at 0.6, and OFT b32 scored +12.6 and +13.0 above the base row (measured here), so the claim does not hold for this setup and the measured result stands."
     confidence: DISP
     sources: [krea_oft_turbo_2026_07, meas_krea_race_2026_12]
+  - text: "In OneTrainer, OFTv2 block 32 is reported as very strong on Krea 2: one adapter of about 50 MB held 150+ identities, another user's four real people (55 photos each; Adafactor 1.5e-4, cosine, 768 px, batch 2) converged fast with little bleed, and a third put 38 characters in one adapter. All trained at a lower rate than a LoRA and judged on Raw; no A/B against a LoRA was posted. Community reports, not measured here."
+    confidence: CONF
+    sources: [ot_krea_oft_2026_08, krea_oft_turbo_2026_07]
+  - text: "LoKr in AI Toolkit: factor 4 is the community's Krea 2 character adapter (about seven users, mostly automagic v3 at 1e-4 with sigmoid). One user's A/B put factor 8 at 'about 95% at best' against factor 4, and the 'auto' factor gave no character at 3,000 steps (said to need 20,000-50,000). Against it: one user says LoKr 4 disturbs the whole base model and trains a rank-32 LoRA instead, and two users had AI Toolkit LoKr files that did not apply or looked worse in ComfyUI. A plain AdamW 8-bit LoRA with linear timesteps showed nothing at 1,500 steps for one user where automagic with sigmoid did. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_krea_lokr_2026_07]
+  - text: "Fine skin marks: four users say Krea 2 puts moles, freckles and tattoos in the right place but without their detail, weaker than Ideogram 4 (still better than Z-Image or Klein for some). Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_krea_marks_2026_07]
+  - text: "EMA: in AI Toolkit, EMA on with automagic v3 gave noise samples by step 250 where the same run with EMA off was fine (one user bisected it; the maintainer suspected the two do not mix and reworked EMA). Another user says not to use EMA on Krea 2, and nobody reported EMA helping. The maintainer also says an automagic rate above about 4e-4 generally means it is destroying the model. AI Toolkit reports, not seen in RulZ AI Trainer."
+    confidence: REP
+    sources: [atk_krea_ema_2026_09]
+  - text: "Likeness drops when the face is small in the frame or the prompt is complex (two users). Rendering above about 1.25 MP kept likeness better for one user, and a face detailer that raised likeness on Ideogram 4 lowered it on Krea 2 for another. Community reports, not measured here."
+    confidence: REP
+    sources: [atk_krea_smallface_2026_07]
+  - text: "Full fine-tune: no single-subject Krea 2 fine-tune with settings was found. A 6M-image fine-tune of Raw and Turbo was shipped as LoRAs extracted at rank 384 that people use (the full checkpoint looked a bit better to one user); a large fine-tune of Raw drifted away from the turbo LoRA until a short OneTrainer delta-transfer pass recovered fine detail (one user); most community 'fine-tunes' are merges with burned skin, and one user found none that beat the base. Community reports, not measured here."
+    confidence: REP
+    sources: [bano_krea_ft_2026_08]
 base:
   network_type:
     value: lora
@@ -74,9 +92,9 @@ base:
     sources: [meas_krea_race_2026_12, bano_krea_rank_2026_10, atk_rank_lokr_2026, web_earngenix_2026_08]
   lora_blocks:
     value: "4-23"
-    why: "Training blocks 4-23 of 28 (text-fusion layers kept) cuts the file to 73% (84 MB). Against the base row in the same race it scored +15.6, -6.0 and +8.6; the loss came where that base row was the highest of 13 base runs, and all nine partial-block results sat above 12 of those 13. So it is not proven better than all blocks, but as a group partial blocks did not cost likeness. Raced with AdamW 8-bit and a LoRA, not with automagic v3 or LoKr."
+    why: "Training blocks 4-23 of 28 (text-fusion layers kept) cuts the file to 73% (84 MB). Against the base row in the same race it scored +15.6, -6.0 and +8.6; the loss came where that base row was the highest of 13 base runs, and all nine partial-block results sat above 12 of those 13. So it is not proven better than all blocks, but as a group partial blocks did not cost likeness. Raced with AdamW 8-bit and a LoRA, not with automagic v3 or LoKr. One community user also kept only layers 4-23 of a trained LoRA with no likeness loss."
     confidence: MEAS
-    sources: [meas_krea_race_2026_12]
+    sources: [meas_krea_race_2026_12, atk_krea_blocks_2026_06]
   lora_alpha:
     value: 16.0
     why: "Alpha equals rank so the adapter's scale stays 1."
@@ -361,9 +379,9 @@ flaws:
         why: "OFT led from step 600 and was still rising at 2,000 in two races."
         confidence: MEAS
         sources: [meas_krea_race_2026_11]
-      - set: {optimizer: {value: keel}, automagic_min_lr: {value: 1.0e-8}}
-        why: "Keel's face likeness gain repeated on two seeds (about +7 FaceNet; lr at its 1e-3 ceiling) but its body gain did not. The runs used the old 1e-8 floor, so that is set; unraced on the new floor."
-        confidence: MEAS
+      - set: {optimizer: {value: keel5}}
+        why: "Unmeasured. The first Keel's face likeness gain repeated on two seeds (about +7 FaceNet; lr at its 1e-3 ceiling) but its body gain did not. RulZ AI Trainer removed that Keel with Automagic 4 in 4.159.0; Keel5 runs the same mechanisms on Automagic 5 and has never run on a real model, so race it against adamw8bit and automagic3 before you rely on it. The old runs used a 1e-8 floor; the default floor (2e-5) is left on."
+        confidence: GUESS
         sources: [meas_krea_race_2026_11, meas_keel_2026_11]
       - action: "Train on: a 300+ image set first showed similarity at 2,500-2,750 steps."
         why: "One report."
@@ -502,6 +520,27 @@ flaws:
         why: "Two users."
         confidence: REP
         sources: [atk_dataset_quality_2026_06, atk_plastic_turbo_2026_10]
+  - symptom: nan_or_diverged
+    causes:
+      - "EMA together with automagic (an AI Toolkit report: noise samples by step 250)"
+      - "an automagic rate climbing past about 4e-4"
+    fixes:
+      - set: {lora_ema: {value: 0.0}}
+        why: "In AI Toolkit the same automagic v3 run was fine with EMA off and noise with it on (one user, bisected); not seen in RulZ AI Trainer, so try it only when an automagic run breaks early."
+        confidence: REP
+        sources: [atk_krea_ema_2026_09]
+      - set: {optimizer: {value: adamw8bit}, learning_rate: {value: 1.0e-4}, weight_decay: {value: 0.01}}
+        why: "A fixed-rate AdamW 8-bit run cannot climb; it was the base recipe in our races (behind automagic v3 on two of three seeds)."
+        confidence: MEAS
+        sources: [meas_krea_race_2026_12]
+  - symptom: wrong_at_distance
+    causes:
+      - "small faces in the render: likeness drops for small faces and complex prompts on Krea 2"
+    fixes:
+      - action: "Render at 1.25 MP or more, or add a hires pass, before judging a far shot; do not rely on a face detailer on Krea 2 (it lowered likeness for one user)."
+        why: "Two users saw likeness drop on small faces; one kept it better above 1.25 MP."
+        confidence: REP
+        sources: [atk_krea_smallface_2026_07]
   - symptom: out_of_memory
     causes:
       - "bf16 weights plus the 1 MP bucket on a card under 24 GB"
@@ -523,6 +562,9 @@ open_questions:
   - "Burn onset (about 4,000 steps for one user, 8,000 fine for another) and the best checkpoint fraction are not settled; the first run on a new set should save often."
   - "Our races used one small fictional set (November at 0.25 MP, December at 0.25/0.5/1 MP); whether the gains hold on real photos and other sets is untested. They ran without region_weights and crop augmentation (both on in this recipe through the trainer's character defaults) and without held-out photos."
   - "Training on Turbo with a training adapter (reported as good for body consistency) is not possible in RulZ AI Trainer; no controlled comparison with Raw exists."
+  - "Four users call 768 px a weak spot on Krea 2 (it was pretrained at 256, 512 and 1024). The base buckets include 0.5 MP (about 724 px); 0.25+1 MP was not shown better on two seeds, so whether the middle bucket costs anything is open."
+  - "Does RulZ AI Trainer's EMA (0.98 in the trainer's identity recipe) mix with automagic v3 on Krea 2? AI Toolkit's did not; no RulZ run has compared EMA on and off with automagic."
+  - "Fine skin marks (moles, freckles, tattoos) come out without detail for several users; whether 1280-1536 px buckets or LoKr 4 fix that is untested here."
 sources:
   bano_krea_raw_2026_09:
     kind: community
@@ -636,3 +678,80 @@ sources:
     people: 1
     url: null
     note: "OFTv2 block 32 trained with Adafactor at 1.5e-4, 768 px, batch 2; the user says OFTv2 seems to break the Turbo LoRA and uses Raw only (2026-07-16)."
+  ot_krea_oft_2026_08:
+    kind: community
+    where: "OneTrainer Discord #training-discussion and #training-results"
+    date: "2026-08"
+    people: 3
+    url: null
+    note: "OFTv2 block 32 on Krea 2 Raw (2026-07 to 2026-09): 150+ identities in one 50 MB adapter at a lowered rate and about 45 epochs; four real people at Adafactor 1.5e-4, 768 px, batch 2, fast with little bleed; 38 characters in one adapter. No A/B against a LoRA."
+  atk_krea_lokr_2026_07:
+    kind: community
+    where: "AI Toolkit Discord #training and banodoco Discord #krea-2-image"
+    date: "2026-07"
+    people: 7
+    url: null
+    note: "LoKr factor 4 with automagic v3 at 1e-4 and sigmoid as the character recipe (2026-07 to 2026-10); one A/B put factor 8 at about 95% of factor 4; 'auto' factor gave no character at 3,000 steps; one user against LoKr (disturbs the base); two ComfyUI loading or look problems; a linear AdamW 8-bit LoRA showed nothing at 1,500 steps where automagic with sigmoid did."
+  atk_krea_steps_2026_07:
+    kind: community
+    where: "AI Toolkit Discord #training and banodoco Discord #krea-2-image"
+    date: "2026-07"
+    people: 4
+    url: null
+    note: "Automagic v3 character runs to about 3,000 steps with the kept checkpoint at about 1,750-2,250 ('fully baked at 1,750')."
+  atk_krea_marks_2026_07:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-07"
+    people: 4
+    url: null
+    note: "Moles, freckles and tattoos in the right place but without detail on Krea 2, weaker than Ideogram 4."
+  atk_krea_ema_2026_09:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-09"
+    people: 3
+    url: null
+    note: "EMA on with automagic v3 gave noise samples at step 250, off was fine (bisected; the maintainer reworked EMA); 'don't use EMA' (2026-06); the maintainer: an automagic rate above about 4e-4 generally means it is destroying the model."
+  atk_krea_smallface_2026_07:
+    kind: community
+    where: "AI Toolkit Discord #training and #general, banodoco Discord #krea-2-image, OneTrainer Discord #training-discussion"
+    date: "2026-07"
+    people: 4
+    url: null
+    note: "Likeness drops on small faces and complex prompts; renders above about 1.25 MP keep likeness better; a face detailer lowered Krea 2 likeness."
+  atk_krea_res_2026_07:
+    kind: community
+    where: "AI Toolkit Discord #training and #general, banodoco Discord #krea-2-image"
+    date: "2026-07"
+    people: 8
+    url: null
+    note: "768 px called a weak spot by four users (pretraining used 256, 512, 1024), trained fine by two; one 512 against 1024 A/B (same face, better skin and hair at 1024, over 2x the time); 256 or 512 first, then 1024 (three users); 1280-1536 added for finer marks (one), 1536 alone slower (one)."
+  atk_krea_timestep_ab_2026_10:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-10"
+    people: 2
+    url: null
+    note: "A/B: linear against the user's usual sigmoid kept texture and background better but gave a worse likeness; the maintainer says timestep choice depends more on the target than on the model."
+  atk_krea_blocks_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-06"
+    people: 1
+    url: null
+    note: "Krea 2 likeness layers are more spread out than Z-Image's; keeping only layers 4-23 of 28 of a trained LoRA lost no likeness (probably 6-21 too)."
+  bano_krea_ar_2026_09:
+    kind: community
+    where: "banodoco Discord #krea-2-image"
+    date: "2026-09"
+    people: 2
+    url: null
+    note: "Four to five aspect ratios in a character set gave the best results; more than six or seven was worse."
+  bano_krea_ft_2026_08:
+    kind: community
+    where: "banodoco Discord #krea-2-image and OneTrainer Discord #general and #training-discussion"
+    date: "2026-08"
+    people: 6
+    url: null
+    note: "Full fine-tunes (2026-07 to 2026-10): a 6M-image fine-tune of Raw and Turbo used as rank-384 extracted LoRAs; the full checkpoint a bit better than the extraction; a large Raw fine-tune drifted from the turbo LoRA and a 100-step delta-transfer pass recovered fine detail; merged 'fine-tunes' with burned skin; none beat the base for one user. No single-subject settings."

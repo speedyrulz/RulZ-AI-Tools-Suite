@@ -77,10 +77,12 @@ These live in the left panel and toolbar rather than the dialog:
 | Trigger word | Left panel ▸ Output | Since 1.11.0. Fills `{trigger}`. See [Placeholders](Training-Captioner-Prompts#placeholders-1110) |
 | Caption prefix / suffix | Left panel ▸ Output | Added to every generated caption. See [Prompts](Training-Captioner-Prompts#prefix-and-suffix) |
 | Skip images that already have a caption | Left panel ▸ Output | Applies to **Caption All** only |
+| Revise existing captions | Left panel ▸ Output | Since 2.6.0. The model corrects each image's caption instead of writing a new one; *Skip* is off meanwhile. See [Using the grid](Training-Captioner-Using-the-Grid) |
 | Light mode | **View ▸ Light mode** | Dark is the default |
 | Log | **View ▸ Log** | llama-server output and any captioning errors |
 | Thumbnail size | Toolbar slider | Remembered |
 | Show / Search | Toolbar | Filters; not remembered |
+| Look (2.4.0) | Toolbar ▸ **Try the new UI**; in the new look **Settings ▸ Look** | The new look is a preview. **Page size** 75 to 110 % (90 % at first). See [The new look](Training-Captioner-Using-the-Grid#the-new-look-240-preview) |
 
 ## Menus
 

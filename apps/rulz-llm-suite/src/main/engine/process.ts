@@ -15,12 +15,22 @@ function runtimeDllDirs(): string[] {
   return dirs.filter((d) => existsSync(d))
 }
 
+/** The GPUs (uuids) in the app's own order, when it numbers them itself; see gpuOrder.ts. */
+let cudaOrder: string | null = null
+
+/** Set by HardwareMonitor together with the snapshot that is numbered this way; null = the app does not number the cards. */
+export function setCudaOrder(visibleDevices: string | null): void {
+  cudaOrder = visibleDevices
+}
+
 /**
  * Environment for llama.cpp child processes. CUDA_DEVICE_ORDER=PCI_BUS_ID makes CUDA0/CUDA1
- * match nvidia-smi's GPU numbering (CUDA otherwise orders by speed).
+ * match nvidia-smi's GPU numbering (CUDA otherwise orders by speed); where the app numbers the
+ * GPUs itself, CUDA_VISIBLE_DEVICES lists them in that order.
  */
 export function engineEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' }
+  if (cudaOrder !== null) env.CUDA_VISIBLE_DEVICES = cudaOrder
   const extra = runtimeDllDirs()
   if (extra.length) {
     const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH'

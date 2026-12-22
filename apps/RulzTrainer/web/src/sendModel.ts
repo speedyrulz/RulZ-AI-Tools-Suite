@@ -64,6 +64,9 @@ export interface PreviewDataset {
 }
 
 export interface AfterOption { key: 'stop' | 'destroy' | 'leave' | string; label: string; available: boolean; why: string }
+/** What the dialog says about the machine's own start-up timer (the sentences are the server's: rulz_boot's). `armed.text` with "{minutes}"
+ *  in it follows the idle minutes (max(floor, idle minutes), as rulz_boot.wait_minutes); without it the text is final. */
+export interface AfterTimer { floor: number; leave: string; armed: { text: string; warn: boolean; follows_idle: boolean } | null }
 
 export interface RentPreviewTarget { kind: 'rent'; offer: Record<string, unknown>; bid: number | null; price_per_hour: number | null; disk_gb: number | null; can_send: boolean; why: string; route: string; warnings?: string[] }
 export type InstancePreviewTarget = SendTargetInstance & { kind?: 'instance' }
@@ -91,7 +94,7 @@ export interface SendPreview {
   target: PreviewTarget
   upload_text: string
   assumed_mbps: number | null
-  after: { options: AfterOption[]; default: string; idle_minutes: number; note: string }
+  after: { options: AfterOption[]; default: string; idle_minutes: number; note: string; timer?: AfterTimer | null }
   cost: { per_hour: number | null; disk_per_hour: number | null; adds_per_hour: number | null; credit: number | null; burn_per_hour: number | null; hours_now: number | null; hours_after: number | null; run_hours: number | null; run_cost: number | null; note: string }
   bucket: { default: string; signed_in: boolean }
   update: { version_here: string | null }
@@ -197,6 +200,18 @@ export function initialChoice(p: SendPreview): SendChoice {
 export const IDLE_MIN = 10
 export const IDLE_MAX = 1440
 export const clampIdle = (n: number): number => (Number.isFinite(n) ? Math.max(IDLE_MIN, Math.min(IDLE_MAX, Math.round(n))) : 60)
+
+/** The line about the machine's own start-up timer under the after-run choice: what the server said for this target and choice, with the
+ *  minutes put in as the idle field stands (the idle minutes the send will use, never under the server's floor). null: nothing to say. */
+export function timerLine(p: SendPreview, c: SendChoice): { text: string; warn: boolean } | null {
+  const t = p.after?.timer
+  if (!t) return null
+  if (c.after === 'leave') return t.leave ? { text: t.leave, warn: false } : null
+  const a = t.armed
+  if (!a || !a.text) return null
+  const minutes = Math.max(t.floor, clampIdle(c.idleMinutes))
+  return { text: a.follows_idle ? a.text.split('{minutes}').join(String(minutes)) : a.text, warn: a.warn }
+}
 
 /** The route a send goes to: a running instance (any device), a stopped one (this PC) or a rent (this PC). */
 export function sendRoute(p: SendPreview): { path: string; local: boolean; kind: 'send' | 'start' | 'rent' } {

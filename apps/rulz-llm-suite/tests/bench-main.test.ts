@@ -2,11 +2,37 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MAX_BENCH_RUNS, type BenchAxis, type BenchmarkRequest, type BenchmarkRun } from '@shared/benchmark'
+import {
+  aboutAsFast,
+  axisValueLabel,
+  BENCH_SEED,
+  BENCH_TEXT_KINDS,
+  benchBuildLabels,
+  benchRequestProblem,
+  bestResult,
+  comboConfig,
+  comboLabel,
+  headlineOf,
+  headlineSpread,
+  isNoisy,
+  kindResult,
+  MAX_BENCH_RUNS,
+  noisyKinds,
+  spreadOf,
+  validAxisValue,
+  type BenchAxis,
+  type BenchKindResult,
+  type BenchmarkRequest,
+  type BenchmarkRun,
+  type BenchResult,
+  type BenchTextKind
+} from '@shared/benchmark'
+import { samplesFromRuns } from '@shared/calibration'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
-import type { GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
-import { BenchmarkRunner, type BenchDeps } from '../src/main/bench/runner'
+import type { EngineBuildChoice, GpuStat, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry } from '@shared/types'
+import { BenchmarkRunner, leftOutOptions, type BenchDeps } from '../src/main/bench/runner'
 import { BenchStore } from '../src/main/bench/store'
+import { benchPadding, chatMessages, frameFromTemplate, kindFrame, PADDING_MARK, PADDING_UNIQUE_WORDS, plainChatFrame } from '../src/main/bench/text'
 import { ModelGate } from '../src/main/modelGate'
 
 const gpu = (index: number, used: number): GpuStat => ({ index, name: `GPU ${index}`, memUsedMiB: used, memTotalMiB: 24000, utilPct: 0 })
@@ -42,7 +68,8 @@ const request = (axes: BenchAxis[] = [], extra: Partial<BenchmarkRequest> = {}):
   modelId: 'm/model.gguf',
   base: { ...DEFAULT_LOAD_CONFIG },
   axes,
-  prompt: { promptTokens: 64, genTokens: 16, repeats: 1 },
+  // One kind of text, so a combination is one warm-up and `repeats` timed requests; the tests of the kinds ask for more.
+  prompt: { promptTokens: 512, genTokens: 16, repeats: 1, kinds: ['structured'] },
   skipLikelyOom: false,
   label: 'test',
   ...extra
@@ -69,12 +96,21 @@ const sse = (pieces: string[]): Response => {
   return new Response(body, { status: 200 })
 }
 
+/** The fake server's chat format: each turn between marks, then the start of the answer. */
+const chatMl = (messages: { role: string; content: string }[]): string =>
+  `${messages.map((m) => `<|im_start|>${m.role}\n${m.content}<|im_end|>\n`).join('')}<|im_start|>assistant\n`
+
+const BOS = 1
+
 interface Harness {
   deps: BenchDeps
   runner: BenchmarkRunner
   loads: LoadConfig[]
   completions: Array<Record<string, unknown>>
   tokenizeBodies: Array<Record<string, unknown>>
+  templateBodies: Array<Record<string, unknown>>
+  /** The text of token ids the fake tokenizer handed out (the begin-of-text token reads as nothing). */
+  detok: (tokens: unknown) => string
   changes: BenchmarkRun[]
   saved: BenchmarkRun[]
   instances: {
@@ -83,6 +119,7 @@ interface Harness {
     unloadAllLocal: ReturnType<typeof vi.fn>
     acquire: ReturnType<typeof vi.fn>
     baseUrl: ReturnType<typeof vi.fn>
+    getLog?: ReturnType<typeof vi.fn>
   }
   released: number
   clock: { t: number }
@@ -100,13 +137,27 @@ function harness(
     hangCompletion?: boolean
     onCompletion?: () => void
     draftFor?: BenchDeps['draftFor']
-    tokens?: number
+    /** What /apply-template answers: the conversation in the fake chat format (default), an HTTP error, or what this returns. */
+    template?: 'fail' | ((messages: { role: string; content: string }[]) => unknown)
   } = {}
 ): Harness {
-  const h = { loads: [] as LoadConfig[], completions: [] as Array<Record<string, unknown>>, tokenizeBodies: [] as Array<Record<string, unknown>>, changes: [] as BenchmarkRun[], saved: [] as BenchmarkRun[], released: 0, clock: { t: 1000 } } as Harness
+  const h = { loads: [] as LoadConfig[], completions: [] as Array<Record<string, unknown>>, tokenizeBodies: [] as Array<Record<string, unknown>>, templateBodies: [] as Array<Record<string, unknown>>, changes: [] as BenchmarkRun[], saved: [] as BenchmarkRun[], released: 0, clock: { t: 1000 } } as Harness
   let loadN = 0
   let sampleN = 0
   let completionN = 0
+  // A tokenizer that can be read back: a piece is any spaces and up to five characters after them, so a word is one to
+  // three tokens, and the text of a token list is its pieces joined. add_special puts the begin-of-text token first.
+  const pieces: string[] = ['', '']
+  const ids = new Map<string, number>()
+  const tokenize = (text: string, addSpecial: boolean): number[] => {
+    const out = addSpecial ? [BOS] : []
+    for (const piece of text.match(/\s*\S{1,5}|\s+/g) ?? []) {
+      if (!ids.has(piece)) ids.set(piece, pieces.push(piece) - 1)
+      out.push(ids.get(piece)!)
+    }
+    return out
+  }
+  h.detok = (tokens) => (tokens as number[]).map((t) => pieces[t]).join('')
   h.instances = {
     load: vi.fn(async (_id: string, cfg: LoadConfig | null) => {
       loadN++
@@ -141,8 +192,13 @@ function harness(
     const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
     if (u.endsWith('/tokenize')) {
       h.tokenizeBodies.push(body)
-      const n = opts.tokens ?? 5000
-      return new Response(JSON.stringify({ tokens: Array.from({ length: n }, (_, i) => i + 1) }))
+      return new Response(JSON.stringify({ tokens: tokenize(String(body.content), body.add_special === true) }))
+    }
+    if (u.endsWith('/apply-template')) {
+      h.templateBodies.push(body)
+      if (opts.template === 'fail') return new Response('no template', { status: 500 })
+      const messages = body.messages as { role: string; content: string }[]
+      return new Response(JSON.stringify(opts.template ? opts.template(messages) : { prompt: chatMl(messages) }))
     }
     h.completions.push(body)
     opts.onCompletion?.()
@@ -213,7 +269,7 @@ describe('BenchmarkRunner', () => {
         { key: 'cacheType', values: ['f16', 'q8_0'] },
         { key: 'batchSize', values: [256, 512] }
       ],
-      { prompt: { promptTokens: 64, genTokens: 16, repeats: 3 } }
+      { prompt: { promptTokens: 512, genTokens: 16, repeats: 3, kinds: ['structured'] } }
     )
     const started = await h.runner.start(req)
     expect(started.status).toBe('running')
@@ -234,9 +290,10 @@ describe('BenchmarkRunner', () => {
     expect(run.results.map((r) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok'])
     // Combination 1: warm-up uses the first scripted answer; the timed ones are 10/30/20 tok/s (median 20).
     expect(run.results[0].genTps).toBe(20)
+    expect(run.results[0].kinds).toEqual({ structured: { genTps: { median: 20, min: 10, max: 30 }, draftAcceptance: null } })
     expect(run.results[0].promptTps).toBe(200)
     expect(run.results[0].ttftMs).toBe(20)
-    expect(run.results[0].estimate).toEqual({ gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5, perGpu: [], kvBytes: 1, contextLength: 4096 })
+    expect(run.results[0].estimate).toEqual({ version: 3, gpuBytes: 111, totalBytes: 222, verdict: 'fits', cpuExpertBytes: 5, perGpu: [], kvBytes: 1, contextLength: 4096 })
     expect(run.results[0].contextLength).toBe(8192)
     expect(run.results[0].loadMs).toBe(0)
     expect(run.results[0].draftAcceptance).toBeNull()
@@ -304,27 +361,33 @@ describe('BenchmarkRunner', () => {
 
   it('builds exactly promptTokens tokens and parses the stream (ttft, speeds, draft acceptance)', async () => {
     const h = harness({
-      tokens: 400,
       done: [{}, { ttft: 40, promptTps: 800, genTps: 60, draftN: 10, draftAccepted: 7 }, { ttft: 60, promptTps: 900, genTps: 80, draftN: 30, draftAccepted: 25 }]
     })
-    await h.runner.start(request([], { prompt: { promptTokens: 64, genTokens: 32, repeats: 2 } }))
+    await h.runner.start(request([], { prompt: { promptTokens: 512, genTokens: 32, repeats: 2, kinds: ['structured'] } }))
     await finish(h)
 
-    expect(h.tokenizeBodies).toHaveLength(1)
-    expect(typeof h.tokenizeBodies[0].content).toBe('string')
-    expect((h.tokenizeBodies[0].content as string).length).toBeGreaterThanOrEqual(64 * 6)
+    // The start of the prompt (nothing but the begin-of-text token here), the tail, and the padding once.
+    expect(h.tokenizeBodies).toHaveLength(3)
+    expect(h.tokenizeBodies[0]).toEqual({ content: '', add_special: true })
+    expect(h.tokenizeBodies[1]).toEqual({ content: kindFrame('structured').after })
+    expect(typeof h.tokenizeBodies[2].content).toBe('string')
+    expect((h.tokenizeBodies[2].content as string).length).toBeGreaterThanOrEqual(512 * 6)
     expect(h.completions).toHaveLength(3)
-    expect((h.completions[0].prompt as number[]).length).toBe(64)
+    expect((h.completions[0].prompt as number[]).length).toBe(512)
     expect(h.completions[0].n_predict).toBe(8)
     for (const c of h.completions.slice(1)) {
       expect(c).toMatchObject({ n_predict: 32, cache_prompt: false, stream: true, temperature: 0, ignore_eos: true })
-      expect(c.prompt).toEqual(Array.from({ length: 64 }, (_, i) => i + 1))
+      // The same prompt every time, of exactly the wanted length.
+      expect(c.prompt).toEqual(h.completions[0].prompt)
+      expect((c.prompt as number[]).every((t) => Number.isInteger(t))).toBe(true)
     }
     const r = last(h).results[0]
     expect(r.ttftMs).toBe(50)
     expect(r.promptTps).toBe(850)
     expect(r.genTps).toBe(70)
-    expect(r.draftAcceptance).toBeCloseTo(32 / 40)
+    // Each request's own share of accepted drafts (7/10 and 25/30), then the middle of the two.
+    expect(r.kinds?.structured?.draftAcceptance).toEqual({ median: (0.7 + 25 / 30) / 2, min: 0.7, max: 25 / 30 })
+    expect(r.draftAcceptance).toBeCloseTo((0.7 + 25 / 30) / 2)
   })
 
   it('fails a combination whose request reports no timings, an error, or an HTTP error', async () => {
@@ -340,10 +403,11 @@ describe('BenchmarkRunner', () => {
     h.deps.fetch = (async (url: string | URL | Request) =>
       String(url).endsWith('/tokenize') ? new Response(JSON.stringify({ tokens: [1, 2, 3] })) : new Response('bad', { status: 500 })) as unknown as typeof fetch
     h.runner = new BenchmarkRunner({ ...h.deps, fetch: h.deps.fetch })
-    await h.runner.start(request([], { prompt: { promptTokens: 16, genTokens: 8, repeats: 1 } }))
+    await h.runner.start(request([], { prompt: { promptTokens: 512, genTokens: 8, repeats: 1, kinds: ['structured'] } }))
     await finish(h)
-    // Only 3 tokens can ever be built, so the prompt cannot reach the wanted length.
+    // Only 3 tokens of padding can ever be built, so the prompt cannot reach the wanted length.
     expect(last(h).results[0].status).toBe('failed')
+    expect(last(h).results[0].error).toBe('Could not build a prompt of the wanted length.')
   })
 
   it('marks a failed load and carries on with the next combination', async () => {
@@ -357,8 +421,9 @@ describe('BenchmarkRunner', () => {
   })
 
   it('fails a combination whose context is too small for the prompt', async () => {
-    const h = harness({ contextLength: 90 })
-    await h.runner.start(request([], { prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } }))
+    // 512 for the prompt, 16 to write and 16 spare make 544.
+    const h = harness({ contextLength: 540 })
+    await h.runner.start(request([], { prompt: { promptTokens: 512, genTokens: 16, repeats: 1, kinds: ['structured'] } }))
     await finish(h)
     const r = last(h).results[0]
     expect(r.status).toBe('failed')
@@ -368,10 +433,16 @@ describe('BenchmarkRunner', () => {
   })
 
   it('divides the context between parallel slots', async () => {
-    const h = harness({ contextLength: 190 })
-    await h.runner.start(request([], { base: { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } }))
+    // 1080 would do for one slot (544 needed), but each of two slots gets 540.
+    const h = harness({ contextLength: 1080 })
+    await h.runner.start(request([], { base: { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, prompt: { promptTokens: 512, genTokens: 16, repeats: 1, kinds: ['structured'] } }))
     await finish(h)
     expect(last(h).results[0].status).toBe('failed')
+    expect(last(h).results[0].error).toMatch(/context is too small: 540 tokens per slot/)
+    const one = harness({ contextLength: 1080 })
+    await one.runner.start(request([], { prompt: { promptTokens: 512, genTokens: 16, repeats: 1, kinds: ['structured'] } }))
+    await finish(one)
+    expect(last(one).results[0].status).toBe('ok')
   })
 
   it('stops mid-run: the rest becomes stopped and everything is unloaded', async () => {
@@ -631,6 +702,361 @@ describe('BenchmarkRunner', () => {
   })
 })
 
+/** The words of a text as a reader sees them: lower case, no punctuation. */
+const plainWords = (text: string): string[] => text.toLowerCase().replace(/[^a-z0-9\s]/g, '').split(/\s+/).filter(Boolean)
+
+/** How many passages of `n` words occur more than once. */
+function repeatedPassages(words: string[], n: number): number {
+  const seen = new Set<string>()
+  let repeats = 0
+  for (let i = 0; i + n <= words.length; i++) {
+    const passage = words.slice(i, i + n).join(' ')
+    if (seen.has(passage)) repeats++
+    seen.add(passage)
+  }
+  return repeats
+}
+
+describe('the text of the prompts', () => {
+  describe('the padding', () => {
+    it('is the same text every time, and a longer padding starts with the shorter one', () => {
+      const a = benchPadding(20_000)
+      expect(benchPadding(20_000)).toBe(a)
+      expect(a.length).toBeGreaterThanOrEqual(20_000)
+      expect(benchPadding(60_000).startsWith(a)).toBe(true)
+      expect(benchPadding(1).length).toBeGreaterThan(20)
+    })
+    it('never repeats a long passage', () => {
+      // Enough for the longest prompt (8192 tokens): well over 6,000 words.
+      const words = plainWords(benchPadding(8192 * 6))
+      expect(words.length).toBeGreaterThan(6000)
+      expect(repeatedPassages(words.slice(0, 6000), 12)).toBe(0)
+      expect(repeatedPassages(words, 12)).toBe(0)
+      // The generator's own promise is stricter.
+      expect(repeatedPassages(words, PADDING_UNIQUE_WORDS)).toBe(0)
+      // The check itself finds a repeat: the old prompt was one sentence over and over.
+      const old = 'The quick brown fox jumps over the lazy dog while a gentle river carries autumn leaves past the old stone bridge. '
+      expect(repeatedPassages(plainWords(old.repeat(3)), 12)).toBeGreaterThan(0)
+    })
+    it('reads as sentences in paragraphs, from many different words', () => {
+      const text = benchPadding(30_000)
+      const paragraphs = text.split('\n\n')
+      expect(paragraphs.length).toBeGreaterThan(20)
+      for (const p of paragraphs) expect(p).toMatch(/^[A-Z0-9].*\.$/s)
+      const sentences = text.split(/(?<=\.)\s+/)
+      expect(new Set(sentences).size).toBe(sentences.length)
+      expect(new Set(plainWords(text)).size).toBeGreaterThan(400)
+    })
+  })
+
+  describe('what the model is asked to write', () => {
+    it('conversation: pasted notes in an earlier turn, then a question that asks for a practical explanation', () => {
+      const messages = chatMessages()
+      expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
+      expect(messages[0].content.split(PADDING_MARK)).toHaveLength(2)
+      expect(messages[2].content).toMatch(/explain, in practical terms/)
+      expect(messages[1].content + messages[2].content).not.toContain(PADDING_MARK)
+    })
+    it('cuts a templated conversation where the padding goes, or says it cannot', () => {
+      const frame = frameFromTemplate(chatMl(chatMessages()))
+      expect(frame?.before.startsWith('<|im_start|>user\n')).toBe(true)
+      expect(frame?.after.endsWith('<|im_start|>assistant\n')).toBe(true)
+      expect(frame!.before + PADDING_MARK + frame!.after).toBe(chatMl(chatMessages()))
+      // A template that drops the earlier turns, or writes them twice, cannot be used.
+      expect(frameFromTemplate(chatMl(chatMessages().slice(2)))).toBeNull()
+      expect(frameFromTemplate(chatMl([...chatMessages(), ...chatMessages()]))).toBeNull()
+    })
+    it('conversation without a template: the same turns as plain lines, ending where the answer starts', () => {
+      const plain = plainChatFrame()
+      expect(plain.before.startsWith('User: ')).toBe(true)
+      expect(plain.after.endsWith('\n\nAssistant:')).toBe(true)
+      expect(plain.after).toContain(`User: ${chatMessages()[2].content}`)
+      expect(plain.before + plain.after).not.toContain(PADDING_MARK)
+    })
+    it('structured: the start of a JSON list with complete records and no end', () => {
+      const { before, after } = kindFrame('structured')
+      expect(before).toBe('')
+      const list = after.slice(after.indexOf('['))
+      expect(list.endsWith('},\n')).toBe(true)
+      const records = JSON.parse(`${list.replace(/,\n$/, '\n')}]`) as Record<string, unknown>[]
+      expect(records.length).toBeGreaterThanOrEqual(3)
+      for (const r of records) expect(Object.keys(r)).toEqual(Object.keys(records[0]))
+    })
+    it('prose: the opening paragraphs of a story, ending between paragraphs', () => {
+      const { before, after } = kindFrame('prose')
+      expect(before).toBe('')
+      expect(after.endsWith('.\n\n')).toBe(true)
+      expect(after.trim().split('\n\n').length).toBeGreaterThanOrEqual(5)
+    })
+    it('keeps each tail to a few hundred tokens, so it fits the shortest prompt', () => {
+      // About four characters to a token; the shortest prompt is 512 tokens.
+      for (const text of [kindFrame('structured').after, kindFrame('prose').after, plainChatFrame().before + plainChatFrame().after, chatMl(chatMessages())])
+        expect(text.length / 4).toBeLessThan(400)
+    })
+  })
+})
+
+describe('kinds of text in a run', () => {
+  const all = (extra: Partial<BenchmarkRequest['prompt']> = {}): BenchmarkRequest['prompt'] => ({ promptTokens: 512, genTokens: 24, repeats: 2, kinds: [...BENCH_TEXT_KINDS], ...extra })
+  /** The timed requests (everything after the warm-up) with the kind each one wrote, by its sampling and order. */
+  const timedOf = (h: Harness): Array<Record<string, unknown>> => h.completions.slice(1)
+
+  it('times every kind `repeats` times after one warm-up, each with its own sampling', async () => {
+    const h = harness()
+    await h.runner.start(request([], { prompt: all() }))
+    await finish(h)
+    expect(h.completions).toHaveLength(1 + 3 * 2)
+    // The warm-up is short and written like the first kind.
+    expect(h.completions[0]).toMatchObject({ n_predict: 8, temperature: 0.6, seed: BENCH_SEED, ignore_eos: true, cache_prompt: false })
+    const [c1, c2, s1, s2, p1, p2] = timedOf(h)
+    for (const c of [c1, c2, p1, p2]) expect(c).toMatchObject({ temperature: 0.6, seed: BENCH_SEED })
+    for (const c of [s1, s2]) {
+      expect(c.temperature).toBe(0)
+      expect('seed' in c).toBe(false)
+    }
+    for (const c of timedOf(h)) expect(c).toMatchObject({ n_predict: 24, ignore_eos: true, cache_prompt: false, stream: true })
+    expect(last(h).results[0].status).toBe('ok')
+    expect(Object.keys(last(h).results[0].kinds ?? {})).toEqual(['conversation', 'structured', 'prose'])
+    expect(last(h).prompt.kinds).toEqual(['conversation', 'structured', 'prose'])
+  })
+
+  it('measures only the kinds asked for, in the fixed order', async () => {
+    const h = harness()
+    await h.runner.start(request([], { prompt: all({ kinds: ['prose', 'structured'], repeats: 1 }) }))
+    await finish(h)
+    expect(h.completions.map((c) => c.temperature)).toEqual([0, 0, 0.6])
+    expect(h.templateBodies).toHaveLength(0)
+    expect(Object.keys(last(h).results[0].kinds ?? {})).toEqual(['structured', 'prose'])
+    expect(last(h).chatLayout).toBeUndefined()
+  })
+
+  it('cuts only the padding: every prompt has exactly the wanted length and its tail whole', async () => {
+    for (const promptTokens of [512, 2048]) {
+      const h = harness()
+      await h.runner.start(request([], { prompt: all({ promptTokens, repeats: 1 }) }))
+      await finish(h)
+      const [conversation, structured, prose] = timedOf(h).map((c) => c.prompt as number[])
+      const padding = benchPadding(promptTokens * 6)
+      const tails = { structured: kindFrame('structured').after, prose: kindFrame('prose').after }
+      for (const [kind, prompt] of [['structured', structured], ['prose', prose]] as const) {
+        expect(prompt).toHaveLength(promptTokens)
+        // The begin-of-text token once, at the very start.
+        expect(prompt.filter((t) => t === BOS)).toEqual([BOS])
+        expect(prompt[0]).toBe(BOS)
+        const text = h.detok(prompt)
+        expect(text.endsWith(tails[kind])).toBe(true)
+        const padded = text.slice(0, text.length - tails[kind].length)
+        expect(padded.length).toBeGreaterThan(100)
+        expect(padding.startsWith(padded)).toBe(true)
+      }
+      expect(conversation).toHaveLength(promptTokens)
+      expect(conversation.filter((t) => t === BOS)).toEqual([BOS])
+      const frame = frameFromTemplate(chatMl(chatMessages()))!
+      const chat = h.detok(conversation)
+      expect(chat.startsWith(frame.before)).toBe(true)
+      expect(chat.endsWith(frame.after)).toBe(true)
+      expect(chat).not.toContain(PADDING_MARK)
+      expect(padding.startsWith(chat.slice(frame.before.length, chat.length - frame.after.length))).toBe(true)
+      expect(last(h).chatLayout).toBe('template')
+      expect(h.saved[h.saved.length - 1].chatLayout).toBe('template')
+    }
+  })
+
+  it('builds the prompts once and measures every combination with the same ones', async () => {
+    const h = harness()
+    await h.runner.start(request([{ key: 'cacheType', values: ['f16', 'q8_0'] }], { prompt: all({ repeats: 1 }) }))
+    await finish(h)
+    expect(h.templateBodies).toHaveLength(1)
+    expect(h.templateBodies[0].messages).toEqual(chatMessages())
+    // Per kind its two ends, and the padding once.
+    expect(h.tokenizeBodies).toHaveLength(7)
+    expect(h.tokenizeBodies.filter((b) => b.add_special === true)).toHaveLength(3)
+    expect(h.completions).toHaveLength(8)
+    expect(h.completions.slice(4).map((c) => c.prompt)).toEqual(h.completions.slice(0, 4).map((c) => c.prompt))
+    // A new run builds them again: another model may be loaded by then.
+    await h.runner.start(request([], { prompt: all({ repeats: 1 }) }))
+    await finish(h)
+    expect(h.templateBodies).toHaveLength(2)
+  })
+
+  describe('when the chat template cannot be applied', () => {
+    const cases: Array<[string, Parameters<typeof harness>[0]]> = [
+      ['the server refuses', { template: 'fail' }],
+      ['the answer has no prompt', { template: () => ({ error: 'nope' }) }],
+      ['the template drops the earlier turns', { template: (m) => ({ prompt: chatMl(m.slice(-1)) }) }]
+    ]
+    for (const [name, opts] of cases)
+      it(`lays the conversation out as plain User and Assistant lines when ${name}`, async () => {
+        const h = harness(opts)
+        await h.runner.start(request([{ key: 'cacheType', values: ['f16', 'q8_0'] }], { prompt: all({ kinds: ['conversation'], repeats: 1 }) }))
+        await finish(h)
+        expect(last(h).results.map((r) => r.status)).toEqual(['ok', 'ok'])
+        expect(last(h).chatLayout).toBe('plain')
+        // Asked once, and the answer is kept for the whole run, so every combination gets the same prompt.
+        expect(h.templateBodies).toHaveLength(1)
+        const plain = plainChatFrame()
+        for (const c of h.completions) {
+          const prompt = c.prompt as number[]
+          expect(prompt).toHaveLength(512)
+          const text = h.detok(prompt)
+          expect(text.startsWith(plain.before)).toBe(true)
+          expect(text.endsWith(plain.after)).toBe(true)
+          expect(text).not.toContain('<|im_start|>')
+        }
+      })
+    it('is stopped, not laid out plain, when the run is stopped while the template is asked', async () => {
+      const h = harness()
+      const real = h.deps.fetch!
+      let asked!: () => void
+      const askedP = new Promise<void>((r) => (asked = r))
+      h.deps.fetch = ((url: string | URL | Request, init?: RequestInit) => {
+        if (!String(url).endsWith('/apply-template')) return real(url, init)
+        asked()
+        return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+      }) as typeof fetch
+      h.runner = new BenchmarkRunner(h.deps)
+      await h.runner.start(request([], { prompt: all({ kinds: ['conversation'] }) }))
+      await askedP
+      await h.runner.stop()
+      expect(last(h).status).toBe('stopped')
+      expect(last(h).chatLayout).toBeUndefined()
+      expect(h.completions).toHaveLength(0)
+    })
+  })
+
+  it('fails a combination whose own text is longer than the prompt, and says so', async () => {
+    const h = harness({ template: (m) => ({ prompt: `${'A long system prompt of the template. '.repeat(120)}${chatMl(m)}` }) })
+    await h.runner.start(request([], { prompt: all({ kinds: ['conversation'] }) }))
+    await finish(h)
+    const r = last(h).results[0]
+    expect(r.status).toBe('failed')
+    expect(r.error).toMatch(/^The prompt length of 512 tokens is too short for the conversation text, which is \d+ tokens without any padding\. Pick a longer prompt\.$/)
+    expect(h.completions).toHaveLength(0)
+  })
+
+  it('records the median and the spread of each kind, and the mean of the medians as the headline', async () => {
+    const h = harness({
+      done: [
+        { genTps: 999, promptTps: 9, ttft: 999 }, // the warm-up counts for nothing
+        // conversation: a draft that is accepted about half the time
+        { genTps: 40, promptTps: 500, ttft: 10, draftN: 10, draftAccepted: 5 },
+        { genTps: 44, promptTps: 520, ttft: 30, draftN: 10, draftAccepted: 7 },
+        { genTps: 42, promptTps: 510, ttft: 20, draftN: 10, draftAccepted: 6 },
+        // structured: nearly every draft accepted, and much faster
+        { genTps: 100, promptTps: 530, ttft: 40, draftN: 20, draftAccepted: 18 },
+        { genTps: 90, promptTps: 540, ttft: 50, draftN: 20, draftAccepted: 19 },
+        { genTps: 95, promptTps: 550, ttft: 60, draftN: 20, draftAccepted: 17 },
+        // prose: nothing was drafted
+        { genTps: 30, promptTps: 560, ttft: 70 },
+        { genTps: 30, promptTps: 570, ttft: 80 },
+        { genTps: 33, promptTps: 580, ttft: 90 }
+      ]
+    })
+    await h.runner.start(request([], { prompt: all({ repeats: 3 }) }))
+    await finish(h)
+    const r = last(h).results[0]
+    expect(r.kinds?.conversation?.genTps).toEqual({ median: 42, min: 40, max: 44 })
+    expect(r.kinds?.structured?.genTps).toEqual({ median: 95, min: 90, max: 100 })
+    expect(r.kinds?.prose?.genTps).toEqual({ median: 30, min: 30, max: 33 })
+    expect(r.kinds?.conversation?.draftAcceptance).toEqual({ median: 0.6, min: 0.5, max: 0.7 })
+    expect(r.kinds?.structured?.draftAcceptance).toEqual({ median: 0.9, min: 0.85, max: 0.95 })
+    expect(r.kinds?.prose?.draftAcceptance).toBeNull()
+    expect(r.genTps).toBeCloseTo((42 + 95 + 30) / 3)
+    // Of the kinds that drafted.
+    expect(r.draftAcceptance).toBeCloseTo((0.6 + 0.9) / 2)
+    // Prompt speed and time to first token: the middle of all nine timed requests.
+    expect(r.promptTps).toBe(540)
+    expect(r.ttftMs).toBe(50)
+    // What was saved is what was shown.
+    expect(h.saved[h.saved.length - 1].results[0]).toEqual(r)
+  })
+
+  describe('refuses in start()', () => {
+    const refused = (prompt: unknown): Promise<unknown> => harness().runner.start(request([], { prompt: prompt as BenchmarkRequest['prompt'] }))
+    it('a request that does not say what to write', async () => {
+      await expect(refused({ promptTokens: 512, genTokens: 16, repeats: 1 })).rejects.toThrow('Pick at least one kind of text to write.')
+      await expect(refused(all({ kinds: [] }))).rejects.toThrow('Pick at least one kind of text to write.')
+    })
+    it('a kind it does not know, the same kind twice, and a prompt too short for the kinds', async () => {
+      await expect(refused(all({ kinds: ['poetry' as BenchTextKind] }))).rejects.toThrow('Text to write: "poetry" is not allowed.')
+      await expect(refused({ ...all(), kinds: 'prose' })).rejects.toThrow('Pick at least one kind of text to write.')
+      await expect(refused(all({ kinds: ['prose', 'prose'] }))).rejects.toThrow('Text to write has the same kind twice.')
+      await expect(refused(all({ promptTokens: 256 }))).rejects.toThrow('Prompt length must be at least 512 tokens.')
+    })
+    it('nothing is held after a refusal', async () => {
+      const h = harness()
+      await expect(h.runner.start(request([], { prompt: all({ kinds: [] }) }))).rejects.toThrow()
+      expect(h.runner.isRunning()).toBe(false)
+      expect(h.instances.load).not.toHaveBeenCalled()
+    })
+  })
+})
+
+describe('reading the figures of a row', () => {
+  const kind = (median: number, min = median, max = median, draft: number | null = null): BenchKindResult => ({
+    genTps: { median, min, max },
+    draftAcceptance: draft === null ? null : { median: draft, min: draft, max: draft }
+  })
+  const row = (kinds: BenchResult['kinds'], extra: Partial<BenchResult> = {}): BenchResult => ({ combo: {}, status: 'ok', kinds, ...headlineOf(kinds ?? {}), ...extra })
+
+  it('takes the median and the smallest and largest value of the repeats', () => {
+    expect(spreadOf([44, 40, 42])).toEqual({ median: 42, min: 40, max: 44 })
+    expect(spreadOf([10, 20])).toEqual({ median: 15, min: 10, max: 20 })
+    expect(spreadOf([7])).toEqual({ median: 7, min: 7, max: 7 })
+    expect(spreadOf([])).toBeNull()
+    expect(spreadOf([NaN, 5])).toEqual({ median: 5, min: 5, max: 5 })
+    expect(kindResult([50, 60], [0.5, null])).toEqual({ genTps: { median: 55, min: 50, max: 60 }, draftAcceptance: { median: 0.5, min: 0.5, max: 0.5 } })
+    expect(kindResult([50], [null])).toEqual({ genTps: { median: 50, min: 50, max: 50 }, draftAcceptance: null })
+    expect(kindResult([], [])).toBeNull()
+  })
+
+  it('makes the headline the mean of the kinds, however many repeats each had', () => {
+    expect(headlineOf({ conversation: kind(40), structured: kind(100), prose: kind(31) })).toEqual({ genTps: 57, draftAcceptance: null })
+    expect(headlineOf({ structured: kind(100, 100, 100, 0.9) })).toEqual({ genTps: 100, draftAcceptance: 0.9 })
+    expect(headlineOf({ conversation: kind(40, 40, 40, 0.5), structured: kind(100, 100, 100, 0.9), prose: kind(31) }).draftAcceptance).toBeCloseTo(0.7)
+    expect(headlineOf({})).toEqual({ genTps: undefined, draftAcceptance: null })
+    expect(headlineSpread(row({ conversation: kind(40, 38, 44), structured: kind(100, 90, 104) }))).toEqual({ min: 64, max: 74 })
+    expect(headlineSpread({})).toBeNull()
+  })
+
+  it('calls a spread of more than a tenth of the median noisy', () => {
+    expect(isNoisy({ median: 50, min: 47, max: 52 })).toBe(false)
+    // Exactly a tenth is not over it.
+    expect(isNoisy({ median: 50, min: 48, max: 53 })).toBe(false)
+    expect(isNoisy({ median: 50, min: 47, max: 53 })).toBe(true)
+    expect(isNoisy({ median: 50, min: 50, max: 50 })).toBe(false)
+    // One noisy kind marks the row, and is named.
+    expect(noisyKinds(row({ conversation: kind(40, 39, 41), structured: kind(100, 80, 104), prose: kind(30, 30, 31) }))).toEqual(['structured'])
+    expect(noisyKinds(row({ conversation: kind(40, 39, 41) }))).toEqual([])
+    // A row from before the kinds has no repeats to compare.
+    const old: BenchResult = { combo: {}, status: 'ok', genTps: 12 }
+    expect(noisyKinds(old)).toEqual([])
+  })
+
+  it('keeps "fastest" on the best headline, and calls a row within its spread about as fast', () => {
+    const best = row({ conversation: kind(40, 38, 41), structured: kind(100, 96, 102) }) // headline 70, spread 67 to 71.5
+    const close = row({ conversation: kind(39), structured: kind(97) }) // 68: inside
+    const edge = row({ conversation: kind(37), structured: kind(97) }) // 67: on the edge counts
+    const slower = row({ conversation: kind(36), structured: kind(96) }) // 66: outside
+    const failed = row({ conversation: kind(40), structured: kind(99) }, { status: 'failed' })
+    const results = [slower, close, best, edge, failed]
+    expect(bestResult(results)).toBe(best)
+    expect(results.map((r) => aboutAsFast(r, best))).toEqual([false, true, false, true, false])
+    // A higher kind does not make a row the fastest: only the headline does.
+    const lopsided = row({ conversation: kind(20), structured: kind(110) })
+    expect(bestResult([lopsided, best])).toBe(best)
+    expect(aboutAsFast(lopsided, best)).toBe(false)
+    // With one repeat there is no spread, so only an equal headline is as fast.
+    const single = row({ structured: kind(50) })
+    expect(aboutAsFast(row({ structured: kind(49.9) }), single)).toBe(false)
+    expect(aboutAsFast(row({ structured: kind(50) }), single)).toBe(true)
+    expect(aboutAsFast(close, null)).toBe(false)
+    // A run from before the kinds has no spread to be within.
+    const old: BenchResult = { combo: {}, status: 'ok', genTps: 12.5 }
+    expect(aboutAsFast({ combo: {}, status: 'ok', genTps: 12.5 }, old)).toBe(false)
+  })
+})
+
 describe('BenchStore', () => {
   let dir: string
   let file: string
@@ -673,6 +1099,77 @@ describe('BenchStore', () => {
     expect(list[0].modelSize).toBe(100)
     expect(list[0].results[0]).toEqual(fresh.results[0])
     expect(list[1].modelSize).toBeUndefined()
+  })
+
+  it('keeps the figures of each kind of text, and how the conversation was laid out', async () => {
+    const withKinds = run('kinds', 3, { prompt: { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['conversation', 'structured'] }, chatLayout: 'plain' })
+    withKinds.results[0].kinds = {
+      conversation: { genTps: { median: 41, min: 40, max: 42 }, draftAcceptance: { median: 0.5, min: 0.4, max: 0.6 } },
+      structured: { genTps: { median: 90, min: 88, max: 95 }, draftAcceptance: null }
+    }
+    await new BenchStore(file).save(withKinds)
+    const [back] = await new BenchStore(file).list()
+    expect(back).toEqual(withKinds)
+    expect(back.prompt.kinds).toEqual(['conversation', 'structured'])
+  })
+
+  it('drops figures of a kind that are damaged, and refuses a run that names a kind it does not know', async () => {
+    const damaged = run('damaged', 3, { prompt: { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['conversation', 'prose'] }, chatLayout: 'sideways' as never })
+    ;(damaged.results[0] as unknown as { kinds: unknown }).kinds = {
+      conversation: { genTps: { median: 41, min: 40, max: 42 }, draftAcceptance: { median: 'half' } },
+      prose: { genTps: { median: 30, min: null, max: 31 } },
+      limerick: { genTps: { median: 1, min: 1, max: 1 }, draftAcceptance: null }
+    }
+    ;(damaged.results[1] as unknown as { kinds: unknown }).kinds = 'fast'
+    const unknown = { ...run('unknown', 4), prompt: { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['limerick'] } }
+    const none = { ...run('none', 5), prompt: { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: [] } }
+    await writeFile(file, JSON.stringify([damaged, unknown, none]), 'utf8')
+    const list = await new BenchStore(file).list()
+    expect(list.map((r) => r.id)).toEqual(['damaged'])
+    expect(list[0].results[0].kinds).toEqual({ conversation: { genTps: { median: 41, min: 40, max: 42 }, draftAcceptance: null } })
+    expect(list[0].results[1].kinds).toBeUndefined()
+    expect(list[0].chatLayout).toBeUndefined()
+  })
+
+  it('reads a run saved before the kinds of text existed, uses it as before, and does not rewrite it', async () => {
+    // As an earlier version wrote it: one prompt, no kinds anywhere.
+    const old = {
+      id: 'old',
+      modelId: 'm/model.gguf',
+      modelName: 'model',
+      modelSize: 1e9,
+      label: 'before the kinds',
+      startedAt: 10,
+      finishedAt: 20,
+      status: 'done',
+      base: { ...DEFAULT_LOAD_CONFIG },
+      axes: [{ key: 'draft', values: ['off', 2] }],
+      prompt: { promptTokens: 2048, genTokens: 128, repeats: 2 },
+      skipLikelyOom: true,
+      engineVersion: 'b9000',
+      results: [
+        { combo: { draft: 'off' }, status: 'ok', loadMs: 900, contextLength: 8192, ttftMs: 120, promptTps: 800, genTps: 40, draftAcceptance: null, peakVramMiB: 5000, perGpu: [{ index: 0, name: 'GPU 0', peakMiB: 5000 }], estimate: { gpuBytes: 5e9, totalBytes: 6e9, verdict: 'fits', cpuExpertBytes: 0, perGpu: [{ index: 0, bytes: 5e9 }], kvBytes: 1e8, contextLength: 8192 } },
+        { combo: { draft: 2 }, status: 'ok', loadMs: 950, contextLength: 8192, ttftMs: 125, promptTps: 790, genTps: 95, draftAcceptance: 0.97, peakVramMiB: 5400, perGpu: [{ index: 0, name: 'GPU 0', peakMiB: 5400 }], estimate: { gpuBytes: 5.2e9, totalBytes: 6.2e9, verdict: 'fits', cpuExpertBytes: 0, perGpu: [{ index: 0, bytes: 5.2e9 }], kvBytes: 1e8, contextLength: 8192 } }
+      ]
+    }
+    await writeFile(file, JSON.stringify([old]), 'utf8')
+    const store = new BenchStore(file)
+    const [back] = await store.list()
+    expect(back).toEqual(old)
+    expect(back.prompt.kinds).toBeUndefined()
+    expect(back.results.every((r) => r.kinds === undefined)).toBe(true)
+    // The fastest row and the settings a row saves as defaults are worked out as before.
+    expect(bestResult(back.results)).toBe(back.results[1])
+    expect(comboConfig(back.base, back.results[1].combo)).toMatchObject({ useDraft: true, draftTokens: 2 })
+    // The memory estimate still learns from it.
+    const samples = samplesFromRuns([back]).get('m/model.gguf')
+    expect(samples).toHaveLength(2)
+    expect(samples?.[1]).toMatchObject({ build: 'b9000', promptTokens: 2048, gpus: [{ index: 0, name: 'GPU 0', peakMiB: 5400 }] })
+    // Saving a new run beside it writes the old one back unchanged: no kinds are added to it.
+    await store.save(run('new', 30, { prompt: { promptTokens: 2048, genTokens: 128, repeats: 2, kinds: ['prose'] } }))
+    const onDisk = JSON.parse(await readFile(file, 'utf8')) as BenchmarkRun[]
+    expect(onDisk.map((r) => r.id)).toEqual(['new', 'old'])
+    expect(onDisk[1]).toEqual(old)
   })
 
   it('lists newest first and replaces by id', async () => {
@@ -745,5 +1242,367 @@ describe('BenchStore', () => {
     await expect(store.save({ id: 1 })).rejects.toThrow(/Not a benchmark run/)
     await store.save(run('x', 1))
     expect(JSON.parse(await readFile(file, 'utf8'))).toHaveLength(1)
+  })
+})
+
+describe('the newer load settings in a benchmark', () => {
+  const builds: EngineBuildChoice[] = [
+    { dir: '', source: 'app', ok: true, version: '13411 (aaaaaaa)' },
+    { dir: 'C:/engines/b13500', source: 'updater', ok: true, version: '13500 (bbbbbbb)' },
+    { dir: 'C:/engines/broken', source: 'updater', ok: false, error: 'it does not start' }
+  ]
+  const moeModel = (): ModelEntry => model({ info: { architecture: 'qwen3moe', hasChatTemplate: true, expertCount: 8 } })
+
+  describe('what a combination loads with', () => {
+    it('picks the GPU spread: all cards, one card, or one card filled first with a limit', () => {
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'auto' } }).splitMode).toBe('auto')
+      const one = comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'single', gpu: 1 } })
+      expect([one.splitMode, one.mainGpu]).toEqual(['single', 1])
+      const fill = comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'fill', gpu: 1, limitGb: 12.5 } })
+      expect([fill.splitMode, fill.mainGpu, fill.fillLimitGb]).toEqual(['fill', 1, 12.5])
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { gpus: { mode: 'fill', gpu: 0, limitGb: null } }).fillLimitGb).toBeNull()
+    })
+    it('the automatic GPU cache is the MoE offload value "cache": the cache on and the offload off; any other value turns it off', () => {
+      const base = { ...DEFAULT_LOAD_CONFIG, cpuMoe: 'all' as const, moeCache: false }
+      const cache = comboConfig(base, { cpuMoe: 'cache' })
+      expect([cache.moeCache, cache.cpuMoe]).toEqual([true, 'off'])
+      const all = comboConfig({ ...base, moeCache: true }, { cpuMoe: 'all' })
+      expect([all.moeCache, all.cpuMoe]).toEqual([false, 'all'])
+      // Not varied: the base's own choice stays.
+      expect(comboConfig({ ...base, moeCache: true }, {}).moeCache).toBe(true)
+    })
+    it('sets faster repeated text and the llama.cpp build', () => {
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { ngramSuffix: true }).ngramSuffix).toBe(true)
+      expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, ngramSuffix: true }, { ngramSuffix: false }).ngramSuffix).toBe(false)
+      expect(comboConfig(DEFAULT_LOAD_CONFIG, { engineDir: 'C:/engines/b13500' }).engineDir).toBe('C:/engines/b13500')
+      expect(comboConfig({ ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/engines/b13500' }, { engineDir: '' }).engineDir).toBe('')
+    })
+    it('leaves everything else of the base alone and does not change the base', () => {
+      const base = { ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/x', fillLimitGb: 8 }
+      const cfg = comboConfig(base, { gpus: { mode: 'single', gpu: 1 } })
+      expect(cfg.engineDir).toBe('C:/x')
+      expect(base.splitMode).toBe(DEFAULT_LOAD_CONFIG.splitMode)
+    })
+  })
+
+  describe('what a request may ask for', () => {
+    it('accepts the new values', () => {
+      expect(validAxisValue('cpuMoe', 'cache')).toBe(true)
+      expect(validAxisValue('ngramSuffix', true)).toBe(true)
+      expect(validAxisValue('ngramSuffix', false)).toBe(true)
+      expect(validAxisValue('engineDir', '')).toBe(true)
+      expect(validAxisValue('engineDir', 'C:/engines/b13500')).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'auto' })).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'single', gpu: 0 })).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'fill', gpu: 1, limitGb: null })).toBe(true)
+      expect(validAxisValue('gpus', { mode: 'fill', gpu: 1, limitGb: 11.5 })).toBe(true)
+    })
+    it('refuses anything else', () => {
+      expect(validAxisValue('cpuMoe', 'cacheish')).toBe(false)
+      expect(validAxisValue('ngramSuffix', 'on')).toBe(false)
+      expect(validAxisValue('ngramSuffix', 1)).toBe(false)
+      expect(validAxisValue('engineDir', 3)).toBe(false)
+      expect(validAxisValue('engineDir', null)).toBe(false)
+      expect(validAxisValue('engineDir', 'x'.repeat(1001))).toBe(false)
+      expect(validAxisValue('engineDir', 'C:/a\0b')).toBe(false)
+      for (const bad of [
+        'auto',
+        null,
+        [],
+        { mode: 'split' },
+        { mode: 'auto', gpu: 0 },
+        { mode: 'single' },
+        { mode: 'single', gpu: -1 },
+        { mode: 'single', gpu: 1.5 },
+        { mode: 'single', gpu: 64 },
+        { mode: 'single', gpu: 0, extra: 1 },
+        { mode: 'fill', gpu: 0 },
+        { mode: 'fill', gpu: 0, limitGb: 0 },
+        { mode: 'fill', gpu: 0, limitGb: -4 },
+        { mode: 'fill', gpu: 0, limitGb: Infinity },
+        { mode: 'fill', gpu: 0, limitGb: NaN },
+        { mode: 'fill', gpu: 0, limitGb: '12' },
+        { mode: 'fill', gpu: 0, limitGb: 5000 }
+      ])
+        expect(validAxisValue('gpus', bad), JSON.stringify(bad)).toBe(false)
+    })
+    it('finds the same GPU choice twice whatever the order of its keys', () => {
+      const problem = benchRequestProblem({
+        axes: [{ key: 'gpus', values: [{ mode: 'fill', gpu: 1, limitGb: 12 }, { limitGb: 12, gpu: 1, mode: 'fill' }] }],
+        prompt: { promptTokens: 64, genTokens: 16, repeats: 1 }
+      })
+      expect(problem).toBe('GPUs has the same value twice.')
+      expect(benchRequestProblem({ axes: [{ key: 'gpus', values: [{ mode: 'fill', gpu: 1, limitGb: 12 }, { mode: 'fill', gpu: 1, limitGb: 14 }] }], prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toBeNull()
+    })
+    it('still stops at 8 values per setting and 48 combinations', () => {
+      const nine: BenchAxis = { key: 'gpus', values: Array.from({ length: 9 }, (_, i) => ({ mode: 'single', gpu: i }) as const) }
+      expect(benchRequestProblem({ axes: [nine], prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toBe('At most 8 values for GPUs.')
+      const axes: BenchAxis[] = [
+        { key: 'ngramSuffix', values: [false, true] },
+        { key: 'gpus', values: [{ mode: 'auto' }, { mode: 'single', gpu: 0 }, { mode: 'single', gpu: 1 }] },
+        { key: 'cpuMoe', values: ['off', 'all', 'cache', 8] },
+        { key: 'cacheType', values: ['f16', 'q8_0'] }
+      ]
+      // 2 x 3 x 4 x 2 = 48 is the most allowed.
+      expect(benchRequestProblem({ axes, prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toBeNull()
+      expect(benchRequestProblem({ axes: [...axes, { key: 'batchSize', values: [null, 512] }], prompt: { promptTokens: 64, genTokens: 16, repeats: 1 } })).toContain('96 combinations')
+    })
+  })
+
+  describe('how results are named', () => {
+    it('names a GPU spread, the cache, repeated text and a build', () => {
+      expect(axisValueLabel('gpus', { mode: 'auto' })).toBe('all GPUs')
+      expect(axisValueLabel('gpus', { mode: 'single', gpu: 1 })).toBe('only GPU 1')
+      expect(axisValueLabel('gpus', { mode: 'fill', gpu: 1, limitGb: 12.5 })).toBe('fill GPU 1 to 12.5 GB')
+      expect(axisValueLabel('gpus', { mode: 'fill', gpu: 0, limitGb: null })).toBe('fill GPU 0 (auto limit)')
+      expect(axisValueLabel('cpuMoe', 'cache')).toBe('automatic GPU cache')
+      expect(axisValueLabel('ngramSuffix', true)).toBe('on')
+      expect(axisValueLabel('ngramSuffix', false)).toBe('off')
+      expect(comboLabel({ ngramSuffix: true, gpus: { mode: 'single', gpu: 1 } })).toBe('GPUs only GPU 1 · Faster repeated text on')
+    })
+    it('names a build by its version, never by a bare path', () => {
+      const labels = benchBuildLabels(builds)
+      expect(labels).toEqual({ '': 'App engine b13411', 'C:/engines/b13500': 'b13500', 'C:/engines/broken': 'broken' })
+      expect(axisValueLabel('engineDir', '', labels)).toBe('App engine b13411')
+      expect(axisValueLabel('engineDir', 'C:/engines/b13500', labels)).toBe('b13500')
+      // A run saved without names still shows a folder, not the whole path.
+      expect(axisValueLabel('engineDir', 'C:/engines/b13500')).toBe('b13500')
+      expect(axisValueLabel('engineDir', '')).toBe("app's engine")
+      expect(comboLabel({ engineDir: 'C:/engines/b13500' }, labels)).toBe('llama.cpp build b13500')
+    })
+    it('keeps two builds of one version apart by their folders', () => {
+      const twins: EngineBuildChoice[] = [
+        { dir: 'C:/a/one', source: 'updater', ok: true, version: '13500 (x)' },
+        { dir: 'C:/a/two', source: 'previous', ok: true, version: '13500 (x)' },
+        { dir: 'C:/a/three', source: 'updater', ok: true, version: '13500 (y)' }
+      ]
+      expect(benchBuildLabels(twins)).toEqual({ 'C:/a/one': 'b13500 (one)', 'C:/a/two': 'b13500 (previous)', 'C:/a/three': 'b13500 (three)' })
+    })
+  })
+
+  describe('the runner', () => {
+    it('varies the build among the builds the app offers, and records the build each combination ran on', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      const started = await h.runner.start(request([{ key: 'engineDir', values: ['', 'C:/engines/b13500'] }]))
+      // The run's own build is the base settings' one: the app's engine.
+      expect(started.engineVersion).toBe('b9999')
+      expect(started.buildLabels).toEqual({ '': 'App engine b13411', 'C:/engines/b13500': 'b13500', 'C:/engines/broken': 'broken' })
+      await finish(h)
+      expect(h.loads.map((c) => c.engineDir)).toEqual(['', 'C:/engines/b13500'])
+      const run = last(h)
+      expect(run.results.map((r) => r.status)).toEqual(['ok', 'ok'])
+      // Each result names its own build, so a result is never counted as the run's.
+      expect(run.results.map((r) => r.engineVersion)).toEqual(['13411 (aaaaaaa)', '13500 (bbbbbbb)'])
+      expect(run.engineVersion).toBe('b9999')
+    })
+    it('marks a build that did not say its version as unknown, not as the run build', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => [builds[0], { dir: 'C:/engines/odd', source: 'updater', ok: true }]
+      await h.runner.start(request([{ key: 'engineDir', values: ['', 'C:/engines/odd'] }]))
+      await finish(h)
+      expect(last(h).results.map((r) => r.engineVersion)).toEqual(['13411 (aaaaaaa)', null])
+    })
+    it('matches a build folder in any case and with spaces around it', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      await h.runner.start(request([{ key: 'engineDir', values: ['c:/ENGINES/b13500 '] }]))
+      await finish(h)
+      expect(last(h).results[0].engineVersion).toBe('13500 (bbbbbbb)')
+    })
+    it('refuses a build the app does not offer, one that does not work, and any build when it cannot list them', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      await expect(h.runner.start(request([{ key: 'engineDir', values: ['C:/somewhere/else'] }]))).rejects.toThrow(/not one the app offers/)
+      await expect(h.runner.start(request([{ key: 'engineDir', values: ['', 'C:/engines/broken'] }]))).rejects.toThrow(/broken does not work: it does not start/)
+      expect(h.runner.isRunning()).toBe(false)
+      expect(h.instances.load).not.toHaveBeenCalled()
+      const none = harness()
+      await expect(none.runner.start(request([{ key: 'engineDir', values: [''] }]))).rejects.toThrow(/could not be listed/)
+      const failing = harness()
+      failing.deps.engineBuilds = async () => Promise.reject(new Error('no'))
+      await expect(failing.runner.start(request([{ key: 'engineDir', values: [''] }]))).rejects.toThrow(/could not be listed/)
+      // Nothing is held after a refusal: a new run can start.
+      h.deps.engineBuilds = async () => builds
+      await expect(h.runner.start(request([{ key: 'engineDir', values: [''] }]))).resolves.toBeTruthy()
+      await finish(h)
+    })
+    it('gives a run on a pinned build that build as its version, not the app engine', async () => {
+      const h = harness()
+      h.deps.engineBuilds = async () => builds
+      const started = await h.runner.start(request([{ key: 'cacheType', values: ['f16'] }], { base: { ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/engines/b13500' } }))
+      expect(started.engineVersion).toBe('13500 (bbbbbbb)')
+      expect(started.buildLabels?.['C:/engines/b13500']).toBe('b13500')
+      await finish(h)
+      // Not varied, so the results carry no build of their own.
+      expect(last(h).results[0].engineVersion).toBeUndefined()
+    })
+    it('does not know the version of a pinned build it cannot list', async () => {
+      const h = harness()
+      const started = await h.runner.start(request([], { base: { ...DEFAULT_LOAD_CONFIG, engineDir: 'C:/engines/b13500' } }))
+      expect(started.engineVersion).toBeUndefined()
+      await finish(h)
+    })
+    it('does not ask for the builds when no build is involved', async () => {
+      const h = harness()
+      h.deps.engineBuilds = vi.fn(async () => builds)
+      const started = await h.runner.start(request([{ key: 'cacheType', values: ['f16'] }]))
+      expect(h.deps.engineBuilds).not.toHaveBeenCalled()
+      expect(started.buildLabels).toBeUndefined()
+      await finish(h)
+    })
+
+    it('loads each GPU spread with its three settings', async () => {
+      const h = harness()
+      await h.runner.start(
+        request([
+          {
+            key: 'gpus',
+            values: [{ mode: 'auto' }, { mode: 'single', gpu: 1 }, { mode: 'fill', gpu: 1, limitGb: 10 }, { mode: 'fill', gpu: 1, limitGb: null }]
+          }
+        ])
+      )
+      await finish(h)
+      expect(h.loads.map((c) => [c.splitMode, c.mainGpu, c.fillLimitGb])).toEqual([
+        ['auto', DEFAULT_LOAD_CONFIG.mainGpu, DEFAULT_LOAD_CONFIG.fillLimitGb],
+        ['single', 1, DEFAULT_LOAD_CONFIG.fillLimitGb],
+        ['fill', 1, 10],
+        ['fill', 1, null]
+      ])
+      expect(last(h).results.map((r) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok'])
+    })
+
+    it('tries the automatic GPU cache only on a model with experts', async () => {
+      await expect(harness().runner.start(request([{ key: 'cpuMoe', values: ['cache'] }]))).rejects.toThrow(/mixture-of-experts/)
+      const h = harness({ models: [moeModel()] })
+      await h.runner.start(request([{ key: 'cpuMoe', values: ['off', 'all', 'cache'] }], { base: { ...DEFAULT_LOAD_CONFIG, moeCache: true } }))
+      await finish(h)
+      expect(h.loads.map((c) => [c.cpuMoe, c.moeCache])).toEqual([
+        ['off', false],
+        ['all', false],
+        ['off', true]
+      ])
+    })
+
+    describe('a build that lacks a setting', () => {
+      const skippedLog = (note: string) => (id: string) => (id === 'inst-1' ? ['$ llama-server --model m.gguf', note] : ['$ llama-server --model m.gguf'])
+      it('skips a combination whose automatic GPU cache was left out, and says why', async () => {
+        const h = harness({ models: [moeModel()] })
+        h.instances.getLog = vi.fn(skippedLog('[option skipped] Automatic GPU cache: this llama.cpp build does not have it'))
+        await h.runner.start(request([{ key: 'cpuMoe', values: ['cache', 'all'] }]))
+        await finish(h)
+        const [a, b] = last(h).results
+        expect(a.status).toBe('skipped')
+        expect(a.error).toBe('Skipped: Automatic GPU cache was left out (this llama.cpp build does not have it), so this combination was not measured as asked.')
+        // No numbers were measured, and nothing was asked of the server.
+        expect(a.genTps).toBeUndefined()
+        expect(a.ttftMs).toBeUndefined()
+        expect(h.completions).toHaveLength(2) // the warm-up and the one timed request of the second combination only
+        expect(b.status).toBe('ok')
+        expect(h.instances.unload.mock.calls.map((c) => c[0])).toEqual(['inst-1', 'inst-2'])
+        expect(last(h).status).toBe('done')
+      })
+      it('still measures the other settings when only the base asks for an option the build lacks', async () => {
+        const h = harness()
+        h.instances.getLog = vi.fn(skippedLog('[option skipped] Faster repeated text: the extra argument --spec-type sets the speculative decoding type'))
+        await h.runner.start(request([{ key: 'cacheType', values: ['f16', 'q8_0'] }], { base: { ...DEFAULT_LOAD_CONFIG, ngramSuffix: true } }))
+        await finish(h)
+        const [a, b] = last(h).results
+        expect(a.status).toBe('ok')
+        expect(b.status).toBe('ok')
+      })
+      it('names every setting that was left out', () => {
+        expect(
+          leftOutOptions([
+            '[option skipped] Automatic GPU cache: no layers go to the GPU.',
+            'load_tensors: done',
+            '[option skipped] Faster repeated text: this llama.cpp build does not have it'
+          ], { cpuMoe: 'cache', ngramSuffix: true })
+        ).toBe(
+          'Skipped: Automatic GPU cache was left out (no layers go to the GPU) and Faster repeated text was left out (this llama.cpp build does not have it), so this combination was not measured as asked.'
+        )
+        expect(leftOutOptions(undefined, { ngramSuffix: true })).toBe('')
+        expect(leftOutOptions(['$ llama-server', '[option skipped] Something else: x'], { ngramSuffix: true })).toBe('')
+      })
+      it('measures a combination whose build has the setting', async () => {
+        const h = harness()
+        h.instances.getLog = vi.fn(() => ['$ llama-server --spec-type ngram-suffix'])
+        await h.runner.start(request([{ key: 'ngramSuffix', values: [false, true] }]))
+        await finish(h)
+        expect(last(h).results.map((r) => r.status)).toEqual(['ok', 'ok'])
+        expect(h.loads.map((c) => c.ngramSuffix)).toEqual([false, true])
+      })
+      it('does not use a skipped combination for the memory corrections', async () => {
+        const h = harness({ gpus: () => [gpu(0, 100)] })
+        h.instances.getLog = vi.fn(skippedLog('[option skipped] Faster repeated text: this llama.cpp build does not have it'))
+        await h.runner.start(request([{ key: 'ngramSuffix', values: [true, false] }]))
+        await finish(h)
+        expect(last(h).results.map((r) => r.status)).toEqual(['skipped', 'ok'])
+      })
+    })
+  })
+
+  describe('saved runs', () => {
+    let dir: string
+    beforeEach(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'bench-store-new-'))
+    })
+    afterEach(async () => {
+      await rm(dir, { recursive: true, force: true })
+    })
+    const run = (extra: Partial<BenchmarkRun> = {}): BenchmarkRun => ({
+      id: 'r',
+      modelId: 'm/model.gguf',
+      modelName: 'model',
+      label: '',
+      startedAt: 1,
+      status: 'done',
+      base: { ...DEFAULT_LOAD_CONFIG },
+      axes: [{ key: 'engineDir', values: ['', 'C:/engines/b13500'] }],
+      prompt: { promptTokens: 64, genTokens: 16, repeats: 1 },
+      skipLikelyOom: false,
+      results: [
+        { combo: { engineDir: '' }, status: 'ok', genTps: 10, engineVersion: '13411 (a)' },
+        { combo: { engineDir: 'C:/engines/b13500' }, status: 'ok', genTps: 12, engineVersion: null }
+      ],
+      engineVersion: 'b9999',
+      buildLabels: { '': 'App engine b13411', 'C:/engines/b13500': 'b13500' },
+      ...extra
+    })
+
+    it('keeps the build of each result, including "not said", and the build names', async () => {
+      const file = join(dir, 'b.json')
+      await new BenchStore(file).save(run())
+      const [back] = await new BenchStore(file).list()
+      expect(back.results.map((r) => r.engineVersion)).toEqual(['13411 (a)', null])
+      expect(back.buildLabels).toEqual({ '': 'App engine b13411', 'C:/engines/b13500': 'b13500' })
+      expect(back.engineVersion).toBe('b9999')
+    })
+    it('keeps the new axes and their values', async () => {
+      const file = join(dir, 'b.json')
+      const r = run({
+        axes: [
+          { key: 'gpus', values: [{ mode: 'auto' }, { mode: 'fill', gpu: 1, limitGb: 12.5 }] },
+          { key: 'cpuMoe', values: ['cache'] },
+          { key: 'ngramSuffix', values: [false, true] }
+        ],
+        results: [{ combo: { gpus: { mode: 'fill', gpu: 1, limitGb: 12.5 }, cpuMoe: 'cache', ngramSuffix: true }, status: 'skipped', error: 'Skipped: x' }],
+        buildLabels: undefined
+      })
+      await new BenchStore(file).save(r)
+      const [back] = await new BenchStore(file).list()
+      expect(back.axes).toEqual(r.axes)
+      expect(back.results[0].combo).toEqual(r.results[0].combo)
+      expect(back.buildLabels).toBeUndefined()
+    })
+    it('reads a run saved before these settings existed, and refuses one with a bad value for them', async () => {
+      const file = join(dir, 'b.json')
+      const old = run({ axes: [{ key: 'cacheType', values: ['f16'] }], results: [{ combo: { cacheType: 'f16' }, status: 'ok', genTps: 1 }], buildLabels: undefined })
+      const bad = run({ id: 'bad', axes: [{ key: 'gpus', values: [{ mode: 'fill', gpu: 0, limitGb: -1 }] }] })
+      await writeFile(file, JSON.stringify([old, bad]), 'utf8')
+      const list = await new BenchStore(file).list()
+      expect(list.map((r) => r.id)).toEqual(['r'])
+      expect(list[0].results[0].engineVersion).toBeUndefined()
+    })
   })
 })

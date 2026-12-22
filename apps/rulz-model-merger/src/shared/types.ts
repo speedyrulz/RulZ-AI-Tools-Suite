@@ -16,15 +16,18 @@ export interface Connection {
 }
 
 export interface OwnServerSettings {
-  /** WSL distro that holds ComfyUI. */
+  /**
+   * @deprecated The WSL distro of the app's WSL days. Always '' on Windows and never written to settings.json (a file
+   * that has it is a WSL-era file and is migrated). Only the services not yet ported to Windows still read it.
+   */
   distro: string
-  /** ComfyUI checkout inside WSL; `~` is expanded by bash. */
+  /** ComfyUI folder on Windows (a full path such as C:\ai\ComfyUI). */
   comfyDir: string
-  /** Python to run, relative to comfyDir or absolute. */
+  /** Python to run, relative to comfyDir or absolute (the venv's Scripts\python.exe). */
   python: string
-  /** Base directory for the own server (its output, input, user and custom_nodes folders). */
+  /** Base folder for the own server (its output, input, user and custom_nodes folders); outside comfyDir. */
   baseDir: string
-  /** Models folder the own server reads; empty = `<comfyDir>/models`. */
+  /** Models folder the own server reads; empty = `<comfyDir>\models`. */
   modelsDir: string
   /** First port to try; the next free port at or above it is used. */
   portStart: number
@@ -33,26 +36,35 @@ export interface OwnServerSettings {
   loadCustomNodes: boolean
   /** Extra ComfyUI command-line options, split on whitespace. */
   extraArgs: string
-  /** Refuse to start below this much free WSL memory unless the user confirms. */
+  /** Refuse to start below this much free memory unless the user confirms. */
   minFreeRamGiB: number
   /** Seconds to wait after Ctrl+C before the process is killed. */
   stopTimeoutSec: number
 }
 
+/** settings.json version: 2 = Windows paths (no WSL). A file without it is from the WSL days and is migrated. */
+export const SETTINGS_VERSION = 2
+
 export interface AppSettings {
+  settingsVersion: typeof SETTINGS_VERSION
   theme: Theme
   connection: Connection
   ownServer: OwnServerSettings
 }
 
+/**
+ * Defaults. `baseDir` is empty here because it depends on the app's data folder: the settings store fills in
+ * `<userData>\comfy` (see SettingsStore).
+ */
 export const DEFAULT_SETTINGS: AppSettings = {
+  settingsVersion: SETTINGS_VERSION,
   theme: 'dark',
   connection: { mode: 'own', url: '' },
   ownServer: {
-    distro: 'Ubuntu-24.04',
-    comfyDir: '~/ComfyUI',
-    python: 'venv/bin/python',
-    baseDir: '~/.rulz-model-merger/comfy',
+    distro: '',
+    comfyDir: 'C:\\ai\\ComfyUI',
+    python: 'venv\\Scripts\\python.exe',
+    baseDir: '',
     modelsDir: '',
     portStart: 8288,
     device: { kind: 'cpu' },
@@ -94,14 +106,14 @@ export type PreflightCode =
   | 'gpu-low-vram'
   | 'low-ram'
   | 'no-free-port'
-  | 'wsl-missing'
   | 'comfy-missing'
   | 'python-missing'
   | 'already-running'
-  | 'ports-unreadable'
   | 'managed-arg'
   | 'path-not-absolute'
   | 'gpu-unknown'
+  | 'gpu-changed'
+  | 'base-in-comfy'
 
 export interface PreflightIssue {
   code: PreflightCode
@@ -126,7 +138,7 @@ export interface ServerState {
   status: ServerStatus
   port: number | null
   url: string | null
-  /** PID inside WSL. */
+  /** The Windows process ComfyUI runs as. */
   pid: number | null
   device: ServerDevice | null
   startedAt: number | null

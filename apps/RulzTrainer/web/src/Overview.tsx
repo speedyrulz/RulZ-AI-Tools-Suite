@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
 import { buildOption } from './chartOptions'
 import { Left, lossSpecs, likenessSpecs, Metric, placeSpecs } from './chartsModel'
@@ -19,7 +19,10 @@ import type { Machine, Run } from './types'
 import type { Loaded } from './useRuns'
 import { RemoteImg } from './RemoteFile'
 import { ClarityCard } from './ClarityParts'
+import { RunBand } from './RunBand'
+import type { BandModel } from './runBandModel'
 import { hasClarity, pictureClarityText } from './clarityModel'
+import { FoldCard } from './FoldCard'
 
 const SMOOTHING = 0.8
 
@@ -36,6 +39,10 @@ export interface OverviewProps {
   gpus: GpusData | null
   pictures: Loaded<Pictures>
   activity: RunActivity | null
+  /** How far the run is (runBandModel.ts), the model line and a waiting run's "Starts when" line: the band's left half. */
+  band: BandModel
+  meta: string
+  queuedText: string
 }
 
 function Banners({ list }: { list: Banner[] }) {
@@ -136,7 +143,7 @@ function RaceStrip({ answer, job, running }: { answer: StatusAnswer; job: string
   )
 }
 
-/** The run's own GPU note (its second GPU's job). The GPUs and memory themselves are in the bar under the top bar on every page (GpuBar.tsx). */
+/** The run's own GPU note (its second GPU's job). The GPUs and memory themselves are in the left rail on every page (Rail.tsx; a bar under the top bar on a phone). */
 function GpuStrip({ answer, isLive }: { answer: StatusAnswer; gpus: GpusData | null; isLive: boolean }) {
   const note = answer.notes?.second_gpu
   if (!isLive || !note) return null
@@ -163,72 +170,99 @@ function scoreOf(i: PictureImage): number | null {
   return v != null && Number.isFinite(v) ? v : null
 }
 
+/** What an empty Samples or Probes card of the Overview says. */
+export function emptyPicturesText(kind: 'sample' | 'probe', w: { queued: boolean; loaded: boolean; error: string; source: string | null; live: boolean; failed: boolean }): string {
+  const what = kind === 'sample' ? 'Samples' : 'Probes'
+  if (w.queued) return `${what} appear when the run starts.`
+  if (!w.loaded) return `Loading the ${what.toLowerCase()}.`
+  if (w.error) return `The ${what.toLowerCase()} could not be read: ${w.error}`
+  if (w.source === 'none' && !w.live) return `This run kept no ${what.toLowerCase()}.`
+  if (!w.live && w.failed) return `This run ended before its first ${what.toLowerCase()}.`
+  if (!w.live) return `This run made no ${what.toLowerCase()}.`
+  return kind === 'sample' ? 'Samples appear after the first sample step.' : 'Probes appear after the first probe.'
+}
+
+/** The newest samples and the newest probes, each in a card of its own that folds on its own. */
 function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pictures>; answer: StatusAnswer; job: string; isLive: boolean; state: string }) {
-  const [at, setAt] = useState<number | null>(null)
   const d = pictures.data
   const sample: PictureStep | undefined = d?.samples[d.samples.length - 1]
   const probe: PictureStep | undefined = d?.probes[d.probes.length - 1]
-  const items = useMemo<ViewerItem[]>(() => {
-    const out: ViewerItem[] = []
-    sample?.images.forEach((i, n) => out.push({ url: i.url, media: i.media, caption: `Sample ${n + 1}, step ${groupInt(sample.step)}${i.prompt ? `: ${i.prompt}` : ''}` }))
-    probe?.images.forEach((i, n) => { const s = scoreOf(i); out.push({ url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(probe.step)}`, score: [s != null ? `likeness ${s.toFixed(1)}` : '', pictureClarityText(i)].filter(Boolean).join(' | ') || undefined }) })
-    return out
-  }, [sample, probe])
-  const step = Math.max(sample?.step ?? 0, probe?.step ?? 0)
-  const empty = !sample && !probe
-  let emptyText = 'Pictures appear after the first samples and probes.'
-  if (state === 'queued') emptyText = 'Pictures appear when the run starts.'
-  else if (!pictures.loaded) emptyText = 'Loading the pictures.'
-  else if (pictures.error) emptyText = `The pictures could not be read: ${pictures.error}`
-  else if (d && d.source === 'none' && !isLive && state !== 'queued') emptyText = 'This run kept no pictures.'
-  else if (!isLive && state === 'failed') emptyText = 'This run ended before its first pictures.'
+  const w = { queued: state === 'queued', loaded: pictures.loaded, error: pictures.error ?? '', source: d?.source ?? null, live: isLive, failed: state === 'failed' }
+  const all = runHref(answer.canonical, 'pictures')
   return (
-    <aside className="rp-card rp-newest" aria-label="Newest pictures">
-      <div className="rp-card__h">
-        <h2>Newest pictures</h2>
-        {step > 0 && <span className="rz-faint rz-tnum rp-small">Step {groupInt(step)}</span>}
-        <span className="grow" />
-        <AppLink href={runHref(answer.canonical, 'pictures')} className="rz-btn rz-btn--ghost rz-btn--sm">All pictures<I.ChevronRight className="rz-icon" aria-hidden /></AppLink>
-      </div>
-      {empty ? (
-        <div className="rp-empty"><I.Image className="rz-icon" aria-hidden /><span>{emptyText}</span></div>
+    <div className="rp-newest">
+      <NewestSamples step={sample} empty={emptyPicturesText('sample', w)} all={all} job={job} />
+      <NewestProbes step={probe} empty={emptyPicturesText('probe', w)} all={all} job={job} />
+    </div>
+  )
+}
+
+function NewestHead({ step, all }: { step: PictureStep | undefined; all: string }) {
+  return <>
+    {step && <span className="rz-faint rz-tnum rp-small">Step {groupInt(step.step)}</span>}
+    <span className="grow" />
+    <AppLink href={all} className="rz-btn rz-btn--ghost rz-btn--sm">All pictures<I.ChevronRight className="rz-icon" aria-hidden /></AppLink>
+  </>
+}
+
+function NewestSamples({ step, empty, all, job }: { step: PictureStep | undefined; empty: string; all: string; job: string }) {
+  const [at, setAt] = useState<number | null>(null)
+  const items = useMemo<ViewerItem[]>(() => (step?.images ?? []).map((i, n) => ({ url: i.url, media: i.media, caption: `Sample ${n + 1}, step ${groupInt(step!.step)}${i.prompt ? `: ${i.prompt}` : ''}` })), [step])
+  return (
+    <FoldCard as="aside" fold="overview:newest-samples" title={step ? `Samples (${step.images.length})` : 'Samples'} label="Newest samples" className="rp-newest__card" head={<NewestHead step={step} all={all} />}>
+      {!step ? (
+        <div className="rp-empty"><I.Image className="rz-icon" aria-hidden /><span>{empty}</span></div>
       ) : (
-        <div className="rp-both">
-          {sample && (
-            <div className="rp-grp">
-              <div className="rp-grplabel">Samples ({sample.images.length})</div>
-              <div className="rp-pics rp-samples">
-                {sample.images.map((i, n) => (
-                  <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}, step ${sample.step}`} onClick={() => setAt(n)}>
-                    <RemoteImg url={i.poster ?? i.url} />
-                    {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          {probe && (
-            <div className="rp-grp">
-              <div className="rp-grplabel">Probes ({probe.images.length}), with likeness</div>
-              <div className="rp-pics rp-probes">
-                {probe.images.map((i, n) => {
-                  const s = scoreOf(i)
-                  return (
-                    <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}`} title={pictureClarityText(i) || undefined} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
-                      <RemoteImg url={i.url} />
-                      {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
+        <div className="rp-pics rp-samples">
+          {step.images.map((i, n) => (
+            <button key={i.url} type="button" className="rp-pic" aria-label={`Sample ${n + 1}${i.media === 'video' || i.media === 'clip' ? ` (${i.media})` : ''}, step ${step.step}`} onClick={() => setAt(n)}>
+              <RemoteImg url={i.poster ?? i.url} />
+              {(i.media === 'video' || i.media === 'clip') && <span className="rp-pic__cap">{i.media}</span>}
+            </button>
+          ))}
         </div>
       )}
       {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
       <span className="rz-sr">{job}</span>
-    </aside>
+    </FoldCard>
   )
+}
+
+function NewestProbes({ step, empty, all, job }: { step: PictureStep | undefined; empty: string; all: string; job: string }) {
+  const [at, setAt] = useState<number | null>(null)
+  const items = useMemo<ViewerItem[]>(() => (step?.images ?? []).map((i, n) => {
+    const s = scoreOf(i)
+    return { url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(step!.step)}`, score: [s != null ? `likeness ${s.toFixed(1)}` : '', pictureClarityText(i)].filter(Boolean).join(' | ') || undefined }
+  }), [step])
+  return (
+    <FoldCard as="aside" fold="overview:newest-probes" title={step ? `Probes (${step.images.length})` : 'Probes'} label="Newest probes" className="rp-newest__card" head={<NewestHead step={step} all={all} />}>
+      {!step ? (
+        <div className="rp-empty"><I.Target className="rz-icon" aria-hidden /><span>{empty}</span></div>
+      ) : (
+        <div className="rp-pics rp-probes">
+          {step.images.map((i, n) => {
+            const s = scoreOf(i)
+            return (
+              <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${step.step}${s != null ? `, likeness ${s.toFixed(1)}` : ''}`} title={pictureClarityText(i) || undefined} onClick={() => setAt(n)}>
+                <RemoteImg url={i.url} />
+                {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
+      <span className="rz-sr">{job}</span>
+    </FoldCard>
+  )
+}
+
+/** What an empty Loss or Likeness chart of the Overview says. A run with points by step but none by time (no clock) says
+ *  so in Time mode, whatever its state: before 4.151.0 that case read "appears when the run starts". */
+export function emptyChartText(chart: 'loss' | 'likeness', w: { mode: string; had: boolean; has: boolean; queued: boolean; kept: boolean; live: boolean }): string {
+  if (w.had && !w.has && w.mode === 'time') return 'This run has no training time recorded, so it cannot be drawn by time. Switch the charts to Steps.'
+  if (chart === 'loss') return w.queued ? 'The loss chart appears when the run starts.' : w.kept ? 'The loss chart is not kept once the run\'s folder is gone.' : w.live ? 'The loss chart appears after the first steps.' : 'This run did not record a loss.'
+  return w.queued ? 'Likeness is measured once the run has started.' : w.live ? 'Likeness appears after the first probe.' : 'This run did not measure likeness.'
 }
 
 export function Overview(p: OverviewProps) {
@@ -253,59 +287,66 @@ export function Overview(p: OverviewProps) {
   const bannerList = banners({ status: st, rowError: p.rowError, notes: p.answer.notes, machine: p.machine, bucket: p.gpus?.bucket_download ?? null, live: p.isLive })
   const hasLoss = lossP.specs.some((s) => s.data.length > 0)
   const hasLike = likeP.specs.some((s) => s.data.length > 0)
-  const noClock = (had: boolean, has: boolean): string => (had && !has && mode === 'time' ? 'This run has no training time recorded, so it cannot be drawn by time. Switch the charts to Steps.' : '')
   const queued = p.state === 'queued'
   const kept = !st && !!record
-  const lossWhy = noClock(lossP.had, hasLoss) || queued ? 'The loss chart appears when the run starts.' : kept ? 'The loss chart is not kept once the run\'s folder is gone.' : p.isLive ? 'The loss chart appears after the first steps.' : 'This run did not record a loss.'
-  const likeWhy = noClock(likeP.had, hasLike) || queued ? 'Likeness is measured once the run has started.' : p.isLive ? 'Likeness appears after the first probe.' : 'This run did not measure likeness.'
+  const why = { mode, queued, kept, live: p.isLive }
+  const lossWhy = emptyChartText('loss', { ...why, had: lossP.had, has: hasLoss })
+  const likeWhy = emptyChartText('likeness', { ...why, had: likeP.had, has: hasLike })
+  // the stage line of the band: the stage and what the status says about it, less the count the headline already shows
+  const stageMore = nums.stageSub.split(' · ').filter((t) => t && t !== p.band.headline).join(' · ')
+  const stage = st && p.state !== 'queued' && nums.stage !== '-' ? `Stage: ${[nums.stage, stageMore].filter(Boolean).join(' · ')}` : ''
   return (
     <div className="rp-ov">
-      <div className="rp-left">
+      <RunBand m={p.band} meta={p.meta} queuedText={p.queuedText} state={p.state} stage={stage}>
         <dl className="rp-nums">
-          <div className="rp-num"><dt>Step</dt><dd>{st ? nums.step : record?.step != null ? groupInt(record.step) : '-'} {(st ? nums.of : record?.total ? `of ${groupInt(record.total)}` : '') && <small>{st ? nums.of : `of ${groupInt(record?.total ?? 0)}`}</small>}</dd></div>
-          <div className="rp-num"><dt>Loss</dt><dd>{nums.loss}</dd>{nums.lossSub ? <p className="rp-plain">{nums.lossSub}</p> : kept ? <p className="rp-plain">Not kept</p> : null}</div>
-          <div className="rp-num"><dt>Learning rate</dt><dd>{nums.lr}</dd>{nums.lrSub && <p className="rp-plain">{nums.lrSub}</p>}</div>
-          <div className="rp-num rp-num--stage"><dt>Stage</dt><dd className="rp-stage" title={nums.stage}>{nums.stage}</dd>{nums.stageSub && <p className="rp-plain">{nums.stageSub}</p>}</div>
           <div className="rp-num rp-num--like">
-            <dt>Likeness</dt>
+            <dt><span className="rz-tint rz-tint--teal" aria-hidden><I.Target className="rz-icon" /></span>Likeness</dt>
             {now.has ? (
               <>
                 <dd>{oneDecimal(now.combined)}</dd>
-                <div className="rp-like">
-                  <span>Face <b>{oneDecimal(now.face)}</b></span>
-                  <span>Body <b>{oneDecimal(now.body)}</b></span>
-                  {now.best != null && <span>Best <b>{oneDecimal(now.best)}</b>{now.bestStep != null && <> at step <b>{groupInt(now.bestStep)}</b></>}</span>}
-                </div>
-                {now.normalized && <p className="rp-plain">0 = a stranger, 100 = your references</p>}
+                {now.best != null && <dd className="rp-plain rp-plain--ok">Best <b>{oneDecimal(now.best)}</b>{now.bestStep != null && <> at step <b>{groupInt(now.bestStep)}</b></>}</dd>}
+                {now.normalized && <dd className="rp-plain">0 = a stranger, 100 = your references</dd>}
               </>
             ) : (
               <>
                 <dd>-</dd>
-                <p className="rp-plain">{likeWhy}</p>
+                <dd className="rp-plain">{likeWhy}</dd>
               </>
             )}
           </div>
+          <div className="rp-num rp-num--parts">
+            <dt><span className="rz-tint rz-tint--blue" aria-hidden><I.ScanFace className="rz-icon" /></span>Face and body</dt>
+            <dd className="rp-pair"><span><small>Face</small> {now.has ? oneDecimal(now.face) : '-'}</span><span><small>Body</small> {now.has ? oneDecimal(now.body) : '-'}</span></dd>
+          </div>
+          <div className="rp-num">
+            <dt><span className="rz-tint rz-tint--violet" aria-hidden><I.Activity className="rz-icon" /></span>Loss</dt>
+            <dd>{nums.loss}</dd>
+            {nums.lossSub ? <dd className="rp-plain">{nums.lossSub}</dd> : kept ? <dd className="rp-plain">Not kept</dd> : null}
+          </div>
+          <div className="rp-num">
+            <dt><span className="rz-tint rz-tint--orange" aria-hidden><I.Zap className="rz-icon" /></span>Learning rate</dt>
+            <dd>{nums.lr}</dd>
+            {nums.lrSub && <dd className="rp-plain">{nums.lrSub.split(' \u00b7 ').map((t, i) => <Fragment key={i}>{i > 0 && ' \u00b7 '}<span className="rp-keep">{t}</span></Fragment>)}</dd>}
+          </div>
           {(now.has || hasClarity(st, record)) && <ClarityCard answer={p.answer} />}
         </dl>
-        <Banners list={bannerList} />
-        <RaceStrip answer={p.answer} job={p.job} running={p.isLive} />
-        <GpuStrip answer={p.answer} gpus={p.gpus} isLive={p.isLive} />
-        <div className="rp-charts">
-          <section className="rp-card" aria-label="Loss">
-            <div className="rp-card__h"><h2>Loss</h2><span className="grow" /><XSwitch /></div>
-            {hasLoss
-              ? <Chart label={`Loss by ${mode === 'time' ? 'training time' : 'step'}`} deps={[lossP]} make={(c) => buildOption({ specs: lossP.specs, mode }, c)} />
-              : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{lossWhy}</span></div>}
-          </section>
-          <section className="rp-card" aria-label="Likeness">
-            <div className="rp-card__h"><h2>Likeness</h2></div>
-            {hasLike
-              ? <Chart label={`Likeness by ${mode === 'time' ? 'training time' : 'step'}`} deps={[likeP]} make={(c) => buildOption({ specs: likeP.specs, mode, y: { min: 0, max: 100, decimals: 0 }, xFromZero: true }, c)} />
-              : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{likeWhy}</span></div>}
-          </section>
-        </div>
-      </div>
+      </RunBand>
+      <Banners list={bannerList} />
+      <RaceStrip answer={p.answer} job={p.job} running={p.isLive} />
+      <GpuStrip answer={p.answer} gpus={p.gpus} isLive={p.isLive} />
       <Newest pictures={p.pictures} answer={p.answer} job={p.job} isLive={p.isLive} state={p.state} />
+      <div className="rp-charts">
+        <FoldCard fold="overview:likeness" title="Likeness">
+          {hasLike
+            ? <Chart label={`Likeness by ${mode === 'time' ? 'training time' : 'step'}`} deps={[likeP]} make={(c) => buildOption({ specs: likeP.specs, mode, y: { min: 0, max: 100, decimals: 0 }, xFromZero: true }, c)} />
+            : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{likeWhy}</span></div>}
+        </FoldCard>
+        <FoldCard fold="overview:loss" title="Loss" head={<><span className="grow" /><XSwitch /></>}>
+          {hasLoss
+            ? <Chart label={`Loss by ${mode === 'time' ? 'training time' : 'step'}`} deps={[lossP]} make={(c) => buildOption({ specs: lossP.specs, mode }, c)} />
+            : <div className="rp-empty"><I.Info className="rz-icon" aria-hidden /><span>{lossWhy}</span></div>}
+        </FoldCard>
+      </div>
     </div>
   )
 }

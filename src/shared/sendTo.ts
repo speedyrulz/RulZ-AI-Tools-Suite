@@ -69,6 +69,8 @@ export interface SendRequest {
   lora?: string
   /** When it was written (epoch ms). */
   at: number
+  /** The sender runs with RULZ_BACKGROUND (a coding agent is testing it): the receiver starts minimized and stays behind. */
+  background?: true
 }
 
 // ---------- rules ----------
@@ -119,6 +121,7 @@ export function parseSend(data: unknown): SendRequest | null {
     if (!loraNameOk(o.lora)) return null
     request.lora = o.lora
   }
+  if (o.background === true) request.background = true
   return request
 }
 
@@ -129,6 +132,7 @@ export function sameSend(a: SendRequest, b: SendRequest): boolean {
     a.to === b.to &&
     a.kind === b.kind &&
     a.lora === b.lora &&
+    a.background === b.background &&
     a.paths.length === b.paths.length &&
     a.paths.every((p, i) => p === b.paths[i])
   )

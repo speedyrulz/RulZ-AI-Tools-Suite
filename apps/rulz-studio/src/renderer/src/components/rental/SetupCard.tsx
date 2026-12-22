@@ -92,7 +92,7 @@ export function SetupView({ state, busy, onVastKey, onRemoveVastKey, onHfToken, 
               <Button size="sm" variant="ghost" disabled={working} onClick={onRemoveVastKey}>
                 Remove
               </Button>
-              <span className="text-xs text-faint">Studio needs the key to rent, stop and destroy.</span>
+              <span className="text-xs text-faint">RulZ Render needs the key to rent, stop and destroy.</span>
             </div>
           ) : (
             <>
@@ -114,7 +114,7 @@ export function SetupView({ state, busy, onVastKey, onRemoveVastKey, onHfToken, 
           {!ssh.available ? (
             <p className="text-[13px] text-warn-text">{ssh.error || 'This PC has no ssh key. Make one with ssh-keygen, then come back.'}</p>
           ) : ssh.onAccount === true ? (
-            <p className="text-xs text-faint">The public key of this PC is on your vast.ai account, so Studio can reach a rental.</p>
+            <p className="text-xs text-faint">The public key of this PC is on your vast.ai account, so RulZ Render can reach a rental.</p>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <Button disabled={working || !keys.vastKeySet} onClick={onAddSsh}>
@@ -125,8 +125,8 @@ export function SetupView({ state, busy, onVastKey, onRemoveVastKey, onHfToken, 
                 {!keys.vastKeySet
                   ? 'Save the vast.ai key first.'
                   : ssh.onAccount === null
-                    ? 'Not checked yet. Studio checks it when you search or rent.'
-                    : 'Only the public half is sent. Without it Studio cannot reach the rental.'}
+                    ? 'Not checked yet. RulZ Render checks it when you search or rent.'
+                    : 'Only the public half is sent. Without it RulZ Render cannot reach the rental.'}
               </span>
             </div>
           )}

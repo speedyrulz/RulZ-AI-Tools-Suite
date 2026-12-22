@@ -16,7 +16,7 @@ from posematch.contract import ScoreWeights
 
 from . import theme
 from .settings import Settings
-from .widgets import Label, SectionHeader, Switch
+from .widgets import Label, SectionHeader, Stepper, Switch
 
 SAVE_DELAY_MS = 500
 
@@ -34,17 +34,23 @@ class ControlsPanel(QFrame):
         col = QVBoxLayout(self)
         col.setContentsMargins(pad, pad, pad, pad)
         col.setSpacing(int(theme.SPACE["space-3"]))
-        col.addWidget(SectionHeader("Controls", "settings"))
+        self.header = SectionHeader("Controls", "settings")
+        col.addWidget(self.header)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(int(theme.SPACE["space-4"]))
         grid.setVerticalSpacing(int(theme.SPACE["space-2"]))
+        self.grid = grid
         self.pose_slider, self.pose_value = self._slider(settings.pose_weight)
         self.facing_slider, self.facing_value = self._slider(settings.facing_weight)
-        grid.addWidget(Label("Pose", "ui", "text"), 0, 0)
+        self.pose_label = Label("Pose", "ui", "text")
+        self.facing_label = Label("Facing", "ui", "text")
+        self.pose_slider.setAccessibleName("Pose")
+        self.facing_slider.setAccessibleName("Facing")
+        grid.addWidget(self.pose_label, 0, 0)
         grid.addWidget(self.pose_slider, 0, 1)
         grid.addWidget(self.pose_value, 0, 2)
-        grid.addWidget(Label("Facing", "ui", "text"), 1, 0)
+        grid.addWidget(self.facing_label, 1, 0)
         grid.addWidget(self.facing_slider, 1, 1)
         grid.addWidget(self.facing_value, 1, 2)
         grid.setColumnStretch(1, 1)
@@ -58,12 +64,17 @@ class ControlsPanel(QFrame):
         row.addSpacing(int(theme.SPACE["space-4"]))
         row.addWidget(Label("Minimum score", "ui", "text"))
         self.min_score_spin = self._spin(0, 100, settings.min_score)
-        row.addWidget(self.min_score_spin)
+        self.min_score_spin.setAccessibleName("Minimum score")
+        self.min_score_stepper = Stepper(self.min_score_spin, "Minimum score")
+        row.addWidget(self.min_score_stepper)
         row.addWidget(Label("Show top", "ui", "text"))
         self.top_n_spin = self._spin(1, 100000, settings.top_n)
-        row.addWidget(self.top_n_spin)
+        self.top_n_spin.setAccessibleName("Show top")
+        self.top_n_stepper = Stepper(self.top_n_spin, "Show top")
+        row.addWidget(self.top_n_stepper)
         row.addStretch(1)
         col.addLayout(row)
+        self.row = row
 
         self.hint = Label("", "caption", "warn-text")
         self.hint.setVisible(False)
@@ -101,6 +112,36 @@ class ControlsPanel(QFrame):
         spin.setFixedWidth(84)
         spin.setAlignment(Qt.AlignmentFlag.AlignRight)
         return spin
+
+    def apply_look(self, new: bool) -> None:
+        """A card of its own in the old look; in the new look a bar over the results (inside their
+        card), with Pose and Facing side by side and steppers for the two numbers."""
+        self.setObjectName("controlsBar" if new else "card")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.setFrameStyle(self.frameStyle())  # the frame width the card's border sets, again
+        self.header.setVisible(not new)
+        pad = 0 if new else 14
+        theme.set_margins(self.layout(), pad, pad, pad, pad, 14 if new else 12)
+        grid = self.grid
+        if new:
+            grid.addWidget(self.facing_label, 0, 3)
+            grid.addWidget(self.facing_slider, 0, 4)
+            grid.addWidget(self.facing_value, 0, 5)
+            grid.setColumnStretch(4, 1)
+        else:
+            grid.addWidget(self.facing_label, 1, 0)
+            grid.addWidget(self.facing_slider, 1, 1)
+            grid.addWidget(self.facing_value, 1, 2)
+            grid.setColumnStretch(4, 0)
+        theme.set_margins(grid, 0, 0, 0, 0, 16, 8)
+        for slider in (self.pose_slider, self.facing_slider):
+            slider.setMinimumWidth(theme.pick(180, 140))
+        for value in (self.pose_value, self.facing_value):
+            value.setMinimumWidth(theme.pick(28, 32))
+        for spin in (self.min_score_spin, self.top_n_spin):
+            spin.setFixedWidth(theme.pick(84, 84))
+            spin.setAlignment(Qt.AlignmentFlag.AlignCenter if new else Qt.AlignmentFlag.AlignRight)
 
     # -- values -----------------------------------------------------------------------------
     def weights(self) -> ScoreWeights:

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import stat
 from pathlib import Path
 
 from huggingface_hub.utils import HfUri, parse_hf_uri
@@ -149,15 +150,31 @@ SECRET_NAMES = (".env", ".env.*", "*.key", "*.pem", ".git*")
 PACK_NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 
 
+def _linked_dir(path: str) -> bool:
+    """A folder that is a symlink or, on Windows, a junction. os.walk does not enter symlinked folders but does enter
+    junctions, which can point anywhere, even back at the pack (an endless walk)."""
+    if os.path.islink(path):
+        return True
+    if hasattr(os.path, "isjunction"):  # Python 3.12+
+        return os.path.isjunction(path)
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+    except OSError:
+        return False
+
+
 def pack_files(path: str) -> tuple[list[tuple[str, str]], int]:
-    """(files, skipped). Skips .git*, __pycache__, *.pyc, secrets (.env, *.key, *.pem) and any file whose real path
-    is outside the pack folder (a symlink to elsewhere)."""
-    root = os.path.realpath(path)
+    """(files, skipped). Skips .git*, __pycache__, *.pyc, secrets (.env, *.key, *.pem), linked folders (symlinks and
+    junctions) and any file whose real path is outside the pack folder (a symlink to elsewhere)."""
+    root = os.path.normcase(os.path.realpath(path))
+    inside = root if root.endswith(os.sep) else root + os.sep
     out, skipped = [], 0
     for dp, dn, fns in os.walk(path):
         keep = [d for d in dn if d not in PACK_EXCLUDE_DIRS and not d.startswith(".git")]
         skipped += sum(1 for d in dn if d not in keep and d.startswith(".git") and d != ".git")
-        dn[:] = keep
+        linked = [d for d in keep if _linked_dir(os.path.join(dp, d))]
+        skipped += len(linked)
+        dn[:] = [d for d in keep if d not in linked]
         for fn in fns:
             if fn.endswith(".pyc"):
                 continue
@@ -166,7 +183,7 @@ def pack_files(path: str) -> tuple[list[tuple[str, str]], int]:
                 skipped += 1
                 continue
             real = os.path.realpath(full)
-            if not (real == root or real.startswith(root + os.sep)) or not os.path.isfile(real):
+            if not os.path.normcase(real).startswith(inside) or not os.path.isfile(real):
                 skipped += 1
                 continue
             out.append((str(full), full.relative_to(path).as_posix()))

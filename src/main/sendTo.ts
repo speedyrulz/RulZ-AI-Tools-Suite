@@ -80,8 +80,8 @@ export interface SendToDeps {
   isRunning(id: string): Promise<boolean | null>
   /** The launcher's own last start of the app (AppManager.ownStart). */
   ownStart(id: string): { ago: number | null; alive: boolean; repeatLeft: number }
-  /** Starts the app as Launch does; rejects with the message to show. */
-  start(id: string): Promise<void>
+  /** Starts the app as Launch does (`background`: minimized, behind the user's work); rejects with the message to show. */
+  start(id: string, background: boolean): Promise<void>
   log?(message: string): void
   /** What a path is (tests give their own); default: lstat. Rejects when that cannot be told. */
   sortOf?(path: string): Promise<PathSort>
@@ -443,7 +443,7 @@ export class SendTo {
     // From the last look at `soon` to the start nothing waits, so two requests for one app start it once.
     h.started = true
     try {
-      await this.within(this.deps.start(id), STEP_LIMIT_MS)
+      await this.within(this.deps.start(id, r.background === true), STEP_LIMIT_MS)
     } catch (e) {
       h.started = false
       return e instanceof Error ? e.message : String(e)

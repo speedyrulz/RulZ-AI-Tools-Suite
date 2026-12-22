@@ -11,6 +11,7 @@ import {
   type QueueState,
   type SystemStats
 } from '../contracts'
+import { slashed, subfolderNames, withServerNames } from './modelNames'
 import {
   describePromptError,
   isWorkflowPath,
@@ -59,6 +60,8 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
   const longMs = Math.max(timeoutMs, LONG_TIMEOUT_MS)
   const backoff = opts.reconnectMs ?? { initial: 1000, max: 15_000 }
   let objectInfoCache: Promise<Record<string, unknown>> | undefined
+  /** Model names as this server spells them, by their '/' form (see modelNames.ts). */
+  const listed = new Map<string, string>()
 
   /** One request with a timeout that stays armed until `read` is done with the body. */
   async function call<T>(path: string, init: RequestInit, read: (res: Response) => Promise<T>, ms = timeoutMs): Promise<T> {
@@ -189,6 +192,30 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
     }
   }
 
+  function objectInfo(): Promise<Record<string, unknown>> {
+    if (!objectInfoCache) {
+      const p = getJson('/object_info', longMs).then(rec)
+      p.catch(() => {
+        if (objectInfoCache === p) objectInfoCache = undefined
+      })
+      objectInfoCache = p
+    }
+    return objectInfoCache
+  }
+
+  /** The node inputs' choices for spelling a job's names, or none after an ordinary timeout: the job must not wait long. */
+  async function choices(): Promise<Record<string, unknown>> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<Record<string, unknown>>((resolve) => {
+      timer = setTimeout(() => resolve({}), timeoutMs)
+    })
+    try {
+      return await Promise.race([objectInfo().catch(() => ({})), late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   return {
     baseUrl: base,
     clientId,
@@ -197,16 +224,7 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
       return parseSystemStats(await getJson('/system_stats'))
     },
 
-    objectInfo(): Promise<Record<string, unknown>> {
-      if (!objectInfoCache) {
-        const p = getJson('/object_info', longMs).then(rec)
-        p.catch(() => {
-          if (objectInfoCache === p) objectInfoCache = undefined
-        })
-        objectInfoCache = p
-      }
-      return objectInfoCache
-    },
+    objectInfo,
 
     refresh(): void {
       objectInfoCache = undefined
@@ -214,7 +232,9 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
 
     async listModels(folder: string): Promise<string[]> {
       const data = await getJson(`/models/${encodeURIComponent(folder)}`, undefined, [])
-      return Array.isArray(data) ? data.filter((x): x is string => typeof x === 'string') : []
+      const files = Array.isArray(data) ? data.filter((x): x is string => typeof x === 'string') : []
+      for (const f of files) listed.set(slashed(f), f)
+      return files.map(slashed)
     },
 
     async modelFolders(): Promise<string[]> {
@@ -253,11 +273,13 @@ export function createComfyClient(baseUrl: string, opts: ComfyClientOptions = {}
     },
 
     // Never retried here: a request that timed out may still have been queued.
-    queuePrompt(graph: ApiGraph, extra: { previewMethod?: string; promptId?: string }): Promise<{ promptId: string; number: number }> {
+    async queuePrompt(graph: ApiGraph, extra: { previewMethod?: string; promptId?: string }): Promise<{ promptId: string; number: number }> {
       const path = '/prompt'
+      const names = subfolderNames(graph)
+      const prompt = names.length > 0 ? withServerNames(graph, names.every((n) => listed.has(n)) ? {} : await choices(), listed) : graph
       const extraData: Record<string, unknown> = {}
       if (extra.previewMethod) extraData.preview_method = extra.previewMethod
-      const body: Record<string, unknown> = { prompt: graph, client_id: clientId, extra_data: extraData }
+      const body: Record<string, unknown> = { prompt, client_id: clientId, extra_data: extraData }
       if (extra.promptId) body.prompt_id = extra.promptId
       return call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, async (res) => {
         if (res.status === 400) {

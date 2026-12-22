@@ -11,6 +11,10 @@ import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
 import { BatchApiError, type ReBatchApi } from '../re/batchApi'
 import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
+import type { PdfReader } from '../pdf/reader'
+import { DOCUMENT_PATHS, DocumentCache, DocumentProblem, documentNote, expandDocuments, hasDocuments } from './documents'
+import { fitNinferRequest } from '../remote/ninferApi'
+import { ToolOrders, fixRequest } from './requestFixes'
 import {
   adapterChoiceList,
   adaptersFromRemote,
@@ -25,6 +29,7 @@ import {
   pickModel,
   publicModelId,
   remoteLoadView,
+  requestIdOf,
   resolveModel,
   type RemoteLoadPatch,
   SAMPLING_PATHS,
@@ -161,6 +166,11 @@ export interface ApiServerDeps {
     /** Takes the model gate; the release function, or the sentence saying who holds it. */
     takeGate?: (holder: string) => (() => void) | string
   }
+  /**
+   * Reads the PDFs and Office files other apps send inside a request (documents.ts). Without it only text documents
+   * are read, and a request with another kind is refused.
+   */
+  documentReader?: PdfReader
   /** RE sessions other apps run through the server (ids as the app sent them). */
   re?: {
     enabled: () => boolean
@@ -194,6 +204,10 @@ export class ApiServer {
   private loading = new Map<string, Promise<LoadedInstance>>()
   /** Model id → until when a request with X-RulZ-Mode keeps its model leased. */
   private leases = new Map<string, number>()
+  /** Documents already read, by their bytes: a client resends a document on every turn of its conversation. */
+  private readonly documents = new DocumentCache()
+  /** The orders other programs sent their tools in, so the same tools in another order do not change the prompt's start. */
+  private readonly toolOrders = new ToolOrders()
 
   constructor(private readonly deps: ApiServerDeps) {}
 
@@ -306,6 +320,10 @@ export class ApiServer {
     const fail = (status: number, message: string, type?: string, code?: string): void => {
       res.writeHead(status, { 'Content-Type': 'application/json' }).end(errorBody(message, type, code))
       finish(status, message)
+    }
+    /** What the server changed in the request before sending it on, for the request log. */
+    const note = (text: string): void => {
+      entry.notes = [...(entry.notes ?? []), text]
     }
     /** The body as a JSON object; on anything else the request has been answered and this gives null. */
     const jsonBody = async (): Promise<Record<string, unknown> | null> => {
@@ -764,9 +782,56 @@ export class ApiServer {
         return fail(409, `${model.name} runs on the rental ${inst.host.label}, and this request says it must not use a rental.`, 'invalid_request_error')
       }
 
+      // Documents become text and pictures here, once it is known whether the model that answers reads images. An
+      // OpenRouter model gets the request as it was sent.
+      if (json && !model.cloud && DOCUMENT_PATHS.has(path) && hasDocuments(path, json)) {
+        const stop = new AbortController()
+        onClientGone = () => stop.abort()
+        try {
+          const read = await expandDocuments(path, json, { reader: this.deps.documentReader, vision: !!inst.hasVision, signal: stop.signal, cache: this.documents })
+          if (clientGone) return
+          if (read) {
+            json = read.json
+            rewritten = true
+            note(documentNote(read.stats))
+          }
+        } catch (err) {
+          if (clientGone) return
+          if (err instanceof DocumentProblem) return fail(400, err.message, 'invalid_request_error')
+          throw err
+        } finally {
+          onClientGone = null
+        }
+      }
+      // Small fixes that keep the model server's saved prompt usable and a reply from ending without an answer.
+      if (json && !model.cloud && method === 'POST') {
+        const fixed = fixRequest(path, json, {
+          toolOrders: this.toolOrders,
+          answerRoom: settings.answerRoom !== false,
+          thinkingOff: inst.config.thinking === 'off',
+          serverBudget: inst.config.thinkingBudget,
+          effort: inst.effort,
+          ...(inst.remoteEngine ? { engine: inst.remoteEngine } : {})
+        })
+        if (fixed) {
+          json = fixed.json
+          rewritten = true
+          for (const line of fixed.notes) note(line)
+        }
+      }
       if (json && inst.config.sampling.override && SAMPLING_PATHS.has(path)) {
         json = overrideSampling(json, inst.config.sampling)
         rewritten = true
+      }
+      // NInfer refuses sampling values outside its ranges and samplers it does not have; NinferApi fits the request
+      // anyway, this only puts what it changes into the request log.
+      if (json && inst.remoteEngine === 'ninfer' && method === 'POST') {
+        const fitted = fitNinferRequest(path, json)
+        if (fitted) {
+          json = fitted.json
+          rewritten = true
+          for (const line of fitted.notes) note(line)
+        }
       }
       if (json && path === '/v1/chat/completions' && !model.cloud) {
         const fixed = withThinkingOffEffort(json)
@@ -944,6 +1009,8 @@ export class ApiServer {
           // Which model answered, and whether that is a rented computer (the caller may not want its text to go there).
           if (publicId) out['x-rulz-model'] = headerSafe(publicId)
           if (inst.host) out['x-rulz-rental'] = '1'
+          const upstreamId = requestIdOf(ures.headers['x-request-id'])
+          if (upstreamId) entry.upstreamRequestId = upstreamId
           res.writeHead(ures.statusCode ?? 502, out)
           // What the model server sent decides how usage is read: an error to a streamed request is plain JSON.
           const sse = /text\/event-stream/i.test(String(ures.headers['content-type'] ?? ''))

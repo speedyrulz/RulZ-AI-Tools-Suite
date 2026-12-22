@@ -27,6 +27,9 @@ export interface ServerConfig {
    *  lets Studio read LoRA headers over \\wsl.localhost. Undefined for remote servers. */
   wslComfyRoot?: string
   wslDistro?: string // e.g. 'Ubuntu-24.04'
+  /** Windows folder of the ComfyUI install (e.g. C:\ai\ComfyUI) when the server runs on this PC outside WSL; lets Studio
+   *  read model files and LoRA headers from disk. A server has this or the two WSL fields, never both. */
+  comfyRoot?: string
   /** A rental: the computer it stands on, as a key for what is shared per machine (its address is a tunnel on 127.0.0.1). */
   machineId?: string
 }
@@ -116,7 +119,7 @@ export interface RecipeVariant {
   models: Record<string, string>
   /** Parameter defaults for this variant (override RecipeParam.default). */
   defaults: Partial<Record<ParamKey, string | number>>
-  /** Fallback only: WSL RAM a first load takes, GiB, used when the model files' sizes cannot be read (remote
+  /** Fallback only: RAM a first load takes, GiB, used when the model files' sizes cannot be read (remote
    *  server). The scheduler normally sums the chosen files' sizes (measured: Krea 2 Turbo used 16.8 GiB). */
   ramGiB: number
   /** VRAM the variant needs free on a card that does not hold it yet, MiB. */
@@ -453,7 +456,10 @@ export interface StudioSettings {
   clientId: string
   manualServers: { name: string; url: string; wslComfyRoot?: string; wslDistro?: string }[]
   disabledServerIds: string[]
-  /** Minimum WSL RAM that must stay free after a model load, GiB (default 12). */
+  /** The ComfyUI folder on this PC the user gave for a server (by server id): it wins over the launcher's profile. Absent
+   *  when none is set. */
+  comfyFolders?: Record<string, string>
+  /** Minimum RAM that must stay free after a model load, GiB (default 12). */
   ramMarginGiB: number
   defaultGpu: GpuChoice // default 'both'
   /** M5: the prompt helper's LLM Suite address and model. */

@@ -1,5 +1,5 @@
 // The LoRAs of this PC as files: what a rented card can be sent. They are found in the ComfyUI folders of the servers
-// in the list (over \\wsl.localhost) and in RulZ Model Library's index, so no ComfyUI has to run for it.
+// in the list (a Windows folder, or a WSL one over \\wsl.localhost) and in RulZ Model Library's index, so no ComfyUI has to run for it.
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
@@ -7,7 +7,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ServerConfig } from '@shared/types'
 import type { ComfyClient, ServerHandle } from './contracts'
-import { toUncPath } from './integrations/wslFiles'
+import { modelsDirOf, rootKeyOf, toUncPath } from './integrations/wslFiles'
 import { modelFile } from './validate'
 
 /** What ComfyUI lists as a model file. */
@@ -122,13 +122,18 @@ function indexed(indexPath: string, name: string): IndexRow[] {
 export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
   const unc = deps.uncPath ?? toUncPath
 
-  /** The servers of this PC with a ComfyUI folder Studio knows, one per folder. */
-  function installs(): { config: ServerConfig; distro: string; dir: string }[] {
-    const out: { config: ServerConfig; distro: string; dir: string }[] = []
+  /** The servers of this PC with a ComfyUI folder Studio knows (Windows or WSL), one per folder. `distro` is set for a
+   *  WSL folder only. */
+  function installs(): { config: ServerConfig; distro?: string; dir: string }[] {
+    const out: { config: ServerConfig; distro?: string; dir: string }[] = []
+    const seen = new Set<string>()
     for (const config of deps.servers()) {
-      if (config.source === 'rental' || !config.wslComfyRoot || !config.wslDistro) continue
-      const dir = unc(config.wslDistro, `${config.wslComfyRoot.replace(/\/+$/, '')}/models/loras`)
-      if (!out.some((o) => o.dir === dir)) out.push({ config, distro: config.wslDistro, dir })
+      if (config.source === 'rental') continue
+      const dir = modelsDirOf(config, 'loras', unc)
+      const key = rootKeyOf(config)
+      if (!dir || !key || seen.has(key)) continue
+      seen.add(key)
+      out.push({ config, distro: config.comfyRoot ? undefined : config.wslDistro, dir })
     }
     return out
   }
@@ -162,7 +167,8 @@ export function createLocalLoras(deps: LocalLorasDeps): LocalLoras {
       if (same.size > 1) return null
       for (const r of rows) {
         if (typeof r.path !== 'string') continue
-        const paths = r.side === 'wsl' ? [...new Set(here.map((o) => o.distro))].map((d) => unc(d, r.path as string)) : r.side === 'win' ? [r.path] : []
+        const distros = [...new Set(here.map((o) => o.distro).filter((d): d is string => !!d))]
+        const paths = r.side === 'wsl' ? distros.map((d) => unc(d, r.path as string)) : r.side === 'win' ? [r.path] : []
         for (const p of paths) {
           if (!(await there(p))) continue
           if (rows.every((x) => typeof x.sha256 === 'string' && x.sha256)) return p

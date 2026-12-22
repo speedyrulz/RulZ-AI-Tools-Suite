@@ -28,6 +28,13 @@ export function moeCacheExtraArg(extraArgs: string): string | null {
   return extraFlags(extraArgs).find((f) => MOE_EXTRA_FLAGS.has(f) || f.startsWith('--moe-cache')) ?? null
 }
 
+const DECENSOR_EXTRA_FLAGS = new Set(['--decensor', '--auto-decensor', '--decensor-strength', '--control-vector', '--control-vector-scaled'])
+
+/** The extra argument that sets the decensor already, or a control vector (which makes llama-server skip it), or null. */
+export function decensorExtraArg(extraArgs: string): string | null {
+  return extraFlags(extraArgs).find((f) => DECENSOR_EXTRA_FLAGS.has(f)) ?? null
+}
+
 /** The extra argument that sets --spec-type already, or null. */
 export function specTypeExtraArg(extraArgs: string): string | null {
   return extraFlags(extraArgs).find((f) => f === '--spec-type') ?? null

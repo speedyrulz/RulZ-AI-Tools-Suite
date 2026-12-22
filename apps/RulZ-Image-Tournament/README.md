@@ -121,6 +121,31 @@ set RULZ_TOURNAMENT_DATA=D:\Portable\TournamentData
 "RulZ Image Tournament.exe"
 ```
 
+## The new look (preview)
+
+The app is moving to the new RulZ look, one app at a time. Until it becomes the default, the old look opens and
+**Try the new UI** at the right end of its toolbar switches to the new one, at once: the tournament, the zoom and
+your options stay as they are. **Back to the old UI** in the new look's settings switches back. The choice is
+remembered.
+
+![The new look during a match](docs/screenshots/06-new-look-preview.png)
+
+In the new look:
+
+- A narrow bar on the left holds the RulZ mark, a ring with the share of matches decided, and **Help**, the theme
+  and **Settings** at its foot.
+- The header names the round and the match, says how many images and matches are left, and says plainly what
+  happens to the image you don't keep. **Add images**, **Add folder**, the view switch, **Fit** and **Undo** sit at
+  its right; in a narrow window they show only their icons, with tooltips.
+- **Keep left** and **Keep right** are under the images. They light up when you press their key.
+- **Settings** opens a panel with the loser choice (each explained), the Losers folder, *Include subfolders*,
+  *Shuffle*, *Keep zoom between matches*, the theme, a **page size** slider (75% to 110%, 90% until you choose another), **New tournament** and
+  **Back to the old UI**. **Help** lists the keys and how the bracket works. Esc closes either panel.
+- Questions (resume, missing images, deleting permanently) open in the app's own dialogs instead of Windows
+  message boxes, with clearer buttons such as **Resume** and **Start over**.
+
+The tournament, the keys and what happens to your files are the same in both looks.
+
 ## Supported formats
 
 JPEG, PNG, BMP, GIF (first frame), TIFF, WebP, ICO, and JPEG XR. HEIC/HEIF and AVIF also work when the matching Windows codec extensions are installed. Camera rotation (EXIF orientation) is applied automatically.
@@ -133,3 +158,17 @@ Open source under the [MIT License](LICENSE).
 
 The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
 project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).
+
+The new look's icons are from [Lucide](https://lucide.dev) 0.544.0, drawn from their path data:
+
+> ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All
+> other copyright (c) for Lucide are held by Lucide Contributors 2022.
+>
+> Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+> granted, provided that the above copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING
+> ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+> DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+> WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
+> USE OR PERFORMANCE OF THIS SOFTWARE.

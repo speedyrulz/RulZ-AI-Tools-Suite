@@ -152,7 +152,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
         ("set", "model_path", "my/krea-2-finetune"), preset("LTX-2.5")]),
     # SDXL against a Klein; Keel, prodigyplus and fine-tuning across them; blocks typed
     ("sdxl_klein_optimizers", [
-        preset("SDXL-Base-1.0"), preset("FLUX-2-Klein-9B"), preset("SDXL-Base-1.0"), ("set", "optimizer", "keel"),
+        preset("SDXL-Base-1.0"), preset("FLUX-2-Klein-9B"), preset("SDXL-Base-1.0"), ("set", "optimizer", "keel5"),
         ("set", "sample_steps", 6), preset("FLUX-2-Klein-9B"), ("set", "keel_face_gain", 0.5), preset("SDXL-Base-1.0"),
         ("set", "optimizer", "adamw8bit"), ("set", "optimizer", "prodigyplus"), preset("FLUX-2-Klein-9B"),
         ("set", "optimizer", "adamw8bit"), ("type", "lora_blocks", "0-3"), ("set", "finetune", True),
@@ -188,7 +188,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
         ({"model_path": "Qwen/Qwen-Image-2.1", "finetune": True}, "SDXL-Base-1.0"),
         ({"model_path": "black-forest-labs/flux-3-image-klein-base", "lora_blocks": "0-5"}, "FLUX-2-Klein-9B"),
         ({"model_path": "black-forest-labs/FLUX.2-klein-base-9B", "optimizer": "prodigyplus"}, "FLUX-2-Klein-4B-Base"),
-        ({"model_path": "black-forest-labs/FLUX.2-klein-base-4B", "optimizer": "keel"}, "Z-Image"),
+        ({"model_path": "black-forest-labs/FLUX.2-klein-base-4B", "optimizer": "keel5"}, "Z-Image"),
         ({"model_path": "Tongyi-MAI/Z-Image-Turbo", "zimage_variant": "turbo"}, "Anima"),
         ({"model_path": "circlestone-labs/Anima", "model_source": "hf"}, "LTX-2.5"),
         ({"model_path": "MiniMaxAI/MiniMax-H3", "train_frames": 17}, "P-H3-Image"),
@@ -204,7 +204,7 @@ SCENARIOS: list[tuple[str, list[tuple]]] = [
          "Wan 2.2 T2V-A14B"),
         ({"model_path": "Lightricks/LTX-2.3"}, "LTX-2.5"),
         ({"model_path": "Lightricks/LTX-2.5-Diffusers", "model_source": "files"}, "MOSS-Image-Base"),
-        ({"model_path": "stabilityai/stable-diffusion-xl-base-1.0", "optimizer": "keel", "keel_face_gain": 0.5,
+        ({"model_path": "stabilityai/stable-diffusion-xl-base-1.0", "optimizer": "keel5", "keel_face_gain": 0.5,
           "finetune": True}, "FLUX-2-Klein-9B"),  # two settings SDXL refuses: one notice names both
     ) for step in (("load", load), preset(switch))]),
     # (added in 4.74.0, recorded on the code before the rules engine) Alpha follows Rank while the Advanced switch is

@@ -6,7 +6,7 @@
 //   1. The loop claims it with no await between choosing and marking it `checking`, so move and remove (which refuse an
 //      entry that is checking or running) can never race the loop.
 //   2. Wait while anything heavy that the user started directly still runs (host.busyWhat).
-//   3. Check where it goes (server, WSL settings), that the file it names did not change (stamp), free memory on the app's
+//   3. Check where it goes (server, ComfyUI and models folders), that the file it names did not change (stamp), free memory on the app's
 //      own idle server, then the adapter's precheck (inspect problems, memory, disk).
 //   4. One synchronous step: still alive? still nothing busy? then call the adapter's start in the same tick. A busy refusal
 //      (BusyError) is never the job's failure: wait again.
@@ -16,6 +16,7 @@ import {
   QUEUE_INTERRUPTED_TEXT,
   QUEUE_MAX_ENTRIES,
   QUEUE_RESTART_REASON,
+  QUEUE_VERSION,
   emptyQueueState,
   isQueueKind,
   queueEntryEnded,
@@ -25,12 +26,17 @@ import {
   type QueueKind,
   type QueueState,
   type QueueStatus,
-  type QueueTarget,
-  type QueueWsl
+  type QueuePlace,
+  type QueueTarget
 } from '@shared/queue'
+import { QUANT_QUEUE_NO_RENTAL } from '@shared/quant'
+import { samePath } from '../win/paths'
 import { BusyError, TargetError } from './busy'
 import type { QueueLoad } from './store'
-import { isObj, validateTarget, validateWsl } from './validate'
+import { isObj, validatePlace, validateTarget } from './validate'
+
+/** Put on a waiting job of an old (WSL days) queue file that now runs with the Windows folders. */
+export const QUEUE_MOVED_NOTE = 'Moved to Windows; it will run with the Windows ComfyUI folder.'
 
 /** What the queue needs to know of a job, whatever its service. */
 export interface JobView {
@@ -52,8 +58,8 @@ export interface QueueAdapter {
   readonly kind: QueueKind
   /** Server jobs remember which server they go to. */
   readonly needsTarget: boolean
-  /** Whether a job with this target uses the app's own WSL set-up. */
-  usesWsl(target: QueueTarget | null): boolean
+  /** Whether a job with this target works on files on this PC (the ComfyUI and models folders). */
+  usesLocalFiles(target: QueueTarget | null): boolean
   /** The sentence for a stamp that no longer matches. */
   readonly changedText: string
   /** Shape only. Builds a new recipe from the known fields (throws a plain message). */
@@ -78,7 +84,8 @@ export interface QueueHost {
   target(): Promise<TargetNow>
   /** Where server jobs would go by the settings of this moment (nothing is asked), for the last look before a start. */
   place(): QueueTarget | null
-  wsl(): QueueWsl
+  /** The ComfyUI and models folders of the settings of this moment (the method keeps its old name for this release). */
+  wsl(): QueuePlace
   /** POST /free on the app's own server when it runs and is idle; never on any other server. Never throws. */
   freeOwnServer(): Promise<void>
 }
@@ -119,7 +126,9 @@ const str = (v: unknown, max: number): string | null => (typeof v === 'string' &
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
 const sameTarget = (a: QueueTarget, b: QueueTarget): boolean => a.mode === b.mode && (a.mode === 'own' || (b.mode === 'url' && a.url === b.url))
-const sameWsl = (a: QueueWsl, b: QueueWsl): boolean => a.distro === b.distro && a.comfyDir === b.comfyDir && a.modelsDir === b.modelsDir
+/** Same folder: equal text, or the same Windows path (case, slashes and a trailing separator do not matter). */
+const sameFolder = (a: string, b: string): boolean => a === b || (a.trim() !== '' && b.trim() !== '' && samePath(a, b))
+const samePlaceOf = (a: QueuePlace, b: QueuePlace): boolean => sameFolder(a.comfyDir, b.comfyDir) && sameFolder(a.modelsDir, b.modelsDir)
 
 export class QueueService {
   private entries: QueueEntry[] = []
@@ -157,6 +166,12 @@ export class QueueService {
     for (const kind of Object.keys(d.adapters) as QueueKind[]) {
       this.unsubs.push(d.adapters[kind].onJob((job) => this.onJob(kind, job)))
     }
+  }
+
+  /** The folders of the settings of this moment; only the two folders are taken, whatever else the host's answer holds. */
+  private hostPlace(): QueuePlace {
+    const p = this.d.host.wsl()
+    return { comfyDir: p.comfyDir, modelsDir: p.modelsDir }
   }
 
   // ---------------------------------------------------------------- state
@@ -231,8 +246,11 @@ export class QueueService {
       this.stopOnFailure = r.file.stopOnFailure
       const used = new Set<string>()
       let changed = false
+      // A file of version 1 (the WSL days) is read once and saved again as version 2.
+      const legacy = r.file.version < QUEUE_VERSION
+      if (legacy) changed = true
       this.entries = r.file.entries.map((raw) => {
-        const parsed = this.parseEntry(raw, used)
+        const parsed = this.parseEntry(raw, used, legacy)
         if (parsed.changed) changed = true
         return parsed.entry
       })
@@ -242,7 +260,7 @@ export class QueueService {
     this.emit()
   }
 
-  private parseEntry(raw: unknown, used: Set<string>): { entry: QueueEntry; changed: boolean } {
+  private parseEntry(raw: unknown, used: Set<string>, legacy = false): { entry: QueueEntry; changed: boolean } {
     const o = isObj(raw) ? raw : {}
     let id = str(o.id, 100)
     if (!id || used.has(id)) id = this.newId()
@@ -260,7 +278,7 @@ export class QueueService {
       title: str(o.title, 300) ?? 'Unknown job',
       addedAt: num(o.addedAt) ?? 0,
       target: null as QueueTarget | null,
-      wsl: null as QueueWsl | null,
+      wsl: null as QueuePlace | null,
       stamp: str(o.stamp, 200),
       status,
       jobId: str(o.jobId, 200),
@@ -273,13 +291,27 @@ export class QueueService {
     try {
       if (!rawKind) throw new Error('The kind of job is not known.')
       base.target = validateTarget(o.target)
-      base.wsl = validateWsl(o.wsl)
       const ad = this.d.adapters[rawKind]
       const recipe = ad.validate(o.recipe)
-      // A waiting job without the server or WSL settings it was added for would skip that check: it is not run.
-      if (status === 'waiting' && ((ad.needsTarget && !base.target) || (ad.usesWsl(base.target) && !base.wsl))) throw new Error('where it runs is missing.')
+      if (legacy) {
+        // Version 1 saved the WSL settings (a distro and Linux folders); they mean nothing now. A waiting job gets the
+        // folders of this moment (and a note); a job that ended keeps no folders. Quantize jobs run on this PC like the rest.
+        if (status === 'waiting' && ad.usesLocalFiles(base.target)) {
+          base.wsl = this.hostPlace()
+          base.note = [base.note, QUEUE_MOVED_NOTE].filter(Boolean).join(' ')
+        }
+      } else {
+        base.wsl = validatePlace(o.wsl)
+      }
+      // A waiting job without the server or the folders it was added for would skip that check: it is not run.
+      if (status === 'waiting' && ((ad.needsTarget && !base.target) || (ad.usesLocalFiles(base.target) && !base.wsl))) throw new Error('where it runs is missing.')
       return { entry: { ...base, kind: rawKind, recipe } as QueueEntry, changed }
     } catch (e) {
+      // A Quantize job that asked for a vast.ai rental: it fails with that plain text, not as an unreadable entry.
+      if (message(e) === QUANT_QUEUE_NO_RENTAL) {
+        const failed = { ...base, status: queueEntryEnded(status) ? status : ('error' as QueueStatus), error: queueEntryEnded(status) ? error : QUANT_QUEUE_NO_RENTAL }
+        return { entry: { ...failed, kind: 'invalid', rawKind, recipe: o.recipe, finishedAt: failed.finishedAt ?? this.now() } as QueueEntry, changed: true }
+      }
       // Kept for the user to see, never run. Whatever it was, it is an error now.
       return { entry: { ...base, status: 'error', error: `This entry could not be read: ${message(e)}`, kind: 'invalid', rawKind, recipe: o.recipe } as QueueEntry, changed: true }
     }
@@ -299,7 +331,7 @@ export class QueueService {
       if (!t.ok) throw new Error(t.reason)
       target = t.target
     }
-    const wsl = ad.usesWsl(target) ? this.d.host.wsl() : null
+    const wsl = ad.usesLocalFiles(target) ? this.hostPlace() : null
     const stamp = await ad.stamp(recipe)
     // The checks above wait for the disk or the network: look again at what may have changed meanwhile.
     this.mustChange()
@@ -393,7 +425,7 @@ export class QueueService {
     return this.snapshot()
   }
 
-  /** Makes an ended entry wait again, at the end of the list, read again and with a new stamp, target and WSL settings. */
+  /** Makes an ended entry wait again, at the end of the list, read again and with a new stamp, target and folders. */
   async retry(id: string): Promise<QueueState> {
     this.mustChange()
     const found = this.entries.find((e) => e.id === id)
@@ -409,7 +441,7 @@ export class QueueService {
       if (!t.ok) throw new Error(t.reason)
       target = t.target
     }
-    const wsl = ad.usesWsl(target) ? this.d.host.wsl() : null
+    const wsl = ad.usesLocalFiles(target) ? this.hostPlace() : null
     const stamp = await ad.stamp(recipe)
     this.mustChange()
     const i = this.entries.findIndex((e) => e.id === id)
@@ -576,7 +608,7 @@ export class QueueService {
       // The synchronous step: nothing is awaited between the last look and the call that starts the job.
       this.checkpoint(entry, false)
       if (this.d.host.busyWhat() !== null) continue
-      // The checks can take a minute: the server or the WSL settings may have been changed meanwhile. Check from the start.
+      // The checks can take a minute: the server or the folder settings may have been changed meanwhile. Check from the start.
       if (!this.samePlace(entry)) continue
       this.startingEntry = entry
       let job: JobView
@@ -633,7 +665,7 @@ export class QueueService {
       const now = this.d.host.place()
       if (!now || !sameTarget(entry.target, now)) return false
     }
-    return !entry.wsl || sameWsl(entry.wsl, this.d.host.wsl())
+    return !entry.wsl || samePlaceOf(entry.wsl, this.hostPlace())
   }
 
   private async targetProblem(entry: QueueEntry): Promise<string | null> {
@@ -643,8 +675,8 @@ export class QueueService {
       if (!sameTarget(entry.target, now.target)) return 'The ComfyUI server is not the one this job was added for. Switch back on the Server page or remove the job.'
     }
     if (entry.wsl) {
-      if (!sameWsl(entry.wsl, this.d.host.wsl())) {
-        return 'The WSL settings (distro, ComfyUI folder or models folder) are not the ones this job was added with. Change them back or remove the job.'
+      if (!samePlaceOf(entry.wsl, this.hostPlace())) {
+        return 'The ComfyUI folder or models folder is not the one this job was added with. Change it back or remove the job.'
       }
     }
     return null

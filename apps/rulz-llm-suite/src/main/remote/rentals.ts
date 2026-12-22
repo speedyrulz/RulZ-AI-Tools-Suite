@@ -6,6 +6,7 @@ import {
   ATTACHED_AUTO_STOP,
   DEFAULT_ENGINE_TAG,
   DEFAULT_REMOTE_SETTINGS,
+  NINFER_TAG,
   STOP_COUNTDOWN_SECONDS,
   isRemoteModelId,
   type AutoStop,
@@ -1486,8 +1487,21 @@ export class RentalManager implements RentalDirectory {
   private async runSetup(rec: Rec, def: RemoteModelDef | null, abort: AbortController): Promise<void> {
     const id = rec.inst.id
     const release = this.use(id, 'setup', 'window')
-    const tag = this.tag()
+    // A NInfer model needs the NInfer build (its own engine folder); its progress shows on the model's line, and the
+    // rental's engine line stays about llama.cpp.
+    const ninfer = def?.engine === 'ninfer'
+    const tag = ninfer ? NINFER_TAG : this.tag()
     let entry: RentalModel | null = null
+    const startEntry = (d: RemoteModelDef): RentalModel => {
+      const e = rec.models.find((m) => m.modelId === d.id) ?? null
+      if (!e) {
+        const made: RentalModel = { modelId: d.id, state: 'working', bytesDone: 0, bytesTotal: 0, stage: 'Starting' }
+        rec.models.push(made)
+        return made
+      }
+      Object.assign(e, { state: 'working', stage: 'Starting', error: undefined })
+      return e
+    }
     try {
       let probe: ProbeResult
       try {
@@ -1508,18 +1522,19 @@ export class RentalManager implements RentalDirectory {
           this.note(id, `Warning: ${text} Going on anyway.`)
         }
       } else if (missing === null) this.note(id, 'The size of the model files is not known, so free disk was not checked.')
-      if (!installed) {
+      if (!installed && ninfer && def) {
+        const e = (entry = startEntry(def))
+        e.stage = 'Installing NInfer'
+        this.emit()
+        await this.deps.ops.installEngine(id, tag, (p) => this.progress(rec, e, p), abort.signal)
+      } else if (!installed) {
         rec.engine = { state: 'working', tag, stage: 'Installing the engine' }
         this.emit()
         await this.deps.ops.installEngine(id, tag, (p) => this.progress(rec, null, p), abort.signal)
         rec.engine = { state: 'ready', tag, stage: '' }
       }
       if (def) {
-        entry = rec.models.find((m) => m.modelId === def.id) ?? null
-        if (!entry) {
-          entry = { modelId: def.id, state: 'working', bytesDone: 0, bytesTotal: 0, stage: 'Starting' }
-          rec.models.push(entry)
-        } else Object.assign(entry, { state: 'working', stage: 'Starting', error: undefined })
+        entry = startEntry(def)
         this.emit()
         await this.deps.ops.transferModel(id, def, (p) => this.progress(rec, entry, p), abort.signal)
         entry.state = 'ready'

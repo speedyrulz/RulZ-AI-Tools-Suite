@@ -28,7 +28,8 @@ import { liveSignature, reloadCompareRun, useCompareRuns, useRaceConfigs, useRac
 import { useMedia } from './useMedia'
 import { useRunsList } from './useRuns'
 
-const PHONE = '(max-width: 767.98px)'
+/** A page narrower than 768 px: the window less the 72 px rail. compare.css has the same width. */
+const PHONE = '(max-width: 839.98px)'
 
 function Swatch({ slot }: { slot: number }) {
   const look = slotLook(slot)

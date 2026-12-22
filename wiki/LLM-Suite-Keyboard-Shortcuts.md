@@ -20,6 +20,7 @@
 | **1** … **4** | On the Adventure page: take that choice (Shift writes it again as a new path); not while typing in a field. A line under the choices says so (0.70.0+) |
 | **Ctrl+Enter** | In the New adventure dialog: start the adventure (0.70.0+) |
 | **Ctrl+E** | Eject all models |
+| **Ctrl+Shift+Space** | Start or stop dictation in the chat box or Writing's scene editor (0.81.0+) |
 | **Ctrl+B** | Show or hide the chat settings panel (on the Writing page: the side panel) |
 | **Enter** | Send the message; while a reply is being written, stop it and send your note now |
 | **Ctrl+Enter** | While a reply is being written, send your note after the reply finishes |

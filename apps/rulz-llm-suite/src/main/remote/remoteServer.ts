@@ -1,15 +1,15 @@
-// llama-server on a rental, as a ServerHandle for InstanceManager (docs/vast-design.md, section 7): started detached
+// llama-server (or ninfer-serve) on a rental, as a ServerHandle for InstanceManager (docs/vast-design.md, section 7): started detached
 // on the instance, reached through a local ssh tunnel that is respawned when it drops, its log polled by byte offset.
 import { createHash } from 'node:crypto'
 import { connect } from 'node:net'
-import type { RemoteGpu, RemoteHost, RemoteModelDef } from '@shared/remote'
+import { NINFER_HEADROOM_BYTES, NINFER_TAG, ninferArtifactOf, type NinferArtifact, type RemoteGpu, type RemoteHost, type RemoteModelDef } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, LoadConfig, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
 import { describeLoadLog, freePort } from '../engine/process'
 import type { RemoteLaunch, RemoteLauncher, ServerExit, ServerHandle } from '../engine/serverHandle'
 import type { RentalDirectory, RentalInfo } from './contract'
 import { fileList, recordedComplete, slugOf, type RemoteFile } from './models'
-import { buildRemoteArgs, type RemotePaths } from './remoteArgs'
-import { launchCheckScript, parseComplete, parseGpus, PORT_PLACEHOLDER, serverLogScript, serverStartScript, serverStatusScript, serverStopScript, type CompleteEntry } from './scripts'
+import { buildNinferArgs, buildRemoteArgs, type RemotePaths } from './remoteArgs'
+import { launchCheckScript, parseComplete, parseGpus, PORT_PLACEHOLDER, serverLogScript, serverName, serverStartScript, serverStatusScript, serverStopScript, type CompleteEntry } from './scripts'
 import { marker, markers, SshError, type RemoteSsh, type TunnelProc } from './ssh'
 import { cachedHash, localSource, sharedHashCache, type HashCache } from './transfer'
 
@@ -43,7 +43,8 @@ const LOADING_POLL_MS = 1000
 const LOADED_POLL_MS = 10_000
 const MAX_BACKOFF_MS = 15_000
 const MAX_BUFFER_CHARS = 1_000_000
-const LOADED_RE = /(server is listening|all slots are idle|starting the main loop)/i
+/** llama-server's lines once it serves, and ninfer-serve's ("listening on http://...", logged after warm-up). */
+const LOADED_RE = /(server is listening|all slots are idle|starting the main loop|listening on http:\/\/)/i
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -104,9 +105,13 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
   if (!info.running) throw new Error(`${info.label} is not running. Start it on the vast.ai page first.`)
   const def = deps.getDef(launch.model.id)
   if (!def) throw new Error(`The remote model "${launch.model.name}" is not saved any more.`)
+  const ninfer = def.engine === 'ninfer'
+  const artifact = ninfer ? ninferArtifactOf(def.source) : undefined
+  if (ninfer && !artifact) throw new Error(`${def.name} is not a NInfer model this version of LLM Suite knows how to run.`)
   const slug = slugOf(def.id)
   const files = fileList(def, { getModel: deps.getModel, getAdapter: deps.getAdapter, config: deps.getDefaults?.(def.id), extra: deps.getModeLoads?.(def.id), for: launch.config })
-  const tag = info.engineTag
+  const tag = ninfer ? NINFER_TAG : info.engineTag
+  const program = serverName(tag)
   const host: RemoteHost = { kind: 'vast', rentalId, label: info.label }
 
   launch.note(`Checking ${info.label}...`)
@@ -120,7 +125,9 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
   const base = `${check.root}/models/${slug}`
   const paths = remotePaths(base, files, launch.adapters)
   const draft = deps.draftFor(launch.model, launch.config)
-  const args = buildRemoteArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, paths, draft, gpus: check.gpus.map((g) => ({ index: g.index, freeBytes: Math.max(0, g.totalMiB - g.usedMiB) * 1048576 })) })
+  const args = artifact
+    ? buildNinferArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, modelPath: paths.main, artifact })
+    : buildRemoteArgs({ model: launch.model, config: launch.config, port: PORT_PLACEHOLDER, alias: launch.alias, paths, draft, gpus: check.gpus.map((g) => ({ index: g.index, freeBytes: Math.max(0, g.totalMiB - g.usedMiB) * 1048576 })) })
   const used = files.map((f) => check.complete.find((c) => c.name === f.name) as CompleteEntry)
   const hash = serverHash(tag, args, used)
 
@@ -144,9 +151,9 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
       remotePort = adopt.port
     } else {
       if (others.length) check = await runCheck(deps, rentalId, tag, slug)
-      preflight(deps, info, launch, check)
-      launch.note(`Starting llama-server on ${info.label}...`)
-      const est = deps.estimate?.(launch.model, launch.config, check.gpus) ?? null
+      preflight(deps, info, launch, check, artifact)
+      launch.note(`Starting ${program} on ${info.label}...`)
+      const est = ninfer ? null : (deps.estimate?.(launch.model, launch.config, check.gpus) ?? null)
       const res = await deps.ssh.run(
         rentalId,
         serverStartScript({ id: runId, tag, args, hash, expectMiB: est ? est.gpuBytes / 1048576 : null }),
@@ -155,9 +162,9 @@ async function startRemote(deps: RemoteLauncherDeps, live: Registry, rentalId: n
       remotePort = Number(marker(res.stdout, 'PORT'))
       if (res.code !== 0 || marker(res.stdout, 'STARTED') !== '1' || !Number.isInteger(remotePort)) {
         const tail = Buffer.from(marker(res.stdout, 'LOG') ?? '', 'base64').toString('utf8').trim()
-        const known = describeLoadLog(tail.split(/\r?\n/), { label: info.label, tag })
+        const known = ninfer ? undefined : describeLoadLog(tail.split(/\r?\n/), { label: info.label, tag })
         if (known) throw new Error(known)
-        throw new Error(`${marker(res.stdout, 'ERR') ?? 'llama-server could not be started on the instance.'}${tail ? `\n${tail}` : ''}`)
+        throw new Error(`${marker(res.stdout, 'ERR') ?? `${program} could not be started on the instance.`}${tail ? `\n${tail}` : ''}`)
       }
     }
     const localPort = await (deps.pickPort ?? freePort)()
@@ -205,6 +212,7 @@ function remotePaths(base: string, files: RemoteFile[], adapters: InstanceAdapte
   const paths: RemotePaths = {
     main: at(main),
     mmproj: files.find((f) => f.role === 'mmproj') ? at(files.find((f) => f.role === 'mmproj') as RemoteFile) : undefined,
+    ple: files.find((f) => f.role === 'ple') ? at(files.find((f) => f.role === 'ple') as RemoteFile) : undefined,
     draft: files.find((f) => f.role === 'draft') ? at(files.find((f) => f.role === 'draft') as RemoteFile) : undefined,
     adapters: []
   }
@@ -217,10 +225,20 @@ function remotePaths(base: string, files: RemoteFile[], adapters: InstanceAdapte
 }
 
 /** Refuses on an attached instance, notes on one the app rented (design section 7). */
-function preflight(deps: RemoteLauncherDeps, info: RentalInfo, launch: RemoteLaunch, check: CheckResult): void {
+function preflight(deps: RemoteLauncherDeps, info: RentalInfo, launch: RemoteLaunch, check: CheckResult, artifact?: NinferArtifact): void {
   const problems: string[] = []
   if (check.foreign && check.nvidiaSmi) problems.push(`Another program seems to be using a GPU on ${info.label} (a training job, for example).`)
-  const est = deps.estimate?.(launch.model, launch.config, check.gpus) ?? null
+  if (artifact) {
+    // A .ninfer file has no GGUF metadata to estimate from; NInfer plans the KV cache itself at start, in what is left
+    // after its weights on the one GPU it uses (the first).
+    const gpu = check.gpus.find((g) => g.index === 0) ?? check.gpus[0]
+    if (gpu) {
+      const free = Math.max(0, gpu.totalMiB - gpu.usedMiB) * 1048576
+      const need = artifact.gpuWeightsBytes + NINFER_HEADROOM_BYTES
+      if (need > free) problems.push(`NInfer needs about ${(need / 2 ** 30).toFixed(1)} GiB of GPU memory for the weights alone and GPU ${gpu.index} of ${info.label} has ${(free / 2 ** 30).toFixed(1)} GiB free.`)
+    }
+  }
+  const est = artifact ? null : (deps.estimate?.(launch.model, launch.config, check.gpus) ?? null)
   if (est && check.gpus.length) {
     const free = check.gpus.reduce((a, g) => a + Math.max(0, g.totalMiB - g.usedMiB), 0) * 1048576
     if (est.gpuBytes > free) problems.push(`The model needs about ${(est.gpuBytes / 2 ** 30).toFixed(1)} GiB of GPU memory and ${info.label} has ${(free / 2 ** 30).toFixed(1)} GiB free.`)
@@ -237,7 +255,7 @@ async function stopRemote(deps: RemoteLauncherDeps, rentalId: number, id: string
     try {
       const res = await deps.ssh.run(rentalId, serverStopScript(id), { timeoutMs: 90_000 })
       if (res.code === 0 && marker(res.stdout, 'STOPPED') === '1') return
-      throw new Error(marker(res.stdout, 'ERR') ?? 'llama-server did not stop.')
+      throw new Error(marker(res.stdout, 'ERR') ?? 'The server did not stop.')
     } catch (err) {
       last = err
       if (!isTransport(err)) break
@@ -394,7 +412,7 @@ class RemoteHandle implements ServerHandle {
 
   /** Why the server ended: a plain explanation of a load failure, else `what` and the tail of its log. */
   private endReason(what: string): string {
-    const known = this.loaded ? undefined : describeLoadLog(this.buffer.join('').split(/\r?\n/), { label: this.host.label, tag: this.tag })
+    const known = this.loaded || this.tag.startsWith('n') ? undefined : describeLoadLog(this.buffer.join('').split(/\r?\n/), { label: this.host.label, tag: this.tag })
     if (known) return known
     const tail = this.tailText()
     return `${what}${tail ? `\nLast lines of its log:\n${tail}` : ''}`
@@ -470,7 +488,7 @@ class RemoteHandle implements ServerHandle {
       if (this.closed) return
       if (!alive) {
         await this.pollOnce().catch(() => undefined)
-        this.finish({ code: null, reason: this.endReason(`llama-server on ${this.host.label} is no longer running.`) }, true)
+        this.finish({ code: null, reason: this.endReason(`${serverName(this.tag)} on ${this.host.label} is no longer running.`) }, true)
         return
       }
       this.aliveVerifications++
@@ -513,7 +531,7 @@ class RemoteHandle implements ServerHandle {
       if (Number.isFinite(next)) this.logOffset = next
       if (bytes.length >= 65536) continue
       if (marker(out, 'ALIVE') === '0' && !this.stopping && !this.closed) {
-        this.finish({ code: null, reason: this.endReason(`llama-server stopped on ${this.host.label}.`) }, true)
+        this.finish({ code: null, reason: this.endReason(`${serverName(this.tag)} stopped on ${this.host.label}.`) }, true)
       }
       return
     }

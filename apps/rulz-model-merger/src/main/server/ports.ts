@@ -1,61 +1,42 @@
-// A port is free only when Node can bind it on 127.0.0.1 AND WSL shows nothing listening on it (WSL uses mirrored
-// networking, so a server inside WSL and one on Windows share the port space).
+// A port is free only when Node can bind it on 127.0.0.1 AND on 0.0.0.0 (a server that listens on all addresses, or
+// only on localhost, blocks one of the two). Port 8188 belongs to the user's own ComfyUI and is never used.
 import net from 'node:net'
-import type { WslRunner } from './wsl'
+import { USER_COMFY_PORT } from './launch'
 
-export function canBindLocally(port: number): Promise<boolean> {
+export function canBindLocally(port: number, host = '127.0.0.1'): Promise<boolean> {
   return new Promise((resolve) => {
     const srv = net.createServer()
     srv.once('error', () => resolve(false))
-    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve(true)))
+    srv.listen({ port, host, exclusive: true }, () => srv.close(() => resolve(true)))
   })
 }
 
-/** Ports from `ss -ltnH` output: the local address column ends in ":<port>". */
-export function parseSsPorts(text: string): Set<number> {
-  const ports = new Set<number>()
-  for (const line of text.split(/\r?\n/)) {
-    const cols = line.trim().split(/\s+/)
-    if (cols.length < 4) continue
-    const m = /:(\d+)$/.exec(cols[3])
-    if (m) ports.add(Number(m[1]))
-  }
-  return ports
-}
+export type BindCheck = (port: number, host: string) => Promise<boolean>
 
-/** Ports WSL listens on, or null when that could not be read (ss failed, was missing or timed out). */
-export async function wslListeningPorts(wsl: WslRunner, distro: string): Promise<Set<number> | null> {
-  const r = await wsl.run(distro, 'ss -ltnH\n', { timeoutMs: 15000 })
-  if (r.code !== 0) return null
-  return parseSsPorts(r.stdout)
-}
-
-/** A port is free only when both checks passed. When WSL cannot be asked, the port is NOT treated as free. */
-export async function isPortFree(port: number, wsl: WslRunner, distro: string): Promise<boolean> {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return false
-  if (!(await canBindLocally(port))) return false
-  const wslPorts = await wslListeningPorts(wsl, distro)
-  return wslPorts !== null && !wslPorts.has(port)
+export async function isPortFree(port: number, canBind: BindCheck = canBindLocally): Promise<boolean> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === USER_COMFY_PORT) return false
+  if (!(await canBind(port, '127.0.0.1'))) return false
+  return canBind(port, '0.0.0.0')
 }
 
 export interface PortScan {
   port: number | null
-  /** 'ss-failed': WSL could not be asked which ports are in use; 'none-free': every port in the span is taken. */
-  reason: 'ss-failed' | 'none-free' | null
-  /** Every port WSL listens on (empty when ss failed). */
+  /** 'none-free': every port in the span is taken. */
+  reason: 'none-free' | null
+  /** Ports seen in use during the scan (worth probing for other ComfyUI servers). */
   listening: Set<number>
 }
 
-export async function scanForFreePort(start: number, wsl: WslRunner, distro: string, span = 50): Promise<PortScan> {
-  const wslPorts = await wslListeningPorts(wsl, distro) // read once for the whole scan
-  if (wslPorts === null) return { port: null, reason: 'ss-failed', listening: new Set() }
+export async function scanForFreePort(start: number, span = 50, canBind: BindCheck = canBindLocally): Promise<PortScan> {
+  const listening = new Set<number>()
   for (let p = Math.max(1, start); p < start + span && p <= 65535; p++) {
-    if (wslPorts.has(p)) continue
-    if (await canBindLocally(p)) return { port: p, reason: null, listening: wslPorts }
+    if (p === USER_COMFY_PORT) continue
+    if (await isPortFree(p, canBind)) return { port: p, reason: null, listening }
+    listening.add(p)
   }
-  return { port: null, reason: 'none-free', listening: wslPorts }
+  return { port: null, reason: 'none-free', listening }
 }
 
-export async function findFreePort(start: number, wsl: WslRunner, distro: string, span = 50): Promise<number | null> {
-  return (await scanForFreePort(start, wsl, distro, span)).port
+export async function findFreePort(start: number, span = 50, canBind?: BindCheck): Promise<number | null> {
+  return (await scanForFreePort(start, span, canBind)).port
 }

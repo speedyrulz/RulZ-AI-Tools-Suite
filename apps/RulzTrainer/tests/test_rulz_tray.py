@@ -324,6 +324,7 @@ def test_restart_monitor_starts_a_new_monitor(tmp_path, monkeypatch):
 
 
 def _main_env(monkeypatch, tmp_path, port):
+    monkeypatch.delenv("RULZ_BACKGROUND", raising=False)  # a coding agent's shell sets it: these tests are about the normal start
     monkeypatch.setattr(rulz_tray, "take_mutex", lambda name: (object(), False))
     monkeypatch.setattr(rulz_tray, "create_quit_event", lambda name: 1)  # no real named event in tests
     opened, boxes, ran = [], [], []
@@ -341,6 +342,18 @@ def test_main_opens_the_browser_when_our_app_answers(tmp_path, monkeypatch):
         argv, opened, boxes, ran = _main_env(monkeypatch, tmp_path, srv.server_address[1])
         assert rulz_tray.main(argv) == 0
         assert opened == [rulz_tray.local_url(srv.server_address[1])] and boxes == [] and ran == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_main_opens_no_browser_in_background_mode(tmp_path, monkeypatch):
+    srv = _serve(200, json.dumps({"busy": False, "what": "", "urls": []}).encode())
+    try:
+        argv, opened, boxes, ran = _main_env(monkeypatch, tmp_path, srv.server_address[1])
+        monkeypatch.setenv("RULZ_BACKGROUND", "1")
+        assert rulz_tray.main(argv) == 0
+        assert opened == [] and boxes == [] and ran == []
     finally:
         srv.shutdown()
         srv.server_close()
@@ -980,3 +993,40 @@ def test_a_set_before_the_icon_is_up_is_handled_once_it_is(tmp_path, monkeypatch
         for h in (opened, tray.quit_event):
             if h:
                 k.CloseHandle(h)
+
+
+class _DeafIcon:
+    """An icon whose loop ends only at the `needed`-th stop message (Windows drops one sent while its menu is open)."""
+
+    def __init__(self, tray, needed):
+        self.tray, self.needed, self.messages, self.visible = tray, needed, 0, True
+
+    def _stop(self):
+        self.messages += 1
+        if self.messages == self.needed:
+            self.tray.ended.set()
+
+    def stop(self):
+        self._stop()
+
+
+def test_a_lost_stop_message_is_sent_again(tmp_path, monkeypatch):
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    icon = tray.icon = _DeafIcon(tray, needed=3)
+    left = []
+    t = threading.Thread(target=tray.make_icon_stop, args=(0.01, 10.0, left.append), daemon=True)
+    t.start()
+    t.join(0.1)
+    assert t.is_alive() and icon.messages == 0  # nothing before a stop is wanted
+    tray.stop_icon()
+    t.join(5)
+    assert not t.is_alive() and icon.messages == 3 and left == []
+
+
+def test_an_icon_that_never_closes_ends_the_tray(tmp_path, monkeypatch):
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    icon = tray.icon = _DeafIcon(tray, needed=-1)
+    left = []
+    tray.stop_icon()
+    tray.make_icon_stop(0.01, 0.1, left.append)
+    assert left == [0] and icon.visible is False and icon.messages > 1

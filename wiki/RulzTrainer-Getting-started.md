@@ -69,6 +69,22 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
    Since 4.94.0 the new UI (*Try the new UI* in the classic header, then **Train**) has the same Wizard as its **Guided**
    view, with recipes to start from (character, style, object and your own).
    Since 4.102.0 the new UI has **Help** (the **?** button: the manual as topics, and every setting's full text behind its (i) button), **Ctrl+K** search, a short first-run guide, and **Settings > Keys** for the Hugging Face token, Civitai token and vast.ai key.
+   Since 4.130.0 the new UI's frame is a **left rail** in place of the top bar: the five places, a card for the run that is going, this machine's GPUs, memory and free disk space, then Search, Help, the theme switch and the settings gear. Text and controls are larger throughout. The rail shrinks to icons in a window narrower than 1,240 px.
+
+   ![The new UI since 4.130.0: the left rail with the places, the running card and the machine's meters, beside the Runs list](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/08-new-ui-rail.png)
+
+   Since 4.131.0 **Guided** shows a path of steps across the top (each step with its value now, an amber mark where something is missing and a Start flag at the end), a picture for each goal, and a **Your run** ticket on the right with a tick for each part of the run, the estimates and Start. In a window narrower than 1,240 px the ticket is a bar at the bottom that opens as a sheet.
+
+   ![The new UI's Guided page since 4.131.0: the path of steps, the three goal tiles and the Your run ticket](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/09-new-ui-guided.png)
+
+   Since 4.132.0 **All settings** (the switch at the top right of Train) shows the eight sections as a strip of tiles, each section's groups as tabs, and every setting as a tile with its hint under the control. **Find a setting** at the top opens the search.
+
+   ![The new UI's All settings page since 4.132.0: the section strip, the groups as tabs and the setting tiles beside the Your run ticket](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/10-new-ui-all-settings.png)
+
+   Since 4.133.0 a run's page (press a run on **Runs**) opens on a progress band: a ring with the share done, the step and the time left, beside tiles for the likeness, face and body, the loss and the learning rate. The newest pictures and the charts are under it, and the other views (Pictures, Charts, Training maps, Log, Files, Settings) are the buttons under the run's name.
+
+   ![The new UI's run page since 4.133.0: the progress band with its ring and number tiles above the newest pictures](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/RulzTrainer/docs/screenshots/11-new-ui-run-page.png)
+
 3. **Pick the model.** The default is single safetensors files from Comfy-Org, downloaded on the first run (about
    10 to 20 GB depending on the model and the quantization; about 32 GB for P-H3-Image, about 50 GB for MiniMax-H3-Image and over 50 GB for MiniMax H3).
    *Download now* fetches them ahead of time. PAN 2 has no published single files: make them once with the included
@@ -85,13 +101,15 @@ Make a dataset of 20 to 60 varied pictures, let the Wizard pick the settings, pr
    *Stop* moves on to the next run. Each queued run keeps a copy of the settings it was added with, so you can set up
    the next one right away. Keep the WebUI running: it is what starts the next run (a WebUI restarted with runs
    waiting pauses the queue until you resume it).
-   **One name, one run** (v3.20.0): *Start training* and *Add to queue* refuse a job name whose folder already holds
-   an earlier run's files (a LoRA, a training state, or sample and probe pictures from after step 0) and tell you
-   the next free name, such as `my_lora_2`. Two runs in one folder would mix their files, and the later one would
-   write over files of the same step. A run you stopped in its first minutes to fix a setting leaves the name free.
-   To train a run further, use *Resume from training state* with one of its own `state_...` folders: that is the
-   same run and starts as before. A seed soup, a probe noise check and a run that starts from a LoRA file need a
-   name of their own.
+   **One name, one run**: a new run never goes into a folder that already holds an earlier run's files (a LoRA, a
+   training state, or sample and probe pictures from after step 0). Since v4.140.0 *Start training* and *Add to
+   queue* do not refuse such a job name any more (they did from v3.20.0): the run is numbered, `my_lora_001`,
+   `my_lora_002` and so on, and the message after the click says so. The name on the page stays as you typed it, and
+   the review warns before the click ("This run will be named 'my_lora_001' ..."). Two runs in one folder would mix
+   their files, and the later one would write over files of the same step. A run you stopped in its first minutes to
+   fix a setting leaves the name free. To train a run further, use *Resume from training state* with one of its own
+   `state_...` folders: that is the same run, it starts as before and keeps its name. A seed soup, a probe noise
+   check and a run that starts from a LoRA file are runs of their own and are numbered too.
    **Notifications and after-queue actions** (v4.15.0): **Notifications** in the *Queue* section sends a message to
    ntfy, a Discord webhook or a webhook of your own when a run finishes, fails or is stopped, when the queue is empty,
    or when a vast.ai run needs you (lost, failed, a watch went off). Job names, steps and instance numbers are sent,

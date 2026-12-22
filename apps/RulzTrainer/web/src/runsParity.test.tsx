@@ -5,7 +5,7 @@
 import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { QueueAgainDialog } from './RunDialogs'
+import { QueueAgainDialog, RemoveDialog } from './RunDialogs'
 import { RunsPage } from './RunsPage'
 import { RunPage } from './RunPage'
 import { commitFailure, distinctUploads, followImport, type AgainPlan, type ImportJob } from './runsParityModel'
@@ -287,6 +287,182 @@ describe('Queue again: This PC or the Fleet', () => {
     expect(fleet.disabled).toBe(true)
     expect(fleet.textContent).toBe('Fleet (only from a browser on this pc)')
     expect(() => button('Queue again')).not.toThrow()
+  })
+})
+
+describe('Remove from the list', () => {
+  const ITEMS = [
+    { id: 'history:a', name: 'Alice', running: false },
+    { id: 'local:0123456789abcdef01234567', name: 'cat Dec 18', running: false },
+    { id: 'history:live', name: 'Going', running: true }
+  ]
+  async function open(s: Server, items = ITEMS): Promise<{ done: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> {
+    const done = vi.fn()
+    const close = vi.fn()
+    install(s)
+    await mount(createElement(RemoveDialog, { items, hasVast: false, onClose: close, onDone: done }))
+    return { done, close }
+  }
+
+  it('sends every ticked run that is not running, folder rows too, and says how many went', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', (body) => ({ status: 200, body: { ok: true, removed: (body as { ids: string[] }).ids.length, skipped: [] } }))
+    const { done, close } = await open(s)
+    expect(dlg()).toContain('Remove 2 runs from the list?')
+    expect(dlg()).toContain('The job folders and their files are not touched.')
+    expect(dlg()).toContain('1 ticked run is running now and stays in the list.')
+    expect(dlg()).toContain('Import old runs brings back every run whose folder is still there.')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+    expect(toasts).toEqual([['2 runs are removed from the list.', undefined]])
+    expect(done).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a run the server left by its name in the list, never by its id', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 1, skipped: [{ id: 'local:0123456789abcdef01234567', why: 'It is running now.' }] } })
+    const { done } = await open(s)
+    await click(button('Remove'))
+    expect(toasts).toEqual([['1 run is removed from the list.', undefined], ['1 run stays in the list. cat Dec 18: It is running now.', 'error']])
+    expect(toasts.flat().join(' ')).not.toContain('local:')
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refusal changes nothing: the words are shown and the dialog stays for another try', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', { status: 409, body: { error: 'state', message: 'The save folder is missing or being moved: nothing was removed.' } })
+    const { done, close } = await open(s)
+    await click(button('Remove'))
+    expect(toasts).toEqual([['The save folder is missing or being moved: nothing was removed.', 'error']])
+    expect(done).not.toHaveBeenCalled()
+    expect(close).not.toHaveBeenCalled()
+    expect(button('Remove').disabled).toBe(false)
+  })
+
+  const PLAN = {
+    runs: [
+      { id: 'history:a', files: 'delete', why: '', bytes: 3 * 1024 ** 3, recycle: true, token: 'tok-a' },
+      { id: 'local:0123456789abcdef01234567', files: 'keep', why: 'Its folder holds other job folders.', bytes: 0, recycle: false, token: 'tok-l' }
+    ],
+    folders: 1, bytes: 3 * 1024 ** 3, disposal: 'recycle'
+  }
+  const tickFiles = () => click(document.querySelector('[role="checkbox"][aria-label="Also delete the files of these runs"]')!)
+
+  it('deletes no file unless the box is ticked, and then shows the plan before the press', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 200, body: PLAN })
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 2, skipped: [], failed: [], deleted: { folders: 1, bytes: 3 * 1024 ** 3, recycled: 1 } } })
+    const { done } = await open(s)
+    expect(s.posts('/api/v1/runs/remove-plan')).toHaveLength(0) // nothing is counted until it is asked for
+    await tickFiles()
+    expect(s.posts('/api/v1/runs/remove-plan').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+    expect(dlg()).toContain('Their job folders and files are deleted too.')
+    expect(dlg()).toContain('1 job folder (3.00 GB) will be deleted with everything in them: the checkpoints (the trained LoRA files)')
+    expect(dlg()).toContain('They go to the Recycle Bin of the PC that runs RulZ AI Trainer')
+    expect(dlg()).toContain('1 run keeps its files. Its folder holds other job folders.')
+    await click(button('Remove and delete 1 folder'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([
+      { ids: ['history:a', 'local:0123456789abcdef01234567'], files: true, plan: { 'history:a': 'tok-a', 'local:0123456789abcdef01234567': 'tok-l' } }
+    ])
+    expect(toasts).toEqual([['2 runs are removed from the list. 1 job folder (3.00 GB) was deleted. Look in the Recycle Bin: it is there unless Windows found it too large for it.', undefined]])
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('unticking the box again removes from the list only', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 200, body: PLAN })
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 2, skipped: [] } })
+    await open(s)
+    await tickFiles()
+    await tickFiles()
+    expect(dlg()).toContain('The job folders and their files are not touched.')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+  })
+
+  it('names a run whose files could not be deleted, and says a plan that deletes nothing in words', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 200, body: { ...PLAN, runs: [{ ...PLAN.runs[0], files: 'none' }, PLAN.runs[1]], folders: 0, bytes: 0, disposal: 'none' } })
+    await open(s)
+    await tickFiles()
+    expect(dlg()).toContain('None of these runs has files that can be deleted from here.')
+    expect(dlg()).toContain('1 run has no folder of its own any more')
+    expect(button('Remove').disabled).toBe(false)
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 1, skipped: [], failed: [{ id: 'history:a', why: 'Its files could not be deleted (The file is in use: lora.safetensors). The run stays listed; some of its files may already be gone.' }], deleted: { folders: 0, bytes: 0, recycled: 0 } } })
+    await click(button('Remove'))
+    expect(toasts[1]).toEqual(['1 run stays in the list. Alice: Its files could not be deleted (The file is in use: lora.safetensors). The run stays listed; some of its files may already be gone.', 'error'])
+  })
+
+  it('a plan that cannot be read deletes nothing: the words, and Remove takes the runs off the list only', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 503, body: { error: 'unavailable', message: 'Deleting a run\'s files is not available in this server.' } })
+    s.on('POST /api/v1/runs/remove', { status: 200, body: { ok: true, removed: 2, skipped: [] } })
+    await open(s)
+    await tickFiles()
+    expect(dlg()).toContain('The files could not be looked at: Deleting a run\'s files is not available in this server.')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
+  })
+
+  it('has nothing to send when every ticked run is running', async () => {
+    const s = new Server()
+    await open(s, [ITEMS[2]])
+    expect(dlg()).toContain('Remove 0 runs from the list?')
+    expect(button('Remove').disabled).toBe(true)
+  })
+})
+
+describe('Remove with runs on vast.ai ticked (4.149.0)', () => {
+  const fleet = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `fleet:k${i}`, name: `run ${i}`, running: false, fleet: `k${i}` }))
+  async function open(s: Server, items: { id: string; name: string; running: boolean; fleet?: string }[]): Promise<{ done: ReturnType<typeof vi.fn> }> {
+    const done = vi.fn()
+    install(s)
+    await mount(createElement(RemoveDialog, { items, hasVast: false, onClose: vi.fn(), onDone: done }))
+    return { done }
+  }
+
+  it('forgets the vast.ai runs 50 at a time with a key of their own each, and the saved runs go as before', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove', (body) => ({ status: 200, body: { ok: true, removed: (body as { ids: string[] }).ids.length, skipped: [] } }))
+    s.on('POST /api/v1/fleet/runs/forget', (body) => ({ status: 200, body: { forgot: (body as { keys: string[] }).keys, failed: [] } }))
+    const { done } = await open(s, [{ id: 'history:a', name: 'Alice', running: false }, ...fleet(120)])
+    expect(dlg()).toContain('Remove 121 runs from the list?')
+    expect(dlg()).toContain('120 runs are on vast.ai: this PC forgets them')
+    await click(button('Remove'))
+    expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a'] }]) // (never a fleet: id)
+    const sent = s.posts('/api/v1/fleet/runs/forget').map((c) => c.body as { keys: string[]; start_key: string })
+    expect(sent.map((b) => b.keys.length)).toEqual([50, 50, 20])
+    expect(sent.flatMap((b) => b.keys)).toEqual(fleet(120).map((f) => f.fleet))
+    expect(new Set(sent.map((b) => b.start_key)).size).toBe(3)
+    expect(toasts).toEqual([['121 runs are removed from the list.', undefined]])
+    expect(done).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the vast.ai runs that stay, with the Fleet\'s reason', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/fleet/runs/forget', { status: 200, body: { forgot: ['k0'], failed: ['run 1: That run is still going.'] } })
+    await open(s, fleet(2))
+    await click(button('Remove'))
+    expect(toasts).toEqual([['1 run is removed from the list.', undefined], ['1 vast.ai run stays in the list. run 1: That run is still going.', 'error']])
+  })
+
+  it('with the files ticked: the Fleet\'s remove plan per 50, shown, then each confirmed with its own hash', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/fleet/runs/remove-plan', (body) => {
+      const keys = (body as { keys: string[] }).keys
+      return { status: 200, body: { runs: keys.map((k) => ({ key: k, job: k, instance: 1, folder: k === 'k0' ? '/dl/k0' : '', mb: k === 'k0' ? 300 : 0, skip: '' })), total_mb: 0, plan_hash: `h-${keys[0]}` } }
+    })
+    s.on('POST /api/v1/fleet/runs/remove', (body) => ({ status: 200, body: { removed: (body as { keys: string[] }).keys.map((k) => ({ key: k, job: k, mb: 0, binned: true, had_files: true })), failed: [], binned_mb: 150 } }))
+    await open(s, fleet(60))
+    await click(document.querySelector('[role="checkbox"][aria-label="Also delete the files of these runs"]')!)
+    expect(s.posts('/api/v1/fleet/runs/remove-plan').map((c) => (c.body as { keys: string[] }).keys.length)).toEqual([50, 10])
+    expect(dlg()).toContain('1 downloaded vast.ai folder (300 MB) go to the Recycle Bin.')
+    await click(button('Remove and delete 1 folder'))
+    const sent = s.posts('/api/v1/fleet/runs/remove').map((c) => c.body as { keys: string[]; plan_hash: string; confirm: boolean })
+    expect(sent.map((b) => [b.keys.length, b.plan_hash, b.confirm])).toEqual([[50, 'h-k0', true], [10, 'h-k50', true]])
+    expect(s.posts('/api/v1/fleet/runs/forget')).toHaveLength(0)
+    expect(toasts).toEqual([['60 runs are removed from the list. 300 MB of downloaded vast.ai files went to the Recycle Bin.', undefined]])
   })
 })
 

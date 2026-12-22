@@ -3,6 +3,7 @@
 // `studio:event.<name>`. The orchestrator owns this file.
 import type { LikenessApi, LikenessRecord } from './likeness'
 import type { Look, LookInput } from './looks'
+import type { ComfyFolderResult, ModelsCheckApi } from './modelsCheck'
 import type { PhonePairing, PhoneStatus } from './phone'
 import type { RentalApi, RentalState } from './rental'
 import type { SendArrival } from './sendTo'
@@ -47,7 +48,12 @@ export interface StudioApi {
     setEnabled(id: string, enabled: boolean): Promise<ServerConfig[]>
     /** Opens the server's own ComfyUI page in the default browser. */
     openPage(id: string): Promise<void>
+    /** Sets the ComfyUI folder on this PC of a server on this PC (null or empty clears it). A folder that does not hold
+     *  a `models` folder is not saved: the answer says why. */
+    setComfyFolder(id: string, folder: string | null): Promise<ComfyFolderResult>
   }
+  /** The Models check (Settings page). Window only. */
+  modelsCheck: ModelsCheckApi
   recipes: {
     list(): Promise<RecipeSummary[]>
     /** Checks a recipe against every online server (nodes and model files present). */

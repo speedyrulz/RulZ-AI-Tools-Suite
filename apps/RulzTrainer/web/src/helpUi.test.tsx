@@ -173,6 +173,8 @@ async function mount(s: Server, path = '/app/train', el: ReturnType<typeof creat
 const fresh = (guide = {}) => new Server(guidedDraftFixture({ id: `h${++ids}` }, guide))
 
 beforeEach(() => {
+  // a desktop window: beside the rail the Train page keeps its ticket column from 1240 px up (happy-dom starts at 1024)
+  ;(window as unknown as { happyDOM: { setViewport(v: { width: number; height: number }): void } }).happyDOM.setViewport({ width: 1280, height: 800 })
   forgetFetched()
   forgetRecipes()
   dismissNote()
@@ -281,6 +283,24 @@ describe('the Help panel: the review fixes', () => {
     expect(document.activeElement).toBe(tabbable[tabbable.length - 1])
   })
 
+  it('All settings on a phone scrolls the title, the switch and the search away with the settings', async () => {
+    localStorage.setItem(VIEW_KEY, 'all')
+    await mount(fresh({ set_up: true }), '/app/train', undefined, '.tp-head')
+    // a desktop window: the head stays above the columns, which scroll on their own
+    expect(document.querySelector('.tp > .tp-head')).not.toBeNull()
+    expect(document.querySelector('.tp-cols .tp-head')).toBeNull()
+    await act(async () => { root!.unmount() })
+    host!.remove()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }))
+    await mount(fresh({ set_up: true }), '/app/train', undefined, '.tp-head')
+    // a phone: the head is the first thing inside the part that scrolls
+    expect(document.querySelector('.tp > .tp-head')).toBeNull()
+    const cols = document.querySelector('.tp-cols--all')!
+    expect(cols.firstElementChild?.classList.contains('tp-head')).toBe(true)
+    expect(cols.querySelector('.tp-head .tp-find')).not.toBeNull()
+    expect(document.querySelectorAll('.tp-head')).toHaveLength(1)
+  })
+
   it('moves the focus to the title once it is drawn, with no timer', async () => {
     await mount(fresh({ set_up: true }), '/app/train', createElement(Shell, { train: false }), '')
     await act(async () => { openTopic('lora') })
@@ -375,6 +395,16 @@ describe('the Help panel', () => {
     expect(document.body.textContent).toContain('hint of lora_rank')
   })
 
+  it('shows the setting\'s short hint at the top, above the full text, where the Train page no longer prints it', async () => {
+    const s = fresh({ set_up: true })
+    await mount(s, '/app/train', createElement(Shell, { train: false }), '')
+    await act(async () => { openSetting('lora_rank') })
+    await until(() => document.body.textContent!.includes('Rank is the size of the adapter.'), 'the text')
+    expect(q('.hp-hint').textContent).toBe('hint of lora_rank')
+    expect(q('.hp-hint').compareDocumentPosition(q('.hp-md')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.querySelectorAll('.hp-hint')).toHaveLength(1)
+  })
+
   it('survives a reload (the hash) and a page change, but a plain address leaves it closed', async () => {
     history.replaceState(null, '', '/app/runs#help=lora')
     await mount(fresh(), '/app/runs#help=lora', createElement(Shell, { train: false }), '')
@@ -397,7 +427,7 @@ describe('the Help panel', () => {
     const phone = css.slice(css.indexOf('@media (max-width: 699.98px)'))
     expect(phone).toMatch(/\.rz-panel\.hp-panel\s*\{[^}]*top: 0;[^}]*width: 100vw/)
     expect(phone).toMatch(/\.rz-phone-only\s*\{\s*display: inline-flex/)
-    expect(readFileSync('src/App.tsx', 'utf8')).toContain('aria-label="Help topics"')
+    expect(readFileSync('src/Rail.tsx', 'utf8')).toContain('aria-label="Help topics"')
   })
 })
 
@@ -568,6 +598,26 @@ describe('the first-run guide', () => {
     expect(q('.rz-dialog__title').textContent).toBe('The five places')
     await click(byText('button', 'Skip'))
     expect(localStorage.getItem(FIRST_RUN_KEY)).toBe('1')
+  })
+
+  it('says where the places are, and draws Guided\'s three goals on the Guided step only', async () => {
+    localStorage.setItem('rulz.theme', 'dark')
+    await mount(fresh(), '/app/train', wrap(), '')
+    // the places are in the rail (a phone has them along the bottom), not in tabs along the top
+    expect(q('.fr__text').textContent).toContain('left rail')
+    expect(q('.fr__text').textContent).not.toContain('tabs')
+    expect(all('.fr__art')).toHaveLength(0)
+    await click(byText('button', 'Next'))
+    expect(q('.rz-dialog__title').textContent).toBe('Guided or All settings')
+    // each picture carries its own name, so a screen reader hears three pictures and not three blanks
+    const names = all('.fr__art svg[role="img"]').map((e) => e.getAttribute('aria-label'))
+    expect(names).toHaveLength(3)
+    expect(new Set(names).size).toBe(3)
+    expect(names.every((n) => !!n && n.length > 8)).toBe(true)
+    // and its name under it, for everyone
+    expect(all('.fr__goal figcaption').map((e) => e.textContent)).toEqual(['A character or person', 'A style', 'An object'])
+    await click(byText('button', 'Next'))
+    expect(all('.fr__art')).toHaveLength(0)
   })
 })
 

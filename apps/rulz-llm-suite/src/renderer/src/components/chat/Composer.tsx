@@ -11,6 +11,7 @@ import { chatBenchRefusal, isPoolChat, useChat } from '../../stores/chat'
 import { modelById, useModels } from '../../stores/models'
 import { usePrompts } from '../../stores/prompts'
 import { IconButton, Kbd } from '../ui'
+import { MicButton } from '../voice/MicButton'
 import { builtins, FillDialog, PromptLibraryDialog, SlashMenu } from './PromptLibrary'
 
 export interface ComposerHandle {
@@ -290,6 +291,14 @@ export const Composer = forwardRef<ComposerHandle>(function Composer(_props, ref
           <IconButton label="Prompt library (type / in the box to use one)" onClick={() => openLibrary()}>
             <BookMarked size={16} />
           </IconButton>
+          <MicButton
+            hotkey
+            disabled={poolOwned}
+            onText={(words) => {
+              const t = textRef.current?.value ?? text
+              insertText(t && !/\s$/.test(t) ? `${t} ${words}` : `${t}${words}`)
+            }}
+          />
           <input
             ref={fileRef}
             type="file"

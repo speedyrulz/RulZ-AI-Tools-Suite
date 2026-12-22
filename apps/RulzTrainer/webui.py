@@ -34,7 +34,7 @@ from nicegui import app, background_tasks, run, ui
 from nicegui.binding import BindableProperty
 
 from rulztrainer.archs import get_arch
-from rulztrainer.config import (AUTOMAGIC, KEEL, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
+from rulztrainer.config import (AUTOMAGIC, EVERY_KEYS, KEEL, ON_A5, KEEL_SWITCH_SAMPLINGS, SCHEDULE_FREE, alpha_differs, alpha_lr_note, alpha_scale_reason, weight_noise_reason, effective_optimizer, lr_at_alpha_rank, trained_optimizer, LR_SCHEDULERS, KEEL_FB, KEEL_ON_A5, OPTIMIZERS, ARCH_DEFAULT_TARGETS, ARCH_SAMPLE_DEFAULTS, ARCH_TURBO, MEGAPIXEL_CHOICES, SAMPLE_MP_CHOICES,
                                 MODEL_PRESETS, ARCH_SAMPLE_LORA, VIDEO_ARCHS, VIDEO_EXTS, AUDIO_EXTS, VIDEO_DATA_PRESETS,
                                 ARCH_TURBO_DEFAULT_OFF, STILL_FFN_TARGETS, detect_video_data_preset, video_data_preset,
                                 WAN_EXPERTS,
@@ -53,7 +53,7 @@ from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hol
 from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
-from rulztrainer.pictures import to_rgb
+from rulztrainer.pictures import AVIF_EXTS, to_rgb
 from rulztrainer.losswatch import read_verdicts
 from rulztrainer.regionwatch import describe as region_watch_line
 from rulztrainer.elementboost import TOO_SMALL as ELEMENT_BOOST_TOO_SMALL, too_small_mp as element_boost_too_small_mp
@@ -96,7 +96,8 @@ from rulztrainer.app.guide import (adapter_extra_gb, ADAPTER_NAMES, adapter_over
                                    _same, same_card, _show, STEP_HEADROOM_GB, STYLE_CAME_CAVEAT, STYLE_CAME_EVIDENCE,  # noqa: F401
                                    STYLE_CAME_FAMILIES, STYLE_CAME_LR, suggested_prompts, thinning_extra_gb,  # noqa: F401
                                    turbo_lora_applies, WIZARD_AUTO, WIZARD_BASICS, WIZARD_FOCUS, WIZARD_GOALS,  # noqa: F401
-                                   ZIMAGE_FINETUNE_LR, zimage_variant_of, Guide)  # noqa: F401
+                                   ZIMAGE_FINETUNE_LR, IDEO46_CHARACTER_LR, KLEIN2_FINETUNE_LR, zimage_variant_of,  # noqa: F401
+                                   Guide)  # noqa: F401
 from rulztrainer.app import guide as wizard_guide
 try:  # renting a vast.ai GPU and sending a run there: a missing or broken module only leaves it out
     from rulztrainer import vastui
@@ -867,7 +868,7 @@ def start_training_result(cfg: TrainConfig) -> dict:
 
 
 def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach: bool = True, merge_issues=None,
-                 guard: bool = False):
+                 guard: bool = False, names: bool = True):
     """Start's refusals in the order Start checks them, each a text as Start shows it; a caller takes the first
     (start_refusal) or all of them (the new UI's blocking). Writes nothing. reattach=False: the job state as this
     process knows it (jobs.current), without picking up a job another WebUI started (the new UI's summary; the click
@@ -924,7 +925,9 @@ def start_checks(cfg: TrainConfig, recovery_note: str | None = None, *, reattach
                 "none.") if lost else None
 
     def name():
-        if recovery_note is not None:  # out-of-memory recovery carries the same run on in its own folder
+        # (since 4.140.0 the start gives a taken name the next free one first: _start_run_checked. names=False: the
+        # summary, which says that as a note instead, job_name_note)
+        if recovery_note is not None or not names:  # out-of-memory recovery carries the same run on in its own folder
             return None
         taken = job_name_refusal(cfg, _waiting_job_names())
         return f"Not started: {taken}" if taken else None
@@ -972,18 +975,34 @@ def _start_run(cfg: TrainConfig, recovery_note: str | None = None, defer: bool =
     waiting and the queue is not paused."""
     try:
         with modelstore.start_guard(wait=modelstore.INTERACTIVE_WAIT):
-            return _start_run_checked(cfg, recovery_note)
+            return _start_run_checked(cfg, recovery_note, queued=defer)
     except modelstore.CleanupBusy as e:
         if defer:
             raise StartDeferred(str(e)) from None
         return {"ok": False, "message": f"Not started: {e}", "job_dir": None}
 
 
-def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None) -> dict:
+def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None, queued: bool = False) -> dict:
+    """queued: the queue's own start of a waiting run (start_training's defer)."""
+    from rulztrainer import runplan
     from rulztrainer.runplan import carries_on
 
+    # a job name that is taken is not refused (since 4.140.0): the run takes the next free name (<job>_001,
+    # <job>_002 ...). Taken: its folder holds an earlier run's files, or a run of that name waits in the queue (that
+    # run keeps the name and the folder it was queued with). Two starts keep their name:
+    # - out-of-memory recovery, which carries the same run on in its own folder;
+    # - the queue's own start. The name was settled when the run was added, and whoever watches for that run looks
+    #   for it under that name (the queue's lines, a vast.ai Fleet's look at an instance): a run that changed its
+    #   name here would be lost to them. Its folder filled since then (by a hand, by a start outside this WebUI): it
+    #   is refused with the free name, as before 4.140.0.
+    renamed = None
+    if recovery_note is None and not queued:
+        waiting = _waiting_job_names()
+        renamed = runplan.settle_job_name(cfg, waiting, waiting)
     refusal = start_refusal(cfg, recovery_note)
     if refusal is not None:
+        if renamed is not None:  # nothing started: the caller's settings keep the name they had
+            cfg.job_name = renamed[0]
         return {"ok": False, "message": refusal, "job_dir": None}
     # the global _job_dir is set only once the process runs: a failed save or start leaves it on the earlier job
     job_dir = cfg.job_dir()
@@ -1014,8 +1033,12 @@ def _start_run_checked(cfg: TrainConfig, recovery_note: str | None = None) -> di
                                 stdin=subprocess.DEVNULL, **detach)
         JOB.proc, JOB.adopted, JOB.job_dir = proc, None, job_dir  # known at once (closing the file could raise)
     _record_job(JOB.proc.pid, JOB.job_dir)
-    return {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}",
+    done = {"ok": True, "message": f"Started job '{cfg.job_name}' (pid {JOB.proc.pid}). Config saved to {cfg_path}",
             "job_dir": job_dir}
+    if renamed is not None:
+        done["message"] += " " + runplan.renamed_note(renamed[0], cfg.job_name, renamed[1], done=True)
+        done["renamed_from"] = renamed[0]
+    return done
 
 
 def request_race_drop(job_dir: Path, name: str) -> None:
@@ -1128,10 +1151,23 @@ def job_name_refusal(cfg: TrainConfig, busy: set[str] = frozenset()) -> str | No
     return None if free is None else runplan.name_taken_message(cfg.job_name, cfg.job_dir(), free)
 
 
+def job_name_note(cfg: TrainConfig, busy=frozenset(), in_use=frozenset()) -> str | None:
+    """What a page says before the click when Start or Add to queue would give this run another job name
+    (runplan.settle_job_name, on a copy: cfg is not changed), or None when it keeps its name."""
+    import copy
+
+    from rulztrainer import runplan
+
+    trial = copy.copy(cfg)
+    was = runplan.settle_job_name(trial, busy, in_use)
+    return None if was is None else runplan.renamed_note(was[0], trial.job_name, was[1])
+
+
 def queue_run(cfg: TrainConfig) -> tuple[bool, str]:
-    """Add a run to the queue (it starts once nothing runs). Refuses a job name the running job or a waiting run
-    already uses, or whose folder holds an earlier run's output: the later run would write over the earlier one's
-    files."""
+    """Add a run to the queue (it starts once nothing runs). A job name the running job or a waiting run already
+    uses, or whose folder holds an earlier run's output, is not used twice (the later run would write over the
+    earlier one's files): since 4.140.0 the run is queued under the next free name (cfg.job_name is that name
+    afterwards, and the text says so); it was refused until then."""
     done = queue_add_result(cfg)
     return done["ok"], done["message"]
 
@@ -1156,7 +1192,9 @@ def queue_checks(cfg: TrainConfig, *, merge_issues=None, guard: bool = False):
 
 def queue_name_checks(cfg: TrainConfig, taken: set[str], guard: bool = False):
     """Add to queue's job-name refusals: a name the running job or a waiting run uses (taken), then a folder that holds
-    an earlier run's output. guard: as start_checks."""
+    an earlier run's output. guard: as start_checks. Since 4.140.0 Add to queue gives such a run the next free name
+    first (runplan.settle_job_name), so only a run that carries an earlier run on from that run's own state is still
+    refused here: it is that run, and it cannot be queued beside itself."""
     from rulztrainer import runplan
 
     def running_or_queued():
@@ -1198,8 +1236,15 @@ def _queue_add_locked(cfg: TrainConfig) -> dict:
         if refusal is not None:
             return {"ok": False, "message": refusal, "entry": None}
         with QUEUE.lock:
-            refusal = next(queue_name_checks(cfg, taken_job_names()), None)
+            from rulztrainer import runplan
+
+            taken = taken_job_names()
+            # a taken name is not refused (since 4.140.0): the run is queued under the next free one
+            renamed = runplan.settle_job_name(cfg, taken, taken)
+            refusal = next(queue_name_checks(cfg, taken), None)
             if refusal is not None:
+                if renamed is not None:
+                    cfg.job_name = renamed[0]
                 return {"ok": False, "message": refusal, "entry": None}
             entry = QUEUE.add(cfg.to_dict(), label=cfg.arch_name())
             try:  # (the entry is written: whatever fails from here on is a notice, never "Not queued")
@@ -1213,7 +1258,11 @@ def _queue_add_locked(cfg: TrainConfig) -> dict:
             message = f"Queued '{cfg.job_name}': nothing is running, so it starts in a moment."
         else:
             message = f"Queued '{cfg.job_name}' (#{n}): it starts when the runs before it are done."
-    return {"ok": True, "message": message, "entry": entry}
+    done = {"ok": True, "message": message, "entry": entry}
+    if renamed is not None:
+        done["message"] += " " + runplan.renamed_note(renamed[0], cfg.job_name, renamed[1], done=True)
+        done["renamed_from"] = renamed[0]
+    return done
 
 
 # ---------------------------------------------------------------- the new UI's run sets (release 3b: several seeds)
@@ -1429,7 +1478,7 @@ def some_family_passes(cfg: TrainConfig) -> bool:
         trial = copy.deepcopy(cfg)
         trial.model_arch = family
         try:
-            runplan.first_checks(trial)
+            runplan.first_checks(trial, wait=False)  # (a page waits: no model build is waited for)
         except Exception:  # noqa: BLE001 - this family refuses it: try the next
             continue
         return True
@@ -1482,14 +1531,22 @@ def blocking(cfg: TrainConfig, *, merge_issues=None) -> dict:
             merge_issues = merge_loras_issues(cfg)
         except Exception as e:  # noqa: BLE001
             merge_issues = [("error", _broke(e))]
-    start += list(start_checks(cfg, reattach=False, merge_issues=merge_issues, guard=True))
+    # (names=False: a taken job name stops nothing since 4.140.0, the run takes the next free name; the note below says so)
+    start += list(start_checks(cfg, reattach=False, merge_issues=merge_issues, guard=True, names=False))
     queue += list(queue_checks(cfg, merge_issues=merge_issues, guard=True))
     try:
         taken = taken_job_names()
     except Exception as e:  # noqa: BLE001
         queue.append(_broke(e))
         taken = set()
-    queue += list(queue_name_checks(cfg, taken, guard=True))
+    try:  # (what Add to queue would do with the name: its note, and what is left to refuse on a copy with that name)
+        trial = copy.copy(cfg)
+        was = runplan.settle_job_name(trial, taken, taken)
+        if was is not None:
+            warnings.append(runplan.renamed_note(was[0], trial.job_name, was[1]))
+        queue += list(queue_name_checks(trial, taken, guard=True))
+    except Exception as e:  # noqa: BLE001
+        queue.append(_broke(e))
     try:
         link = modellink.link_problem(cfg)
     except Exception as e:  # noqa: BLE001
@@ -1498,7 +1555,7 @@ def blocking(cfg: TrainConfig, *, merge_issues=None) -> dict:
         queue.append(f"Not queued: {link}")
         said.add(link)
     try:
-        runplan.first_checks(copy.deepcopy(cfg))
+        runplan.first_checks(copy.deepcopy(cfg), wait=False)  # (a page waits: the trainer's own call waits for the model build)
     except Exception as e:  # noqa: BLE001 - whatever stops the trainer's first checks stops the run
         text = str(e) if isinstance(e, (TypeError, ValueError)) else _broke(e)
         if text not in said:
@@ -1628,6 +1685,16 @@ def recover_after_oom(job_dir: Path, returncode: int | None = None, killed: bool
     kind = oom_recovery.classify(status.get("error"), oom_recovery.console_tail(job_dir), returncode, killed)
     if kind is None:
         return None
+    if (job_dir / "rulz-flow.key").is_file():  # a workflow's run (rulztrainer/jobs_train.py, KEY_FILE): its card is
+        # in the environment of the workflow's own start only, so a start here could land on another card
+        what = f"{'GPU memory' if kind == 'gpu' else 'system memory'} at step {status.get('step')}"
+        try:
+            with open(job_dir / "train.log", "a", encoding="utf-8") as f:
+                f.write(f"\n[oom recovery] The run ran out of {what}. A workflow runs it, so it is not retried here: "
+                        f"the workflow's step fails and says so.\n")
+        except OSError:
+            pass
+        return f"{job_dir.name}: out of {what}; left alone because a workflow runs it (the workflow's step fails)"
     try:
         cfg = TrainConfig.load(job_dir / "config.yaml")
     except Exception as e:  # noqa: BLE001
@@ -2217,9 +2284,43 @@ def second_gpu_text(sg: dict | None, running: bool, now: float) -> dict | None:
             "sub": " · ".join(p for p in parts if p)}
 
 
+def pool_rates_text(st: dict) -> str:
+    """The separate rates behind the Monitor's average one (status lr_pools, trainer.RateHistory): "layers 0-88%
+    2.3e-04 · 88-100% 1.1e-04", the range of more than two, "" with one rate or none."""
+    try:
+        pools = st.get("lr_pools") or {}
+        labels, now = [str(x) for x in pools["labels"]], [float(x) for x in pools["rows"][-1][1:]]
+        if len(labels) < 2 or len(labels) != len(now):
+            return ""
+        if len(labels) > 2:
+            return f"{len(now)} rates, {min(now):.1e} to {max(now):.1e}"
+        if all(x.startswith("layers ") for x in labels):
+            labels[1] = labels[1][len("layers "):]
+        return " · ".join(f"{name} {lr:.1e}" for name, lr in zip(labels, now))
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        return ""
+
+
+def lr_pool_series(st: dict) -> list[dict]:
+    """The Learning rate chart's lines, [{"name", "data": [[step, lr], ...]}], one per separate rate, from the status's
+    lr_pools; [] until there are two points."""
+    pools = st.get("lr_pools")
+    if not isinstance(pools, dict):
+        return []
+    labels, rows = pools.get("labels") or [], pools.get("rows") or []
+    rows = [r for r in rows if isinstance(r, (list, tuple)) and len(r) == len(labels) + 1]
+    if not labels or len(rows) < 2:
+        return []
+    return [{"name": str(name), "data": [[r[0], r[i + 1]] for r in rows]} for i, name in enumerate(labels)]
+
+
 def working_rate_text(st: dict) -> str:
-    """Automagic 4's working rate (the raw rate x its mean brake) for the Monitor's lr tile, e.g. "working 1.2e-04
-    (18% braked)"; "" when the status has none."""
+    """The line under the Monitor's learning rate: the separate rates it averages (pool_rates_text), or on a status
+    from a run of before 4.159.0 Automagic 4's working rate (the raw rate x its mean brake), e.g. "working 1.2e-04
+    (18% braked)"; "" when the status has neither."""
+    text = pool_rates_text(st)
+    if text:
+        return text
     try:
         w = st.get("lr_working")
         if w is None:
@@ -2320,7 +2421,7 @@ def job_cpu_percent(now: float | None = None) -> float | None:
 VAST_INSTANCE = machine.vast_instance()  # None unless this is a vast.ai instance
 # Send to (docs/send-to-contract.md): the rulztrainer.sendto.SendTo of this WebUI process, made by the __main__ block on a
 # Windows PC (never on a vast.ai instance or Linux, where nothing of it is imported), else None. Folders other RulZ apps
-# hand over wait in its inbox; a LoRA goes to RulZ Studio through it. Tests set it to a service of their own.
+# hand over wait in its inbox; a LoRA goes to RulZ Render through it. Tests set it to a service of their own.
 SENDTO = None
 _page_local = False  # the page being built is open on this PC (set by build_page: Send to is offered to such a page only)
 
@@ -4086,7 +4187,10 @@ class Form:
             expert_switch_every=num("expert_switch_every", int) if "expert_switch_every" in self.w else 10,
             text_encoder_file=s("text_encoder_file"),
             vae_file=s("vae_file"), tokenizer_path=s("tokenizer_path"),
-            model_file_quant=v("model_file_quant"), text_encoder_file_quant=v("text_encoder_file_quant"),
+            # (a Load leaves these selects empty when the family has no file in the default format, QUANT_CHOICES: the
+            # config then takes the default, which comfy_files picks the family's own file from, not a null)
+            model_file_quant=v("model_file_quant") or TrainConfig.model_file_quant,
+            text_encoder_file_quant=v("text_encoder_file_quant") or TrainConfig.text_encoder_file_quant,
             device=v("device"), text_encoder_device=v("text_encoder_device"),
             multi_gpu=v("multi_gpu"), devices=(v("devices") or "").strip(), split_plan=(v("split_plan") or "").strip(),
             parallel_jobs=bool(v("parallel_jobs")), dp_balance=v("dp_balance"),
@@ -4097,6 +4201,7 @@ class Form:
             nvfp4_matmul=bool(v("nvfp4_matmul")), nvfp4_backward=v("nvfp4_backward"),
             # (a hidden switch keeps its value: only with the FP4 backward picked, where it shows)
             nvfp4_backward_cache=bool(v("nvfp4_backward_cache")) and v("nvfp4_backward") == "fp4",
+            nvfp4_stabilizer_rank=int(v("nvfp4_stabilizer_rank") or 0), nvfp4_fused_lora=bool(v("nvfp4_fused_lora")),
             attention_backend=v("attention_backend"), sample_int8_attention=bool(v("sample_int8_attention")),
             sample_speed_boost=bool(v("sample_speed_boost")),
             sample_sampler=v("sample_sampler") or "euler",
@@ -4110,6 +4215,7 @@ class Form:
             datasets=self.w["datasets"].value, dataset_dir=(self.w["datasets"].selected or [""])[0],
             resolutions=sorted(float(x) for x in (v("resolutions") or [1.0])),
             resolution_step_up=bool(v("resolution_step_up")), step_up_patience=int(v("step_up_patience")),
+            step_up_holdout=bool(v("step_up_holdout")),
             step_up_stop_patience=int(v("step_up_stop_patience")),
             enable_buckets=bool(v("enable_buckets")), flip_augment=bool(v("flip_augment")),
             folder_repeats=bool(v("folder_repeats")), caption_lines=bool(v("caption_lines")),
@@ -4157,6 +4263,9 @@ class Form:
             sample_frames=int(v("sample_frames") or 1), probe_frames=int(v("probe_frames") or 1),
             train_frames=int(v("train_frames") or 1), train_video_mode=v("train_video_mode") or "fps",
             video_resolution=num("video_resolution", int), audio_loss_weight=num("audio_loss_weight", float),
+            **({"audio_preservation_weight": num("audio_preservation_weight", float),
+                "audio_preservation_every": max(1, int(v("audio_preservation_every") or 1))}
+               if "audio_preservation_weight" in self.w else {}),
             steps=0 if soup_on or noise_on else int(v("steps")), batch_size=int(v("batch_size")),
             gradient_accumulation=int(v("gradient_accumulation")), learning_rate=float(v("learning_rate")),
             optimizer=v("optimizer"), lr_scheduler=v("lr_scheduler"), warmup_steps=int(v("warmup_steps")),
@@ -4169,21 +4278,21 @@ class Form:
             automagic_min_lr=float(v("automagic_min_lr")), automagic_max_lr=float(v("automagic_max_lr")),
             automagic_lr_reset=bool(v("automagic_lr_reset")),
             automagic_lr_reset_to=num("automagic_lr_reset_to", float),
+            automagic_taper=num("automagic_taper", float), automagic_taper_to=num("automagic_taper_to", float),
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
-            automagic_sensitivity_quantile=float(v("automagic_sensitivity_quantile")), automagic_vote=v("automagic_vote"),
-            automagic_max_lr_change=float(v("automagic_max_lr_change")),
-            automagic_compile_slabs=bool(v("automagic_compile_slabs")),
+            automagic_depth_rates=bool(v("automagic_depth_rates")),
             hull_rho=float(v("hull_rho")), hull_regions=v("hull_regions"), hull_gain_body=float(v("hull_gain_body")),
             keel_gauge=bool(v("keel_gauge")), keel_gauge_eps=float(v("keel_gauge_eps")),
             keel_cautious=bool(v("keel_cautious")), keel_pair_sigma=bool(v("keel_pair_sigma")),
             keel_bands=int(v("keel_bands")), keel_band_weights=str(v("keel_band_weights") or "").strip(),
             keel_consensus=float(v("keel_consensus")), keel_consensus_power=float(v("keel_consensus_power")),
-            keel_consensus_mode=str(v("keel_consensus_mode") or "auto"),
+            keel_consensus_mode=str(v("keel_consensus_mode") or "auto"), keel_history=num("keel_history", float),
             keel_lookahead=bool(v("keel_lookahead")), keel_lookahead_pullback=float(v("keel_lookahead_pullback")),
             keel_lookahead_lr=float(v("keel_lookahead_lr")), keel_lookahead_lr_to=num("keel_lookahead_lr_to", float),
             keel_lookahead_lock=bool(v("keel_lookahead_lock")), keel_lookahead_grace=int(v("keel_lookahead_grace")),
             keel_lookahead_holdout=bool(v("keel_lookahead_holdout")),
+            keel_lookahead_holdout_band=num("keel_lookahead_holdout_band", float),
             keel_lookahead_switch1=str(v("keel_lookahead_switch1") or ""),
             keel_lookahead_switch1_lr=num("keel_lookahead_switch1_lr", float),
             keel_lookahead_stage1_min=num("keel_lookahead_stage1_min", int),
@@ -4192,19 +4301,25 @@ class Form:
             keel_lookahead_switch2_lr=num("keel_lookahead_switch2_lr", float),
             keel_lookahead_stage2_min=num("keel_lookahead_stage2_min", int),
             keel_lookahead_stage2_max=num("keel_lookahead_stage2_max", int),
+            keel_lookahead_step_up=bool(v("keel_lookahead_step_up")),
             keel_face_gain=float(v("keel_face_gain")), keel_face_gain_max=float(v("keel_face_gain_max")),
             keel_face_gain_beta=float(v("keel_face_gain_beta")), keel_body_weight=float(v("keel_body_weight")),
             timestep_shift=float(v("timestep_shift")), resolution_shift=bool(v("resolution_shift")),
             timestep_buckets=int(v("timestep_buckets") or 0),
+            high_noise_downscale=float(v("high_noise_downscale") or 0.0),
+            high_noise_sigma=float(v("high_noise_sigma") or 0.5),
+            high_noise_from=float(v("high_noise_from") if v("high_noise_from") is not None else 0.25),
             sigmoid_scale=float(v("sigmoid_scale")),
             logsnr_mean=float(v("logsnr_mean")), logsnr_std=float(v("logsnr_std")),
             block_swap=int(v("block_swap") or 0), block_swap_compile=bool(v("block_swap_compile")),
             activation_offload=bool(v("activation_offload")),
             checkpoint_save_attention=bool(v("checkpoint_save_attention")),
+            ffn_chunk_rows=int(v("ffn_chunk_rows") or 0) if "ffn_chunk_rows" in self.w else 0,
             clean_share=str(v("clean_share") or "").strip(),
             logit_mean=float(v("logit_mean")), logit_std=float(v("logit_std")), loss_weighting=v("loss_weighting"),
             loss_type=v("loss_type") or "mse",
             run_report=bool(v("run_report")),
+            **{unit: v(unit) or "steps" for unit in EVERY_KEYS.values() if unit in self.w},
             save_every=int(v("save_every")), keep_checkpoints=int(v("keep_checkpoints") or 0),
             sample_every=int(v("sample_every")), sample_prompts=prompts,
             sample_start_images=[p.strip() for p in (v("sample_start_images") or "").splitlines()
@@ -4307,11 +4422,13 @@ class Form:
             region_steer_holdout=float(v("region_steer_holdout") or 0),
             region_steer_subject_ahead=float(v("region_steer_subject_ahead") or 0),
             region_sweep_every=int(v("region_sweep_every") or 0),
+            region_sweep_every_unit=v("region_sweep_every_unit") or "epochs",
             region_sweep_pictures=int(v("region_sweep_pictures") or 0),
             holdout_images=int(v("holdout_images") or 0), holdout_track_best=bool(v("holdout_track_best")),
-            holdout_patience=int(v("holdout_patience") or 0),
+            holdout_patience=int(v("holdout_patience") or 0), holdout_percent=float(v("holdout_percent") or 0),
             training_maps=bool(v("training_maps")), training_maps_images=int(v("training_maps_images") or 3),
             training_maps_every=int(v("training_maps_every") or 0),
+            training_maps_every_unit=v("training_maps_every_unit") or "steps",
             training_maps_trigger_off=bool(v("training_maps_trigger_off")),
             isolation=bool(v("isolation")), isolation_class=s("isolation_class"),
             isolation_kind=v("isolation_kind") or "auto", dop_weight=float(v("dop_weight")),
@@ -5541,7 +5658,8 @@ CLEAN_SLIDE_FT = "11:4:30:8:2"  # its full fine-tune default, in rotations (rulz
 CLEAN_H3_IMAGE = "40"  # Fizgig's MiniMax-H3-Image presets: 40% of the steps at the last of its 6 levels (0.232)
 CLEAN_H3_LIKENESS = "16.67,75,33.33,75,50,75"  # its Likeness optimization since 9.7.0 (rulztrainer.clean_share.H3_LIKENESS)
 # the rest of Fizgig's MiniMax-H3-Image Standard preset with it (9.7.0): Automagic v4 at 2.5e-4, its ceiling, 0.25 MP
-H3_LIKENESS_RECIPE = {"clean_share": CLEAN_H3_LIKENESS, "optimizer": "automagic4", "learning_rate": 2.5e-4,
+# (Automagic 5 here, its successor: RulZ AI Trainer no longer has Automagic 4)
+H3_LIKENESS_RECIPE = {"clean_share": CLEAN_H3_LIKENESS, "optimizer": "automagic5", "learning_rate": 2.5e-4,
                       "automagic_max_lr": 2.5e-4, "resolutions": [0.25], "timestep_sampling": "reference"}
 
 
@@ -5937,6 +6055,8 @@ _TIME_TEXT_JS = ("const tt = (v) => { const s = Math.round(v); if (s < 60) retur
                  "if (s < 3600) { const m = Math.floor(s / 60), r = s % 60; return m + 'm' + (r ? ' ' + r + 's' : ''); } "
                  "const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); "
                  "return h + 'h ' + String(m).padStart(2, '0') + 'm'; }; ")
+# a small number on an axis: 0.00015 -> "1.5e-4"
+SCI_AXIS_LABEL = "(v) => v === 0 ? '0' : v.toExponential(2).replace(/\\.?0+e/, 'e')"
 TIME_AXIS_LABEL = "(v) => { " + _TIME_TEXT_JS + "return tt(v); }"
 # the tooltip of a Time chart: "1h 05m · step 12,400" over one row per line (a line whose point is at another step says
 # which); points are [seconds, value, step]
@@ -6220,13 +6340,23 @@ def path_field(label: str, kind: str, value: str = "", width: str = "w-96", file
     return inp
 
 
+EVERY_UNIT_CHOICES = {"steps": "Steps", "epochs": "Epochs"}
+
+
+def unit_select(value: str, what: str):
+    """The steps-or-epochs choice beside an "every N" box of the Train tab (what: the box's name, for the tooltip)."""
+    return ui.select(EVERY_UNIT_CHOICES, value=value or "steps", label="Counted in").classes("w-32") \
+        .tooltip(f"What {what} counts: steps, or epochs (a pass over the dataset: the trainer works the steps out from "
+                 "the dataset when the run starts and writes them in the log).")
+
+
 def path_input(f: Form, key: str, label: str, kind: str, value: str = "", width: str = "w-96", filetypes=None):
     """A path_field registered in the form under `key`."""
     f.w[key] = path_field(label, kind, value, width, filetypes)
     return f.w[key]
 
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 PAGE_SIZE = 24
 THUMB_SIZE = 512
 LOOK_SHOWN = 48  # look filter results shown before Show all
@@ -6787,11 +6917,11 @@ class JobFiles:
                 self.comfy_gear = ui.button(icon="settings", on_click=self.open_comfy_settings, color=None) \
                     .props("flat dense round").tooltip("ComfyUI LoRA folder")
             self.studio = None
-            if SENDTO is not None and _page_local:  # Send to RulZ Studio: a page on this PC only, and a launcher to ask
-                self.studio = ui.button("Send to RulZ Studio", icon="send", on_click=self.send_to_studio, color=None) \
+            if SENDTO is not None and _page_local:  # Send to RulZ Render: a page on this PC only, and a launcher to ask
+                self.studio = ui.button("Send to RulZ Render", icon="send", on_click=self.send_to_studio, color=None) \
                     .props("flat no-caps").classes("rz-file-btn") \
                     .tooltip("Copy the picked LoRA into ComfyUI as Copy to ComfyUI does, then ask the launcher to open "
-                             "it in RulZ Studio")
+                             "it in RulZ Render")
                 self.studio.visible = SENDTO.can_send()
             self.all = ui.button("All LoRAs (.zip)", icon="folder_zip", on_click=lambda: self.download_zip("loras"),
                                  color=None).props("flat no-caps").classes("rz-file-btn") \
@@ -6875,9 +7005,9 @@ class JobFiles:
             return ""
 
     async def copy_to_comfy(self, after=None, files=None, arch=None):
-        """Copy the picked LoRA into ComfyUI. `after(target, folder)`, when given (Send to RulZ Studio), is awaited once
+        """Copy the picked LoRA into ComfyUI. `after(target, folder)`, when given (Send to RulZ Render), is awaited once
         the copy is there (copied, or already there as the same file) with the ComfyUI folder this copy used. Send to
-        RulZ Studio also gives the `files` and the model family it checked at the click, so a pick that changed since
+        RulZ Render also gives the `files` and the model family it checked at the click, so a pick that changed since
         cannot make the copy a different file than the one the request names; Copy to ComfyUI reads the pick itself."""
         from rulztrainer import comfycopy
 
@@ -7047,17 +7177,17 @@ class JobFiles:
         if after is not None:
             await after(target, folder)
 
-    # ---- Send to RulZ Studio (docs/send-to-contract.md): the copy above, then a request for the launcher
+    # ---- Send to RulZ Render (docs/send-to-contract.md): the copy above, then a request for the launcher
 
     def studio_problem(self, files: list[Path], arch: str) -> str | None:
-        """Why the picked LoRA cannot go to RulZ Studio (what ComfyUI cannot load as saved, an expert pair, a folder the
+        """Why the picked LoRA cannot go to RulZ Render (what ComfyUI cannot load as saved, an expert pair, a folder the
         contract cannot name), with what to do instead; None when it can. `arch`: the run's model family, read at the
         click. Reads the file's header: off the event loop."""
         why = SENDTO.studio_refusal(files, arch)
         return why if why is not None or len(files) != 1 else SENDTO.path_problem(files[0])
 
     async def send_to_studio(self):
-        """Send to RulZ Studio: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
+        """Send to RulZ Render: refuse what cannot go, run Copy to ComfyUI (the same settings, replace question and
         notices), and when the copy is there ask the launcher to open it in Studio."""
         files, job_dir = self.picked_files(), self.job_dir  # (what the click names: the check, the copy and the request use these)
         if SENDTO is None or job_dir is None or not files:
@@ -7079,7 +7209,7 @@ class JobFiles:
         await self.copy_to_comfy(after=send, files=files, arch=arch)
 
     async def send_copied(self, src: Path, target: Path, folder: str) -> None:
-        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Studio, by the name ComfyUI lists.
+        """The copy at `target` is in ComfyUI: ask the launcher to open it in RulZ Render, by the name ComfyUI lists.
         `folder` is the ComfyUI folder the copy really went into (the settings may have changed since)."""
         from rulztrainer.sendto import SendToError
 
@@ -7087,7 +7217,7 @@ class JobFiles:
             lora = SENDTO.lora_name(folder, target)
             await run.io_bound(SENDTO.send_lora, src, lora)
         except SendToError as e:
-            ui.notify(f"{target.name} was copied to ComfyUI, but it was not sent to RulZ Studio. {e.text}",
+            ui.notify(f"{target.name} was copied to ComfyUI, but it was not sent to RulZ Render. {e.text}",
                       type="negative", multi_line=True)
             return
         ui.notify(SENDTO.asked_text(), type="positive")
@@ -7172,6 +7302,34 @@ def history_job_dir(rec: dict, runs: list[dict], root: Path | None = None) -> Pa
         return d if status["run_id"] == rec["id"] else None
     later = any(r.get("job") == rec.get("job") and (r.get("started") or 0) > (rec.get("started") or 0) for r in runs)
     return None if later else d
+
+
+def dispose_run_folder(folder) -> bool:
+    """Delete a job folder the new UI's Remove chose (rulztrainer/app/runremove.py checks which folders may go): to the
+    Recycle Bin where there is one (True), else for good (False). OSError when it did not work. The same move as
+    delete_dataset's and the Fleet's Remove (rulz_fleet.move_to_recycle_bin)."""
+    vast = str(ROOT / "scripts" / "vast")
+    if vast not in sys.path:
+        sys.path.insert(0, vast)
+    import rulz_fleet
+
+    return bool(rulz_fleet.move_to_recycle_bin(folder))
+
+
+def removed_run_folders(picked: list[dict], runs: list[dict], root: Path | None = None) -> list[Path]:
+    """The job folders that go on the hidden list with these Previous Runs records (history.hide_folders): the folder
+    that still holds the run, and the folder Import old runs made the record from. Without this the next start's
+    import made a removed run again from its folder. A vast.ai run has none (history.delete_runs hides it itself)."""
+    from rulztrainer.app.runs import record_folder_unsafe
+
+    found: list[Path] = []
+    for rec in picked:
+        if (rec.get("source") or {}).get("kind") == "vast" or record_folder_unsafe(rec):
+            continue
+        for d in (history_job_dir(rec, runs, root), history.imported_from(rec)):
+            if d is not None and d not in found:
+                found.append(d)
+    return found
 
 
 # ---- Previous Runs: Open in Train tab, Queue again, Compare settings (the parts that need no page)
@@ -7900,7 +8058,7 @@ def queue_again_here(picked: list[dict], runs: list[dict], seeds_text: str, expe
             ok, msg = False, str(e) or type(e).__name__
         if ok:
             queued += 1
-            busy.add(job)
+            busy |= {job, cfg.job_name}  # (the name it was queued under, when the add numbered it)
         else:
             refused.append((rec, f"{who} ({job}): {msg}"))
     return {"queued": queued, "refused": refused, "message": again_summary(queued, [t for _, t in refused])}
@@ -8913,6 +9071,33 @@ def hf_sources(root: Path | None = None, digests: bool = True) -> list[dict]:
                 if isinstance(s, dict) and s.get("name")]
     except Exception:  # noqa: BLE001
         return []
+
+
+HF_SAVE_CACHE_TIP = ("After a vast.ai run, upload this dataset's cache (face analysis, region maps, latents, text "
+                     "features) next to its zip, with the same password, so new instances skip that work.")
+
+
+def hf_save_cache(name: str, on: bool, root: Path | None = None) -> str:
+    """Turn "Save cache for reuse" on or off for a source. "" when done, else the readable reason it was not."""
+    try:
+        _hfzip().set_save_cache(name, bool(on), None if root is None or _same_path(root, DATASETS_ROOT) else root)
+    except ValueError as e:
+        return hf_scrub(e)
+    except Exception as e:  # noqa: BLE001
+        return hf_scrub(f"Could not save it: {type(e).__name__}: {e}")
+    return ""
+
+
+def hf_cache_text(cache) -> str:
+    """"Saved cache: 1.2 GB, 2026-12-17" for a source's saved cache record; "" when none."""
+    if not isinstance(cache, dict) or not cache.get("commit"):
+        return ""
+    import time as _time
+
+    saved = cache.get("saved")
+    day = _time.strftime("%Y-%m-%d", _time.localtime(saved)) if isinstance(saved, (int, float)) \
+        and not isinstance(saved, bool) else ""
+    return f"Saved cache: {size_text(int(cache.get('size') or 0))}" + (f", {day}" if day else "")
 
 
 def hf_scrub(text) -> str:
@@ -11004,6 +11189,16 @@ def build_dataset_tab(f: Form):
                                 ui.button("Forget", icon="delete").props("flat dense no-caps") \
                                     .on("click.stop", lambda _, n=src["name"], p=d["path"],
                                         h=bool(src.get("here") or src.get("changed_here")): hf.forget(n, p, h))
+                            async def save_cache_changed(e, n=src["name"]):
+                                why = await run.io_bound(hf_save_cache, n, bool(e.value))
+                                if why:
+                                    ui.notify(why, type="negative")
+
+                            ui.switch("Save cache for reuse", value=bool(src.get("save_cache")),
+                                      on_change=save_cache_changed).props("dense").tooltip(HF_SAVE_CACHE_TIP) \
+                                .on("click.stop", lambda _: None)
+                            if hf_cache_text(src.get("cache")):
+                                ui.label(hf_cache_text(src.get("cache"))).classes("text-xs rz-hint")
                 if src and not d["here"]:
                     c.on("click", lambda _: ui.notify("Not on this PC yet: use Download here first.", type="warning"))
                 else:
@@ -11543,10 +11738,9 @@ RACE_LABELS = {
     "adam_beta1": "Adam beta 1", "adam_beta2": "Adam beta 2", "adam_eps": "Adam epsilon",
     "automagic_min_lr": "Automagic min lr", "automagic_max_lr": "Automagic max lr",
     "automagic_lr_reset": "Automagic reset lr at max", "automagic_lr_reset_to": "Automagic reset to",
+    "automagic_taper": "Automagic late taper", "automagic_taper_to": "Automagic taper to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
-    "automagic_groups": "Automagic lr groups", "automagic_sensitivity_quantile": "Automagic sensitivity quantile",
-    "automagic_vote": "Automagic vote", "automagic_max_lr_change": "Automagic max lr change",
-    "automagic_compile_slabs": "Automagic compiled fine-tune update",
+    "automagic_groups": "Automagic lr groups", "automagic_depth_rates": "Automagic separate rates by depth",
     "hull_rho": "Hull step", "hull_betas": "Hull betas", "hull_state_dtype": "Hull momentum dtype",
     "hull_clip": "Hull channel clip", "hull_factor_cap": "Hull factor cap", "hull_safety_cap": "Hull safety cap",
     "hull_gain_max": "Hull largest gain", "hull_ns_iters": "Hull matrix-root iterations",
@@ -11557,15 +11751,17 @@ RACE_LABELS = {
     "keel_gauge": "Keel gauge preconditioner", "keel_gauge_eps": "Keel gauge eps", "keel_cautious": "Keel cautious mask",
     "keel_pair_sigma": "Keel paired sigma", "keel_bands": "Keel noise bands", "keel_band_weights": "Keel band weights",
     "keel_consensus": "Keel consensus gate", "keel_consensus_power": "Keel consensus power",
-    "keel_consensus_mode": "Keel consensus vote",
+    "keel_consensus_mode": "Keel consensus vote", "keel_history": "Keel history gate",
     "keel_lookahead": "Keel lookahead", "keel_lookahead_pullback": "Keel pull-back",
     "keel_lookahead_lr": "Keel pull lr factor", "keel_lookahead_lr_to": "Keel pull to lr",
     "keel_lookahead_lock": "Keel pull lowers max lr", "keel_lookahead_grace": "Keel grace probes",
     "keel_lookahead_holdout": "Keel lookahead on held-out photos",
+    "keel_lookahead_holdout_band": "Keel held-out gain to count",
     "keel_lookahead_switch1": "Keel 1st switch: timesteps", "keel_lookahead_switch1_lr": "Keel 1st switch lr",
     "keel_lookahead_stage1_min": "Keel 1st type: min steps", "keel_lookahead_stage1_max": "Keel 1st type: max steps",
     "keel_lookahead_switch2": "Keel 2nd switch: timesteps", "keel_lookahead_switch2_lr": "Keel 2nd switch lr",
     "keel_lookahead_stage2_min": "Keel 2nd type: min steps", "keel_lookahead_stage2_max": "Keel 2nd type: max steps",
+    "keel_lookahead_step_up": "Keel step up resolution at each pull",
     "keel_face_gain": "Keel face gain", "keel_face_gain_max": "Keel face gain limit",
     "keel_face_gain_beta": "Keel face gain EMA", "keel_body_weight": "Keel body weight",
     "lora_ema": "Weight average", "ema_on_cpu": "Weight average in system memory", "weight_noise": "Weight noise", "weight_noise_mode": "Weight noise mode",
@@ -11592,9 +11788,10 @@ RACE_LABELS = {
     "region_steer_boost": "Region steering: boost", "region_steer_prior": "Region steering: background prior",
     "region_steer_min": "Region steering: lowest weight", "region_steer_step": "Region steering: step",
     "region_steer_strength": "Region steering: strength", "region_steer_signal": "Region steering: reading",
-    "region_steer_holdout": "Region steering: held-out gap", "region_sweep_every": "Region sweep every (epochs)",
+    "region_steer_holdout": "Region steering: held-out gap", "region_sweep_every": "Region sweep every", "region_sweep_every_unit": "Region sweep counted in",
     "region_steer_subject_ahead": "Region steering: subject ahead",
     "region_sweep_pictures": "Region sweep: pictures per sweep", "holdout_images": "Held-out photos",
+    "holdout_percent": "Held-out photos (percent)",
     "holdout_track_best": "Held-out best checkpoint", "holdout_patience": "Held-out stop patience",
     "block_audit_every": "Block audit every (probes)", "block_audit_groups": "Block audit groups",
     "block_audit_seeds": "Block audit seeds",
@@ -12159,6 +12356,12 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         elif (cfg.finetune and cfg.arch_name() == "minimax_h3_image"
               and abs(cfg.learning_rate - H3_IMAGE_FINETUNE_LR) < 1e-12):
             pass  # the wizard's own H3 Image fine-tune rate (Fizgig's preset), not a mistake
+        elif (not cfg.finetune and cfg.arch_name() == "ideogram46"
+              and abs(cfg.learning_rate - IDEO46_CHARACTER_LR) < 1e-12):
+            pass  # the wizard's own Ideogram 4.6 character rate (Ideogram's recipe), not a mistake
+        elif (cfg.finetune and cfg.arch_name() in ("flux2_klein", "flux2_klein4b")
+              and abs(cfg.learning_rate - KLEIN2_FINETUNE_LR) < 1e-12):
+            pass  # the wizard's own FLUX.2 Klein fine-tune rate (the community's), not a mistake
         elif not lo / 3 <= cfg.learning_rate <= hi * 3:
             usual = f"{lo:g}" if lo == hi else f"{lo:g} to {hi:g}"
             out.append(f"Learning rate {cfg.learning_rate:g} is well outside the usual {usual} for "
@@ -12218,9 +12421,10 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
             out += [("warning", w) for w in (start_warnings(cfg) if warnings is None else warnings)]
     if cfg.reg_dir and not Path(cfg.reg_dir).is_dir() and cfg.reg_dir not in hf_all:
         out.append(("error", f"Regularisation folder not found: {cfg.reg_dir}"))
-    taken = None if remote else job_name_refusal(cfg, _waiting_job_names())  # Start and Add to queue refuse it
+    # (a taken job name is no error since 4.140.0: Start and Add to queue give the run the next free name)
+    taken = None if remote else job_name_note(cfg, _waiting_job_names())
     if taken:
-        out.append(("error", taken))
+        out.append(("warning", taken))
     try:
         cfg.validate()
     except ValueError as e:
@@ -12394,7 +12598,7 @@ def review_issues(cfg: TrainConfig, goal: str | None, data: dict | None, n_gpus:
                                    "to judge the checkpoints by (Samples & probes page)."))
     elif cfg.sample_every <= 0 or not cfg.sample_prompts:
         out.append(("info", "No sample prompts (or sampling is off): there will be no preview images while training."))
-    if cfg.save_every > cfg.steps:
+    if cfg.save_every_unit == "steps" and cfg.save_every > cfg.steps:
         out.append(("info", "Save every is more than the number of steps, so only the final LoRA is saved."))
     return out
 
@@ -12424,7 +12628,7 @@ def likeness_review_text(cfg: TrainConfig, focus: str) -> str:
     folders, so they are not counted as photos), and how often the probes run."""
     refs = " and ".join(([f"face"] if focus != "body_only" else []) + ([f"body"] if focus != "face_only" else []))
     return (f"{CHARACTER_FOCUS[focus][1].lower()}: references from your photos ({refs}), likeness check every "
-            f"{cfg.probe_every} steps")
+            f"{cfg.probe_every} {cfg.probe_every_unit}")
 
 
 def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list[tuple[str, str]]:
@@ -12460,7 +12664,7 @@ def review_rows(cfg: TrainConfig, data: dict | None, experiment_on=None) -> list
         ("GPUs", f"{multi}; model quant {cfg.transformer_quant}, text encoder quant {cfg.text_encoder_quant}"),
         *extra_review_rows(cfg),
         ("Experimental", ", ".join(ex["title"] for ex in EXPERIMENTS if experiment_on(ex)) or "none"),
-        ("Saving", f"every {cfg.save_every} steps; samples every {cfg.sample_every} steps "
+        ("Saving", f"every {cfg.save_every} {cfg.save_every_unit}; samples every {cfg.sample_every} {cfg.sample_every_unit} "
                    f"({len(cfg.sample_prompts)} prompts)"),
     ]
     if cfg.preset == "identity":
@@ -12483,7 +12687,7 @@ def race_summary_text(n_rows: int, *, steps, probe_every, race_warmup_probes, ra
     warmup = int(race_warmup_probes or 0)
     if n_rows < 2 or every <= 0:
         return ("Add at least two configurations." if n_rows < 2 else
-                "Set 'Probe every N steps' above: the race runs on the probes.")
+                "Set 'Probe every N' above: the race runs on the probes.")
     lowest = bool(race_drop_lowest) and not race_follow
     est = race.estimate_steps(n_rows, warmup, every, steps, lowest)
     if race_follow:
@@ -12957,6 +13161,20 @@ class Wizard(Guide):
         widget.on_value_change(lambda _: self.refresh())
         return widget
 
+    def every_box(self, key: str, label: str, least: int = 0):
+        """A number box counted in steps or epochs with its own unit beside it (`key`'s EVERY_KEYS entry), both bound to
+        the form's controls: the box's suffix follows that choice."""
+        unit = EVERY_KEYS[key]
+        with ui.row().classes("w-full items-center gap-2 no-wrap"):
+            widget = self.bind(ui.number(label, min=least, precision=0, suffix="steps"), key).classes("grow")
+            self.bind(ui.select(EVERY_UNIT_CHOICES, label="Counted in"), unit).classes("w-32")
+
+        def show(*_):
+            widget.props(f'suffix={self.w[unit].value or "steps"}')
+        self.w[unit].on_value_change(show)
+        show()
+        return widget
+
     def show_when(self, element, when, adv: bool = False, show_if=None):
         """Show an element only while `when()` holds, the Advanced switch is on (adv) and show_if=(form key,
         predicate) holds for that widget's value; show_if=(MODEL_STATE, predicate): for the model source's value."""
@@ -13328,9 +13546,10 @@ class Wizard(Guide):
         self.nav(back=False)
 
     def job_name_changed(self):
-        """Say under the field, as the name is typed, why Start would refuse it (its folder holds an earlier run)."""
+        """Say under the field, as the name is typed, that Start would give the run another name (its folder holds an
+        earlier run)."""
         try:
-            why = job_name_refusal(self.f.to_config(), _waiting_job_names())
+            why = job_name_note(self.f.to_config(), _waiting_job_names())
         except (TypeError, ValueError, OSError):
             why = None  # a field is mid-edit: nothing to say yet
         self.job_note.text = why or ""
@@ -13913,19 +14132,19 @@ class Wizard(Guide):
             self.bind(ui.textarea("Sample prompts (one per line)"), "sample_prompts").classes("w-full")
             ui.button("Suggest prompts", icon="lightbulb", on_click=self.suggest).props("flat")
         with self.setting("sample_every", "Preview pictures every",
-                          "Steps between sample sets (0 = never). Training pauses while they render; they show on the "
+                          "Steps or epochs (the choice beside it) between sample sets (0 = never). Training pauses while they render; they show on the "
                           "Monitor and Samples tabs."):
-            self.bind(ui.number("Sample every", min=0, precision=0, suffix="steps"), "sample_every").classes("w-full")
+            self.every_box("sample_every", "Sample every", 0)
         with self.setting("save_every", "Save a checkpoint every",
-                          "Steps between saved LoRAs. Several of them let you pick a different one afterwards; on a "
+                          "Steps or epochs (the choice beside it) between saved LoRAs. Several of them let you pick a different one afterwards; on a "
                           "character run the best by likeness is saved as <job>_best.safetensors anyway."):
-            self.bind(ui.number("Save every", min=1, precision=0, suffix="steps"), "save_every").classes("w-full")
+            self.every_box("save_every", "Save every", 1)
         with self.setting("probe_every", "Likeness check every",
                           "A quick, small headshot (and full-body shot) every N steps, scored against your photos. "
                           "Frequent checks pick the best checkpoint more precisely; each takes a few seconds.",
                           when=self.is_character):
-            self.bind(ui.number("Probe every", min=0, precision=0, suffix="steps"), "probe_every").classes("w-full")
-        adv_keys = ["sample_every", "save_every", "probe_every", "sample_model_path", "keep_checkpoints", "turbo_mode",
+            self.every_box("probe_every", "Probe every", 0)
+        adv_keys = ["sample_every", "sample_every_unit", "save_every", "save_every_unit", "probe_every", "probe_every_unit", "sample_model_path", "keep_checkpoints", "turbo_mode",
                     "sample_steps", "sample_cfg", "probe_steps", "probe_cfg", "probe_face_prompt", "probe_body_prompt",
                     "sample_mp", "sample_downscale", "probe_size"]
         with ui.column().classes("w-full") as bar:
@@ -18283,6 +18502,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             ui.notify("The earlier runs are being imported already; they show up here when it is done", type="info")
             return
         try:
+            history.unhide_folders()  # (asked for by hand: the job folders removed from the list count again)
             n = history.import_jobs()
         finally:
             _history_importing.release()
@@ -18325,6 +18545,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 ui.button("Cancel", on_click=lambda: dlg.submit(False)).props("flat")
                 ui.button("Remove", on_click=lambda: dlg.submit(True)).props("unelevated color=negative")
         if await dlg:
+            history.hide_folders(removed_run_folders(picked, history.list_runs()))
             history.delete_runs([r["id"] for r in picked])
             reload(True)
 
@@ -19184,7 +19405,7 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                 .classes("flex-1 min-w-[16rem]")
         cmp_base = ui.input("Baseline folder (the base model, no LoRA)").classes("w-full")
         cmp_runs = ui.textarea("Runs: name = folder, one per line",
-                               placeholder="keel_fb = F:/results/rulz keel_fb\nai-toolkit = F:/results/ai toolkit") \
+                               placeholder="keel5_fb = F:/results/rulz keel5_fb\nai-toolkit = F:/results/ai toolkit") \
             .props("rows=4").classes("w-full")
         with ui.row().classes("items-center gap-3"):
             cmp_fw = ui.number("Face weight %", value=70, min=0, max=100, step=5).props("dense").classes("w-28")
@@ -21804,6 +22025,9 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
     async def remove_runs(keys: list[str]):
         """Remove: one confirm dialog listing the runs and their downloaded MB, then each run is dropped and its
         folder moved to the Recycle Bin (a running run, or one being downloaded, is skipped)."""
+        settle = getattr(fl, "settle_orphans", None)
+        if settle is not None:  # (a run left "running" by an instance that is out of the fleet: it can go too)
+            await run.io_bound(settle)
         recs = [r for r in (fl.load_run(k) for k in keys) if r is not None]
         if not recs:
             ui.notify("Tick a run first.", type="warning")
@@ -21981,7 +22205,7 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
 def build_page(local: bool = True):
     global _native_dialogs, _page_local
     _native_dialogs = HAS_DISPLAY and local  # read while the widgets are built below
-    _page_local = local  # (the same: JobFiles offers Send to RulZ Studio to a page on this PC only)
+    _page_local = local  # (the same: JobFiles offers Send to RulZ Render to a page on this PC only)
     d = TrainConfig()
     gpus = _gpus()
     f = Form()
@@ -22745,6 +22969,17 @@ def build_page(local: bool = True):
                                          "plain checkpointing. Needs gradient checkpointing. Measured 6% faster "
                                          "per step at 2 MP with every block checkpointed (Krea 2, RTX 5090); no gain "
                                          "when most blocks are kept. Experimental.")
+                            w["ffn_chunk_rows"] = ui.number("Feed-forward chunk tokens (experimental)",
+                                                            value=d.ffn_chunk_rows, min=0, max=65536, step=1024,
+                                                            precision=0).classes("w-64") \
+                                .bind_visibility_from(model_view, "state",
+                                                      lambda m: m.family in capabilities.FFN_CHUNK_FAMILIES) \
+                                .tooltip("MiniMax H3 only. 0 (default) off. Each block's feed-forward runs this many "
+                                         "tokens at a time (256 to 65536; 2048 is a start) and recomputes each piece "
+                                         "in the backward, so its large temporaries (about 1.2 GB at 10k tokens, 4 GB "
+                                         "on a long clip) are never all alive at once: less VRAM on long clips and "
+                                         "large pictures, for one more pass of the feed-forward per step. Not in "
+                                         "compiled or block-swapped blocks. Experimental: not measured on a GPU.")
                         with advanced():
                             with fields():
                                 w["text_encoder_device"] = ui.select(dev["text_encoder_device"]["options"],
@@ -22828,6 +23063,25 @@ def build_page(local: bool = True):
                                              "about half a byte more per weight (about 6.8 GB for Krea 2), built before "
                                              "the kept-block memory is measured. Not with full fine-tune or block "
                                              "swap; off for Wan 2.2 A14B expert pairs. Untested on a GPU so far.")
+                                w["nvfp4_stabilizer_rank"] = ui.number("nvfp4 stabilizer rank (0 = off)",
+                                                                       value=d.nvfp4_stabilizer_rank, min=0,
+                                                                       precision=0) \
+                                    .classes("w-56") \
+                                    .bind_visibility_from(w["nvfp4_matmul"], "value", lambda x: bool(x)) \
+                                    .tooltip("Experimental (FourTune, arXiv 2607.05711). Only for a model quantized "
+                                             "to nvfp4 on load, not an already-nvfp4 file. Keeps each nvfp4 layer's "
+                                             "top-r SVD part in bf16 beside the 4-bit residual, so the FP4 matmuls "
+                                             "and the FP4 backward round less. Costs r*(in+out)*2 bytes per layer "
+                                             "and one SVD per layer at load. 0 = off; 16 to 64 is typical. "
+                                             "Untested on a GPU so far.")
+                                w["nvfp4_fused_lora"] = ui.switch("Fused LoRA in FP4", value=d.nvfp4_fused_lora) \
+                                    .bind_visibility_from(w["nvfp4_matmul"], "value", lambda x: bool(x)) \
+                                    .tooltip("Experimental (FourTune, arXiv 2607.05711). Runs a plain LoRA's (and "
+                                             "the stabilizer's) projections inside the FP4 path, with a custom FP4 "
+                                             "matmul whose output adds them before storing. The paper measured steps "
+                                             "2.27x faster than bf16 LoRA on an RTX 5090, 1.82x of it from the LoRA "
+                                             "fusion. Blackwell (RTX 50 / B200) only; plain LoRA only (not DoRA, "
+                                             "LoKr, OFT); elsewhere the normal path runs. Untested on a GPU so far.")
                                 w["attention_backend"] = ui.select({"auto": "auto (cuDNN on RTX 40 and 50, else "
                                                                             "PyTorch's pick)",
                                                                     "torch": "PyTorch picks", "cudnn": "cuDNN",
@@ -22839,42 +23093,44 @@ def build_page(local: bool = True):
                                              "and RTX 50 cards (and B200), where it measured 5-22% faster per step, "
                                              "and lets PyTorch pick elsewhere. The other kernels stay enabled behind "
                                              "the chosen one: a call it cannot take runs on the next.")
-                                w["sample_int8_attention"] = ui.switch("INT8 attention in samples (H3 Image)",
-                                                                       value=d.sample_int8_attention) \
-                                    .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
-                                             "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
-                                             "them (comfy-kitchen: install.sh and vast.ai rentals install it, on "
-                                             "Windows pip install comfy-kitchen; NVIDIA GPU of compute "
-                                             "7.5 or newer), so a sample matches the same seed in ComfyUI more "
-                                             "closely. Training attention is unchanged. Without the package or on an "
-                                             "unsupported GPU the log says so and normal attention runs. Not yet "
-                                             "compared on a GPU here: compare before relying on it.")
-                                w["sample_speed_boost"] = ui.switch("Speed boost in samples (H3 Image)",
-                                                                    value=d.sample_speed_boost) \
-                                    .tooltip("MiniMax-H3-Image training samples: the first steps (2 of the usual 6) "
-                                             "render at half width and height, then the picture grows to full size "
-                                             "and the rest run there, so a sample renders faster. The idea is SPEED "
-                                             "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
-                                             "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
-                                             "compare the pictures before relying on it.")
-                                w["sample_sampler"] = ui.select(SAMPLER_OPTIONS, value=d.sample_sampler,
-                                                                label="Sampler (H3 Image)").classes("w-72") \
-                                    .tooltip("MiniMax-H3-Image samples and probes: Euler is the model's own sampler. "
-                                             "LCM-style takes the clean estimate each step and puts fresh noise back "
-                                             "at the next level, which community reports find less crusty. Not "
-                                             "compared here: compare the pictures before relying on it.")
-                                w["sample_lcm_noise"] = ui.number("LCM noise (first step)", value=d.sample_lcm_noise,
-                                                                  min=0, max=1, step=0.05).classes("w-44") \
-                                    .tooltip("LCM-style sampler: how much fresh noise goes back on the first noisy "
-                                             "step (0 to 1). Default 0.95.")
-                                w["sample_lcm_noise_end"] = ui.number("LCM noise (last step)",
-                                                                      value=d.sample_lcm_noise_end, min=0, max=1,
-                                                                      step=0.05).classes("w-44") \
-                                    .tooltip("LCM-style sampler: the same on the last noisy step; the steps between "
-                                             "go in a straight line. Default 0.90.")
-                                for lcm_key in ("sample_lcm_noise", "sample_lcm_noise_end"):
-                                    w[lcm_key].bind_visibility_from(w["sample_sampler"], "value",
-                                                                    lambda x: x == "lcm")
+                                with fields().bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image"):
+                                    # (these five act only for MiniMax-H3-Image: trainer.py reads them for that family alone)
+                                    w["sample_int8_attention"] = ui.switch("INT8 attention in samples (H3 Image)",
+                                                                           value=d.sample_int8_attention) \
+                                        .tooltip("MiniMax-H3-Image files whose blocks ask for it (the int8 file): samples, "
+                                                 "probes and LoRA tests render with the INT8 attention ComfyUI uses for "
+                                                 "them (comfy-kitchen: install.sh and vast.ai rentals install it, on "
+                                                 "Windows pip install comfy-kitchen; NVIDIA GPU of compute "
+                                                 "7.5 or newer), so a sample matches the same seed in ComfyUI more "
+                                                 "closely. Training attention is unchanged. Without the package or on an "
+                                                 "unsupported GPU the log says so and normal attention runs. Not yet "
+                                                 "compared on a GPU here: compare before relying on it.")
+                                    w["sample_speed_boost"] = ui.switch("Speed boost in samples (H3 Image)",
+                                                                        value=d.sample_speed_boost) \
+                                        .tooltip("MiniMax-H3-Image training samples: the first steps (2 of the usual 6) "
+                                                 "render at half width and height, then the picture grows to full size "
+                                                 "and the rest run there, so a sample renders faster. The idea is SPEED "
+                                                 "(Spectral Progressive Diffusion), as in LC Speed Boost. Likeness probes "
+                                                 "and LoRA tests stay at full size. Not yet timed in RulZ AI Trainer: "
+                                                 "compare the pictures before relying on it.")
+                                    w["sample_sampler"] = ui.select(SAMPLER_OPTIONS, value=d.sample_sampler,
+                                                                    label="Sampler (H3 Image)").classes("w-72") \
+                                        .tooltip("MiniMax-H3-Image samples and probes: Euler is the model's own sampler. "
+                                                 "LCM-style takes the clean estimate each step and puts fresh noise back "
+                                                 "at the next level, which community reports find less crusty. Not "
+                                                 "compared here: compare the pictures before relying on it.")
+                                    w["sample_lcm_noise"] = ui.number("LCM noise (first step)", value=d.sample_lcm_noise,
+                                                                      min=0, max=1, step=0.05).classes("w-44") \
+                                        .tooltip("LCM-style sampler: how much fresh noise goes back on the first noisy "
+                                                 "step (0 to 1). Default 0.95.")
+                                    w["sample_lcm_noise_end"] = ui.number("LCM noise (last step)",
+                                                                          value=d.sample_lcm_noise_end, min=0, max=1,
+                                                                          step=0.05).classes("w-44") \
+                                        .tooltip("LCM-style sampler: the same on the last noisy step; the steps between "
+                                                 "go in a straight line. Default 0.90.")
+                                    for lcm_key in ("sample_lcm_noise", "sample_lcm_noise_end"):
+                                        w[lcm_key].bind_visibility_from(w["sample_sampler"], "value",
+                                                                        lambda x: x == "lcm")
 
                     # ---- Dataset
                     with sections.section("Basics", "Dataset", "Images, captions and resolution", "photo_library"):
@@ -23010,7 +23266,8 @@ def build_page(local: bool = True):
                                          "stops improving, move to the next selected resolution; when it stops "
                                          "improving at the highest one, stop training and save the final LoRA. Needs "
                                          "likeness probes (face/body references, probe every N steps) and replaces "
-                                         "their early-stop patience.")
+                                         "their early-stop patience. With Step up on the held-out photos the held-out "
+                                         "photos' score decides both instead.")
                         with fields().bind_visibility_from(w["resolution_step_up"], "value"):
                             w["step_up_patience"] = ui.number("Probes w/o improvement before next resolution",
                                                               value=d.step_up_patience, min=1, precision=0) \
@@ -23018,6 +23275,19 @@ def build_page(local: bool = True):
                             w["step_up_stop_patience"] = ui.number("Probes w/o improvement at the highest before "
                                                                    "stopping", value=d.step_up_stop_patience, min=1,
                                                                    precision=0).classes("w-96")
+                            w["step_up_holdout"] = ui.switch("Step up on the held-out photos",
+                                                             value=d.step_up_holdout) \
+                                .tooltip("The step-up, and the stop at the highest resolution, follow the held-out "
+                                         "photos' subject score (from the region sweeps) instead of the probe "
+                                         "likeness score: what the model learns of the subject on photos it never "
+                                         "trained on. The two counts above then count sweeps (one an epoch unless "
+                                         "Region sweep every says otherwise), not probes. Needs Hold out N photos or "
+                                         "Or hold out N% of photos. The sweeps read every picture at the highest "
+                                         "selected resolution for the whole run, so one score runs through every "
+                                         "stage; a sweep costs what it would in a run at that resolution. Stop after "
+                                         "N sweeps without a better score is replaced by the count at the highest "
+                                         "resolution. The likeness probes are still needed: they take over if the "
+                                         "sweeps fail. Not with Step up resolution at each pull.")
                         with fields():
                             w["enable_buckets"] = ui.switch("Aspect-ratio buckets", value=True) \
                                 .tooltip("On: each picture trains at the size nearest its own shape, at about the "
@@ -23069,6 +23339,22 @@ def build_page(local: bool = True):
                                          "mode, and pictures train video only and leave the audio layers untouched. "
                                          "MiniMax H3 sound is experimental and not tested on the real weights.") \
                                 .bind_visibility_from(model_view, "state", lambda m: capabilities.trains_sound(m.family))
+                            w["audio_preservation_weight"] = ui.number(
+                                "Audio preservation weight (experimental)", value=d.audio_preservation_weight,
+                                min=0.0, step=0.1).classes("w-64") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3") \
+                                .tooltip("MiniMax H3 only. 0 (default) off. A LoRA trained on pictures or silent "
+                                         "clips never sees sound, and can wear down the sound the model makes with "
+                                         "its videos. On those batches, a second pass gives the model random sound "
+                                         "at a random noise level with the batch's captions and holds its audio "
+                                         "prediction to the one it makes with the LoRA off, weighted by this (0.1 is "
+                                         "a start). One more forward with the LoRA off and one with it on, on a tiny "
+                                         "video. Experimental: not tested on the real weights.")
+                            w["audio_preservation_every"] = ui.number(
+                                "Audio preservation every N steps", value=d.audio_preservation_every, min=1, step=1,
+                                precision=0).classes("w-56") \
+                                .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3") \
+                                .tooltip("Run that audio pass every N steps (1: every step).")
                         video_row.bind_visibility_from(model_view, "state", lambda m: m.family in VIDEO_ARCHS)
                         hint("LTX-2.5: trained on long single-paragraph audio-visual captions (describing the scene, "
                              "motion, camera and sound together) and does worse on short ones. Write full "
@@ -23507,9 +23793,10 @@ def build_page(local: bool = True):
                                                             value=d.save_state) \
                                     .tooltip("Lets a stopped or crashed run continue where it was. Each state "
                                              "takes about 3 times the size of the LoRA in fp32")
-                                w["save_state_every"] = ui.number("State every N steps (0 = with each LoRA save)",
+                                w["save_state_every"] = ui.number("State every N (0 = with each LoRA save)",
                                                                   value=d.save_state_every, precision=0) \
-                                    .classes("w-80")
+                                    .classes("w-72")
+                                w["save_state_every_unit"] = unit_select(d.save_state_every_unit, "State every")
                                 w["keep_states"] = ui.number("States to keep (rolling, 0 = all)", value=d.keep_states,
                                                              precision=0).classes("w-60")
                             path_input(f, "resume_state", "Resume from training state folder (state_XXXXXX, optional)",
@@ -23538,7 +23825,7 @@ def build_page(local: bool = True):
                             w["optimizer"] = ui.select(list(OPTIMIZERS), value="adamw8bit", label="Optimizer") \
                                 .classes("w-40") \
                                 .tooltip("adamw and adamw8bit (8-bit state, less memory) are the standard; adafactor is "
-                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic4 and the keel family tune "
+                                         "what a fine-tune uses; came is Adafactor-like for LoRAs (untested). automagic3, automagic5 and the keel family tune "
                                          "their own learning rate; hull moves each layer by a share of its own weight; "
                                          "prodigyplus (Prodigy + Schedule-Free, untested here) finds its own rate and "
                                          "averages its weights instead of following a schedule.")
@@ -23679,18 +23966,22 @@ def build_page(local: bool = True):
                         with ui.column().classes("w-full gap-2").bind_visibility_from(
                                 w["optimizer"], "value", lambda x: x in AUTOMAGIC):
                             hint("Automagic tunes its own learning rate: the learning rate above is its start, and the "
-                                 "schedule and warm-up are ignored. Automagic 4 also caps the step of the most "
-                                 "sensitive weights. Keel is Automagic 4 plus a LoRA preconditioner, a cautious "
-                                 "mask, noise bands and a consensus gate. keel3 and keel3_fb use Automagic 3's "
-                                 "controller instead (no sensitivity cap, no Vote or Max lr change; never run on a "
-                                 "real model). From real tests: use one lr for every layer; Max lr made no "
-                                 "difference from 3e-4 to 1e-3; 1000 steps was not yet enough. The other Keel "
-                                 "settings below are not measured yet: race them (docs/keel-test-results.md).")
+                                 "schedule and warm-up are ignored (Late taper lowers the rate at the end instead). "
+                                 "automagic5 is ostris's newest (experimental "
+                                 "upstream): a rotated Adafactor step and one rate per layer pool, steered by how "
+                                 "well each gradient agrees with the recent moves; Polarity history and Clip "
+                                 "threshold are automagic3's. Keel is Automagic plus a LoRA preconditioner, a "
+                                 "cautious mask, noise bands and a consensus gate: keel5 on Automagic 5, keel3 on "
+                                 "Automagic 3 (neither raced yet). From real tests of the first "
+                                 "Keel (on Automagic 4, now removed): use one lr for every layer; Max lr made no "
+                                 "difference from 3e-4 to 1e-3; 1000 steps was not yet enough. Race the Keel "
+                                 "settings below (docs/keel-test-results.md).")
                             with fields():
                                 w["automagic_min_lr"] = ui.number("Min lr", value=d.automagic_min_lr, format="%.1e") \
                                     .classes("w-32") \
-                                    .tooltip("The floor of the self-tuned rate. When it is not below the learning "
-                                             "rate, a fifth of the learning rate is the floor.")
+                                    .tooltip("The floor of the self-tuned rate. A floor you set always holds; the "
+                                             "default 2e-5 drops to a fifth of the learning rate when it is not "
+                                             "below it. Only Late taper can end lower, when Taper to says so.")
                                 automagic_start_lr = ui.number("Start lr", value=d.learning_rate, format="%.2e",
                                                                step=1e-5).classes("w-32") \
                                     .tooltip("Step 1 starts here; same value as Learning rate above.")
@@ -23711,6 +24002,18 @@ def build_page(local: bool = True):
                                     .tooltip("Each time the self-tuned rate reaches Max lr it drops back to Reset to "
                                              "(or the start lr) and the run goes on; not measured yet.")
                                 w["automagic_lr_reset_to"].bind_visibility_from(w["automagic_lr_reset"], "value")
+                                w["automagic_taper"] = ui.number("Late taper", value=d.automagic_taper, min=0, max=1,
+                                                                 step=0.05, format="%.2f").classes("w-32") \
+                                    .tooltip("The last share of the run over which the rate falls smoothly to Taper "
+                                             "to, so the weights settle: 0.25 = the last quarter of the steps. 0 = "
+                                             "off (the default). It takes learning away from the last steps, so give "
+                                             "the run enough of them. Not measured on a real model yet: race it.")
+                                w["automagic_taper_to"] = ui.number("Taper to", value=d.automagic_taper_to,
+                                                                    format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("The rate the late taper ends on; 0 = Min lr. A rate below Min lr is "
+                                             "allowed: Min lr then comes down with the taper. Must be below Max lr.")
+                                w["automagic_taper_to"].bind_visibility_from(w["automagic_taper"], "value",
+                                                                             lambda x: bool(x))
                             with fields():
                                 w["automagic_polarity_history"] = ui.number("Polarity history",
                                                                             value=d.automagic_polarity_history,
@@ -23718,6 +24021,8 @@ def build_page(local: bool = True):
                                 w["automagic_clip_threshold"] = ui.number("Clip threshold",
                                                                           value=d.automagic_clip_threshold,
                                                                           step=0.1).classes("w-32")
+                                for key in ("automagic_polarity_history", "automagic_clip_threshold"):  # Automagic 3's
+                                    w[key].bind_visibility_from(w["optimizer"], "value", lambda x: x not in ON_A5)
                                 w["automagic_groups"] = ui.select({"single": "one lr for every layer",
                                                                    "by_type": "an lr per layer type"},
                                                                   value=d.automagic_groups,
@@ -23727,35 +24032,13 @@ def build_page(local: bool = True):
                                              "group is not outvoted by the large ones. Fizgig trains Krea 2 this way, "
                                              "with a polarity history of 16. With Keel, use one lr: it beat by_type by "
                                              "4.4 body points over 8 seeds on one body-only set (p = 0.03).")
-                            with fields().bind_visibility_from(w["optimizer"], "value",
-                                                               lambda x: x in ("automagic4", "keel", "keel_fb")):
-                                w["automagic_sensitivity_quantile"] = ui.number("Sensitivity quantile",
-                                                                                value=d.automagic_sensitivity_quantile,
-                                                                                min=0.05, max=1, step=0.05) \
-                                    .classes("w-40") \
-                                    .tooltip("Weights whose gradient power is above this share of the LoRA's elements "
-                                             "take a smaller, Newton-like step (0.9: the top 10%, on Krea 2 the "
-                                             "attention values and keys of the early blocks and the timestep path).")
-                                w["automagic_vote"] = ui.select({"graded": "graded (trend minus flips)",
-                                                                 "extremes": "extremes (Automagic 3's rule)"},
-                                                                value=d.automagic_vote, label="Vote").classes("w-56") \
-                                    .tooltip("How the weights vote on the learning rate. graded: the mean update sign "
-                                             "squared minus the sign-flip rate, zero on noise, up on a trend, down on "
-                                             "overshoot (holds the rate on a noisy diffusion loss, climbs while there "
-                                             "is signal, anneals after). extremes: only unanimous windows vote up and "
-                                             "perfectly alternating ones down, as in Automagic 3.")
-                                w["automagic_max_lr_change"] = ui.number("Max lr change / step",
-                                                                         value=d.automagic_max_lr_change, min=0.001,
-                                                                         max=1, step=0.01).classes("w-40") \
-                                    .tooltip("The most the learning rate may move in one step (0.05 = about 5%); the "
-                                             "signs that judge a step only arrive over the next polarity-history "
-                                             "steps, so this bounds how far the rate can overshoot meanwhile.")
-                                w["automagic_compile_slabs"] = ui.switch("Compiled fine-tune update",
-                                                                         value=d.automagic_compile_slabs)                                     .tooltip("Fine-tunes with Automagic 4 or Keel: run the large-weight update "
-                                             "through torch.compile, about twice as fast on that part (measured -49 "
-                                             "to -53% on an RTX 5090), a few seconds of compiling at the start, "
-                                             "about 90 MB more GPU memory. Needs Triton (Linux). The same results; "
-                                             "without Triton or a GPU it runs as before. No effect on a LoRA.")
+                                w["automagic_depth_rates"] = ui.switch("Separate rates by depth",
+                                                                       value=d.automagic_depth_rates) \
+                                    .tooltip("On: one self-tuned rate for about the first 7/8 of the layers and one "
+                                             "for the last 1/8, as in ai-toolkit. Off: a single rate. The Learning "
+                                             "rate chart shows each one. Which is better is not measured.")
+                                w["automagic_depth_rates"].bind_visibility_from(w["optimizer"], "value",
+                                                                                lambda x: x in ON_A5)
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL):
                                 w["keel_gauge"] = ui.switch("Gauge preconditioner", value=d.keel_gauge) \
                                     .tooltip("Each LoRA pair's gradient is scaled by the other factor's r x r Gram "
@@ -23789,7 +24072,7 @@ def build_page(local: bool = True):
                                     .tooltip("A multiplier on the step's update per band: empty = 1 everywhere, "
                                              "identity = a hump over the face bands (sigma 0.12 to 0.5), subject = "
                                              "a plateau over the face's and the body's bands alike (sigma 0.18 to "
-                                             "0.82, for keel_fb / keel3_fb), or one number per band, comma-separated.")
+                                             "0.82, for keel5_fb / keel3_fb), or one number per band, comma-separated.")
                                 w["keel_consensus"] = ui.number("Consensus gate", value=d.keel_consensus, min=0, max=1,
                                                                 step=0.1, format="%.2f").classes("w-32") \
                                     .tooltip("Scales each weight's update by how many of the step's gradients agree on "
@@ -23812,6 +24095,14 @@ def build_page(local: bool = True):
                                              "micro-batch. magnitude: votes weighted by gradient size, so a photo "
                                              "that says little about a weight barely votes (it stores 4 bytes per "
                                              "weight for the step against sign's 1).")
+                                w["keel_history"] = ui.number("History gate", value=d.keel_history, min=0, max=1,
+                                                              step=0.1, format="%.2f").classes("w-32") \
+                                    .tooltip("The consensus gate's question over the last 64 steps, so it works at "
+                                             "gradient accumulation 1: a weight whose updates kept one direction takes "
+                                             "its full step, one that keeps flipping from photo to photo a smaller "
+                                             "one. 0 = off (the default). Not measured on a real model yet: race it.")
+                                w["keel_history"].bind_visibility_from(w["optimizer"], "value",
+                                                                       lambda x: x in KEEL_ON_A5)
                                 w["keel_lookahead"] = ui.switch("Lookahead", value=d.keel_lookahead) \
                                     .tooltip("The weights that scored a new best likeness become an anchor; after the "
                                              "grace probes without a gain the weights are pulled part of the way "
@@ -23853,7 +24144,18 @@ def build_page(local: bool = True):
                                              "best file and the held-out steering rule read the mean over four "
                                              "levels, and their scores are not comparable with runs on three. "
                                              "Turn on Pull lowers Max lr to keep the rate from climbing back after "
-                                             "a pull.")
+                                             "a pull. Not with Step up resolution at each pull. With Resolution "
+                                             "step-up it needs Step up on the held-out photos.")
+                                w["keel_lookahead_holdout_band"] = ui.number(
+                                    "Held-out gain to count (points)", value=d.keel_lookahead_holdout_band, min=0,
+                                    max=10, step=0.1, format="%.2f").classes("w-32") \
+                                    .tooltip("With Use held-out photos: how far the held-out subject score (in "
+                                             "percent points) must rise to count as a gain, and to count as still "
+                                             "rising. 0.5 is the default; 0 pulls back only when the score did not "
+                                             "rise at all. Stop after N sweeps without a better score and the "
+                                             "held-out best file keep their own 0.5.")
+                                w["keel_lookahead_holdout_band"].bind_visibility_from(w["keel_lookahead_holdout"],
+                                                                                      "value")
                                 w["keel_lookahead_switch1"] = ui.select(
                                     {"": "none", **{k: k for k in KEEL_SWITCH_SAMPLINGS}},
                                     value=d.keel_lookahead_switch1, label="After 1st pull: timesteps") \
@@ -23909,12 +24211,30 @@ def build_page(local: bool = True):
                                              "step it began (0 = no limit). At the maximum it switches to the "
                                              "2nd switch's type even while the score improves (pulling back "
                                              "first, as a pull does). Needs the 2nd switch.")
+                                w["keel_lookahead_step_up"] = ui.switch("Step up resolution at each pull",
+                                                                        value=d.keel_lookahead_step_up) \
+                                    .tooltip("Each lookahead pull also moves training to the next resolution of "
+                                             "Resolution step-up, together with that pull's timestep switch if it "
+                                             "has one; at the highest resolution a pull changes nothing more. The "
+                                             "pulls then decide the step-ups: the step-up's own count (probes "
+                                             "without improvement before the next resolution) is not used, unless "
+                                             "the lookahead has no probes to follow. Its stop at the highest "
+                                             "resolution still applies. Needs Lookahead and Resolution step-up "
+                                             "(so not with Use held-out photos). A resume keeps the resolution.")
+
+                                def show_step_up_at_pull(_=None):  # (shown with Lookahead and Resolution step-up)
+                                    w["keel_lookahead_step_up"].set_visibility(bool(w["keel_lookahead"].value
+                                                                                    and w["resolution_step_up"].value))
+
+                                w["keel_lookahead"].on_value_change(show_step_up_at_pull)
+                                w["resolution_step_up"].on_value_change(show_step_up_at_pull)
+                                show_step_up_at_pull()
                                 w["keel_face_gain"] = ui.number("Face gain", value=d.keel_face_gain, min=0, max=4,
                                                                 step=0.25, format="%.2f").classes("w-32") \
                                     .tooltip("Scales each LoRA pair's step by how much of its gradient comes from the "
                                              "face's tokens, so the weights serving the face move more and the "
                                              "background's less. Needs region maps with faces. 0 = off; try 0.5. "
-                                             "keel_fb and keel3_fb measure the body's tokens too (Body weight).")
+                                             "keel5_fb and keel3_fb measure the body's tokens too (Body weight).")
                                 w["keel_face_gain_max"] = ui.number("Face gain limit", value=d.keel_face_gain_max,
                                                                     min=1, max=10, step=0.5, format="%.1f") \
                                     .classes("w-32").tooltip("The gain stays within [1 / limit, limit].")
@@ -23926,7 +24246,7 @@ def build_page(local: bool = True):
                             with fields().bind_visibility_from(w["optimizer"], "value", lambda x: x in KEEL_FB):
                                 w["keel_body_weight"] = ui.number("Body weight", value=d.keel_body_weight, min=0, max=4,
                                                                   step=0.25, format="%.2f").classes("w-32") \
-                                    .tooltip("keel_fb and keel3_fb: the body tokens' weight against the face's in the token "
+                                    .tooltip("keel5_fb and keel3_fb: the body tokens' weight against the face's in the token "
                                              "gain. 1 = equal (the default); 0 = face only. Needs Face gain above 0; "
                                              "without it the _fb names differ from their plain versions by the "
                                              "consensus vote alone. Set the probes' face and body weights equal too.")
@@ -24011,6 +24331,33 @@ def build_page(local: bool = True):
                                         "dataset covers the whole curve evenly instead of by luck. The curve's shape "
                                         "stays the same. 2 and more; 10 to 20 is a usual start (musubi-tuner's "
                                         "num_timestep_buckets). Not with the reference sampler.")
+                                w["high_noise_downscale"] = ui.number("Smaller latents on high-noise steps (0 = off)",
+                                                                      value=d.high_noise_downscale, min=0,
+                                                                      max=0.95, step=0.025) \
+                                    .classes("w-72").tooltip(
+                                        "Experimental (arXiv 2608.04448). A batch whose sigmas are all above the "
+                                        "high-noise sigma trains on a second cached latent of each picture, its "
+                                        "bucket's edges times this (0.5 to 0.95), after the first share of the "
+                                        "steps. The paper's 0.875 (1024 to 896) at sigma above 0.5 from 25% of the "
+                                        "steps cut training time by 14.6% with the LoRA close to a full-size run, "
+                                        "measured on Anima LoRAs only. Costs a second latent cache per picture "
+                                        "(more caching time and disk). Batches using face/identity losses, id/body "
+                                        "alignment, attention localization, background_kept, element boost, LoRA "
+                                        "Isolation, edit references, clips or sound train full size. Untested on a "
+                                        "GPU so far.")
+                            with fields().bind_visibility_from(w["high_noise_downscale"], "value",
+                                                               lambda x: bool(x)):
+                                w["high_noise_sigma"] = ui.number("High-noise sigma", value=d.high_noise_sigma,
+                                                                  min=0.05, max=0.95, step=0.05) \
+                                    .classes("w-40").tooltip(
+                                        "A batch trains on the smaller latents only when every sigma in it is above "
+                                        "this (0.05 to 0.95). The paper used 0.5.")
+                                w["high_noise_from"] = ui.number("Full-size share of steps", value=d.high_noise_from,
+                                                                 min=0, max=0.9, step=0.05) \
+                                    .classes("w-48").tooltip(
+                                        "The share of the run's steps (0 to 0.9) trained at full size first, before "
+                                        "the smaller latents start. The paper's late schedule, 0.25, kept the LoRA "
+                                        "closest to a full-size run.")
                             with fields():
                                 w["clean_share"] = ui.input("Clean-end share (%, by epoch)", value=d.clean_share,
                                                             placeholder="empty = the sampler's own") \
@@ -24047,7 +24394,8 @@ def build_page(local: bool = True):
                                     for key, value in H3_LIKENESS_RECIPE.items():
                                         w[key].set_value(list(value) if isinstance(value, list) else value)
                                     ui.notify("Fizgig's MiniMax-H3-Image Likeness optimization: the clean-end "
-                                              "schedule, Automagic 4 at 2.5e-4 (also its ceiling) and 0.25 MP. Fizgig "
+                                              "schedule, Automagic 5 at 2.5e-4 (also its ceiling; Fizgig's recipe "
+                                              "has Automagic 4, which RulZ AI Trainer no longer has) and 0.25 MP. Fizgig "
                                               "trains 30 epochs (a run peaked around 15): set the steps to fit",
                                               type="info")
 
@@ -24055,9 +24403,10 @@ def build_page(local: bool = True):
                                     .props("flat dense").tooltip(
                                         "Fizgig's MiniMax-H3-Image Likeness optimization (9.7.0): 16.67, 75, 33.33, "
                                         "75, 50, 75% of the steps at the model's last noise level for epochs 1 to 6, "
-                                        "75% after; with it Automagic 4 at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
+                                        "75% after; with it Automagic at 2.5e-4 with its ceiling at 2.5e-4, 0.25 MP "
                                         "and the reference timesteps. Fizgig reports its best likeness with it on "
-                                        "three people's sets; not measured here yet") \
+                                        "three people's sets, with Automagic 4, which RulZ AI Trainer no longer has: "
+                                        "this sets Automagic 5, its successor. Not measured here yet") \
                                     .bind_visibility_from(model_view, "state", lambda m: m.family == "minimax_h3_image")
                                 clean_hint = hint("")
 
@@ -24103,9 +24452,11 @@ def build_page(local: bool = True):
                                 "checkpoint marked, examples of the dataset and the training maps; and a longer PDF with "
                                 "every probe step, every changed setting, captions and the log's warnings. Takes about "
                                 "half a minute at the end. Previous Runs makes the same for an earlier run.")
-                            w["save_every"] = ui.number("Save every N steps", value=d.save_every, precision=0) \
+                            w["save_every"] = ui.number("Save every N", value=d.save_every, precision=0) \
                                 .classes("w-44") \
-                                .tooltip("Saves a checkpoint every this many steps. 0 saves the final file only.")
+                                .tooltip("Saves a checkpoint every this many steps or epochs (the choice beside it). 0 "
+                                         "saves the final file only.")
+                            w["save_every_unit"] = unit_select(d.save_every_unit, "Save every")
                             w["keep_checkpoints"] = ui.number("Checkpoints to keep (0 = all)",
                                                               value=d.keep_checkpoints, min=0, precision=0) \
                                 .classes("w-56").tooltip(
@@ -24115,11 +24466,13 @@ def build_page(local: bool = True):
                             w["lora_save_dtype"] = ui.select(["bf16", "fp16", "fp32"], value=d.lora_save_dtype,
                                                              label="Save LoRA as").classes("w-36") \
                                 .tooltip("The number format of the saved LoRA files.")
-                            w["sample_every"] = ui.number("Sample every N steps (0 = off)", value=d.sample_every,
-                                                          precision=0).classes("w-60") \
-                                .tooltip("Renders the sample prompts every this many steps. 0 renders none during "
+                            w["sample_every"] = ui.number("Sample every N (0 = off)", value=d.sample_every,
+                                                          precision=0).classes("w-52") \
+                                .tooltip("Renders the sample prompts every this many steps or epochs (the choice beside "
+                                         "it). 0 renders none during "
                                          "the run; with sample prompts set, the final samples are still made at the "
                                          "end.")
+                            w["sample_every_unit"] = unit_select(d.sample_every_unit, "Sample every")
                             w["lora_ema"] = ui.number("Weight average decay (0 = off)", value=d.lora_ema, min=0,
                                                       max=0.999, step=0.005, format="%.3f").classes("w-56") \
                                 .tooltip("Checkpoints, samples and likeness probes use a running average of the LoRA "
@@ -24139,7 +24492,8 @@ def build_page(local: bool = True):
                         f.rules.sync_prodigyplus()
                         w["sample_prompts"] = ui.textarea("Sample prompts (one per line; empty = no samples)") \
                             .classes("w-full")
-                        hint("End a line with --seed 77 to render that prompt on seed 77 every time")
+                        hint("End a line with --seed 77 to render that prompt on seed 77 every time; {trigger} is filled in with "
+                             "the run's trigger word")
                         w["sample_start_images"] = ui.textarea(
                             "Sample start pictures (one path per line, matching sample prompts)").classes("w-full") \
                             .tooltip("Wan 2.2 I2V-A14B: the start picture for each sample prompt, by line; empty uses "
@@ -24834,7 +25188,7 @@ def build_page(local: bool = True):
                                 "being learned far ahead of the others'. The only per-picture rule for the person "
                                 "themselves.")
                         with fields():
-                            w["region_sweep_every"] = ui.number("Region sweep every N epochs (0 = off)",
+                            w["region_sweep_every"] = ui.number("Region sweep every N (0 = off)",
                                                                 value=d.region_sweep_every, min=0, precision=0) \
                                 .classes("w-72").tooltip(
                                 "Experimental. Runs the model again on the training pictures at three fixed noise "
@@ -24843,6 +25197,7 @@ def build_page(local: bool = True):
                                 "picture per sweep, so sweeping every picture every epoch about doubles the "
                                 "training time; the first sweep always takes all of them. In a race the sweeps "
                                 "only report. Not with the resolution step-up.")
+                            w["region_sweep_every_unit"] = unit_select(d.region_sweep_every_unit, "Region sweep every N")
                             w["region_sweep_pictures"] = ui.number("Pictures per sweep (0 = all, -1 = held-out only)",
                                                                    value=d.region_sweep_pictures, min=-1,
                                                                    precision=0).classes("w-80").tooltip(
@@ -24858,6 +25213,13 @@ def build_page(local: bool = True):
                                 "The gap to the training pictures is memorising. Needs at least 10 photos, at most a "
                                 "fifth held out. A held-out photo that nearly matches a training photo is not "
                                 "unseen. Sweeps every epoch unless set otherwise.")
+                            w["holdout_percent"] = ui.number(
+                                "Or hold out N% of photos (0 = off; at least 10, at most a fifth)",
+                                value=d.holdout_percent, min=0, max=20, step=1).classes("w-56").tooltip(
+                                "Experimental. Holds out a share of the photos instead of a fixed number: N% of the "
+                                "set's photos, but at least 10 and never more than a fifth of the set (a set under "
+                                "50 photos holds out a fifth). 0 is off. Cannot be set together with Hold out N "
+                                "photos. Everything else is as for Hold out N photos.")
                             w["holdout_track_best"] = ui.switch("Keep the held-out best", value=d.holdout_track_best) \
                                 .tooltip("Saves <job>_holdout_best.safetensors whenever the held-out photos' subject "
                                          "score (face, hair and skin together) reaches a new best.")
@@ -24920,9 +25282,12 @@ def build_page(local: bool = True):
                             w["training_maps_images"] = ui.number("Pictures", value=d.training_maps_images, min=1,
                                                                   max=12, precision=0).classes("w-28") \
                                 .bind_visibility_from(w["training_maps"], "value")
-                            w["training_maps_every"] = ui.number("Every N steps (0 = each epoch)",
+                            w["training_maps_every"] = ui.number("Every N (0 = each epoch)",
                                                                  value=d.training_maps_every, min=0,
                                                                  precision=0).classes("w-56") \
+                                .bind_visibility_from(w["training_maps"], "value")
+                            w["training_maps_every_unit"] = unit_select(d.training_maps_every_unit,
+                                                                        "the training maps' Every N") \
                                 .bind_visibility_from(w["training_maps"], "value")
                             w["training_maps_trigger_off"] = ui.switch("Trigger-off pass",
                                                                        value=d.training_maps_trigger_off) \
@@ -25034,8 +25399,9 @@ def build_page(local: bool = True):
                              "/ timesteps toward whichever of face or body is lagging. Works with any optimizer. Needs "
                              "face/body references (Identity similarity).")
                         with fields():
-                            w["probe_every"] = ui.number("Probe every N steps (0 = off)", value=d.probe_every,
-                                                         precision=0).classes("w-60")                                 .tooltip("Also probed once at the last step, so the final LoRA has its own score")
+                            w["probe_every"] = ui.number("Probe every N (0 = off)", value=d.probe_every,
+                                                         precision=0).classes("w-52")                                 .tooltip("Also probed once at the last step, so the final LoRA has its own score")
+                            w["probe_every_unit"] = unit_select(d.probe_every_unit, "Probe every")
                             w["probe_at_start"] = ui.switch("Probe at step 0 (baseline)", value=d.probe_at_start)
                             w["probe_async"] = ui.switch("Render probes on the second GPU", value=d.probe_async) \
                                 .tooltip("A copy of the model on the other GPU renders each probe while training goes "
@@ -25900,6 +26266,7 @@ def build_page(local: bool = True):
                     tiles = {key: stat_tile(label) for key, label in (
                         ("state", "Status"), ("stage", "Stage"), ("step", "Step"), ("loss", "Loss"),
                         ("lr", "Learning rate"), ("eta", "Time left"))}
+                    tiles["lr"][1].style("white-space: pre-line")
                 job_bar = ui.linear_progress(value=0, show_value=False, size="6px").classes("w-full") \
                     .props("rounded")
                 error_box = ui.label("").classes("rz-banner error")
@@ -26232,6 +26599,16 @@ def build_page(local: bool = True):
                         ["raw", "smoothed"])).classes("w-full h-48")
                     charts.append(grad_chart)
                 grad_card.visible = False
+                with section("Learning rate", "The rate the optimizer adapts, read every 20 steps", "insights") \
+                        as lr_card:
+                    lr_hint = hint("")
+                    lr_chart = RzChart(chart_options(
+                        _axis("step", min="dataMin"),
+                        [_axis("learning rate", scale=True, axisLabel={
+                            "color": "#A1A1AA", "hideOverlap": True, ":formatter": SCI_AXIS_LABEL})],
+                        [], [])).classes("w-full h-48")
+                    charts.append(lr_chart)
+                lr_card.visible = False
                 with section("Per-image loss watch", "Verdict per training image", "rule") as lw_exp:
                     lw_label = hint("")
                     lw_table = ui.table(columns=[
@@ -26462,7 +26839,7 @@ def build_page(local: bool = True):
                 for name, members, empty in (
                         ("overview", (queue_exp, near_dup_label, race_exp, probe_exp, loss_exp), ""),
                         ("images", (probe_img_exp, sample_exp), ""),
-                        ("details", (race_held_exp, face_exp, grad_card, lw_exp, rw_exp),
+                        ("details", (race_held_exp, face_exp, lr_card, grad_card, lw_exp, rw_exp),
                          "Nothing here for this run yet. This view fills in with what the run has switched on: the "
                          "samples' identity similarity, the gradient norm, the per-image loss watch and the region "
                          "watch."),
@@ -26759,6 +27136,25 @@ def build_page(local: bool = True):
                     parts.append(f"{bad} not finite")
                 grad_label.text = " · ".join(parts)
 
+            def update_lr_chart(st: dict) -> None:
+                """The adapted learning rate over the run, one line per separate rate (a race: the configuration that
+                trains now, by its own steps)."""
+                lines = lr_pool_series(st)
+                lr_card.visible = bool(lines)
+                if not lines:
+                    return
+                clock = pick_clock(st) if x_mode.value == "time" else None
+                colors = ("#FF3B30", "#F4F4F5", "#F59E0B", "#A1A1AA")
+                lr_chart.options["series"] = [
+                    _line(sr["name"], colors[i % 4], lineStyle={"width": 2, "type": "dashed" if i >= 4 else "solid"})
+                    | {"data": trainclock.remap(sr["data"], clock) if x_mode.value == "time" else sr["data"]}
+                    for i, sr in enumerate(lines)]
+                lr_chart.options["legend"]["data"] = [sr["name"] for sr in lines] if len(lines) > 1 else []
+                lr_chart.update()
+                lr_hint.text = (
+                    "Each line is one of the rates the optimizer adapts on its own; the Learning rate tile shows their "
+                    "average, weighted by size." if len(lines) > 1 else "The rate the optimizer adapts on its own.")
+
             def view_notes():
                 """A view whose sections are all hidden says so instead of showing an empty page."""
                 for _, members, note in view_boxes.values():
@@ -26796,7 +27192,7 @@ def build_page(local: bool = True):
                 mode = x_mode.value
                 clk = pick_clock(st) if mode == "time" else None
                 time_left.clear()
-                for chart in (probe_chart, loss_chart, grad_chart, face_chart, rs_gap_chart, race_held_chart,
+                for chart in (probe_chart, loss_chart, grad_chart, lr_chart, face_chart, rs_gap_chart, race_held_chart,
                               *(c for _, c in rs_region.values())):
                     apply_x_mode(chart, mode)
 
@@ -26823,7 +27219,8 @@ def build_page(local: bool = True):
                 show("step", f"{step:,}", f"of {total:,} · {step / total * 100:.0f}% done" if total else "")
                 if loss is not None:
                     show("loss", f"{loss:.4f}", f"average {st.get('avg_loss') or 0:.4f}")
-                show("lr", f"{st['lr']:.2e}" if st.get("lr") is not None else "-", working_rate_text(st))
+                show("lr", f"{st['lr']:.2e}" if st.get("lr") is not None else "-",
+                     working_rate_text(st).replace(" \u00b7 ", "\n"))  # (two rates: a line each)
                 show("eta", eta_text(eta) if running else "-")
                 error_box.text = f"Error: {st['error']}" if st.get("error") else ""
                 error_box.visible = bool(st.get("error"))
@@ -26850,6 +27247,7 @@ def build_page(local: bool = True):
                     job_bar.props(remove="indeterminate")
                     job_bar.value = (step / total) if total else 0
                 job_bar.props(f"color={'primary' if running else 'warning' if st.get('error') else 'positive' if st.get('done') else 'grey-6'}")
+                update_lr_chart(st)
                 losses = st.get("losses") or []
                 if losses:
                     race_own = mode == "time" and st.get("clock_racers") and isinstance(st.get("race_step"), int)
@@ -27722,7 +28120,9 @@ without re-encoding whatever it is combined with. A config file lists them as `d
 selected area with its aspect ratio kept and latents are cached per resolution. Several values are mixed in every
 epoch, or, with *Resolution step-up* (next to the resolutions), trained lowest first: when the probe likeness score
 stops improving for *N probes* the next resolution starts, and at the highest resolution *N probes* without
-improvement end training (two separate counts, default 1 each). Step-up needs probes (face/body references).
+improvement end training (two separate counts, default 1 each). Step-up needs probes (face/body references). With
+*Step up on the held-out photos* the held-out photos' subject score decides both instead, the two counts count sweeps,
+and the sweeps read at the highest resolution for the whole run (it needs *Hold out N photos*).
 
 ## Training states
 *Save training state* (LoRA, Advanced; on by default) also writes `state_XXXXXX/` folders (LoRA in fp32 + optimizer +
@@ -27785,16 +28185,16 @@ never during the training step. Set *Sample steps* to match it.
 `adamw8bit` is the Train tab and Wizard starting choice (AdamW with 8-bit state; the Wizard's Style goal picks `came` on
 the models listed under Style and object goals); a config with no optimizer uses
 `adamw`, which keeps full-precision state, and `adafactor` uses a smaller
-one (the fine-tune choice). `automagic3` and `automagic4` tune the learning rate themselves from the weights' update
-directions (the rate you set is the start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic
-lr groups* `by_type` gives the text-side, attention, feed-forward and other layers their own rate). Automagic 4 also
-takes a smaller step for the most sensitive weights (*Sensitivity quantile*) and its rate holds on a noisy loss
-instead of drifting up: ai-toolkit's v4 raised the rate 1.6% a step on gradient noise (doubling every 44 to 100
-steps) until the LoRA turned to noise, which this port fixes (*Vote* graded, *Max lr change* 5% a step). On a real
-Krea 2 LoRA upstream's rate ran from 1e-4 into the 1e-3 ceiling by step 100 and stayed there; this port's peaked at
-6e-4 and eased back to 3e-4 by step 160. On a rank-16 LoRA its step is as fast as adamw8bit's (about 3x slower at
-rank 64, 6x on a full fine-tune; Automagic 3's is about 10x slower than Automagic 4's) and its state is 1 byte per weight at the default *Polarity history* 8; which optimizer reaches likeness first is not
-measured yet, so race them.
+one (the fine-tune choice). `automagic3` and `automagic5` tune the learning rate themselves (the rate you set is the
+start; schedule, warm-up, LoRA+ and the per-image rate do not apply; *Automagic lr groups* `by_type` gives the
+text-side, attention, feed-forward and other layers their own rate). Automagic 3 votes on its weights' recent update
+signs (*Polarity history*, *Clip threshold*). `automagic5` is ostris's version 5 (ai-toolkit, December 2026, marked
+experimental there): Adafactor's step with each matrix's dominant gradient direction rotated out of the way first, so
+one strong direction cannot swamp the per-element scaling, and every tensor's step normalised to the same size. Its
+rate is one per pool of layers (the vectors, then the matrices in early, middle and late chunks of depth), nudged
+every step by how well the raw gradient agrees with each weight's recent moves; it keeps 1 byte per weight. It
+replaces Automagic 4, which ostris took out of ai-toolkit as not working right: a config naming `automagic4` loads as
+`automagic5`. Neither has run on a real model in RulZ AI Trainer yet; race them.
 
 `muon` steps each weight matrix as a whole: its momentum is replaced by the nearest orthogonal matrix, so every
 direction of the update gets about the same step and fine detail does not wait behind the broad shapes. Its step size
@@ -27805,11 +28205,11 @@ state per weight. With *lora_targets* `embed`, `modulation` or `text_in` it warn
 those layers on AdamW. `normuon` (experimental, never run in a real training here) is Muon with each row's step
 evened out by a running mean of its size (NorMuon, OneTrainer's default Muon): race it before relying on it.
 
-`keel` is Automagic 4 for character LoRAs (`docs/keel-optimizer.md`), with every Automagic 4 setting and two of
-its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
+`keel5` is Keel on Automagic 5, for character LoRAs (`docs/keel-optimizer.md`), with Automagic 5's step and rate and
+these settings of its own: the *Gauge preconditioner* scales each LoRA pair's gradient by the other factor's r x r Gram (Riemannian
 preconditioned LoRA), so the update does not depend on how the delta is split between `lora_down` and `lora_up`
 and neither factor takes it all (*Gauge eps* is its floor); the *Cautious mask* drops a preconditioned gradient
-element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there Keel is Automagic 4. *Paired
+element that points against the raw gradient. LoKr, OFT and BOFT have no pairs, so there the step is the base's. *Paired
 sigma* gives all of a step's micro-batches one noise level, and the *Noise bands* keep, per weight tensor, the
 gradient power seen in each band of the noise level, so a step's gradient enters at the tensor's overall scale
 whatever its band and the quiet bands (where the face forms) take steps as large as the loud ones; *Band weights*
@@ -27822,26 +28222,32 @@ each LoRA pair's step by how much of its gradient comes from the face's tokens, 
 weights that serve the face move more and the background's less; it needs region maps with faces. *Consensus vote*
 picks how the step's gradients vote: by sign (one vote each) or by magnitude (each weighted by its size, so a photo
 that says little about a weight barely votes). Whether Keel beats adamw8bit on the likeness probes is not measured
-yet: race them. Tested so far (`docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
+yet: race them. Tested so far on the first Keel (on Automagic 4, removed in 4.159.0: a config naming `keel` loads as
+`keel5`; `docs/keel-test-results.md`, one small body-only set, 8 seeds): one rate for every layer
 beat *by_type* by 4.4 body points, *Max lr* at 1e-3, 5e-4 and 3e-4 tied at 1000 steps, and every run was still rising
 at the end. Use one rate and plan on more than 1000 steps.
 
-`keel_fb` (and `keel3_fb`) is Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face: the
+`keel5_fb` (and `keel3_fb`) is Keel for the face and the body alike, for a LoRA that should hold the build as firmly as the face: the
 token gain measures the body's tokens too (the person outside the face box, from the person masks; *Body weight*
 sets their weight against the face's, each region against its own median pair) and the consensus gate votes by
 magnitude, since under the sign vote a face crop's tiny, random-signed gradient for a body-serving weight counts as
 a full vote against it; `subject` *Band weights* are its plateau over the face's and the body's noise levels. The gain
-is off by default in both, so with the defaults `keel_fb` differs from `keel` by the vote alone: set *Face gain* (0.5
+is off by default in both, so with the defaults `keel5_fb` differs from `keel5` by the vote alone: set *Face gain* (0.5
 or 1) to bring the body share in. Set the probes' face and body weights (`face_weight`, `body_weight`, 0.7 / 0.3 by
 default) equal with it, since the lookahead and the best / stop decisions follow their combined score. Race it against
-`keel`, with gradient accumulation of 2 or more: not measured yet.
+`keel5`, with gradient accumulation of 2 or more: not measured yet.
 
-`keel3` and `keel3_fb` are `keel` and `keel_fb` on Automagic 3's learning-rate controller instead of Automagic 4's: the
-gauge preconditioner, cautious mask, noise bands, consensus gate, lookahead and token gain are the same, but the rate
-follows Automagic 3's extremes-only vote (only unanimous sign windows vote up and perfectly alternating ones down), with
-no cap on the most sensitive weights and no *Vote*, *Sensitivity quantile* or *Max lr change* setting. Automagic 3 is
-the version ostris advises where Automagic 4 is unstable; its step is slower. Never run on a real model: race them
-against `keel` before relying on them.
+`keel3` and `keel3_fb` are the same two on Automagic 3's learning-rate controller instead of Automagic 5's: the
+gauge preconditioner, cautious mask, noise bands, consensus gate, lookahead and token gain are the same, but the step
+and the rate are Automagic 3's (only unanimous sign windows vote the rate up and perfectly alternating ones down).
+Neither family has been raced yet: race `keel5` against `keel3` and `adamw8bit` before relying on them.
+
+*History gate* (`keel5` and `keel5_fb` only, 0 = off, the default) asks the consensus gate's question over the last 64
+steps, so it works at gradient accumulation 1: a weight that keeps moving one way takes its full step, one that flips
+from photo to photo a smaller one. It has not been measured on a real model, and in two small synthetic tests it did not
+help, so race it first. *Separate rates by depth* (Automagic 5, `keel5`, `keel5_fb`, on by default) keeps a rate for
+the early and middle layers and one for the late ones; off, every layer shares one. The Monitor's *Learning rate* tile
+and chart show each rate.
 
 ## Adapters: LoRA, LoKr, OFT, BOFT, LoHa, GLoRA, PSOFT, HRA and DoRA
 The *Adapter* field (Train tab, LoRA section) picks what each layer learns. **LoRA**: a rank-r pair. **LoKr**: a
@@ -28335,10 +28741,12 @@ exists).
 unconditional model, and the negative prompt is not used at CFG 1.
 
 **Training adapter**: on by default since 4.83.0. *auto* downloads Fizgig's
-`fizgig_ideogram_4.6_training_adapter.safetensors` (85 MB) from ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and
-keeps it on at strength 1 while your LoRA trains, off for samples and probes, never in your saved file. Fizgig's test
-(24 photos of one person): close-up likeness at epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture
-instead of going smooth; the two met by epoch 70. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
+`fizgig_ideogram_4.6_training_adapter_v2.safetensors` (rank 4, 21 MB; since 4.154.0, as Fizgig) from
+ShootTheSound/Fizgig-Ideogram-4.6-Training-Adapter and keeps it on at strength 1 while your LoRA trains, off for samples
+and probes, never in your saved file. Fizgig's test of the first version (24 photos of one person): close-up likeness at
+epoch 20 was 81.8 with it and 71.4 without, and skin kept its texture instead of going smooth; the two met by epoch 70.
+Against v1 (rank 16, 85 MB, in the same repo: download it and set it by path), v2 kept more skin texture and followed
+the lighting better, v1 was a little ahead on likeness. Not compared in RulZ AI Trainer yet. A full fine-tune keeps it on too,
 as Fizgig trains it: never in the fine-tune's saved changes or the LoRA extracted from them. To train without one, set *Training adapter* to *none*. ostris' adapter (ai-toolkit trains with it) can be tried
 instead: download `ideogram46_training_adapter_v1.safetensors` from ostris/ideogram_4_training_adapter, set *Training
 adapter* to *file* and pick it.
@@ -28548,8 +28956,8 @@ from 20 GB, else nvfp4). A pair at int8 needs about 15 GB of free system RAM bes
 **Switch experts every** / `expert_switch_every` optimizer steps, default 10, so each expert gets about half the run's
 steps); `high` or `low` trains one expert alone. Noise levels are drawn evenly inside each expert's range (ai-toolkit's
 method): **timestep sampling, shift and the sigma bounds are ignored** (the run logs it). The recommended optimizer
-is `adamw8bit` (ai-toolkit's documented choice). Keel and Automagic 4 are allowed: they keep a separate sensitivity
-reference per expert, and each expert's first step only measures. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
+is `adamw8bit` (ai-toolkit's documented choice). Automagic and Keel are allowed: each expert's adapter is in groups of
+its own, so their adapted rates are kept apart. Their effect on likeness is still unmeasured. Clips are 4k + 1 frames at 16 fps, sizes multiples of 16. For I2V, each clip's first frame is its start picture
 and stills train with themselves as the start picture; **Sample start pictures** (`sample_start_images`) sets a start
 picture per sample prompt (empty uses the first frames of the first 3 training clips or pictures). Suggested starting
 points (not set automatically): rank 32, alpha 32, lr 1e-4, 512 px, samples 832x480 with 33 frames.
@@ -28563,7 +28971,7 @@ one-expert run saves only its file); load each into its own expert model in Comf
 
 Not available for Wan 2.2 A14B: block swap, compile, kept blocks, model split, data parallel, races, remote render,
 async probes, EMA, fine-tune, region weights / watch / steer / sweeps, held-out photos, identity loss and alignment,
-attention localization, training maps, Keel face gain, `keel_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
+attention localization, training maps, Keel face gain, `keel5_fb` / `keel3_fb` / Hull, LoRA Isolation, block audit,
 activation offload, self-training, region and identity features, reward steps, text-embedder training, and (not yet
 for A14B LoRAs) Test LoRAs, Seed soup, Post-hoc EMA and Probe noise check.
 
@@ -28599,7 +29007,7 @@ animated `.webp`, and the **Samples** tab plays the MP4 with sound where present
 
 Not available for LTX-2.5 (32 px latent cells, no attention token layout): region weights / region watch / steer /
 sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and
-`keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training. Image-to-video is not supported.
+`keel5_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training. Image-to-video is not supported.
 
 Licence: **LTX-2.x Community License Agreement** (https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x) — a
 different licence from 2.3's. Free under $10M yearly revenue. When you give a 2.5 LoRA to anyone, you must tell them in
@@ -28635,7 +29043,7 @@ LTX-2 workflows (not yet tested in ComfyUI).
 
 Not available for LTX-2.3 (32 px latent cells, no attention token layout): region weights / region watch / steer /
 sweeps, held-out images, identity loss and alignment, attention localization, training maps, Keel face gain and
-`keel_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training.
+`keel5_fb` / `keel3_fb` / Hull, reward steps, and text-embedder training.
 
 Licence: **LTX-2 Community License Agreement** — free under $10M yearly revenue (companies with $10M or more need a
 paid licence). LoRAs are derivatives and must be shared under the same licence with a full copy and its use
@@ -28912,7 +29320,8 @@ def new_ui_hooks():
                  stop_training=lambda: stop_training(), kill_training=lambda: kill_training(),
                  request_race_drop=lambda d, n: request_race_drop(d, n),
                  request_race_pick=lambda d, n: request_race_pick(d, n),
-                 busy_job_names=lambda: busy_job_names(), queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE,
+                 busy_job_names=lambda: busy_job_names(), dispose_folder=lambda folder: dispose_run_folder(folder),
+                 queue=lambda: QUEUE, after_queue=lambda: AFTER_QUEUE,
                  settings_file=SETTINGS_FILE, notifier=lambda: notifier(), history_blocked=history_blocked,
                  tk_dialog=lambda kind, initial="": tk_dialog(kind, initial), native_dialogs=HAS_DISPLAY,
                  comfy_settings_path=ROOT / ".rulz_settings.json",
@@ -28971,6 +29380,12 @@ def new_ui_hooks():
                  # ---- phase 7: the keys on the new Settings page (Hugging Face token file, the Civitai token through
                  # the classic token box's actions, the vastai CLI's key file); values never leave the stores
                  key_stores=_key_stores())
+
+
+def background_mode(environ=None) -> bool:
+    """RULZ_BACKGROUND is 1, true, yes or on (any case): a coding agent is testing the app, so --open opens no browser."""
+    env = os.environ if environ is None else environ
+    return str(env.get("RULZ_BACKGROUND", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 if __name__ in {"__main__", "__mp_main__"}:
@@ -29040,5 +29455,5 @@ if __name__ in {"__main__", "__mp_main__"}:
     # the runs from before the history existed: the classic Previous Runs page starts this when it is built, so a
     # WebUI used only through the new UI would never import them; once per process, in its own thread (a no-op later)
     start_history_import()
-    ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open, reload=False, dark=True,
+    ui.run(host=a.host, port=port, title="RulZ AI Trainer", show=a.open and not background_mode(), reload=False, dark=True,
            favicon=ASSETS / "icon.png")

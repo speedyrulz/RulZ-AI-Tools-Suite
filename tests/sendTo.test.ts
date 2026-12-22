@@ -10,6 +10,7 @@ import {
   parseSend,
   receivesKind,
   REQUEST_MAX_AGE_MS,
+  sameSend,
   SEND_MAX_BYTES,
   SEND_NAME,
   SEND_PAIRS,
@@ -110,6 +111,22 @@ describe('the rules, more cases', () => {
     for (const at of [1.5, 1e300, NaN]) expect(parseSend({ ...data, at })).toBeNull()
   })
 
+  it('keeps `background` only when it is exactly true', () => {
+    const data = { version: 1, from: 'image-preparer', to: 'training-captioner', kind: 'folder', paths: ['F:\\set'], at: 1 }
+    expect(parseSend({ ...data, background: true })?.background).toBe(true)
+    for (const background of [undefined, false, 'true', 1, null]) {
+      const r = parseSend({ ...data, background })
+      expect(r).not.toBeNull()
+      expect(r).not.toHaveProperty('background')
+    }
+  })
+
+  it('does not count a background send and a normal one of the same thing as one', () => {
+    const r = { from: 'image-preparer', to: 'training-captioner', kind: 'folder' as const, paths: ['F:\\set'], at: 1 }
+    expect(sameSend(r, { ...r, at: 2 })).toBe(true)
+    expect(sameSend(r, { ...r, background: true })).toBe(false)
+  })
+
   it('takes 20000 pictures and not one more', () => {
     const paths = Array.from({ length: 20_001 }, (_, i) => `F:\\cats\\${i}.jpg`)
     const data = { version: 1, from: 'rulz-image-crawler', to: 'image-preparer', kind: 'pictures', at: 1 }
@@ -146,7 +163,7 @@ describe('the question', () => {
     expect(ask({ paths: ['F:\\a.jpg', 'F:\\b.jpg'] }).message).toContain('2 pictures from F:\\ in')
     expect(ask({ from: 'image-organizer', kind: 'folder', paths: ['F:\\cats'] }).message).toBe('RulZ Image Organizer wants to open the folder F:\\cats in RulZ Image Preparer.')
     const lora = ask({ from: 'rulz-trainer', to: 'rulz-studio', kind: 'lora', paths: ['F:\\out\\x.safetensors'], lora: 'krea2/x.safetensors' })
-    expect(lora.message).toBe('RulZ AI Trainer wants to open the LoRA krea2/x.safetensors in RulZ Studio.')
+    expect(lora.message).toBe('RulZ AI Trainer wants to open the LoRA krea2/x.safetensors in RulZ Render.')
     expect(lora.detail).toContain('F:\\out\\x.safetensors')
     expect(lora.buttons).toEqual(['Open', 'Cancel'])
   })
@@ -181,6 +198,8 @@ let autoAnswer: boolean | null
 let problems: OpenAppRequest[]
 let logs: string[]
 let starts: Array<{ id: string; at: number }>
+/** Per start that went through: whether it was a background one (RULZ_BACKGROUND for the app). */
+let startsInBackground: boolean[]
 /** What the launcher started last, per app; `alive`: it still runs. */
 let own: Map<string, { at: number; alive: boolean }>
 let running: boolean | null
@@ -229,12 +248,13 @@ function sendTo(over: Partial<SendToDeps> = {}): SendTo {
       return { ago, alive: !!o?.alive, repeatLeft: ago === null ? 0 : Math.max(0, REPEAT - ago) }
     },
     // As AppManager.launch: a repeat does nothing and reports no error.
-    start: async (id) => {
+    start: async (id, background) => {
       if (startError) throw startError
       const o = own.get(id)
       if (o && passed - o.at < REPEAT) return
       own.set(id, { at: passed, alive: true })
       starts.push({ id, at: passed })
+      startsInBackground.push(background)
     },
     log: (m) => void logs.push(m),
     sortOf: (path) => sorts(path),
@@ -335,6 +355,7 @@ beforeEach(async () => {
   problems = []
   logs = []
   starts = []
+  startsInBackground = []
   own = new Map()
   running = false
   startError = null
@@ -720,6 +741,16 @@ describe('handing over', () => {
     await sent(s)
     await pass(s, 1000)
     expect(starts).toHaveLength(1)
+    expect(startsInBackground).toEqual([false])
+    expect(await takeOne()).not.toHaveProperty('background')
+  })
+
+  it('passes on a send from an app an agent is testing: the hand-over says so, and the app starts in the background', async () => {
+    const s = sendTo()
+    await sent(s, { background: true })
+    await pass(s, 1000)
+    expect(startsInBackground).toEqual([true])
+    expect((await takeOne()).background).toBe(true)
   })
 
   it('gives a running copy 8 seconds, and starts nothing when it takes the file', async () => {

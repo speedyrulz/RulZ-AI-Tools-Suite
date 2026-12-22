@@ -35,7 +35,7 @@ import { buildWire } from '../lib/wire'
 import { isCloudModelId } from '@shared/cloud'
 import { isRemoteModelId } from '@shared/remote'
 import { useApp } from './app'
-import { availableTools, effectiveToolMode, tokensOf, toolBudget, toolRequestFor } from './mcp'
+import { availableTools, chatRoomFor, effectiveToolMode, tokensOf, toolBudget, toolRequestFor } from './mcp'
 import {
   CLONE_STARTER_TOOLS,
   cloneFirstMessage,
@@ -52,10 +52,11 @@ import {
 } from '@shared/re'
 import { withSkillsSection } from '@shared/skills'
 import { modeDefaultsOf, readyInstance, useModels } from './models'
-import { META_TOOLS, resolveTool } from '@shared/tools'
-import { loadToolNames, runLoaderTool } from '@shared/toolSession'
+import { describedTools, META_TOOLS, resolveTool } from '@shared/tools'
+import { runLoaderTool, useToolName } from '@shared/toolSession'
 import { isStaleChatError } from '@shared/batch'
 import { activeBenchRun, useBench } from './bench'
+import { useVoice } from './voice'
 
 export const NEW_CHAT_TITLE = 'New Chat'
 
@@ -229,15 +230,21 @@ function keepFullToolResults(): number | null {
   return s?.compactToolResults ? s.keepFullToolResults : null
 }
 
+/** Tokens of the context the chat itself may take; see chatRoomOf. */
+function roomFor(conv: Conversation, contextLength: number | null): number | undefined {
+  return chatRoomFor(contextLength, conv.sampling.maxTokens, toolOpts(conv))
+}
+
 /** Converts chat history to the wire format, compacting old tool results as the settings say. */
 export function toWire(
   messages: ChatMessage[],
   systemPrompt: string,
   vision: boolean,
   keepFull: number | null = keepFullToolResults(),
-  keepReasoning = false
+  keepReasoning = false,
+  contextTokens?: number
 ): WireMessage[] {
-  return buildWire(messages, systemPrompt, vision, keepFull, keepReasoning)
+  return buildWire(messages, systemPrompt, vision, keepFull, keepReasoning, contextTokens)
 }
 
 /** Where a clone session's write/read file tools may work; undefined for other chats. */
@@ -589,10 +596,17 @@ export const useChat = create<ChatState>((set, get) => {
           stats: e.stats,
           reasoningMs: e.type === 'done' ? (e.reasoningMs ?? m.reasoningMs) : m.reasoningMs,
           error: e.type === 'error' ? e.error : undefined,
-          tokenProbs: mergeTokenProbs(m.content, m.tokenProbs, e.type === 'done' ? e.tokenProbs : undefined)
+          tokenProbs: mergeTokenProbs(m.content, m.tokenProbs, e.type === 'done' ? e.tokenProbs : undefined),
+          // A reply that goes on after tools keeps the sources of its first round.
+          ragSources: (e.type === 'done' ? e.ragSources : undefined) ?? m.ragSources
         }))
         const conv = get().genConversation
         set({ generation: null, genConversation: null })
+        // Voice (0.81.0): a finished reply is read aloud when that setting is on.
+        if (e.type === 'done' && !e.toolCalls?.length && useApp.getState().settings?.voice?.autoRead) {
+          const reply = conv?.messages.find((m) => m.id === gen.messageId)
+          if (reply?.content.trim()) void useVoice.getState().speak(reply.id, reply.content)
+        }
         const note = interject?.requestId === gen.requestId ? interject : null
         interject = null
         if (conv && note) {
@@ -633,16 +647,22 @@ export const useChat = create<ChatState>((set, get) => {
     set({ genConversation: next, current: get().current?.id === next.id ? next : get().current })
   }
 
-  /** Marks tools as loaded and most recently used, then evicts the least recently used over budget. */
-  const loadTools = (names: string[]): string[] => {
+  /**
+   * The tools the chat describes in its load results, when this chat describes loaded tools (every model but an OpenRouter
+   * one, in on-demand mode); null otherwise, where loading puts the tool in the list at the start and may unload another.
+   */
+  const describedInChat = (): ReadonlySet<string> | null => {
+    const gen = get().genConversation
+    if (!gen || isCloudModelId(gen.modelId ?? '')) return null
+    const mode = effectiveToolMode({ re: !!gen.re, files: fileScope(gen), practice: !!gen.re?.practice, skills: !!gen.re?.skills })
+    return mode === 'dynamic' ? describedTools(gen.messages) : null
+  }
+
+  /** Marks a tool the model called as most recently used; one that was never loaded joins the list. Never unloads a listed tool for a described one. */
+  const markToolUsed = (name: string): void => {
     const budget = toolBudget({ re: !!get().genConversation?.re })
-    let evicted: string[] = []
-    setActiveTools((active) => {
-      const r = loadToolNames(active, names, budget, tokensOf)
-      evicted = r.evicted
-      return r.active
-    })
-    return evicted
+    const described = describedInChat()
+    setActiveTools((active) => useToolName(active, name, described, budget, tokensOf))
   }
 
   /** Runs one of the built-in loader tools; these change chat state only, so they need no approval. */
@@ -650,7 +670,8 @@ export const useChat = create<ChatState>((set, get) => {
     const gen = get().genConversation
     const tools = availableTools({ clone: !!fileScope(gen), practice: !!gen?.re?.practice, skills: !!gen?.re?.skills })
     const active = gen?.activeTools ?? []
-    const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf)
+    const described = describedInChat()
+    const r = runLoaderTool(call, tools, active, toolBudget({ re: !!gen?.re }), tokensOf, described ? { described } : undefined)
     if (r.active !== active) setActiveTools(() => r.active)
     return r.result
   }
@@ -705,7 +726,7 @@ export const useChat = create<ChatState>((set, get) => {
       }
       const isRe = !!get().genConversation?.re
       // Calling a tool keeps it loaded and marks it recently used.
-      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') loadTools([target.qualifiedName])
+      if (effectiveToolMode({ re: isRe, files: scope, practice: !!get().genConversation?.re?.practice, skills: !!get().genConversation?.re?.skills }) === 'dynamic') markToolUsed(target.qualifiedName)
       const s = useApp.getState().settings
       const gen = get().genConversation
       // A model at OpenRouter gets the same fence as a rental: its text leaves this PC, so tools ask first and REA is private.
@@ -868,7 +889,7 @@ export const useChat = create<ChatState>((set, get) => {
         modelId,
         sessionKey: conv.id,
         resumeKey: `chat:${conv.id}`,
-        messages: toWire(history, conv.systemPrompt, inst.hasVision, undefined, !!conv.re),
+        messages: toWire(history, conv.systemPrompt, inst.hasVision, undefined, !!conv.re, roomFor(conv, inst.contextLength)),
         sampling: conv.sampling,
         adapters: conv.adapters ?? null,
         overflow: settings?.contextOverflow ?? 'truncateMiddle',
@@ -876,7 +897,8 @@ export const useChat = create<ChatState>((set, get) => {
         record: conv.re?.collect ? { conversationId: conv.id } : undefined,
         gateToken: turnHold?.token,
         // One more than the alternatives kept: the token the model picked is usually among them.
-        ...(conv.tokenProbs ? { tokenProbs: TOKEN_ALTS + 1 } : {})
+        ...(conv.tokenProbs ? { tokenProbs: TOKEN_ALTS + 1 } : {}),
+        ...(conv.ragFolders?.length ? { rag: { folderIds: conv.ragFolders } } : {})
       })
     } catch (e) {
       // A refused request (the gate) ends the turn like any failed one.
@@ -1534,7 +1556,7 @@ export const useChat = create<ChatState>((set, get) => {
           requestId,
           modelId,
           resumeKey: `chat:${conv.id}`,
-          messages: [...toWire(conv.messages, conv.systemPrompt, inst.hasVision), { role: 'user', content: HANDOFF_PROMPT }],
+          messages: [...toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, false, roomFor(conv, inst.contextLength)), { role: 'user', content: HANDOFF_PROMPT }],
           sampling: { ...conv.sampling, temperature: Math.min(conv.sampling.temperature, 0.5), maxTokens: null, jsonSchema: '' },
           adapters: conv.adapters ?? null,
           // The chat is near the limit by definition, so always make room rather than refuse.
@@ -1656,7 +1678,7 @@ export const useChat = create<ChatState>((set, get) => {
         const inst = readyInstance(modelId)
         if (!conv || !inst) return set({ tokenCount: null })
         const tools = toolRequestFor(conv.activeTools, toolOpts(conv)) ?? null
-        const wire = toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re)
+        const wire = toWire(conv.messages, conv.systemPrompt, inst.hasVision, undefined, !!conv.re, roomFor(conv, inst.contextLength))
         const n = await invoke('chat:countTokens', inst.modelId, wire, tools).catch(
           () => null
         )

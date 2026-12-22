@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_AUTO_STOP, DEFAULT_OFFER_FILTER, type OfferFilter, type RemoteModelDef, type RemoteOffer, type RentRequest } from '@shared/remote'
+import { DEFAULT_AUTO_STOP, DEFAULT_OFFER_FILTER, NINFER_ARTIFACTS, NINFER_TAG, type OfferFilter, type RemoteModelDef, type RemoteOffer, type RentRequest } from '@shared/remote'
 import type { ProbeResult, RentalOps, Secrets } from '../src/main/remote/contract'
 import { remoteHandlers } from '../src/main/remote/ipc'
 import { RentalManager, type RentalManagerDeps } from '../src/main/remote/rentals'
@@ -830,6 +830,33 @@ describe('attach and setup', () => {
     await expect(h.m.setup(id, 'vast/nope')).rejects.toThrow(/not saved/)
   })
 
+  it('a NInfer model installs the NInfer build, with progress on its own line, and leaves the llama.cpp engine alone', async () => {
+    const Q = NINFER_ARTIFACTS[0]
+    const nmodel: RemoteModelDef = { id: 'vast/q4', name: 'Qwen4', createdAt: 0, engine: 'ninfer', source: { kind: 'hf', repo: Q.repo, bucket: false, revision: 'main', file: Q.file, mmproj: '' } }
+    const h = new Harness({ models: { list: () => [model, nmodel] } })
+    const id = await h.running()
+    const tags: string[] = []
+    let stageDuring = ''
+    h.ops.installEngine = async (_i, tag, onProgress) => {
+      tags.push(tag)
+      onProgress({ stage: 'Downloading NInfer', bytesDone: 1, bytesTotal: 2 })
+      stageDuring = rental(h, id).models.find((m) => m.modelId === 'vast/q4')?.stage ?? ''
+    }
+    await h.m.setup(id, 'vast/q4')
+    await h.m.idle()
+    expect(tags).toEqual([NINFER_TAG])
+    expect(stageDuring).toBe('Downloading NInfer')
+    expect(rental(h, id).engine).toMatchObject({ tag: 'b12407' })
+    expect(rental(h, id).engine.state).not.toBe('working')
+    expect(rental(h, id).models.find((m) => m.modelId === 'vast/q4')?.state).toBe('ready')
+    // Installed already: only the files.
+    h.probeResult = { ...h.probeResult, engines: ['b12407', NINFER_TAG] }
+    tags.length = 0
+    await h.m.setup(id, 'vast/q4')
+    await h.m.idle()
+    expect(tags).toEqual([])
+  })
+
   it('cancels a setup through its AbortController', async () => {
     const h = new Harness()
     const id = await h.running()
@@ -896,7 +923,7 @@ describe('money: only four methods bill', () => {
     const h = new Harness()
     const table = remoteHandlers(h.m)
     expect(Object.keys(table)).toEqual(expect.arrayContaining(['remote:rent', 'remote:start', 'remote:stop', 'remote:destroy']))
-    for (const gone of ['remote:load', 'remote:estimate', 'remote:saveModel', 'remote:deleteModel']) expect(table).not.toHaveProperty(gone)
+    for (const gone of ['remote:load', 'remote:estimate', 'remote:saveModel', 'remote:deleteModel', 'remote:ninferQuality']) expect(table).not.toHaveProperty(gone)
     // The read channels cannot bill.
     for (const ch of ['remote:state', 'remote:refresh', 'remote:instances', 'remote:log'] as const) {
       await (table[ch] as (...a: unknown[]) => unknown)(1)

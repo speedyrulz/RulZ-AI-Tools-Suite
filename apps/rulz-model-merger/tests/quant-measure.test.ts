@@ -1,17 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import { DEFAULT_MEASURE, DEFAULT_VAST, type QuantMeasureRequest } from '@shared/quant'
 import { buildMeasureWorkflow, inspectTemplate } from '../src/main/grid/template'
 import {
-  buildCaptureSizeScript,
-  buildCheckEnvScript,
-  buildDeleteCapturesScript,
-  buildFindFilesScript,
-  buildFindInputFilesScript,
   buildJobJson,
-  buildMeasureScript,
-  buildNodePacksScript,
-  buildSourceCheckScript,
+  effectiveMaxRamGb,
   parseSourceCheck,
   deviceIssues,
   flattenLoaderNames,
@@ -21,11 +13,7 @@ import {
   measureRuns,
   measureWarnings,
   nameClashes,
-  parseCaptureSize,
-  parseCheckEnv,
   parseComputeCaps,
-  parseFoundFiles,
-  parseFoundInputFiles,
   parseMeasureLine,
   parseNodePacks,
   safeModelName,
@@ -37,7 +25,6 @@ import {
 } from '../src/main/quant/measure'
 import { buildVerifyJobJson } from '../src/main/quant/verify'
 
-const s = { ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python', modelsDir: '' }
 const RUN = '/home/jeff/.rulz-model-merger/quant/q-1'
 
 const qwenWorkflow = (): Record<string, unknown> => ({
@@ -121,18 +108,12 @@ describe('workflow files', () => {
     expect(flat['2'].inputs.image).toBe('x.png')
     expect(flat['3'].inputs.image).toBe('2_x.png')
     expect(nodes['3'].inputs.image).toBe('x.png [output]')
-    const find = buildFindInputFilesScript([{ path: "/c/input/it's.png", base: '/c/input' }])
-    expect(find).toContain("'/c/input/it'\\''s.png'")
-    // only a real path inside its own ComfyUI folder counts (a symlink out of ComfyUI/input is not sent)
-    expect(find).toContain('realpath -e -- "$P"')
-    expect(find).toContain('case "$R" in "$RB"/*)')
     // names clash the way mqo's casefold sees them
     const fold = workflowInputFiles({
       '1': { class_type: 'LoadImage', inputs: { image: 'a/Straße.png' } },
       '2': { class_type: 'LoadImage', inputs: { image: 'b/strasse.png' } }
     } as never)
     expect(fold.map((f) => f.name)).toEqual(['Straße.png', '2_strasse.png'])
-    expect(parseFoundInputFiles('RULZ_XFILE|0|/c/input/x.png\n').get(0)).toBe('/c/input/x.png')
   })
   it('lists the loaders of the pruned workflow, not the unused LoRA, and flattens folder names', () => {
     const wf = qwenWorkflow()
@@ -176,18 +157,6 @@ describe('workflow files', () => {
     for (const n of ['../a.safetensors', '/abs/a.safetensors', 'C:\\a.safetensors', 'a/../b', '', 'a//b']) expect(safeModelName(n), n).toBe(false)
     expect(safeModelName('sub\\dir/a.safetensors')).toBe(true)
   })
-
-  it('checks the first existing candidate per file in one script', () => {
-    const script = buildFindFilesScript('/m/', [['text_encoders/a.safetensors', "clip/it's.safetensors"], ['vae/v.safetensors']])
-    expect(script).toContain("for P in '/m/text_encoders/a.safetensors' '/m/clip/it'\\''s.safetensors'; do")
-    expect(script).toContain('RULZ_XFILE|1|$P')
-    expect(parseFoundFiles('RULZ_XFILE|0|/m/clip/a.safetensors\r\nnoise\nRULZ_XFILE|1|/m/vae/v.safetensors\n')).toEqual(
-      new Map([
-        [0, '/m/clip/a.safetensors'],
-        [1, '/m/vae/v.safetensors']
-      ])
-    )
-  })
 })
 
 describe('job.json', () => {
@@ -221,8 +190,37 @@ describe('job.json', () => {
       output: { dir: RUN },
       local: { comfy_root: '/home/jeff/ComfyUI', load_custom_nodes: true, cuda_device: 1, max_ram_gb: 40, min_free_ram_gb: 8 }
     })
+    // Old: { comfy_root, load_custom_nodes } only (the default memory cap of 48 GiB went to systemd-run, not job.json).
+    // Now the cap is the engine guard's limit: the smaller of Max RAM and the cap.
     const cpu = buildJobJson(req({ device: { kind: 'cpu' } }), { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }, false) as { local: Record<string, unknown> }
-    expect(cpu.local).toEqual({ comfy_root: '/c', load_custom_nodes: false })
+    expect(cpu.local).toEqual({ comfy_root: '/c', load_custom_nodes: false, max_ram_gb: 48 })
+    const none = buildJobJson(req({ device: { kind: 'cpu' }, memCapGb: null }), { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }, false) as { local: Record<string, unknown> }
+    expect(none.local).toEqual({ comfy_root: '/c', load_custom_nodes: false })
+    const smaller = buildJobJson(req({ maxRamGb: 64, memCapGb: 30 }), { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }, false) as { local: Record<string, unknown> }
+    expect(smaller.local.max_ram_gb).toBe(30)
+    // A rental has no local block at all: the cap is not sent to a rented machine.
+    expect(buildJobJson(req({ target: 'vast', vast: { ...DEFAULT_VAST } }), { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }, false)).not.toHaveProperty('local')
+  })
+
+  it('a memory cap only lowers the engine guard limit; Max RAM is sent as set', () => {
+    const GiB = 1024 ** 3
+    // mqo's max_ram_gb replaces the guard default (70 % of the memory): a cap above that default is not sent.
+    expect(effectiveMaxRamGb({ maxRamGb: null, memCapGb: 48 }, 128 * GiB)).toBe(48)
+    expect(effectiveMaxRamGb({ maxRamGb: null, memCapGb: 48 }, 32 * GiB)).toBeNull()
+    expect(effectiveMaxRamGb({ maxRamGb: null, memCapGb: 16 }, 32 * GiB)).toBe(16)
+    expect(effectiveMaxRamGb({ maxRamGb: null, memCapGb: 22.4 }, 32 * GiB)).toBeNull()
+    // unknown memory: the cap as it is
+    expect(effectiveMaxRamGb({ maxRamGb: null, memCapGb: 48 })).toBe(48)
+    // Max RAM is the user's own limit: the smaller of it and the cap, whatever the memory
+    expect(effectiveMaxRamGb({ maxRamGb: 40, memCapGb: 48 }, 32 * GiB)).toBe(40)
+    expect(effectiveMaxRamGb({ maxRamGb: 40, memCapGb: 30 }, 32 * GiB)).toBe(30)
+    expect(effectiveMaxRamGb({ maxRamGb: 40, memCapGb: null }, 32 * GiB)).toBe(40)
+    expect(effectiveMaxRamGb({ maxRamGb: null, memCapGb: null }, 32 * GiB)).toBeNull()
+    expect(effectiveMaxRamGb({ maxRamGb: 0, memCapGb: -1 }, 32 * GiB)).toBeNull()
+    const parts = { name: 'n', modelPath: '/m/x', modelNode: '1', extraFiles: [], runDir: RUN, comfyRoot: '/c' }
+    const local = (total: number | null): Record<string, unknown> => (buildJobJson(req(), { ...parts, totalRamBytes: total }, false) as { local: Record<string, unknown> }).local
+    expect(local(32 * GiB)).not.toHaveProperty('max_ram_gb')
+    expect(local(128 * GiB).max_ram_gb).toBe(48)
   })
 
   it('adds custom_node_packs only for vast runs when non-empty', () => {
@@ -238,29 +236,11 @@ describe('job.json', () => {
 })
 
 describe('source check', () => {
-  const installDir = "/home/u/dir with space/mqo's"
-  it('buildSourceCheckScript quotes every source, adds --tokens only when asked and holds no token text', () => {
-    const sources = ["hf:o/r/it's.safetensors", 'civitai:123;rm -rf x']
-    const off = buildSourceCheckScript(s, { installDir, sources, tokens: false })
-    expect(off).toContain(`export PYTHONPATH='/home/u/dir with space/mqo'\\''s'`)
-    expect(off).toContain('export PYTHONUNBUFFERED=1')
-    expect(off).toContain(`"$RULZ_COMFY"/'venv/bin/python' -m mqo check-sources 'hf:o/r/it'\\''s.safetensors' 'civitai:123;rm -rf x'`)
-    expect(off).not.toContain('--tokens')
-    expect(off).toContain('RULZ_SOURCE_CHECK_START')
-    expect(off).toContain('RULZ_SOURCE_CHECK_END')
-    expect(off).toContain('exit "$RULZ_RC"')
-    expect(off).not.toMatch(/HF_TOKEN|CIVITAI_TOKEN|VAST_API_KEY/)
-    expect(off).not.toContain('\r')
-    const on = buildSourceCheckScript(s, { installDir, sources, tokens: true })
-    expect(on).toContain(' -m mqo check-sources --tokens ')
-    expect(on).not.toMatch(/HF_TOKEN|CIVITAI_TOKEN|VAST_API_KEY/)
-  })
-
   const entry = (source: string, status = 'ok', detail = '') => ({ source, status, detail })
   const payload = (sources: unknown[], over: Record<string, unknown> = {}) => JSON.stringify({ schema: 'mqo/1', kind: 'source-check', sources, ...over })
 
-  it('parseSourceCheck reads the JSON between the markers among log noise', () => {
-    const out = `warning: something\n{"not": "it"}\nRULZ_SOURCE_CHECK_START\nchecking...\n${payload([entry('hf:a/b/c.safetensors', 'not-found', 'HTTP 404'), entry('civitai:5', 'skipped')])}\n\nRULZ_SOURCE_CHECK_END\n`
+  it('parseSourceCheck reads the JSON that ends the output, after log noise', () => {
+    const out = `warning: something\n{"not": "it"}\nchecking...\n${payload([entry('hf:a/b/c.safetensors', 'not-found', 'HTTP 404'), entry('civitai:5', 'skipped')])}\n\n`
     expect(parseSourceCheck(out)).toEqual([
       { source: 'hf:a/b/c.safetensors', status: 'not-found', detail: 'HTTP 404' },
       { source: 'civitai:5', status: 'skipped', detail: '' }
@@ -269,7 +249,7 @@ describe('source check', () => {
   })
 
   it('parseSourceCheck rejects no JSON, a wrong kind or schema and bad entries', () => {
-    expect(() => parseSourceCheck('RULZ_SOURCE_CHECK_START\nTraceback\nRULZ_SOURCE_CHECK_END\n')).toThrow(/no valid JSON/)
+    expect(() => parseSourceCheck('Traceback\n')).toThrow(/no valid JSON/)
     expect(() => parseSourceCheck(payload([], { kind: 'node-packs' }))).toThrow(/unexpected result/)
     expect(() => parseSourceCheck(payload([], { schema: 'mqo/2' }))).toThrow(/unexpected result/)
     expect(() => parseSourceCheck(payload([entry('x')], { sources: 'nope' }))).toThrow(/unexpected result/)
@@ -281,24 +261,6 @@ describe('source check', () => {
 })
 
 describe('node packs', () => {
-  it('buildNodePacksScript shell-quotes paths and sets CUDA_VISIBLE_DEVICES empty for the command only', () => {
-    const sc = buildNodePacksScript(s, {
-      comfyRoot: "/home/u/it's ComfyUI",
-      workflowPath: "/home/u/.rulz-model-merger/quant/packs-1/it's flow.json",
-      installDir: "/home/u/dir with space/mqo's"
-    })
-    expect(sc).toContain(`RULZ_COMFY='/home/u/it'\\''s ComfyUI'`)
-    expect(sc).toContain(`export PYTHONPATH='/home/u/dir with space/mqo'\\''s'`)
-    expect(sc).not.toContain('export CUDA_VISIBLE_DEVICES')
-    expect(sc).toContain(
-      `CUDA_VISIBLE_DEVICES= "$RULZ_COMFY"/'venv/bin/python' -m mqo node-packs --comfy-root '/home/u/it'\\''s ComfyUI' --workflow '/home/u/.rulz-model-merger/quant/packs-1/it'\\''s flow.json'`
-    )
-    expect(sc).toContain('RULZ_NODE_PACKS_START')
-    expect(sc).toContain('RULZ_NODE_PACKS_END')
-    expect(sc).toContain('exit "$RULZ_RC"')
-    expect(sc).not.toContain('\r')
-  })
-
   it('parseNodePacks parses good JSON among log noise, handles modified, and rejects bad output', () => {
     const payload = {
       schema: 'mqo/1',
@@ -336,10 +298,8 @@ describe('node packs', () => {
       'Importing ComfyUI custom nodes...',
       'Warning: {unclosed brace in log',
       '{"noise": true}',
-      'RULZ_NODE_PACKS_START',
       '[KJNodes] ready {ok}',
       JSON.stringify(payload, null, 2),
-      'RULZ_NODE_PACKS_END',
       ''
     ].join('\n')
     expect(parseNodePacks(noisy)).toEqual({
@@ -349,16 +309,10 @@ describe('node packs', () => {
     })
     // The result must end the output: a print after it, or a cut-off result after an earlier complete object, fails
     // instead of letting an earlier object stand in for it.
-    expect(() => parseNodePacks(noisy.replace('RULZ_NODE_PACKS_END', 'trailing custom node print\nRULZ_NODE_PACKS_END'))).toThrow(/no valid JSON/i)
+    expect(() => parseNodePacks(`${noisy}trailing custom node print\n`)).toThrow(/no valid JSON/i)
     const empty = JSON.stringify({ schema: 'mqo/1', kind: 'node-packs', packs: [], missing: [], builtin: 1 })
     const cut = JSON.stringify(payload, null, 2).slice(0, 120)
-    expect(() => parseNodePacks(`RULZ_NODE_PACKS_START\n${empty}\n${cut}\nRULZ_NODE_PACKS_END\n`)).toThrow(/no valid JSON/i)
-    // Also works without wrapper markers.
-    expect(parseNodePacks(`some log line\n${JSON.stringify(payload)}\n`)).toEqual({
-      packs: expectedPacks,
-      missing: ['MissingClass'],
-      builtin: 17
-    })
+    expect(() => parseNodePacks(`${empty}\n${cut}\n`)).toThrow(/no valid JSON/i)
     expect(formatPackBytes(500)).toBe('500 B')
     expect(formatPackBytes(4567)).toBe('4.5 KB')
     expect(formatPackBytes(5 * 1024 * 1024)).toBe('5.0 MB')
@@ -420,40 +374,6 @@ describe('node packs', () => {
   })
 })
 
-describe('run script', () => {
-  const base = { cwd: RUN, installDir: '/i/abc', args: ['run', 'job.json'] }
-  it('GPU run keeps CUDA_VISIBLE_DEVICES to mqo and uses PCI bus order', () => {
-    const sc = buildMeasureScript(s, { ...base, device: { kind: 'gpu', index: 1 }, memCapGb: null, systemdRun: true })
-    expect(sc).not.toContain('CUDA_VISIBLE_DEVICES')
-    expect(sc).toContain('export CUDA_DEVICE_ORDER=PCI_BUS_ID')
-    expect(sc).toContain('export PYTHONPATH=\'/i/abc\'')
-    expect(sc).toContain('export MQO_COMFY_ROOT="$RULZ_COMFY"')
-    expect(sc.indexOf('RULZ_PID=')).toBeLessThan(sc.indexOf('exec '))
-    expect(sc).toContain(`exec "$RULZ_COMFY"/'venv/bin/python' -m mqo 'run' 'job.json'`)
-    expect(sc).not.toContain('systemd-run')
-    expect(sc).not.toContain('\r')
-  })
-  it('CPU run empties CUDA_VISIBLE_DEVICES; a cap wraps the command in systemd-run only when it works', () => {
-    const cpu = buildMeasureScript(s, { ...base, device: { kind: 'cpu' }, memCapGb: 48, systemdRun: true })
-    expect(cpu).toContain('export CUDA_VISIBLE_DEVICES=\n')
-    expect(cpu).toContain(`exec systemd-run --user --scope -q -p MemoryMax=48G -p MemorySwapMax=0 -- "$RULZ_COMFY"/'venv/bin/python' -m mqo`)
-    expect(buildMeasureScript(s, { ...base, device: { kind: 'cpu' }, memCapGb: 48, systemdRun: false })).not.toContain('systemd-run')
-  })
-  it('check, capture and delete scripts', () => {
-    expect(buildCheckEnvScript(s)).toContain('RULZ_CHK_SYSTEMD')
-    expect(parseCheckEnv('RULZ_CHK_SYSTEMD=1\nRULZ_CHK_LPIPS=0.1.4\n')).toEqual({ systemdRun: true, lpips: '0.1.4' })
-    expect(parseCheckEnv('RULZ_CHK_SYSTEMD=0\nRULZ_CHK_LPIPS=\n')).toEqual({ systemdRun: false, lpips: null })
-    expect(buildCaptureSizeScript(RUN)).toContain(`'${RUN}/calibration'`)
-    expect(parseCaptureSize('RULZ_DU=1234\n')).toBe(1234)
-    const del = buildDeleteCapturesScript(RUN)
-    expect(del).toContain(`'${RUN}/calibration'`)
-    expect(del).not.toMatch(/rm -rf -- "\$D"\/|\*/)
-    // Nothing is deleted when the run folder's physical path is no longer the recorded one (a link in its parents).
-    expect(del).toContain('cd -P -- "$RUN"')
-    expect(del.indexOf('"$REAL" != "$RUN"')).toBeLessThan(del.indexOf('rm -rf'))
-  })
-})
-
 describe('progress and device issues', () => {
   it('parses calibration and measure lines', () => {
     expect(parseMeasureLine('[mqo] calibration run 2/6 seed=1')).toEqual({ stage: 'calibrate', done: 1, total: 6 })
@@ -462,7 +382,7 @@ describe('progress and device issues', () => {
   })
 
   const gpu = (over = {}) => ({ index: 1, name: 'NVIDIA GeForce RTX 5090', busId: 'x', memoryUsedMiB: 1000, memoryTotalMiB: 32000, utilizationPct: 0, temperatureC: 40, ...over })
-  const facts = (over = {}) => ({ gpus: [gpu()], computeCaps: {}, ownServerGpu: null, systemdRun: true, lpips: '0.1', ...over })
+  const facts = (over = {}) => ({ gpus: [gpu()], computeCaps: {}, ownServerGpu: null, systemdRun: false, lpips: '0.1', ...over })
   const codes = (r: QuantMeasureRequest, f = facts()) => deviceIssues(r, f).map((i) => `${i.level}:${i.code}`)
 
   it('a healthy Blackwell card gives no issue', () => {
@@ -474,7 +394,9 @@ describe('progress and device issues', () => {
     const busy = deviceIssues(req(), facts({ gpus: [gpu({ memoryUsedMiB: 30000 })] }))
     expect(busy.map((i) => i.code)).toEqual(['gpu-busy'])
     expect(busy[0].message).toContain('29.3 GiB of 31.3 GiB')
-    expect(codes(req(), facts({ systemdRun: false }))).toEqual(['confirm:no-mem-cap'])
+    // Old: a memory cap without systemd-run asked to confirm 'no-mem-cap'. Now the cap always applies (the engine's
+    // guard), so neither a cap nor no cap raises anything.
+    expect(codes(req(), facts({ systemdRun: false }))).toEqual([])
     expect(codes(req({ memCapGb: null }), facts({ systemdRun: false }))).toEqual([])
     expect(codes(req(), facts({ lpips: null }))).toEqual(['info:lpips-missing'])
     expect(codes(req(), facts({ gpus: [gpu({ name: 'NVIDIA GeForce RTX 4090' })] }))).toEqual(['info:no-nvfp4-speed'])

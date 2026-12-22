@@ -19,6 +19,8 @@ Open it with **Ctrl+5**.
 | **New chats** | The default system prompt, sampling values (temperature, top P, top K, min P, repeat penalty), the [Repetition and variety](LLM-Suite-Chat#repetition-and-variety) samplers and [thinking settings](LLM-Suite-Chat#thinking-mode) for new chats, whether reasoning blocks start expanded, and whether they stay open after the answer starts (**Keep reasoning open after the answer**, since 0.4.0). Existing chats keep their own settings. |
 | **Web tools** | **Let models search the web and read pages** (off by default), the search service (DuckDuckGo, Brave Search with your key, or SearXNG), **Allow addresses on this PC and the local network** and **Test**. See [Web search and fetch](LLM-Suite-MCP-Tools#web-search-and-fetch-0770) (0.77.0+). |
 | **Python tool** | **Let models run Python** (off by default) and the **Time limit** (30 seconds). See [Python](LLM-Suite-MCP-Tools#python-0780) (0.78.0+). |
+| **Document folders** | The embedding model, its GPU layers (0 = CPU), parts per message, their token budget, **Also for OpenRouter chats**, the folders with their index state, and **Try a search**. See [Document folders](LLM-Suite-Chat#document-folders-0800) (0.80.0+). |
+| **Voice** | Downloads of whisper.cpp, a speech model and the read-aloud models, or your own files; language, **Use the GPU** for dictation, read-aloud GPU layers and **Read new replies aloud**. See [Voice](LLM-Suite-Chat#voice-0810) (0.81.0+). |
 | **Writing** | **Projects folder**: where your novel projects live, one folder per project (default `Documents\RulZ Novels`), with **Change…** and **Open folder**. See [Writing Mode](LLM-Suite-Writing-Mode). |
 | **Fast resume** | **Save long chats to disk** (on by default), the **Size limit** (50 GB by default), the space used now and **Clear saved chats**. See [Fast resume](LLM-Suite-Loading-Models#fast-resume-0680) (0.68.0+). |
 | **Phone access** | **Let my phone connect** and its **Port** (7421 by default), the QR code and pairing code, **New pairing code**, and the phones connected right now. See [Writer for Android](Writer-Android-App). |
@@ -77,6 +79,7 @@ Everything the app saves is in `%APPDATA%\RulZ LLM Suite` (usually `C:\Users\<yo
 | `model-defaults.json` | Saved load settings for individual models |
 | `model-mode-defaults.json` | Saved settings per mode for individual models (load settings, sampling, system prompt) |
 | `model-labels.json` | The [labels](LLM-Suite-Model-Library#labels-and-filters-0480) you gave your models: name, tags and colour (0.48.0+) |
+| `gpu-order.json` | Which card is GPU0, GPU1 and so on (0.84.1+), see [GPU numbering](LLM-Suite-Building-the-Engine#gpu-numbering) |
 | `benchmarks.json` | The runs of the [load-settings benchmark](LLM-Suite-Model-Library#benchmarking-load-settings), newest 100 |
 | `adventures\` | Your [Adventure](LLM-Suite-Adventure-Mode) stories, one file each |
 | `writing-bench\` | Runs and prompts of the [Writing benchmark](LLM-Suite-Writing-Mode#writing-benchmark) |

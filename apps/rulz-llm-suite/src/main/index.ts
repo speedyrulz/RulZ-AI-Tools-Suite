@@ -4,7 +4,8 @@ import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, safeStorage, shell, Tray, type WebContents } from 'electron'
 import { batchAdapters } from '@shared/batch'
-import { isLocalInstance, type CloudIpcInvoke } from '@shared/cloud'
+import { backgroundLockData, isBackgroundMode, sentInBackground } from './backgroundMode'
+import { isLocalInstance, isLocalModel, type CloudIpcInvoke } from '@shared/cloud'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
@@ -30,17 +31,24 @@ import { exportChatDocuments, exportChatTraining, safeFileName } from './chat/ex
 import { CheckoutLock } from './engine/checkoutLock'
 import { EngineService } from './engine/engine'
 import { EngineUpdater } from './engine/updater'
+import { GpuOrderStore } from './engine/gpuOrderStore'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
 import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
 import { EngineOptions, moeCacheForEstimate, toOptionSupport } from './engine/engineOptions'
-import { engineEnv } from './engine/process'
+import { engineEnv, runCapture } from './engine/process'
 import { PromptCache } from './engine/promptCache'
 import { broadcast, handle, handleFrom } from './ipc'
-import { estimateMemory, freeForFit, type FreeMemory, type MoeCacheSupport } from './models/estimate'
+import { estimateMemory, freeForFit, planFill, type FreeMemory, type MoeCacheSupport } from './models/estimate'
+import type { FillPlan } from './models/fillSplit'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
+import { QualityStore } from './models/qualityStore'
 import { QuantizeService } from './models/quantize'
+import { ServerEmbedder } from './rag/embedder'
+import { RagService } from './rag/service'
+import { VoiceService } from './voice/service'
+import { ragBlock, withinBudget } from '@shared/rag'
 import { createModelCatalog } from './models/catalog'
 import { ModelLibrary } from './models/library'
 import { ApiServer } from './server/apiServer'
@@ -95,7 +103,7 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 // A second copy only hands over to the first (second-instance shows its window). It must not run
 // main(): its startup cleanup would kill the first copy's models.
-const isPrimaryInstance = app.requestSingleInstanceLock()
+const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
@@ -160,7 +168,8 @@ function createWindow(theme: Theme): BrowserWindow {
     }
   })
   win.setMenuBarVisibility(false)
-  win.once('ready-to-show', () => win.show())
+  // RULZ_BACKGROUND (an agent testing the app): on the taskbar, minimized, not in front of the user's work.
+  win.once('ready-to-show', () => (isBackgroundMode() ? win.minimize() : win.show()))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url)
@@ -195,12 +204,21 @@ async function main(): Promise<void> {
   const settings = new SettingsStore(userData)
   await settings.init()
 
-  const engine = new EngineService(() => settings.get().enginePath)
+  // The device list is shown by position as GPU0, GPU1, ..., so it is asked for only once the app's GPU order is known.
+  const engine = new EngineService(
+    () => settings.get().enginePath,
+    async (...a) => {
+      await hardware.firstReading()
+      return runCapture(...a)
+    }
+  )
+  const benchStore = new BenchStore(join(userData, 'benchmarks.json'))
   const hardware = new HardwareMonitor(
     (s) => broadcast('hardware:update', s),
     () =>
       (!!mainWindow && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()) ||
-      instances.list().some((i) => i.status === 'loading')
+      instances.list().some((i) => i.status === 'loading'),
+    new GpuOrderStore({ path: join(userData, 'gpu-order.json'), benchRuns: () => benchStore.list() })
   )
   const library = new ModelLibrary(
     join(userData, 'gguf-cache.json'),
@@ -209,11 +227,21 @@ async function main(): Promise<void> {
     (adapters) => broadcast('adapters:changed', adapters)
   )
 
-  const freeMemory = (cfg: LoadConfig, kept: readonly string[] = []): FreeMemory => {
+  // `model`: the model the preview is for. With "Fill one GPU first" its own loaded instance counts as free too, since a reload
+  // replaces it (the other modes keep their old numbers). `reading`: nothing is given back, because the caller has just read the
+  // GPUs after the unloads (a launch).
+  const freeMemory = (cfg: LoadConfig, kept: readonly string[] = [], model?: string, reading = false): FreeMemory => {
     const snap = hardware.snapshot()
     // Models that will be unloaded first give their memory back; models the load keeps (a practice run's other models) do not.
     // Models on rentals and at OpenRouter use no memory here and are not unloaded by a load here.
-    const unloading = settings.get().unloadPreviousOnLoad ? instances.list().filter((i) => isLocalInstance(i) && !kept.includes(i.modelId)) : []
+    const local: LoadedInstance[] = instances.list().filter((i) => isLocalInstance(i) && i.status !== 'stopping')
+    const unloading = reading
+      ? []
+      : settings.get().unloadPreviousOnLoad
+        ? instances.list().filter((i) => isLocalInstance(i) && !kept.includes(i.modelId))
+        : cfg.splitMode === 'fill' && model
+          ? local.filter((i) => i.modelId === model)
+          : []
     const freed = (index: number): number =>
       unloading.reduce((sum, i) => sum + (i.estimate?.perGpu?.find((g) => g.index === index)?.bytes ?? 0), 0)
     const all = [...snap.gpus]
@@ -241,12 +269,18 @@ async function main(): Promise<void> {
   const engineOptions = new EngineOptions()
   const moeCacheSupport = (cfg: LoadConfig, unknown: 'yes' | 'no'): MoeCacheSupport => moeCacheForEstimate(cfg, engineOptions.known(), engineEnv(), unknown)
   const rawEstimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[]) =>
-    estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept), adapterBytes(cfg), moeCacheSupport(cfg, 'yes'))
-  const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport) => {
-    const free = freeMemory(cfg, kept)
-    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg), moeCache ?? moeCacheSupport(cfg, 'yes'))
+    estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept, model.id), adapterBytes(cfg), moeCacheSupport(cfg, 'yes'))
+  // `fillPlan`: the plan a launch worked out (fillPlanFor); the estimate then rates that plan instead of resolving a new one.
+  // A plan comes with a reading taken for the launch, so no memory is given back again.
+  const estimate = (model: ModelEntry, cfg: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport, fillPlan?: FillPlan | null) => {
+    const free = freeMemory(cfg, kept, model.id, fillPlan !== undefined)
+    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg), moeCache ?? moeCacheSupport(cfg, 'yes'), fillPlan)
     return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
   }
+  // "Fill one GPU first" at launch: the plan, worked out once from the reading just taken (after the unloads), given to the
+  // arguments and to the stored estimate alike. Null = behave like Auto.
+  const fillPlanFor = (model: ModelEntry, cfg: LoadConfig, kept: readonly string[], moeCache: MoeCacheSupport): FillPlan | null =>
+    planFill({ ...model, draft: draftFor(model, cfg) }, cfg, freeMemory(cfg, kept, model.id, true), adapterBytes(cfg), moeCache)
   // VRAM-aware auto-unload (InstanceManager.makeRoom): the same calibrated estimate, with the `freed` instances' memory
   // given back and the memory of local loads still starting (not yet in nvidia-smi's reading) taken.
   const fitEstimate = (model: ModelEntry, cfg: LoadConfig, freed: readonly string[]) => {
@@ -296,6 +330,7 @@ async function main(): Promise<void> {
     },
     loadOn: (host, modelId, config) => instances.load(modelId, config, host),
     isLoaded: (modelId) => instances.list().some((i) => i.modelId === modelId),
+    isLoadedOn: (rentalId) => instances.list().some((i) => i.host?.rentalId === rentalId),
     // Read when a load is asked for (gateIpc is made further down): a rental load follows instances:load's rule.
     guardLoad: (owner, gateToken, run) => gateIpc.guardLoad(owner, gateToken, false, run),
     forgetDefaults: (modelId) => forgetModel(modelId),
@@ -335,6 +370,7 @@ async function main(): Promise<void> {
     engine,
     promptCache,
     engineOptions,
+    moeCacheDir: join(userData, 'expert-cache'),
     launcher: remote.launcher,
     cloud,
     onUse: (instance, by, what) => (instance.host ? remote.rentals.use(instance.host.rentalId, what, by) : () => undefined),
@@ -344,9 +380,16 @@ async function main(): Promise<void> {
     unloadPreviousOnLoad: () => settings.get().unloadPreviousOnLoad,
     estimate,
     gpus: (cfg, kept) => freeMemory(cfg, kept).gpus ?? [],
+    fillPlan: fillPlanFor,
+    // This PC's GPUs as the last reading shows them, nothing added back.
+    gpuReading: (): { index: number; freeBytes: number; totalBytes: number }[] =>
+      [...hardware.snapshot().gpus]
+        .sort((a, b) => a.index - b.index)
+        .map((g) => ({ index: g.index, freeBytes: Math.max(0, (g.memTotalMiB - g.memUsedMiB) * MiB), totalBytes: g.memTotalMiB * MiB })),
     fitEstimate,
     // One nvidia-smi run from now on (two only when one was already running); false when it failed.
     refreshHardware: (): Promise<boolean> => hardware.readFresh(),
+    gpusReady: (): Promise<void> => hardware.firstReading(),
     // Held between requests although nobody holds them this moment: a practice batch run's models, and models an API
     // client leased with X-RulZ-Mode. (pool and apiServer are made further down; this is only asked during a load.)
     busy: (i: LoadedInstance): boolean => (pool.busy && pool.activeInstances.includes(i.instanceId)) || apiServer.leasedUntil(i.modelId) !== null,
@@ -354,7 +397,8 @@ async function main(): Promise<void> {
     pidFile: join(userData, 'running-pids.json'),
     onChange: (list) => broadcast('instances:changed', list),
     onError: (e) => broadcast('instances:error', e),
-    onGone: (id) => chat.forget(id)
+    onGone: (id) => chat.forget(id),
+    onNinferCapacity: (report) => void remote.recordCapacity(report)
   })
   await instances.cleanupOrphans()
   // After the orphans are gone, so nothing writes there any more; every load waits for it.
@@ -372,7 +416,9 @@ async function main(): Promise<void> {
     fetch: (...a) => fetch(...a),
     hfToken: () => remote.hfToken()
   })
-  // Quantize your own models (0.79.0): llama-quantize and llama-imatrix from the engine's folder.
+  // Quantize your own models (0.79.0): llama-quantize and llama-imatrix from the engine's folder. The optional
+  // quality measurement (llama-perplexity) keeps its numbers per file in quality-measurements.json.
+  const qualityStore = new QualityStore(join(userData, 'quality-measurements.json'))
   const quantizer = new QuantizeService({
     checkoutLock,
     resolveExe: () => engine.resolveExe(),
@@ -381,7 +427,8 @@ async function main(): Promise<void> {
     modelsDir: () => settings.get().modelsDir,
     onProgress: (p) => broadcast('quantize:progress', p),
     onLog: (line) => broadcast('quantize:log', line),
-    onWritten: () => void library.scan().catch(() => undefined)
+    onWritten: () => void library.scan().catch(() => undefined),
+    saveQuality: (m) => qualityStore.save(m)
   })
 
   // Discover: Hugging Face search, fit verdicts and downloads into the models folder (feature-plan-2026-12.md, feature 1).
@@ -471,7 +518,6 @@ async function main(): Promise<void> {
   const practicePruned = prunePracticeFolders(practiceRoot).catch(() => undefined)
   const batches = new BatchStore(join(userData, 're-batches.json'))
   const apiRe = (id: string): string => API_RE_PREFIX + id
-  const benchStore = new BenchStore(join(userData, 'benchmarks.json'))
   benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
   void benchStore.list().then((runs) => { sampleIndex = samplesFromRuns(runs) }).catch(() => undefined)
   const writingBenchStore = new WritingBenchStore(userData)
@@ -495,7 +541,24 @@ async function main(): Promise<void> {
     }
   })
   await updater.init().catch((err) => console.error('Could not mark interrupted llama.cpp builds:', err))
+  // The llama.cpp builds a model can be pinned to: the load form's picker and the benchmark's build choice.
+  const listEngineBuilds = async (): Promise<EngineBuildChoice[]> => {
+    const s = settings.get()
+    const app = await engine.getInfo()
+    const out: EngineBuildChoice[] = [{ dir: '', source: 'app', ok: app.ok, version: app.version, error: app.error }]
+    const seen = new Set<string>(app.exePath ? [dirname(app.exePath).toLowerCase()] : [])
+    const add = async (dir: string, source: EngineBuildChoice['source']): Promise<void> => {
+      if (!dir || seen.has(dir.toLowerCase())) return
+      seen.add(dir.toLowerCase())
+      const info = await engine.getInfoAt(dir).catch((e) => ({ ok: false, version: undefined, error: (e as Error).message }) as Partial<EngineInfo>)
+      out.push({ dir, source, ok: !!info.ok, version: info.version, error: info.error })
+    }
+    for (const b of [...s.engineBuilds].filter((b) => b.state === 'ready').sort((a, b) => b.build - a.build)) await add(b.exeDir, 'updater')
+    await add(s.previousEngineDir, 'previous')
+    return out
+  }
   const bench = new BenchmarkRunner({
+    engineBuilds: listEngineBuilds,
     instances,
     getModel: (id) => catalog.get(id),
     estimate,
@@ -535,6 +598,7 @@ async function main(): Promise<void> {
     cloudAllowed: (id) => cloud.allowedForApps(id),
     getAdapters: () => library.listAdapters(),
     getSettings: () => settings.get().apiServer,
+    documentReader: pdfReader,
     getLoadDefaults: (id) => settings.getModelDefaults(id),
     setLoadDefaults: (id, config) => settings.setModelDefaults(id, config),
     estimate,
@@ -659,13 +723,77 @@ async function main(): Promise<void> {
     const active = [...new Set([...pinned, ...req.active])].filter((n) => available.some((t) => t.qualifiedName === n))
     return {
       defs: [...META_TOOL_DEFS, ...mcp.toolDefinitions(disabled, new Set(active))],
-      note: available.length ? toolCatalogNote(available, active) : undefined
+      note: available.length ? toolCatalogNote(available, active, req.describing) : undefined
     }
   }, (conversationId, round) => void traces.record(conversationId, round))
   const conversations = new ConversationStore(join(userData, 'conversations'))
 
+  // Document folders (0.80.0): an embedding model in its own llama-server (CPU by default) and an index per folder.
+  const embedder = new ServerEmbedder({
+    resolveExe: () => engine.resolveExe(),
+    model: () => {
+      const r = settings.get().rag
+      const m = r.embeddingModelId ? library.list().find((x) => x.id === r.embeddingModelId && isLocalModel(x)) : undefined
+      return m ? { path: m.path, gpuLayers: r.gpuLayers } : null
+    }
+  })
+  const rag = new RagService({
+    dataDir: join(userData, 'rag'),
+    embedder,
+    watch: true,
+    readPdf: async (path, signal) => {
+      const r = await pdfReader.run(new Uint8Array(await fs.readFile(path)), { type: 'pages', pages: null, maxChars: 20_000_000 }, signal)
+      return r.pages ?? []
+    },
+    onChange: (folders) => broadcast('rag:changed', folders)
+  })
+  await rag.init()
+  chat.setRagRetriever(async (folderIds, query, cloud, signal) => {
+    const s = settings.get().rag
+    if (cloud && !s.allowCloud) return { block: '', sources: [] }
+    try {
+      const hits = withinBudget(await rag.search(folderIds, query, s.topK, signal), s.budgetTokens)
+      return { block: hits.length ? ragBlock(hits) : '', sources: hits.map(({ text: _t, ...src }) => src) }
+    } catch (e) {
+      console.warn(`Document search failed: ${(e as Error).message}`)
+      return { block: '', sources: [] }
+    }
+  })
+  // Voice in and out (0.81.0).
+  const voice = new VoiceService({
+    dataDir: join(userData, 'voice'),
+    settings: () => settings.get().voice,
+    resolveEngineExe: () => engine.resolveExe(),
+    onAudio: (e) => broadcast('voice:audio', e),
+    onDownload: (d) => broadcast('voice:download', d)
+  })
+  handle('voice:status', () => voice.status())
+  // whisper takes a GPU by position too, so it waits for the app's GPU order like a load does.
+  handle('voice:transcribe', async (wav) => hardware.firstReading().then(() => voice.transcribe(wav instanceof Uint8Array ? wav : new Uint8Array(0))))
+  handle('voice:speak', (id, text) => voice.speak(String(id), String(text ?? '')))
+  handle('voice:stopSpeaking', () => voice.stopSpeaking())
+  handle('voice:get', (what) => voice.get(what))
+  handle('voice:cancelGet', () => voice.cancelGet())
+  handle('rag:list', () => rag.list())
+  handle('rag:add', (path) => rag.add(String(path ?? '')))
+  handle('rag:remove', (id) => rag.remove(String(id)))
+  handle('rag:reindex', (id, full) => rag.reindex(String(id), !!full))
+  handle('rag:search', async (ids, query) => {
+    try {
+      const list = Array.isArray(ids) ? ids.map(String) : []
+      return { ok: true as const, hits: await rag.search(list, String(query ?? '').slice(0, 4000), settings.get().rag.topK) }
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message }
+    }
+  })
+
   // ---- IPC ----
-  handle('app:info', () => ({ version: app.getVersion(), userData, platform: process.platform }))
+  handle('app:info', () => ({
+    version: app.getVersion(),
+    userData,
+    platform: process.platform,
+    decensorDir: process.env.LLAMA_DECENSOR_CACHE?.trim() || join(process.env.LOCALAPPDATA || join(homedir(), '.cache'), 'llama-decensor')
+  }))
   // The pairing code never goes to the window (only phone:pairing carries it); phone access is switched by phone:*.
   handle('settings:get', () => settingsForRenderer(settings.get()))
   handle('settings:update', async (patch) => {
@@ -732,21 +860,7 @@ async function main(): Promise<void> {
   for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
 
   // A llama.cpp build per model (0.73.0): the builds a model's load settings can name.
-  handle('engine:builds', async () => {
-    const s = settings.get()
-    const app = await engine.getInfo()
-    const out: EngineBuildChoice[] = [{ dir: '', source: 'app', ok: app.ok, version: app.version, error: app.error }]
-    const seen = new Set<string>(app.exePath ? [dirname(app.exePath).toLowerCase()] : [])
-    const add = async (dir: string, source: EngineBuildChoice['source']): Promise<void> => {
-      if (!dir || seen.has(dir.toLowerCase())) return
-      seen.add(dir.toLowerCase())
-      const info = await engine.getInfoAt(dir).catch((e) => ({ ok: false, version: undefined, error: (e as Error).message }) as Partial<EngineInfo>)
-      out.push({ dir, source, ok: !!info.ok, version: info.version, error: info.error })
-    }
-    for (const b of [...s.engineBuilds].filter((b) => b.state === 'ready').sort((a, b) => b.build - a.build)) await add(b.exeDir, 'updater')
-    await add(s.previousEngineDir, 'previous')
-    return out
-  })
+  handle('engine:builds', listEngineBuilds)
   handle('engine:probeDir', (dir) => {
     if (typeof dir !== 'string' || !dir.trim() || dir.length > 1000) throw new Error('Choose a folder.')
     return engine.getInfoAt(dir, true)
@@ -798,6 +912,8 @@ async function main(): Promise<void> {
   handle('quantize:start', (job) => quantizer.start(job))
   handle('quantize:stop', () => quantizer.stop())
   handle('quantize:active', () => quantizer.active())
+  handle('quantize:last', () => quantizer.last())
+  handle('quantize:quality', (path) => qualityStore.get(path))
   handle('models:getDefaults', (modelId) => settings.getModelDefaults(modelId))
   handle('models:setDefaults', (modelId, config) => settings.setModelDefaults(modelId, config))
   handle('models:modeDefaults', () => settings.allModeDefaults())
@@ -887,6 +1003,7 @@ async function main(): Promise<void> {
     })
   )
   handle('instances:log', (id) => instances.getLog(id))
+  handle('instances:ninferStats', (id) => instances.ninferStats(id))
 
   handle('hardware:snapshot', () => hardware.refresh())
 
@@ -1669,7 +1786,10 @@ async function main(): Promise<void> {
   void engine.getInfo().then((info) => { calibrationBuild = info.version })
   if (settings.get().apiServer.autoStart) apiServer.start().catch(() => undefined)
 
-  app.on('second-instance', showMainWindow)
+  // A second copy started with RULZ_BACKGROUND (an agent testing the app) must not bring the window to the front.
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    if (!sentInBackground(data)) showMainWindow()
+  })
   app.on('window-all-closed', () => app.quit())
   app.on('before-quit', (e) => {
     quitting = true
@@ -1738,6 +1858,9 @@ async function main(): Promise<void> {
     // A running LoRA conversion or set generation would otherwise outlive the app and leave its partial output behind.
     converter.disposeSync()
     quantizer.disposeSync()
+    rag.dispose()
+    embedder.dispose(true)
+    voice.dispose()
     // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
     updater.disposeSync()
     setGenerator.disposeSync()

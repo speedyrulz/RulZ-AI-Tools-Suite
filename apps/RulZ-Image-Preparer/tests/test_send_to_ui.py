@@ -11,6 +11,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["RULZ_SEND_DIR"] = ""  # Send to looks nowhere: never the real %APPDATA%\RulZ AI Tools Suite folder
 os.environ["RULZ_EVENTS_DIR"] = ""
+os.environ.pop("RULZ_BACKGROUND", None)  # an agent's shell sets it; these tests check the normal show/raise
 
 import json  # noqa: E402
 import threading  # noqa: E402
@@ -141,6 +142,27 @@ class ReceivingTests(_Base):
         self.assertEqual(list(self.inbox.iterdir()), [])
         self.assertEqual(sorted(it.path for it in self.win.items), sorted(pics))
         self.assertEqual(self.win.grid.count(), 3)
+
+    def test_pictures_from_an_app_an_agent_is_testing_are_added_without_coming_forward(self):
+        forward = []
+        self.win._bring_forward = lambda: forward.append(1)
+        pics = self.pictures(2)
+        at = int(time.time() * 1000)
+        data = {"version": 1, "from": "rulz-image-crawler", "to": "image-preparer", "kind": "pictures",
+                "paths": [str(p) for p in pics], "at": at, "background": True}
+        self.hand_over(pics, raw=json.dumps(data).encode("utf-8"), at=at)
+        self.assertTrue(self.win.start_receiving(interval_ms=50))
+        _wait(lambda: "Added" in self.status())
+        self.assertEqual(len(self.win.items), 2)
+        self.assertEqual(forward, [])  # the user's work stays in front
+
+    def test_a_normal_hand_over_brings_the_window_forward(self):
+        forward = []
+        self.win._bring_forward = lambda: forward.append(1)
+        self.hand_over(self.pictures(1))
+        self.assertTrue(self.win.start_receiving(interval_ms=50))
+        _wait(lambda: "Added" in self.status())
+        self.assertEqual(forward, [1])
 
     def test_one_picture_is_singular(self):
         self.hand_over(self.pictures(1))

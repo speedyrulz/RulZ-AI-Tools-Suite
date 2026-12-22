@@ -5,6 +5,19 @@ as the dashboard (no pins). Behaviour follows dashboard/index.html
 (scoreCandidates, getInitialUnpinnedFormat, computeAssignments,
 computeEstimates, normalizeReport) including JS number semantics.
 No torch, no third-party imports.
+
+Two rules from docs/CONTRACTS.md ("Optimizer rules") are mirrored from the dashboard:
+
+* The error score (``metric``): "layer" uses ``error[fmt].rel_mse``, "model" uses ``error[fmt].model_mse``,
+  "auto" (default) means "model" when any layer has a model_mse, else "layer". Under "model" a layer without a
+  model_mse for nvfp4 or for its starting format (bf16 needs none: it is 0) is never moved to nvfp4 by the
+  optimizer; it keeps its starting format. An explicit "model" on a report with no model_mse at all therefore
+  moves nothing.
+* Made-up inputs: a layer whose ``error_source`` is "synthetic" is never moved to nvfp4 unless
+  ``allow_synthetic_nvfp4`` is true.
+
+A report made before 0.4.1 can list nvfp4 as allowed for a layer whose width ComfyUI reads to recognise the model.
+It is taken out when the report is read (:mod:`mqo.width_layers`), as the dashboard's normalizeReport does.
 """
 
 from __future__ import annotations
@@ -13,6 +26,8 @@ import functools
 import math
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+
+from .width_layers import loadable_formats
 
 KNOWN_FORMATS = ("bf16", "int8_convrot", "nvfp4")
 
@@ -65,22 +80,60 @@ def _norm_layers(report: Any) -> list[dict]:
         calls = l.get("calls_per_step")
         out.append({
             "name": name,
-            "allowed": allowed,
+            "allowed": loadable_formats(name, allowed),
             "bytes": l.get("bytes") if isinstance(l.get("bytes"), dict) else {},
             "error": l.get("error") if isinstance(l.get("error"), dict) else {},
+            "synthetic": l.get("error_source") == "synthetic",
             "time_ms": l.get("time_ms") if isinstance(l.get("time_ms"), dict) else None,
             "calls": float(calls) if _is_num(calls) else 1.0,
         })
     return out
 
 
-def _err(layer: dict, fmt: str) -> float:
+_METRICS = ("auto", "layer", "model")
+
+
+def _field(metric: str) -> str:
+    return "model_mse" if metric == "model" else "rel_mse"
+
+
+def _err(layer: dict, fmt: str, metric: str = "layer") -> float:
+    """One score of one format (a missing value counts as 0; bf16 is 0)."""
     if fmt == "bf16":
         return 0.0
     e = layer["error"].get(fmt)
-    if isinstance(e, dict) and _is_num(e.get("rel_mse")):
-        return float(e["rel_mse"])
+    field = _field(metric)
+    if isinstance(e, dict) and _is_num(e.get(field)):
+        return float(e[field])
     return 0.0
+
+
+def _has_score(layer: dict, fmt: str, metric: str) -> bool:
+    if fmt == "bf16":
+        return True
+    e = layer["error"].get(fmt)
+    return isinstance(e, dict) and _is_num(e.get(_field(metric)))
+
+
+def _resolve_metric(layers: list[dict], metric: Any) -> str:
+    """"layer" or "model": 'auto' is "model" when any layer has a model_mse (dashboard resolveMetric)."""
+    if metric is None:
+        metric = "auto"
+    if metric not in _METRICS:
+        raise ValueError(f"metric must be one of {', '.join(_METRICS)}, not {metric!r}")
+    if metric != "auto":
+        return metric
+    for l in layers:
+        for e in l["error"].values():
+            if isinstance(e, dict) and _is_num(e.get("model_mse")):
+                return "model"
+    return "layer"
+
+
+def _check_allow(allow_synthetic_nvfp4: Any) -> bool:
+    if not isinstance(allow_synthetic_nvfp4, bool):
+        raise ValueError("allow_synthetic_nvfp4 must be true or false")
+    return allow_synthetic_nvfp4
 
 
 def _bytes(layer: dict, fmt: str) -> float:
@@ -115,9 +168,12 @@ def _validate_target(target_bytes: Any) -> float:
     return float(target_bytes)
 
 
-def _assign(report: dict, target_bytes: float, speed_weight: Any) -> tuple[dict, float]:
+def _assign(report: dict, target_bytes: float, speed_weight: Any, metric: Any = "auto",
+            allow_synthetic_nvfp4: Any = False) -> tuple[dict, float, str]:
     layers = _norm_layers(report)
     target = _validate_target(target_bytes)
+    used = _resolve_metric(layers, metric)
+    allow_synth = _check_allow(allow_synthetic_nvfp4)
 
     assignments: dict[str, str] = {}
     current = _non_quant(report)
@@ -129,8 +185,12 @@ def _assign(report: dict, target_bytes: float, speed_weight: Any) -> tuple[dict,
         current += start_bytes
         if start != "nvfp4" and "nvfp4" in l["allowed"]:
             saved = start_bytes - _bytes(l, "nvfp4")
-            err_added = _err(l, "nvfp4") - _err(l, start)
+            err_added = _err(l, "nvfp4", used) - _err(l, start, used)
             if saved > 0:
+                if l["synthetic"] and not allow_synth:
+                    continue
+                if used == "model" and not (_has_score(l, "nvfp4", used) and _has_score(l, start, used)):
+                    continue
                 cands.append({"layer": l, "saved": saved, "err": max(0.0, err_added), "start": start})
 
     # scoreCandidates
@@ -179,24 +239,29 @@ def _assign(report: dict, target_bytes: float, speed_weight: Any) -> tuple[dict,
                 assignments[c["layer"]["name"]] = c["start"]
                 current += c["saved"]
 
-    return assignments, weight
+    return assignments, weight, used
 
 
-def assign(report: dict, target_bytes: float, speed_weight: float = 0.25) -> dict:
-    """Format per layer for a vram_target mix (dashboard computeAssignments, no pins)."""
-    return _assign(report, target_bytes, speed_weight)[0]
+def assign(report: dict, target_bytes: float, speed_weight: float = 0.25, *, metric: str = "auto",
+           allow_synthetic_nvfp4: bool = False) -> dict:
+    """Format per layer for a vram_target mix (dashboard computeAssignments, no pins).
+
+    metric: "auto" (default), "layer" or "model", see the module docstring. A bad value is a ValueError.
+    """
+    return _assign(report, target_bytes, speed_weight, metric, allow_synthetic_nvfp4)[0]
 
 
 def estimate(report: dict, assignments: dict) -> dict:
     """Mix totals (dashboard computeEstimates).
 
-    Returns bytes (rounded int), bf16_bytes, sum_rel_mse (unrounded), step_ms
-    (unrounded, or None), counts.
+    Returns bytes (rounded int), bf16_bytes, sum_rel_mse and sum_model_mse (unrounded; a missing
+    score counts as 0), step_ms (unrounded, or None), counts.
     """
     layers = _norm_layers(report)
     non_quant = _non_quant(report)
     mix = bf16 = non_quant
     sum_mse = 0.0
+    sum_model = 0.0
     time_saved = 0.0
     has_timing = True
     counts = {"bf16": 0, "int8_convrot": 0, "nvfp4": 0}
@@ -205,7 +270,8 @@ def estimate(report: dict, assignments: dict) -> dict:
         counts[fmt] = counts.get(fmt, 0) + 1
         mix += _bytes(l, fmt)
         bf16 += _bytes(l, "bf16")
-        sum_mse += _err(l, fmt)
+        sum_mse += _err(l, fmt, "layer")
+        sum_model += _err(l, fmt, "model")
         if has_timing:
             t = l["time_ms"]
             if t is not None and _is_num(t.get("bf16")) and _is_num(t.get(fmt)):
@@ -219,19 +285,23 @@ def estimate(report: dict, assignments: dict) -> dict:
         "bytes": _js_round(mix),
         "bf16_bytes": _js_round(bf16),
         "sum_rel_mse": sum_mse,
+        "sum_model_mse": sum_model,
         "step_ms": step if step is not None and step > 0 else None,
         "counts": counts,
     }
 
 
 def make_recipe(report: dict, *, target_bytes: float, speed_weight: float = 0.25,
-                output_name: str, report_sha256: str | None = None) -> dict:
+                output_name: str, report_sha256: str | None = None, metric: str = "auto",
+                allow_synthetic_nvfp4: bool = False) -> dict:
     """A recipe.json dict (docs/CONTRACTS.md) matching what the dashboard writes.
 
     params.speed_weight is the weight actually used (0 when timing is missing),
-    as in the dashboard. Every layer is listed with its format.
+    as in the dashboard. params.metric is the score actually used ("layer" or "model", ``metric``
+    "auto" resolved) and params.allow_synthetic_nvfp4 the made-up-input switch; estimate.sum_model_mse is
+    only written when the model score was used. Every layer is listed with its format.
     """
-    assignments, weight = _assign(report, target_bytes, speed_weight)
+    assignments, weight, used = _assign(report, target_bytes, speed_weight, metric, allow_synthetic_nvfp4)
     est = estimate(report, assignments)
     model = report.get("model") if isinstance(report.get("model"), dict) else {}
     name = model.get("name")
@@ -244,7 +314,8 @@ def make_recipe(report: dict, *, target_bytes: float, speed_weight: float = 0.25
         recipe["report_sha256"] = report_sha256
     recipe["model"] = rmodel
     recipe["mode"] = "vram_target"
-    recipe["params"] = {"target_bytes": _js_round(tb), "speed_weight": _to_fixed(weight, 4)}
+    recipe["params"] = {"target_bytes": _js_round(tb), "speed_weight": _to_fixed(weight, 4), "metric": used,
+                        "allow_synthetic_nvfp4": allow_synthetic_nvfp4}
     recipe["default_format"] = "bf16"
     recipe["layers"] = dict(assignments)
     recipe["output_name"] = output_name
@@ -253,4 +324,6 @@ def make_recipe(report: dict, *, target_bytes: float, speed_weight: float = 0.25
         "step_ms": _to_fixed(est["step_ms"], 1) if est["step_ms"] is not None else None,
         "sum_rel_mse": _to_fixed(est["sum_rel_mse"], 5),
     }
+    if used == "model":
+        recipe["estimate"]["sum_model_mse"] = _to_fixed(est["sum_model_mse"], 5)
     return recipe

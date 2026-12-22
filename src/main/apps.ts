@@ -17,6 +17,7 @@ import type {
   ExtraComponent,
   InstalledInfo,
   InstallOptions,
+  InstallSpec,
   JobState,
   LatestInfo,
   ReadmeDoc,
@@ -341,6 +342,8 @@ export interface AppManagerOptions {
   emitLog: (lines: LogLine[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
   usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
+  /** Why a running workflow keeps this app from being changed, or null (flow.ts). Left out, nothing does. */
+  workflowBlocks?: (appId: string) => Promise<string | null>
   /** How programs are looked at, closed and asked (tests only). */
   procs?: ProcessTools
 }
@@ -411,9 +414,14 @@ function errorText(e: unknown): string {
  * The first usable entry in findUninstallEntry's output: one JSON object per line, with the install location (l),
  * uninstall command (u) and version (v). Pure, for tests.
  */
-export function parseUninstallEntries(out: string | null): { location: string; version: string | null } | null {
+export function parseUninstallEntries(
+  out: string | null,
+  /** Display names in order of preference: an entry under an earlier name wins. Without it, the first usable entry does. */
+  names?: string[]
+): { location: string; version: string | null } | null {
+  const found: { name: string; location: string; version: string | null }[] = []
   for (const line of out?.split(/\r?\n/) ?? []) {
-    let e: { l?: unknown; u?: unknown; v?: unknown }
+    let e: { n?: unknown; l?: unknown; u?: unknown; v?: unknown }
     try {
       e = JSON.parse(line) as typeof e
     } catch {
@@ -423,22 +431,49 @@ export function parseUninstallEntries(out: string | null): { location: string; v
     // electron-builder leaves InstallLocation empty here; the uninstaller sits in the install folder.
     const uninstaller = /^"?([^"]+\.exe)/i.exec(text(e.u))?.[1]
     const location = text(e.l) || (uninstaller ? dirname(uninstaller) : null)
-    if (location) return { location, version: text(e.v) || null }
+    if (!location) continue
+    if (!names) return { location, version: text(e.v) || null }
+    found.push({ name: text(e.n).toLowerCase(), location, version: text(e.v) || null })
+  }
+  for (const name of names ?? []) {
+    const hit = found.find((f) => f.name === name.toLowerCase())
+    if (hit) return { location: hit.location, version: hit.version }
   }
   return null
 }
 
+/** The names an installer app can be listed under in Windows' installed apps: the current one first, then the former ones. */
+export function uninstallListNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.uninstallName, ...(spec.formerNames ?? [])]
+}
+
+/** The names the app's setup makes shortcuts under: the current one, and the former ones an older setup uses. */
+export function setupShortcutNames(spec: Extract<InstallSpec, { kind: 'installer' }>): string[] {
+  return [spec.shortcutName, ...(spec.formerNames ?? [])]
+}
+
+/**
+ * The file name of the app's uninstaller. electron-builder names it after the program file, which is the catalog's
+ * uninstallName for every app except one that was renamed (formerNames): there the program file kept its old name.
+ */
+export function uninstallerFileName(app: CatalogApp): string {
+  const spec = app.install
+  if (spec.kind !== 'installer') throw new Error(`${app.id} isn't installed by a setup program.`)
+  const program = spec.formerNames?.length ? basename(app.launch.target.replace(/\\/g, '/'), '.exe') : spec.uninstallName
+  return `Uninstall ${program}.exe`
+}
+
 /** Finds an app installed by its own setup program in the Windows "Installed apps" list. */
-async function findUninstallEntry(displayName: string): Promise<{ location: string; version: string | null } | null> {
+async function findUninstallEntry(displayNames: string[]): Promise<{ location: string; version: string | null } | null> {
   // One PowerShell call reads both lists, the per-user one first (it wins when both have the app). Its output is
   // UTF-8: reg.exe's would garble an install path under C:\Users\José.
   const out = await powershell(
     "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', " +
       "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | " +
-      `Where-Object { $_.DisplayName -eq ${psString(displayName)} } | ` +
-      'ForEach-Object { ConvertTo-Json -Compress @{ l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
+      `Where-Object { @(${displayNames.map(psString).join(', ')}) -contains $_.DisplayName } | ` +
+      'ForEach-Object { ConvertTo-Json -Compress @{ n = [string]$_.DisplayName; l = [string]$_.InstallLocation; u = [string]$_.UninstallString; v = [string]$_.DisplayVersion } }'
   )
-  return parseUninstallEntries(out)
+  return parseUninstallEntries(out, displayNames)
 }
 
 /** Installs, updates, launches and removes the apps in the catalog. */
@@ -772,7 +807,7 @@ export class AppManager {
           }
         }
         if (!launchPath && registry && app.install.kind === 'installer') {
-          const entry = await findUninstallEntry(app.install.uninstallName)
+          const entry = await findUninstallEntry(uninstallListNames(app.install))
           const exe = entry && join(entry.location, app.launch.target)
           if (exe && existsSync(exe)) {
             launchPath = exe
@@ -1249,6 +1284,7 @@ export class AppManager {
       if (info.held) {
         throw new Error(`${app.name} is held at ${info.versionLabel ?? info.version ?? 'its version'}. Release the hold first to update or reinstall it.`)
       }
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'update')
       this.unchanged(app, info)
       // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
@@ -1364,6 +1400,7 @@ export class AppManager {
       if (app.install.kind === 'source' && (!picked.srcTag || !picked.srcSha)) {
         throw new Error(`${offer.version} can't be installed: it has no source tag.`)
       }
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'install another version')
       this.unchanged(app, info)
       if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and')
@@ -1406,6 +1443,7 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher.`)
+      await this.assertNoWorkflow(appId)
       await this.assertNotRunning(app, info, 'repair')
       this.unchanged(app, info)
       this.startJob(appId, 'repair', async (ctx) => {
@@ -1441,6 +1479,15 @@ export class AppManager {
     if (programs.length) {
       throw new Error(`${app.name} is still running (${programs.join(', ')} from its folder). Close it first, then ${then}.`)
     }
+  }
+
+  /**
+   * Refuses to change an app that a running workflow uses. Asked after reserve(): a workflow that starts meanwhile looks
+   * at isBusy, so the two can't both go ahead.
+   */
+  private async assertNoWorkflow(appId: string): Promise<void> {
+    const reason = await this.o.workflowBlocks?.(appId)
+    if (reason) throw new Error(reason)
   }
 
   /** Installs missing prerequisites with winget; stops the job if any are still missing. */
@@ -1512,7 +1559,7 @@ export class AppManager {
       await waitUntil(() => existsSync(launchPath), 30_000, ctx.signal)
       if (!existsSync(launchPath)) throw new Error(`Setup finished, but ${launchPath} wasn't created.`)
       // The setup program makes its own shortcuts; the launcher's options decide which ones exist.
-      for (const lnk of foreignShortcutPaths(spec.shortcutName)) await removeShortcut(lnk)
+      for (const name of setupShortcutNames(spec)) for (const lnk of foreignShortcutPaths(name)) await removeShortcut(lnk)
       await rm(setup, { force: true })
       method = 'installer'
     } else {
@@ -1851,9 +1898,10 @@ export class AppManager {
 
   /**
    * Starts the app. `fromJob` is an install starting the app it has just finished. A start within LAUNCH_REPEAT_MS
-   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click.
+   * of the app's last one does nothing (and reports no error): it is a second Enter or a double-click. `background`: a
+   * Send to from an app a coding agent is testing, so the app gets RULZ_BACKGROUND and opens minimized, without focus.
    */
-  async launch(appId: string, fromJob = false): Promise<void> {
+  async launch(appId: string, fromJob = false, background = false): Promise<void> {
     const app = this.app(appId)
     const info = this.o.store.getInstalled(appId)
     if (!info) throw new Error(`${app.name} isn't installed.`)
@@ -1870,7 +1918,9 @@ export class AppManager {
       info.launchPath,
       info.launchArgs,
       info.dir,
-      launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
+      background
+        ? { ...launchEnv(app, this.o.store.getSettings().launchOptions?.[appId]), RULZ_BACKGROUND: '1' }
+        : launchEnv(app, this.o.store.getSettings().launchOptions?.[appId])
     )
     // From the check above to here nothing waits, so two starts sent together can't both get through.
     this.startedAt.set(appId, now)
@@ -2009,6 +2059,14 @@ export class AppManager {
     this.held = new Set(appIds ?? [])
   }
 
+  /**
+   * Clean up or a settings restore is at work, for this app or for all, or a Stop of this app is under way: no workflow may
+   * start meanwhile (flow.ts). (A Stop is marked before it asks whether a workflow uses the app: one of the two sees the other.)
+   */
+  holdsWorkflows(appId: string): boolean {
+    return this.locked !== null || this.held.has(appId) || this.stopRuns.has(appId)
+  }
+
   /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */
   isBusy(appId: string): boolean {
     return this.busy(appId)
@@ -2025,6 +2083,7 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info) throw new Error(`${app.name} isn't installed.`)
+      await this.assertNoWorkflow(appId)
       if (info.managed) await this.assertNotRunning(app, info, 'uninstall it')
       this.unchanged(app, info)
       // Checked last, after the waiting: an app may have been located inside the folder meanwhile.
@@ -2041,7 +2100,7 @@ export class AppManager {
       ctx.set({ phase: 'removing', label: 'Removing…' })
       if (info.managed) {
         if (app.install.kind === 'installer') {
-          const uninstaller = join(info.dir, `Uninstall ${app.install.uninstallName}.exe`)
+          const uninstaller = join(info.dir, uninstallerFileName(app))
           if (existsSync(uninstaller)) {
             ctx.set({ label: 'Running the uninstaller…' })
             ctx.log(`> ${basename(uninstaller)} /S /currentuser`)
@@ -2487,6 +2546,8 @@ export class AppManager {
   /** What the Stop question needs: what runs, and for a browser app its tray and whether a job runs. */
   async stopInfo(appId: string): Promise<StopInfo> {
     const app = this.app(appId)
+    // (said at once: the stop itself is refused below as well)
+    await this.assertNoWorkflow(appId)
     if (stopKind(app) === 'browser') return this.askBrowser(appId, await this.describeBrowser(app))
     return this.askWindow(appId, await this.describeWindow(app))
   }
@@ -2510,7 +2571,10 @@ export class AppManager {
     const app = this.app(appId)
     if (stopKind(app) === 'window') this.stopTarget(app)
     const earlier = this.stopRuns.get(appId)
-    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(() => this.stopNow(app, force, confirmId))
+    // A workflow's step runs the app's own programs: they are never stopped from here. Asked right before the stop.
+    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve())
+      .then(() => this.assertNoWorkflow(appId))
+      .then(() => this.stopNow(app, force, confirmId))
     const tail = run.catch(() => undefined).finally(() => {
       if (this.stopRuns.get(appId) === tail) this.stopRuns.delete(appId)
     })

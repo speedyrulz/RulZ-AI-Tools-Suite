@@ -94,7 +94,7 @@ A rental's disk has a fixed size, and every model you try stays on it. On an ins
 - **Delete ticked** removes them and says how much space was freed. **Keep all** leaves everything as it is.
 - Never offered: what the new model needs (its sampling model, text encoder and VAE too), what a run waiting in the instance's queue needs, face and body scorers, tokenizers, the compile cache, and anything still downloading or uploading.
 - While a run, a LoRA test or a probe is going, nothing is deleted. When the trainer cannot tell what a model or a queued run needs, nothing can be ticked.
-- **Don't ask again** turns the question off. The same list, with **Ask when I change models** to turn it back on, is on the Monitor (**Downloaded models**) and in the new UI's Settings. The drive icon beside the disk chip opens it. There, the model set on the Train page is kept.
+- **Don't ask again** turns the question off. The same list, with **Ask when I change models** to turn it back on, is on the Monitor (**Downloaded models**) and in the new UI's Settings. The drive icon beside the disk chip opens it (since 4.130.0 the drive icon beside **Help**, at the foot of the left rail). There, the model set on the Train page is kept.
 - Hugging Face keeps large files in one shared folder, so two models can use the same file (a text encoder, say). Such a file stays until the last model that uses it is deleted, and the model's line says how much is shared. Versions 4.90.0 to 4.116.0 could leave Hugging Face models out of the list: update the instance to 4.116.1 or later.
 - On your home PC none of this appears.
 - Runs still waiting in your PC's Fleet queue are not known to the instance until they are sent, so their models are not kept for them.
@@ -125,7 +125,7 @@ python scripts/vast/rulz_remote.py wait test1               # blocks until the r
 ```
 
 - `start` puts the run in the WebUI's queue, so it shows on the **Monitor** like one you queued yourself, waits its turn
-  behind a running job, and *Stop* on the page stops it. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. `--config FILE` starts from a local config of any size. Since v3.20.0 a job name whose folder already holds an earlier run's files is refused with the next free name; `--overwrite` starts afresh under the same name by first moving the earlier run's folder aside to `<job>_replaced_<date-time>` (nothing is deleted).
+  behind a running job, and *Stop* on the page stops it. `--dry-run` shows what would change and queues nothing. With or without it, the settings get the trainer's full check first, so what training would refuse is refused here. `--config FILE` starts from a local config of any size. Since v3.20.0 a job name whose folder already holds an earlier run's files is refused with the next free name (`<job>_001`, `<job>_002` since v4.140.0; *Send to vast.ai* and the Fleet queue take that name for the run instead of failing, see below); `--overwrite` starts afresh under the same name by first moving the earlier run's folder aside to `<job>_replaced_<date-time>` (nothing is deleted).
 - `sync` copies your own checkout's code to the instance, to test a change before a release. It refuses while a job
   runs unless `--force`, and `--restart-webui` restarts the WebUI on the new code.
 - `push PATH datasets` copies a dataset up. Its hidden files and folders stay behind (v2.46.0), including its
@@ -284,10 +284,49 @@ and on the Fleet tab; it goes on when the dialog is closed, and after a restart 
 A send that fails before its run starts stops the instance it rented or started (it never destroys it), unless *Leave it
 running* was chosen. With stop or destroy a small watchdog on the instance stops it after 60 idle minutes (the dialog's **Stop it after this
 many idle minutes**, 10 to 1440), so a closed computer does not keep the GPU billing; it needs the instance's own API
-key, and the send says when there is none. **Destroy** is offered only for an instance this app rented. When the
+key, and the send says when there is none. The watchdog does not stop a machine while RulZ Music Trainer trains, races,
+prepares, encodes or renders a Try it there (4.157.0), even with this app closed: such a job counts as in use, like a run of its own.
+**Destroy** is offered only for an instance this app rented. When the
 instance runs an older RulZ AI Trainer than this computer, the dialog offers **Update RulZ AI Trainer on the instance
-first**. A send that is refused shows its reason (for example a run of that name already being sent) instead of a
-general message (4.25.1). Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
+first**. A send that is refused shows its reason (for example an instance that is not on your account) instead of a
+general message (4.25.1). **A job name that is taken does not fail a send** (4.140.0; until then it did, at the
+instance's check, with the instance left running): when a run of that name is already queued or running, or the
+instance has a run of that name or a folder with an earlier run's files, the send takes the next free name
+(`my_lora_001`, `my_lora_002`, ...) before anything is queued, and its card and its check step say which. Only a
+second send of a name whose first send is still on its way (renting, booting, uploading) is refused, so that a click
+made twice never rents a second instance. The Fleet
+tab's *Add* and *Queue again* do the same when the run can go to one instance only. With several instances that
+could take the run, a name taken on one of them is tried on the others as before. Renting, starting and destroying work only in a browser on the computer that runs the WebUI.
+
+**A machine this computer never reaches stops itself** (4.153.0). A machine rented with stop or destroy carries a timer in
+its own start-up: when this computer does not connect within the idle minutes chosen in the dialog (never less than 30),
+because it went off or lost its connection right after the rent, the machine stops itself and the send says so. Once
+the trainer is installed there the watchdog above takes over. The same timer runs again each time such a machine is
+started later, for as long as this computer does not connect; **Keep running** switches it off for good. While the
+Trainer is open and sees the machine, that counts as connected: one you start by hand and then leave idle keeps billing
+until you stop it. The timer never stops a machine on which a RulZ trainer is training or testing, and it never destroys
+one: the disk of a stopped machine still bills until you destroy it. Other work of yours there (a terminal, Jupyter,
+ComfyUI) it cannot see: leave the Trainer open while you do that. *Leave it running* and a rent from the Rent GPUs tab without a run have no timer, and the dialogs say so.
+They also say when the timer cannot be added to your own vast.ai template (its start command is too long, or is not a
+shell script), and when a stopped machine you start has none.
+
+### Save a dataset's cache for the next instance (4.125.0)
+
+A dataset from a Hugging Face zip has a switch, **Save cache for reuse**, on its page (and on its card in the classic
+page). With it on, after a run on vast.ai the instance packs what the run worked out for that dataset (face and body
+analysis, region maps, latents, text features) into a zip with the dataset zip's own password. This computer copies it
+down and uploads it next to the dataset zip in the same Hugging Face repo (`<name>.rulzcache.zip`). The instance does
+not wait for the upload: it is stopped or destroyed as usual once the zip is copied. The page then shows *Saved cache:
+size, date*.
+
+On every later send of that dataset, the instance downloads the saved cache and puts it back before training, so
+none of that work runs again. Latents are only reused with the same model, as on one machine. Nothing is saved when the
+cache did not change, when the dataset had to go to another folder on the instance, or when a password-protected
+dataset's password is no longer on this computer (a cache is never uploaded unencrypted). Putting a cache back is given
+20 minutes at most and saving one an hour; if either fails, the run goes on and computes the cache as before, and the
+send shows a warning.
+
+*Built and tested against stand-ins; not yet tried on a real rental and a real Hugging Face upload.*
 
 `python scripts/vast/rulz_market.py search|account|templates|instances|rentals` prints the same as JSON (it only reads).
 The rules all of this keeps to are in [docs/vast-send-contract.md](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/RulzTrainer/docs/vast-send-contract.md).

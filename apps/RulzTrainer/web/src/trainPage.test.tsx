@@ -99,7 +99,7 @@ describe('the buttons', () => {
     const g = gate(null, true, [{ message: 'No dataset' }])
     expect(g.startCan).toBe(false)
     expect(g.startWhy).toContain('too old')
-    expect(g.issues).toEqual([{ level: 'error', message: 'No dataset', blocks: ['start', 'queue'] }])
+    expect(g.issues).toEqual([{ level: 'error', message: 'No dataset', blocks: ['start', 'queue'], fix: null, said: [] }])
     expect(gate(null, false, []).startWhy).toBe('Checking the settings...')
   })
 })

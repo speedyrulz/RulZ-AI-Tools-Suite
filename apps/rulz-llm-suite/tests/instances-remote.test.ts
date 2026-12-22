@@ -45,7 +45,7 @@ class FakeHandle implements ServerHandle {
     readonly port: number,
     readonly host: RemoteHost
   ) {}
-  onOutput(): void {}
+  onOutput(_fn: (chunk: string) => void): void {}
   onExit(fn: (e: ServerExit) => void): void {
     if (this.exited) fn(this.exited)
     else this.exitFns.push(fn)
@@ -664,5 +664,201 @@ describe('modelsAdapter on a rental', () => {
     expect(ensure).toHaveBeenCalledWith('Local', undefined)
     await adapter.ensure('Local', 'writing')
     expect(ensure).toHaveBeenLastCalledWith('Local', 'writing')
+  })
+})
+
+describe('a NInfer model on a rental', () => {
+  /** What ninfer-serve answers: no /props; /v1/models and /monitor/info; count_tokens counts one token a character. */
+  function ninferFetch(calls: string[], over: { models?: unknown; info?: unknown } = {}): void {
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname
+      calls.push(`${init?.method ?? 'GET'} ${path}`)
+      if (path === '/health') return new Response('{"status":"ok"}', { status: 200 })
+      if (path === '/v1/models') return Response.json(over.models ?? { object: 'list', data: [{ id: 'vast/q4', max_model_len: 131072 }] })
+      if (path === '/monitor/info') return Response.json(over.info ?? { configuration: { 'model.vision': true } })
+      if (path === '/v1/messages/count_tokens') {
+        const body = JSON.parse(String(init?.body)) as { system?: string; messages: { content: string }[] }
+        // 10 tokens of template around the text, one token per character of it.
+        return Response.json({ input_tokens: 10 + (body.system?.length ?? 0) + body.messages.reduce((a, m) => a + m.content.length, 0) })
+      }
+      return new Response('{"error":{"message":"Not Found"}}', { status: 404 })
+    })
+  }
+  const ninferModel = (id: string): ModelEntry => entry(id, id.startsWith('vast/') ? { remote: true, remoteEngine: 'ninfer' } : {})
+
+  it('reads the context size from /v1/models and vision from /monitor/info, never /props', async () => {
+    const calls: string[] = []
+    ninferFetch(calls)
+    const r = rig({ getModel: ninferModel })
+    const inst = await r.mgr.load('vast/q4', null, hostA)
+    expect(inst).toMatchObject({ status: 'ready', contextLength: 131072, hasVision: true, remoteEngine: 'ninfer' })
+    expect(calls).not.toContain('GET /props')
+    await r.mgr.unloadAll()
+  })
+
+  it('reports the room for context NInfer planned, with the settings that decide it, and keeps it on the instance', async () => {
+    const calls: string[] = []
+    ninferFetch(calls, { info: { configuration: { 'model.vision': true }, model: { kv_cache: 'fp8', context_token_capacity_estimate: 507904 } } })
+    const reports: unknown[] = []
+    const r = rig({ getModel: ninferModel, getDefaults: () => ({ ...DEFAULT_LOAD_CONFIG, useDraft: true, parallel: 2 }), onNinferCapacity: (x) => reports.push(x) })
+    const inst = await r.mgr.load('vast/q4', null, hostA)
+    expect(inst.tokenCapacity).toBe(507904)
+    expect(reports).toEqual([{ modelId: 'vast/q4', host: hostA, kv: 'fp8', vision: true, draft: true, parallel: 2, maxContext: 131072, tokens: 507904 }])
+    await r.mgr.unloadAll()
+
+    // Without the room or the context size nothing is reported, and a throwing listener does not fail the load.
+    ninferFetch(calls)
+    const quiet = rig({ getModel: ninferModel, onNinferCapacity: () => reports.push('called') })
+    expect((await quiet.mgr.load('vast/q4', null, hostA)).tokenCapacity).toBeNull()
+    await quiet.mgr.unloadAll()
+    ninferFetch(calls, { info: { model: { kv_cache: 'fp8', context_token_capacity_estimate: 9 } } })
+    const loud = rig({ getModel: ninferModel, onNinferCapacity: () => { throw new Error('disk full') } })
+    expect(await loud.mgr.load('vast/q4', null, hostA)).toMatchObject({ status: 'ready', tokenCapacity: 9 })
+    await loud.mgr.unloadAll()
+    expect(reports).toHaveLength(1)
+  })
+
+  it("moves the bar on through NInfer's silent GPU setup, and the next log line takes over", async () => {
+    const calls: string[] = []
+    let up = false
+    ninferFetch(calls)
+    const plain = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) =>
+      !up && new URL(String(url)).pathname === '/health' ? new Response('{"status":"loading"}', { status: 503 }) : plain(url, init)
+    )
+    /** A handle whose output the test writes. */
+    class Talking extends FakeHandle {
+      out: ((s: string) => void) | null = null
+      override onOutput(fn: (chunk: string) => void): void {
+        this.out = fn
+      }
+    }
+    const handles: Talking[] = []
+    const r = rig({
+      getModel: ninferModel,
+      launcher: {
+        start: async (_rentalId) => {
+          const h = new Talking(41000, hostA)
+          handles.push(h)
+          return h
+        }
+      }
+    })
+    const loading = r.mgr.load('vast/q4', null, hostA)
+    await vi.waitFor(() => expect(handles[0]?.out).toBeTruthy())
+    const progress = (): number => r.mgr.list()[0].progress
+    handles[0].out!('2026-12-21 21:07:48.133  INFO  weights ready | 20.2 GiB | 6.5s | 3.10 GiB/s\n')
+    expect(progress()).toBe(0.3)
+    await vi.waitFor(() => expect(progress()).toBeGreaterThan(0.3), { timeout: 3000 })
+    expect(progress()).toBeLessThan(0.5)
+    expect(r.mgr.list()[0].stage).toBe('Preparing the GPU')
+    handles[0].out!('2026-12-21 21:08:09.535  INFO  CUDA graph memory calibrated | 7.4s\n')
+    expect(progress()).toBe(0.82)
+    await new Promise((res) => setTimeout(res, 700))
+    expect(progress()).toBe(0.82)
+    up = true
+    expect(await loading).toMatchObject({ status: 'ready', progress: 1 })
+    await r.mgr.unloadAll()
+  })
+
+  it('loads with an unknown context when ninfer-serve does not say, and without vision when it is off', async () => {
+    const calls: string[] = []
+    ninferFetch(calls, { models: { data: [] }, info: { configuration: { 'model.vision': false } } })
+    const r = rig({ getModel: ninferModel })
+    const inst = await r.mgr.load('vast/q4', null, hostA)
+    expect(inst).toMatchObject({ status: 'ready', contextLength: null, hasVision: false })
+    expect(r.mgr.getLog(inst.instanceId).some((l) => l.includes('context size could not be read'))).toBe(true)
+    await r.mgr.unloadAll()
+  })
+
+  it('answers /props and /tokenize itself, refuses llama-only paths without asking the rental, and passes the rest on', async () => {
+    const calls: string[] = []
+    ninferFetch(calls)
+    const r = rig({ getModel: ninferModel })
+    const inst = await r.mgr.load('vast/q4', null, hostA)
+    calls.length = 0
+    const props = (await (await r.mgr.fetch(inst, '/props')).json()) as Record<string, unknown>
+    expect(props).toMatchObject({ n_ctx: 131072, default_generation_settings: { n_ctx: 131072 }, modalities: { vision: true }, chat_template: '' })
+    expect(props.chat_template_caps).toBeUndefined()
+    const tok = (await (await r.mgr.fetch(inst, '/tokenize', { method: 'POST', body: JSON.stringify({ content: 'hello world' }) })).json()) as { tokens: unknown[] }
+    // 10 + 11 counted, less the template's 10 measured with "x" (11 - 1).
+    expect(tok.tokens).toHaveLength(11)
+    await r.mgr.fetch(inst, '/tokenize', { method: 'POST', body: JSON.stringify({ content: 'abc' }) })
+    // The template's share is measured once per instance.
+    expect(calls.filter((c) => c === 'POST /v1/messages/count_tokens')).toHaveLength(3)
+    const slots = await r.mgr.fetch(inst, '/slots')
+    expect(slots.status).toBe(404)
+    expect(((await slots.json()) as { error: { message: string } }).error.message).toBe('This model runs on NInfer, which has no /slots.')
+    expect((await r.mgr.fetch(inst, '/apply-template', { method: 'POST', body: '{}' })).status).toBe(404)
+    expect(calls).not.toContain('GET /slots')
+    expect(calls).not.toContain('GET /props')
+    await r.mgr.fetch(inst, '/v1/models')
+    expect(calls.at(-1)).toBe('GET /v1/models')
+    await r.mgr.unloadAll()
+  })
+
+  it('a local model and a llama-server rental model still read /props', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (url: string) => {
+      calls.push(new URL(String(url)).pathname)
+      if (String(url).endsWith('/health')) return new Response('{}', { status: 200 })
+      return new Response('{"default_generation_settings":{"n_ctx":4096}}', { status: 200 })
+    })
+    const r = rig()
+    const inst = await r.mgr.load('vast/m', null, hostA)
+    expect(inst.contextLength).toBe(4096)
+    expect(inst.remoteEngine).toBeUndefined()
+    expect(calls).toContain('/props')
+    await r.mgr.unloadAll()
+  })
+})
+
+describe('ChatService with a NInfer model', () => {
+  const ninferInstance = (): LoadedInstance =>
+    ({
+      instanceId: 'n1',
+      modelId: 'vast/q4',
+      modelName: 'qwen4',
+      port: 9,
+      pid: null,
+      status: 'ready',
+      progress: 1,
+      stage: 'Ready',
+      config: DEFAULT_LOAD_CONFIG,
+      startedAt: 0,
+      contextLength: 131072,
+      hasVision: true,
+      adapters: [],
+      estimate: null,
+      host: hostA,
+      remoteEngine: 'ninfer'
+    }) as LoadedInstance
+
+  it('counts a conversation with count_tokens, the system text on top, and never asks for /apply-template', async () => {
+    const inst = ninferInstance()
+    const seen: { path: string; body?: unknown }[] = []
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname
+      seen.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      if (path === '/v1/messages/count_tokens') return Response.json({ input_tokens: 42 })
+      return new Response('{}', { status: 404 })
+    })
+    const manager = {
+      readyFor: () => inst,
+      get: () => inst,
+      acquire: () => () => undefined,
+      baseUrl: () => 'http://127.0.0.1:9',
+      fetch: (_i: LoadedInstance, path: string, init?: RequestInit) => fetch(`http://127.0.0.1:9${path}`, init)
+    } as unknown as InstanceManager
+    const chat = new ChatService(manager, () => undefined)
+    const n = await chat.countTokens('vast/q4', [
+      { role: 'system', content: 'Be brief.' },
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: '' },
+      { role: 'tool', content: 'result' }
+    ], null, 'n1')
+    expect(n).toBe(42)
+    expect(seen.map((s) => s.path)).toEqual(['/v1/messages/count_tokens'])
+    expect(seen[0].body).toEqual({ model: 'qwen4', system: 'Be brief.', messages: [{ role: 'user', content: 'hi' }, { role: 'user', content: 'result' }] })
   })
 })

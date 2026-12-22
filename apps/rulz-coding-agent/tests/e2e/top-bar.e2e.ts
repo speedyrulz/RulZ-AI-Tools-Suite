@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright-core'
+import { firstWindow, windowArgs } from '../helpers/e2eWindow'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { RulzApi } from '@shared/ipc'
 import { fakeToolConfig } from '../helpers/fakeTools'
@@ -24,7 +25,7 @@ beforeAll(async () => {
   mock = await startMockRulz({})
   app = await electron.launch({
     executablePath: (await import('electron')).default as unknown as string,
-    args: ['--disable-gpu', appRoot],
+    args: [...windowArgs(), '--disable-gpu', appRoot],
     env: {
       ...process.env,
       RULZ_AGENT_USER_DATA: userData,
@@ -33,7 +34,7 @@ beforeAll(async () => {
       ELECTRON_RENDERER_URL: ''
     } as Record<string, string>
   })
-  page = await app.firstWindow()
+  page = await firstWindow(app)
   const status = () => page.evaluate(() => (globalThis as unknown as { rulz: RulzApi }).rulz.invoke('server:status').then((c) => c.status))
   while ((await status()) !== 'connected') await page.waitForTimeout(200)
   await page.evaluate(() => (globalThis as unknown as { rulz: RulzApi }).rulz.invoke('projects:create', 'Video Upscaler With Subtitles', null))

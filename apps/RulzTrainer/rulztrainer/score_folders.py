@@ -2,7 +2,7 @@
 compares runs checkpoint by checkpoint.
 
     python -m rulztrainer.score_folders --face-refs <folder> --body-refs <folder> --baseline <folder>
-        --run "keel_fb=<folder>" --run "ai-toolkit=<folder>" [--out likeness.xlsx]
+        --run "keel5_fb=<folder>" --run "ai-toolkit=<folder>" [--out likeness.xlsx]
 
 Runs. Each run is a folder of pictures, sub-folders included: one per checkpoint, or several seeds per checkpoint.
     kind   a picture whose own name or a sub-folder name below the run folder says "face" is a face picture (scored for
@@ -35,10 +35,12 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .pictures import AVIF_EXTS
+
 log = logging.getLogger("rulztrainer")
 
 BASELINE = "Base model (no LoRA)"
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | AVIF_EXTS  # .avif where Pillow reads it
 FONT = "Arial"
 # the categorical palette in its fixed order (validated for colour-blind separation), one colour per run
 COLORS = ["2A78D6", "EB6834", "1BAF7A", "EDA100", "E87BA4", "008300", "6250D6", "E34948"]

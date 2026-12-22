@@ -20,6 +20,10 @@ Everything runs on your computer. [RulZ LLM Suite](https://github.com/speedyrulz
 
 | Version | Highlights |
 | --- | --- |
+| **0.33.1** | Testing without interrupting you, for the app's end-to-end tests as well: run by a coding agent (`RULZ_BACKGROUND=1`), they keep the app's window off the screen and without focus instead of minimized, so the tests can see and click it. Run by you, they show the window as before. |
+| **0.33.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |
+| **0.32.0** | The [GPU split](Coding-Agent-Model-Settings#gpu-split) has RulZ LLM Suite's new **Fill GPU n first**: as many layers as fit on the GPU you pick, with an optional VRAM limit, then the other GPUs, then system RAM. A model set to it in RulZ LLM Suite was shown as **All, automatically** before. Needs RulZ LLM Suite 0.83.0. |
+| Android 0.24.0 | The same **[Fill GPU n first](Coding-Agent-Model-Settings#gpu-split)** choice and VRAM limit in the [Android app](Coding-Agent-Android-App)'s Model settings. Needs RulZ LLM Suite 0.83.0 on the computer. Not yet tried on a real phone. |
 | **0.31.4** | An attached **[PDF](Coding-Agent-Projects-and-Tasks#pdfs)** or picture that is removed at the moment its message is being sent no longer leaves the task running without it: the message is not sent, and the app says why. |
 | **0.31.3** | A **[PDF](Coding-Agent-Projects-and-Tasks#pdfs)** uploaded from the phone but never sent is removed from the computer when its project closes while the phone is still connected. Before, one whose upload finished just as the phone switched project stayed behind. Not yet tried with a real phone. |
 | Android 0.23.2 | The **Is this OK?** sheet in the [Android app](Coding-Agent-Android-App) no longer offers **Allow for this task** on questions that are asked every time, like the computer since 0.31.2. |

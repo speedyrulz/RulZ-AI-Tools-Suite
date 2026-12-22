@@ -66,7 +66,7 @@ function messageOf(e: unknown): string {
 export class LaunchRequests {
   private mode: Mode = 'waiting'
   private deps: LaunchRequestDeps | null = null
-  private held: OutsideRequest[] = []
+  private held: { what: OutsideRequest; quiet: boolean }[] = []
   private madeInteractive = false
   /** Starts and sends of the windowless launcher that have not settled. */
   private running = 0
@@ -86,13 +86,16 @@ export class LaunchRequests {
     return this.mode
   }
 
-  /** A second copy's request: an app id, null for a plain open, or a look at the Send to requests. */
-  request(what: OutsideRequest): void {
+  /**
+   * A second copy's request: an app id, null for a plain open, or a look at the Send to requests. `quiet`: the sender
+   * was started with RULZ_BACKGROUND (an agent testing the app), so a plain open must not bring a window forward.
+   */
+  request(what: OutsideRequest, quiet = false): void {
     if (this.mode === 'waiting') {
-      this.held.push(what)
+      this.held.push({ what, quiet })
       return
     }
-    this.guard(() => this.handle(what))
+    this.guard(() => this.handle(what, quiet))
   }
 
   /** The tray menu or the quick-launch box starts an app: as a second copy's request, in every mode. */
@@ -140,7 +143,7 @@ export class LaunchRequests {
     })
     const held = this.held
     this.held = []
-    for (const what of held) this.guard(() => this.handle(what))
+    for (const { what, quiet } of held) this.guard(() => this.handle(what, quiet))
   }
 
   /** The window's page asks once it has loaded. Refusals from before then come now, in order; later ones are sent. */
@@ -151,8 +154,10 @@ export class LaunchRequests {
     return p
   }
 
-  private handle(id: OutsideRequest): void {
+  private handle(id: OutsideRequest, quiet = false): void {
     const deps = this.deps!
+    // A plain open from a background sender does nothing: no window is raised, shown or opened for it.
+    if (quiet && id === null) return
     if (isSendData(id)) {
       if (this.mode === 'headless') this.headlessSend()
       else if (this.mode === 'resident' || (this.mode === 'window' && deps.hasWindow())) {

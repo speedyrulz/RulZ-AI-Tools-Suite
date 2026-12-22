@@ -32,10 +32,22 @@ const shared = { '@shared': resolve(__dirname, 'src/shared') }
 
 export default defineConfig({
   main: {
-    resolve: { alias: shared }
+    resolve: { alias: shared },
+    build: {
+      rollupOptions: {
+        // The workflow runner is a program of its own beside the launcher (docs/workflow-runner.md).
+        input: { index: resolve(__dirname, 'src/main/index.ts'), runner: resolve(__dirname, 'src/runner/main.ts') }
+      }
+    }
   },
   preload: {
-    resolve: { alias: shared }
+    resolve: { alias: shared },
+    build: {
+      rollupOptions: {
+        // The Workflows window has a preload of its own, which gives it window.flow and nothing else.
+        input: { index: resolve(__dirname, 'src/preload/index.ts'), flow: resolve(__dirname, 'src/preload/flow.ts') }
+      }
+    }
   },
   renderer: {
     resolve: {
@@ -44,6 +56,12 @@ export default defineConfig({
         '@renderer': resolve(__dirname, 'src/renderer/src')
       }
     },
-    plugins: [react(), tailwindcss(), productionCsp()]
+    plugins: [react(), tailwindcss(), productionCsp()],
+    build: {
+      rollupOptions: {
+        // flow.html is the Workflows window: the guide's new look, with its own stylesheet and no Tailwind.
+        input: { index: resolve(__dirname, 'src/renderer/index.html'), flow: resolve(__dirname, 'src/renderer/flow.html') }
+      }
+    }
   }
 })

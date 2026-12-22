@@ -106,9 +106,24 @@ From the cheapest change to the most involved:
    with Krea 2 and every block checkpointed it was 2.5% faster per step at 1 MP (+1.3 GB) and 5.8% faster at 2 MP
    (+2.6 GB). With automatic kept blocks at 1 MP it gained nothing, because its memory costs one kept block. Turn it
    on when most blocks are checkpointed (large images, small cards). Not for SDXL.
+   **Feed-forward chunk tokens** (`ffn_chunk_rows`, v4.158.0, experimental, MiniMax H3, P-H3-Image and
+   MiniMax-H3-Image only; 0 = off, 2048 is a start) runs each block's feed-forward that many tokens at a time and
+   recomputes each piece in the backward. The feed-forward's temporaries are the largest of a block (about 1.2 GB at
+   10k tokens, 4 GB on a long clip), and chunked they are never all alive at once. The results are the same; it costs
+   one more pass of the feed-forward. It does nothing in compiled or block-swapped blocks. Not measured on a GPU yet.
 3. **Batch size 1** with gradient accumulation for a bigger effective batch.
 4. **Block swap** keeps the frozen weights of some blocks in system RAM and streams them to the GPU as they run. On
    Krea 2 int8, swapping 14 of 28 blocks cut the training step's peak from 10.8 to 7.7 GB at about the same speed.
+   How much speed it costs depends on how fast the machine copies from system RAM to the card: on four rented RTX
+   5090s, 14 swapped blocks made a step from under 1% to 2.7 times slower. Since v4.128.0 the card holds about what the
+   trainer reports with block swap too. Before, copies the blocks had finished with stayed reserved until the GPU
+   caught up, and the copying kept its own cache. With 14 of 28 blocks swapped on an RTX 5090 the card showed 11,990 MiB
+   instead of about 14,450 MiB. Steps were 1.5% slower on a machine where swapping is cheap, and about 5% slower on one
+   where it is slow.
+   Since v4.158.0 the swapped weights are packed into slabs of pinned RAM. PyTorch rounds every pinned allocation up to
+   the next power of two, and pinned one by one, an int8 MiniMax H3 block took 57% more locked RAM than its weights
+   (604 MB for 385 MB). In slabs it is about 4% more on H3 and 3 to 9% in general (computed, not measured). The RAM
+   check counts the slabs, and the block swap line in `train.log` gives the pinned weights and the locked RAM.
    It needs gradient checkpointing and a single GPU, and not a fine-tune. SDXL and Wan 2.2 T2V-A14B / I2V-A14B refuse
    it (SDXL's 2.6B UNet fits a 12 GB card; for A14B the two experts are the swap, one on the GPU at a time). The Wizard's Training page (Advanced) recommends a
    block count when the model plus about 4.5 GB for a step does not fit your card. Since v3.20.0 it also counts the
@@ -155,6 +170,10 @@ record at all, the Wizard is exactly what it was.
 | **What is adjusted** | A matching run made with another block swap count or adapter is adjusted: by the weights of the blocks in between (each block's real size where the run kept it, else the estimate's size) and by the difference of the two adapters' counted sizes. A run that would need more than 4 GB of adjusting is not used. When several runs match, the newest five are weighed and the one that needs the most is used. |
 | **What it leaves free** | What the trainer itself leaves (1.5 GB or 8% of the card, 1.5 GB more with the identity loss) plus 0.5 GB. The plan is the fewest blocks that fit; blocks kept in spare memory are not planned for. The reason warns when the measured run's peak came within 1 GB of its card. |
 | **Still estimated** | The adapter's size used to adjust a run, the per-block size for a run that did not keep its own, and everything for settings no finished run of yours has. |
+
+**Block swap runs from before v4.128.0** with *Kept blocks* on auto measured up to about 2.5 GB more than block swap
+takes now (item 4 of [Fitting a 16 GB card](#fitting-a-16-gb-card)), so plans made from them swap a few more blocks than needed.
+That errs on the safe side and ends once five newer matching runs are in the record.
 
 **Runs from before v3.22.0** count once the record is rebuilt from their job folders:
 

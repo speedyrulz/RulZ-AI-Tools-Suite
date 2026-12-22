@@ -53,7 +53,7 @@ The **Thinking** section of the chat settings panel controls how much a reasonin
 | Setting | What it does |
 | --- | --- |
 | **Thinking** | **Auto** keeps the model's own behaviour; **On** or **Off** asks the chat template to think or skip thinking (the template's `enable_thinking` switch). |
-| **Reasoning effort** | **Minimal** through **Max**, for models whose template takes an effort level (gpt-oss, for example). **Model's default** sends nothing. |
+| **Reasoning effort** | **Minimal** through **Max**, for models whose template takes an effort level (gpt-oss, for example). **Model's default** sends nothing. Since 0.86.0 a level the model's template does not have is sent as the nearest one it has, where before the reply failed. |
 | **Thinking budget** | The most tokens the model may spend thinking before it has to answer. Empty = unlimited; 0 skips thinking. |
 | **Budget message** | Shown once a budget is set: text added when the budget runs out, such as "Okay, time to give the answer." |
 
@@ -145,6 +145,33 @@ Since 0.63.0. **Export** in the chat header, in a chat's menu, or in a folder's 
   never training targets; prompts with images are left out, and email addresses are replaced.
 
 Regenerated and edited replies are recorded from 0.63.0 on; older chats have only what you rate in them.
+
+## Document folders (0.80.0)
+
+A chat can draw on folders of your own files: notes, Markdown, text, code and PDFs (scanned PDFs have no text).
+
+1. In **Settings ▸ Document folders**, choose an **embedding model**: a small GGUF embedding model from your models folder, such as nomic-embed-text, bge-small or multilingual-e5. It runs in its own `llama-server` on the CPU by default (**GPU layers 0**), so the chat model keeps the GPUs.
+2. **Add folder**. The app splits the files into parts and indexes them; the index lives in the app's data and your files are only read. It updates when files change, and **Index again** does it by hand. Hidden folders, `node_modules`, `.git` and build folders are skipped.
+3. In a chat's settings panel, tick the folders under **Document folders**.
+
+Each message then gets the parts of those files most related to it (6 by default, within a token budget you set), placed before your message. The reply shows **From your documents:** with the files and lines (or PDF pages); click it for the list and scores. **Try a search** in Settings shows what a message would get.
+
+Chats with OpenRouter models get no parts unless you switch on **Also for OpenRouter chats**, because the text would then leave your PC.
+
+## Voice (0.81.0)
+
+**Dictation.** The microphone button next to the chat box (or **Ctrl+Shift+Space**) records until you click it again; whisper.cpp then writes the words into the box. The same button is in Writing's scene editor (it types at the cursor), the character interview and Adventure. Audio stays on your PC.
+
+**Read-aloud.** The speaker button under a reply reads it aloud (code, links and thinking are skipped); click it again to stop. **Read new replies aloud** in Settings does it for every reply.
+
+**Setting it up** in **Settings ▸ Voice**:
+
+- **Get whisper.cpp** (CPU or CUDA) downloads the official Windows build from whisper.cpp's GitHub release, checked against GitHub's sha256. Or point to your own `whisper-server.exe`.
+- **Get speech model** downloads a whisper model (Base or Small, English-only or any language, or Large v3 turbo), checked against its sha256. Base and Small are fast enough on the CPU, which is the default (**Use the GPU** off).
+- **Language**: detect, or a fixed language.
+- Read-aloud uses `llama-tts` from your llama.cpp build (build the `llama-tts` target too) with the OuteTTS and WavTokenizer models: **Get read-aloud models** downloads them (670 MB). It runs on the GPU by default (**GPU layers**; 0 for the CPU, slow).
+
+whisper.cpp starts on first use and stops after ten idle minutes.
 
 ## Context
 

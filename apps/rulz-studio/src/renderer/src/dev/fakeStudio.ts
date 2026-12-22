@@ -860,7 +860,7 @@ export function makeFakeWorkflows(): FakeWorkflowEntry[] {
         ok: false,
         reason: 'key',
         problems: [
-          'The node "OpenRouter Vision" has a key typed into its api_key field. Studio never sends or stores a key. Take it out in ComfyUI, save the workflow again and press Refresh.'
+          'The node "OpenRouter Vision" has a key typed into its api_key field. RulZ Render never sends or stores a key. Take it out in ComfyUI, save the workflow again and press Refresh.'
         ]
       }
     }
@@ -1145,6 +1145,57 @@ export function createFakeStudio(opts: { withVideo?: boolean; withExtended?: boo
       },
       async openPage(id) {
         call(`servers.openPage:${id}`)
+      },
+      async setComfyFolder(id, folder) {
+        call(`servers.setComfyFolder:${id}:${folder ?? ''}`)
+        // a folder named "nowhere" is the one that does not exist
+        if (folder && /nowhere/i.test(folder)) return { saved: false, problem: 'That folder does not exist.', servers: structuredClone(state.servers) }
+        const { [id]: _old, ...rest } = state.settings.comfyFolders ?? {}
+        state.settings = { ...state.settings, comfyFolders: folder ? { ...rest, [id]: folder } : rest }
+        const s = state.servers.find((x) => x.id === id)
+        if (s) {
+          if (folder) s.comfyRoot = folder
+          else delete s.comfyRoot
+        }
+        return { saved: true, servers: structuredClone(state.servers) }
+      }
+    },
+    modelsCheck: {
+      async run() {
+        call('modelsCheck.run')
+        return {
+          checkedAt: NOW,
+          servers: state.servers
+            .filter((s) => s.source !== 'rental')
+            .map((s) => {
+              const online = state.statuses.find((t) => t.id === s.id)?.online ?? false
+              const lacking = state.missing[s.id] ?? []
+              const recipes = state.recipes.map((r) => ({
+                recipeId: r.id,
+                variantId: r.variants[0]?.id ?? '',
+                label: r.label,
+                ok: lacking.length === 0,
+                missingNodes: [],
+                missingFiles: lacking,
+                otherProblems: 0
+              }))
+              return {
+                serverId: s.id,
+                name: s.name,
+                online,
+                ...(online ? {} : { error: 'This server is not answering, so it was not checked.' }),
+                recipes: online ? recipes : [],
+                missingFiles: online ? lacking.map((m) => ({ ...m, recipes: recipes.map((r) => r.label) })) : [],
+                missingBytes: 0,
+                unknownFiles: online ? lacking.length : 0,
+                ...(s.comfyRoot ? { modelsFolder: `${s.comfyRoot}\\models` } : {}),
+                canOpenFolder: !!s.comfyRoot
+              }
+            })
+        }
+      },
+      async openFolder(id) {
+        call(`modelsCheck.openFolder:${id}`)
       }
     },
     rental: rentalFake.api,

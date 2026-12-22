@@ -1,23 +1,30 @@
 import type { ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
 import { adapterPathUsable } from '@shared/adapters'
 import { isLocalInstance } from '@shared/cloud'
 import { DEFAULT_LOAD_CONFIG, SAVING_CHATS_STAGE } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
-import type { RemoteHost } from '@shared/remote'
+import type { NinferStats, RemoteHost } from '@shared/remote'
 import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, MoeCacheInfo, MoeCacheResult, SidecarFile, UnloadPlanItem } from '@shared/types'
 import type { CloudGateway } from '../cloud/contract'
 import { addMoeCache, fitsPerGpu, pickUnloadSet, type MoeCacheSupport } from '../models/estimate'
+import type { FillPlan } from '../models/fillSplit'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
-import { engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
+import { checkDecensorFile, engineOptionsFor, NO_ENGINE_OPTIONS, type EngineOptions, type EngineOptionsPlan } from './engineOptions'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
 import { describeExitCode, describeLoadLog, engineEnv, freePort } from './process'
-import { LogLineSplitter, nextProgress, progressFromDots } from './progress'
+import { creepProgress, creeps, LogLineSplitter, nextProgress, progressFromDots, type LoadProgress } from './progress'
 import { PROMPT_CACHE_MIN_TOKENS, type PromptCache } from './promptCache'
 import type { RemoteLaunch, RemoteLauncher, ServerHandle } from './serverHandle'
+import { effortCapsOf } from '../server/requestFixes'
+import { NinferApi, readNinferProps } from '../remote/ninferApi'
 
 const MAX_LOG_LINES = 3000
+/** How often the load bar creeps through NInfer's silent stages. */
+const CREEP_TICK_MS = 500
 const LOAD_TIMEOUT_MS = 20 * 60 * 1000
 /** A big model can take long to read from a rental's disk, and a dropped tunnel is waited out. */
 const REMOTE_LOAD_TIMEOUT_MS = 60 * 60 * 1000
@@ -33,6 +40,8 @@ const MOE_CACHE_CHANGE_MS = 120_000
 /** Short: the load waits for it, and a server that is up answers this at once. */
 const MOE_CACHE_READ_MS = 2000
 const MOE_CACHE_READ_TRIES = 3
+/** An unload waits this long for the server to write which experts its cache holds; it is a small file. */
+const MOE_CACHE_SAVE_MS = 5000
 /** The log line of a load with the cache: the MiB each GPU holds, in llama.cpp's device order. */
 const MOE_CACHE_SPLIT = /--moe-cache-split\s*:\s*([\d,\s.]+?)\s*\(MiB for each device\)/
 
@@ -53,6 +62,8 @@ interface Running {
   cacheSplit?: number[] | null
   /** A release or restore is under way. */
   moeBusy?: boolean
+  /** The server was started with this --moe-cache-file: it is asked to write it before it is unloaded. */
+  moeCacheFile?: string
   /** Null only while a remote server is still being started (nothing to stop yet). */
   handle: ServerHandle | null
   host?: RemoteHost
@@ -113,7 +124,10 @@ export interface LoadOptions {
    * Absent: the load goes as it always did.
    */
   refuseReloadInUse?: boolean
-  /** Do not keep this load's prompts on disk (a benchmark's only fill the drive). */
+  /**
+   * Do not keep this load's prompts on disk (a benchmark's only fill the drive), and neither read nor write which experts
+   * the GPU cache holds: every benchmark run starts with an empty cache, and its prompts are not what the model is used for.
+   */
   noDiskCache?: boolean
 }
 
@@ -130,6 +144,18 @@ const gb = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
 /** "a", "a and b", "a, b and c". */
 const andList = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
 
+/** What a NInfer load reported about its room for context, with the settings that decide it. */
+export interface NinferCapacityReport {
+  modelId: string
+  host: RemoteHost
+  kv: string
+  vision: boolean
+  draft: boolean
+  parallel: number
+  maxContext: number
+  tokens: number
+}
+
 export interface InstanceManagerDeps {
   engine: EngineService
   getModel: (id: string) => ModelEntry | undefined
@@ -140,11 +166,20 @@ export interface InstanceManagerDeps {
   unloadPreviousOnLoad: () => boolean
   /**
    * `kept`: models a load keeps loaded (they free no memory), see LoadOptions. `moeCache`: whether the build has the
-   * automatic GPU cache, when it is known (a load knows it); without it the caller's own guess is used.
+   * automatic GPU cache, when it is known (a load knows it); without it the caller's own guess is used. `fillPlan`: the plan
+   * "Fill one GPU first" worked out for this load (null = it behaves like Auto); the estimate then rates that plan and does
+   * not work out another one. Left out in the other modes.
    */
-  estimate: (model: ModelEntry, config: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport) => MemoryEstimate | null
+  estimate: (model: ModelEntry, config: LoadConfig, kept?: readonly string[], moeCache?: MoeCacheSupport, fillPlan?: FillPlan | null) => MemoryEstimate | null
   /** This PC's GPUs with their free memory, for splits LLM Suite works out itself (Inkling loop models). */
   gpus?: (config: LoadConfig, kept?: readonly string[]) => { index: number; freeBytes: number }[]
+  /**
+   * "Fill one GPU first": the plan for a load, worked out from the last GPU reading with nothing added back (the caller
+   * reads the GPUs first). Called once per load. Without it a fill load passes no split, like Auto.
+   */
+  fillPlan?: (model: ModelEntry, config: LoadConfig, kept: readonly string[], moeCache: MoeCacheSupport) => FillPlan | null
+  /** The GPUs' free and total memory as the last reading shows them, nothing added back; a fill load waits for it to settle after unloads. */
+  gpuReading?: () => { index: number; freeBytes: number; totalBytes: number }[]
   /** An adapter file by id, for the adapters a load config names. */
   getAdapter?: (id: string) => AdapterEntry | undefined
   pidFile: string
@@ -152,6 +187,8 @@ export interface InstanceManagerDeps {
   onError: (event: InstanceErrorEvent) => void
   /** Called once an instance's process is gone, so per-instance caches elsewhere can be dropped. */
   onGone?: (instanceId: string) => void
+  /** A NInfer model on a rental is ready and said how much context its memory holds (kept with the model). */
+  onNinferCapacity?: (report: NinferCapacityReport) => void
   /** Starts llama-server; injectable for tests. */
   spawnServer?: (exe: string, args: string[]) => ChildProcess
   /** Kills a server's process tree (`force` = synchronous); injectable for tests. */
@@ -179,6 +216,11 @@ export interface InstanceManagerDeps {
    * failed (the snapshot then still holds the previous one): auto-unload decides nothing on it.
    */
   refreshHardware?: () => Promise<boolean | void>
+  /**
+   * Resolves once the GPUs were read for the first time, or that failed: from then on their numbers and engineEnv() belong
+   * together. A load on this PC waits for it before anything else. Runs no nvidia-smi when there is a reading already.
+   */
+  gpusReady?: () => Promise<void>
   /** Instances auto-unload must leave alone although nobody holds them right now (a batch run's, an API lease). */
   busy?: (instance: LoadedInstance) => boolean
   /** Wait between the free-VRAM readings after an unload, in ms; for tests. */
@@ -189,12 +231,16 @@ export interface InstanceManagerDeps {
   promptCache?: PromptCache
   /** What the llama.cpp build can do (automatic GPU cache, repeated-text speed-up); without it no load passes those options. */
   engineOptions?: EngineOptions
+  /** The folder with one small file per model that says which experts its GPU cache held; without it no load remembers them. */
+  moeCacheDir?: string
   /** Asks a server to shut down normally; injectable for tests. */
   sendBreak?: (proc: ChildProcess) => Promise<boolean>
   /** Overrides the normal close limits [without progress, in total] in ms; for tests. */
   closeWaitMs?: [number, number]
   /** Overrides how long quitting waits for normal closes, in ms; for tests. */
   quitCloseMs?: number
+  /** Overrides how long an unload waits for the server to write its cache's experts, in ms; for tests. */
+  moeCacheSaveMs?: number
 }
 
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
@@ -247,6 +293,8 @@ export function resolveAdapters(
  */
 export class InstanceManager {
   private running = new Map<string, Running>()
+  /** Answers what ninfer-serve has no endpoint for (/props, /tokenize, ...) for NInfer instances. */
+  private readonly ninfer = new NinferApi()
   /**
    * Loads on one host take turns from "unload the previous model" to "process registered", so two overlapping
    * loads (UI + API) can't both pass unloadAll() and leave two models in VRAM. One queue per host.
@@ -277,6 +325,13 @@ export class InstanceManager {
       if (!p.host && !model?.cloud) names.push(model?.name ?? p.modelId)
     }
     return [...new Set(names)]
+  }
+
+  /** A ready NInfer model's counters since it started (its /metrics); null for any other instance or when not read. */
+  ninferStats(instanceId: string): Promise<NinferStats | null> {
+    const info = this.running.get(instanceId)?.info
+    if (!info || info.remoteEngine !== 'ninfer' || info.status !== 'ready') return Promise.resolve(null)
+    return this.ninfer.stats(this.baseUrl(info))
   }
 
   getLog(instanceId: string): string[] {
@@ -320,6 +375,7 @@ export class InstanceManager {
    * OpenRouter gateway (in process, no port) for a cloud model. `by` tells the gateway who asks.
    */
   fetch(instance: LoadedInstance, path: string, init?: RequestInit, by: UseBy = 'window'): Promise<Response> {
+    if (instance.remoteEngine === 'ninfer') return this.ninfer.fetch(instance, this.baseUrl(instance), path, init)
     if (!instance.cloud) return fetch(`${this.baseUrl(instance)}${path}`, init)
     const gateway = this.deps.cloud
     if (!gateway) return Promise.reject(new Error('OpenRouter models are not available in this build.'))
@@ -607,7 +663,7 @@ export class InstanceManager {
     // Fits, or cannot be told (no estimate, no GPUs): the load goes as it always did.
     if (fitsPerGpu(now) !== false) return null
     // A load pinned to some GPUs is helped only by models on those GPUs; an automatic split uses every GPU.
-    const needed = cfg.splitMode === 'auto' ? null : new Set(now!.perGpu.filter((g) => g.share > 0).map((g) => g.index))
+    const needed = cfg.splitMode === 'auto' || cfg.splitMode === 'fill' ? null : new Set(now!.perGpu.filter((g) => g.share > 0).map((g) => g.index))
     const candidates = [...this.running.values()]
       .filter((r) => this.idleCandidate(r, model.id, kept) && (r.info.estimate?.perGpu ?? []).some((g) => g.bytes > 0 && (!needed || needed.has(g.index))))
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt || a.info.startedAt - b.info.startedAt)
@@ -688,7 +744,9 @@ export class InstanceManager {
     }
     if (!judged) return
     const over = est!.perGpu.filter((g) => g.bytes > g.freeBytes * 0.95).map((g) => `GPU ${g.index}: needs ${gb(g.bytes)}, ${gb(g.freeBytes)} free`)
-    throw new Error(`Unloaded ${andList(unloaded)}, but ${model.name} still does not fit in GPU memory (${over.join('; ')}). It was not loaded.`)
+    // A fill load can be short of memory without any GPU being over: it then puts layers on the CPU instead.
+    const detail = over.length ? over.join('; ') : `${est!.fill?.cpuLayers ?? 'some'} layers would run on the CPU`
+    throw new Error(`Unloaded ${andList(unloaded)}, but ${model.name} still does not fit in GPU memory (${detail}). It was not loaded.`)
   }
 
   /**
@@ -715,6 +773,11 @@ export class InstanceManager {
     // Refused before anything is unloaded: a request that cannot be placed must not cost a running model.
     if (found.remote && !host) throw new Error(`Load ${found.name} on a rental first (vast.ai page).`)
     if (!found.remote && host) throw new Error(`${found.name} runs on this PC, not on a rental.`)
+    // Before anything uses a GPU number (the estimates, the plans and engineEnv() below).
+    if (!found.remote && this.deps.gpusReady) {
+      await this.deps.gpusReady().catch(() => undefined)
+      this.checkDisposed()
+    }
     const cfg = config ?? this.deps.getDefaults(modelId, mode)
     const model = { ...found, draft: this.deps.draftFor(found, cfg) }
     const key = hostKey(host)
@@ -723,6 +786,9 @@ export class InstanceManager {
     if (existing && (reuseAny || sameConfig(existing.info.config, cfg))) return { ready: existing.ready, started: false }
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
+    // "Fill one GPU first" plans from a reading taken after the unloads: what is on the GPUs now, and which models hold it.
+    const leaving = cfg.splitMode === 'fill' && !found.remote ? [...this.running.values()].filter((r) => !r.cloud && !r.host) : []
+    const before = leaving.length ? (this.deps.gpuReading?.() ?? []) : []
     const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)
     // VRAM-aware auto-unload: planned here, in this host's load turn, before anything is unloaded. A load it does not apply
     // to awaits nothing here, so its `refuse` and first unload stay one synchronous step as before.
@@ -792,16 +858,29 @@ export class InstanceManager {
     // What the build can do, asked before the prompt cache run is begun: nothing here may throw after that.
     const engineOptions = await this.resolveEngineOptions(cfg, model, exe)
     this.checkDisposed()
+    const expertFile = engineOptions.moeCacheFile && !opts?.noDiskCache ? await this.expertFile(model) : null
+    this.checkDisposed()
     const cache = opts?.noDiskCache ? undefined : this.deps.promptCache
     const cacheDisk = cache ? await cache.begin(instanceId, { exe, extraArgs: cfg.extraArgs, env: engineEnv() }) : null
     let port: number
     let args: string[]
     let handle: ServerHandle
+    let fillPlan: FillPlan | null | undefined
+    const fillNotes: string[] = []
     try {
       this.checkDisposed()
       port = await freePort()
       this.checkDisposed()
-      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions })
+      // Worked out once, here, and handed to the arguments and to the stored estimate alike.
+      if (cfg.splitMode === 'fill') {
+        const gone = leaving.filter((r) => !this.running.has(r.info.instanceId))
+        const made = await this.planFillLaunch(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', gone, before)
+        fillPlan = made.plan
+        if (made.note) fillNotes.push(made.note)
+        // Same form as the other left-out options: the benchmark skips a combination that asked for the cache and did not get it.
+        if (engineOptions.moeCache && fillPlan?.cacheUnneeded) fillNotes.push('[option skipped] Automatic GPU cache: the whole model fits on the GPUs without it')
+      }
+      args = buildServerArgs({ model, config: cfg, port, alias: model.name, adapters, gpus: this.deps.gpus?.(cfg, kept), cacheDisk, engineOptions, fillPlan, moeCacheFile: expertFile })
       handle = startLocalServer({
         exe,
         args,
@@ -833,13 +912,15 @@ export class InstanceManager {
       hasVision: false,
       adapters,
       // For what is really launched: a cache that was left out is not in it.
-      estimate: this.deps.estimate(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no')
+      estimate: this.deps.estimate(model, cfg, kept, engineOptions.moeCache ? 'yes' : 'no', fillPlan)
     }
-    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...adapterNotes, ...engineOptions.notes])
-    if (engineOptions.moeCache) {
+    const run = this.newRun(info, handle, [`$ llama-server ${args.join(' ')}`, ...fillNotes, ...adapterNotes, ...engineOptions.notes])
+    if (engineOptions.moeCache && !fillPlan?.cacheUnneeded) {
       run.moeCacheAsked = true
+      if (expertFile) run.moeCacheFile = expertFile
       // Worked out now: once the model is loaded, the free memory it is based on is gone.
-      if (info.estimate?.moeCache) run.noCacheEstimate = this.deps.estimate(model, { ...cfg, moeCache: false, cpuMoe: 'off' }, kept, 'no')
+      // The same layers per GPU, with the experts on the GPU, for a server that ends up without the cache.
+      if (info.estimate?.moeCache) run.noCacheEstimate = this.deps.estimate(model, { ...cfg, moeCache: false, cpuMoe: 'off' }, kept, 'no', fillPlan ? { ...fillPlan, cacheOn: false } : fillPlan)
     }
     if (cacheDisk) run.diskCache = { long: false, open: 0, saving: false }
     this.running.set(instanceId, run)
@@ -853,15 +934,64 @@ export class InstanceManager {
   }
 
   /**
+   * The plan of a "Fill one GPU first" load, from a fresh reading of the GPUs. nvidia-smi can show memory late, so when this
+   * load unloaded models (`gone`) the reading is repeated (a short wait between, `vramSettleMs`, about 3 s at most) until each
+   * GPU shows roughly what they held (80%), or it has come back in part and two readings are the same (what they held is an
+   * estimate); two old readings that show nothing back yet do not count. Another load still starting is waited for first: its
+   * memory shows only in part. No reading at all: the plan is null and the load goes ahead as Auto, with a log line.
+   */
+  private async planFillLaunch(
+    model: ModelEntry,
+    cfg: LoadConfig,
+    kept: readonly string[],
+    moeCache: MoeCacheSupport,
+    gone: Running[],
+    before: { index: number; freeBytes: number; totalBytes: number }[]
+  ): Promise<{ plan: FillPlan | null; note?: string }> {
+    const deps = this.deps
+    if (!deps.fillPlan) return { plan: null }
+    const held = new Map<number, number>()
+    for (const r of gone) for (const g of r.info.estimate?.perGpu ?? []) held.set(g.index, (held.get(g.index) ?? 0) + g.bytes)
+    await this.otherLoadsSettled(undefined)
+    const wait = deps.vramSettleMs ?? 500
+    const deadline = Date.now() + 3000
+    let judged = false
+    let last: number[] | null = null
+    for (let reads = 1; ; reads++) {
+      const fresh = await (deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false)
+      this.checkDisposed()
+      if (fresh !== false) {
+        judged = true
+        if (!held.size) break
+        const now = deps.gpuReading?.() ?? []
+        const free = now.map((g) => g.freeBytes)
+        const back = [...held].every(([index, bytes]) => {
+          const was = before.find((g) => g.index === index)
+          const is = now.find((g) => g.index === index)
+          return !was || !is || is.freeBytes >= Math.min(is.totalBytes, was.freeBytes + bytes * 0.8)
+        })
+        const steady = last !== null && last.length === free.length && last.every((v, i) => v === free[i])
+        const begun = [...held.keys()].every((index) => (now.find((g) => g.index === index)?.freeBytes ?? 0) > (before.find((g) => g.index === index)?.freeBytes ?? -1))
+        if (back || (steady && begun)) break
+        last = free
+      }
+      if (reads >= 7 || Date.now() + wait > deadline) break
+      await new Promise((r) => setTimeout(r, wait))
+    }
+    if (!judged) return { plan: null, note: '[fill] Free GPU memory could not be read, so the model is loaded with the automatic split.' }
+    return { plan: deps.fillPlan(model, cfg, kept, moeCache) }
+  }
+
+  /**
    * Asks the build about the options the load config wants (only then). Never rejects; the answer is also remembered, so
    * the memory estimate can use it.
    */
   private async askEngineOptions(cfg: LoadConfig, model: ModelEntry, exe?: string): Promise<EngineOptionsPlan | null> {
     const eo = this.deps.engineOptions
-    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix)) return null
+    if (!eo || !((cfg.moeCache && (model.info?.expertCount ?? 0) > 0) || cfg.ngramSuffix || (cfg.decensor && cfg.decensor !== 'off'))) return null
     try {
       const path = exe ?? (await (cfg.engineDir?.trim() ? this.deps.engine.resolveExeFor(cfg.engineDir) : this.deps.engine.resolveExe()))
-      return engineOptionsFor(cfg, model, await eo.support(path), engineEnv())
+      return await checkDecensorFile(engineOptionsFor(cfg, model, await eo.support(path), engineEnv()))
     } catch {
       return null
     }
@@ -870,6 +1000,43 @@ export class InstanceManager {
   /** What a load on this PC gets of the engine options, with a log line for each wanted one that is left out. Never rejects. */
   private async resolveEngineOptions(cfg: LoadConfig, model: ModelEntry, exe: string): Promise<EngineOptionsPlan> {
     return (await this.askEngineOptions(cfg, model, exe)) ?? NO_ENGINE_OPTIONS
+  }
+
+  /**
+   * The file that says which experts a model's GPU cache held, one per model file whatever the load settings: llama-server
+   * checks itself that a file is of the model it loads. Null (and the load goes on without it) when the folder cannot be made.
+   */
+  private async expertFile(model: ModelEntry): Promise<string | null> {
+    const dir = this.deps.moeCacheDir
+    if (!dir) return null
+    try {
+      await fs.mkdir(dir, { recursive: true })
+      return join(dir, `${createHash('sha1').update(model.path).digest('hex').slice(0, 20)}.bin`)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Before a model with a remembered GPU cache is unloaded: asks its server to write which experts the cache holds, because
+   * the unload is a kill and a killed server writes nothing. Never rejects; an unload does not wait long for it.
+   */
+  private async saveMoeCache(run: Running): Promise<void> {
+    let said: string
+    try {
+      const res = await fetch(`${this.baseUrl(run.info)}/moe-cache`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save' }),
+        signal: AbortSignal.timeout(this.deps.moeCacheSaveMs ?? MOE_CACHE_SAVE_MS)
+      })
+      const body = res.ok ? ((await res.json().catch(() => null)) as { ok?: unknown } | null) : null
+      if (!res.ok) said = `not kept for the next load (HTTP ${res.status})`
+      else said = body?.ok === true ? 'kept for the next load' : 'not kept for the next load: it holds no experts yet'
+    } catch (err) {
+      said = `not kept for the next load: ${(err as Error).message}`
+    }
+    run.log.push(`[GPU cache] ${said}`)
   }
 
   /** The estimate of an instance with its GPU cache: in it while the cache is active, out of it once it is given back. */
@@ -1032,7 +1199,8 @@ export class InstanceManager {
       adapters,
       // The estimate would be about this PC's GPUs, not the rental's.
       estimate: null,
-      host
+      host,
+      ...(model.remoteEngine === 'ninfer' ? { remoteEngine: 'ninfer' as const } : {})
     }
     const run = this.newRun(info, null, [`[remote] Starting ${model.name} on ${host.label}`, ...adapterNotes], host)
     this.running.set(instanceId, run)
@@ -1081,6 +1249,22 @@ export class InstanceManager {
   private attachHandle(run: Running, handle: ServerHandle): void {
     const splitter = new LogLineSplitter()
     let lastEmit = 0
+    // Where the log last moved the bar, and when: NInfer's silent stages creep on from there (progress.ts).
+    let anchor: { at: number; from: LoadProgress } | null = null
+    let creepTimer: ReturnType<typeof setInterval> | null = null
+    const stopCreep = (): void => {
+      if (creepTimer) clearInterval(creepTimer)
+      creepTimer = null
+    }
+    const creep = (): void => {
+      if (run.exited || run.info.status !== 'loading' || !anchor || !creeps(anchor.from)) return stopCreep()
+      const value = creepProgress(anchor.from, Date.now() - anchor.at)
+      if (value > run.info.progress + 0.002) {
+        run.info.progress = value
+        lastEmit = Date.now()
+        this.emit()
+      }
+    }
     const onData = (chunk: string): void => {
       const { lines, dots } = splitter.push(chunk)
       let p = { progress: run.info.progress, stage: run.info.stage }
@@ -1098,6 +1282,11 @@ export class InstanceManager {
       if (run.info.status === 'loading' && p.progress !== run.info.progress) {
         run.info.progress = p.progress
         run.info.stage = p.stage
+        anchor = { at: Date.now(), from: p }
+        if (creeps(p) && !creepTimer) {
+          creepTimer = setInterval(creep, CREEP_TICK_MS)
+          creepTimer.unref?.()
+        }
         const now = Date.now()
         if (now - lastEmit > 150) {
           lastEmit = now
@@ -1107,6 +1296,7 @@ export class InstanceManager {
     }
     handle.onOutput(onData)
     handle.onExit((exit) => {
+      stopCreep()
       run.log.push(...splitter.flush())
       if (exit.reason) run.log.push(`[${exit.reason}]`)
       this.onExit(run, exit.code, exit.reason, exit.assumed)
@@ -1126,6 +1316,7 @@ export class InstanceManager {
     this.stopReconnectWatchIfIdle()
     this.emit()
     this.deps.onGone?.(run.info.instanceId)
+    this.ninfer.forget(run.info.instanceId)
     if (wasReady && !expected) {
       this.deps.onError({
         modelName: run.info.modelName,
@@ -1155,16 +1346,31 @@ export class InstanceManager {
       throw new Error('Timed out waiting for the model to load.')
     }
 
-    try {
-      const props = (await (await fetch(`${base}/props`, { signal: AbortSignal.timeout(remote ? REMOTE_HEALTH_TIMEOUT_MS : 5000) })).json()) as {
-        n_ctx?: number
-        default_generation_settings?: { n_ctx?: number }
-        modalities?: { vision?: boolean }
+    if (run.info.remoteEngine === 'ninfer') {
+      // ninfer-serve has no /props: the context size and vision are read from its own endpoints.
+      const p = await readNinferProps(base, (u, i) => fetch(u, i), REMOTE_HEALTH_TIMEOUT_MS)
+      run.info.contextLength = p.contextLength
+      run.info.hasVision = p.hasVision ?? false
+      run.info.tokenCapacity = p.tokenCapacity
+      if (p.contextLength === null) run.log.push('[ninfer] The context size could not be read (GET /v1/models)')
+      if (p.tokenCapacity !== null && p.kv && p.contextLength !== null && run.host) {
+        try {
+          this.deps.onNinferCapacity?.({
+            modelId: run.info.modelId,
+            host: run.host,
+            kv: p.kv,
+            vision: p.hasVision ?? false,
+            draft: run.info.config.useDraft,
+            parallel: Math.max(1, Math.round(run.info.config.parallel || 1)),
+            maxContext: p.contextLength,
+            tokens: p.tokenCapacity
+          })
+        } catch {
+          // Only a record for the load settings: the load itself went well.
+        }
       }
-      run.info.contextLength = props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null
-      run.info.hasVision = !!props.modalities?.vision
-    } catch {
-      // props are informational only
+    } else {
+      await this.readProps(run, base, remote)
     }
     await this.applyAdapterScales(run, base)
     await this.readMoeCache(run, base)
@@ -1177,6 +1383,23 @@ export class InstanceManager {
     run.lastUsedAt = Date.now()
     this.emit()
     return { ...run.info }
+  }
+
+  /** Context size, vision and effort levels from llama-server's /props; they are informational only. */
+  private async readProps(run: Running, base: string, remote: boolean): Promise<void> {
+    try {
+      const props = (await (await fetch(`${base}/props`, { signal: AbortSignal.timeout(remote ? REMOTE_HEALTH_TIMEOUT_MS : 5000) })).json()) as {
+        n_ctx?: number
+        default_generation_settings?: { n_ctx?: number }
+        modalities?: { vision?: boolean }
+      }
+      run.info.contextLength = props.default_generation_settings?.n_ctx ?? props.n_ctx ?? null
+      run.info.hasVision = !!props.modalities?.vision
+      const effort = effortCapsOf(props)
+      if (effort) run.info.effort = effort
+    } catch {
+      // props are informational only
+    }
   }
 
   /** Sets the adapters' default strengths (they load at 1); a failure is logged and the load goes on. */
@@ -1210,7 +1433,9 @@ export class InstanceManager {
       describeExitCode(run.exitCode) ??
       describeLoadLog(run.log) ??
       (errLines.length ? errLines.join('\n') : run.log.slice(-6).join('\n'))
-    return `llama-server exited while loading ${run.info.modelName} (code ${run.exitCode}).\n${detail}`
+    const full = run.info.config.splitMode === 'fill' && run.log.some((l) => /out of memory|failed to allocate|cudamalloc|cuda error/i.test(l))
+    const hint = full ? `\nIt ran out of GPU memory. Set a lower limit for GPU ${run.info.config.mainGpu} ("Most VRAM to use" under the GPU setting) and load again.` : ''
+    return `llama-server exited while loading ${run.info.modelName} (code ${run.exitCode}).\n${detail}${hint}`
   }
 
   /**
@@ -1249,6 +1474,7 @@ export class InstanceManager {
       run.info.stage = normal ? SAVING_CHATS_STAGE : 'Unloading'
       this.emit()
       const id = run.info.instanceId
+      if (run.moeCacheFile && run.info.moeCache && before.status === 'ready' && !run.exited) await this.saveMoeCache(run)
       try {
         await run.handle!.stop(normal ? { progress: () => this.deps.promptCache!.progress(id) } : undefined)
       } catch (err) {
@@ -1285,7 +1511,8 @@ export class InstanceManager {
     const started = new Promise<void>((r) => (begin = r))
     // Set before anything is stopped, so nothing can be started in between.
     this.closing = started.then(() => undefined)
-    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache))
+    // A model with a remembered GPU cache is unloaded here too: its server writes the cache's experts first.
+    const runs = [...this.running.values()].filter((r) => !r.cloud && !r.host && (r.unloading || r.diskCache || (r.moeCacheFile && r.info.moeCache)))
     if (this.deps.promptCache || runs.length) {
       // Also without a model: one that was just unloaded may still have its files recorded.
       const done = Promise.allSettled(runs.map((r) => this.unloadLocal(r)))

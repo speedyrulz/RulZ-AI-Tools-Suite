@@ -1,5 +1,6 @@
 // Benchmark calibration is pure: callers supply the current hardware and build.
 import { comboConfig, median, type BenchmarkRun } from './benchmark'
+import { PLE_TENSOR } from './ple'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from './types'
 
 export interface GpuFree { index: number; name: string; freeBytes: number }
@@ -21,7 +22,9 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
   const index = new Map<string, VramSample[]>()
   for (const run of runs) for (const result of run.results) {
     if (result.status !== 'ok' || result.peakVramMiB == null || !result.estimate || !result.perGpu?.length) continue
-    const sample: VramSample = { modelId: run.modelId, modelSize: run.modelSize, build: run.engineVersion,
+    const sample: VramSample = { modelId: run.modelId, modelSize: run.modelSize, 
+      // A benchmark that varied the llama.cpp build says per result which one it ran on (null = the build did not say).
+      build: result.engineVersion === undefined ? run.engineVersion : (result.engineVersion ?? undefined),
       config: comboConfig(run.base, result.combo), gpus: result.perGpu, raw: result.estimate,
       baselineFree: result.baselineFree, offloadedLayers: result.offloadedLayers, date: run.startedAt, promptTokens: run.prompt.promptTokens }
     index.set(run.modelId, [...(index.get(run.modelId) ?? []), sample])
@@ -29,7 +32,7 @@ export function samplesFromRuns(runs: BenchmarkRun[]): Map<string, VramSample[]>
   return index
 }
 
-const ignored = new Set(['sampling', 'seed', 'threads', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
+const ignored = new Set(['sampling', 'seed', 'threads', 'moeCacheKeep', 'draftMinTokens', 'draftPMin', 'draftSampling', 'ngramSuffix', 'decensor', 'decensorFile', 'decensorStrength', 'chatTemplateFile', 'useMlock', 'thinking', 'reasoningEffort', 'thinkingBudget'])
 const placement = ['gpuLayers', 'cpuMoe', 'moeCache', 'overrideTensors', 'splitMode', 'mainGpu', 'tensorSplit', 'useMmproj', 'mmprojOnCpu', 'useDraft', 'draftGpu', 'draftFile', 'adapters', 'extraArgs'] as const
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
@@ -60,8 +63,10 @@ function trim(samples: VramSample[], value: (s: VramSample) => number): VramSamp
 /** Apply only evidence for the same file, devices and build; never alter the raw input. */
 export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntry, samples: VramSample[], gpus: GpuFree[], build?: string): MemoryEstimate {
   // The cache's size depends on what is free, not on the config: a measurement of it says nothing about another load.
-  if (!raw.perGpu.length || !gpus.length || cfg.moeCache) return raw
-  let pool = samples.filter((s) => compatible(s, model, gpus) && raw.perGpu.every((g) => s.gpus.some((p) => p.index === g.index)))
+  // Likewise "fill one GPU first": where its layers go depends on the memory that is free, so a measurement of it says nothing
+  // about another load, and one taken in another mode must not correct it (nor may a fill run correct the other modes).
+  if (!raw.perGpu.length || !gpus.length || cfg.moeCache || cfg.splitMode === 'fill') return raw
+  let pool = samples.filter((s) => s.config.splitMode !== 'fill' && compatible(s, model, gpus) && raw.perGpu.every((g) => s.gpus.some((p) => p.index === g.index)))
   const current = build === undefined ? [] : pool.filter((s) => s.build === build)
   const otherBuild = build !== undefined && !current.length
   if (current.length) pool = current
@@ -84,7 +89,12 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
     kind = 'measured'
     selected = [best]
   } else {
-    pool = pool.filter((s) => samePlacement(s.config, cfg) && s.config.contextLength !== null &&
+    // A correction is the measurement minus the estimate of that time. Before 0.88.3 the estimate was too high for hybrid models
+    // and with tensors kept in RAM, and before 0.95.1 for models with a per-layer embedding table, so that difference would make
+    // today's estimate far too low.
+    const sizes = model.info?.tensorSizes
+    const since = sizes && PLE_TENSOR in sizes ? 3 : model.info?.recurrentLayers || cfg.overrideTensors?.trim() ? 2 : 1
+    pool = pool.filter((s) => (s.raw.version ?? 1) >= since && samePlacement(s.config, cfg) && s.config.contextLength !== null &&
       (s.config.gpuLayers !== 'auto' || (s.offloadedLayers && s.offloadedLayers.offloaded === s.offloadedLayers.total)))
     const batch = pool.filter((s) => s.config.batchSize === cfg.batchSize && s.config.ubatchSize === cfg.ubatchSize)
     if (batch.length) pool = batch

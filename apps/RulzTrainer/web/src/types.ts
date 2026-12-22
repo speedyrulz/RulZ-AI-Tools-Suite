@@ -17,6 +17,8 @@ export interface Run {
   total: number | null
   frac: number | null
   eta_seconds: number | null
+  /** Seconds since this launch's training steps began (null before them, and from a server that does not send it). */
+  elapsed_seconds?: number | null
   setup: boolean
   setup_frac: number | null
   activity: Activity | null

@@ -399,8 +399,77 @@ def _job_list(refs: dict | None = None) -> None:
                               ).props('flat dense size=sm no-caps')
 
 
+# --------------------------------------------------------------------------------------------------
+# The look: old or new (1.14.0 preview)
+# --------------------------------------------------------------------------------------------------
+
+_page_hooks: dict[str, dict[str, list]] = {}  # client id -> {'busy': [...], 'switch': [...]}
+
+
+def _hooks() -> dict[str, list]:
+    client = ui.context.client
+    if client.id not in _page_hooks:
+        _page_hooks[client.id] = {'busy': [], 'switch': []}
+        client.on_delete(lambda: _page_hooks.pop(client.id, None))
+    return _page_hooks[client.id]
+
+
+def on_switch_busy(check: Callable[[], str]) -> None:
+    """The page has work a reload would stop: ``check()`` says what (empty when there is none)."""
+    _hooks()['busy'].append(check)
+
+
+def on_switch(keep: Callable[[], None]) -> None:
+    """``keep()`` runs just before the page reloads in the other look, to keep what the address does not."""
+    _hooks()['switch'].append(keep)
+
+
+async def switch_look(new: bool) -> None:
+    """Save the look for every tab and the next start, and reload this page in it (same address). Asks first when
+    the reload would stop something on the page."""
+    hooks = _page_hooks.get(ui.context.client.id, {'busy': [], 'switch': []})
+    reasons = [r for check in hooks['busy'] if (r := check())]
+    if reasons and not await confirm('Switch the look now?', '\n'.join(reasons) +
+                                     '\n\nSwitching reloads this page.', ok_label='Switch anyway'):
+        return
+    settings = config.get()
+    before = settings.ui
+    settings.ui = 'new' if new else 'old'
+    try:
+        config.save()
+    except OSError as e:
+        settings.ui = before
+        notify_error(e, prefix='Could not save the look: ')
+        return
+    for keep in hooks['switch']:
+        try:
+            keep()
+        except Exception:  # noqa: BLE001
+            log.debug('keeping page state for the switch failed', exc_info=True)
+    ui.navigate.reload()
+
+
 @contextmanager
-def frame(active: str = '') -> Iterator[PageLook]:
+def frame(active: str = '', repo: tuple[str, str] | None = None) -> Iterator[PageLook]:
+    """The page's frame in the look the user chose. Yields the tab's look (dark or light); in the new look its
+    ``new`` is True and its ``frame`` draws page headers. ``repo``: (kind, id) on a repo's page."""
+    if config.get().ui == 'new':
+        from .new.frame import NewFrame
+        look = PageLook()
+        look.new = True
+        look.frame = NewFrame(look, active, repo)
+        content = look.frame.build()
+        if not config.get().look_chosen:
+            ui.timer(0.2, lambda: choose_look(look), once=True)
+        with content:
+            yield look
+        return
+    with old_frame(active) as look:
+        yield look
+
+
+@contextmanager
+def old_frame(active: str = '') -> Iterator[PageLook]:
     """Header + activity drawer + centered content column. Yields the tab's look (dark or light)."""
     look = PageLook()
     ui.page_title(APP_NAME)
@@ -437,6 +506,9 @@ def frame(active: str = '') -> Iterator[PageLook]:
             with open_input.add_slot('prepend'):
                 ui.icon('search')
             open_input.on('keydown.enter', lambda: open_location(open_input.value or ''))
+            ui.button('Try the new UI', icon='auto_awesome', on_click=lambda: switch_look(True), color=None) \
+                .props('flat dense no-caps').classes('rz-icon-btn rz-try-new gt-xs') \
+                .tooltip('A preview of the new RulZ look. Settings in it has "Back to the old UI".')
             with ui.button(icon='pending_actions', on_click=drawer.toggle, color=None) \
                     .props('flat round').classes('rz-icon-btn'):
                 badge = ui.badge('', color='primary').props('floating rounded')

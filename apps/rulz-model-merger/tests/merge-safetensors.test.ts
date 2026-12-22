@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { readSafetensorsHeader } from '../src/main/models/safetensors'
 
 const dir = mkdtempSync(join(tmpdir(), 'merge-st-'))
-afterAll(() => rmSync(dir, { recursive: true, force: true }))
+afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
 
 function writeRaw(name: string, headerJson: string | Buffer, tail = 16, declaredLen?: bigint): string {
   const body = Buffer.isBuffer(headerJson) ? headerJson : Buffer.from(headerJson, 'utf8')

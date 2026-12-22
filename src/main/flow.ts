@@ -1,0 +1,396 @@
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, rename } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { findApp } from '@shared/catalog'
+import { jobOk, obj, type Obj } from '@shared/flow/contract'
+import { appsOf, readRequest, readState, readWorkflow, requestName, shownStatus, type FlowRequest, type RunState, type Workflow } from '@shared/flow/run'
+import { sendPathOk } from '@shared/sendTo'
+import type { CatalogApp, InstalledInfo } from '@shared/types'
+import { realDisk } from '../runner/files'
+import { askRunner, pipeName, type RunnerInfo } from '../runner/lock'
+import { listAll, stillListed, type Proc } from '../runner/processes'
+
+// The launcher's side of the workflow runner (docs/workflow-runner.md): it makes run folders, writes requests, starts the
+// runner, and says whether a workflow uses an app. The runner is a process of its own that outlives the launcher.
+
+/** A started runner: its exit code, or null when it could not be started. */
+export interface Started {
+  exited: Promise<number | null>
+}
+
+export interface FlowOptions {
+  userData: string
+  /** The launcher's own program, and the runner's file beside its main file. */
+  program: string
+  runner: string
+  installed(appId: string): InstalledInfo | null | undefined
+  /** The app is being installed, updated or removed, or about to be. */
+  isBusy(appId: string): boolean
+  /** The launcher is cleaning up or restoring the app's settings: no workflow may start meanwhile. */
+  isHeld?(appId: string): boolean
+  /** Tests only. */
+  findApp?(id: string): CatalogApp | undefined
+  ask?(): Promise<RunnerInfo | 'unknown' | null>
+  /** The running programs (tests only). */
+  list?(marks: string[]): Promise<Proc[] | null>
+  start?(args: string[]): Started
+  now?(): number
+}
+
+/** So many of the newest runs are looked at for programs that may still run after a stop or close that was not certain. */
+export const LEFTOVER_RUNS = 20
+
+/** How long a runner may take to answer after its start. */
+const START_MS = 15_000
+/** So long after the runner answered the workflow still counts as one that is being started: it may just give its pipe back. */
+export const SETTLE_MS = 2000
+
+const HELD = 'Wait until the launcher has finished cleaning up, restoring settings or stopping the app, then try again.'
+
+const otherRuns = (r: RunnerInfo): string => `Another workflow is running in ${r.folder}. Stop or close it first.`
+
+const same = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase()
+
+/** The JSON value in a file; undefined when it is not there or cannot be read. */
+async function readJson(file: string): Promise<unknown> {
+  try {
+    return JSON.parse(await readFile(file, 'utf8')) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+/** Starts the runner as a program that outlives this one. */
+export function startDetached(program: string, args: string[], cwd: string): Started {
+  // (the folder is not the launcher's own: that would keep it from being replaced)
+  const child = spawn(program, args, { cwd, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, detached: true, stdio: 'ignore', windowsHide: true })
+  const exited = new Promise<number | null>((done) => {
+    child.once('error', () => done(null))
+    child.once('exit', (code) => done(code ?? 1))
+  })
+  child.unref()
+  return { exited }
+}
+
+export class Flow {
+  /** Workflows between the click and the answer of their runner. Set before anything is asked, so that no app changes meanwhile. */
+  private readonly starting = new Set<{ name: string; apps: string[] }>()
+  /** Apps whose job command runs outside a workflow now (`options`, for the Workflows window). */
+  private readonly asking = new Set<{ appId: string }>()
+  private held = false
+  private chain: Promise<unknown> = Promise.resolve()
+  private readonly pipe: string
+
+  constructor(private readonly o: FlowOptions) {
+    this.pipe = pipeName(o.userData)
+  }
+
+  private now(): number {
+    return this.o.now?.() ?? Date.now()
+  }
+
+  private nameOf(appId: string): string {
+    return (this.o.findApp ?? findApp)(appId)?.name ?? appId
+  }
+
+  /** The runner that is alive, whatever it works on; `unknown` when one is there that does not say which. */
+  alive(): Promise<RunnerInfo | 'unknown' | null> {
+    return this.o.ask ? this.o.ask() : askRunner(this.pipe)
+  }
+
+  /** One thing after the other: a second request sees what the first one did. */
+  private inTurn<T>(act: () => Promise<T>): Promise<T> {
+    const turn = this.chain.then(act)
+    this.chain = turn.catch(() => undefined)
+    return turn
+  }
+
+  // ---------- Run folders ----------
+
+  /** Makes the folder of a new workflow in `parent` and answers its path. Throws with a sentence when it cannot. */
+  create(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string> {
+    return this.inTurn(() => this.createNow(parent, workflow))
+  }
+
+  private async createNow(parent: string, workflow: { name: string; steps: unknown[] }): Promise<string> {
+    const w = readWorkflow({ version: 1, name: workflow.name, steps: workflow.steps })
+    if (!w) throw new Error('This workflow has a step that does not fit the others.')
+    const folder = join(parent, w.name)
+    if (!sendPathOk('folder', folder)) throw new Error(`A workflow cannot be kept in ${folder}. Choose another folder.`)
+    await mkdir(parent, { recursive: true })
+    await mkdir(folder).catch((e: NodeJS.ErrnoException) => {
+      throw new Error(e.code === 'EEXIST' ? `There is already a folder ${folder}. Choose another name.` : `The folder ${folder} cannot be made.`)
+    })
+    await mkdir(join(folder, 'requests'))
+    const apps = Object.fromEntries(appsOf(w).map((id) => [id, this.version(id)]))
+    realDisk.writeJson(join(folder, 'approval.json'), { version: 1, at: this.now(), apps })
+    const runs = await this.runs()
+    this.writeRuns([...runs, folder])
+    // Last: a folder without it is not a workflow.
+    realDisk.writeJson(join(folder, 'workflow.json'), w)
+    return folder
+  }
+
+  private version(appId: string): string | null {
+    const info = this.o.installed(appId)
+    return info?.versionLabel ?? info?.version ?? null
+  }
+
+  private get runsFile(): string {
+    return join(this.o.userData, 'flow', 'runs.json')
+  }
+
+  /** The run folders this launcher made, the oldest first. */
+  async runs(): Promise<string[]> {
+    if (!existsSync(this.runsFile)) return []
+    const unreadable = (): never => {
+      throw new Error('The list of workflows cannot be read. Try again.')
+    }
+    const text = await readFile(this.runsFile, 'utf8').catch(unreadable)
+    try {
+      const x = JSON.parse(text) as unknown
+      if (obj(x) && x.version === 1 && Array.isArray(x.folders)) return x.folders.filter((f): f is string => typeof f === 'string')
+    } catch {
+      // Damaged.
+    }
+    // It is kept beside the new one, and never written over.
+    await rename(this.runsFile, `${this.runsFile}.damaged`).catch(unreadable)
+    return []
+  }
+
+  private writeRuns(folders: string[]): void {
+    realDisk.mkdir(join(this.o.userData, 'flow'))
+    realDisk.writeJson(this.runsFile, { version: 1, folders })
+  }
+
+  private async load(folder: string): Promise<{ workflow: Workflow; state: RunState | null } | null> {
+    const workflow = readWorkflow(await readJson(join(folder, 'workflow.json')))
+    if (!workflow) return null
+    const state = readState(await readJson(join(folder, 'state.json')), workflow)
+    return { workflow, state: typeof state === 'string' ? null : state }
+  }
+
+  /** Another workflow that has to be settled first, and why; null when there is none. */
+  private async unsettled(folder: string): Promise<string | null> {
+    for (const other of await this.runs()) {
+      if (same(other, folder)) continue
+      const run = await this.load(other)
+      if (!run?.state) continue
+      const { state, workflow } = run
+      const then = 'Resume, stop or close it first.'
+      if (shownStatus(state, false) === 'interrupted') return `The workflow ${workflow.name} was interrupted. ${then}`
+      if (state.status === 'failed' || state.status === 'stopped') {
+        const out = state.steps[state.step].out
+        const file = out && join(other, out, 'job.json')
+        const job = file ? await readJson(file) : undefined
+        const open = file && existsSync(file) && !(jobOk(job) && (job as Obj).state === 'ended')
+        if (state.command || open) return `The workflow ${workflow.name} may still have something running. ${then}`
+      }
+    }
+    return null
+  }
+
+  // ---------- Requests ----------
+
+  /** No runner is started from now on (the launcher is about to replace itself), or again. */
+  hold(on: boolean): void {
+    this.held = on
+  }
+
+  /** Hands a request to the runner of a folder, and starts one if none is alive. Null when it was taken, else why not. */
+  send(folder: string, request: FlowRequest): Promise<string | null> {
+    return this.inTurn(() => this.sendNow(folder, request))
+  }
+
+  private async sendNow(folder: string, request: FlowRequest): Promise<string | null> {
+    if (!readRequest(request)) return 'This request does not fit a workflow.'
+    const run = await this.load(folder)
+    if (!run) return 'There is no workflow in this folder.'
+    const apps = appsOf(run.workflow)
+    // First the mark, then the question, as an app's update does it the other way round: one of the two sees the other.
+    const mark = { name: run.workflow.name, apps }
+    this.starting.add(mark)
+    let settle = 0
+    let file: string | null = null
+    try {
+      if (this.held) return 'The launcher is being updated. Try again after that.'
+      const changing = apps.filter((id) => this.o.isBusy(id))
+      if (changing.length) return `Wait until ${changing.map((id) => this.nameOf(id)).join(' and ')} is installed, updated or removed, then try again.`
+      const before = await this.alive()
+      if (before === 'unknown') return 'A workflow is running that does not answer. Try again in a moment.'
+      // (marked first, then asked: a Clean up, restore or Stop that begins after this sees the mark in blocks(). A stop or
+      // close goes ahead only when this folder's runner is alive: a runner started for it may start the app's command.)
+      const ends = (request.request === 'stop' || request.request === 'close') && before !== null && same(before.folder, folder)
+      if (!ends && apps.some((id) => this.o.isHeld?.(id))) return HELD
+      if (before && !same(before.folder, folder)) return otherRuns(before)
+      if (!before) {
+        // (an interrupted one can always be stopped or closed, also when there are two of them)
+        const other = request.request === 'stop' || request.request === 'close' ? null : await this.unsettled(folder)
+        if (other) return other
+      }
+      realDisk.mkdir(join(folder, 'requests'))
+      file = join(folder, 'requests', requestName(this.now(), randomBytes(4).toString('hex')))
+      realDisk.writeJson(file, request)
+      // Asked after the request is there: a runner that ends now looks for requests once more when its pipe is free.
+      const problem = await this.handOver(folder, file, apps)
+      if (problem) this.withdraw(file)
+      else settle = SETTLE_MS
+      return problem
+    } catch (e) {
+      if (file) this.withdraw(file)
+      return `The workflow could not be reached: ${e instanceof Error ? e.message : String(e)}`
+    } finally {
+      if (settle) setTimeout(() => this.starting.delete(mark), settle).unref()
+      else this.starting.delete(mark)
+    }
+  }
+
+  /** Takes a request back that nobody took, so that no later runner carries it out. */
+  private withdraw(file: string): void {
+    try {
+      realDisk.remove(file)
+    } catch {
+      // It was tried several times.
+    }
+  }
+
+  /** Sees to it that a runner works on this folder and finds the request. Null when one does, else why not. */
+  private async handOver(folder: string, file: string, apps: string[]): Promise<string | null> {
+    let code: number | null | undefined
+    let started = false
+    for (const from = Date.now(); Date.now() - from < START_MS; ) {
+      const runner = await this.alive()
+      if (runner && runner !== 'unknown') return same(runner.folder, folder) ? null : otherRuns(runner)
+      // Ended already: there was little to do.
+      if (code === 0) return null
+      if (code === 3) return 'The files of this workflow are damaged, or from a newer version of the launcher.'
+      // (it did not get the pipe: the one that had it may have been at work here, and have taken the request)
+      if (code === 4) return existsSync(file) ? 'Another workflow is still running.' : null
+      if (code !== undefined) return 'The workflow could not be started. The file runner.log in its folder may say why.'
+      if (!runner && !started) {
+        started = true
+        await this.writeApps(apps)
+        void this.start(['--data', this.o.userData, '--folder', folder]).exited.then((c) => (code = c))
+      }
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return existsSync(file) ? 'The workflow did not start in time. Try again.' : null
+  }
+
+  private start(args: string[]): Started {
+    if (this.o.start) return this.o.start(args)
+    return startDetached(this.o.program, [this.o.runner, ...args], this.o.userData)
+  }
+
+  /** Tells the runner how each app's job command is started. Never in the run folder, which may come from elsewhere. */
+  private async writeApps(ids: string[]): Promise<void> {
+    const apps: Record<string, unknown> = {}
+    for (const id of ids) apps[id] = { name: this.nameOf(id), ...(await this.jobApp(id)) }
+    realDisk.mkdir(join(this.o.userData, 'flow'))
+    realDisk.writeJson(join(this.o.userData, 'flow', 'apps.json'), { version: 1, apps })
+  }
+
+  /** How an app's job command is started (`dir`, `program`, `args`, `kinds`, `version`), or `{ problem }` with a sentence. */
+  async jobApp(id: string): Promise<Obj> {
+    const app = (this.o.findApp ?? findApp)(id)
+    const name = app?.name ?? id
+    const { jobs } = app ?? {}
+    if (!jobs) return { problem: `${name} cannot do a step of a workflow yet.` }
+    const info = this.o.installed(id)
+    if (!info) return { problem: `Install ${name} first.` }
+    if (info.needsSetup) return { problem: `The setup of ${name} did not finish. Repair it first.` }
+    const x = await readJson(join(info.dir, jobs.file))
+    if (!obj(x) || typeof x.version !== 'number' || !Array.isArray(x.kinds)) return { problem: `Update ${name} first.` }
+    if (x.version > 1) return { problem: 'Update RulZ AI Tools Suite first.' }
+    const { kinds } = x
+    return {
+      dir: info.dir,
+      program: join(info.dir, jobs.python),
+      args: ['-m', jobs.module],
+      kinds: jobs.kinds.filter((k) => kinds.includes(k)),
+      version: this.version(id)
+    }
+  }
+
+  // ---------- What a running workflow keeps from happening ----------
+
+  /** The name of the running workflow that uses the app (any app without an id), empty when not known; null when none does. */
+  private async workflowUsing(appId?: string): Promise<string | null> {
+    for (const s of this.starting) if (appId === undefined || s.apps.includes(appId)) return s.name
+    const runner = await this.alive()
+    if (!runner) return null
+    // (one that does not say what it uses may use this app)
+    if (runner === 'unknown') return ''
+    if (appId !== undefined && !runner.apps.includes(appId)) return null
+    const w = readWorkflow(await readJson(join(runner.folder, 'workflow.json')))
+    return w?.name ?? ''
+  }
+
+  /** Why an app cannot be changed now (a workflow uses it), or null. Asked while the app is marked as being changed. */
+  async blocks(appId: string): Promise<string | null> {
+    const app = this.nameOf(appId)
+    for (const m of this.asking) if (m.appId === appId) return `The Workflows window is asking ${app} for its saved choices. Try again in a moment.`
+    const name = await this.workflowUsing(appId)
+    if (name !== null) return `${name ? `The workflow ${name}` : 'A workflow'} is running and uses ${app}. Stop it or wait until it is finished, then try again.`
+    const left = await this.leftOver(appId)
+    if (!left) return null
+    if (left.programs === null) {
+      return `Programs of the workflow ${left.name} may still be running and use ${app}, and the running programs cannot be listed. Try again in a moment.`
+    }
+    return `Programs of the workflow ${left.name} may still be running and use ${app} (${left.programs.join('; ')}). Wait until they have ended, or end them, then try again.`
+  }
+
+  /**
+   * A workflow (among the newest runs) whose step of this app could not be stopped or closed for certain, while a program it
+   * named may still run: its name and those programs, or null programs when the running programs cannot be listed.
+   */
+  private async leftOver(appId: string): Promise<{ name: string; programs: string[] | null } | null> {
+    let folders: string[]
+    try {
+      folders = await this.runs()
+    } catch {
+      return null
+    }
+    const found: { name: string; programs: { pid: number; program: string; startedAt: number | null }[] }[] = []
+    for (const f of folders.slice(-LEFTOVER_RUNS)) {
+      const run = await this.load(f)
+      if (!run?.state) continue
+      for (const step of run.workflow.steps) {
+        const u = step.type === 'job' && step.app === appId ? run.state.steps[step.id]?.unsure : undefined
+        if (u?.programs.length) found.push({ name: run.workflow.name, programs: u.programs })
+      }
+    }
+    if (!found.length) return null
+    const all = await (this.o.list ?? listAll)([]).catch(() => null)
+    if (!all) return { name: found[0].name, programs: null }
+    for (const f of found) {
+      const alive = f.programs.filter((p) => stillListed(all, p))
+      if (alive.length) return { name: f.name, programs: alive.map((p) => `${p.program || 'a program'}, process ${p.pid}`) }
+    }
+    return null
+  }
+
+  /**
+   * Runs work that uses an app outside a workflow (its `options`, for the Workflows window), marked first so that nothing
+   * changes, cleans up, restores or stops the app meanwhile. A sentence when that is under way already.
+   */
+  async withApp<T>(appId: string, work: () => Promise<T>): Promise<{ ok: T } | { error: string }> {
+    const mark = { appId }
+    this.asking.add(mark)
+    try {
+      if (this.held) return { error: 'The launcher is being updated. Try again after that.' }
+      if (this.o.isBusy(appId)) return { error: `Wait until ${this.nameOf(appId)} is installed, updated or removed, then try again.` }
+      if (this.o.isHeld?.(appId)) return { error: HELD }
+      return { ok: await work() }
+    } finally {
+      this.asking.delete(mark)
+    }
+  }
+
+  /** The name of the workflow that runs now, for the launcher's own update; empty when it is not known, null when none does. */
+  running(): Promise<string | null> {
+    return this.workflowUsing()
+  }
+}

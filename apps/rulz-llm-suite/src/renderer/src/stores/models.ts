@@ -5,6 +5,7 @@ import type { AllModeDefaults, AppMode, ModelModeDefaults } from '@shared/modes'
 import type { AdapterEntry, HardwareSnapshot, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, ModelEntry } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { moeCacheToast } from '../lib/engineOptions'
+import { saveLastModelId } from '../lib/lastModel'
 import { pickActive } from '../lib/activeModel'
 import { modesFor } from '../lib/modes'
 import { once } from '../lib/once'
@@ -110,7 +111,9 @@ export const useModels = create<ModelsState>((set, get) => {
     modelId: string,
     run: (choice?: LoadUnloadChoice) => Promise<LoadedInstance | LoadNeedsUnload>,
     askFirst = false,
-    { quiet = false, signal }: LoadCallOptions = {}
+    { quiet = false, signal }: LoadCallOptions = {},
+    // A job holding the gate loads its own models; those never count as the model the user used last.
+    remember = true
   ): Promise<LoadedInstance | null> => {
     set({ activeModelId: modelId })
     const token = {}
@@ -121,7 +124,10 @@ export const useModels = create<ModelsState>((set, get) => {
       for (;;) {
         if (signal?.aborted) return null
         const r = await run(choice)
-        if (!isNeedsUnload(r)) return r
+        if (!isNeedsUnload(r)) {
+          if (remember) saveLastModelId(modelId)
+          return r
+        }
         if (signal?.aborted) return null
         const answer = await ask(r, signal)
         if (answer === 'cancel') return null
@@ -210,13 +216,14 @@ export const useModels = create<ModelsState>((set, get) => {
         modelId,
         (choice) => (guard ? invoke('instances:load', modelId, config, gateToken, choice, guard) : choice ? invoke('instances:load', modelId, config, gateToken, choice) : invoke('instances:load', modelId, config, gateToken)),
         askToUnload,
-        opts
+        opts,
+        !gateToken
       )
     },
 
     // Never asks to unload (a chat's or a job's own load goes as it always did), so no choice is passed.
     ensure: (modelId, mode, gateToken, opts) =>
-      loadWith(modelId, () => (opts?.refuseReloadInUse ? invoke('instances:ensure', modelId, mode, gateToken, undefined, { refuseReloadInUse: true }) : invoke('instances:ensure', modelId, mode, gateToken)), false, opts),
+      loadWith(modelId, () => (opts?.refuseReloadInUse ? invoke('instances:ensure', modelId, mode, gateToken, undefined, { refuseReloadInUse: true }) : invoke('instances:ensure', modelId, mode, gateToken)), false, opts, !gateToken),
 
     unloadPrompt: null,
 
@@ -275,7 +282,10 @@ export const useModels = create<ModelsState>((set, get) => {
       }
     },
 
-    setActive: (activeModelId) => set({ activeModelId })
+    setActive: (activeModelId) => {
+      set({ activeModelId })
+      saveLastModelId(activeModelId)
+    }
   }
 })
 

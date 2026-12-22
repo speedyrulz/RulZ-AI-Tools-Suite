@@ -1,6 +1,7 @@
 # RulZ ComfyUI Launcher
 
-A Windows app that starts and stops ComfyUI servers running inside WSL. Each saved
+A Windows app that starts and stops ComfyUI servers, whether ComfyUI is installed inside WSL or
+directly on Windows. Each saved
 configuration has its own port, GPUs, ComfyUI options and environment, and several
 configurations can run at the same time. Part of the RulZ AI Tools family.
 
@@ -19,6 +20,9 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 - **Configurations.** Create, duplicate, reorder and delete configurations. Changes are
   saved as you make them. Tick the ones that belong together and start them all with
   **Start checked**, or start and stop each one on its own.
+- **WSL or Windows.** Each configuration has a **Runs in** choice. **WSL** runs a ComfyUI installed inside a
+  WSL distro. **Windows** runs a ComfyUI installed on Windows itself: a folder with a `venv` or `.venv`, or the
+  official portable build. Configurations made before 2.1.0 run in WSL. See "ComfyUI on Windows" below.
 - **GPU selection.** Pick one or more GPUs by name, all GPUs, CPU only, or **Least used GPU**,
   which picks the allowed card with the most free memory each time the server starts. With
   several GPUs you choose which one is the primary card (`cuda:0` inside ComfyUI). Live memory
@@ -30,7 +34,7 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 - **Environment.** Set environment variables and bash commands that run before ComfyUI
   starts. **Import from ~/.bashrc** finds the variables your terminal sets (CUDA paths
   and the like) and adds them, because a server started from the launcher does not read
-  `~/.bashrc`.
+  `~/.bashrc`. The bash commands and the import are for ComfyUI in WSL only.
 - **Log per instance,** shown the way a terminal shows it (progress bars update in place).
   Error lines are drawn in red. Search the log with **Ctrl+F** (Enter and Shift+Enter move to
   the next and previous match), **Save log...** writes what it shows to a text file, and a
@@ -61,9 +65,10 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 - **Notifications.** Messages in the notification area when a server is ready, crashes or is
   restarted, stops, or when WSL RAM runs low. Each kind can be switched on or off in
   Preferences; they need the notification area.
-- **WSL RAM.** The status bar shows how much RAM WSL has available while a server is active,
-  and turns red with the word "low" under the limit set in Preferences. Before a start, the
-  launcher also warns when WSL is low on RAM.
+- **WSL RAM.** The status bar shows how much RAM WSL has available while a server in WSL is active
+  (while only servers on Windows run, it shows Windows RAM, labelled "RAM"), and turns red with the
+  word "low" under the limit set in Preferences. Before a start, the launcher also warns when that
+  RAM is low (Windows RAM for a Windows configuration).
 - **Log files.** With **Save the log of each run to a file** ticked, each run of a configuration
   is written to a file in the `logs` folder, split by size, with the newest files kept.
   **Open log folder** on the Log tab opens it.
@@ -80,7 +85,8 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 
 - **Start with Windows.** An option in Preferences adds a shortcut to your Startup folder, so the
   launcher opens in the tray when you sign in. A second option then starts the configurations that
-  are ticked, once WSL answers for every distro they use (right after sign-in it is often not ready yet). Both are off by
+  are ticked, once WSL answers for every distro they use (right after sign-in it is often not ready yet);
+  it waits for WSL only when a ticked configuration runs in WSL. Both are off by
   default. A configuration that a normal start would have asked about is not started (see
   **Remote control**).
 - **Remote control.** `rcl.exe`, next to the launcher, starts and stops configurations and reads
@@ -89,7 +95,8 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 
 ## Requirements
 
-- Windows 10 or 11 with WSL 2 and a distro that has ComfyUI installed.
+- Windows 10 or 11 and a ComfyUI install: inside a WSL 2 distro, or on Windows itself (a folder with a `venv` or
+  `.venv`, or the official portable build). WSL 2 is only needed for configurations that run in WSL.
 - NVIDIA driver on Windows (for `nvidia-smi`) if you want GPU selection.
 - To run from source: Python 3.10 or newer and `python -m pip install -r requirements.txt`.
 
@@ -118,20 +125,21 @@ GitHub Actions, where a failing test stops the release). To run the tests on the
 
 | Field | Meaning |
 | --- | --- |
-| WSL distro | The distro ComfyUI lives in. "Default distro" is what plain `wsl` opens. |
-| ComfyUI folder | Linux path of the folder that holds `main.py`, for example `~/ComfyUI`. |
-| Python | The interpreter that runs `main.py`: a path inside the ComfyUI folder (`venv/bin/python`), a full path, or a command name. If an `activate` script sits next to it, the virtual environment is activated first. |
+| Runs in | **WSL** (ComfyUI inside a WSL distro) or **Windows** (ComfyUI installed on Windows). Configurations made before 2.1.0 run in WSL. |
+| WSL distro | The distro ComfyUI lives in. "Default distro" is what plain `wsl` opens. WSL only. |
+| ComfyUI folder | Linux path of the folder that holds `main.py`, for example `~/ComfyUI`. For Windows: a Windows path such as `C:\ComfyUI` (**Browse** picks it); for the portable build, the `ComfyUI` folder inside `ComfyUI_windows_portable`. |
+| Python | The interpreter that runs `main.py`: a path inside the ComfyUI folder (`venv/bin/python`), a full path, or a command name. If an `activate` script sits next to it, the virtual environment is activated first. For Windows, leave it empty to find it: `venv\Scripts\python.exe`, then `.venv\Scripts\python.exe` in the folder, then the portable build's `..\python_embeded\python.exe` (run with `-s`). A **Found:** line shows the result. A path you type is used as given, absolute or relative to the folder. |
 | Port, Listen on | `--port` and `--listen`. |
-| Linux user | Leave empty for the distro's default user. |
+| Linux user | Leave empty for the distro's default user. WSL only. |
 | GPUs | Selected GPUs (`--cuda-device`), all GPUs (nothing is passed), CPU only (`--cpu`), or the least used GPU: the allowed card with the most free memory, picked at each start (tick cards to limit the choice, none to allow every card). |
 | ComfyUI options | Tick an option to pass it. Options with a value have a field next to them. |
-| Environment | `NAME` and value pairs, applied from top to bottom. `$NAME` and `${NAME}` are replaced by bash, so `$CUDA_HOME/bin:$PATH` works. Everything else is literal; write `\$` for a dollar sign. |
-| Commands to run first | Bash lines run in the ComfyUI folder after the environment is set. |
+| Environment | `NAME` and value pairs, applied from top to bottom. `$NAME` and `${NAME}` are replaced by bash, so `$CUDA_HOME/bin:$PATH` works. Everything else is literal; write `\$` for a dollar sign. For Windows, every value is literal: `%NAME%` and `$NAME` are not replaced. |
+| Commands to run first | Bash lines run in the ComfyUI folder after the environment is set. WSL only. |
 | Extra arguments | Added at the end of the command, as you would type them in a terminal. |
 | Restart if it crashes | Starts the server again when it ends with an error: at most the number of restarts you set within the minutes you set. Off by default. |
 | Stop when idle for | Stops the server with a normal stop (Ctrl+C) after its queue has been empty for this many minutes (1 to 1440; ticking it starts at 30). Never stops a server that does not answer or whose state is unknown. The value the server was started with is used, so an edit applies from the next start. Off by default. |
 | Save the log of each run to a file | Writes each run's output to `logs\<configuration name>\` next to `config.json`. Off by default. |
-| Keep running when the launcher closes | The server keeps running after the launcher closes or crashes. While the launcher is closed there is no crash restart, idle stop or notification; the launcher catches up when it opens again. Applies from the next start. Off by default. |
+| Keep running when the launcher closes | The server keeps running after the launcher closes or crashes. While the launcher is closed there is no crash restart, idle stop or notification; the launcher catches up when it opens again. Applies from the next start. Off by default. Only for ComfyUI in WSL: for Windows it is greyed out, its saved setting is kept, and a Windows server always stops with the launcher. |
 | Open the RulZFlow page instead of ComfyUI's | Opens `<server address>/rulzflow/` instead of ComfyUI's own page, both when the server is ready and from **Open in browser**. Takes effect at once, without a restart. If the server has no RulZFlow extension, ComfyUI's normal page opens and the status bar says why. |
 
 The **Command** box always shows what will run.
@@ -141,11 +149,11 @@ The **Command** box always shows what will run.
 | Setting | Meaning |
 | --- | --- |
 | Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. |
-| Warn when WSL RAM available is below | A percentage of WSL's RAM (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
+| Warn when WSL RAM available is below | A percentage of WSL's RAM, or of Windows RAM for a Windows configuration (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Pause between simultaneous starts | Also the pause between automatic restarts of several servers that crashed together. |
 | Start the launcher when I sign in to Windows | Adds or removes a shortcut in your Startup folder. It opens the launcher in the tray (`--minimized --autostart`). Shown ticked only when the shortcut starts this copy of the launcher; if the Startup folder has a shortcut for another copy, the box is unticked with a note, and ticking it replaces that shortcut. Unticking removes only a shortcut of this copy. A launcher started with `--config` manages its own shortcut. Off by default. |
-| Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL (up to 2 minutes; every distro the ticked configurations use must answer), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error) is not started. It says so in a tray message (always shown, whatever the notification settings, once the tray icon is there) and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
+| Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL when a ticked configuration runs in WSL (up to 2 minutes; every distro the ticked configurations use must answer), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error) is not started. It says so in a tray message (always shown, whatever the notification settings, once the tray icon is there) and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
 | Let programs on this PC control the launcher, Port, Token | The HTTP control service. See **Remote control**. Off by default. |
 
 ## Remote control
@@ -249,11 +257,12 @@ in the same **Start checked**, count as taken; a taken card is only picked when 
 is taken, and then the usual "same GPU" warning appears. Several servers started together therefore
 spread over the cards. If no card can be picked (no readings, or none of the allowed cards is
 present), the start is refused with the reason. The **Command** box shows "(picked at start)".
-A crash restart keeps the card the server was started with.
+A crash restart keeps the card the server was started with. For a Windows configuration the cards are matched by
+name through the Windows `nvidia-smi`; the numbers still go to `--cuda-device`.
 
 ## How instances are run
 
-- Each instance is one `wsl.exe` process with ComfyUI attached to it. They live and end
+- Each WSL instance is one `wsl.exe` process with ComfyUI attached to it. They live and end
   together, so instances belong to the launcher: **closing the launcher stops them**, except
   the ones with **Keep running when the launcher closes** (see below).
   Closing the window while something runs asks whether to stop everything or keep the
@@ -263,11 +272,37 @@ A crash restart keeps the card the server was started with.
   tray menu quits.
 - If the launcher crashes or is ended from Task Manager, Windows ends the `wsl.exe`
   processes and WSL ends the ComfyUI servers. Nothing is left running without an owner.
-- Stop sends SIGINT (Ctrl+C) to ComfyUI and everything it started. After the waiting time
+- In WSL, Stop sends SIGINT (Ctrl+C) to ComfyUI and everything it started. After the waiting time
   from Preferences it sends SIGTERM, then SIGKILL.
 - A ComfyUI that was started somewhere else (for example from a terminal) is never touched.
   If it uses a configuration's port, the launcher shows "Port in use (not started here)"
   and refuses to start a second server on that port.
+
+## ComfyUI on Windows
+
+A configuration with **Runs in** set to **Windows** starts ComfyUI directly on Windows, with no `wsl.exe`. Two kinds of
+install work: a folder with a virtual environment, and the official portable build.
+
+- **Folder and Python.** **ComfyUI folder** is a Windows path (**Browse** picks it); for the portable build it is the
+  `ComfyUI` folder inside `ComfyUI_windows_portable`. With **Python** empty, the launcher looks for
+  `venv\Scripts\python.exe`, then `.venv\Scripts\python.exe` in the folder, then the portable build's
+  `..\python_embeded\python.exe`, which it runs with `-s` like the official `.bat` file. A **Found:** line under the
+  field shows what it found. A path typed there is used as given, absolute or relative to the folder.
+- **What works as for WSL.** GPU choice (cards are matched by name through the Windows `nvidia-smi`), options read from
+  that install, environment variables, log, status, crash restart, stop when idle, remote control and start with Windows.
+  Environment values are literal: `%NAME%` and `$NAME` are not replaced.
+- **What does not apply.** The bash commands box, **Import from ~/.bashrc**, **WSL distro** and **Linux user** are hidden.
+  **Keep running when the launcher closes** is greyed out ("Only for ComfyUI in WSL."); its saved setting is kept.
+  A Windows server always stops when the launcher closes or crashes.
+- **Stop.** Stop sends Ctrl+C to the server. After the waiting time from Preferences, the launcher ends it and every
+  process it started, including the real Python behind a venv's `python.exe`.
+- **Restart from inside ComfyUI.** When ComfyUI restarts itself (for example **Restart** in ComfyUI-Manager), the
+  launcher follows the new process: the log says "ComfyUI restarted itself", the server stays **Running**, and Stop
+  still works.
+- **RAM.** The status bar shows WSL RAM while any WSL server runs, and otherwise Windows RAM, labelled "RAM". The
+  low-RAM warning and refusal before a start use Windows RAM for a Windows configuration.
+- **Start with Windows.** The launcher waits for WSL at sign-in only when a ticked configuration runs in WSL.
+- **Not tried yet** against a real ComfyUI on Windows with a GPU.
 
 ## Servers that keep running
 
@@ -344,6 +379,7 @@ differently:
 | `rulz_comfy_launcher/command.py` | Command line building, checks, the bash launch script. |
 | `rulz_comfy_launcher/instance.py` | Running instances: start, stop, restart, the start queue. |
 | `rulz_comfy_launcher/detached.py`, `detachedrun.py`, `winproc.py` | Servers that keep running when the launcher closes: the instance, the re-attach check, the record file and scripts, and the Windows process lookup. |
+| `rulz_comfy_launcher/winlaunch.py`, `wininstance.py`, `winmem.py` | ComfyUI on Windows: finding the folder and Python, the running instance, the Windows RAM reader. |
 | `rulz_comfy_launcher/wsl.py`, `gpus.py`, `winjob.py` | `wsl.exe` helpers, GPU monitor, Windows job object. |
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
 | `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
@@ -359,7 +395,9 @@ differently:
 
 ## Limits
 
-- Only configurations with **Keep running when the launcher closes** survive the launcher.
+- Only configurations in WSL with **Keep running when the launcher closes** survive the launcher. A server on
+  Windows always stops with it.
+- ComfyUI on Windows has not been tried yet against a real install with a GPU.
 - All WSL distros share one set of network ports, so two instances cannot use the same
   port even in different distros.
 - The launcher warns about low WSL RAM but cannot stop WSL from running out. Two instances that

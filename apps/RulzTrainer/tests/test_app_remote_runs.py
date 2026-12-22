@@ -117,6 +117,10 @@ def test_a_live_remote_run_shows_status_log_pictures_and_saved_loras(world):
     saved = get(world, f"/runs/{world.live}/saved").json()
     names = [f["name"] for g in saved["groups"] for f in g["files"]]
     assert names == [f"{demo_runs.DEMO_REMOTE_JOB}_000100.safetensors"]
+    # the Likeness column: the probe record of the file's step (the file is on the instance, its header is not read)
+    row = saved["groups"][0]["files"][0]
+    at100 = [p for p in st["status"]["probes"] if p.get("step") == 100][0]
+    assert (row["step"], row["likeness"], row["likeness_of"]) == (100, round(at100["combined_ema"], 1), None)
     cfg = get(world, f"/runs/{world.live}/config").json()
     assert cfg["config"]["job_name"] == demo_runs.DEMO_REMOTE_JOB
 
@@ -863,6 +867,40 @@ def test_an_ended_fleet_run_with_a_record_goes_by_the_record(world):
     assert get(world, f"/runs/history:{rec_id}/status").json()["canonical"] == f"history:{rec_id}"
 
 
+# ---------------------------------------------------------------- a run whose instance left the Fleet
+
+
+def test_a_run_left_running_after_its_instance_left_the_fleet_can_be_forgotten(world):
+    """The row said "Running" and "Instance gone" for good: nothing looked at the instance any more, and Forget and
+    Remove refuse a run that is still going."""
+    key = world.live.split(":", 1)[1]
+    with world.fleet.edit() as st:  # (as an earlier version's "Remove from the Fleet" left it)
+        st["instances"].pop("4242")
+    world.ui.relay.forget_read()
+    assert world.fleet.load_run(key)["state"] == "running"
+    row = {r["id"]: r for r in get(world, "/runs").json()["runs"]}[world.live]
+    assert row["state"] == "stopped" and row["remote"]["connection"] == "instance_gone"
+    assert world.fleet.load_run(key)["state"] == "lost"
+    st = get(world, f"/runs/{world.live}/status").json()
+    assert st["state"] == "stopped" and st["remote"]["actions"] == {"stop": False, "download": False}
+    other = world.old.split(":", 1)[1]
+    assert world.fleet.load_run(other)["state"] != "lost"  # (its instance is in the Fleet: left as it is)
+    r = post(world, f"/fleet/runs/{key}/forget", {"start_key": "press-000001"})
+    assert r.status_code == 200 and r.json()["forgot"] == key
+    assert world.live not in [r["id"] for r in get(world, "/runs").json()["runs"]]
+
+
+def test_a_list_read_closes_nothing_while_every_instance_is_in_the_fleet(world):
+    key = world.live.split(":", 1)[1]
+    called = []
+    real = world.fleet.settle_orphans
+    world.fleet.settle_orphans = lambda *a, **k: called.append(a) or real(*a, **k)
+    for _ in range(3):
+        assert {r["id"]: r for r in get(world, "/runs").json()["runs"]}[world.live]["state"] == "running"
+        world.ui.relay.forget_read()  # (the records are read again)
+    assert called == [] and world.fleet.load_run(key)["state"] == "running"
+
+
 # ---------------------------------------------------------------- topics, instance mode, rule 5
 
 
@@ -1095,3 +1133,55 @@ def test_stale_since_is_only_ever_a_good_look(tmp_path):
     fl.snap = dict(good, ok=False, error="ssh: refused", failed=t[0] - 1)  # (a good look kept after a failure)
     assert row() == {**row(), "connection": "unreachable", "stale_since": t[0] - 100}
     assert relay.view(fl.rec, kick=False)["stale_since"] == t[0] - 100
+
+
+def test_a_vast_run_removed_from_the_list_does_not_come_back_as_its_fleet_row(world):
+    """Remove of a downloaded vast.ai run deletes its record and puts its id on history's hidden list; its Fleet record
+    used to bring it back at once as a `fleet:` row ("Instance gone"). Since 4.149.0 it stays out, unless it runs."""
+    from rulztrainer import history as H
+
+    rows = get(world, "/runs").json()["runs"]
+    ended = [r for r in rows if r["kind"] == "fleet" and r["state"] != "running"]
+    going = [r for r in rows if r["kind"] == "fleet" and r["state"] == "running"]
+    assert ended and going
+    root = Path(world.ui.lister.res.history_root())
+    gone_key, live_key = ended[0]["id"].split(":", 1)[1], going[0]["id"].split(":", 1)[1]
+    H.delete_runs([H.VAST_PREFIX + gone_key, H.VAST_PREFIX + live_key], root)
+    ids = {r["id"] for r in world.ui.lister.build()["runs"]}
+    assert ended[0]["id"] not in ids
+    assert going[0]["id"] in ids  # (a run going on an instance is shown whatever the list says)
+
+
+def test_a_vast_run_removed_on_runs_stays_out_when_the_fleet_records_it_again(world):
+    """Remove on Runs forgets the Fleet record (POST /fleet/runs/forget) and hides the run from the list: an instance
+    that is still up makes the Fleet record the run again at its next look, and the list leaves it out all the same."""
+    import uuid
+
+    from rulztrainer import history as H
+
+    rows = get(world, "/runs").json()["runs"]
+    ended = next(r for r in rows if r["kind"] == "fleet" and r["state"] != "running")
+    key = ended["id"].split(":", 1)[1]
+    path = world.fleet.run_path(key)
+    kept = path.read_bytes()
+    r = post(world, "/fleet/runs/forget", {"keys": [key], "start_key": uuid.uuid4().hex})
+    assert r.status_code == 200 and r.json()["forgot"] == [key], r.text
+    assert H.VAST_PREFIX + key in H.hidden_vast(Path(world.ui.lister.res.history_root()))
+    path.write_bytes(kept)  # (the Fleet's next look records it again)
+    assert ended["id"] not in {x["id"] for x in world.ui.lister.build()["runs"]}
+
+
+def test_a_vast_runs_training_time_reaches_the_page_so_its_charts_can_go_by_time():
+    """The run page's Time charts put each step on the run's clock (status `clock`, per racer `clock_racers`). A run
+    on an instance lost it: clean() kept only the keys it knew, so Time drew nothing ("The loss chart appears when the
+    run starts.") while Steps worked. A clock that is not one is still left out."""
+    clock = {"v": 1, "rows": [[0, 0.0, 0.0], [10, 12.5, 13.0], [20, 25.0, 26.5]], "every": 1, "partial": False,
+             "shared": False}
+    raw = {"step": 20, "losses": [0.5] * 20, "clock": clock, "clock_of": "a",
+           "clock_racers": {"a": clock, "b": {"rows": "not rows"}}}
+    out = remoterun.clean(raw, "job")
+    assert out["clock"]["rows"] == clock["rows"]
+    assert out["clock_of"] == "a"
+    assert list(out["clock_racers"]) == ["a"] and out["clock_racers"]["a"]["rows"] == clock["rows"]
+    for bad in ({"rows": [[5, 1.0, 1.0], [3, 2.0, 2.0]]}, {"rows": []}, ["rows"], "clock"):
+        assert "clock" not in remoterun.clean({"step": 1, "clock": bad}, "job")

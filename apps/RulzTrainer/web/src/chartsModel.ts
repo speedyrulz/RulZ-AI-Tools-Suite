@@ -5,7 +5,8 @@ import { ema, probeRacer, type Pt } from './statusModel'
 import { clockPending, ClockSource, pickClock, remapPoints } from './xaxis'
 import type { XMode } from './xaxis'
 
-export type Tone = 'text' | 'muted' | 'faint' | 'warn' | 'ok'
+/** 'c1' and 'c2' are the guide's --chart-1 and --chart-2 (blue and orange): a run's own second and third line. */
+export type Tone = 'text' | 'muted' | 'faint' | 'warn' | 'ok' | 'c1' | 'c2'
 /** 'solid', 'dashed' and 'dotted' are ECharts' own; the others are Compare's run patterns (chartOptions.dashType). */
 export type Dash = 'solid' | 'dashed' | 'dotted' | 'long' | 'short' | 'dashdot' | 'longdashdot'
 
@@ -129,10 +130,23 @@ export function lossSpecs(st: RunStatusData | null, smoothing: number, mode: XMo
   const hideId = mode === 'time' && (unnumbered(st) || !!(st?.clock_racers && Object.keys(st.clock_racers as object).length))
   const specs: Spec[] = [
     { name: 'raw', data: raw, tone: 'faint', width: 1, label: 'loss' },
-    { name: 'smoothed', data: ema(raw, smoothing), tone: 'text', width: 2, label: 'loss' }
+    { name: 'smoothed', data: ema(raw, smoothing), tone: 'c1', width: 2.5, label: 'loss' }
   ]
   if (idRaw.length && !hideId) specs.push({ name: 'id loss (smoothed)', data: ema(idRaw, smoothing), tone: 'muted', width: 1.5, dash: 'dashed', yAxis: 1, label: 'id loss' })
   return specs
+}
+
+const RATE_TONES: Tone[] = ['c1', 'c2', 'text', 'muted']
+
+/** The learning rates a self-tuning optimizer adapts, one line per rate in a fixed order: by the configuration's own
+ *  step in a race. [] until there are two readings. */
+export function rateSpecs(st: RunStatusData | null): Spec[] {
+  const labels = st?.lr_pools?.labels ?? []
+  const rows = (st?.lr_pools?.rows ?? []).filter((r) => Array.isArray(r) && r.length === labels.length + 1 && r.every(finite))
+  if (rows.length < 2) return []
+  return labels.map((name, i) => ({
+    name, data: rows.map((r) => [r[0], r[i + 1]]), tone: RATE_TONES[i % 4], dash: RACER_DASH[Math.floor(i / 4) % 3], width: 2, label: 'learning rate'
+  }))
 }
 
 export interface GradSummary {
@@ -152,7 +166,7 @@ export function gradSpecs(st: RunStatusData | null, smoothing: number, mode: XMo
   const shown = mode === 'time' && unnumbered(st) ? [] : raw
   const specs: Spec[] = [
     { name: 'raw', data: shown, tone: 'faint', width: 1, label: 'gradient norm' },
-    { name: 'smoothed', data: ema(shown, smoothing), tone: 'text', width: 2, label: 'gradient norm' }
+    { name: 'smoothed', data: ema(shown, smoothing), tone: 'c1', width: 2.5, label: 'gradient norm' }
   ]
   const clip = st?.grad_clip
   if (finite(clip) && clip > 0 && shown.length) specs.push({ name: 'clip limit', data: [[shown[0][0], clip], [shown[shown.length - 1][0], clip]], tone: 'warn', width: 1, dash: 'dashed', flat: true })
@@ -232,12 +246,12 @@ export function likenessSpecs(st: RunStatusData | null, record: RunRecord | null
       const specs: Spec[] = [
         { name: 'face (probe)', data: probePts(rows, 'face_norm', 'face'), tone: 'faint', scatter: true, label: 'this run' },
         { name: 'body (probe)', data: probePts(rows, 'body_norm', 'body'), tone: 'faint', scatter: true, symbol: 'diamond', label: 'this run' },
-        { name: 'face', data: probePts(rows, 'face_norm_ema', 'face_ema'), tone: 'muted', width: 1.5, label: 'this run' },
-        { name: 'body', data: probePts(rows, 'body_norm_ema', 'body_ema'), tone: 'muted', width: 1.5, dash: 'dashed', label: 'this run' }
+        { name: 'face', data: probePts(rows, 'face_norm_ema', 'face_ema'), tone: 'c1', width: 2, label: 'this run' },
+        { name: 'body', data: probePts(rows, 'body_norm_ema', 'body_ema'), tone: 'c2', width: 2, dash: 'dashed', label: 'this run' }
       ]
       const gold = probePts(rows, 'gold_norm_ema', 'gold_ema')
       if (gold.length) specs.push({ name: 'gold face', data: gold, tone: 'ok', width: 1.5, dash: 'dashed', label: 'this run' })
-      specs.push({ name: 'combined', data: combined, tone: 'text', width: 2.5, dots: combined.length <= 60, ring: bestRing ? best : null, label: 'this run' })
+      specs.push({ name: 'combined', data: combined, tone: 'text', width: 3, dots: combined.length <= 60, ring: bestRing ? best : null, label: 'this run' })
       return specs
     }
     // a race: one colour per configuration; combined thick, face solid, body dashed; the winner's probes after the race
@@ -275,9 +289,9 @@ export function likenessSpecs(st: RunStatusData | null, record: RunRecord | null
     }
     let best: [number, number] | null = null
     for (const [st0, v] of tidy(s.combined)) if (!best || v > best[1]) best = [st0, v]
-    if (s.face?.length) specs.push({ name: 'face', data: tidy(s.face), tone: 'muted', width: 1.5, label: 'this run' })
-    if (s.body?.length) specs.push({ name: 'body', data: tidy(s.body), tone: 'muted', width: 1.5, dash: 'dashed', label: 'this run' })
-    specs.push({ name: 'combined', data: tidy(s.combined), tone: 'text', width: 2.5, ring: bestRing ? best : null, label: 'this run' })
+    if (s.face?.length) specs.push({ name: 'face', data: tidy(s.face), tone: 'c1', width: 2, label: 'this run' })
+    if (s.body?.length) specs.push({ name: 'body', data: tidy(s.body), tone: 'c2', width: 2, dash: 'dashed', label: 'this run' })
+    specs.push({ name: 'combined', data: tidy(s.combined), tone: 'text', width: 3, ring: bestRing ? best : null, label: 'this run' })
     return specs
   }
   return []

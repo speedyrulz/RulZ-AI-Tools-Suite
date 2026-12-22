@@ -2,11 +2,14 @@
 // (convert_hf_to_gguf.py, CPU), make an importance matrix (llama-imatrix, runs the model), then one llama-quantize run per
 // type (CPU). Everything is written into a hidden folder beside the outputs (the library skips folders starting with ".")
 // and moved into place at the end of each type, so a stopped or failed run never leaves half a model in the library.
+// On request the new files are then measured against the source (llama-perplexity, runs the model; see quality.ts).
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, promises as fs, rmSync, statSync } from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
 import { basename, dirname, join } from 'node:path'
 import { isLocalModel } from '@shared/cloud'
+import { measureBaseBytes, type QualityMeasurement } from '@shared/quality'
 import type { ModelEntry } from '@shared/types'
 import {
   checkQuantizeJob,
@@ -28,12 +31,13 @@ import {
 import type { CheckoutLock } from '../engine/checkoutLock'
 import { engineEnv, killTree } from '../engine/process'
 import type { PythonCommand } from '../re/python'
+import { measureQuality } from './quality'
 
 const EXE = process.platform === 'win32' ? '.exe' : ''
 const CONVERTER = 'convert_hf_to_gguf.py'
 const MAX_LEVELS = 6
 
-/** A tool next to llama-server (llama-quantize, llama-imatrix), or null. */
+/** A tool next to llama-server (llama-quantize, llama-imatrix, llama-perplexity), or null. */
 export function findSiblingTool(serverExe: string, name: string, exists: (p: string) => boolean = existsSync): string | null {
   const p = join(dirname(serverExe), `${name}${EXE}`)
   return exists(p) ? p : null
@@ -101,6 +105,8 @@ export interface QuantizeDeps {
   /** Finds the tools; injectable for tests. */
   findTool?: (serverExe: string, name: string) => string | null
   findConverter?: (serverExe: string) => string | null
+  /** Keeps a file's quality numbers (the app's data folder); without it they only reach the dialog. */
+  saveQuality?: (m: QualityMeasurement) => Promise<void>
 }
 
 async function statfsFree(dir: string): Promise<number | null> {
@@ -115,14 +121,17 @@ async function statfsFree(dir: string): Promise<number | null> {
 /** Splits output into lines; progress bars end lines with \r. */
 function lineSplitter(push: (line: string) => void): { feed: (c: Buffer | string) => void; flush: () => void } {
   let pending = ''
+  // llama-perplexity prints "±" and "Δ": a character cut in two by the pipe is put together again.
+  const utf8 = new StringDecoder('utf8')
   return {
     feed: (c) => {
-      pending += String(c)
+      pending += typeof c === 'string' ? c : utf8.write(c)
       const parts = pending.split(/\r\n|\n|\r/)
       pending = parts.pop() ?? ''
       for (const l of parts) if (l.trim()) push(l)
     },
     flush: () => {
+      pending += utf8.end()
       if (pending.trim()) push(pending)
       pending = ''
     }
@@ -139,6 +148,10 @@ interface Plan {
   base: string
   keepSplit: boolean
   allowRequantize: boolean
+  /** Bytes to keep free for the temporary file of the quality measurement (0 = none asked for). */
+  measureBytes: number
+  /** The source's own quantization label, for "measured against". */
+  sourceQuantization?: string
 }
 
 export class QuantizeService {
@@ -150,7 +163,17 @@ export class QuantizeService {
   constructor(private readonly deps: QuantizeDeps) {}
 
   active(): QuantizeProgress | null {
-    return this.progress?.state === 'running' ? { ...this.progress } : null
+    return this.progress?.state === 'running' ? this.snapshot() : null
+  }
+
+  /** The last job of this run of the app, whatever its state. */
+  last(): QuantizeProgress | null {
+    return this.snapshot()
+  }
+
+  private snapshot(): QuantizeProgress | null {
+    const p = this.progress
+    return p ? { ...p, outputs: [...p.outputs], ...(p.measure ? { measure: { ...p.measure, results: [...p.measure.results] } } : {}) } : null
   }
 
   async status(): Promise<QuantizeToolsStatus> {
@@ -158,17 +181,19 @@ export class QuantizeService {
     try {
       exe = await this.deps.resolveExe()
     } catch {
-      return { quantize: null, imatrix: null, converter: null, python: null, error: 'llama-server was not found, so the llama.cpp tools next to it cannot be located. Set the engine path in Settings.' }
+      return { quantize: null, imatrix: null, perplexity: null, converter: null, python: null, error: 'llama-server was not found, so the llama.cpp tools next to it cannot be located. Set the engine path in Settings.' }
     }
     const find = this.deps.findTool ?? findSiblingTool
     const quantize = find(exe, 'llama-quantize')
     const imatrix = find(exe, 'llama-imatrix')
+    // Only the optional quality measurement needs it: missing, it is not an error of Quantize.
+    const perplexity = find(exe, 'llama-perplexity')
     const converter = (this.deps.findConverter ?? findHfConverter)(exe)
     const py = await this.deps.findPython()
     const python = py ? [py.command, ...py.args].join(' ') : null
     const missing: string[] = []
     if (!quantize) missing.push(`llama-quantize${EXE} is not next to llama-server${EXE} (build the llama-quantize target too).`)
-    return { quantize, imatrix, converter, python, ...(missing.length ? { error: missing.join(' ') } : {}) }
+    return { quantize, imatrix, perplexity, converter, python, ...(missing.length ? { error: missing.join(' ') } : {}) }
   }
 
   stop(): void {
@@ -203,6 +228,8 @@ export class QuantizeService {
     if (job.imatrix.kind === 'make' && !tools.imatrix) return { ok: false, error: `llama-imatrix${EXE} is not next to llama-server${EXE}; choose an importance matrix file instead.` }
     if (job.imatrix.kind === 'file' && !existsSync(job.imatrix.path)) return { ok: false, error: 'The importance matrix file does not exist.' }
     if (job.imatrix.kind === 'make' && !existsSync(job.imatrix.calibration)) return { ok: false, error: 'The calibration text file does not exist.' }
+    if (job.measure && !tools.perplexity) return { ok: false, error: `llama-perplexity${EXE} is not next to llama-server${EXE} (build the llama-perplexity target too), so quality cannot be measured; turn Measure quality off.` }
+    if (job.measure && !existsSync(job.measure.text)) return { ok: false, error: 'The text file to measure quality on does not exist.' }
     let py: PythonCommand | null = null
     if (job.source.kind === 'hf') {
       if (!tools.converter) return { ok: false, error: `${CONVERTER} was not found in the llama.cpp folder next to the llama-server the app uses.` }
@@ -214,7 +241,17 @@ export class QuantizeService {
     if ('error' in planned) return { ok: false, error: planned.error }
     const jobId = `q-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
     this.stopped = false
-    this.progress = { jobId, state: 'running', step: planned.steps[0].step, type: planned.steps[0].type, index: 0, total: planned.steps.length, fraction: null, outputs: [] }
+    this.progress = {
+      jobId,
+      state: 'running',
+      step: planned.steps[0].step,
+      type: planned.steps[0].type,
+      index: 0,
+      total: planned.steps.length,
+      fraction: null,
+      outputs: [],
+      ...(job.measure ? { measure: { state: 'pending' as const, results: [] } } : {})
+    }
     this.emit()
     void this.run(job, planned, tools, py).catch(() => undefined)
     return { ok: true, jobId }
@@ -229,6 +266,8 @@ export class QuantizeService {
     let bits: number | null = null
     let allowRequantize = false
     let keepSplit = false
+    let vocab: number | undefined
+    let sourceQuantization: string | undefined
     if (job.source.kind === 'gguf') {
       const id = job.source.modelId
       const m = this.deps.models().find((x) => x.id === id && isLocalModel(x))
@@ -236,6 +275,8 @@ export class QuantizeService {
       input = m.path
       sourceBytes = m.sizeBytes
       bits = sourceBpw(m.info?.quantization)
+      vocab = m.info?.vocabSize
+      sourceQuantization = m.info?.quantization
       allowRequantize = !!bits && bits < 16
       keepSplit = isSplitGguf(m.path)
       outDir = job.outFolder.trim() || dirname(m.path)
@@ -246,6 +287,7 @@ export class QuantizeService {
       base = cleanBaseName(job.baseName) || cleanBaseName(basename(job.source.folder))
       sourceBytes = await folderBytes(job.source.folder, /\.(safetensors|bin)$/i)
       bits = 16
+      sourceQuantization = job.source.convertType.toUpperCase()
     }
     if (!base) return { error: 'Give the files a name.' }
     if (!outDir || !existsSync(outDir) || !statSync(outDir).isDirectory()) return { error: 'The output folder does not exist.' }
@@ -255,22 +297,28 @@ export class QuantizeService {
       const conv = quantFileName(base, job.source.convertType.toUpperCase())
       if (existsSync(join(outDir, conv))) return { error: `${conv} already exists in ${outDir}; choose another name.` }
     }
-    // Space: the largest output at a time (each is moved out of the work folder), plus the converted model.
+    // Space: the largest output at a time (each is moved out of the work folder), plus the converted model, plus the
+    // temporary file of the quality measurement (written to the work folder too).
     const largest = Math.max(0, ...job.types.map((t) => estimateQuantBytes(sourceBytes, bits, t) ?? 0))
-    const need = largest + (job.source.kind === 'hf' ? sourceBytes : 0) + 512 * 1024 * 1024
+    const measureBytes = job.measure ? measureBaseBytes(vocab, job.measure.chunks) : 0
+    const need = largest + (job.source.kind === 'hf' ? sourceBytes : 0) + measureBytes + 512 * 1024 * 1024
     const free = await (this.deps.freeBytes ?? statfsFree)(outDir)
     if (free !== null && free < need) return { error: `Not enough free space in ${outDir}: about ${gb(need)} needed, ${gb(free)} free.` }
     const steps: Plan['steps'] = []
     if (job.source.kind === 'hf') steps.push({ step: 'convert' })
     if (job.imatrix.kind === 'make') steps.push({ step: 'imatrix' })
     for (const t of job.types) steps.push({ step: 'quantize', type: t })
-    return { steps, input, outDir, base, keepSplit, allowRequantize }
+    if (job.measure) {
+      steps.push({ step: 'measureBase' })
+      for (const t of job.types) steps.push({ step: 'measure', type: t })
+    }
+    return { steps, input, outDir, base, keepSplit, allowRequantize, measureBytes, sourceQuantization }
   }
 
   private emit(patch: Partial<QuantizeProgress> = {}): void {
     if (!this.progress) return
     this.progress = { ...this.progress, ...patch }
-    this.deps.onProgress({ ...this.progress, outputs: [...this.progress.outputs] })
+    this.deps.onProgress(this.snapshot()!)
   }
 
   private async run(job: QuantizeJob, plan: Plan, tools: QuantizeToolsStatus, py: PythonCommand | null): Promise<void> {
@@ -281,7 +329,11 @@ export class QuantizeService {
       let input = plan.input
       let imatrix = job.imatrix.kind === 'file' ? job.imatrix.path : null
       let index = 0
+      /** The first file of each type, for the quality measurement. */
+      const made: { type: string; path: string }[] = []
       for (const s of plan.steps) {
+        // The measurement comes after everything Quantize itself promised is in place.
+        if (s.step === 'measureBase' || s.step === 'measure') break
         if (this.stopped) throw new Stopped()
         this.emit({ step: s.step, type: s.type, index, fraction: 0 })
         if (s.step === 'convert' && job.source.kind === 'hf') {
@@ -325,6 +377,7 @@ export class QuantizeService {
           const moved = await this.moveOut(this.work, plan.outDir, name)
           if (!moved.length) throw new Error(`llama-quantize ended without writing ${name}.`)
           this.progress!.outputs.push(...moved)
+          made.push({ type: s.type, path: moved[0] })
           this.deps.onWritten()
         }
         index++
@@ -334,6 +387,7 @@ export class QuantizeService {
       if (job.source.kind === 'hf' && job.source.keepConverted && input !== plan.input) {
         const moved = await this.moveOut(this.work, plan.outDir, basename(input))
         this.progress!.outputs.push(...moved)
+        if (moved.length) input = moved[0]
         this.deps.onWritten()
       }
       if (job.imatrix.kind === 'make' && imatrix) {
@@ -343,6 +397,7 @@ export class QuantizeService {
           if (existsSync(join(plan.outDir, name))) this.progress!.outputs.push(join(plan.outDir, name))
         }
       }
+      if (job.measure) await this.measure(job, plan, tools, input, made, index)
       this.emit({ state: 'done', index: plan.steps.length, fraction: null })
     } catch (e) {
       const stopped = e instanceof Stopped || this.stopped
@@ -351,6 +406,63 @@ export class QuantizeService {
       unlock?.()
       this.proc = null
       this.removeWork()
+    }
+  }
+
+  /**
+   * The optional last part: the source is run over the text once, then each new file is compared with it. Never
+   * throws and never touches the files already written: however it ends, the job itself is done, and what went wrong
+   * is reported as the measurement's own state.
+   */
+  private async measure(job: QuantizeJob, plan: Plan, tools: QuantizeToolsStatus, reference: string, made: { type: string; path: string }[], firstIndex: number): Promise<void> {
+    const choice = job.measure!
+    const report = (patch: Partial<NonNullable<QuantizeProgress['measure']>>): void => {
+      this.progress!.measure = { ...this.progress!.measure!, ...patch }
+    }
+    try {
+      if (this.stopped) throw new Stopped()
+      // Asked again now: the estimate before the run counted one output at a time, and the files are all here.
+      const free = await (this.deps.freeBytes ?? statfsFree)(plan.outDir)
+      if (free !== null && free < plan.measureBytes) throw new Error(`Not enough free space in ${plan.outDir} for the temporary file: about ${gb(plan.measureBytes)} needed, ${gb(free)} free.`)
+      report({ state: 'running' })
+      if (isLowBitSource(plan.sourceQuantization)) this.deps.onLog(`Note: the quality numbers compare each file with ${basename(reference)}, which is itself ${plan.sourceQuantization}, not with the original model.`)
+      const outcome = await measureQuality(
+        { reference, candidates: made.map((m) => m.path), text: choice.text, options: { chunks: choice.chunks, gpuLayers: choice.gpuLayers, threads: job.threads }, tempDir: this.work! },
+        {
+          run: async (args, progressOf) => {
+            if (this.stopped) throw new Stopped()
+            await this.exec(tools.perplexity!, args, dirname(tools.perplexity!), progressOf)
+          },
+          stopped: () => this.stopped,
+          onStep: (s) =>
+            s.kind === 'base'
+              ? this.emit({ step: 'measureBase', type: undefined, index: firstIndex, fraction: 0 })
+              : this.emit({ step: 'measure', type: made[s.index].type, index: firstIndex + 1 + s.index, fraction: 0 }),
+          onResult: async (file, numbers) => {
+            const s = await fs.stat(file)
+            const m: QualityMeasurement = {
+              path: file,
+              sizeBytes: s.size,
+              mtimeMs: s.mtimeMs,
+              numbers,
+              referenceName: basename(reference),
+              ...(plan.sourceQuantization ? { referenceQuantization: plan.sourceQuantization } : {}),
+              textName: basename(choice.text),
+              measuredAt: Date.now()
+            }
+            // Saved first: the model's details read the saved copy when the dialog's numbers arrive. The dialog has
+            // the numbers either way.
+            await this.deps.saveQuality?.(m).catch((e) => this.deps.onLog(`Note: the quality numbers of ${basename(file)} could not be saved: ${(e as Error).message}`))
+            report({ results: [...this.progress!.measure!.results, m] })
+            this.emit()
+          }
+        }
+      )
+      if (outcome.failures.length) report({ state: 'failed', error: outcome.failures.map((f) => `${basename(f.file)}: ${f.error}`).join(' ') })
+      else report({ state: 'done' })
+    } catch (e) {
+      if (e instanceof Stopped || this.stopped) report({ state: 'cancelled' })
+      else report({ state: 'failed', error: (e as Error).message })
     }
   }
 

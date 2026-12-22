@@ -18,7 +18,7 @@ import { splitName, validOutputName } from './merge'
 export const EXTRACT_NAME_MAX = 120
 
 /** Which half of the Merge page is showing. */
-export type MergePageMode = 'merge' | 'extract' | 'compare'
+export type MergePageMode = 'merge' | 'extract' | 'compare' | 'combine'
 
 /** Only names the main process saves unchanged: it removes leading dots and refuses a name without a letter or digit. */
 export function validExtractName(name: string): boolean {
@@ -65,12 +65,15 @@ export interface ExtractStartState {
   checking: boolean
   checkError: string | null
   starting: boolean
+  /** A combine of this session is running: the main process refuses to start next to it. */
+  combineRunning?: boolean
 }
 
 /** Why the Extract button is off, most useful reason first; null when it can be pressed. */
 export function extractStartReason(s: ExtractStartState): string | null {
   const r = s.recipe
   if (s.jobs.some((j) => extractJobIsActive(j.status))) return 'An extract is running. Wait for it or cancel it.'
+  if (s.combineRunning) return 'A combine is running. Wait for it or cancel it.'
   if (s.starting) return 'Starting.'
   if (!r.a) return 'Choose the base model (A).'
   if (!r.b) return 'Choose the changed model (B).'
@@ -159,12 +162,13 @@ export function extractVerifyView(out: Pick<ExtractOutput, 'verify'>): { ok: boo
   return { ok: false, text: `The check after saving failed: ${v.message || 'no reason given'}. Do not rely on this file.` }
 }
 
-/** "/home/jeff/ComfyUI/models/loras/extracted/x.safetensors" -> "/home/jeff/ComfyUI/models/loras/extracted". */
+/** "C:\ai\ComfyUI\models\loras\extracted\x.safetensors" -> "C:\ai\ComfyUI\models\loras\extracted". The path keeps its own
+ *  separators (a drive's root keeps its separator: "C:\x.safetensors" -> "C:\"). */
 export function parentFolder(path: string | null | undefined): string {
   if (!path) return ''
-  const p = path.replace(/\\/g, '/')
-  const i = p.lastIndexOf('/')
-  return i <= 0 ? '' : p.slice(0, i)
+  const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  if (i <= 0) return ''
+  return /^[A-Za-z]:$/.test(path.slice(0, i)) ? path.slice(0, i + 1) : path.slice(0, i)
 }
 
 /** The name extract:models lists for a merge that was moved into the models folder: always "merged/<file>". Not read
@@ -218,5 +222,5 @@ export function extractQueueReason(s: Omit<ExtractStartState, 'check'> & { check
     const memory = extractMemoryProblem(c.ramNeededBytes, c.ramFreeBytes)
     check = { problems: c.problems.filter((p) => p !== memory) }
   }
-  return extractStartReason({ ...s, check, jobs: [], starting: false })
+  return extractStartReason({ ...s, check, jobs: [], combineRunning: false, starting: false })
 }

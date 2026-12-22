@@ -3,7 +3,7 @@
 The new React front end (`web/`) and the Python server talk only through what this file names. It is the contract
 between the two halves of the UI rewrite (plan: phase 1 "Foundations"). Change it here first, then on both sides.
 
-Release 1 of phase 1 ships the frame (top bar, five places, run pill, theme), the job-state move, the run address,
+Release 1 of phase 1 ships the frame (top bar, five places, run pill, theme; a left rail since 4.130.0), the job-state move, the run address,
 the API, the live connection and the safety checks. Release 2 adds the settings schema, the server-owned settings
 draft and the shared Model rules; their contract is at the end ("Release 2"). The draft's link to the classic form
 (from-classic, to-classic) and Start from the draft come in phase 3. Phase 2 (4.75.0) adds the Runs list, the run
@@ -79,7 +79,7 @@ in the worker pool, not on the event loop).
 
 ### `GET /api/v1/state`
 
-What the top bar needs. Every field is always present (null when unknown).
+What the frame needs (the rail's running card and disk line). Every field is always present (null when unknown).
 
 ```json
 {
@@ -95,6 +95,7 @@ What the top bar needs. Every field is always present (null when unknown).
     "total": 3000,
     "frac": 0.4,
     "eta_seconds": 2650,
+    "elapsed_seconds": 1290,
     "setup": false,
     "setup_frac": null,
     "activity": {"text": "training 21 min · 41% CPU · status 2 s ago", "line": "step 1200 loss 0.081", "stale": false}
@@ -109,6 +110,10 @@ What the top bar needs. Every field is always present (null when unknown).
 - `run.state`: `running`, `finished`, `failed`, `stopped` or `idle` (the same rules as the classic run strip: a
   running process is `running`; else status.json's `error` is `failed`, `done` is `finished`, any other status is
   `stopped`; no status is `idle`). `run.job` is "" when idle. `run.id` is the job's run address (below), null when idle.
+- `run.elapsed_seconds` (since 4.138.0): how long this launch has been training, null when no run is going and
+  before its training steps begin. Counted from `train_started`, a time the trainer writes to status.json when its
+  training steps begin (after the setup; a Continue counts from when it continued); for a status without it, the
+  trainer's own `elapsed` (written at each step). A `train_started` more than a minute ahead of the clock is not used.
 - `run.setup` is true before step 1 while the stage is not training; `setup_frac` is that stage's own progress or null
   (unknown: the bar moves without a number).
 - `run.activity`: the classic strip's live line while a job runs (`run_activity`), else null.
@@ -181,30 +186,91 @@ Topics in release 1:
 Nothing is read for a topic nobody subscribed to. Phase 2 adds `run.status`, `run.log` and `run.images` for one run id,
 and `queue`; phase 6 adds `fleet`, `task` and `vast.credit`.
 
-## The frame (front end, release 1)
+## The frame (front end, release 1; a left rail since 4.130.0)
 
-- Top bar, 48 px: the R mark (`mark.png` dark, `mark-light.png` light) and AI TRAINER; the five places Train, Runs,
-  Compare, Datasets, GPUs; a search box (Ctrl+K focuses it; it says search comes in a later release); the run pill;
-  the machine chip (free disk, plus the credit when `credit` is not null); help, theme and settings icon buttons.
-- **Run pill:** a dot by state (pulsing green while running, amber failed, neutral otherwise), the job name, the step
-  `1,200 / 3,000`, a thin progress bar (moving stripes while `setup` with no `setup_frac`), the time left, and
-  `2 queued` when the queue has runs. Idle: "No run yet". Clicking it opens Runs.
+- **Left rail** (`Rail.tsx`), 256 px wide, the full height of the window, with the page beside it. From the top: the
+  R mark (`mark.png` dark, `mark-light.png` light) and AI TRAINER; the five places Train, Runs, Compare, Datasets, GPUs,
+  one 52 px row each with its icon and name (the current one filled, bold, with a red bar at its left edge); the
+  running card; this machine's meters; the search box (Ctrl+K opens the search); then Help, theme and the settings
+  gear. The running card and the meters scroll between the places and the search box when the window is short; the
+  free disk space stays in sight at their foot.
+- **Running card:** what the run pill was, as a link to Runs. A 60 px ring with the percentage in it (a turning arc
+  while `setup` with no `setup_frac`), a dot and the state word (green and pulsing while running, amber failed,
+  neutral otherwise), the job name, the step `1,200 / 3,000` (the stage name while setting up) and the time left.
+  Idle: "No run yet", with no ring. `2 queued` shows as a badge on the Runs place when the queue has runs. While the
+  connection is down the card is dimmed and says "reconnecting". Its `aria-label` is the whole line (Runs, state, job,
+  step, percent, time left, queued, reconnecting).
+- **Meters:** one block per GPU (short name, load, VRAM with a little bar as wide as the VRAM in use), the PC's
+  memory with its bar, and the free disk space (plus a Credit line when `credit` is not null). They read the live
+  `gpus` topic and `machine`; nothing is drawn before the first reading. A low disk says so with a warning icon and
+  the amber or red text colour, and in its `aria-label`. On a vast.ai instance a drive icon beside Help opens
+  Settings (Downloaded models).
 - **Places:** each place page says in one line what it will hold and which release brings it, with a link to the
-  classic UI part that does it today. Runs also shows the current run's line from the pill.
-- **Narrower windows** (700 to 1,700 px): the bar gives up parts in steps so every control stays on screen, with no
-  sideways scrolling: the search box becomes an icon that opens on focus (below 1,500 px), the chip drops the credit
-  and the pill the time left (below 1,240 px), the pill drops the job name and the bar (keeping the state word of a
-  run that is not running) and AI TRAINER goes (below 1,100 px), the places become icons with a tooltip, their names kept for screen readers (below 1,000 px), and
-  the help button goes (below 800 px).
-- **Phone** (below 700 px): the five places move to a bottom bar; search, the machine chip and help are hidden; the
-  pill shrinks to the dot, the state word when the run is not running, the step (cut short with an ellipsis when it
-  does not fit; the job name when there is no step) and the time left. The pill's link has an `aria-label` with the
-  whole line (Runs, state, job, step, time left, queued, reconnecting).
+  classic UI part that does it today. Runs also shows the current run's line from the card.
+- **Narrower windows** (700 to 1,239 px): the rail is 72 px of icons. The places keep their names for screen readers
+  and as tooltips, and the queue is a small count on the Runs icon; the running card is its ring alone (a run that is
+  not running keeps its state word under it); the meters are their little bars and the disk is an icon, amber or red
+  when space is low; search, help, theme and settings are icon buttons in a column. The gear's menu opens to the right
+  of the rail (upward from the rail's foot at full width).
+- **The page beside the rail:** the page is the window less the rail, so every page rule that names a window width
+  names the width at which the *page* is as wide as intended (for a page width T: `T + 72` px below 1,240 px,
+  `T + 256` px from there up). Overlays that cover the page (`.rz-panel`, the Train summary sheet, the dataset sheet,
+  the GPUs filters) start at `--frame-top` and `--frame-left`, which `styles.css` sets for each width: 0 and the
+  rail's width on a desktop window, the top bar's height and 0 on a phone.
+- **Phone** (below 700 px): the rail is a 48 px top bar with the R mark, the run pill, and the search, help topics,
+  theme and settings buttons; the five places are a bottom bar; the GPUs and memory wrap in a strip under the top bar
+  (`GpuBarView`); the search box, the disk and help's word are hidden. The pill is the running card without its ring:
+  the dot, the state word when the run is not running, the step (cut short with an ellipsis when it does not fit; the
+  job name when there is no step) and the time left. Page and card titles use the next size down there.
 - **Theme:** dark by default; reads and writes `localStorage["rulz.theme"]` (`"light"` or `"dark"`), the classic UI's
   key, so the look carries over. The toggle is the sun/moon icon button.
+- **Both themes, since the light pass (4.143.0):** these are rules of the app's own sheets, and `lightPass.test.ts`
+  does the sums from the guide's tokens for dark and light. A field (`.rz-input`, `.rz-select`, a caption box, a
+  search box) is outlined with `--border-strong`, 3:1 against a panel, a raised panel and the page (`--border` is a
+  dividing line, 1.3 to 1.5:1); the search box on the rail mixes 15% of the text colour in, because the rail is
+  darker than a panel in light. `::placeholder` is `--faint` at full opacity (the browser's grey is 3.5:1 on a light
+  panel). A greyed primary button is `--accent-disabled-bg` under `--accent-disabled-fg`, not the button at 45%
+  (other greyed buttons stay at 45%). A greyed menu entry dims its name and icon with `color-mix`, and the note
+  under it, which says why it is off, is `--muted` at full strength. A setting that does not apply now (`.tf--off`)
+  is at 60%, which keeps its label at 4.5:1. A link turns to `--accent-text` while the pointer is on it and it has
+  the hover fill. In dark the primary button darkens under the pointer (86% accent over the page colour): the
+  guide's `--accent-hover` is brighter there, and white on it is 3.8:1.
+- **Keyboard and screen reader, since 4.144.0** (`a11yPass.test.ts` reads these from the source):
+  - *The focus ring* is `outline: var(--rz-ring, 2px) solid var(--accent)` in every sheet of the app, never a
+    literal 2 px. `--rz-ring` is 2 px at 100% and is set with the page size, by `applyZoom` and by `index.html`
+    before the first paint (`ringWidth` in `zoom.ts`): a browser draws an outline in whole screen pixels and rounds
+    down, so a 2 px ring was one pixel thick at every page size under 100.
+  - *Skip to the page* (`.rz-skip`) is the first element of the app, drawn only while it has the focus; it puts the
+    focus on `<main id="rz-main" tabIndex={-1}>`. The Tab order is then the rail (brand, the five places, the
+    running card, search, help, theme, settings), then the page; on a phone the top bar, the page, then the places
+    in the bottom bar, as they are drawn. A page change keeps the focus where it was.
+  - *Reduce motion* (`prefers-reduced-motion: reduce`): one rule in `styles.css` takes every animation and
+    transition away, the guide's included; the only scroll made in script (Guided's path of steps) asks first.
+  - *A box that scrolls by itself* (a wide table, a long summary) is drawn by `ScrollBox` in `ui.tsx`: a Tab stop
+    with the role `region` and a name while it holds more than fits, and no stop while everything fits. The
+    search's list box is the exception: its field's arrow keys move through it.
+  - A dialog is a `section`, not an `aside`; a list of radios keeps its `ul` and the `radiogroup` is around it; a
+    list box holds options only; a `dl` holds `dt` and `dd` only; no column head is empty; what is printed on a
+    picture's button (a score, "video") is in its name; a page has one `h1` at every width and a card's heading
+    comes one level under it.
+- **A percent says 100 only when the whole is reached** (`wholePercent` in `format.ts`, 4.143.0): the rail's ring
+  (and its spoken name), the run page's band, the Runs list and an instance's card read 99% at step 399 of 400.
+  It is a run's own percent only: a send, a dataset job, a scoring and a setup stage round as before.
 - **Back to the classic UI:** a link in the settings menu and on every empty place page, to `/`.
 - Colours, type, spacing and radii only from the design guide's tokens (CSS custom properties); no raw colour values
-  in `web/src`.
+  in `web/src` outside `web/src/guide/`. That folder is the guide's copy (`SOURCE.md` there says how it is made):
+  `tokens.json` is the guide's file byte for byte, `tokens.css` is written from it by `web/scripts/guide-tokens.mjs`,
+  and `components.css` holds the guide's shared component rules. `guideTokens.test.ts` fails when `tokens.css` and
+  `tokens.json` disagree, when the app reads a token that does not exist, and when a colour has no light value.
+- **Comfortable density (in the files since 4.129.2, switched on in 4.130.0):** the guide's larger scale for the
+  overhaul (`docs/new-ui-overhaul-plan.md`): `comfortable-*` surfaces, text colours, type, control sizes, icon sizes
+  and radii; the rail's sizes (`rail-width`, `rail-width-collapsed`, `rail-row`); section tints (`tint-blue`, `-amber`,
+  `-orange`, `-violet`, `-teal`, `-pink`, `-neutral`, each a `-bg` fill and a `-fg` icon colour, on a section's icon
+  tile only); and state fills (`ok-bg`, `ok-text`, `warn-bg`, `accent-disabled-bg`, `accent-disabled-fg`). One
+  attribute, `data-density="comfortable"` on `<html>` in `web/index.html`, points the usual names (`--bg`, `--panel`,
+  `--text`, `--control-md`, `--text-body` and the rest) at the comfortable tokens; the rule is in
+  `guide/components.css`. No script sets or clears the attribute. Page rules that still name their own sizes in
+  pixels keep them until their phase of the overhaul.
 
 ## Built files
 
@@ -327,7 +393,8 @@ No token; the Host check applies. `Cache-Control: no-store`.
   `field` and `key` (the `form_key`) when a model's table (`capabilities.py`) raised it. Not in `issues`: what classic
   Start checks on this machine at that moment (`webui._start_training`: a job or LoRA test already running, Hugging
   Face access, the Merge LoRAs files, the dataset, model and Turbo LoRA files existing, the job name taken by the
-  queue): that comes with the Start route (phase 3). `validate()` resolves the dataset paths, so an
+  queue; since 4.140.0 a taken job name is no refusal, see "4.140.0: a taken job name is numbered"): that comes with
+  the Start route (phase 3). `validate()` resolves the dataset paths, so an
   issue can depend on the machine. Issues describe the draft's state and are computed on every answer. Working them
   out never fails an answer: whatever goes wrong while checking (a saved value the check cannot take, say a file name
   with a NUL character in a draft file from before the PATCH check) is itself the issue.
@@ -475,6 +542,72 @@ that read files are plain `def`, nothing under `rulztrainer/app/` imports `webui
   run route) answers for any id that names the run, and adds `"canonical"`: when the page's id is not the canonical
   one (a `local:` run whose first record was just written), the page replaces its address with the canonical one.
 
+### Removing runs from the list (since 4.136.1)
+
+`POST /api/v1/runs/remove` takes 1 to 2,000 ids (`actions.REMOVE_MAX`) of `history:` and `local:` rows and answers per
+run. Nothing in a job folder is ever touched.
+
+- A run with a record loses the record (`history.delete_runs`), and the job folder that still holds it goes on the
+  **hidden list**. So does the folder an "-imported" record was made from.
+- A job folder with no record (a `local:` row) goes on the hidden list. Before 4.136.1 such a row was refused with 409,
+  which refused every other ticked run with it.
+- The hidden list is `_hidden_folders.json` in the run records folder, beside `_hidden_vast.json`:
+  `{"<the local: token>": "<mark>"}`, no path. The mark is the folder's `status.json` `run_id` (`run:<id>`), else the
+  time its `config.yaml` was written (`cfg:<ns>`). A folder is hidden only while its mark is the one it was hidden
+  with, so a new run trained in the same folder shows again.
+- `GET /api/v1/runs` leaves a hidden `local:` folder out (the live job is never left out), and `history.import_jobs`
+  (the start-up import) makes no record of a hidden folder. The run's own address still opens.
+- Import old runs pressed by hand (`POST /runs/import-old`, the classic button) empties the hidden list first
+  (`history.unhide_folders`): every job folder on disk counts again.
+- The classic Previous Runs tab's Remove hides the same folders (`webui.removed_run_folders`), so a run removed there
+  no longer comes back at the next start either.
+- `skipped` names what stayed, by id with the reason: a run that is running now, an id that is in no list any more.
+  The page shows the run's name, never the id, and does not send a ticked run that is running.
+- Refused whole, before anything is changed: a body that is not such a list (400), a race configuration (409
+  `race_config`), a vast.ai or queue row (409 `state`: they have their own menus), a run records folder that cannot be
+  written (409 `state`).
+
+### Removing runs with their files (since 4.137.0)
+
+The Remove dialog's tick box "Also delete the files of these runs" (off by default). Two calls, both in
+`rulztrainer/app/runremove.py`:
+
+1. `POST /api/v1/runs/remove-plan` `{"ids": [...]}` (1 to 2,000 ids) changes nothing and answers
+   `{"runs": [Row], "folders": N, "bytes": N, "disposal": "recycle" | "permanent" | "mixed" | "none"}`. `Row`:
+   `{"id", "files", "why", "bytes", "recycle", "token"}`. No path is in the answer.
+   - `files: "delete"`: the run's job folder would be deleted; `bytes` is its size and `recycle` says it goes to the
+     Recycle Bin (Windows, not a network drive) and not for good. That is what the server asks Windows for, not a
+     promise: Windows deletes a folder for good when it is larger than the bin's limit, and still reports success.
+   - `"keep"`: it has a folder that is never deleted, and `why` says why (the list below).
+   - `"none"`: it has no folder of its own any more (the folder is gone, holds a later run of the same job, or another
+     ticked id already stands for it): only the list entry goes.
+   - `"skip"`: the run stays in the list (it is running now, or it is in no list any more).
+2. `POST /api/v1/runs/remove` `{"ids", "files": true, "plan": {"<id>": "<token>"}}` does it. Every id is looked at
+   again first; a run whose row is no longer the one its token was made from (it started, a new run was trained in its
+   folder, the folder moved) is left alone and named under `failed`. Then, per run: the folder is deleted **first**
+   (`Hooks.dispose_folder`: the classic's `rulz_fleet.move_to_recycle_bin`), and the record is removed only when that
+   worked. A run whose folder could not be deleted stays in the list, under `failed` with the reason (a file name at
+   most, no path). A kept folder goes on the hidden list, as a Remove without the files. Answer: `{"ok": true,
+   "removed": N, "skipped": [{"id", "why"}], "failed": [{"id", "why"}], "deleted": {"folders", "bytes", "recycled"}}`.
+   The page sends 20 runs a request (`REMOVE_FILES_BATCH`) and shows how far it is.
+
+Which folder is a run's: only the one the resolver answers (`Run.disk_folder`), so for a record the folder that still
+holds that very run. A record's `job_dir` is text from a JSON file, so `runremove.folder_refusal` also has to pass
+before anything is deleted. A folder is **kept** when:
+
+- it is a link or a junction to another folder;
+- its real path is not strictly inside one of the runs folders (`Hooks.runs_folders`: output, and the folder Train saves
+  to). A runs folder itself is never deleted;
+- it holds the app's folder, the run records folder or a runs folder;
+- a run that is running or waiting in the queue uses its job name (`Hooks.busy_job_names`);
+- it holds other job folders (a `status.json` below it);
+- the run came from a vast.ai instance: its downloaded files are removed on the GPUs page.
+
+Refused whole: `"files"` that is not true or false, a plan that does not hold a token for each id (400); a race
+configuration (409 `race_config`); a vast.ai or queue row (409 `state`); a server without the delete hook (503). The
+demo server (`scripts/demo_runs.py`) deletes for real, only inside its own throwaway `output` folder. The classic
+Previous Runs tab has no such option.
+
 ### `GET /api/v1/runs`: the list
 
 ```json
@@ -530,8 +663,9 @@ the `current` topic, which the list lays over its row.
   it, and says what was not kept (loss chart, samples, log, files).
 - `activity`: the classic run strip's line while the run is live (`run_activity`), else null.
 - `where`: `{"place": "this PC"|"vast.ai", "detail"}`: vast.ai for a `fleet:` run and for a record whose `source` is a
-  vast.ai instance (`detail` is its GPU, when known). The page offers Stop and Kill only for a running run on this PC;
-  for a running vast.ai run it points to the classic Fleet tab (the server refuses Stop and Kill on it with 409).
+  vast.ai instance (`detail` is its GPU, when known). The page offers Stop (its button reads "Stop and save" since
+  4.133.0) and Kill only for a running run on this PC; for a running vast.ai run it points to the classic Fleet tab
+  (the server refuses Stop and Kill on it with 409).
 - `notes`: texts the classic Monitor shows, made by its own functions (`near_duplicate_note`, `working_rate_text`,
   `regionwatch.describe`, `second_gpu_text`), "" or null when there is nothing to say.
 
@@ -565,11 +699,14 @@ one step and play through them. `{"steps": [], ...}` when the run made none.
 ### `GET /api/v1/runs/{id}/saved`
 
 The Monitor's saved files (`JobFiles`, through `job_loras` and `group_job_loras`):
-`{"groups": [{"title", "files": [{"name", "url", "size", "modified", "step", "kind", "likeness", "best"}]}],
-"states": [{"name", "size"}], "zips": {"loras", "logs", "probes", "samples"}, "comfyui": bool}`. `url` downloads the
+`{"groups": [{"title", "files": [{"name", "url", "size", "modified", "step", "kind", "likeness", "likeness_of",
+"best"}]}], "states": [{"name", "size"}], "zips": {"loras", "logs", "probes", "samples"}, "comfyui": bool}`. Since
+4.138.0 a best file (`kind` `best`, `best_face`, `best_body`, `holdout_best`) has its `step` and `likeness` too, read
+from the file's own header (`ss_steps` and the score the trainer wrote there; null when the header has none), and
+`likeness_of` says which score that is (null: the probe likeness, else `"face"`, `"body"` or `"held-out"`). `url` downloads the
 file (`files`, as an attachment); each `zips` entry is the URL of that ZIP (`/api/v1/runs/{id}/zip/<kind>`) or null when
 there is nothing to put in it; `comfyui` says whether Copy to ComfyUI works here (not on a vast.ai instance).
-`send_studio` (bool, since the Send to release) says whether Send to RulZ Studio is offered: `comfyui` is true, the page is
+`send_studio` (bool, since the Send to release) says whether Send to RulZ Render is offered: `comfyui` is true, the page is
 on this PC (`security.is_local_viewer`), and the launcher's shortcut is there (see "Send to" at the end).
 
 ### `GET /api/v1/runs/{id}/config`
@@ -586,7 +723,9 @@ default]}` (`history.full_config`). The page labels keys with `/api/v1/schema`.
 | `POST /api/v1/runs/{id}/race/drop` `{"name"}` | the live race only, `name` one of its configurations: `request_race_drop`. The page asks first |
 | `POST /api/v1/runs/{id}/race/pick` `{"name"}` | a relay race waiting for a pick: `request_race_pick` |
 | `PATCH /api/v1/runs/{id}` `{"label"}` | a record only: rename (`history.set_label`; "" gives the job and date back) |
-| `POST /api/v1/runs/remove` `{"ids": [...]}` | records only: remove from the list (`history.delete_runs`); the files stay. The page asks first, with the classic text |
+| `POST /api/v1/runs/remove` `{"ids": [...]}` | Remove from the list; the files stay (since 4.136.1 a `local:` row too; see "Removing runs from the list" below). Answer `{"ok": true, "removed": N, "skipped": [{"id", "why"}]}`. The page asks first |
+| `POST /api/v1/runs/remove-plan` `{"ids": [...]}` | What Remove **with the files** would do to each run, changing nothing (since 4.137.0; "Removing runs with their files" below) |
+| `POST /api/v1/runs/remove` `{"ids", "files": true, "plan": {id: token}}` | Remove from the list and delete the job folders the plan named (since 4.137.0). Answer `{"ok", "removed", "skipped", "failed", "deleted": {"folders", "bytes", "recycled"}}` |
 | `POST /api/v1/runs/{id}/trim` `{"keep": N, "apply": false}` | Keep newest N (`trim.trim_checkpoints`): `apply: false` answers the plan (files, bytes, refusal), `apply: true` moves them. The page shows the plan before it applies |
 | `POST /api/v1/runs/{id}/report` | the run report (`runreport.generate`) into the run folder; answers the files' URLs |
 | `GET /api/v1/runs/{id}/likeness.xlsx` | the likeness spreadsheet (`likeness_export.export`), for a run with probes |
@@ -686,6 +825,113 @@ Where the server differs from or adds to the text above:
 - The classic header has a **Try the new UI** button (to `/app/runs`: the Runs pages are the first finished part; it
   may move to `/app/` once Train is built in phase 3); the new UI keeps **Back to the classic UI** in the gear menu
   and on the placeholder pages.
+
+### The run page and the Runs list as drawn (since 4.133.0, board B3)
+
+The data, the routes and the actions above are unchanged; this is the layout only.
+
+**Run page.** Three parts, top to bottom:
+
+1. The header, which stays in place: a back button to Runs beside the run's name (a long name wraps beside the
+   button), the state badge, where it runs, the experiment badge, then the actions (Stop and save, Kill, Stop run and
+   Download now for a run on an instance, Compare configurations for a race, More actions). Under it the activity
+   line of a running run and the instance panel of a run on vast.ai. Then the seven views as pills with an icon; the
+   current one is filled (`aria-current="page"`). The pills wrap; on a phone they scroll sideways.
+2. Under the pills, on every view but the Overview, one progress line: the step (or the stage while it sets up or
+   counts its own work), a bar, the percent, the time left or how the run ended, and the model line.
+3. The view. It scrolls; the header does not. On a phone the whole page scrolls, the header with it.
+
+`runBandModel.ts` makes the words and the share for both the line and the Overview's band from one input, so they cannot
+disagree: a waiting run has no ring, a counting stage and a setup with no share turn a ring with no number, a setup
+with a share shows the setup's share (never beside the word "Step"), and an ended run keeps where it got to and says
+how it ended.
+
+**Overview.** One column that scrolls:
+
+1. The band. Left: a ring with the percent (accent while it runs, green when finished, amber when it failed, grey when
+   stopped), the step, the time left with a clock, the stage with what the status says about it, and the model line
+   (model, adapter, when it started). A waiting run has a clock tile in place of the ring and its "Starts when" line.
+   Right: the key numbers, a `<dl>` of tiles, each with a tinted icon: Likeness (with the best score and its step, and
+   the scale's note), Face and body, Loss (with the average, or "Not kept"), Learning rate (with the working rate), and
+   Clarity when the run has it. The Step and Stage tiles of before are the band's left half.
+2. Notices, the race's configurations (they wrap), the run's second-GPU note.
+3. Newest pictures: the newest samples large, the newest probes with their score, each group with its step.
+4. The Likeness and Loss charts side by side, 300 px high.
+
+Widths (the window's): from 1856 px the newest pictures stand in a column beside the rest, so a full-HD window shows
+the band, the charts and the pictures at once; below 1456 px the band's two halves stack and the numbers take as many
+columns as fit; below 900 px the charts stack; below 700 px (a phone) the pictures are strips that scroll sideways.
+
+**Charts.** Axis, legend and tooltip text is the caption token's size (14 px), read at run time with the colours. A
+run's own lines: the main one `--text`, face and the smoothed loss `--chart-1`, body `--chart-2` dashed; a race's
+configurations keep `--text`, `--warn`, `--ok`, `--muted` with dash patterns. A fixed 0 to 100 axis is cut in four.
+The best point is a green ring 14 px wide. The plot's margins follow its labels (`containLabel`).
+
+**Runs list.** Each run is a card row of five parts: the tick box; the name with two lines under it (what the row
+is: model, experiment, a stop or an error, a waiting run's "Starts" line; then adapter, place and start time, which
+were columns before); the state; the progress (a running run has a small ring, its percent and step, and the time
+left); the best likeness; the row's menu or a waiting run's queue buttons. Grouping, filters, ticks, the queue's
+drag and drop and the phone's cards are unchanged. A row has no thumbnail: the list's rows carry no picture, and a
+request per row for one is not worth its cost.
+
+### Compare and Test LoRAs as drawn (since 4.134.0)
+
+The layout, the data and the requests are as before; this is the scale only (phase 5 of the overhaul plan).
+
+- Every size comes from the type tokens (`compare.css`, `tests.css`, `extras.css`, `intruder.css` and
+  `raceExtras.css` are in `typeScale.test.ts`'s list); nothing is under 14 px.
+- A Compare chart is 260 px high (`CHART_H` in `compareChart.ts` and `.cp-plot` are the same number). The name at a
+  line's end is the caption size, cut at 14 characters, in 136 px of room at the right; two names whose boxes would
+  meet are both left off, as before. The experiment's dot chart has a band of 60 px per arm and the same text size.
+- A side panel (Pick this file, Test LoRAs, Average, Score sample folders): the title is the card title, a section's
+  heading the label size, a tick box or radio button 20 px.
+- A test's page has the run page's header: a back button (`Back to Compare`) and the name as the page title. Its
+  picture grid has a 200 px label column and columns of at least 180 px that grow to 320 px when there is room
+  (128 and 160 px on a phone, where the grid scrolls sideways).
+- The blind view: X and Y are the section-title size and the vote buttons the large control height.
+
+### Datasets, GPUs and Send as drawn (since 4.135.0)
+
+The layout, the data and the requests are as before; this is the scale only (phase 5 of the overhaul plan).
+
+- Every size of `datasets.css`, `gpus.css` and `pathBrowse.css` comes from the type tokens (all three are in
+  `typeScale.test.ts`'s list); nothing is under 14 px, a `<small>` included.
+- The Datasets list: a card is at least 320 px wide and shows up to four of the dataset's pictures 120 px high. A
+  badge too long for its card wraps inside it. A dataset's page keeps its grid (the Columns choice; two columns on a
+  phone); a caption box shows the same focus ring as an input.
+- The GPUs page's own box is `.gp-page`. Plain `.gp` is the Guided page's path of steps (`guided.css`); a class has
+  its plain rule in one style sheet only, and `classNames.test.ts` fails on a second one.
+- Send to vast.ai: the plan and the list of targets are stacks with a step between parts and a larger one before a
+  section; a section's heading is the label size. A list with no rows draws nothing.
+- The folder browser's dialog is as wide as its list needs (48rem, less on a narrow window); nothing in a dialog
+  scrolls sideways. A row is the small control height (the large one on a phone or a touch screen, as before).
+
+### Settings, help, search, the first-run guide and the dialogs as drawn (since 4.136.0)
+
+The layout, the data and the requests are as before; this is the scale only (the last part of phase 5 of the overhaul
+plan).
+
+- No style sheet of the app sets a font size in pixels: `typeScale.test.ts` reads every `*.css` in `web/src` (the
+  guide's own copies in `web/src/guide/` are not the app's to change), so a new sheet is checked without being
+  listed. Two drawn marks (the "!" of Guided's path and of the Your run ticket) write a size inside the `font`
+  shorthand, 14 px or more, and the test names them.
+- Nothing is under 14 px in the whole window: the page, the rail, the phone's top and bottom bars, a menu, a
+  dialog, a toast, the Help panel, the search. The bottom bar's five names are the caption size on one line each
+  (all five fit a 320 px phone; a name too long for its fifth would be cut with an ellipsis, never the bar). In the collapsed rail (700 to
+  1,239 px) the ring is 56 px so its percent fits at that size.
+- The small icon button (`.rz-iconbtn--sm`) is the small control height, 40 px (the large one on a phone's Train
+  page, as before); its icon stays the small one. A sheet sizes it with a control token only (a test checks it). A
+  setting's (i) (`.hp-info`) reaches 6 px over what is around it, so a label's line is as high as it was (not on a
+  phone's Train page, where it is the large height and takes its own room).
+- The picture viewer (`Viewer`) is a modal through `useModal`, like every dialog: the focus goes to Close, Tab stays
+  inside it, what is behind it is inert, Escape closes it and the focus goes back to what opened it. The left and
+  right keys still move through the set. A video's player (`video[controls]`) is a Tab stop of a modal.
+- The search's typing box draws no ring of its own; while it holds the focus its bar shows a 2 px accent line
+  along its lower edge.
+- The first-run guide's dialog is 600 px wide (less on a narrow window). Its step "Guided or All settings" shows
+  Guided's three goal pictures (`GoalArt`: character, style, object), each with its name under it ("A character or
+  person", "A style", "An object") and its own description for a screen reader; no other step has pictures. The step "The five places" says where they are: the left rail, along the bottom on
+  a phone.
 
 ## Phase 3, release 2: Train with All settings
 
@@ -977,13 +1223,16 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
   [text]}`), and the summary, `POST /draft/start` and `POST /draft/queue` all call it, so the page can never start
   what the summary forbids:
   - both: `to_config` refusing the form, `validated_config` (a race's checks), and `runplan.first_checks` on a copy:
-    the trainer's own first checks in its order (edit-run settings, expert-pair settings, `TrainConfig.validate()`),
-    the same function `trainer._run` calls, so the page refuses what the trainer would stop on, with its words;
+    the trainer's own first checks in its order (edit-run settings, expert-pair settings, `TrainConfig.validate()`,
+    then the settings that fail only after the start (`latechecks`)), the same function `trainer._run` calls, so the
+    page refuses what the trainer would stop on, with its words (a page never waits for the model layouts some of
+    `latechecks` builds: `first_checks(wait=False)` leaves out what is not built yet);
   - Start only: classic Start's own checks at that moment (a job or LoRA test already running, Hugging Face
     downloads, the Merge LoRAs files, the dataset, regularisation, model and Turbo LoRA files, another model's
     sampling files, the job name);
   - Add to queue only: `queue_run`'s own checks (the training state paths, Hugging Face downloads, the Merge LoRAs
-    files, a job name that is running, queued or taken) and the model link's own rules (`link_problem`, "Not
+    files, a job name that is running, queued or taken: since 4.140.0 only for a run that carries an earlier run
+    on from that run's own state, every other run is numbered) and the model link's own rules (`link_problem`, "Not
     queued: ..."). It does not check that the files exist now, and a running job does not stop it.
   - A model link on an automatic model type: the type is known only once the file is downloaded, so a refusal of
     `first_checks` blocks nothing when some family that takes single files would pass. It is a warning instead, in
@@ -992,6 +1241,26 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
 - `issues`, sorted error, warning, info: what blocks, then `blocking`'s warnings, then what `review_issues` and
   `start_warnings` say (one text is listed once, with the level of the first of these that names it). `blocks` lists what the issue stops (`start`, `queue`), `[]` for none. An error of the review that
   blocks nothing is still shown as an error: the classic Train tab starts such a run, so this page does too.
+- **How the page words an issue (since 4.145.0, `web/src/blockers.ts`).** The server's texts are not changed. The
+  page keeps a table of the ones it knows (`RULES`): a pattern, where the fix is (a part of the run, a setting's
+  key, or another page), and for three of them the page's own line (`say`): no dataset picked ("No dataset picked
+  yet. Add or tick one under Dataset."), a run going on this PC (one ending while Add to queue is on, another while
+  it is off), no reference pictures. `shownIssues(issues, queue.can)` folds the issues of one rule with a line into
+  one row at the first's place, with the gravest level and the union of `blocks`; the texts as they came are kept
+  (`said`) and drawn folded under "What the check said". `start.why` and `queue.why` go through the same table
+  (`shownWhy`), so the foot, the phone's bar and the Add to queue tooltip say the same line. An issue no rule
+  matches is printed as it came, with no link. The link (`fixLink`): "Go to <part>" for a part or a setting, or the
+  other page's name. In Guided a part with a card goes to the card; a setting the card does not draw opens All
+  settings at the setting for this visit (`performJump(..., {keepView: true})`: the remembered view is not
+  written). On a phone the sheet closes before the page moves. `blockers.test.tsx` reads `webui.py` and
+  `rulztrainer/config.py` and fails when a piece of text a rule matches is gone from them.
+- **As drawn on Train since 4.145.0.** A toast never covers the ticket: on a wide page the toasts sit left of the
+  ticket's column (Guided is centred on a window wider than its 1480 px page, and the rule counts that margin in), on a phone above the summary bar, and at the top while the sheet is open (`guided.css`, by
+  `body:has(...)`). The estimates' basis is folded under "How this is worked out". A row of "Your changes" for the
+  datasets reads the folder's name (or "N folders"), `changeText`. A setting is named by the setting whose key is
+  its first control when there is one beside it in the same group (the picker reads "Datasets"); a setting with
+  several controls of which one shows, and that one not its own, takes that control's label (and for
+  `model_preset` its own hint). The fix link and the folded words are 44 px to press on a phone.
 - `changes`: the owner's keys whose value differs from the app's value, in the settings list's order, without keys
   that are hidden or greyed out now. The page shows four and "and N more", each with a reset (`PATCH reset`).
 - `start.can` / `queue.can`: false while something blocks; `why` is the first text.
@@ -1000,6 +1269,26 @@ blocks has changed: the run's id, whether a run is going, the queue's entries (n
   LoRAs and model file checks by those files' sizes and change times; the job and queue state is read on every
   request. A check that fails to run is an error issue, never a pass. The click's own check (the two routes) is the one that counts; the
   summary can be up to one request behind.
+
+### Settings that do not go together: `GET /api/v1/train/conflicts?id=&rev=`
+
+Which switches and choices of the draft cannot be picked now, and because of which other setting, so the page can grey them out with a reason until the person changes the other setting back. Worked out from the trainer's own checks (`runplan.first_checks`: the run-setting checks, then `cfg.validate()`), not from a list: each switch that is off is turned on, and each other choice of a select or radio is picked, on a scratch form made from a copy of the draft (the draft, its file, its rev, its undo and its notices are not touched), and the checks' refusal is read. The route is its own, not part of the summary: it costs about 0.7 to 2 s on a warm process (more with `lora_blocks` set; the summary's own budget is far less, and its exact key set is pinned by a test), so the page asks for it after the summary, once per rev, and keeps the answer until the rev moves.
+
+```
+{"id", "rev",
+ "conflicts":        {"<key>": {"kind", "by", "by_label", "text", "why"}},      // a switch that is off: it cannot be turned on
+ "option_conflicts": {"<key>": [{"value", "kind", "by", "by_label", "text", "why"}]},   // choices of a select or radio that cannot be picked
+ "pending": true}                                                                       // only when true: see below
+```
+
+- `kind` is `"not_with"` (the setting `by` is on or holds a value, and putting it back, off or at its default, takes the refusal away) or `"needs"` (the switch `by` is off and turning it on takes the refusal away). `by` is a form key, `by_label` its label on the page, `text` the sentence to show ("Not with Fused LoRA. Turn that off first.", "Not with Optimizer prodigyplus. Pick another optimizer first.", "Needs Region-weighted loss. Turn that on first."), `why` the check's own message.
+- Only a single cause is named: one other setting whose change makes the refusal go away (first those the message names, then others that are not at their default). Nothing is blocked when no one setting does it, when what would have to change is not shown, enabled and itself free to change, or when the cause is itself blocked (two that wait for each other are both left open).
+- Never blocked: what is on or chosen now, a pick that only fails because a path, a text or a table is empty (a race with no rows, self-training with no references), a pick the form's own rules make work (prodigyplus on a default draft: the form sets what it needs), and a control the page already greys out (`sweep_split` without `sweep_async`). Number and text boxes and multi-selects are not asked ("0 = off" numbers are left out on purpose). A model link with the model type on auto, whose family is only guessed, is not blocked by a refusal that some family passes (the carve-out of the Start check).
+- The dataset check is left out of the tries (a draft with no dataset yet would hide every later check); a refusal of the draft's own is taken away for the tries (up to three settings given back on the scratch form) so it does not hide them either.
+- The server still accepts any value in `PATCH /api/v1/draft`, and the summary's issues still stop Start; this answer only shapes the page.
+- `409 {"error": "rev", "draft"}` when `id` or `rev` is not the draft's (also when the draft moves on while the answer is worked out), `400` for a missing or malformed `id` or `rev`. The answer is kept per `(id, rev)` outside the draft's lock. Whatever goes wrong inside leaves that item open: the answer never fails. The search stops after about 8 s and returns what it has found.
+- **`pending`** (the key is there only when it is `true`). The trainer's own checks need a model layout (built on the meta device in the background: 0.02 to 1.3 s, SDXL's first about 50 s, and the first ask in a fresh process loads torch, about 4 s) for some settings (`lora_blocks`, `lora_targets`, the shape-bound network types, attention localisation); this route waits for a build at most 0.3 s (a layout of a model that is already in the process takes a few milliseconds; the summary and the page's other checks never wait), so a rule whose build is not ready after that is skipped, and what the checks refuse can change once it is. An answer worked out while any rule was skipped that way is not settled: it is given **empty** (`conflicts` and `option_conflicts` both `{}`: nothing is blocked, so no block is shown whose cause could be a skipped rule) with `"pending": true`, and the server does not keep it (the next ask for the same rev works it out again, and the work stops at the first skipped rule, so a pending answer is cheap). An answer without the key is final for that rev. The same empty answer with `pending` is also given when the draft moved on while it was worked out and a request for the newer rev is waiting (the page gets the 409 for the old one first when it moved before the answer was sent; a client that sees `pending` for a rev that is not the draft's any more drops it).
+- **What the page does with `pending`**: it keeps showing the last settled answer (or none), asks the same `id` and `rev` again after about 0.5 s (then 1 s, 2 s, 4 s, at most every 5 s, and stops after about 2 minutes; the first ask in a fresh process loads torch, and SDXL's first build can take a minute) and uses the first answer without `pending`. A new rev starts the asking over. It never greys anything out from an answer with `pending`.
 
 ### Start and Add to queue
 
@@ -1265,14 +1554,78 @@ comes with it:
 
 ### The page (`/app/train`)
 
-- **Layout** (looks T1, F1, S1 of the plan): an outline of the eight sections on the left; the open section in the
-  middle with its sub-groups as cards, each closed card showing a one-line summary of what it holds; the summary on
-  the right with Start (the one red button), Add to queue and the config menu. Targets: a section with its
-  sub-groups closed is at most two screens, an open sub-group at most one (1600 x 960 and 1920 x 1080).
-- **Phone** (390 x 844): the sections as a list, one section per screen; the summary as a bar above the bottom bar
-  that opens as a sheet; Start in the bar, or in the sheet while it is open (one primary button at any time).
-- **The address** holds the open section and the open cards, so a reload keeps the place. Changing the section makes
-  a history entry (Back returns to the section before); opening or closing a card does not.
+- **Layout.** Every view has the page header: the title "Train a LoRA", one line under it and the Guided /
+  All settings switch at the right.
+  - **All settings** (board B2 of `new-ui-overhaul-plan.md`, since 4.132.0): "Find a setting" in the header (the
+    search, `Ctrl K`), a strip of the eight sections across the page, then the open section with its groups as tabs
+    and the ticket beside it as a card. Measured in 4.132.0, counting the part of the page that scrolls as one
+    screen: a section with its groups closed fits one screen; an open group is at most about 2.6 screens at
+    1600 x 960 (11 of the 26 groups fit one screen) and about 2.1 at 1920 x 1080 (15 of 26), with a character draft. The longest are Probes, Regions
+    and loss watch, and Samples. (Before 4.132.0 the targets were two screens and one; the larger text and controls
+    of the new look do not fit an open group of 19 settings in one.)
+  - **Guided** (board B1 of `new-ui-overhaul-plan.md`, since 4.131.0): the path across the top, then the step cards
+    in one column with the ticket beside them. No outline.
+- **The strip** (`nav` "Sections", All settings only): one tile per section, a link to it: the section's icon in
+  its tint, its name, "N settings" (the ones shown now), "N yours" and the number of issues. The open section's tile
+  has `aria-current="true"` and the chosen look (the accent border and fill, never the section's tint). In a window
+  lower than 900 px the tiles are the icon and a short name (Model, Dataset, Training, Adapter, Likeness, Saving,
+  Experiment, Where to run) without the counts; the marks stay. Narrower than 900 px they are four to a row.
+- **Groups as tabs** (All settings): under the section's title and one line saying what it holds, one button per
+  group with its number of settings, "N yours" and "Needs fixing" (`aria-expanded`, `aria-controls`; a closed
+  group's one-line summary is the button's tooltip). Pressing a closed group opens it alone; pressing the open one
+  folds it, and the page then says "Pick a group above to see its settings." **Open all** shows every group as one
+  long page, each under its name, and becomes **Close all**. A jump to a setting in a closed group opens that group
+  beside the ones already open. A section with one group has no tabs. The address holds the open groups as before.
+- **Tiles** (All settings): a setting is a tile, as many to a row as fit at 260 px or more each: its label, the (i)
+  button, the "yours" mark with its reset, the control, the hint printed under it, the engine's note, the "Not
+  saved" line; greyed while it cannot be used. A row editor, a text area and the schedule's curves take the whole
+  row. A setting and what hangs under it are one cell of the grid (`.tf-cell`), so they stay together at any width:
+  a readout (the steps in epochs, the sample size, the clean-end presets) stands under its tile, and a helper that
+  needs room (a probe prompt's presets, a check button) takes the whole row with its setting. The folded blocks of
+  the big groups (`cardBlocks.ts`) are unchanged and drawn as cards.
+- **Drawn controls** (in the tiles of All settings only; Guided's cards, the extras, the race editor and a run's
+  Settings view keep the plain control). All three write the same value through the same request as the plain one.
+  - A stepper (one less, the box, one more) for a whole-number setting whose own value is 1 to 12 and whose control
+    steps by 1 or does not say (`isStepper`): batch size, sample steps, seeds per probe and the like. Steps, Rank and
+    an "every N" that is off at 0 keep the plain box. The buttons are named "One less: *label*" and "One more:
+    *label*" and stop at the control's `max` and at its `min`; when it gives no `min` they stop at 1, or at 0 where
+    the setting's label or hint gives 0 a meaning ("0 = all") or the page knows it has one (Feather) (`stepFloor`).
+    The box can still be typed in.
+  - The learning-rate schedule as a radio group of five curves (Constant, Cosine, Linear, Rex, Restarts), only while
+    every choice the server offers is one of those five (`canDrawSchedule`); otherwise the select.
+  - Warm-up steps with a small ramp beside the box whose knee sits at the warm-up's share of the steps.
+- **A jump to a setting** (search, Help, an issue's link) ends with the setting in view and focused, also when it
+  changes the section: the section's own "start at the top", and on a phone its "focus the title", do not run over
+  a setting that was just found (they did before 4.132.0). Nothing outside the settings column moves: the column
+  is the box its screen-reader-only texts are placed in, so the page is never taller than the window.
+- **The path** (`nav` "Steps", Guided only): one node per step in the order of the cards ("1 What", then the
+  sections Guided shows, then "Extras"), each a button with the section's icon in its tint, its name and its value
+  now, and a Start flag at the end. The values are read from the draft the page holds (`trainParts.ts`: the model's
+  name, the dataset folder's name or "Not picked yet", "3,000 steps", "LoRA, rank 32", the likeness focus, "Every
+  250 steps", the number of extras that are on); no request is made for them. A step is amber, with "Needs
+  attention" for screen readers, while one of its settings has an issue in the draft or, for Dataset, while no folder
+  is picked. Pressing a node scrolls to its card and puts the focus on it; the node of the card in view has
+  `aria-current="step"`. The flag says Ready, Not ready or Checking (the same gate as Start) and goes to Start: it
+  opens the sheet where the ticket is a sheet. In a window narrower than 932 px the nodes are icons only and one line
+  under them names the step in view ("Step 3 of 8: Dataset, Not picked yet").
+- **The ticket** ("Your run": `aside` "Summary", and the sheet's content): the job name; the other summary settings
+  folded under "Saved in *folder* · Change" (open by itself while one of them holds unsent text, was not saved or has
+  an issue); a row per part of the run with a tick or an amber mark and the same values as the path (Experiment and
+  Where to run are listed only while they have an issue), each a button to its step in Guided or its section in All
+  settings; the server's steps line (`notes.steps`); "Show everything that will run", which opens the summary's
+  full list of rows; the race and noise notes; the three estimates as tiles (the server's sentences, each with its
+  help); the issues; the changes; then, always in view at the foot, one status line ("Ready to start", or why Start
+  is off), Start (the one red button) and Add to queue, Config and Send to vast.ai as three labelled buttons. The
+  ticket stays in view while the steps scroll, and its foot stays inside the window (in a window lower than about
+  650 px the ticket itself scrolls to reach the last buttons until the page has scrolled past the path).
+- **Narrower windows**: below a 1,240 px window (and on a phone) the ticket is a bar at the foot of the page that
+  opens as a sheet; Start is in the bar, or in the sheet while it is open (one primary button at any time). The bar
+  shows what stops Start first: the unsent text's "Fix ... first", else the first error or warning with "and N
+  more"; a run that can start with only notes left says "Ready" and "and N notes".
+- **Phone** (390 x 844): in All settings the sections are a list (the strip's tiles as rows, with "Find a setting"
+  above them), one section per screen with its tiles one to a row; in Guided the goal tiles are rows.
+- **The address** holds the open section and the open groups, so a reload keeps the place. Changing the section makes
+  a history entry (Back returns to the section before); opening or closing a group does not.
 - **Levels**: release 2 shows All settings (every `level` except `config`; `experimental` settings behind the
   switch that owns them), without the five tool settings of the settings list's section 9 (the seed soup and the
   probe noise check: phase 4 and release 3). `datasets` and `sample_height` have no entry of their own: they are
@@ -1349,7 +1702,7 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
            "extras": {"isolation": {"shown": true, "on": false, "off": false}},
            "gpus": [{"index": 0, "name": "RTX 5090", "total": 32607.0}],
            "scan": {"images": 62, "captioned": 62, "median_mp": 1.0, "outliers": 0, "missing": 0}},
- "offers": [{"key": "steps", "value": 4000, "text": "4000", "reason": "Small dataset: more steps.",
+ "offers": [{"key": "steps", "value": 4000, "text": "4000", "now": "3000", "reason": "Small dataset: more steps.",
              "applied": false, "auto": true, "visible": true}]}
 ```
 
@@ -1357,6 +1710,9 @@ same code. The classic page is unchanged apart from Try the new UI, which now op
   `face_only`, `body_focus`, `body_only`), kept for the other goals but unused.
 - `model_auto` is null until the set-up; `scan` is null without a scan; `gpus` is `[]` until the rows were read.
 - `offers`: every recommendation the Guide has now, in its order: `text` the value as the classic Wizard shows it,
+  `now` (since 4.145.0) what the control holds now in the same wording ("0.25 MP" beside "0.25 MP, 0.5 MP, 1 MP";
+  "none" for no value, "" when it cannot be worded, and the page then words the bare value: up to four numbers or
+  words joined with commas, else a count),
   `applied` whether the draft already holds it, `auto` whether Use makes the key follow again, `visible` whether the
   control is shown now.
 - The draft file keeps the Guide's record (`guide`: goal, focus, set-up, focus stash, the Extras answer, the Kinds'
@@ -2646,7 +3002,7 @@ null, "text", "result"?, "error"?}`; a finished job is answered for 10 minutes. 
   spread over the dataset, kept while the folder's stamp holds), `"training"` (ticked in the draft),
   `"draft_rows"` (the indexes in the draft's `datasets` list of the rows the server counts as this dataset: the same
   match as `training`, by the one spelling of the path; `[]` when none; the page unticks by these indexes), `"check"` (the
-  saved Check dataset report, `{"warnings", "stale"}` or null), `"hf": {"name", "has_password", "downloaded", "link"} | null, "in_use", "note"}`. The
+  saved Check dataset report, `{"warnings", "stale"}` or null), `"hf": {"name", "has_password", "downloaded", "link", "save_cache", "cache"} | null, "in_use", "note"}`. The
   password itself is never in it.
 - `POST /api/v1/datasets` `{"name"}` -> `{"id", "datasets"}`: `create_dataset`'s rules; 400 `name` with its reason
   (taken, a device name, bad characters).
@@ -2765,7 +3121,9 @@ answers `<password>` in its place. Off the local viewer (a proxied or remote pag
 `{"error", "message"}`).
 
 - `GET /api/v1/datasets/hf` -> `{"sources": [{"name", "id", "path", "link", "repo_id", "file", "size",
-  "has_password", "here", "changed_here", "downloaded"}]}`.
+  "has_password", "here", "changed_here", "downloaded", "save_cache", "cache"}]}`. `"save_cache"` is the source's
+  "Save cache for reuse" switch (docs/vast-send-contract.md section 13); `"cache"` is `{"size"` (bytes), `"commit"`,
+  `"saved"` (unix time or null)`}` for the cache saved next to its zip on Hugging Face, or null when none.
 - `POST /api/v1/datasets/hf` `{"rows": [{"link", "name", "password"}] (1 to 50), "download"?}` -> `{"added": [{"name",
   "id"}], "failed": [{"row", "name", "message"}], "jobs": [job...], "datasets"}`: each row with `add_source`'s rules
   (a row that fails does not stop the others); with `download: true` each added zip starts its download job.
@@ -2776,6 +3134,8 @@ answers `<password>` in its place. Off the local viewer (a proxied or remote pag
   have finished (none to wait for when the zip was never unzipped), so an edit just before the start is caught and no
   file is touched), 409 `busy` (anything runs on it, or the run going on this PC trains on it),
   404 `hf`. A download that meets files changed here after the plan fails with the classic "kept" text.
+- `PUT /api/v1/datasets/hf/{name}/save_cache` `{"on": true | false}` -> `{"name", "save_cache", "cache"}` (off keeps a
+  cache already saved: it is still put back on the next Send); 404 `hf`, 400 `bad_request`.
 - `PUT /api/v1/datasets/hf/{name}/password` `{"password"}` (empty removes it) -> `{"name", "has_password"}`; 404 `hf`,
   400 `hf` (scrubbed reason), 400 `bad_request`.
 - `POST /api/v1/datasets/hf/{name}/forget` `{"delete_folder"?, "apply": false}` -> `{"name", "id", "folder",
@@ -3505,9 +3865,9 @@ Wizard: Suggest prompts; Wizard: racer count and "what differs" grid; Train tab:
   Datasets list, a dataset's pictures and look scores, and Settings. A page draws the kept answer at once and reads
   again behind it. Hidden pages are still unmounted (live topics cost nothing for them). Not kept on purpose: caption
   edits and uploads (their own stores), unsaved Train settings, rent dialogs and search offers, the sends list, keys.
-- **The GPUs bar** (`GpuBar.tsx`): every GPU's VRAM and load and the PC's memory under the top bar on every page, from
-  the live `gpus` topic; nothing until the first reading; one scrolling line on a phone. The run Overview keeps only its
-  second-GPU note.
+- **The GPUs bar** (`GpuBar.tsx`): every GPU's VRAM and load and the PC's memory on every page, from the live `gpus`
+  topic; nothing until the first reading. Since 4.130.0 they are the meters in the left rail ("The frame" above), and
+  the bar itself shows only on a phone, wrapped under the top bar. The run Overview keeps only its second-GPU note.
 - **Save as a config file** (`TrainConfigMenu.tsx` `configSavePath`): a bare name is saved as `configs/<name>.yaml`; a
   typed folder or `.yaml` / `.yml` ending is kept; empty still means `configs/<job name>.yaml`.
 - **Switch names** (`train.css` `.tf--inline`): a switch's name keeps room for whole words in a narrow column; the
@@ -3609,7 +3969,7 @@ or a race configuration (sub-run id). 404 for an unknown run. Measures pictures 
   "Recommendations are for:". A run's Settings view titles the summary group "Job and output folder".
 - **Phone:** the GPU bar wraps with short GPU names; the Datasets folder path wraps.
 
-## Send to (docs/send-to-contract.md): folders from other RulZ apps, and a LoRA to RulZ Studio
+## Send to (docs/send-to-contract.md): folders from other RulZ apps, and a LoRA to RulZ Render
 
 The suite's launcher hands things between apps through files (`docs/send-to-contract.md`). This app **receives** a
 `folder` (`rulz-receive.json` at the app root: `{"version": 1, "kinds": ["folder"]}`) and **sends** a `lora` to
@@ -3645,7 +4005,7 @@ instance, so nothing of Send to is imported anywhere else.
   the same copy as `POST /runs/{id}/comfyui` (same settings, same 409 `exists` / `comfyui_folder`), then the request to
   the launcher. Answer: the copy's `{"result", "targets", "copied", "note"}` plus `"sent": true`, `"lora"` (the path of the
   copy relative to the folder called `loras` in the configured ComfyUI folder, with `/`; the configured folder when none is
-  called loras; "Keep both" sends the new name) and `"message": "Asked the launcher to open this in RulZ Studio"`. The
+  called loras; "Keep both" sends the new name) and `"message": "Asked the launcher to open this in RulZ Render"`. The
   request's `paths` is the run's own file (an absolute local path), not the copy. 409 `refused` (nothing was copied) for
   more or fewer than one file or one file of an expert pair ("needs both files"), the families `comfycopy.family_note` names
   (fibo2, pan2) with what to do instead, a fine-tune delta file (suffix `_finetune`, metadata `rulztrainer_finetune` =
@@ -3653,14 +4013,211 @@ instance, so nothing of Send to is imported anywhere else.
   layers, a file that cannot be read (also one shorter than its header's largest data offset says: a half-written copy; only
   the header is read), and a folder the contract cannot name. The name in `lora` comes from the ComfyUI folder this copy
   really used (not from settings read again afterwards); the public `/comfyui` answer has no field for it. 409 `send_to` when the launcher is not set up, or when the
-  request failed **after** the copy ("<name> was copied to ComfyUI, but it was not sent to RulZ Studio. ..."). A page that is
+  request failed **after** the copy ("<name> was copied to ComfyUI, but it was not sent to RulZ Render. ..."). A page that is
   not on this PC gets 403 `local_only`; the route is in `LOCAL_ONLY_ROUTES`. Files of a vast.ai run must be downloaded first.
 - **Pages.** The shell shows each entry on every page of the app: "Folder sent from <app>: <path>" with the secondary
   "Use as dataset" and the ghost "Dismiss" (no primary button); an entry with a `problem` shows that text and Dismiss. The
   inbox is read every 2 s while the page is in view (an answer that lands after a newer read's answer is dropped; a server
   that says `receiving: false` is asked again only when the page comes back into view). The Files list shows "Send to RulZ
-  Studio" (secondary) beside Copy to ComfyUI when `saved.send_studio` is true; on a file of an expert pair (a group of the
+  Render" (secondary) beside Copy to ComfyUI when `saved.send_studio` is true; on a file of an expert pair (a group of the
   server's own with several files, not the page's merged "LoRA files" list) it is disabled with the reason. After Replace
   or Keep both, a 409 `send_to` (the copy is there, only the request failed) closes the question and shows the error. The
   classic page does the same from `webui.py` (`build_sent_folders`, `JobFiles.send_to_studio`; the file, the model family
   and the ComfyUI folder the click named are the ones checked, copied and sent).
+
+## 4.138.0: page size, picture size, folding cards, elapsed time, the step of a send
+
+Seven changes the owner asked for while testing the new UI. Two answers gained a field (above: `run.elapsed_seconds`
+in the status answer, `likeness_of` in a saved file); no route was added.
+
+### What the browser keeps (localStorage, per browser, never sent to the server)
+
+| Key | Value | Used by |
+| --- | --- | --- |
+| `rulz.zoom` | 75 to 110 in steps of 5 (since 4.150.0; a size under 75 kept from before reads as 75); the key is absent at the default, 90 (since 4.142.0; before, 50 to 95 and absent at 100). The page has no zoom style at 100 | Settings > Display > Page size (`web/src/zoom.ts`). |
+| `rulz.picsize` | 100 to 640 in steps of 20 (px, the least width of a tile); 280 when absent | The Picture size slider of a run's Pictures tab (`PicturesView.tsx`). `rulz.samplecols` ("Pictures per row") is no longer read. |
+| `rulz.folded` | a JSON list of card ids, at most 400 | The folded cards of a run's page (`FoldCard.tsx`). |
+
+### Page size
+
+The size is the browser's `zoom` on the page's root element (`document.documentElement.style.zoom = "0.7"`), which
+acts like the browser's own zoom: the layout still fills the window. `web/index.html` sets it in an inline script
+before the app's script, from the same key and range, so the page is never drawn at full size first; `applyZoom` sets
+it later and sends a `resize` event so the pages that measure the window measure again. The Display card
+(`DisplayCard` in `SettingsPage.tsx`) shows the number while the slider is dragged and redraws the page when the
+pointer or the key is let go, on blur, or 600 ms after the last change (a redraw under the pointer would move the
+slider away from it). A distance measured with `getBoundingClientRect` and written back into a style is divided by
+`scaleOf(el)` (the Train page's `--tp-off`). The narrow-window layouts (the phone's bar, the folded rail) come at the
+same window width as before: the size does not change the width the style sheets' window rules see.
+
+Since 4.142.0 the size is 90 until one is chosen (`ZOOM_DEFAULT`): an absent, empty or unreadable key reads as 90, in
+`zoom.ts` and in the inline script alike (a test runs the script against `cleanZoom` for the same stored values), 100
+is stored like any other size, choosing 90 takes the key away, and the card's button is *Back to 90%*. A browser
+that had no key before (the earlier default, or 100 chosen, which took the key away) is drawn at 90 from then on.
+
+Charts under a page size (4.142.0): the browser gives a mouse event's `offsetX`/`offsetY` in screen pixels, and the
+chart code (zrender) reads them as the chart's own, which are bigger below 100%, so the hover line and the tooltip
+landed left of the mouse and above it. `fixChartPointer` (`web/src/chartPointer.ts`, mounted by `Chart.tsx` on the
+chart's host, capture phase) writes the place in the chart's own pixels onto each mouse and pointer event before the
+chart code sees it: `(clientX - target's left edge) / scaleOf(host)`. At 100% the event is left alone. Touch events
+are not changed: the chart code works their place out from the element's own box.
+
+### A run's page
+
+- **Pictures.** The grids use `--pv-size` (`repeat(auto-fill, minmax(min(var(--pv-size, 280px), 100%), 1fr))`); a
+  picture is drawn with `object-fit: contain`, so one that is not square is shown whole on the tile's own background.
+- **Folding.** Every card of Overview, Charts, Pictures, LoRA files and Settings is a `FoldCard`: a chevron button
+  ("Fold <title>" / "Show <title>", `aria-expanded`) before the title; folded, only the title is drawn and the card
+  has `data-folded`. A card's id is its view and its kind (`charts:loss`, `files:lora-files`, `overview:likeness`),
+  never the run, so a fold holds on every run. The progress band and the tabs do not fold.
+- **Elapsed time.** The band says "<time> elapsed" before the time left while the run trains (not in the setup, not
+  while a stage counts its own work, not once the run ended): from `run.elapsed_seconds` for a run on this PC, from
+  the run summary's `elapsed` for a run on a vast.ai instance.
+- **LoRA files.** A best file's badge names which best it is (Best, Best face, Best body, Best held-out) and its
+  likeness cell says what was scored when that is not the probe likeness. For a run on a vast.ai instance the files
+  are on the instance and no header is read: a step file's likeness comes from the run's probe records, and the
+  `best` file's step and score from the newest probe record (`best_step`, `best`); its other best files stay empty.
+
+### Timestep switches
+
+The eight `keel_lookahead_switch*` / `keel_lookahead_stage*` settings have `"subgroup": "Timesteps and noise"` in
+`settings_schema.json` (it was Optimizer); their keys, values and rules did not change. Their block
+(`timestep-switches` in `cardBlocks.ts`) has `needs: {control: "keel_lookahead", ...}`: the block's first line says
+that the settings need Lookahead (the pull back) in Training > Optimizer and whether it is on in the draft, and the
+folded line is "Needs Lookahead on" while it is off. The block still shows only with a Keel optimizer (the schema's
+own rule).
+
+### The step of a send on the GPUs page
+
+`InstancesPanel` reads the sends that are going (`useSends`) and draws the Send strip above the cards. A card whose
+instance has a send on its way (`sendFor`: the send the instance's `send` names, else the one whose `instance` is this
+one) shows "Sending <job> here", "Step N of M: <label>" (skipped steps not counted), the step's own text and its
+share, in place of "No run going."; a failed or interrupted send shows its reason. Nothing is shown once the send's
+state is `running`, `done` or `cancelled` (the run line says how far the run is).
+
+## 4.140.0: a taken job name is numbered
+
+Until 4.140.0 a new run whose job name was taken was refused: by Start and Add to queue ("Job name 'x' already has
+an earlier run's files ... ('x_2' is free)", "Job name 'x' is already running or queued ..."), by a send's `create`
+("A run called x is already being sent or queued.") and by the instance's dry run in a send's `check` step ("The
+instance refused the run: [refused] output/x already exists and holds an earlier run's files ..."), which left a
+rented instance billing with nothing on it. Now the run takes the next free name. No route and no answer's shape
+changed: the texts did, and what was a 409 is a 200.
+
+- **The numbering (`runplan.numbered`, the one rule).** `x_001`, `x_002`, ...; a name that already ends in `_N`
+  counts on from N with as many digits as it has (`x_007` -> `x_008`, `x_2` -> `x_3`, `x_999` -> `x_1000`).
+  `next_free_name(name, busy, output_dir)` is the first of them that no name in `busy` uses and whose folder holds no
+  output (`output_dir=None`: no folder is looked at). Before 4.140.0 a name without a number went to `x_2`, `x_3`.
+  Run sets, Run again, Queue again and the check runs already took a free name: theirs follow the same numbering now.
+- **Local runs (`runplan.settle_job_name(cfg, busy, in_use)`).** Called under the start lock by Start
+  (`_start_run_checked`) and under the start lock and the queue's lock by Add to queue (`_queue_add_locked`), before
+  their other checks: a name whose folder holds an earlier run's output (`HAS_FILES`), or a name in use (`IN_USE`:
+  for Add to queue the running job's and the waiting runs', for Start the waiting runs', as Start is refused anyway
+  while a job runs), is replaced on the config that runs. The queue's OWN start of a waiting run (`_start_queued`,
+  `queued=True`) settles nothing: the run is looked for under the name it was queued with (the queue's lines, a
+  Fleet's `found_there` on an instance), so a folder that filled since the add refuses it as before ("Not started:
+  Job name 'x' already has an earlier run's files ... ('x_001' is free)"). A run that carries an earlier run on from one of that run's
+  own states keeps its name (`carries_on`), and so does out-of-memory recovery's restart; Add to queue still refuses
+  the first while that name runs or waits ("Job name 'x' is already running or queued; ... ('x_001' is free)."). A
+  refused start or add gives the config its name back. The draft is never changed: it keeps the name that was typed.
+- **What the answers say.** `POST /draft/start` and `/draft/queue`: `message` ends with "It is named 'x_001' because
+  'x' already has an earlier run's files." (or "... because 'x' is already running or queued."); `run` / `entry` are
+  the renamed run's. `GET /draft/summary`: a taken name is no longer in `start` / `queue` (it blocked both); it is one
+  `issues` row of level `warning` that blocks nothing: "This run will be named 'x_001': 'x' already has an earlier
+  run's files, and a new run never writes into an earlier run's folder. Give it another job name if you want one of
+  your own." (Add to queue's name when the two would differ.) Two adds of one name at once are both queued, under two
+  names; they can never share one.
+- **vast.ai (`rulz_fleet.check_entries`, `rulz_send`).** The name is settled on this PC, before anything is queued,
+  so the run is looked for under the name it has (`found_there`, `landed`, the run record):
+  - `SendManager.create`: a name a Fleet queue entry uses, or a live send whose run is queued (`queued` set),
+    compared without regard to case -> the next free name; the send's `job` and `config_in.job_name` carry it,
+    `renamed_from` the name it came with, and `warnings` gets "This run is named x_001: a run called x is already
+    queued or running." A live send of that name that has NOT queued its run yet is still refused, before anything
+    is rented ("A run called x is already being sent: wait until its run is queued (or cancel that send), then send
+    again."): the name is what stops a second try from renting a second instance while the first waits.
+  - A send's `check` step gives `check_entries` the other live sends' names (`taken=`), which no new name may be.
+  - `check_entries(fleet, entries)` renames an entry IN PLACE (`job`, `config.job_name` when the config has one,
+    `renamed_from`) and says so in its plan (`renamed_from`, and `note`: "named x_001: x already has an earlier run's
+    files on instance 7"), which the Add answers already show as notes. First against the Fleet queue's own names
+    (`enqueue` refuses a name twice), then at the dry run on the ONE instance the run can go to: on a refusal that is
+    about the name (`name_taken_refusal`: "is already running or queued", "already exists: ...", "already exists and
+    holds ...") the entry takes the instance's own free name when it is one of the numbering's (`free_name_hint`: an
+    instance on 4.140.0 or later names it, which skips every taken folder at once), else the next of the numbering,
+    and the instance is asked again, at most `NAME_TRIES` (30) times. A refusal for another reason, or the last one
+    of those tries, is raised as before and the entry gets the name it came with back.
+  - A send's `check` step then moves the send to the entry's name (`job`, `config_in.job_name`, `renamed_from`,
+    `warnings.renamed`: "This run is named x_001, not x: named x_001: x already has an earlier run's files on
+    instance 7.") and its step text ends ", named x_001".
+  - Not renamed (`may_be_renamed`): an entry with `overwrite` (the earlier run's folder is moved aside, as before),
+    a part of a split race (`group` / `split`: its name joins it to the other parts), and a run whose settings have a
+    `resume_state`. A run that several instances could take is left for the dispatch as before ("already exists" is
+    fine for later: another instance may have the name free; refused by all, it is set aside).
+  - `rulz_agent.py start` itself still refuses a taken name; its free name follows the numbering.
+
+## 4.139.0: what stays put on a phone
+
+Below 700 px the top bar, the GPUs and memory, the Start bar and the places are always on the screen. With two GPUs
+they and the Train page's head took all but a quarter of a phone's screen. No route and no answer changed.
+
+- **GPUs and memory (`GpuBarView`).** One line until it is tapped: a button (`.rz-gpubar__fold`, `aria-expanded`,
+  named "Show the GPUs and memory: <line>") with `gpuBarShort`'s text: each GPU's VRAM for one or two GPUs ("VRAM
+  0.0/16 · 1.2/16 GB"), the count and the sum for more ("4 GPUs · VRAM 3.5/96 GB"), then "Mem 20/96 GB"; cut short
+  with an ellipsis, never scrolled sideways. Open, the chips are drawn under it as before. `localStorage["rulz.gpubar"]`
+  is `"open"` while it is open and absent otherwise.
+- **Train, All settings.** On a phone (`PHONE_QUERY`) the head (title, Guided / All settings, Find a setting) is the
+  first child of the part that scrolls (`.tp-cols--all`), as Guided's always was; in a wider window it stays above the
+  columns, which scroll on their own. An opened section is scrolled to its own top ("All sections" and its title),
+  not to the head above it.
+- **The Start bar** is at least 60 px high with a 48 px Start (72 px and the large button from 700 to 1239 px).
+- **Runs.** The list's root (`.rn.rn--list`) is what scrolls on a phone, so the filters go with the runs; in a wider
+  window `.rn-scroll` scrolls under the filters as before. Compare and the Tests page keep their heads.
+
+## 4.149.0: a Steps / Epochs choice for each interval, vast.ai runs on Remove
+
+### The settings
+
+- `every_unit` is gone. Each interval has its own unit, `steps` (default) or `epochs`: `save_every_unit`,
+  `save_state_every_unit`, `sample_every_unit`, `probe_every_unit` (`config.EVERY_KEYS`), and
+  `training_maps_every_unit` (outside EVERY_KEYS: 0 is "each epoch" in either unit, and the old `every_unit` never
+  counted the training maps) and `region_sweep_every_unit` (default `epochs`, what the sweeps always counted;
+  `TrainConfig.region_sweep_steps` / `region_sweep_text`). The trainer turns an epochs interval into steps from the first batcher
+  (`Trainer._every_to_steps`, `TrainConfig.training_maps_steps`). A race needs `probe_every_unit: steps`.
+- **What came before** goes through `TrainConfig.upgrade` in one place: `from_dict` and `parse_report` / `load_report`
+  give each of the four units the old `every_unit` where the data does not hold that unit already, and drop
+  `every_unit`. The draft does the same for a saved draft's form and origins (`draft.upgrade_controls`,
+  `draft.upgrade_origins`: whoever owned `every_unit` owns each unit) and for a recipe's settings
+  (`apply_recipe_checked`). A run record or config of an older version is read the same way by the estimates
+  (`estimates.value`) and the OOM recovery (`oom_recovery.state_interval`).
+- An instance's Trainer older than 4.149.0 drops the new names of a sent config. So the Fleet sends each unit that
+  differs from what such a Trainer would count as `--set <key>=<value>` too (`rulz_fleet.unit_overrides`, in
+  `Fleet.start_args`): a new Trainer takes it either way, an older one refuses it ("A setting is invalid"), and
+  `check_entries` words that refusal as "too old to read (before 4.149.0): update it first".
+
+### The new UI
+
+- `buildLayout` puts a unit setting into its interval's item: `item.unit` names it, and it is one of `item.controls`
+  (after the interval), so the counts, a tile's reset, a jump, the changed lists and the yours mark take it in as any
+  control. `trainModel.EVERY_UNIT` maps each interval to its unit. Only when the interval's item is drawn with that one
+  control; otherwise the unit is a setting of its own.
+- `ItemView` draws the interval's box and, beside it, `UnitToggle`: a `gv-seg` group (`aria-label "<label>: counted
+  in"`, `data-key` the unit) of two buttons, the one in use `aria-pressed`; a press sends `draftStore.set(unit, value)`
+  at once. Guided cards and All settings tiles alike.
+
+### Runs: vast.ai runs can be ticked
+
+- `runsModel.tickable` is every row with a record (not a queued entry). `removeItem(item)` gives the Remove dialog
+  `{id, name, running, fleet?}`: `fleet` is the Fleet record key of a `fleet:` row; `staysRunning(item)` is false for a
+  vast.ai run whose instance is gone, whatever its record says (`Fleet.forget_run` settles it).
+- The Remove dialog sends the saved runs to `POST /runs/remove` as before (never a `fleet:` id) and the vast.ai runs to
+  `POST /fleet/runs/forget` 50 keys at a time, each call with its own start key (docs/new-ui-contract-p6-fleet.md).
+  With *Also delete the files* ticked it reads `POST /fleet/runs/remove-plan` per 50 too, shows the downloaded folders
+  and MB, and confirms each batch with `POST /fleet/runs/remove` and that batch's `plan_hash`.
+- Compare reads runs saved on this PC: with a vast.ai run ticked it is off and says to untick it.
+- `POST /fleet/runs/forget` also puts each forgotten run on the run records' hidden list (`history.delete_runs` of
+  `vast-<key>`), and `runlist.fleet_rows` leaves out the Fleet row of an ended run on that list: a run removed on Runs
+  (its downloaded record, or its Fleet row) stays out of the list when the Fleet records it again.
+
+### A vast.ai run's page
+
+- The "next look" line (`queuedLine`) keeps its place while the instance can be looked at (`.rm-wait`, empty and
+  `visibility: hidden` between looks, one line with an ellipsis); none once the instance is gone.

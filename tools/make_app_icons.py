@@ -110,7 +110,7 @@ APPS = {
         rect(5, 2, 14, 20, 2, W),
         # a small pen-line centred in the phone: red pen body, white writing line
         p("M13.5 7.5a1.5 1.5 0 0 1 2.12 2.12L10.5 14.75l-2.5.5.5-2.5Z", R), p("M12 16.5h3.5", W)], (0, 0)),
-    "studio-android": ("RulZ Studio for Android", "smartphone", [
+    "studio-android": ("RulZ Render for Android", "smartphone", [
         rect(5, 2, 14, 20, 2, W)] + tf([
         # RulZ Studio's palette, small and centred in the phone: white board, red paint spots
         p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
@@ -155,6 +155,11 @@ APPS = {
     "comfyui-android-remote": ("RulZ ComfyUI Android Remote", "smartphone", [rect(5, 2, 14, 20, 2, W)] + tf([
         rect(3, 3, 8, 8, 2, W), rect(13, 13, 8, 8, 2, W), p("M7 11v4a2 2 0 0 0 2 2h4", R)],
         "translate(12 12) scale(0.5) translate(-12 -12)", 3.6), (0, 0)),
+    # Lucide layers: a model's layers, the top one red (the layers that go to nvfp4).
+    "quantization-optimizer": ("RulZ Model Quantization Optimizer", "layers", [
+        p("M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z", R),
+        p("M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12", W),
+        p("M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17", W)], (0, 0)),
     # Lucide merge: two white strands joining, red arrowhead.
     "model-merger": ("RulZ Model Merger", "merge", [
         p("M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22", W), p("m20 22-5-5", W), p("m8 6 4-4 4 4", R)], (0, 0)),
@@ -162,7 +167,7 @@ APPS = {
     "model-library": ("RulZ Model Library", "library", [
         p("M4 4v16", W), p("M8 8v12", W), p("M12 6v14", W), p("m16 6 4 14", R)], (0, 0)),
     # Lucide palette: white board, red paint spots (drawn a little larger than Lucide's so they read).
-    "rulz-studio": ("RulZ Studio", "palette", [
+    "rulz-studio": ("RulZ Render", "palette", [
         p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
           "a1.75 1.75 0 0 1-1.4 2.8z", W),
         circ(13.5, 6.5, 1, R, True), circ(17.5, 10.5, 1, R, True), circ(6.5, 12.5, 1, R, True),
@@ -334,6 +339,9 @@ INSTALL = [
     ("workflow-to-bucket", "RulZ-Workflow-to-Bucket-Helper/assets/icon.png", "png", 256),
     ("workflow-to-bucket", "RulZ-Workflow-to-Bucket-Helper/assets/icon.ico", "ico", ICO_SIZES),
     ("workflow-to-bucket", "RulZ-Workflow-to-Bucket-Helper/static/icon.png", "favicon", 64),
+    ("quantization-optimizer", "RulZ-Model-Quantization-Optimizer/assets/icon.png", "png", 256),
+    ("quantization-optimizer", "RulZ-Model-Quantization-Optimizer/assets/icon.ico", "ico", ICO_SIZES),
+    ("quantization-optimizer", "RulZ-Model-Quantization-Optimizer/mqo/app/static/icon.png", "favicon", 64),
 ] + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))

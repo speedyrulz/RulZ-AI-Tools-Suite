@@ -1,5 +1,7 @@
 import { DEFAULT_WEB_SETTINGS } from './web'
 import { DEFAULT_PYTHON_SETTINGS } from './python'
+import { DEFAULT_RAG_SETTINGS } from './rag'
+import { DEFAULT_VOICE_SETTINGS } from './voice'
 import { DEFAULT_RE_SETTINGS } from './re'
 import type { AppSettings, LoadConfig, SamplingParams } from './types'
 
@@ -8,10 +10,12 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   gpuLayers: 'auto',
   cpuMoe: 'off',
   moeCache: false,
+  moeCacheKeep: true,
   overrideTensors: '',
   splitMode: 'auto',
   mainGpu: 0,
   tensorSplit: '',
+  fillLimitGb: null,
   flashAttention: 'auto',
   // q8_0 roughly halves the KV cache at no visible quality cost. A quantized V cache needs flash
   // attention, which 'auto' turns on; with flash attention off V falls back to f16 (effectiveKvTypes).
@@ -33,6 +37,9 @@ export const DEFAULT_LOAD_CONFIG: LoadConfig = {
   draftSampling: 'auto',
   draftGpu: 'auto',
   ngramSuffix: false,
+  decensor: 'off',
+  decensorFile: null,
+  decensorStrength: 1,
   draftCacheTypeK: 'q8_0',
   draftCacheTypeV: 'q8_0',
   seed: null,
@@ -101,6 +108,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   checkModelUpdates: false,
   web: DEFAULT_WEB_SETTINGS,
   python: DEFAULT_PYTHON_SETTINGS,
+  rag: DEFAULT_RAG_SETTINGS,
+  voice: DEFAULT_VOICE_SETTINGS,
   defaultLoadConfig: DEFAULT_LOAD_CONFIG,
   defaultSampling: DEFAULT_SAMPLING,
   defaultSystemPrompt: '',
@@ -132,7 +141,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     idleUnloadMinutes: 10,
     defaultModelId: '',
     unknownModelFallback: true,
-    autoUnloadIdle: false
+    autoUnloadIdle: false,
+    answerRoom: true
   },
   promptCache: { enabled: true, maxGB: 50 },
   re: DEFAULT_RE_SETTINGS,

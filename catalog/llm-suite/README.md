@@ -41,9 +41,9 @@ Document folders (RAG) and the other features still to come are planned (see [do
   in the background. The last result is kept in `%APPDATA%\RulZ LLM Suite\model-updates.json`.
 - **Model loading** (`Ctrl+L`) — context length, GPU offload (auto-fit / all / N layers), MoE expert offload
   (`--cpu-moe` / `--n-cpu-moe`: keep all experts, or those of the first N layers, in system RAM while attention stays
-  on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU or split across GPUs, flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
+  on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU, split across GPUs, or one GPU filled first up to an optional limit in GB (the rest on the other GPUs, then system RAM), flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
   extra arguments; per-model saved defaults; memory estimate with a fits/partial/likely-OOM verdict; load progress;
-  live server log; several models loaded at once.
+  live server log; several models loaded at once. The window opens on the last model used, and its filters stay set across restarts.
   - **A llama.cpp build per model** (0.73.0): **llama.cpp build** in a model's advanced load settings (My Models or the
     load dialog, also per mode) pins it to one build: the app's engine (the default), a build the llama.cpp updater made,
     the build used before the last switch, or any folder with `llama-server.exe`. A pinned model keeps loading with its
@@ -88,15 +88,37 @@ Document folders (RAG) and the other features still to come are planned (see [do
   GPUs unless you set GPU layers to 0); the smallest IQ types need one. Files are named `<name>-<TYPE>.gguf` and written
   next to the source (or a folder you pick); each is built in a hidden folder and moved into place when done, so a
   stopped or failed run leaves nothing half-written in the library, and an existing file is never replaced.
-- **Load-settings benchmark** — **Benchmark** on My Models runs one fixed prompt over every combination of the settings
-  you pick (GPU layers, MoE offload, KV cache type, draft tokens, context length, batch and micro-batch sizes; at most
-  48 combinations), starting from the model's saved settings. For each it loads the model, sends an untimed warm-up and
-  then a few timed requests (prompt of 512, 2048 or 8192 tokens cut with the model's own tokenizer, end-of-text
-  ignored), and tables load time, time to first token, prompt and generation tok/s, draft acceptance and peak VRAM
-  (nvidia-smi sampled every ~0.5 s, minus what was in use before the load) next to the memory estimate. Combinations the
-  estimate calls likely out of memory can be skipped. The fastest row is marked, and **Save as defaults** stores a
-  row's settings as the model's defaults. A run unloads every loaded model first and leaves nothing loaded; runs are
-  kept in `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100).
+  **Measure quality** (0.87.0, off at first) then measures what each new file lost, with llama.cpp's `llama-perplexity` (build
+  that target too; without it the option is greyed out): the source is run once over a text you choose, and each new
+  file is run over the same text and compared with what the source predicted. Per file, next to its size, the dialog
+  shows the mean KL divergence with its uncertainty (0 is identical, lower is closer to the source), how often the file
+  picks the same most likely next token as the source, the perplexity ratio (file / source) and the 99.9th-percentile
+  KLD; the numbers are saved and shown in the model's details, and the app gives no verdict on them. Measuring runs the
+  models (the GPU memory and loading time of the source and of each new file, on the GPUs unless GPU layers is 0) on 8,
+  16 or 32 chunks of 512 tokens, and writes a temporary file next to the outputs that is always deleted: about 0.25 GB
+  for 16 chunks of a 32,000-token vocabulary, 2 GB for 262,000 tokens; that much free space is needed. Choose ordinary
+  prose of a few tens of thousands of words that was not used for the importance matrix (the wikitext-2 test file is
+  the usual choice). A failed or stopped measurement leaves the finished files as they are.
+- **Load-settings benchmark** — **Benchmark** on My Models runs the same prompts over every combination of the settings
+  you pick (GPU layers, GPU split, MoE offload and the automatic GPU cache, KV cache type, draft tokens, faster repeated
+  text, llama.cpp build, context length, batch and micro-batch sizes; at most
+  48 combinations), starting from the model's saved settings. Since 0.87.0 each combination is timed on up to three kinds of text
+  the model writes: **conversation** (a chat answer to a practical question, in the model's own chat template, or as
+  plain "User: … Assistant:" lines when the template cannot be applied), **structured** (more records of a JSON list)
+  and **prose** (the next part of a short story). Each prompt is 512, 2048 or 8192 tokens: made-up notes in which no
+  passage repeats, cut with the model's own tokenizer, then a tail of a few hundred tokens that sets up what to write.
+  A prompt made of one repeated sentence, as older runs used, is the best case for draft tokens and faster repeated
+  text and overstates both. Conversation and prose are sampled at temperature 0.6 with a fixed seed, structured text at
+  temperature 0; end-of-text is ignored. For each combination it loads the model, sends an untimed warm-up and then the
+  timed requests (the repeats for each kind), and tables load time, time to first token, prompt tok/s, generation
+  tok/s per kind (median of the repeats) and as the mean of the kinds, draft acceptance and peak VRAM (nvidia-smi
+  sampled every ~0.5 s, minus what was in use before the load) next to the memory estimate. Combinations the
+  estimate calls likely out of memory can be skipped. The row with the best mean is marked fastest; a row whose mean
+  lies within the spread of the fastest row's repeats is marked about as fast, and a row whose repeats differ by more
+  than 10% of their median is marked noisy. **Save as defaults** stores a row's settings as the model's defaults. A run
+  unloads every loaded model first and leaves nothing loaded; runs are kept in
+  `%APPDATA%\RulZ LLM Suite\benchmarks.json` (newest 100), and runs saved before the kinds of text still open, marked
+  as measured with the old repeated-sentence prompt.
 
   Measured VRAM corrects the load estimate for this PC. The note under **Estimated memory** tells you whether the
   number was measured or corrected from benchmark results. The verdict follows the measurement in both directions.
@@ -118,6 +140,20 @@ Document folders (RAG) and the other features still to come are planned (see [do
   can still change it before sending. `{{date}}`, `{{time}}` and `{{clipboard}}` fill themselves. The library (the book
   button by the chat box, or **Save as prompt** on any message you wrote) adds, edits and deletes prompts, and imports or
   exports them as JSON. The most used prompts come first. Kept in `%APPDATA%\RulZ LLM Suite\prompts.json`.
+- **Document folders** (0.80.0) — add folders of notes, Markdown, text, code or PDFs in **Settings ▸ Document folders**
+  and tick them in a chat's settings panel: each message then gets the parts of those files most related to it (6 by
+  default, within a token budget), and the reply lists the files and lines they came from. The folders are indexed
+  with a small GGUF embedding model you choose (nomic-embed-text, bge-small, multilingual-e5...), run in its own
+  `llama-server` on the CPU by default so the chat model keeps the GPUs; the index lives in the app's data (your
+  files are only read) and is updated when files change. A **Try a search** box shows what a message would get. Chats
+  with OpenRouter models get no parts unless you allow it.
+- **Voice** (0.81.0) — dictate with the microphone button (or **Ctrl+Shift+Space**) in the chat box, the scene editor,
+  Adventure and the character interview: it records until you click again, and whisper.cpp's `whisper-server` writes
+  the words in, on this PC (CPU by default). The speaker button under a reply reads it aloud with llama.cpp's
+  `llama-tts` (build that target too) and OuteTTS + WavTokenizer, on the GPU by default; **Read new replies aloud**
+  does it for every reply. **Settings ▸ Voice** downloads the whisper.cpp build (CPU or CUDA, from its GitHub
+  release, checked against GitHub's sha256), a speech model and the read-aloud models (from Hugging Face, checked
+  against their sha256), or uses files you choose.
 - **Token probabilities** (0.75.0) — turn on **Token probabilities** in a chat's settings panel and each reply keeps how
   likely every token was, with the model's five likeliest other picks. The **%** button under a reply shows it token by
   token, shaded by how unsure the model was; click a token to see the other picks and their odds, and the fast-forward
@@ -149,6 +185,13 @@ Document folders (RAG) and the other features still to come are planned (see [do
     changes. Otherwise the experts stay in RAM and the free VRAM holds the ones used most, which can be a lot faster than
     **All experts on CPU**. It takes almost all free VRAM, so it works best with a set context length, batch and micro-batch left
     on default and GPU offload on Auto. The estimate counts the experts as being in RAM and the rest of the free VRAM as the cache.
+  - **Remember the cached experts** (0.88.0): a switch under **Automatic GPU cache**, on by default. A new cache is empty, so the
+    first replies after a load are slower while it fills. With the switch on, the cache starts with the experts it held when the
+    model was last unloaded or the app was closed. Loading takes a little longer, because those experts are read first. Which
+    experts they were is kept per model in `%APPDATA%\RulZ LLM Suite\expert-cache` (small files without weights): the app asks
+    the server to write the file before it unloads the model, and the server only uses a file of the same model. It needs a build
+    of the fork that has `--moe-cache-file`; with another build the load log says so and the cache starts empty as before.
+    Benchmark runs never read or write the file.
   - **Free VRAM** / **Take VRAM back**: a button on the loaded model's chip in the top bar gives the cache back to the GPU (for a game or
     another model) and takes it again later. Replies are slower while it is given back (with a fork build older than b13413 also for a while after: its cache starts empty and fills as the model writes), and a model that is running keeps running. If the
     VRAM is taken by another program meanwhile, taking it back is refused and the model works without the cache until you try again.
@@ -159,6 +202,15 @@ Document folders (RAG) and the other features still to come are planned (see [do
   - Rentals never use these options. With a llama.cpp build that does not have them, or when an extra argument (`--cpu-moe`,
     `--n-cpu-moe`, `--moe-cache-*`, `--spec-type`) or the matching `LLAMA_ARG_*` environment variable already decides, the option
     is left out, the form says so and the load log has a line for it. A load never fails because of them.
+- **Decensor** (0.94.0) — a load setting next to **Faster repeated text**, off by default. It removes the model's refusals at run time by
+  projecting out its refusal direction, using a small "refusal map" (200 KiB to 1.3 MiB) per model. **On** lets the build work the
+  map out from the loaded model on its first load (about 3 seconds for a 7B model, up to about 25 seconds for a 27B; nothing is
+  downloaded) and keep it in `%LOCALAPPDATA%\llama-decensor`; **Use a map file** takes a `.gguf` map you pick. **Strength** (0.1 to
+  2.0, 1 by default) says how much is removed. It needs next to no VRAM, and it is skipped for embedding models. Like the other
+  options of the fork it is left out, with a note in the load log, when the build does not have it, when the map file is missing
+  or not a `.gguf`, or when an extra argument (`--decensor`, `--auto-decensor`, `--decensor-strength`, `--control-vector`,
+  `--control-vector-scaled`) or `LLAMA_ARG_DECENSOR` already decides; rentals never use it. **Settings ▸ Engine** shows the map
+  folder with **Open folder**. A load never fails because of it.
 - **Fast resume** (0.68.0) — when a model on this PC is unloaded or the app closes, llama.cpp writes the long prompts it has
   processed (8,000 tokens or more) to disk. After the next load with the same model and settings, a long chat or Writing
   project continues without being read all over again. It is on by default, with a limit of 50 GB (the files used longest ago go
@@ -234,12 +286,24 @@ Document folders (RAG) and the other features still to come are planned (see [do
   `/v1/embeddings`, `/v1/responses`) and Anthropic-compatible (`/v1/messages`) endpoints in front of your models.
   A request for a model that isn't loaded loads it with its saved settings; models the server loaded are unloaded
   after an idle timeout. Optional API key, CORS, localhost-only or LAN, and a live request log with token counts.
+  **Documents in requests** (0.85.0): a PDF, Word, PowerPoint, Excel or text file sent in a request (an Anthropic
+  `document` block, a Chat Completions `file` part or a Responses `input_file` part) is turned into its text before the
+  model gets it, page by page for a PDF, and a scanned page goes as a picture to a model that reads images. llama-server
+  alone drops or refuses these. A file that cannot be read is answered with `400` and the reason, and the request log
+  shows what was read.
+  **Request fixes** (0.86.0): the line at the start of Claude Code's system prompt that changes with every conversation
+  is pinned and tools keep the order they were first sent in, so the model server does not read the whole system
+  prompt and tool list again for each new conversation; an effort level the model's chat template refuses (llama-server
+  answers `400`) is sent as the nearest level the model has, in the app's own chat too; and **Leave room for the
+  answer** (on by default) stops thinking while part of the reply's token limit is left, so a reply no longer ends
+  without an answer. The request log shows each change.
   `GET /v1/models/{id}/load-config` returns a model's saved load settings, and `POST` with
   `{ "config": { … }, "reload": true }` changes them (other apps, like RulZ Coding Agent, use this). `POST` accepts only
   context length, GPU layers, MoE expert offload (`cpuMoe`: `"off"`, `"all"` or a layer count; a change of `cpuMoe` alone turns
-  `moeCache`, the automatic GPU cache, off), flash attention, `ngramSuffix` (faster repeated text),
+  `moeCache`, the automatic GPU cache, off), `moeCacheKeep` (remember the cached experts, 0.88.0), flash attention,
+  `ngramSuffix` (faster repeated text),
   KV cache types, parallel slots, the GPU split (mode, main GPU,
-  per-GPU proportions), whether the vision projector runs on the CPU (`mmprojOnCpu`), the model's sampling
+  per-GPU proportions, and `fillLimitGb` for mode `"fill"`), whether the vision projector runs on the CPU (`mmprojOnCpu`), the model's sampling
   defaults (`sampling`: any subset, merged value by value; `null` clears one), LoRA adapters (`adapters`: a list of
   `{ "id", "scale" }` with ids from `adapter_choices`; `[]` removes them) and the draft (MTP) settings, including which draft (`draftFile`: `null` for automatic,
   `"builtin"`, or the id of one of `draft_choices`). File paths and extra arguments stay app-only. A loaded model
@@ -372,6 +436,14 @@ Document folders (RAG) and the other features still to come are planned (see [do
     running); Settings, **vast.ai machines**, lists both. A machine ignored after you searched is refused when you
     rent. The lists mark the machine, not the offer, and are shared with every RulZ app that rents on vast.ai
     (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
+  - **NInfer models** (0.91.0): Qwen4-35B-A3B in NInfer's format runs on a rented RTX 5090 with NInfer instead of
+    llama.cpp, reading prompts 5 to 14 times faster and writing about twice as fast, at 2 to 4% higher perplexity.
+    **Set up** installs a NInfer build this repository publishes (checked with its sha256). After a load the context
+    size and vision come from NInfer and Chat counts tokens with NInfer's own counter (0.92.0). The rental card shows
+    the share of drafted tokens accepted and of the prompt reused from cache (0.93.0). Loads show NInfer's own stages,
+    the card shows its room for context (kept per GPU and memory settings and shown in the load settings), and
+    **Check quality** runs NInfer's perplexity test against the score measured for the file (0.95.0). Plan and measurements:
+    [docs/ninfer-rental-plan.md](docs/ninfer-rental-plan.md).
   - Needs a vast.ai API key (typed in the app and kept encrypted, or taken from `VAST_API_KEY` or the `vastai` CLI) and
     an ssh key in `~/.ssh` that is on the vast.ai account (the app can add it).
   - Design: [docs/vast-design.md](docs/vast-design.md). Not yet tried on a real rental.
@@ -518,7 +590,9 @@ Document folders (RAG) and the other features still to come are planned (see [do
 ## Engine
 
 The engine options of 0.69.0 (automatic GPU cache, faster repeated text) need the llama.cpp fork at b13411 or newer; the app asks the build
-once (`llama-server --help`) and leaves an option out when the build does not list it.
+once (`llama-server --help`) and leaves an option out when the build does not list it. Remembering the cached experts (0.88.0)
+needs a build of the fork that lists `--moe-cache-file`. The Decensor setting needs a build of the fork that lists `--decensor`
+and `--decensor-strength`; stock ggml-org builds and rentals do not have it.
 
 Build `llama-server` with CUDA in a separate folder (sm_89 = RTX 40xx, sm_120 = RTX 50xx):
 
@@ -528,7 +602,7 @@ cmake --build C:\coding\llama.cpp\build-cuda --config Release --target llama-ser
 ```
 
 The app auto-detects `llama-server.exe` in `C:\coding\llama.cpp\build-cuda\bin\Release`, `build-cuda\bin`,
-`build\bin\Release` or `build\bin`; any other folder containing `llama-server.exe` can be set in Settings. Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so GPU numbers match nvidia-smi.
+`build\bin\Release` or `build\bin`; any other folder containing `llama-server.exe` can be set in Settings. Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and the app remembers your cards (`gpu-order.json`), so a GPU number stays with its card when nvidia-smi lists the cards in another order after a restart (0.84.1).
 
 **Updating the engine (0.66.0).** Settings → Engine shows the installed build, the build your checkout is at, and the
 newest `b<N>` release of ggml-org/llama.cpp. **Update** fast-forwards your checkout to that release (it adds an

@@ -162,10 +162,10 @@ describe('the clip in the settings of a request', () => {
     expect(parseJobSettings(base({ prompt: 'x', clip: EXAMPLE_CLIP })).values.clip).toBe(EXAMPLE_CLIP)
     expect(parseJobSettings(base({ prompt: 'x', clip: '' })).values.clip).toBe('')
     for (const bad of [EXAMPLE_REF, 'clip:abc', `clip:${'c'.repeat(64)}.mp4`, '../x.mp4', 5]) {
-      expect(() => parseJobSettings(base({ clip: bad }))).toThrow(/clip must be a clip stored by Studio|must be text or a number/)
+      expect(() => parseJobSettings(base({ clip: bad }))).toThrow(/clip must be a clip stored by RulZ Render|must be text or a number/)
     }
     // a picture setting takes a picture reference only
-    expect(() => parseJobSettings(base({ image: EXAMPLE_CLIP }))).toThrow(/picture stored by Studio/)
+    expect(() => parseJobSettings(base({ image: EXAMPLE_CLIP }))).toThrow(/picture stored by RulZ Render/)
   })
   it('a look keeps no clip (as it keeps no picture or mask)', () => {
     const look = parseLook({ name: 'x', settings: base({ prompt: 'p', seed: 1, image: EXAMPLE_REF, mask: EXAMPLE_REF, clip: EXAMPLE_CLIP, length: 90 }) })

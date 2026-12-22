@@ -282,6 +282,121 @@ def test_cpu_thread_is_daemon():
     assert [t for t in threading.enumerate() if t.name == "ema-cpu" and t.daemon]
 
 
+def test_cpu_close_ends_the_thread_after_the_update_in_flight():
+    """close() (the end of a run) lets the queued update finish, ends the thread and waits for it; the average stays
+    readable and a later update starts a new thread."""
+    _, inj = lora()
+    ema = LoraEMA(inj, 0.9, on_cpu=True)
+    ref = LoraEMA(inj, 0.9)
+    with torch.no_grad():
+        for p in params(inj):
+            p.add_(0.5)
+    ema.update()
+    ref.update()
+    thread = ema._thread
+    assert thread is not None and thread.is_alive()
+    assert ema.close() is True
+    assert not thread.is_alive()
+    assert all(torch.allclose(a, b.cpu()) for a, b in zip(ema.shadow, ref.shadow))
+    assert ema.close() is True  # (again: nothing to do)
+    ema.update()
+    assert ema._thread is not None and ema._thread is not thread and ema._thread.is_alive()
+    assert ema.close() is True
+
+
+def test_cpu_worker_lets_a_finished_job_go_before_its_result():
+    """The worker drops a job before it hands over the result, so nothing of it is left once sync() returns. A job
+    holds its update's CUDA events, and torch destroys an event with the GIL released: held until the wake-up that
+    ends the run (the finalizer at Python's exit), that raced Python's shutdown and aborted finished runs (exit -6)."""
+    import concurrent.futures
+    import queue
+    import threading
+    import weakref
+
+    from rulztrainer.ema import _worker
+
+    class Held:
+        pass
+
+    def make(h):
+        def job():
+            return h is not None
+        return job
+
+    held = Held()
+    gone = weakref.ref(held)
+    jobs = queue.Queue()
+    thread = threading.Thread(target=_worker, args=(jobs,), daemon=True)
+    thread.start()
+    fut = concurrent.futures.Future()
+    jobs.put((fut, make(held)))
+    del held
+    assert fut.result(timeout=10) is True
+    assert gone() is None  # (at once: the job went before its result)
+    failing = concurrent.futures.Future()
+
+    def fails():
+        raise RuntimeError("lerp failed")
+
+    jobs.put((failing, fails))
+    with pytest.raises(RuntimeError, match="lerp failed"):
+        failing.result(timeout=10)  # (a failure still reaches sync())
+    jobs.put(None)
+    thread.join(5)
+    assert not thread.is_alive()
+
+
+def test_cpu_close_keeps_a_failed_update_for_shadow(monkeypatch):
+    _, inj = lora()
+    ema = LoraEMA(inj, 0.9, on_cpu=True)
+
+    def boom(*a, **k):
+        raise RuntimeError("lerp failed")
+
+    monkeypatch.setattr(torch, "_foreach_lerp_", boom)
+    ema.update()
+    assert ema.close() is True  # (closing never raises the update's error)
+    with pytest.raises(RuntimeError, match="lerp failed"):
+        _ = ema.shadow
+
+
+def test_trainer_run_ends_the_average_thread(monkeypatch):
+    """Trainer.run()'s finally closes the weight average, also when the run failed."""
+    from rulztrainer import trainer as T
+
+    closed = []
+
+    class FakeEMA:
+        def close(self):
+            closed.append(True)
+            return True
+
+    for fail in (False, True):
+        t = T.Trainer.__new__(T.Trainer)
+        t.ema = FakeEMA()
+        t.block_swap = None
+
+        def _run(fail=fail):
+            if fail:
+                raise RuntimeError("boom")
+
+        t._run = _run
+        for name in ("_close_probe_worker", "_close_remote", "_save_after_crash", "_save_history"):
+            monkeypatch.setattr(t, name, lambda *a, **k: None, raising=False)
+
+        class Status:
+            def update(self, **k):
+                pass
+
+        t.status = Status()
+        if fail:
+            with pytest.raises(RuntimeError, match="boom"):
+                t.run()
+        else:
+            t.run()
+    assert closed == [True, True]
+
+
 def test_placement_rule():
     from rulztrainer.ema import EMA_CPU_MIN_BYTES, EMA_CPU_MIN_BYTES_SWAP, ema_placement
 

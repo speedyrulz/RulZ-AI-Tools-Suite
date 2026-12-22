@@ -28,6 +28,7 @@ static class ImageGridTests
         try
         {
             ExportLabelSpace();
+            BackgroundSwitch();
             var files = MakeImages(dir, 7, 600, 400);
             Loading(dir, files);
             Saving(dir, files);
@@ -51,6 +52,15 @@ static class ImageGridTests
         }
         Console.WriteLine(failures == 0 ? "All Image Grid tests passed." : failures + " Image Grid test(s) failed.");
         return failures == 0 ? 0 : 1;
+    }
+
+    // RULZ_BACKGROUND is on for 1, true, yes and on (any case, spaces ignored) and off for everything else.
+    static void BackgroundSwitch()
+    {
+        foreach (var on in new[] { "1", "true", "TRUE", " yes ", "On" })
+            Check(BackgroundMode.Parse(on), "RULZ_BACKGROUND '" + on + "' is on");
+        foreach (var off in new[] { null, "", "0", "false", "no", "off", "2", "maybe" })
+            Check(!BackgroundMode.Parse(off), "RULZ_BACKGROUND '" + off + "' is off");
     }
 
     static List<string> MakeImages(string dir, int n, int w, int h)

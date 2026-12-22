@@ -867,7 +867,9 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
     def api_runs(request: Request) -> Response:
         """?limit=<n, at most 500>&instance=<id>&state=<state>: every run the Fleet has seen, newest first:
         [{"key", "job", "instance", "gpu", "state", "group", "step", "total", "avg_loss", "best", "elapsed", "cost",
-        "ended", "downloaded" (kinds), "has_files", "downloading"}]."""
+        "ended", "downloaded" (kinds), "has_files", "downloading"}]. The one thing this read may write: a run on
+        record as running whose instance is not in the Fleet any more, or is marked gone, is closed as lost first
+        (Fleet.settle_orphans), or it would say running for good and Forget and Remove would refuse it."""
         q = request.query_params
         try:
             limit = max(1, min(RUNS_MAX, int(q.get("limit", "100"))))
@@ -875,7 +877,16 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
         except ValueError:
             raise bad("limit and instance are whole numbers.") from None
         f = fleet_()
-        found = f.runs(instance=instance, state=q.get("state") or None)[:limit]
+        wanted = {"instance": instance, "state": q.get("state") or None}
+        found = f.runs(**wanted)
+        try:  # (a run on record as running whose instance left the Fleet: closed, or it could never be removed)
+            known = {str(i) for i, inst in f.read()["instances"].items() if not inst.get("gone")}
+            if any(r.get("state") == "running" and str(r.get("instance")) not in known for r in found) \
+                    and f.settle_orphans():
+                found = f.runs(**wanted)
+        except Exception:  # noqa: BLE001  (a state file that cannot be read: the records as they are)
+            pass
+        found = found[:limit]
         going = {e.get("run") for e in f.downloads() if e.get("state") == "going"}
         return reply({"runs": [run_row(f, r, going) for r in found]})
 
@@ -894,6 +905,48 @@ def register(api, ui, *, json_body=None, no_store: dict | None = None) -> None:
             return {"forgot": rec["key"], "job": redact(rec.get("job"), 200)}
 
         return once(b, "run.forget", {"key": key}, work)
+
+    def hide_from_runs(keys: list[str]) -> None:
+        """Remove on Runs: the forgotten runs also go on the run records' hidden list (history.delete_runs, which
+        takes a downloaded record of them too), so the Fleet recording one again from an instance that is still up
+        does not bring it back to the Runs list. Nothing when this server has no records folder."""
+        res = getattr(ui, "resolver", None)
+        if not keys or res is None or res.history_root is None:
+            return
+        from rulztrainer import history as H
+
+        try:
+            H.delete_runs([H.VAST_PREFIX + re.sub(r"[^A-Za-z0-9._-]+", "_", k) for k in keys], Path(res.history_root()))
+        except OSError:
+            pass
+
+    @api.post("/fleet/runs/forget")
+    def api_runs_forget(body=Depends(json_body)) -> Response:
+        """{"keys": [1 to KEYS_MAX record keys], "start_key"}: Fleet.forget_run for each (Remove from the list on Runs,
+        many at once): the records go, their downloaded files stay. A run still going, or not on record, is left and
+        said. {"forgot": [keys], "failed": [text]}."""
+        b = as_dict(body)
+        only(b, {"keys", "start_key"})
+        wanted = wanted_keys(b)
+        f = fleet_()
+
+        def work():
+            forgot, failed = [], []
+            for k in wanted:
+                rec = f.load_run(k)
+                if rec is None or str(rec.get("key")) != k:
+                    failed.append(f"{k}: not on record")
+                    continue
+                try:  # (each run on its own: one that cannot be forgotten never costs the others their answer)
+                    call(f.forget_run, k)
+                except ApiError as e:
+                    failed.append(f"{redact(rec.get('job'), 200) or k}: {e.message}")
+                    continue
+                forgot.append(k)
+            hide_from_runs(forgot)
+            return {"forgot": forgot, "failed": failed}
+
+        return once(b, "runs.forget", {"keys": wanted}, work)
 
     def remove_plan(f, wanted: list[str]) -> list[dict]:
         """What Remove would do, read now: per run the folder, the MB and why it is skipped (webui.fleet_remove_plan)."""

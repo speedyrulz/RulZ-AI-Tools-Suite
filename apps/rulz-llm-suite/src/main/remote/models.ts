@@ -2,7 +2,23 @@
 // turned into the list of files a rental needs.
 import { statSync } from 'node:fs'
 import { basename } from 'node:path'
-import { isRemoteModelId, REMOTE_MODEL_PREFIX, REMOTE_SLUG, type RemoteModelArch, type RemoteModelDef, type RemoteModelSource } from '@shared/remote'
+import {
+  engineOfSource,
+  isRemoteModelId,
+  ninferArtifactOf,
+  NINFER_CAPACITY_KEEP,
+  ninferSourceProblem,
+  NINFER_FILE,
+  REMOTE_MODEL_PREFIX,
+  REMOTE_SLUG,
+  withCapacity,
+  withQuality,
+  type NinferCapacity,
+  type NinferQuality,
+  type RemoteModelArch,
+  type RemoteModelDef,
+  type RemoteModelSource
+} from '@shared/remote'
 import type { AdapterEntry, LoadConfig, ModelEntry } from '@shared/types'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { FILE_NAME_RE } from './ssh'
@@ -15,7 +31,7 @@ export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9.
 export const REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/
 
 /** A path inside a repo: no empty, `.` or `..` parts, no backslash or control characters. Returns it without a leading slash. */
-function cleanRepoPath(raw: unknown, what: string, required: boolean): string {
+function cleanRepoPath(raw: unknown, what: string, required: boolean, ninfer = false): string {
   const s = typeof raw === 'string' ? raw.trim().replace(/^\/+/, '') : ''
   if (!s) {
     if (required) throw new Error(`${what} is empty.`)
@@ -25,7 +41,7 @@ function cleanRepoPath(raw: unknown, what: string, required: boolean): string {
   if (/[\\\u0000-\u001f]/.test(s)) throw new Error(`${what} has characters that are not allowed.`)
   const parts = s.split('/')
   if (parts.some((p) => !p || p === '.' || p === '..')) throw new Error(`${what} must not contain empty parts or "..".`)
-  if (!/\.gguf$/i.test(s)) throw new Error(`${what} must be a .gguf file.`)
+  if (!/\.gguf$/i.test(s) && !(ninfer && NINFER_FILE.test(s))) throw new Error(ninfer ? `${what} must be a .gguf or .ninfer file.` : `${what} must be a .gguf file.`)
   return s
 }
 
@@ -42,14 +58,17 @@ export function validateSource(raw: unknown): RemoteModelSource {
     if (!REPO_RE.test(repo) || repo.includes('..')) throw new Error('The repository must look like owner/name.')
     const revision = typeof r.revision === 'string' && r.revision.trim() ? r.revision.trim() : 'main'
     if (!REVISION_RE.test(revision) || revision.includes('..')) throw new Error('The revision is not valid.')
-    return {
+    const src: RemoteModelSource = {
       kind: 'hf',
       repo,
       bucket: r.bucket === true,
       revision,
-      file: cleanRepoPath(r.file, 'The file', true),
+      file: cleanRepoPath(r.file, 'The file', true, true),
       mmproj: cleanRepoPath(r.mmproj, 'The projector file', false)
     }
+    const problem = ninferSourceProblem(src)
+    if (problem) throw new Error(problem)
+    return src
   }
   throw new Error('The model source must be a library model or a Hugging Face file.')
 }
@@ -67,6 +86,42 @@ export function cleanArch(raw: unknown): RemoteModelArch | undefined {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(architecture)) return undefined
   const name = typeof r.name === 'string' ? r.name.trim().slice(0, 200) : ''
   return name ? { architecture, name } : { architecture }
+}
+
+const count = (v: unknown, max = Number.MAX_SAFE_INTEGER): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= max ? v : null)
+const gpuName = (v: unknown): string | null => (typeof v === 'string' && v.trim() && v.length <= 80 ? v.trim() : null)
+
+/** Stored capacity records that look right, newest first, one per key, at most NINFER_CAPACITY_KEEP. */
+export function cleanCapacity(raw: unknown): NinferCapacity[] {
+  const valid: NinferCapacity[] = []
+  for (const x of (Array.isArray(raw) ? raw : []).slice(0, 50)) {
+    const r = (x ?? {}) as Record<string, unknown>
+    const gpu = gpuName(r.gpu)
+    const kv = typeof r.kv === 'string' && /^[a-z0-9_]{1,16}$/.test(r.kv) ? r.kv : null
+    const parallel = count(r.parallel, 1024)
+    const maxContext = count(r.maxContext, 1 << 24)
+    const tokens = count(r.tokens)
+    const at = count(r.at)
+    if (!gpu || !kv || !parallel || !maxContext || !tokens || !at || typeof r.vision !== 'boolean' || typeof r.draft !== 'boolean') continue
+    valid.push({ gpu, kv, vision: r.vision, draft: r.draft, parallel, maxContext, tokens, at })
+  }
+  // Oldest first, so each newer one replaces the record of its key and ends up in front.
+  return valid.sort((a, b) => a.at - b.at).reduce<NinferCapacity[]>((list, c) => withCapacity(list, c), []).slice(0, NINFER_CAPACITY_KEEP)
+}
+
+/** Stored quality checks that look right, newest first, one per GPU. */
+export function cleanQuality(raw: unknown): NinferQuality[] {
+  const valid: NinferQuality[] = []
+  for (const x of (Array.isArray(raw) ? raw : []).slice(0, 50)) {
+    const r = (x ?? {}) as Record<string, unknown>
+    const gpu = gpuName(r.gpu)
+    const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+    const scoredTokens = count(r.scoredTokens)
+    const at = count(r.at)
+    if (!gpu || !ok(r.perplexity) || !ok(r.seconds) || !scoredTokens || !at) continue
+    valid.push({ gpu, perplexity: r.perplexity, scoredTokens, seconds: r.seconds, at })
+  }
+  return valid.sort((a, b) => a.at - b.at).reduce<NinferQuality[]>((list, q) => withQuality(list, q), [])
 }
 
 /** A folder name from a model name: lower case, [a-z0-9._-], at most 60 characters, unique among `taken`. */
@@ -152,6 +207,15 @@ export class RemoteModelStore {
       id = REMOTE_MODEL_PREFIX + makeSlug(name, taken)
     }
     const when = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : createdAt
+    // A NInfer file is not a GGUF: there is no architecture to read from it. What its loads and checks measured is kept.
+    if (engineOfSource(source) === 'ninfer') {
+      const def: RemoteModelDef = { id, name, source, createdAt: when, engine: 'ninfer' }
+      const capacity = cleanCapacity(r.ninferCapacity)
+      const quality = cleanQuality(r.ninferQuality)
+      if (capacity.length) def.ninferCapacity = capacity
+      if (quality.length) def.ninferQuality = quality
+      return def
+    }
     const arch = source.kind === 'hf' ? cleanArch(r.arch) : undefined
     return arch ? { id, name, source, createdAt: when, arch } : { id, name, source, createdAt: when }
   }
@@ -165,8 +229,11 @@ export class RemoteModelStore {
     const existing = input.id ? this.defs.find((d) => d.id === input.id) : undefined
     const others = new Set(this.defs.filter((d) => d !== existing).map((d) => d.id))
     // The architecture is never taken from the caller: it stays only while the file it was read from is the same.
-    const keep = existing && existing.arch && archSourceKey(existing.source) === archSourceKey(validateSource(input.source)) ? existing.arch : undefined
-    const def = this.normalize({ ...input, arch: keep, createdAt: existing?.createdAt }, others)
+    const same = !!existing && archSourceKey(existing.source) === archSourceKey(validateSource(input.source))
+    const keep = same && existing.arch ? existing.arch : undefined
+    // The measurements of a NInfer model are never taken from the caller either: they stay while it is the same file.
+    const measured = { ninferCapacity: same ? existing.ninferCapacity : undefined, ninferQuality: same ? existing.ninferQuality : undefined }
+    const def = this.normalize({ ...input, ...measured, arch: keep, createdAt: existing?.createdAt }, others)
     if (!existing && this.defs.some((d) => d.id === def.id)) throw new Error('A remote model with this id exists already.')
     const next = existing ? this.defs.map((d) => (d === existing ? def : d)) : [...this.defs, def]
     await this.persist(next)
@@ -183,8 +250,29 @@ export class RemoteModelStore {
     await this.load()
     const existing = this.defs.find((d) => d.id === id)
     const clean = cleanArch(arch)
-    if (!existing || !clean || existing.source.kind !== 'hf' || archSourceKey(existing.source) !== key) return false
+    if (!existing || !clean || existing.source.kind !== 'hf' || existing.engine === 'ninfer' || archSourceKey(existing.source) !== key) return false
     const next = this.defs.map((d) => (d === existing ? { ...d, arch: clean } : d))
+    await this.persist(next)
+    this.defs = next
+    return true
+  }
+
+  /** Keeps what a load of a NInfer model reported about its room for context. False when the model is gone or not NInfer. */
+  addCapacity(id: string, rec: NinferCapacity): Promise<boolean> {
+    return this.serial(() => this.measure(id, (d) => ({ ...d, ninferCapacity: withCapacity(d.ninferCapacity, rec) })))
+  }
+
+  /** Keeps a quality check of a NInfer model. False when the model is gone or not NInfer. */
+  addQuality(id: string, rec: NinferQuality): Promise<boolean> {
+    return this.serial(() => this.measure(id, (d) => ({ ...d, ninferQuality: withQuality(d.ninferQuality, rec) })))
+  }
+
+  private async measure(id: string, change: (d: RemoteModelDef) => RemoteModelDef): Promise<boolean> {
+    await this.load()
+    const existing = this.defs.find((d) => d.id === id)
+    if (!existing || existing.engine !== 'ninfer') return false
+    const def = this.normalize(change(existing), new Set(this.defs.filter((d) => d !== existing).map((d) => d.id)))
+    const next = this.defs.map((d) => (d === existing ? def : d))
     await this.persist(next)
     this.defs = next
     return true
@@ -224,6 +312,17 @@ export function toModelEntry(def: RemoteModelDef, getModel: (id: string) => Mode
     modifiedAt: def.createdAt,
     remote: true
   }
+  const artifact = ninferArtifactOf(def.source)
+  if (def.source.kind === 'hf' && artifact) {
+    // NInfer: one file with everything (vision included); its size is known from the table, not read.
+    return {
+      ...base,
+      path: `hf:${def.source.repo}/${def.source.file}`,
+      sizeBytes: artifact.sizeBytes,
+      remoteEngine: 'ninfer',
+      ...(def.ninferCapacity?.length ? { ninferCapacity: def.ninferCapacity.map((c) => ({ ...c })) } : {})
+    }
+  }
   if (def.source.kind === 'hf') {
     // The projector is listed (size unknown) so that --mmproj is passed and the model shows as a vision model. Nothing on
     // this PC opens the path: it only names the file.
@@ -240,6 +339,7 @@ export function toModelEntry(def: RemoteModelDef, getModel: (id: string) => Mode
     files: [...src.files],
     sizeBytes: src.sizeBytes,
     mmproj: src.mmproj,
+    ...(src.ple ? { ple: src.ple } : {}),
     draft: src.draft,
     draftSidecar: src.draftSidecar,
     info: src.info,
@@ -250,7 +350,7 @@ export function toModelEntry(def: RemoteModelDef, getModel: (id: string) => Mode
 // ---------- Files ----------
 
 export interface RemoteFile {
-  role: 'main' | 'mmproj' | 'draft' | 'adapter'
+  role: 'main' | 'mmproj' | 'ple' | 'draft' | 'adapter'
   /** Name inside models/<slug>/ on the instance. */
   name: string
   /** A file on this PC to upload; null for a download. */
@@ -371,6 +471,12 @@ function buildFileList(def: RemoteModelDef, deps: FileListDeps, configs: (LoadCo
   const src = def.source
   let draftSource: ModelEntry | null = null
   if (src.kind === 'hf') {
+    const artifact = ninferArtifactOf(src)
+    if (artifact) {
+      // Size and sha256 are known, so the download is checked against them.
+      files.push({ role: 'main', name: uniqueName(artifact.file.slice(artifact.file.lastIndexOf('/') + 1), 'main'), localPath: null, url: hfUrl(src, src.file), size: artifact.sizeBytes, sha256: artifact.sha256 })
+      return files
+    }
     for (const f of expandShards(src.file)) files.push({ role: 'main', name: uniqueName(f.slice(f.lastIndexOf('/') + 1), 'main'), localPath: null, url: hfUrl(src, f), size: null, sha256: null })
     if (src.mmproj) files.push({ role: 'mmproj', name: uniqueName(src.mmproj.slice(src.mmproj.lastIndexOf('/') + 1), 'mmproj'), localPath: null, url: hfUrl(src, src.mmproj), size: null, sha256: null })
   } else {
@@ -379,6 +485,7 @@ function buildFileList(def: RemoteModelDef, deps: FileListDeps, configs: (LoadCo
     const parts = model.files.length ? model.files : [model.path]
     for (const p of parts) local('main', p)
     if (model.mmproj) local('mmproj', model.mmproj.path, model.mmproj.sizeBytes || null)
+    if (model.ple) local('ple', model.ple.path, model.ple.sizeBytes || null)
     draftSource = model
   }
   // One config after another, the default first: a mode added later never takes a name the default's files already have.

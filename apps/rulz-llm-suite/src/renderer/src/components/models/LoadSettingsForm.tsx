@@ -2,15 +2,17 @@ import * as Collapsible from '@radix-ui/react-collapsible'
 import { ChevronRight, FolderSearch } from 'lucide-react'
 import { useState } from 'react'
 import { draftFiles, fileName, resolveDraft } from '@shared/draft'
+import { splitArgs } from '@shared/engineOptions'
 import { isQuantizedKv } from '@shared/kv'
 import { breakersToText, textToBreakers } from '@shared/variety'
 import { parseTensorSplit, rebalanceSplit, toPercents } from '@shared/split'
 import type { AppMode } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type DraftKind, type KvCacheType, type LoadConfig, type MemoryEstimate, type ModelEntry, type ModelSampling, type ReasoningEffort, type SidecarFile } from '@shared/types'
 import { invoke } from '../../lib/api'
-import { moeCacheAdvice, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
+import { moeCacheAdvice, moeCacheKeepState, decensorState, moeCacheState, ngramSuffixState, NO_SUCH_OPTION } from '../../lib/engineOptions'
 import { useEngineOptions } from '../../lib/useEngineOptions'
 import { cn, formatBytes, formatTokens } from '../../lib/format'
+import { ninferArtifactOfEntry, ninferCapacityNote } from '../../lib/remote'
 import { useApp } from '../../stores/app'
 import { useModels } from '../../stores/models'
 import { Field, IconButton, Input, NumberInput, Select, Slider, Switch, Textarea } from '../ui'
@@ -54,7 +56,9 @@ export function LoadSettingsForm({
   const engine = useApp((s) => s.engine)
   const support = useEngineOptions()
   const cache = moeCacheState(config, support)
+  const cacheKeep = moeCacheKeepState(support)
   const ngram = ngramSuffixState(config, support)
+  const decensor = decensorState(config, support)
   const hardware = useModels((s) => s.hardware)
   const library = useModels((s) => s.models)
   const [advanced, setAdvanced] = useState(false)
@@ -66,12 +70,15 @@ export function LoadSettingsForm({
   const kvAll = (t: KvCacheType): boolean =>
     config.cacheTypeK === t && config.cacheTypeV === t && config.draftCacheTypeK === t && config.draftCacheTypeV === t
 
-  const maxCtx = model?.info?.contextLength ?? 131072
+  // A NInfer file has no GGUF metadata: its longest context comes from the app's own table.
+  const ninfer = ninferArtifactOfEntry(model)
+  const maxCtx = model?.info?.contextLength ?? ninfer?.maxContext ?? 131072
   const layers = model?.info?.blockCount ?? 0
   const gpus = engine?.devices.length
     ? engine.devices.map((d, i) => ({ index: i, name: d.name }))
     : (hardware?.gpus.map((g) => ({ index: g.index, name: g.name })) ?? [])
-  const gpuMode = config.splitMode === 'single' ? `single:${config.mainGpu}` : config.splitMode
+  const gpuMode = config.splitMode === 'single' ? `single:${config.mainGpu}` : config.splitMode === 'fill' ? `fill:${config.mainGpu}` : config.splitMode
+  const fillGpu = gpus.find((g) => g.index === config.mainGpu)
   const otherDrafts = draftFiles(library)
   const draft = model ? resolveDraft(model, config, library) : undefined
   // Shown for MoE models, and on the defaults page where there is no model yet.
@@ -80,12 +87,14 @@ export function LoadSettingsForm({
   // On a rental the cache is never used, whatever the settings hold.
   const cacheOn = config.moeCache && !remote
   const canDraft = model === null || !!model.draft || !!model.info?.mtpLayers || otherDrafts.length > 0
+  // NInfer on a rental: the room for context its last load with these memory settings reported.
+  const room = ninfer ? ninferCapacityNote(model?.ninferCapacity, config, ninfer) : null
 
   return (
     <div className="space-y-4">
       <Field
         label="Context length"
-        hint={model?.info?.contextLength ? `Model supports ${formatTokens(model.info.contextLength)} tokens` : undefined}
+        hint={model?.info?.contextLength || ninfer ? `Model supports ${formatTokens(maxCtx)} tokens` : undefined}
       >
         <div className="flex items-center gap-3">
           <Slider
@@ -115,6 +124,7 @@ export function LoadSettingsForm({
             </PresetChip>
           ))}
         </div>
+        {room && <p className={cn('text-[11px]', room.warn ? 'text-warn' : 'text-faint')}>{room.text}</p>}
       </Field>
 
       <Field label="GPU offload" hint={layers ? `${layers} layers` : undefined}>
@@ -203,6 +213,29 @@ export function LoadSettingsForm({
               {moeCacheAdvice(config) && <p>{moeCacheAdvice(config)}</p>}
             </div>
           )}
+          {cacheOn && !cache.missing && (
+            <div className="space-y-1 pt-1">
+              <label className="flex items-center gap-2 text-xs">
+                <Switch
+                  aria-label="Remember the cached experts"
+                  checked={config.moeCacheKeep}
+                  disabled={cacheKeep.missing && !config.moeCacheKeep}
+                  onCheckedChange={(v) => set('moeCacheKeep', v)}
+                />
+                Remember the cached experts
+              </label>
+              <p className="text-[11px] text-faint">
+                The cache starts with the experts it held when the model was last unloaded, so the first replies do not have to fill it again.
+                Loading takes longer, because those experts are read first.
+              </p>
+              {cacheKeep.missing && (
+                <p className={cn('text-[11px]', config.moeCacheKeep ? 'text-warn' : 'text-faint')}>
+                  {NO_SUCH_OPTION}
+                  {config.moeCacheKeep && ' The cache starts empty.'}
+                </p>
+              )}
+            </div>
+          )}
         </Field>
       )}
 
@@ -213,6 +246,7 @@ export function LoadSettingsForm({
             onChange={(e) => {
               const v = e.target.value
               if (v.startsWith('single:')) onChange({ ...config, splitMode: 'single', mainGpu: Number(v.slice(7)) })
+              else if (v.startsWith('fill:')) onChange({ ...config, splitMode: 'fill', mainGpu: Number(v.slice(5)) })
               else if (v === 'custom') {
                 // Start the sliders from an even split unless a valid one is already saved.
                 const even = toPercents(gpus.map(() => 1 / gpus.length)).join(',')
@@ -226,8 +260,17 @@ export function LoadSettingsForm({
                 Only GPU{g.index}: {g.name}
               </option>
             ))}
+            {gpus.length > 1 &&
+              gpus.map((g) => (
+                <option key={`fill${g.index}`} value={`fill:${g.index}`}>
+                  Fill GPU{g.index} first: {g.name}
+                </option>
+              ))}
             {gpus.length > 1 && <option value="custom">Custom split…</option>}
           </Select>
+          {config.splitMode === 'fill' && (
+            <FillSettings gpuName={fillGpu?.name} config={config} estimate={estimate} cacheOn={cacheOn} onLimit={(v) => set('fillLimitGb', v)} />
+          )}
           {config.splitMode === 'custom' && gpus.length > 1 && (
             <GpuSplit gpus={gpus} split={config.tensorSplit} estimate={estimate} onChange={(s) => set('tensorSplit', s)} />
           )}
@@ -276,6 +319,11 @@ export function LoadSettingsForm({
       {model?.mmproj && (
         <Field inline label="Vision projector" hint={model.mmproj.path.split(/[\\/]/).pop()}>
           <Switch checked={config.useMmproj} onCheckedChange={(v) => set('useMmproj', v)} />
+        </Field>
+      )}
+      {model?.ple && (
+        <Field inline label="Per-layer embeddings" hint={`${fileName(model.ple.path)}: always loaded with the model`}>
+          <span className="text-xs text-muted">{formatBytes(model.ple.sizeBytes)} in RAM</span>
         </Field>
       )}
       {(model === null || model.mmproj) && config.useMmproj && (
@@ -380,6 +428,69 @@ export function LoadSettingsForm({
           )}
           {config.ngramSuffix && ngram.extraArg && (
             <p className="text-[11px] text-warn">The extra argument {ngram.extraArg} wins, so faster repeated text is not used.</p>
+          )}
+        </div>
+      )}
+
+      {!remote && (
+        <div className="space-y-2">
+          <Field
+            inline
+            label="Decensor"
+            hint="Removes the model's refusals at run time. The first load of a model takes longer while its map is worked out; the map is kept in %LOCALAPPDATA%\llama-decensor."
+          >
+            <Select
+              className="w-56"
+              value={config.decensor}
+              disabled={decensor.missing && config.decensor === 'off'}
+              onChange={(e) => set('decensor', e.target.value as LoadConfig['decensor'])}
+            >
+              <option value="off">Off</option>
+              <option value="auto">On (work out the map on first load)</option>
+              <option value="file">Use a map file</option>
+            </Select>
+          </Field>
+          {decensor.missing && (
+            <p className={cn('text-[11px]', config.decensor !== 'off' ? 'text-warn' : 'text-faint')}>
+              {NO_SUCH_OPTION}
+              {config.decensor !== 'off' && ' It is ignored.'}
+            </p>
+          )}
+          {config.decensor !== 'off' && decensor.extraArg && (
+            <p className="text-[11px] text-warn">The extra argument {decensor.extraArg} wins, so the decensor is not used.</p>
+          )}
+          {config.decensor === 'file' && (
+            <Field label="Map file" hint="A refusal map (.gguf) made for this model">
+              <div className="flex gap-1.5">
+                <Input value={config.decensorFile ?? ''} placeholder="None" onChange={(e) => set('decensorFile', e.target.value.trim() ? e.target.value : null)} />
+                <IconButton
+                  label="Browse"
+                  onClick={async () => {
+                    const p = await invoke('dialog:pickFile', {
+                      title: 'Choose a refusal map',
+                      filters: [{ name: 'Refusal maps', extensions: ['gguf'] }]
+                    })
+                    if (p) set('decensorFile', p)
+                  }}
+                >
+                  <FolderSearch size={15} />
+                </IconButton>
+              </div>
+            </Field>
+          )}
+          {config.decensor !== 'off' && (
+            <Field label="Strength" hint="1 removes the refusal direction as the map says; lower is gentler, higher goes further">
+              <div className="flex items-center gap-3">
+                <Slider value={config.decensorStrength} min={0.1} max={2} step={0.05} onChange={(v) => set('decensorStrength', Math.round(v * 100) / 100)} />
+                <NumberInput
+                  value={config.decensorStrength}
+                  min={0.1}
+                  max={2}
+                  step={0.05}
+                  onChange={(v) => set('decensorStrength', v === null ? 1 : Math.min(2, Math.max(0.1, Math.round(v * 100) / 100)))}
+                />
+              </div>
+            </Field>
           )}
         </div>
       )}
@@ -533,8 +644,8 @@ export function LoadSettingsForm({
             <Field
               label="Tensor overrides"
               hint={
-                estimate?.cpuOverrideBytes
-                  ? `${formatBytes(estimate.cpuOverrideBytes)} kept in RAM by these rules`
+                estimate?.cpuOverrideBytes && estimate.cpuOverrideBytes > (estimate.cpuTableBytes ?? 0)
+                  ? `${formatBytes(estimate.cpuOverrideBytes - (estimate.cpuTableBytes ?? 0))} kept in RAM by these rules`
                   : '--override-tensor; one pattern=buffer rule per line, e.g. blk\\.(3[0-9])\\.ffn_.*_exps=CPU'
               }
             >
@@ -576,6 +687,79 @@ const SAMPLING_FIELDS: { key: SamplingKey; label: string; hint: string; placehol
   { key: 'xtcProbability', label: 'XTC probability', hint: '0 = off; around 0.5 now and then skips the likeliest tokens for fresher wording', placeholder: '0', min: 0, max: 1, step: 0.05 },
   { key: 'xtcThreshold', label: 'XTC threshold', hint: 'Only tokens above this chance can be skipped; above 0.5 turns XTC off', placeholder: '0.1', min: 0, max: 1, step: 0.01 }
 ]
+
+/** Extra arguments that set what "Fill one GPU first" works out; they win over it. */
+const FILL_FLAGS = new Set(['--tensor-split', '-ts', '--n-gpu-layers', '-ngl', '--gpu-layers', '--ctx-size', '-c', '--split-mode', '-sm', '--device', '-dev', '--main-gpu', '-mg'])
+
+/** The first flag in the extra arguments that overrides the fill, or undefined. */
+export function fillOverrideFlag(extraArgs: string): string | undefined {
+  return splitArgs(extraArgs)
+    .map((t) => t.split('=')[0])
+    .find((f) => FILL_FLAGS.has(f))
+}
+
+/** The result of the fill in plain words, e.g. "28 layers on GPU0, 9 on GPU1, 4 in system RAM". */
+export function fillSummary(fill: NonNullable<MemoryEstimate['fill']>): string {
+  const plural = (n: number): string => (n === 1 ? 'layer' : 'layers')
+  const on = fill.gpus.filter((g) => g.layers > 0)
+  const parts = on.map((g, i) => (i === 0 ? `${g.layers} ${plural(g.layers)} on GPU${g.index}` : `${g.layers} on GPU${g.index}`))
+  if (fill.cpuLayers > 0) parts.push(`${fill.cpuLayers} in system RAM`)
+  if (!parts.length) return 'Nothing goes on a GPU'
+  return parts.join(', ')
+}
+
+/** What sits under the GPUs select in "Fill one GPU first": the limit, what Auto does and what the fill came to. */
+function FillSettings({
+  gpuName,
+  config,
+  estimate,
+  cacheOn,
+  onLimit
+}: {
+  gpuName?: string
+  config: LoadConfig
+  estimate?: MemoryEstimate | null
+  cacheOn: boolean
+  onLimit: (gb: number | null) => void
+}) {
+  const fill = estimate?.fill
+  const override = fillOverrideFlag(config.extraArgs)
+  return (
+    <div className="space-y-1.5 rounded-lg border border-border p-3">
+      <Field inline label={`Most VRAM to use on GPU${config.mainGpu} (GB)`} hint={gpuName}>
+        <NumberInput
+          value={config.fillLimitGb}
+          placeholder="Auto"
+          min={0.5}
+          max={1024}
+          step={0.5}
+          onChange={(v) => onLimit(v === null ? null : Math.min(1024, Math.max(0.5, v)))}
+        />
+      </Field>
+      <p className="text-[11px] text-faint">
+        Auto fills GPU{config.mainGpu} with as many layers as fit in its free memory, leaving a 5% margin. Whole layers go there first, the
+        rest on the other GPUs, and what is still left runs from system RAM.
+      </p>
+      {estimate && fill && (
+        <p className="text-xs text-muted">
+          {fillSummary(fill)}
+          {fill.cpuLayers > 0 && fill.spill === 'cap' && ' (the limit keeps these off the GPU)'}
+          {fill.autoContext && fill.contextLength ? `. Context ${formatTokens(fill.contextLength)}, chosen to fit.` : ''}
+        </p>
+      )}
+      {estimate && !fill && <p className="text-xs text-muted">This needs two GPUs, the chosen one included, and layers on the GPU. The model loads like the split by free memory.</p>}
+      {cacheOn && (fill?.cacheUnneeded || estimate?.moeCache) && (
+        <p className="text-[11px] text-faint">
+          {fill?.cacheUnneeded
+            ? 'The whole model fits, so it loads without the automatic GPU cache.'
+            : 'The automatic GPU cache takes the free VRAM itself, so this limit does not apply to it.'}
+        </p>
+      )}
+      {override && <p className="text-[11px] text-warn">The extra argument {override} wins over the fill for what it sets.</p>}
+      <p className="text-[11px] text-faint">Benchmark corrections are not used in this mode: the layers depend on the memory that is free when you load.</p>
+    </div>
+  )
+}
 
 /** One slider per GPU; moving one rescales the others so the split always adds up to 100%. */
 function GpuSplit({

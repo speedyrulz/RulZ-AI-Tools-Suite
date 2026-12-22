@@ -190,15 +190,28 @@ export async function listPractice(kitDir: string): Promise<RePracticeInfo> {
 export async function preparePractice(kitDir: string, workRoot: string, taskId: string): Promise<{ target: string; prompt: string; task: KitTask }> {
   const task = (await readKitTasks(kitDir)).find((t) => t.id === taskId)
   if (!task) throw new Error(`Practice task ${taskId} is not in ${kitDir}.`)
+  // A kit whose build outputs are gone (moved without them, cleaned) still lists its tasks. Without this check the
+  // model would be sent to an empty folder and its attempt graded as a failure.
+  const source = join(taskBinDir(kitDir, task), task.binary)
+  if (!(await isFile(source))) {
+    throw new Error(`Practice task ${task.id} cannot start: the kit's copy of its binary is missing (${source}). Rebuild that set's binaries with the kit's generator, then try again.`)
+  }
   const work = join(workRoot, task.id, String(Date.now()))
   await copyTaskBin(kitDir, task, work)
   const target = join(work, task.binary)
   return { target, prompt: task.prompt.replaceAll('{exe}', target), task }
 }
 
+const isFile = (path: string): Promise<boolean> => fs.stat(path).then((s) => s.isFile(), () => false)
+
+/** The kit folder that holds a task's binary (and PDB). */
+function taskBinDir(kitDir: string, task: KitTask): string {
+  return join(task.setDir ?? join(kitDir, 'build'), 'bin', task.id)
+}
+
 /** Copies the files of a task's bin folder into `work` (created when missing). */
 async function copyTaskBin(kitDir: string, task: KitTask, work: string): Promise<void> {
-  const binDir = join(task.setDir ?? join(kitDir, 'build'), 'bin', task.id)
+  const binDir = taskBinDir(kitDir, task)
   await fs.mkdir(work, { recursive: true })
   for (const name of await fs.readdir(binDir)) {
     const src = join(binDir, name)
@@ -370,6 +383,9 @@ export async function checkAnswer(task: KitTask, answer: string | null, exe: str
   }
 }
 
+/** Check types that run the task's binary (exact and keyword compare text only). */
+const RUNS_TARGET: ReadonlySet<TaskCheck['type']> = new Set(['run', 'config', 'env', 'file'])
+
 /**
  * Grades a practice session's answer. `target` must be a work-folder copy made by
  * preparePractice, so grading only ever runs the kit's own task binaries.
@@ -391,9 +407,18 @@ export async function gradePractice(
   }
   // An old chat whose work folder was pruned can still be graded: the copy is made again.
   // Only a folder this app names (a 13-digit time) is made again, and never through a link: a junction there
-  // would put the copy, and the run that checks it, somewhere else.
-  if (!(await fs.stat(exe).then((s) => s.isFile(), () => false)) && /^\d{13}$/.test(rel) && (await noLinksBelow(workRoot, dirname(exe)))) {
+  // would put the copy, and the run that checks it, somewhere else. Nor is one made from a kit that has lost the binary.
+  if (
+    !(await isFile(exe)) &&
+    /^\d{13}$/.test(rel) &&
+    (await noLinksBelow(workRoot, dirname(exe))) &&
+    (await isFile(join(taskBinDir(kitDir, task), task.binary)))
+  ) {
     await copyTaskBin(kitDir, task, dirname(exe))
+  }
+  // A check that runs the program cannot say anything about the answer without it: that is an error, not a failure.
+  if (RUNS_TARGET.has(task.check.type) && !(await isFile(exe))) {
+    throw new Error(`The target ${exe} is missing, and the kit has no copy of its binary to put back, so the answer cannot be checked.`)
   }
   return { passed: await checkAnswer(task, answer, exe), expected: task.answer }
 }

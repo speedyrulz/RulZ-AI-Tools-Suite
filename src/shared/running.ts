@@ -22,6 +22,9 @@ export interface ProcInfo {
   created: string
 }
 
+/** What tells who started a program. */
+export type ProcLink = Pick<ProcInfo, 'pid' | 'ppid' | 'created'>
+
 /** What this launcher is: its own programs are never taken for an app's. */
 export interface SelfInfo {
   pid: number
@@ -156,17 +159,18 @@ export function parseProcessLines(out: string | null): ProcInfo[] {
  * Is `child` really started by `parent`? Its parent id names it, and it did not start before it: a child older than the
  * program holding its parent's id means that id was handed out again (the real parent has ended). Start times are
  * fixed-format UTC strings, so they compare as text; a missing one cannot disprove the link. Used only to recognise
- * programs (the Running dot) and to leave the launcher's own programs out, never to pick a program to end.
+ * programs (the Running dot), to leave the launcher's own programs out and to see whether a tree that was ended is gone
+ * (killTreeAndWait), never to pick a program to end.
  */
-export function startedBy(child: ProcInfo, parent: ProcInfo): boolean {
+export function startedBy(child: ProcLink, parent: ProcLink): boolean {
   if (child.ppid !== parent.pid) return false
   return !child.created || !parent.created || child.created >= parent.created
 }
 
-/** The programs of `rows` that `roots` started, directly or through other programs of `rows` (for the Running dot only). */
-export function descendantsOf(roots: ProcInfo[], rows: ProcInfo[]): ProcInfo[] {
+/** The programs of `rows` that `roots` started, directly or through other programs of `rows` (used as startedBy is). */
+export function descendantsOf<T extends ProcLink>(roots: T[], rows: T[]): T[] {
   const held = new Map(roots.map((p) => [p.pid, p] as const))
-  const found: ProcInfo[] = []
+  const found: T[] = []
   for (let grew = true; grew; ) {
     grew = false
     for (const p of rows) {

@@ -376,7 +376,7 @@ OPTED_IN = {("GET", "/api/v1/runs/{run_id}"), ("GET", "/api/v1/runs/{run_id}/sta
             ("GET", "/api/v1/runs/{run_id}/pictures"), ("GET", "/api/v1/runs/{run_id}/config"),
             ("GET", "/api/v1/runs/{run_id}/saved"), ("GET", "/api/v1/runs/{run_id}/files/{path:path}"),
             ("GET", "/api/v1/runs/{run_id}/kept/{path:path}"), ("POST", "/api/v1/runs/{run_id}/comfyui"),
-            # Send to RulZ Studio is Copy to ComfyUI plus a request (a configuration's own LoRA files go the same way)
+            # Send to RulZ Render is Copy to ComfyUI plus a request (a configuration's own LoRA files go the same way)
             ("POST", "/api/v1/runs/{run_id}/send-to-studio"),
             ("GET", "/api/v1/compare/scale"), ("GET", "/api/v1/compare/settings"),
             ("GET", "/api/v1/compare/race-parts"),
@@ -430,7 +430,8 @@ def snapshot(root: Path) -> dict:
 
 # the routes that take run ids in their JSON body (a route list cannot tell): each with the body that reaches its
 # resolve, and what it must answer for a configuration
-BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/queue-again"): "refused",
+BODY_ID_ROUTES = {("POST", "/api/v1/runs/remove"): "409", ("POST", "/api/v1/runs/remove-plan"): "409",
+                  ("POST", "/api/v1/runs/queue-again"): "refused",
                   ("POST", "/api/v1/runs/queue-again/plan"): "refused"}
 # POST routes under /runs/ that take no run id at all (4.105.0): the Fleet commit takes a plan id from the plan route
 # above, Import old runs takes nothing

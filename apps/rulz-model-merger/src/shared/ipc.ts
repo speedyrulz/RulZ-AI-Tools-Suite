@@ -18,10 +18,11 @@ import type {
   LoraRankTableProgress,
   LoraRankTableRequest
 } from './loraMerge'
+import type { CombineCheck, CombineInspectRequest, CombineJob, CombineRecipe } from './combine'
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
 import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
-import type { GridScores, ScoreJobState, ScoreReference } from './scores'
+import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type { QueueAddRequest, QueueState } from './queue'
 import type {
@@ -43,6 +44,8 @@ import type {
   QuantKeyName,
   QuantKeysStatus,
   QuantRentalCheck,
+  QuantRentalDestroy,
+  QuantRentals,
   QuantVastOffer,
   VastMachinesList,
   QuickQuantRecipe
@@ -103,6 +106,15 @@ export interface IpcInvoke {
   'extract:cancel': (jobId: string) => ExtractJob
   /** Extracts of this session, newest first. */
   'extract:jobs': () => ExtractJob[]
+  /** Reads the headers of the base model and the fine-tunes and checks that they can be combined. Never loads weights. The
+   *  model names come from 'extract:models'. */
+  'combine:inspect': (req: CombineInspectRequest) => CombineCheck
+  /** Starts a TIES or DARE merge with ComfyUI's Python on Windows (CPU only). Rejects when the recipe is invalid, the check blocks, or a combine,
+   *  extract or comparison runs. */
+  'combine:start': (recipe: CombineRecipe) => CombineJob
+  'combine:cancel': (jobId: string) => CombineJob
+  /** Combines of this session, newest first. */
+  'combine:jobs': () => CombineJob[]
   /** Reads both models' headers and checks that they can be compared, and returns the kept result when it still fits the
    *  files as they are now. Never loads weights. */
   'diff:inspect': (req: DiffInspectRequest) => DiffInspection
@@ -136,7 +148,7 @@ export interface IpcInvoke {
   'history:list': () => HistoryEntry[]
   /** Removes a merge or LoRA merge entry from history.json (the saved file is not touched). For a grid use
    *  grid:delete. */
-  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
+  'history:remove': (kind: 'merge' | 'loraMerge' | 'extract' | 'combine' | 'quantize' | 'quantMeasure' | 'quantVerify', jobId: string) => void
   /** Checks the engine in WSL (installs the bundled copy first when it is missing or out of date). */
   'quant:probe': () => QuantProbe
   /** Diffusion-model files in <models>/diffusion_models (relative, forward slashes), read from disk. */
@@ -205,14 +217,23 @@ export interface IpcInvoke {
   'keys:set': (name: QuantKeyName, value: string) => QuantKeysStatus
   /** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN from a .env file (dialog when no path) and stores the ones found. */
   'keys:importEnv': (path?: string) => QuantKeysStatus
-  /** Makes the app SSH key pair in WSL (~/.rulz-model-merger/ssh/id_ed25519, owner-only) if it is missing. */
+  /** Makes the app SSH key pair (<app data>\ssh\id_ed25519) with Windows' ssh-keygen if it is missing; never overwrites. */
   'keys:createSshKey': () => QuantKeysStatus
   /** Adds the app SSH public key to the vast.ai account (POST /ssh/) on the user's explicit click; no-op if it is there. */
   'keys:addSshKeyToVast': () => QuantKeysStatus
   /** target "vast": the offer and cost mqo would rent now (`mqo run job.json --dry-run`); rents nothing. */
   'quant:vastDryRun': (req: QuantMeasureRequest) => QuantVastOffer
-  /** Asks vast.ai whether a rental of this job (found by its label) is gone; also run for unfinished runs at app start. */
+  /** Asks vast.ai whether the rental of this measurement is gone (all other open rentals are checked along with it). */
   'quant:checkRental': (jobId: string) => QuantRentalCheck
+  /** The rentals that are not known to be over, and machines no record knows, as far as the app knows now. Asks nobody. */
+  'quant:rentals': () => QuantRentals
+  /** Asks vast.ai about all of them now. Also done after every rental run, at app start and when Windows wakes up. */
+  'quant:checkRentals': () => QuantRentals
+  /** Destroys one machine (`instanceId`, from QuantOpenRental.machines) of one open rental, after the user confirmed it.
+   *  Rejects while that run is still going and for a machine that is not in the rental's record. */
+  'quant:destroyRental': (rentalId: string, instanceId: number) => QuantRentalDestroy
+  /** "I checked the vast.ai console": closes a rental whose state is unknown. Rejects while its machine is still listed. */
+  'quant:dismissRental': (rentalId: string) => QuantRentals
   /** The shared lists of ignored and favorite vast.ai machines (read fresh; an unreadable file gives empty lists plus `error`). */
   'machines:list': () => VastMachinesList
   /** Ignores a machine (never stops or destroys anything); takes it off the favorites. Refuses when the file is damaged or newer. */
@@ -232,6 +253,11 @@ export interface IpcInvoke {
   'grid:scoreCancel': (gridId: string) => ScoreJobState | null
   /** The running job, or the last one that ended in this session (for a page opened later); null when none. */
   'grid:scoreState': () => ScoreJobState | null
+  /** Whether LPIPS is installed in the app's own folder (<app data>\python-libs\lpips), and whether an install runs. */
+  'lpips:status': () => LpipsStatus
+  /** Installs the lpips package into the app's own folder with ComfyUI's Python (`pip install --target`, no dependencies),
+   *  never into ComfyUI's folder. Resolves with what happened; a failed install is a result with ok false. */
+  'lpips:install': () => LpipsInstallResult
   /** The job queue: its entries, whether it runs, and what it waits for. */
   'queue:get': () => QueueState
   /** Adds a job (the same recipe the page's start button sends). Rejects when the recipe is not valid, the queue is full or
@@ -264,6 +290,7 @@ export interface IpcEvents {
   'loraMerge:job': LoraMergeJob
   'loraMerge:tableProgress': LoraRankTableProgress
   'extract:job': ExtractJob
+  'combine:job': CombineJob
   'diff:job': DiffJob
   'grid:job': GridJob
   /** The state of the scoring or reference render changed. */
@@ -274,6 +301,8 @@ export interface IpcEvents {
   'quant:log': QuantLogEvent
   'quant:measureJob': QuantMeasureJob
   'quant:verifyJob': QuantVerifyJob
+  /** The open rentals or machines without a record changed, or a check began or ended. */
+  'quant:rentalsChanged': QuantRentals
   /** The list of kept reports changed (a measurement finished, an import, a delete). */
   'quant:reportsChanged': null
   /** The whole queue state changed (progress of the job going stays on the job's own events). */

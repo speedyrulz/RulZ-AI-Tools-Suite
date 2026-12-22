@@ -110,6 +110,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <JobNotifications />
           <ShortcutField value={settings.quickLaunchKey ?? null} onSave={(key) => update({ quickLaunchKey: key })} />
           <Toggle
+            label="Workflows (preview)"
+            hint="Shows the Workflows button, which opens the Workflows window of RulZ AI Studio: one workflow collects pictures, prepares and captions them, trains a LoRA and tests it. Not yet tried with real models."
+            checked={settings.workflowsPreview === true}
+            onChange={(v) => void act(() => update({ workflowsPreview: v }))}
+          />
+          <Toggle
             label="Get the latest READMEs and screenshots from GitHub"
             hint="Changed ones are downloaded and kept, so no launcher update is needed. Off: show the copies that came with the launcher"
             checked={settings.liveReadme}

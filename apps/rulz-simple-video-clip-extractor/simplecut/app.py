@@ -49,7 +49,7 @@ except ImportError as _e:  # OpenCV missing (a source install whose .venv predat
     RepairExport = RepairSettings = RepairState = describe_repair = orient = None
     REPAIR_UNAVAILABLE = (f"Distortion repair needs OpenCV ({_e}). Install it with:\n"
                           f"    .venv\\Scripts\\python -m pip install -r requirements.txt")
-from .defaults import (ASPECT_PRESETS, PRESET_LABELS, AUDIO_LABELS, AUDIO_KEYS, settings,
+from .defaults import (background_mode, ASPECT_PRESETS, PRESET_LABELS, AUDIO_LABELS, AUDIO_KEYS, settings,
                        parse_aspect, load_export_defaults, load_ui_defaults, DefaultsDialog,
                        PreferencesDialog, load_quick_defaults, prefer_lossless,
                        quick_lossless_when_possible, save_theme, ensure_theme_chosen)
@@ -3545,7 +3545,7 @@ def main():
     # first run: "Choose your look" (Dark/Light); afterwards the saved choice
     theme.apply_mode(app, ensure_theme_chosen(app))
     w = MainWindow()
-    w.show()
+    w.showMinimized() if background_mode() else w.show()
     if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
         w.open_file(sys.argv[1])
     sys.exit(app.exec())

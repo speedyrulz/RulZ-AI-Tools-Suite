@@ -214,6 +214,13 @@ export function DeveloperPage() {
             </Field>
             <Field
               inline
+              label="Leave room for the answer"
+              hint="A model that thinks can use a reply's whole token limit for thinking and never answer. On: thinking stops while a quarter of the limit (at least 512 tokens, at most half) is left for the answer. A request that sets a smaller thinking budget itself keeps it"
+            >
+              <Switch checked={s.answerRoom !== false} onCheckedChange={(v) => set('answerRoom', v)} />
+            </Field>
+            <Field
+              inline
               label="Answer any model name"
               hint="A request for a model you don't have (like Claude Code asking for a Claude model) gets the loaded model, or the default model below, instead of an error"
             >
@@ -346,10 +353,26 @@ function RequestLog({ log, onClear }: { log: ApiRequestLog[]; onClear: () => voi
           )}
           {sel.promptTokens !== undefined && (
             <div>
-              <span className="text-faint">Tokens</span> {sel.promptTokens} prompt · {sel.completionTokens ?? 0} completion
+              <span className="text-faint">Tokens</span> {sel.promptTokens} prompt
+              {sel.cachedTokens ? ` (${sel.cachedTokens} from cache)` : ''} · {sel.completionTokens ?? 0} completion
               {sel.tokensPerSecond !== undefined && ` · ${sel.tokensPerSecond.toFixed(1)} tok/s`}
             </div>
           )}
+          {sel.draftTokens ? (
+            <div>
+              <span className="text-faint">Draft</span> {sel.draftAccepted ?? 0} of {sel.draftTokens} drafted tokens accepted ({Math.round(((sel.draftAccepted ?? 0) / sel.draftTokens) * 100)}%)
+            </div>
+          ) : null}
+          {sel.upstreamRequestId && (
+            <div>
+              <span className="text-faint">Server's id</span> <span className="select-all font-mono">{sel.upstreamRequestId}</span>
+            </div>
+          )}
+          {sel.notes?.length ? (
+            <div>
+              <span className="text-faint">Before sending</span> {sel.notes.join(' · ')}
+            </div>
+          ) : null}
           {sel.error && <div className="whitespace-pre-wrap text-danger-text">{sel.error}</div>}
         </div>
       )}

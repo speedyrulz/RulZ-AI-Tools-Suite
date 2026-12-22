@@ -43,7 +43,7 @@ export function GenerateBar() {
           ))}
           <p className="text-faint">
             {view.onRental
-              ? 'The rental can only get the models Studio knows. Choose another card or model.'
+              ? 'The rental can only get the models RulZ Render knows. Choose another card or model.'
               : "Install missing files with RulZFlow's Missing models window."}
           </p>
         </div>

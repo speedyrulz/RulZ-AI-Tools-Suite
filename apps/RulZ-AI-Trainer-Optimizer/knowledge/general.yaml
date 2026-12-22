@@ -1,6 +1,6 @@
 # RulZ AI Trainer Optimizer: knowledge shared by every model (character / person-likeness LoRAs).
 # Read docs/DESIGN.md "Knowledge base" for the schema. Public file: no handles, no personal details, no dataset names.
-updated: 2026-12-12
+updated: 2026-12-19
 
 symptoms:
   # --- metric symptoms (diagnose.py detects them from a run folder) ---
@@ -159,6 +159,15 @@ general_facts:
   - text: "Faces need pixels: train with several resolutions so far shots exist, and optionally finish with a short high-resolution pass; the face can also be repaired afterwards by inpainting with the same LoRA."
     confidence: CONF
     sources: [atk_distance_multires_2026_01]
+  - text: "Close-ups carry the likeness: about two thirds close-ups and one third full-body is the most repeated mix, with more straight-on close-ups than angle variants (too many angles give random angles once the run cooks). Tattoos, moles, logos and small accessories need their own close-ups: a 3 mm mole was learned from a 40% head / 40% full-body / 20% detail close-up set, and facial markings were learned from about 30% head close-ups. A head crop paired with each full-body photo is the same idea as RulZ AI Trainer's face and bust crops. Community reports, not measured here."
+    confidence: CONF
+    sources: [closeup_ratio_2026_02]
+  - text: "Do not flip-augment a person: faces, hair partings and marks are not symmetric, and several users found mirrored copies made the LoRA worse, overfit sooner and hurt consistency. Only flip back photos that are genuinely mirrored selfies (one set had a mirrored tattooed arm). Community reports, not measured here."
+    confidence: CONF
+    sources: [flip_community_2026_01]
+  - text: "Captions: one user's A/B on a 12-image single-shoot set found long-only captions overcooked sooner and could no longer change hair length or colour by 3,500-4,000 steps, while a short plus a long caption copy of each image stayed editable. Another user captions 10-20 face crops with the trigger alone and the rest normally, saying it pulled training together. Community reports, one user each, not measured here."
+    confidence: REP
+    sources: [caption_variants_2026_02]
   # --- training behaviour ---
   - text: "Train on the Base / Raw / undistilled checkpoint and apply a turbo or distilled LoRA only when sampling, or keep the model's training adapter on. Distilled checkpoints trained bare wash colours out and lose their speed."
     confidence: CONF
@@ -196,7 +205,7 @@ general_facts:
   - text: "Automagic's learning rate can sink below 1e-5 and learning stops (confirmed by its author on several models). RulZ AI Trainer has a floor (automagic_min_lr, default 2e-5 since 3.24.0). Other users run floors up to 2.5e-4 to 1e-3 on MOSS and FIBO 2. Watch the effective LR."
     confidence: CONF
     sources: [atk_automagic_floor_2026_10, doc_trainer_3_28]
-  - text: "Automagic v4 is an unsafe default: it fried a P-H3-Image run where v3 did not, cranks LR up and fries MOSS, and spikes then turns to noise for others; a few users find it better on FIBO 2 and in production tests. Stay on automagic3 or AdamW unless you are testing v4."
+  - text: "Automagic v4 was an unsafe default: it fried a P-H3-Image run where v3 did not, cranked LR up and fried MOSS, and spiked then turned to noise for others; a few users found it better on FIBO 2 and in production tests. RulZ AI Trainer removed it in 4.159.0 (ostris took it out of ai-toolkit's UI as not working right); a config naming automagic4 now loads as automagic5, ai-toolkit's experimental version 5 of December 2026, which has never run on a real model here. Those reports are about v4 only. Stay on automagic3 or AdamW, and race Automagic 5 against them before you trust it."
     confidence: DISP
     sources: [atk_automagic4_2026_11]
   - text: "Automagic v3 start and ceiling (AI Toolkit's author): start low (1e-6 was suggested; it climbs fast) and delete the old optimizer state when you restart a run. An adapted learning rate that goes above about 4e-4 generally means it is destroying the model, so check the effective rate. Community reports, not measured in RulZ AI Trainer."
@@ -226,6 +235,15 @@ general_facts:
   - text: "Regularisation and DOP against identity bleed are disputed. DOP worked 'amazingly' on one model and badly on another, was incompatible with cached text embeddings on some builds, and is slower. A 1:1 regularisation set was reported to work by one user and not by another. The lighter the LoRA that still reaches the likeness, the less it bleeds."
     confidence: DISP
     sources: [atk_dop_reg_2026_08]
+  - text: "For one person, DOP is not needed and often does nothing: three or more users found a regularisation set of the class ('a woman') works where DOP did not (mostly with LoKr), DOP about doubles the time and added about 10 GB for one, cannot use cached text embeddings, and either broke training or learned nothing in several runs ('turn DOP off until you have trained likeness once'). Reg sets have their own costs: one larger than the character set learned nothing in 2,750 steps, and they raise the steps needed a lot. Batch or accumulation above 1 hurt multi-subject and reg-set LoRAs for one user. Isolation stays off unless a run bleeds. Community reports, not measured here."
+    confidence: CONF
+    sources: [reg_dop_2026_02]
+  - text: "EMA is mixed across models: several users found it improved likeness or rescued failing Z-Image runs; others found it reached likeness sooner but overfit before it improved, broke Klein runs, or that runs without it were always better (OneTrainer). Its window is about 1/(1 - decay) steps: 0.98 averages about 50 steps, AI Toolkit's default 0.99 about 100. RulZ AI Trainer's 0.98 rests on the Fizgig author's measurement (about 5 likeness points late in a run). Community reports, not measured here."
+    confidence: DISP
+    sources: [ema_community_2026_02, doc_trainer_3_28]
+  - text: "Overcooking is abrupt: one video model was good at 5,500 steps and garbage at 6,000, one run locked the face at 2,000 and the body at 3,000, and Krea 2 with 40 images overfit by about 1,750 steps with automagic. SDXL and Klein overcook most easily. Keep a main and an alternate checkpoint; this is why RulZ AI Trainer probes and keeps the best checkpoint instead of trusting the last one. Community reports, not measured here."
+    confidence: CONF
+    sources: [overcook_2026_02]
   - text: "Adding a long unique name, using it in prompts, and raising the sampler's shift at generation each reduced 'every woman gets the face', at some image-quality cost."
     confidence: REP
     sources: [atk_dop_reg_2026_08]
@@ -260,7 +278,7 @@ general_facts:
   - text: "Isolation (DOP plus fused triggers) gave a high first score (54 combined) that did not repeat (32 on the second seed) and memorised scenes (copy 0.68, face probes collapsed to one selfie scene). Treat a single Isolation run with suspicion; it costs 1.5-2x the time."
     confidence: MEAS
     sources: [meas_krea_race_2026_11]
-  - text: "Self-tuning optimizers were not better than AdamW in our runs: Hull tied AdamW over repeated runs; Keel reached about +7 FaceNet on Krea 2 once and the body gain did not repeat; Muon equalled AdamW at twice the time. Keel results used the old 1e-8 floor and are not comparable with new runs unless automagic_min_lr is set to 1.0e-8."
+  - text: "Self-tuning optimizers were not better than AdamW in our runs: Hull tied AdamW over repeated runs; the first Keel (built on Automagic 4, removed in 4.159.0) reached about +7 FaceNet on Krea 2 once and the body gain did not repeat; Muon equalled AdamW at twice the time. Keel5, which replaces it, has never run on a real model. The Keel results used the old 1e-8 floor and are not comparable with new runs unless automagic_min_lr is set to 1.0e-8."
     confidence: MEAS
     sources: [meas_keel_2026_11, meas_krea_race_2026_11, meas_qwen_optim_2026_11]
   - text: "A probe prompt unlike the training photos (a seated three-quarter scene) is the better test of identity; the standing probe collapsed to one studio shot. It swings up to 20 points per seed, so use several seeds."
@@ -269,6 +287,19 @@ general_facts:
   - text: "CPU-heavy side jobs on a rented instance slow a training run even when niced (steps went from 0.4 s to 1.3-1.6 s). Run face detection and scoring on your own PC."
     confidence: MEAS
     sources: [meas_probes_2026_11]
+  # --- full fine-tunes (the Optimizer recommends LoRAs; these are for the fine-tune path and its extracted LoRA) ---
+  - text: "Full fine-tune: plain bf16 weights lose small optimizer updates, so a fine-tune needs stochastic rounding, Kahan summation or fp32 master weights (the AI Toolkit author, two other trainers). The failures match: a 35,000-step AdamW 8-bit bf16 fine-tune of Z-Image Base learned nothing at 6e-6 to 5e-5, and another bf16 fine-tune failed until it moved to fp32. A LoRA does not need it: its own weights are kept in fp32. One user says bf16 trains fine, only slowly. Community reports, not measured here."
+    confidence: CONF
+    sources: [ft_precision_2026_02]
+  - text: "Full fine-tune rates sit roughly 10-20x below the same model's LoRA rate ('full rank 5e-6, LoRA 1e-4', not universal): a FLUX.2 full fine-tune learned at 1e-6 and failed at 1e-5, and a large SDXL fine-tune used 1.5e-5 on the UNet. Adafactor is the usual memory-saving fine-tune optimizer (OneTrainer's Z-Image preset, the AI Toolkit author's advice; about half AdamW's memory in one comparison). Community reports, not measured here."
+    confidence: CONF
+    sources: [ft_lr_optim_2026_02]
+  - text: "Fine-tune then extract a LoRA: on SDXL-family checkpoints it gave the best subject likeness for three users (about 95% where a LoRA never got there); on newer DiTs it went badly (FLUX.2 Klein lost a lot even at rank 128, one Z-Image Base extraction was 'terrible', a Z-Image Turbo one did not work well at first). Measure extraction fidelity before relying on it. Community reports, not measured here."
+    confidence: DISP
+    sources: [ft_extract_2026_01]
+  - text: "Pulling weights back toward the pretrained values instead of toward zero (the idea behind RulZ AI Trainer's fine-tune anchor) stayed stable where a static decay of 0.1 collapsed the model and stopped pretrained concepts leaking, in one author's tool. One report, not measured here."
+    confidence: REP
+    sources: [ft_anchor_2026_01]
 
 flaws:
   # Cross-model fixes, one entry per symptom. A model file's own fixes for the same symptom come first.
@@ -432,12 +463,12 @@ flaws:
         confidence: CONF
         sources: [atk_automagic_floor_2026_10, atk_automagic4_2026_11]
       - set: {optimizer: {value: automagic3}}
-        why: "If the run used automagic4 or Keel, step back to automagic3; automagic4 climbs or collapses on several models."
+        why: "Automagic 4 and the first Keel are gone (removed in 4.159.0; such a config now loads as Automagic 5 or Keel5, which have never run on a real model), so step back to automagic3; automagic4 climbed or collapsed on several models."
         confidence: DISP
         sources: [atk_automagic4_2026_11]
   - symptom: nan_or_diverged
     causes:
-      - "learning rate too high or automagic4 climbing"
+      - "learning rate too high or automagic4 climbing (removed in 4.159.0; its Automagic 5 replacement is unmeasured)"
       - "torch.compile together with block swap or transformer offload"
       - "an attention kernel that does not mix with int8"
       - "uncapped sigma_sqrt loss weighting"
@@ -459,7 +490,7 @@ flaws:
         confidence: REP
         sources: [bano_h3_adapters_2026_08]
       - set: {optimizer: {value: automagic3}}
-        why: "Automagic v4 is the less stable Automagic; a P-H3-Image run was fried by v4 and not by v3."
+        why: "Automagic v4 was the less stable Automagic (the Trainer removed it in 4.159.0; Automagic 5, its replacement, has never run on a real model); a P-H3-Image run was fried by v4 and not by v3."
         confidence: CONF
         sources: [atk_automagic4_2026_11]
       - action: "NaNs or noisy samples in the first 400-1,250 steps often clear by step 2,500; test a later checkpoint before giving up."
@@ -820,7 +851,7 @@ dataset_rules:
   - id: low_median_mp
     text: "The median image is under about 0.4 MP: training above that only upscales. Use half a megapixel, or find larger copies of the photos."
   - id: few_closeups
-    text: "Few photos with the face large in the frame. Include close-ups (head and shoulders to full face) so the face has detail; crop_augment adds face crops if you have none."
+    text: "Few photos with the face large in the frame. Include close-ups (head and shoulders to full face) so the face has detail; about two thirds close-ups is the community's usual mix, and tattoos, moles or logos need close-ups of their own. crop_augment adds face crops if you have none."
   - id: one_framing
     text: "All photos have the same framing. Mix close-ups, half-body and full-body shots, left and right, from above and below."
   - id: no_distant_shots
@@ -1246,3 +1277,74 @@ sources:
     people: 1
     url: null
     note: "DOP replaces the trigger string in the caption with the preservation class; if the string is not in the caption the replacement fails and the caption trains twice."
+  # --- added 2026-12-19 from a sweep of AI Toolkit and OneTrainer Discord logs (2025-12 to 2026-11) ---
+  closeup_ratio_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and #general and OneTrainer Discord #training-results"
+    date: "2026-02"
+    people: 4
+    url: null
+    note: "About 2/3 close-ups, 1/3 full body; more straight-on close-ups than angles; own close-ups for tattoos, moles and logos (a 3 mm mole learned from a 40/40/20 head/full-body/detail set; facial markings from about 30% head close-ups); a head crop beside each full-body photo. Statements from 2025-12 to 2026-03."
+  flip_community_2026_01:
+    kind: community
+    where: "AI Toolkit Discord #training and OneTrainer Discord #training-discussion"
+    date: "2026-01"
+    people: 4
+    url: null
+    note: "Flip made character LoRAs worse, overfit sooner and hurt consistency; faces are not symmetric; flip back genuinely mirrored selfies (a mirrored tattooed arm found in one set); one pro-flip voice for small style sets. Statements from 2025-12 to 2026-10."
+  caption_variants_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-02"
+    people: 2
+    url: null
+    note: "One user's A/B: long-only captions overcooked sooner and lost hair edits where short plus long copies stayed editable; another captions 10-20 face crops with the trigger only. Statements from 2026-01 to 2026-02."
+  reg_dop_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and #general"
+    date: "2026-02"
+    people: 5
+    url: null
+    note: "A class reg set worked where DOP did not (mostly LoKr); DOP about doubles time, +10 GB once, no cached text embeds, broke or no-op'd several runs; a reg set bigger than the character set learned nothing in 2,750 steps; reg sets need many more steps; batch above 1 bad for multi-subject and reg-set LoRAs (one user). Statements from 2025-12 to 2026-07."
+  ema_community_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and OneTrainer Discord #training-discussion"
+    date: "2026-02"
+    people: 7
+    url: null
+    note: "EMA fixed or improved several Z-Image LoRAs; others: overfits before it improves, broke Klein runs, always better without (OneTrainer); window about 1/(1-decay) steps; AI Toolkit default 0.99. Statements from 2026-01 to 2026-06."
+  overcook_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and #general"
+    date: "2026-02"
+    people: 5
+    url: null
+    note: "Likeness peaks then collapses: a video model good at 5,500 and garbage at 6,000; face locked at 2,000, body at 3,000; Krea 2 overfit about 1,750 steps (40 images, automagic); SDXL and Klein overcook most easily; keep a main and an alternate checkpoint. Statements from 2026-01 to 2026-11."
+  ft_precision_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #training and #general, banodoco Discord #z-image and OneTrainer Discord #general (the AI Toolkit author and others)"
+    date: "2026-02"
+    people: 4
+    url: null
+    note: "bf16 weights with a plain optimizer drop small updates; stochastic rounding, Kahan summation or fp32 master weights fix it; LoRA weights are fp32 already; one user says bf16 trains fine but slowly; the Z-Image fine-tune failures match. Statements from 2026-01 to 2026-03."
+  ft_lr_optim_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion and AI Toolkit Discord #training (the AI Toolkit author among them)"
+    date: "2026-02"
+    people: 6
+    url: null
+    note: "Fine-tune about a tenth to a twentieth of the LoRA rate (5e-6 vs 1e-4, not universal); FLUX.2 fine-tune learned at 1e-6, failed at 1e-5; SDXL UNet 1.5e-5; Adafactor the usual memory-saving fine-tune optimizer (OneTrainer Z-Image preset, about 5.7 GB against 12 GB for AdamW in one comparison). Statements from 2026-02 to 2026-09."
+  ft_extract_2026_01:
+    kind: community
+    where: "AI Toolkit Discord #training"
+    date: "2026-01"
+    people: 4
+    url: null
+    note: "SDXL / NoobAI fine-tune then extract gave about 95% likeness for three users; FLUX.2 Klein extraction lost a lot at rank 128; a Z-Image Base extraction was terrible once. Statements from 2026-01 to 2026-09."
+  ft_anchor_2026_01:
+    kind: community
+    where: "OneTrainer Discord #training-discussion"
+    date: "2026-01"
+    people: 1
+    url: null
+    note: "Decay toward the pretrained weights stayed stable where static decay 0.1 collapsed the model and stopped pretrained concepts leaking; one author's tool, no numbers."

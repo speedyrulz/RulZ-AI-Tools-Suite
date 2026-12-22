@@ -311,7 +311,7 @@ describe('memory', () => {
     await r.scheduler.refresh()
     const next = recipe(r, 'manual:1') // 16 GiB + 12 of 40 - 20
     await waitFor(() => !!r.job(next).waitReason)
-    expect(r.job(next).waitReason).toMatch(/needs 28\.0 GiB free WSL RAM, has 20\.0/)
+    expect(r.job(next).waitReason).toMatch(/needs 28\.0 GiB free RAM, has 20\.0/)
     a.finishRunning()
     await state(r, id, 'done')
     await state(r, next, 'queued')
@@ -354,7 +354,7 @@ describe('memory', () => {
     a.startNext()
     const [own] = r.run(snapshot({ alone: true }), { gpu: 'manual:1' })
     await waitFor(() => /must run alone/.test(r.job(own).waitReason ?? ''))
-    expect(r.job(own).waitReason).toMatch(/other Studio jobs are on this machine.*"Own" loads a model of its own/)
+    expect(r.job(own).waitReason).toMatch(/other RulZ Render jobs are on this machine.*"Own" loads a model of its own/)
     // these could start at once, but then its turn would never come
     const late = [recipe(r, 'manual:0'), recipe(r, 'manual:1')]
     await waitFor(() => late.every((id) => /kept free for a workflow/.test(r.job(id).waitReason ?? '')))
@@ -393,7 +393,7 @@ describe('memory', () => {
     const r = rig([fake], { gib: 25 })
     await r.scheduler.start()
     const [own] = r.run(snapshot({ alone: true }))
-    await waitFor(() => /GiB free WSL RAM/.test(r.job(own).waitReason ?? ''))
+    await waitFor(() => /GiB free RAM/.test(r.job(own).waitReason ?? ''))
     const next = recipe(r) // 28 of 30
     await state(r, next, 'queued')
   })
@@ -407,7 +407,7 @@ describe('memory', () => {
     await r.scheduler.start()
     const [id] = r.run(snapshot({ more: two }))
     await waitFor(() => !!r.job(id).waitReason)
-    expect(r.job(id).waitReason).toMatch(/needs 77\.0 GiB free WSL RAM, has 70\.0/)
+    expect(r.job(id).waitReason).toMatch(/needs 77\.0 GiB free RAM, has 70\.0/)
     fake.stats.ramFreeGiB = 78
     await r.scheduler.refresh()
     await state(r, id, 'queued')

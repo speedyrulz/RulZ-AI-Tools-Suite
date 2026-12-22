@@ -74,11 +74,18 @@ export function hasLpips(entry: ScoreEntry | null): boolean {
   return !!entry && entry.lpipsAbsent === null && entry.lpips.some((v) => v !== null)
 }
 
+/** What the Install LPIPS button does, said before it is pressed. */
+export const LPIPS_INSTALL_HELP =
+  'Install LPIPS to add it. It goes into the app’s own folder, never into ComfyUI’s. The first time it runs, it downloads its weights (about 233 MB).'
+
+/** LPIPS was installed after these scores were made. */
+export const LPIPS_INSTALLED_TEXT = 'LPIPS is installed now. Score again to add it.'
+
 /** Why LPIPS is missing, in words the user can act on. */
 export function lpipsAbsentText(a: LpipsAbsent | null): string | null {
   if (!a) return null
-  if (a.code === 'notInstalled') return 'LPIPS is not installed, so only SSIM is shown. Install lpips on the Quantize page (Engine card) to add it.'
-  if (a.code === 'noWeights') return 'The LPIPS weights are not downloaded, so only SSIM is shown. A verification on the Quantize page downloads them (233 MB).'
+  if (a.code === 'notInstalled') return 'LPIPS is not installed, so only SSIM is shown.'
+  if (a.code === 'noWeights') return 'The LPIPS weights are not downloaded, so only SSIM is shown. They are downloaded (233 MB) the first time LPIPS runs after the Install LPIPS button was used.'
   return `LPIPS could not be used, so only SSIM is shown: ${a.message}`
 }
 
