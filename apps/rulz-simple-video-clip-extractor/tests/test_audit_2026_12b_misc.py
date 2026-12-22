@@ -136,6 +136,15 @@ def test_an_unreadable_photo_in_an_accented_folder_is_just_not_read(tmp_path, mo
     assert colormatch.load_image(str(photo)) is None
 
 
+@needs_ffmpeg
+def test_a_photo_ffmpeg_refuses_in_a_real_accented_folder(tmp_path):
+    folder = tmp_path / "\u00c1ngel"                # (its UTF-8 holds the 0x81 above, in ffmpeg's own message)
+    folder.mkdir()
+    photo = folder / "x.heic"
+    photo.write_bytes(b"not an image")
+    assert colormatch.load_image(str(photo)) is None
+
+
 def test_a_photo_over_qts_own_size_limit_is_read(tmp_path):
     photo = str(tmp_path / "big.png")
     img = QImage(1000, 800, QImage.Format_RGB32)    # 3 MB, with the limit set to 1 (it is 256 by default)
