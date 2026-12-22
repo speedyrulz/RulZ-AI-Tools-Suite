@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import type { PhoneItem } from '../src/shared/phone'
 import type { RecipeSummary } from '../src/shared/types'
 import { EXTENDED_CLIP_NOTE, detailRows, isExtendedClip } from '../src/lib/gallery'
-import { modeOfTask } from '../src/lib/video'
+import { isVideoRecipe, modeOfTask, recipeLabelOf } from '../src/lib/video'
 import { useCatalog } from '../src/stores/catalog'
 import { useVideo } from '../src/stores/video'
 
@@ -48,6 +48,12 @@ describe('an extended clip on the phone', () => {
     expect(rows.find((r) => r.label === 'Length')?.value).toBe('9.4 s, 226 frames at 24 fps')
     expect(JSON.stringify(rows)).not.toContain('clip:')
     expect(EXTENDED_CLIP_NOTE).toContain('on the computer')
+  })
+
+  it('shows as a video in the queue although the phone does not know its recipe', () => {
+    expect(isVideoRecipe(undefined, 'minimax-h3-video-extend')).toBe(true)
+    expect(recipeLabelOf(undefined, 'minimax-h3-video-extend')).toBe('MiniMax H3 video (extend a clip)')
+    expect(isVideoRecipe({ task: 'text-to-image' }, 'krea2-turbo-t2i')).toBe(false)
   })
 
   it('the Video tab does not take its settings, with a plain message, even when the recipe is listed', () => {

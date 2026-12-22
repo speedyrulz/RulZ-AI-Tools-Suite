@@ -3,7 +3,6 @@ import { registerPlugin } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
 import type { PhoneJob } from '@shared/phone'
-import { isVideoTask } from '@shared/video'
 import { DEFAULT_ALERT_PREFS, statusLine, type AlertPrefs } from '../lib/alerts'
 import { isSeenState, mergeSnapshots, processJobs, type BatchAlert, type JobSnapshot, type SeenState } from '../lib/batchAlerts'
 import { activeCount } from '../lib/jobs'
@@ -11,6 +10,7 @@ import { latestOnly } from '../lib/latest'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
 import { seenKey } from '../lib/savedForms'
+import { isVideoRecipe } from '../lib/video'
 import { useCatalog } from './catalog'
 import { useJobs } from './jobs'
 import { currentComputer, useLink } from './link'
@@ -69,10 +69,7 @@ let started = false
 let needBacklog = true
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const anyActive = (): boolean => activeCount(useJobs.getState().jobs) > 0
-const isVideoRecipe = (recipeId: string): boolean => {
-  const recipe = useCatalog.getState().recipes.find((r) => r.id === recipeId)
-  return recipe ? isVideoTask(recipe.task) : /video/i.test(recipeId)
-}
+const isVideoJob = (recipeId: string): boolean => isVideoRecipe(useCatalog.getState().recipes.find((r) => r.id === recipeId), recipeId)
 
 /** What was seen per computer: loaded once, kept in memory, saved after each change. */
 const seen = new Map<string, SeenState | null>()
@@ -105,7 +102,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       seen.set(id, isSeenState(saved) ? saved : null)
       if (isSeenState(saved)) savedSeen.set(id, JSON.stringify(saved))
     }
-    const { next, alerts } = processJobs(seen.get(id) ?? null, jobs, isVideoRecipe, active, { backlog, computerId: id })
+    const { next, alerts } = processJobs(seen.get(id) ?? null, jobs, isVideoJob, active, { backlog, computerId: id })
     seen.set(id, next)
     const json = JSON.stringify(next)
     if (savedSeen.get(id) !== json) {

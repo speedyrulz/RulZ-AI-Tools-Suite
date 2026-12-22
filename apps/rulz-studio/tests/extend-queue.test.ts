@@ -56,7 +56,7 @@ describe('an extension in the queue', () => {
     const sha = ref.slice('clip:'.length)
     const id = await runOne(ref)
     // up as the file LoadVideo will ask for, in the server's own folder for Studio
-    expect(H().fakes[0].log.uploads).toEqual([{ name: `${sha}.mp4`, subfolder: 'rulz-studio', overwrite: true, bytes: (inputs.files.get(ref) as Uint8Array).length }])
+    expect(H().fakes[0].log.uploads).toEqual([{ name: `${sha}.mp4`, subfolder: 'rulz-studio', overwrite: false, bytes: (inputs.files.get(ref) as Uint8Array).length }])
     expect(H().recipes.buildCalls).toContain(id)
     const item = H().library.get(`${id}-1`)!
     expect(item.kind).toBe('video')
@@ -76,6 +76,18 @@ describe('an extension in the queue', () => {
     const again = await runOne(ref, {}, { seed: 6 })
     expect(H().fakes[0].log.uploads).toHaveLength(1)
     expect(H().library.get(`${again}-1`)?.clip).toEqual({ joins: [124] })
+  })
+
+  it('never overwrites a good clip on the server, and replaces a damaged one', async () => {
+    rig({ videoBytes: makeFactsMp4({ width: 1024, height: 1024, frames: 226, fps: 24.003 }) })
+    await H().scheduler.start()
+    const ref = putClip(124)
+    const name = clipUploadName(ref)
+    const bytes = inputs.files.get(ref) as Uint8Array
+    H().fakes[0].files.set(`input/${name}`, bytes.slice(0, 20)) // cut off by a crash, say
+    await runOne(ref)
+    expect(H().fakes[0].log.uploads.map((u) => u.overwrite)).toEqual([false, true])
+    expect(H().fakes[0].files.get(`input/${name}`)).toEqual(bytes)
   })
 
   it('does not take the server metadata over the file, nor the render length over both', async () => {

@@ -199,6 +199,13 @@ export class FakeComfy implements ComfyClient {
     if (err) throw err
     const subfolder = opts.subfolder ?? ''
     this.log.uploads.push({ name, subfolder, overwrite: !!opts.overwrite, bytes: bytes.length })
+    // like ComfyUI: without overwrite an identical file stays, and one with other content gets a new name
+    const there = this.files.get(`input/${subfolder}/${name}`)
+    if (!opts.overwrite && there && !Buffer.from(there).equals(Buffer.from(bytes))) {
+      const renamed = name.replace(/(\.[^.]+)$/, ' (1)$1')
+      this.files.set(`input/${subfolder}/${renamed}`, bytes)
+      return { name: renamed, subfolder }
+    }
     this.files.set(`input/${subfolder}/${name}`, bytes)
     return { name: this.uploadRenameTo ?? name, subfolder }
   }

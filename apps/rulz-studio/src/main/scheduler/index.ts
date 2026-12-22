@@ -215,6 +215,8 @@ const CLIP_GONE = "The clip to extend is gone from RulZ Render's input folder"
 /** The hash in a stored input's reference ('input:<sha>' or 'clip:<sha>'). */
 const shaOf = (ref: string): string => ref.slice(ref.indexOf(':') + 1)
 const isClipRef = (ref: string): boolean => CLIP_REF_RE.test(ref)
+/** The name a server gave an uploaded file, as a graph names it ('rulz-studio/<file>'). */
+const uploadedAs = (r: { name: string; subfolder: string }): string => [r.subfolder, r.name].filter((x) => !!x).join('/').replace(/\\/g, '/')
 const WORKFLOW_LOST = 'This job has lost its workflow. Run it again from the Workflows page.'
 const WORKFLOW_ONLY_FORM = 'A workflow can only be run from its own form on the Workflows page.'
 const ON_OWN_CARD = 'You can run it again on your own card.'
@@ -2167,12 +2169,17 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       allowedMs += uploadExtraMs(bytes.length)
       let res: { name: string; subfolder: string }
       try {
-        const answer = await bounded(
-          rt.handle.client.uploadImage(want.slice(UPLOAD_SUBFOLDER.length + 1), bytes, {
-            subfolder: UPLOAD_SUBFOLDER,
-            overwrite: true
-          })
-        )
+        const send = (overwrite: boolean): Promise<{ name: string; subfolder: string } | typeof TIMED_OUT> =>
+          bounded(rt.handle.client.uploadImage(want.slice(UPLOAD_SUBFOLDER.length + 1), bytes, { subfolder: UPLOAD_SUBFOLDER, overwrite }))
+        // ComfyUI overwrites in place, and an extension reads its clip again at its very end: a clip sent once more while
+        // another job runs on it must not be rewritten. Without overwrite the server keeps an identical file as it is and
+        // answers with its name; another name means the file there is damaged, and only then is it replaced.
+        let answer = await send(!clip)
+        if (clip && answer !== TIMED_OUT && uploadedAs(answer) !== want) {
+          if (!stillUploading(job, serverId)) return false
+          allowedMs += uploadExtraMs(bytes.length)
+          answer = await send(true)
+        }
         if (answer === TIMED_OUT) return timedOut(sent)
         res = answer
       } catch (e) {
@@ -2185,7 +2192,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         return false
       }
       if (!stillUploading(job, serverId)) return false
-      const got = [res.subfolder, res.name].filter((x) => !!x).join('/').replace(/\\/g, '/')
+      const got = uploadedAs(res)
       if (got !== want) {
         // the server renamed it: sending would render whatever picture has the expected name
         finish(job, 'failed', `${serverName} stored the ${thing} as "${got}" instead of "${want}", so the job was not sent`)
