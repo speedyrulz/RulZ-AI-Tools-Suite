@@ -148,8 +148,9 @@ export function parseJudgeAnswer(raw: string): { pick: '1' | '2' | 'tie'; reason
   const fields = [...text.matchAll(/"winner"\s*:\s*"([^"]*)"/gi)].reverse()
   const named = [...text.matchAll(/winner\W{0,4}(?:is\s+)?(?:a\s+(?=tie\b|draw\b))?(?:response[\s_]*)?(1|2|tie|draw|a|b)\b/gi)]
   for (const m of [...fields, ...named]) {
-    // "The winner is a close call": an article, not response A.
-    if (/winner\W+(?:is\s+)?a$/.test(m[0]) && !/[:=]/.test(m[0]) && /^\s+\w/.test(text.slice(m.index + m[0].length))) continue
+    // "The winner is a close call": an article, not response A. No article stands before "because" and the like.
+    const after = text.slice(m.index + m[0].length)
+    if (/winner\W+(?:is\s+)?a$/.test(m[0]) && !/[:=]/.test(m[0]) && /^\s+(?!(?:because|since|as|due|by|over|and|but|thanks)(?![\w-]))\w/i.test(after)) continue
     const pick = norm(m[1])
     if (pick) return { pick, reason: cut(text.replace(m[0], '')) }
   }

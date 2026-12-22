@@ -2,10 +2,10 @@
 // and folders change, and the headings of parts that start with overlap.
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, parse } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chunkText } from '../src/main/rag/chunk'
 import { normalize, ServerEmbedder, type Embedder } from '../src/main/rag/embedder'
 import { RagService, watchMatters } from '../src/main/rag/service'
@@ -109,7 +109,9 @@ describe('changes in a document folder', () => {
     expect(watchMatters('rename', 'notes')).toBe(true)
     expect(watchMatters('rename', 'sub/notes')).toBe(true)
     expect(watchMatters('change', 'notes')).toBe(false)
-    expect(watchMatters('rename', 'photo.jpg')).toBe(false)
+    // Unknown extension: a file, or a folder with a dot in its name.
+    expect(watchMatters('rename', 'photo.jpg')).toBe('folder')
+    expect(watchMatters('change', 'photo.jpg')).toBe(false)
     expect(watchMatters('rename', 'node_modules/x')).toBe(false)
     expect(watchMatters('rename', '.git')).toBe(false)
   })
@@ -154,6 +156,36 @@ describe('changes in a document folder', () => {
       expect(sent).toEqual([])
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a watched document folder', () => {
+  it('follows a folder with a dot in its name that is moved in, renamed and moved out', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rulz-rag-watch-'))
+    const docs = join(root, 'docs')
+    mkdirSync(docs)
+    writeFileSync(join(docs, 'a.txt'), 'plain notes')
+    mkdirSync(join(root, 'v1.2'))
+    writeFileSync(join(root, 'v1.2', 'b.txt'), 'more notes')
+    const embedder: Embedder = { name: () => 'one', dispose: () => undefined, embed: async (texts) => texts.map(() => normalize([1, 0])) }
+    const s = new RagService({ dataDir: join(root, 'data'), embedder, onChange: () => undefined, watch: true })
+    const files = async (): Promise<string[]> => (await s.search([s.list()[0].id], 'notes', 9)).map((h) => h.file).sort()
+    try {
+      await s.add(docs)
+      await s.idle()
+      expect(await files()).toEqual(['a.txt'])
+      renameSync(join(root, 'v1.2'), join(docs, 'v1.2'))
+      await vi.waitFor(async () => expect(await files()).toEqual(['a.txt', 'v1.2/b.txt']), { timeout: 15_000, interval: 100 })
+      renameSync(join(docs, 'v1.2'), join(docs, 'v1.3'))
+      await vi.waitFor(async () => expect(await files()).toEqual(['a.txt', 'v1.3/b.txt']), { timeout: 15_000, interval: 100 })
+      await s.idle()
+      renameSync(join(docs, 'v1.3'), join(root, 'v1.3'))
+      await vi.waitFor(async () => expect(await files()).toEqual(['a.txt']), { timeout: 15_000, interval: 100 })
+    } finally {
+      s.dispose()
+      await s.idle()
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   })
 })
