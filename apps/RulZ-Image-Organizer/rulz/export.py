@@ -528,7 +528,8 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
             _skip(res, src, stale[1], stale[0], 1)
             continue
         taken_at = (video if ph["kind"] else imaging).read_taken_at(src)
-        name = f"{who}_{_date_part(taken_at)}_{os.path.basename(src)}"
+        stem, ext = os.path.splitext(os.path.basename(src))
+        name = transfer._fit_name(f"{who}_{_date_part(taken_at)}_{stem}", ext)  # a long name still fits
         try:
             final = transfer._copy_in(src, res.dest, name, taken, should_stop=should_stop if ph["kind"] else None)
         except transfer.Stopped:

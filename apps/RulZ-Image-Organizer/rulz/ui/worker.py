@@ -266,8 +266,14 @@ class ScanController(QObject):
         return any(q[0] == "duplicates" for q in self.queued) or (
             self.thread is not None and self.thread.job == "duplicates")
 
+    def pause(self):
+        """The Pause button: stop scanning. Everything else that waits was confirmed by the user and still runs."""
+        self.queued = [q for q in self.queued if q[0] != "scan"]
+        if self.thread:
+            self.thread.stop_requested = True
+
     def stop(self):
-        # Pause / close drop queued scans, but a removal or a copy the user confirmed still happens (a running
+        # Closing drops what is queued, but a removal or a copy the user confirmed still happens (a running
         # copy finishes its current file and stops there).
         self.queued = [q for q in self.queued if q[0] in ("remove", "transfer")]
         if self.thread:

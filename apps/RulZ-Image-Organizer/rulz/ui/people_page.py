@@ -115,6 +115,7 @@ class PeopleOverview(QWidget):
             sections.append(Section("Unnamed groups", [tile(p) for p in unnamed],
                                     "Click to name, or select duplicates and merge"))
         self.grid.set_sections(sections)
+        self._sel_changed()  # someone selected can have been hidden or shown again
         self.count.setText(plural(len(people), "person") if people else "")
         stats = db.stats()
         if stats["photos"] == 0:
@@ -548,6 +549,8 @@ class PersonPage(QWidget):
         if self._shown_sug != (self.person_id, data.version) or reset_scroll:
             reset_scroll = reset_scroll or self._shown_sug is None or self._shown_sug[0] != self.person_id
             self._shown_sug = (self.person_id, data.version)
+            if reset_scroll:
+                self.suggest.clear_selection()  # a face can be suggested for several people
             self.suggest.set_sections([Section(None, data.suggestion_tiles)], keep_scroll=not reset_scroll)
         self._update_suggest_tab(data)
 

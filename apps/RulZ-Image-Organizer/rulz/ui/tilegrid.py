@@ -86,7 +86,7 @@ class TileGrid(QAbstractScrollArea):
         self.current: int | None = None   # the tile the keyboard is on
         self._kb_active = False           # True once the keyboard moved it: only then is the focus mark drawn
         self.hover: int | None = None
-        self._press: tuple[int, bool] | None = None
+        self._press: tuple[object, bool] | None = None  # the pressed tile's key, whether the press did something
         # layout cache
         self._cols = 1
         self._tile = tile_size
@@ -306,7 +306,7 @@ class TileGrid(QAbstractScrollArea):
             if handled:
                 self.viewport().update()
                 self.selectionChanged.emit()
-        self._press = (i, handled)
+        self._press = (self.flat[i].key, handled)
 
     def mouseDoubleClickEvent(self, e):
         if not self.ticks:
@@ -327,9 +327,11 @@ class TileGrid(QAbstractScrollArea):
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.LeftButton or self._press is None:
             return
-        i, handled = self._press
+        key, handled = self._press
         self._press = None
-        if not handled and self._hit(e.position().toPoint()) == i:
+        i = self._hit(e.position().toPoint())
+        # by key: a refresh since the press can have put another tile at its place
+        if not handled and i is not None and self.flat[i].key == key:
             self.activated.emit(self.flat[i])
 
     # ---- keyboard -----------------------------------------------------------

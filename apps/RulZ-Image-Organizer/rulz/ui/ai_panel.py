@@ -141,6 +141,8 @@ class AICard(QFrame):
         lay.addLayout(srow)
 
         self._test_message: tuple[str, bool] | None = None
+        self._dirty = False     # an edit isn't saved yet (a single-shot timer isn't active any more when it fires)
+        self._save_error = ""   # why the last save failed; shown until one works
         self._save_timer = QTimer(self, singleShot=True, interval=600)
         self._save_timer.timeout.connect(self.flush)
         for w in (self.urls, self.key):
@@ -158,12 +160,15 @@ class AICard(QFrame):
     def load(self):
         """Show the saved settings (a change still waiting to be saved is saved first)."""
         self.flush()
+        if self._dirty:  # it couldn't be saved: keep what was typed
+            self._update()
+            return
         s = ai_settings.load()
         self.mode.set_current(self.MODES.index(s["mode"]))
         for edit, value in ((self.urls, s["urls"]), (self.key, s["api_key"])):
-            if edit.text() != value:
+            if edit.text().strip() != value:  # saved without the spaces: don't take away one just typed
                 edit.setText(value)
-        if self.model.currentText() != s["model"]:
+        if self.model.currentText().strip() != s["model"]:
             self.model.blockSignals(True)
             self.model.setEditText(s["model"])
             self.model.blockSignals(False)
@@ -171,11 +176,12 @@ class AICard(QFrame):
 
     def _edited(self, *_):
         self._test_message = None
+        self._dirty = True
         self._save_timer.start()
 
     def flush(self):
         """Save the fields now if an edit is waiting."""
-        if self._save_timer.isActive():
+        if self._dirty:
             self._save_timer.stop()
             self._save()
 
@@ -186,14 +192,18 @@ class AICard(QFrame):
         try:
             ai_settings.save(s)
         except OSError as e:
-            self.status.setText(f"Couldn't save the AI settings: {e.strerror or e}")
-            return
+            self._save_error = f"Couldn't save the AI settings: {e.strerror or e}"
+            self._update()
+            return  # still dirty: the next flush tries again
+        self._dirty = False
+        self._save_error = ""
         self._update(s)
         self.ctx.ai_settings_changed()
 
     def _mode_changed(self, i: int):
         self._save_timer.stop()
         self._test_message = None
+        self._dirty = True
         self._save(self.MODES[i])
 
     def _update(self, s: dict | None = None):
@@ -205,13 +215,18 @@ class AICard(QFrame):
         if mode == "captioner":
             self.cap_text.setText(ai_settings.describe(conn) if conn.captioner else "")
             self.cap_path.setText(f"Settings read from {ai_settings.captioner_settings_file()}")
-        self.remote_warn.setVisible(mode != "off" and conn.remote)
+        self.remote_warn.setVisible(mode != "off" and conn.remote and not conn.problem)  # with one, nothing is sent
         busy = self.ctx.ai.running
-        if mode == "off":
+        testing = busy and self.ctx.ai.job.kind == "test"
+        if self._save_error:
+            text, bad = self._save_error, True
+        elif mode == "off":
             text, bad = "Off.", False
+        elif mode == "own" and not testing and self._test_message and self._test_message[1]:
+            text, bad = self._test_message  # before "Choose a model…": why Load models didn't list any
         elif conn.problem:
             text, bad = conn.problem, True
-        elif busy and self.ctx.ai.job.kind == "test":
+        elif testing:
             text, bad = "Testing… (a llama-server that has to start first can take a few minutes)", False
         elif self._test_message:
             text, bad = self._test_message
@@ -265,6 +280,8 @@ class AICard(QFrame):
 
     def _test(self):
         self.flush()
+        if self._dirty:  # it couldn't be saved: the test would ask the server saved before
+            return
         self._test_message = None
         self.ctx.run_ai(Job("test"))
         self._update()
@@ -559,9 +576,12 @@ class AIJobDialog(dialogs._Base):
         if current is not None:
             options.append(("This photo", [current]))
         if selected:
-            options.append((f"Selected photos ({len(selected):,})", list(selected)))
-        if shown is not None and 0 < len(shown) < self.total:
-            options.append((f"Photos shown ({len(shown):,})", list(shown)))
+            options.append((f"Selected photos ({len(self.db.can_send_out(selected)):,})", list(selected)))
+        # Counted without the videos, like the total. Only videos shown: offered as 0, so that all photos aren't
+        # picked instead. The ids stay as given: MainWindow.ai_dialog compares them with ``shown``.
+        n = len(self.db.can_send_out(shown)) if shown else 0
+        if shown and n < self.total:
+            options.append((f"Photos shown ({n:,})", list(shown)))
         options.append((f"All photos ({self.total:,})", None))
         for text, ids in options:
             rb = QRadioButton(text)
@@ -681,5 +701,8 @@ class AIJobDialog(dialogs._Base):
         return Job(self.kind, photo_ids=self.scope(), queries=self.queries(), force=self.force.isChecked())
 
     def accept(self):
+        if self.text is not None and self._timer.isActive():  # Enter right after typing: check the new text first
+            self._timer.stop()
+            self._update_info()
         if self.ok.isEnabled():
             super().accept()
