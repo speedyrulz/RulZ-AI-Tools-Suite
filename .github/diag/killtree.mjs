@@ -86,7 +86,50 @@ function hazard(all) {
   return { processes: all.length, maxPid: Math.max(...all.map((p) => p.pid)), dead: Object.fromEntries(dead), held }
 }
 
-if (mode === 'loop') {
+async function orphans() {
+  const starter = `const{spawn}=require('child_process');const c=spawn(${JSON.stringify(SYS + 'PING.EXE')},['-n','900','127.0.0.1'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(c.pid)`
+  const dead = new Map()
+  await Promise.all(Array.from({ length: 10 }, async () => {
+    for (let i = 0; i < 8; i++) await new Promise((r) => { const p = spawn(process.execPath, ['-e', starter], { windowsHide: true }); let o = ''; p.stdout.on('data', (d) => (o += d)); p.on('close', () => { dead.set(p.pid, Number(o)); r() }) })
+  }))
+  return dead
+}
+
+if (mode === 'fixed') {
+  // The repaired killTreeAndWait itself (bundled from src/main/process.ts), on the same two setups.
+  const { killTreeAndWait, listTreeRows, pidsBelow } = await import(process.env.FIXED)
+  const n = { runs: 0, true: 0, false: 0, withStrangers: 0, strangersStillAlive: 0, rootAlive: 0 }
+  const one = async (c) => {
+    let rows = null
+    const ok = await killTreeAndWait(c.pid, 2000, async () => (rows = await listTreeRows()))
+    const byId = rows ? below(rows, c.pid).map((k) => k.pid) : [], mine = rows ? pidsBelow(rows, c.pid) : []
+    const strangers = byId.filter((p) => !mine.includes(p))
+    n.runs++; n[ok]++
+    if (alive(c.pid) && c.exitCode === null && c.signalCode === null) n.rootAlive++
+    if (strangers.length) { n.withStrangers++; if (strangers.every(alive)) n.strangersStillAlive++ }
+    if (!ok || strangers.length) say({ pid: c.pid, ok, listed: !!rows, mine, strangers, mineLeft: mine.filter(alive) })
+  }
+  if (load === 'reuse') {
+    const dead = await orphans()
+    const end = Date.now() + Number(secs) * 1000
+    while (Date.now() < end && n.withStrangers < 12) {
+      const batch = Array.from({ length: 24 }, () => ping(60))
+      await sleep(60)
+      const hit = batch.filter((b) => dead.has(b.pid) && alive(dead.get(b.pid)))
+      for (const b of batch) if (!hit.includes(b)) b.kill()
+      for (const b of hit) { await one(b); dead.delete(b.pid) }
+    }
+    for (const o of dead.values()) try { process.kill(o) } catch {}
+  } else {
+    const end = Date.now() + Number(secs) * 1000
+    const burners = load === 'none' ? [] : Array.from({ length: cpus().length }, () => spawn(process.execPath, ['-e', 'for(;;);'], { stdio: 'ignore' }))
+    await Promise.all(Array.from({ length: load === 'none' ? 2 : 4 }, async () => {
+      while (Date.now() < end) { const c = ping(60); await sleep(200); await one(c) }
+    }))
+    burners.forEach((b) => b.kill())
+  }
+  say({ FIXED: n })
+} else if (mode === 'loop') {
   const end = Date.now() + Number(secs) * 1000
   const burners = load === 'none' ? [] : Array.from({ length: cpus().length }, () => spawn(process.execPath, ['-e', 'for(;;);'], { stdio: 'ignore' }))
   const count = {}, times = []
@@ -110,11 +153,7 @@ if (mode === 'loop') {
   say({ finish: hazard(await snapshot()) })
 } else {
   // Forced id reuse: many orphans (their parent has ended), then new PINGs until one gets the id of a dead parent.
-  const starter = `const{spawn}=require('child_process');const c=spawn(${JSON.stringify(SYS + 'PING.EXE')},['-n','900','127.0.0.1'],{detached:true,stdio:'ignore',windowsHide:true});c.unref();console.log(c.pid)`
-  const dead = new Map()
-  await Promise.all(Array.from({ length: 10 }, async () => {
-    for (let i = 0; i < 8; i++) await new Promise((r) => { const p = spawn(process.execPath, ['-e', starter], { windowsHide: true }); let o = ''; p.stdout.on('data', (d) => (o += d)); p.on('close', () => { dead.set(p.pid, Number(o)); r() }) })
-  }))
+  const dead = await orphans()
   say({ orphans: dead.size })
   const end = Date.now() + Number(secs) * 1000
   let tried = 0, hits = 0

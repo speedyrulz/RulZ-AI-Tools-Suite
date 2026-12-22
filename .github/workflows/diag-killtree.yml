@@ -14,18 +14,20 @@ jobs:
       max-parallel: 10
       matrix:
         run:
-          - 'reuse 75'
-          - 'reuse 75 #2'
-          - 'loop 75 none'
-          - 'loop 75 none #2'
-          - 'loop 75 cpu'
-          - 'loop 75 cpu #2'
-          - 'loop 75 cpu #3'
-          - 'loop 75 cpu #4'
+          - 'fixed 60 reuse'
+          - 'fixed 60 reuse #2'
+          - 'fixed 75 none'
+          - 'fixed 75 none #2'
+          - 'fixed 75 none #3'
+          - 'fixed 75 none #4'
+          - 'fixed 75 cpu'
+          - 'fixed 75 cpu #2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - shell: bash
-        run: node .github/diag/killtree.mjs ${{ matrix.run }}
+        run: |
+          npx -y esbuild@0.25.10 src/main/process.ts --bundle --platform=node --format=esm --alias:@shared=./src/shared --outfile=diag-fixed.mjs
+          FIXED="file:///$(cygpath -m "$PWD/diag-fixed.mjs")" node .github/diag/killtree.mjs ${{ matrix.run }}
