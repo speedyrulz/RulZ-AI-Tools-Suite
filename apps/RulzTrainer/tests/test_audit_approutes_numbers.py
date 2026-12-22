@@ -26,3 +26,9 @@ def test_a_superscript_step_in_the_test_loras_link_is_left_out(world):  # noqa: 
     r = get(world, f"/tests/options?runs={rid}&steps={rid}:%C2%B2")
     assert r.status_code == 200, r.text
     assert testroutes.step_of("\u00b2") is None and testroutes.step_of("000500") == 500
+
+
+def test_a_step_of_thousands_of_digits_in_the_test_loras_link_is_left_out(world):  # noqa: F811
+    rid = world.info["runs"]["finished"]["id"]
+    r = get(world, f"/tests/options?runs={rid}&steps={rid}:{'9' * 5000}")
+    assert r.status_code == 200, r.text
