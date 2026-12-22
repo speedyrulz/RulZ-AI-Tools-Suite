@@ -69,13 +69,13 @@ const SOURCES: Record<string, string[]> = {
 const CREATE_OK = new Set([
   'rulz-trainer/settings', 'rulz-trainer/market', 'music-trainer/settings', 'music-trainer/ledger', 'llm-trainer/settings',
   'trainer-optimizer/settings', 'hf-manager/settings', 'training-captioner/settings', 'rulz-image-crawler/export', 'pose-match/settings',
-  'model-merger/settings', 'llm-suite/settings', 'llm-suite/presets', 'llm-suite/model-defaults', 'coding-agent/settings',
+  'llm-suite/settings', 'llm-suite/presets', 'llm-suite/model-defaults', 'coding-agent/settings',
   'image-organizer/look', 'image-organizer/ai', 'image-tournament/settings', 'image-grid/settings', 'comfyui-launcher/config',
   'quantization-optimizer/settings'
 ])
 
 /** Stores whose missing file means "never started", where a created file would change what the first start does. */
-const START_ONCE = new Set(['model-library/settings', 'training-captioner/prompts', 'rulz-studio/settings', 'image-preparer/settings', 'clip-extractor/settings'])
+const START_ONCE = new Set(['model-merger/settings', 'model-library/settings', 'training-captioner/prompts', 'rulz-studio/settings', 'image-preparer/settings', 'clip-extractor/settings'])
 
 /** The secret fields each app has in a store: the table must name at least these. */
 const MUST_BE_SECRET: Record<string, string[]> = {
@@ -367,7 +367,7 @@ const BAD_WORDS = new Set([
 /** Fields that have one of those words on purpose, with the reason. */
 const NAMED_EXCEPTIONS: Record<string, string> = {
   // "python" is not a bad word, but it is a program: a question with a warn text (checked above), named here so it stays seen.
-  'model-merger/settings: ownServer.python': 'a program in Linux, a question with a warning',
+  'model-merger/settings: ownServer.python': 'the Python that runs the server, a question with a warning',
   'quantization-optimizer/settings: python': 'the Python that runs the jobs, a question with a warning',
   // a number of minutes, not a command
   'coding-agent/settings: commandTimeoutMin': 'a time limit for commands the agent runs'

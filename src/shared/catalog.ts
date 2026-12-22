@@ -826,9 +826,9 @@ export const CATALOG: CatalogApp[] = [
   {
     id: 'comfyui-launcher',
     name: 'RulZ ComfyUI Launcher',
-    tagline: 'Starts and manages ComfyUI servers that run inside WSL',
+    tagline: 'Starts and manages ComfyUI servers in WSL or on Windows',
     description:
-      'Save a configuration for each way you run ComfyUI: the WSL distro, the ComfyUI folder, the GPU, the port ' +
+      'Save a configuration for each way you run ComfyUI: in WSL or on Windows, the ComfyUI folder, the GPU, the port ' +
       'and the launch arguments. Start and stop several servers from one window, watch each one’s log and GPU ' +
       'memory, and open ComfyUI in your browser when it is ready. A configuration can open the RulZFlow page ' +
       'instead of ComfyUI’s own, if the server has the RulZFlow extension.',
@@ -844,7 +844,7 @@ export const CATALOG: CatalogApp[] = [
     gpuHeavy: true,
     longJob: true,
     notes: [
-      'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed. The launcher does not install either.',
+      'Needs Windows 10 or 11 and a ComfyUI that is already installed, in a WSL 2 distro or on Windows itself. The launcher does not install either.',
       'Configurations and settings are kept in %APPDATA%\\RulZ ComfyUI Launcher, separate from the program.',
       'Closing the launcher stops the servers it started, unless you turned on close to tray.'
     ],
@@ -867,7 +867,7 @@ export const CATALOG: CatalogApp[] = [
       'A Windows app for merging image models through ComfyUI: checkpoint with checkpoint, LoRAs baked into a ' +
       'model, LoRA with LoRA, and quantizing to int8, nvfp4 or a measured mix of both. Sweeps render a merge at ' +
       'several settings as a grid of sample images, a Results page compares them and History keeps everything. It ' +
-      'starts its own ComfyUI inside WSL on a GPU you pick (or the CPU), so your other ComfyUI servers and their ' +
+      'starts its own ComfyUI on a GPU you pick (or the CPU), so your other ComfyUI servers and their ' +
       'queues are not touched, or sends jobs to a ComfyUI that is already running.',
     category: 'ComfyUI',
     repo: SUITE_REPO,
@@ -886,8 +886,8 @@ export const CATALOG: CatalogApp[] = [
     gpuHeavy: true,
     longJob: true,
     notes: [
-      'Needs Windows 10 or 11 with WSL 2 and a distro that already has ComfyUI installed (by default ~/ComfyUI in Ubuntu-24.04). The app does not install either.',
-      'The own server keeps its output, input and user folders in ~/.rulz-model-merger/comfy inside WSL and reads the models of your ComfyUI folder.',
+      'Needs Windows 10 or 11 and a ComfyUI installed on Windows with its venv (by default C:\\ai\\ComfyUI). The app does not install it. No WSL is needed.',
+      'The own server keeps its output, input and user folders in the app’s own data folder and reads the models of your ComfyUI folder.',
       'Closing the app stops the server it started. Servers you started yourself are never stopped, cleared or unloaded.',
       'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
     ],
@@ -895,7 +895,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'comfyui-launcher', why: 'Starts ComfyUI servers that this app can send its jobs to.' },
       { id: 'quantization-optimizer', why: 'Runs the same measurement as a tracked job, here or on a rented vast.ai GPU.' }
     ],
-    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Own ComfyUI in WSL'],
+    highlights: ['Checkpoint and LoRA merges', 'int8 and nvfp4 quantizing', 'Sample-grid sweeps', 'Its own ComfyUI server'],
     keywords: ['merge', 'quantize', 'quantization', 'int8', 'nvfp4', 'checkpoints']
   },
   {

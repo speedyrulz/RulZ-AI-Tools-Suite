@@ -134,13 +134,16 @@ export function runCommand(run: string[], opts: RunOptions): Promise<number> {
   })
 }
 
-/** Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. */
-export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>): Promise<string | null> {
+/**
+ * Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. A command that wrote nothing
+ * there gives its stderr instead (some print their version to it); `stdoutOnly` when an empty answer means something.
+ */
+export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>, stdoutOnly = false): Promise<string | null> {
   return new Promise((resolve) => {
     const options = { timeout: timeoutMs, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }
     execFile(file, args, options, (err, stdout, stderr) => {
       if (err) resolve(null)
-      else resolve((stdout || stderr).toString().trim())
+      else resolve((stdout || (stdoutOnly ? '' : stderr)).toString().trim())
     })
   })
 }

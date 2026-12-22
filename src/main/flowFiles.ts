@@ -179,6 +179,8 @@ export class ResultCache {
     const was = this.kept.get(out)
     if (was?.key === key) return was.result
     const result = readResult(out)
+    // (it may only have been held for a moment: read again the next time)
+    if (!result) return null
     if (this.kept.size > 200) this.kept.clear()
     this.kept.set(out, { key, result })
     return result
@@ -455,6 +457,8 @@ export class RunCache {
     const was = this.kept.get(folder)
     if (was?.key === key) return was.run
     const run = await loadRun(folder)
+    // (it may only have been held for a moment: read again the next time)
+    if (!run || run.damaged) return run
     if (this.kept.size > 100) this.kept.clear()
     this.kept.set(folder, { key, run })
     return run
