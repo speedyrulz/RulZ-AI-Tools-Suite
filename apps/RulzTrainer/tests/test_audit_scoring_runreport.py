@@ -57,3 +57,13 @@ def test_the_render_scores_are_the_face_that_judges():
     rec = {"gold_norm_seeds": [90.0, 10.0], "face_norm_seeds": [20.0, 60.0]}
     assert R.seed_scores(rec, "face") == [20.0, 60.0]  # AdaFace / FaceNet only logged (face_gold_select off)
     assert R.seed_scores({**rec, "gold_select": True}, "face") == [90.0, 10.0]
+
+
+def test_the_likeness_chart_of_a_race_is_the_winner_s_line(tmp_path):
+    run = R.load(_job(tmp_path, maps=False, dataset=False, racer="tiny"))
+    plt = R._mpl()
+    fig, ax = plt.subplots()
+    R.likeness_chart(ax, run)
+    lines = {line.get_label(): list(line.get_ydata()) for line in ax.get_lines()}
+    plt.close(fig)
+    assert lines["Combined"] == [28.0, 32.0, 36.0, 40.0, 35.0]  # not the other configuration's 22 in between
