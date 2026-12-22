@@ -278,12 +278,17 @@ def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | Non
             bs = None
     total = (len(bodies) if bs else 0) + (len(faces) if fs else 0)
     done = 0
+    unreadable = (OSError, SyntaxError, ValueError)  # what Pillow raises on a broken picture: it alone goes unscored
     if bs is not None:
         embs = {}
         for p in bodies:  # each body window once; the baseline's are the strangers too
             done += 1
             say(f"Body windows: {p.run}: {p.rel}", done / total)
-            win = bs.window(p.path)
+            try:
+                win = bs.window(p.path)
+            except unreadable as e:
+                log.warning("No body score for %s: %s cannot be read (%s)", p.run, p.rel, e)
+                win = None
             p.cover = None if win is None else round(float(win[1]), 3)
             if win is not None and win[1] >= WINDOW_MIN_SCORE_COVER:
                 embs[p.path] = bs.embed(win[0])
@@ -298,7 +303,11 @@ def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | Non
     for p in faces if fs is not None else []:
         done += 1
         say(f"Faces: {p.run}: {p.rel}", done / total)
-        sc = fs.score(p.path, gold=True, qc=True)  # with the probes' subject check
+        try:
+            sc = fs.score(p.path, gold=True, qc=True)  # with the probes' subject check
+        except unreadable as e:
+            log.warning("No face score for %s: %s cannot be read (%s)", p.run, p.rel, e)
+            continue
         p.face, p.gold, p.faces = sc.percent, sc.gold_percent, sc.faces
     return {"pictures": [asdict(p) for p in pics], "refs": refs, "runs": names,
             "baseline": bool(baseline), "steps_from": step_pattern or "file names"}
