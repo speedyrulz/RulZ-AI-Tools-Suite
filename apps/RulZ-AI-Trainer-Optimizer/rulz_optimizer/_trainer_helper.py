@@ -392,6 +392,11 @@ def history_runs(argv):
         votes_mod = None
     try:
         folder = history.history_dir()
+        missing_root = getattr(history, "missing_root", None)  # a moved history folder whose drive is not connected
+        missing = missing_root() if callable(missing_root) else None
+        if missing:
+            return _emit({"ok": False, "message": f"The trainer's run history folder was not found: {missing} "
+                                                  "(is its drive connected?)."})
         records = history.list_runs(folder)
     except Exception as e:  # noqa: BLE001
         return _emit({"ok": False, "message": f"Could not read your runs: {type(e).__name__}: {e}"})

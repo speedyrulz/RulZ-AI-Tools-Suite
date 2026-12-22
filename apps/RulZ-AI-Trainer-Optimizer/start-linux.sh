@@ -13,7 +13,16 @@ if ! command -v "$PYTHON" >/dev/null 2>&1; then
     exit 1
 fi
 
-if [ ! -x "$VENV/bin/python" ]; then
+# NiceGUI 4 needs Python 3.11 or newer.
+new_enough() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; }
+
+if ! { [ -x "$VENV/bin/python" ] && new_enough "$VENV/bin/python"; }; then
+    if ! new_enough "$PYTHON"; then
+        echo "Python 3.11 or newer is needed; $PYTHON is $("$PYTHON" -V 2>&1)."
+        echo "Install a newer one (for example python3.12 and python3.12-venv) and start with:  PYTHON=python3.12 ./start-linux.sh"
+        exit 1
+    fi
+    rm -rf "$VENV"  # nothing yet, or one made with an older Python
     echo "Creating virtual environment in $VENV ..."
     if ! "$PYTHON" -m venv "$VENV"; then
         echo
@@ -24,10 +33,14 @@ if [ ! -x "$VENV/bin/python" ]; then
     fi
 fi
 
-if ! "$VENV/bin/python" -c "import nicegui, yaml, PIL" >/dev/null 2>&1; then
+if ! "$VENV/bin/python" -m rulz_optimizer.depcheck >/dev/null 2>&1; then
     echo "Installing dependencies ..."
-    "$VENV/bin/python" -m pip install --upgrade pip >/dev/null
-    "$VENV/bin/python" -m pip install -r requirements.txt
+    "$VENV/bin/python" -m pip install --upgrade pip >/dev/null || true
+    if ! "$VENV/bin/python" -m pip install -r requirements.txt; then
+        # offline with older libraries: they may still work
+        "$VENV/bin/python" -c "import nicegui, yaml, PIL" >/dev/null 2>&1 || exit 1
+        echo "The dependencies could not be updated; starting with the installed ones."
+    fi
 fi
 
 exec "$VENV/bin/python" -m rulz_optimizer "$@"
