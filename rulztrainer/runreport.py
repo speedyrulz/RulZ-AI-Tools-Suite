@@ -1360,25 +1360,31 @@ def pdf(run: Run, path: Path) -> Path:
             loss_chart(page.axes(x + 0.5, y, w - 0.55, h - 0.4), run)
             cols = [("step", 0.0), ("face", 0.75), ("body", 1.45), ("score", 2.15), ("smoothed", 2.9), ("best so far", 3.8),
                     ("copy", 4.75), ("no body", 5.25), ("clarity f", 5.75), ("clarity b", 6.4)]
-            rows_n = len(run.probes)
-            x, y, w, h = page.card(0.5, 4.0, W - 1.0, 0.85 + 0.21 * rows_n, "Every probe")
-            for label, dx in cols:
-                page.text(x + dx, y, label, size=7.5, color=MUTED, weight="bold")
-            for i, r in enumerate(run.probes[:30]):
-                yy = y + 0.25 + i * 0.21
-                face = r.get("gold_norm") if r.get("gold_select") else r.get("face_norm", r.get("face"))
-                best_row = is_best(run, probe_racer(run, r), r.get("step"))
-                if best_row:
-                    page.box(x - 0.06, yy - 0.035, w + 0.12, 0.2, color="#fbf3dc", edge="none", radius=0.02)
-                vals = [str(r.get("step")), _num(face), _num(r.get("body_norm", r.get("body"))), _num(r.get("combined")),
-                        _num(r.get("combined_ema")), f"{_num(r.get('best'))} @ {r.get('best_step')}",
-                        "" if r.get("copy") is None else f"{r['copy']:.2f}",
-                        f"{r.get('body_missing')}/{r.get('body_probes')}" if r.get("body_probes") else "",
-                        "-" if r.get("face_clarity") is None else _num(r["face_clarity"]),
-                        "-" if r.get("body_clarity") is None else _num(r["body_clarity"])]
-                for (label, dx), v in zip(cols, vals):
-                    page.text(x + dx, yy, v, size=7.8, weight="bold" if best_row else "normal")
-            done(out, page)
+            top, rest, title = 4.0, run.probes, "Every probe"
+            while True:
+                fit = int((A4[1] - 0.8 - top - 0.85) / 0.21)  # the rows between the heading and the footer
+                chunk, rest = rest[:fit], rest[fit:]
+                x, y, w, h = page.card(0.5, top, W - 1.0, 0.85 + 0.21 * len(chunk), title)
+                for label, dx in cols:
+                    page.text(x + dx, y, label, size=7.5, color=MUTED, weight="bold")
+                for i, r in enumerate(chunk):
+                    yy = y + 0.25 + i * 0.21
+                    face = r.get("gold_norm") if r.get("gold_select") else r.get("face_norm", r.get("face"))
+                    best_row = is_best(run, probe_racer(run, r), r.get("step"))
+                    if best_row:
+                        page.box(x - 0.06, yy - 0.035, w + 0.12, 0.2, color="#fbf3dc", edge="none", radius=0.02)
+                    vals = [str(r.get("step")), _num(face), _num(r.get("body_norm", r.get("body"))), _num(r.get("combined")),
+                            _num(r.get("combined_ema")), f"{_num(r.get('best'))} @ {r.get('best_step')}",
+                            "" if r.get("copy") is None else f"{r['copy']:.2f}",
+                            f"{r.get('body_missing')}/{r.get('body_probes')}" if r.get("body_probes") else "",
+                            "-" if r.get("face_clarity") is None else _num(r["face_clarity"]),
+                            "-" if r.get("body_clarity") is None else _num(r["body_clarity"])]
+                    for (label, dx), v in zip(cols, vals):
+                        page.text(x + dx, yy, v, size=7.8, weight="bold" if best_row else "normal")
+                done(out, page)
+                if not rest:
+                    break
+                page, top, title = new("Scores, continued"), 0.9, "Every probe (continued)"
 
             if has_clarity(run):  # Clarity (clarity.py): sharpness of the probe pictures, logged only
                 rows_c = clarity_rows(run)
