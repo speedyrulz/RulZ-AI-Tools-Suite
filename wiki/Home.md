@@ -5,13 +5,14 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.53.1**, a fix for the **Maintenance** check. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
+**Latest version: 1.54.0**, which adds [RulZ File Manager](File-Manager) in a new **Files** category. 1.53.1 fixed the **Maintenance** check. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
 put them back on this PC or another one.
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
 <details>
 <summary>What changed in recent launcher versions</summary>
 
+- **1.54.0**: adds [RulZ File Manager](File-Manager), a file manager in a new **Files** category.
 - **1.53.0**: [Workflows (preview)](Workflows), behind a setting: one workflow collects pictures, prepares and captions
   them, trains a LoRA and tests it, on this PC. Not yet tried with real models.
 - **1.52.0**: the Image Crawler, Image Preparer, Training Captioner and RulZ AI Trainer can each do their workflow step
@@ -149,6 +150,7 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [RulZ Model Merger](Model-Merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids |
 | [RulZ Workflow to Bucket Helper](Workflow-to-Bucket) | ComfyUI | Turns a ComfyUI workflow into a Hugging Face bucket with its models, custom nodes and install script, for a cloud GPU pod |
 | [RulZ Render](RulZ-Render) | ComfyUI | Renders pictures and video clips with your own models and LoRAs, without building workflows |
+| [RulZ File Manager](File-Manager) | Files | Browses, searches, copies, moves and tidies the files on your PC, with Explorer's layout in the RulZ look |
 
 ### Phone apps
 

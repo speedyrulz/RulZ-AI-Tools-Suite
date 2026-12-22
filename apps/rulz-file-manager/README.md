@@ -25,7 +25,8 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
   press Ctrl+L) to type a path.
 - **Details and Icons views.** Details has the columns Name, Date modified, Type and Size; click a column's head to sort
   by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails.
-- **Search in folder.** Type in the search box to find files and folders in the folder you are in.
+- **Search in folder.** Type in the search box to find files and folders by name, in the folder you are in and all its
+  subfolders. `*` and `?` work as wildcards.
 - **File actions:** New folder, Cut, Copy, Paste, Rename and Delete in the toolbar and in the right-click menu.
 - **Works with File Explorer.** Copy and paste use the Windows clipboard, so you can copy in one and paste in the other.
 - **Dark and light theme.** Switch with the theme button in the rail at the left.
@@ -56,8 +57,11 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 
 - **Delete goes to the Recycle Bin**, so you can bring it back. If Windows cannot recycle something (a network drive or a
   USB stick, for example), the file stays where it is and you are told. Nothing here deletes a file for good.
-- **Nothing is replaced without a question.** If a file with the same name is already there, you choose: replace it
-  or keep both (the new one gets a name like "Name (2)").
+- **Too big for the Recycle Bin? Then it stays.** Windows can delete a file for good, without a word, when it is larger than
+  the drive's Recycle Bin. RulZ File Manager checks the drive's limit first, and says so instead of deleting. To delete such
+  a file, use File Explorer, or raise the limit in the Recycle Bin's properties.
+- **Nothing is replaced without a question.** If a file with the same name is already there, you choose: keep both (the new
+  one gets a name like "Name (2)"), replace it, or skip it.
 - **A replaced file can be brought back.** The new file is copied completely first, then the old one goes to the Recycle
   Bin, and only then does the new one take its name. If the old one cannot be recycled, the old one stays and the new
   copy is removed.
@@ -65,7 +69,7 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 - **Moving to another drive copies first.** The copy is checked (same size, and the original has not changed in the
   meantime) before the original is removed. Folders are removed only when they are empty.
 - **Shortcuts to folders (links and junctions) are never followed** when copying, moving or searching, so a copy cannot
-  wander into places you did not choose. A copy leaves them out and tells you.
+  wander into places you did not choose. A copy leaves them out and tells you. Links cannot be deleted in this version.
 - **A folder cannot be put inside itself.** Drive roots (such as `C:\`) cannot be renamed, moved or deleted.
 - **Cancel** stops between files, or inside a big file. A half-finished copy is removed; the files that were finished
   stay.

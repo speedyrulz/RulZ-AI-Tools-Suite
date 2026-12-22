@@ -185,6 +185,7 @@ At startup (if the update check is on) the launcher checks its own latest GitHub
 
 | Version | What changed |
 | --- | --- |
+| 1.54.0 | Adds [RulZ File Manager](File-Manager) to the catalog, in a new **Files** category. |
 | 1.53.1 | Fix: the **Maintenance** check could, rarely, say that an app's Python was still running after it had ended it, and so not offer **Repair**. Windows gives the number of an ended process to a new one, and the launcher then took programs that had nothing to do with the app for part of it. It now also compares when they started. |
 | 1.53.0 | **[Workflows (preview)](Workflows)**: turn on **Workflows (preview)** in Settings for a **Workflows** button that opens the new Workflows window. Set up one workflow that collects pictures, prepares and captions them, trains a LoRA and tests it; approve it, follow it, look at the pictures and captions where it waits for you, and see the result. It runs on this PC only for now, and has not yet been tried with real models. While a workflow works, the PC does not go to sleep by itself (a setting, on by default), and Clean up, the restore of settings and an app's Stop button leave the apps it uses alone. |
 | 1.52.2 | Fix: if Windows could not answer which processes the **Maintenance** check's Python had started, the launcher took that as "none" and could say the Python was ended when it was not. It now treats that as unknown, as it already did when the answer was too slow. |

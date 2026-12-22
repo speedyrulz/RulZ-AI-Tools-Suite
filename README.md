@@ -293,6 +293,7 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ Model Merger](apps/rulz-model-merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger) |
 | [RulZ Render](apps/rulz-studio) | ComfyUI | Renders pictures and clips on your ComfyUI servers from recipes, edits pictures, tests LoRAs in grids and helps write prompts | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulZ-Render) |
 | [RulZ Workflow to Bucket Helper](apps/RulZ-Workflow-to-Bucket-Helper) | ComfyUI | Packs a ComfyUI workflow, its models and its custom nodes into a Hugging Face bucket you download onto a cloud GPU pod | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflow-to-Bucket) |
+| [RulZ File Manager](apps/rulz-file-manager) | Files | Browses, searches, copies, moves and tidies the files on your PC, with Explorer's layout in the RulZ look | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/File-Manager) |
 
 Four phone apps go with them. They are not installed by the launcher: press **Coding Agent for Android**,
 **Writer for Android**, **Render for Android** or **ComfyUI Remote for Android** on its home page and scan the QR
@@ -325,7 +326,7 @@ npm run build:win    # installer in dist/
 Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
 `trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
 `image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
-`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`, `coding-agent-android-v`, `writer-android-v`,
+`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `file-manager-v`, `workflow-to-bucket-v`, `quantization-optimizer-v`, `coding-agent-android-v`, `writer-android-v`,
 `studio-android-v` or `comfyui-android-remote-v`, then the version. The
 launcher itself uses plain `v<version>` tags.
 

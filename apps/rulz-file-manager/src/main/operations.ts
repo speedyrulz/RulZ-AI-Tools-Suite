@@ -44,8 +44,8 @@ const MAX_NAMES = 10_000
 
 const isFile = (st: Stats): boolean => st.isFile() && !st.isSymbolicLink()
 const isFolder = (st: Stats): boolean => st.isDirectory() && !st.isSymbolicLink()
-/** Size and modified time as they were: nobody wrote to the file in between. */
-const unchanged = (now: Stats, before: Stats): boolean => isFile(now) && now.size === before.size && now.mtimeNs === before.mtimeNs
+/** The same file, with size and modified time as they were: nobody wrote to it or put another in its place. */
+const unchanged = (now: Stats, before: Stats): boolean => isFile(now) && now.ino === before.ino && now.size === before.size && now.mtimeNs === before.mtimeNs
 
 /** The error codes that a program causes which has the file open for a moment (a virus scanner, a search). */
 const PASSING = ['EBUSY', 'EPERM', 'EACCES']

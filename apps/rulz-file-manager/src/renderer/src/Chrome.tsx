@@ -142,27 +142,10 @@ function SearchBox(props: { s: FMState; store: FileManagerStore }): React.JSX.El
   )
 }
 
-function AddressBar(props: { s: FMState; store: FileManagerStore }): React.JSX.Element {
+/** The address as text. It starts with the folder's path, all of it selected, so that typing replaces it at once. */
+function AddressField(props: { s: FMState; store: FileManagerStore }): React.JSX.Element {
   const { s, store } = props
-  const input = useRef<HTMLInputElement>(null)
-  const strip = useRef<HTMLDivElement>(null)
-  const [text, setText] = useState('')
-  const crumbs = s.folder ? breadcrumbs(s.folder) : []
-
-  useEffect(() => {
-    if (s.addressEditing) {
-      setText(s.folder ?? '')
-      requestAnimationFrame(() => {
-        input.current?.focus()
-        input.current?.select()
-      })
-    }
-  }, [s.addressEditing, s.folder])
-
-  useEffect(() => {
-    const el = strip.current
-    if (el) el.scrollLeft = el.scrollWidth
-  }, [s.folder, s.addressEditing])
+  const [text, setText] = useState(s.folder ?? '')
 
   const go = (): void => {
     const target = text.trim()
@@ -171,33 +154,45 @@ function AddressBar(props: { s: FMState; store: FileManagerStore }): React.JSX.E
     else store.requestFocus('list')
   }
 
-  if (s.addressEditing) {
-    return (
-      <div className="fm-address is-editing">
-        <input
-          ref={input}
-          id="fm-address-input"
-          className="fm-address__input"
-          value={text}
-          spellCheck={false}
-          aria-label="Address"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              go()
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              e.stopPropagation()
-              store.setAddressEditing(false)
-              store.requestFocus('list')
-            }
-          }}
-          onBlur={() => store.setAddressEditing(false)}
-        />
-      </div>
-    )
-  }
+  return (
+    <div className="fm-address is-editing">
+      <input
+        autoFocus
+        onFocus={(e) => e.target.select()}
+        id="fm-address-input"
+        className="fm-address__input"
+        value={text}
+        spellCheck={false}
+        aria-label="Address"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            go()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            store.setAddressEditing(false)
+            store.requestFocus('list')
+          }
+        }}
+        onBlur={() => store.setAddressEditing(false)}
+      />
+    </div>
+  )
+}
+
+function AddressBar(props: { s: FMState; store: FileManagerStore }): React.JSX.Element {
+  const { s, store } = props
+  const strip = useRef<HTMLDivElement>(null)
+  const crumbs = s.folder ? breadcrumbs(s.folder) : []
+
+  useEffect(() => {
+    const el = strip.current
+    if (el) el.scrollLeft = el.scrollWidth
+  }, [s.folder, s.addressEditing])
+
+  if (s.addressEditing) return <AddressField s={s} store={store} />
   return (
     <nav className="fm-address" aria-label="Address" onMouseDown={(e) => { if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('fm-address__strip') || (e.target as HTMLElement).classList.contains('fm-address__fill')) { e.preventDefault(); store.setAddressEditing(true) } }}>
       <div className="fm-address__strip" ref={strip}>

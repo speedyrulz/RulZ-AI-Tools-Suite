@@ -1,0 +1,53 @@
+# RulZ File Manager
+
+A file manager for Windows 11. It looks and works like File Explorer, in the RulZ look, and it is the base for a file
+manager that later gets functions for the other RulZ apps.
+
+It does not replace File Explorer on your PC: Windows still opens folders with File Explorer unless you change that
+yourself.
+
+## Recent versions
+
+- **0.1.0**: the first version. A sidebar with your folders and drives, back, forward, up and an address bar you can type
+  into, Details and Icons views with sorting, picture thumbnails, and a search in a folder and its subfolders. You can open,
+  copy, cut, paste, rename, make folders and delete to the Recycle Bin. Copy and paste work with File Explorer
+  (`RulZ-File-Manager-Setup-0.1.0.exe`).
+
+## Install
+
+1. Open the launcher, pick **RulZ File Manager** under **Files** and press **Install**. Updates come the same way.
+2. Or download `RulZ-File-Manager-Setup-<version>.exe` from the
+   [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) (tag `file-manager-v<version>`) and run
+   it. You can choose the folder, and it can be removed from Windows Settings.
+
+It needs Windows 11. It needs no Python, Git or graphics card.
+
+## What it does
+
+- **Sidebar:** Home, Desktop, Downloads, Documents, Pictures, Music and Videos, and **This PC** with your drives and how
+  much space each has left.
+- **Address bar:** a button for each folder in the path. Click beside the buttons, or press Ctrl+L, to type a path.
+- **Details and Icons:** Details has the columns Name, Date modified, Type and Size, and a click on a column's head sorts
+  by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails.
+- **Search in folder:** type in the search box to find files and folders by name, here and in all subfolders.
+- **File actions:** New folder, Cut, Copy, Paste, Rename and Delete, in the toolbar and in the right-click menu.
+- **File Explorer works with it:** copy and paste use the Windows clipboard, so you can copy in one program and paste in
+  the other.
+- **Dark and light theme.**
+
+The keys, and how the app protects your files, are on [Keys and file safety](File-Manager-Keys-and-File-Safety).
+
+## What it cannot do yet
+
+- It does not replace File Explorer as the program Windows uses to open folders.
+- No drag and drop, no tabs, no preview pane.
+- No permanent delete and no undo.
+- No zip files.
+- No functions for the other RulZ apps yet.
+
+## Run it from source
+
+The source is in [apps/rulz-file-manager](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/rulz-file-manager).
+It needs Node.js 22 or newer: run `install.bat` once, then `run.bat`. The
+[README](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/blob/main/apps/rulz-file-manager/README.md#readme) has the
+rest.

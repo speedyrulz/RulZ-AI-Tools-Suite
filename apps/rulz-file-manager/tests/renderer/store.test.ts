@@ -304,6 +304,39 @@ describe('delete and paste', () => {
     await done
   })
 
+  it('after a cancelled delete the search looks again instead of dropping files that are still there', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('one')
+    f.store.submitSearch()
+    const id = f.store.getState().search?.id as string
+    f.emitSearch({ id, entries: [ent('C:\\a\\sub\\one.txt')], finished: true, limited: false, skippedFolders: 0 })
+    f.store.clickItem('C:\\a\\sub\\one.txt', { ctrl: false, shift: false })
+    f.fn.recycle?.mockResolvedValueOnce({ ok: true, value: { created: [], problems: [], cancelled: true } })
+    const done = f.store.remove()
+    f.store.answerDialog('delete')
+    await done
+    expect(f.fn.searchStart).toHaveBeenCalledTimes(2)
+  })
+
+  it('a skipped item stays in the search results', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('x')
+    f.store.submitSearch()
+    const id = f.store.getState().search?.id as string
+    f.emitSearch({ id, entries: [ent('C:\\a\\sub\\x.txt'), ent('C:\\a\\sub\\xx.txt')], finished: true, limited: false, skippedFolders: 0 })
+    f.fn.pasteCheck?.mockResolvedValueOnce({
+      ok: true,
+      value: { mode: 'move', sources: ['C:\\a\\sub\\x.txt', 'C:\\a\\sub\\xx.txt'], target: 'C:\\a', conflicts: [{ name: 'x.txt', isFolder: false }] }
+    })
+    const done = f.store.paste()
+    await vi.waitFor(() => expect(f.store.getState().dialog).not.toBeNull())
+    f.store.answerDialog('skip')
+    await done
+    expect(f.store.getState().search?.entries.map((e) => e.name)).toEqual(['x.txt'])
+  })
+
   it('cut paths look faded until the paste', async () => {
     const f = fixture()
     await boot(f)

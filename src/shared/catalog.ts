@@ -14,7 +14,8 @@ export const CATEGORIES: { name: string; blurb: string }[] = [
   { name: 'Images', blurb: 'Collect, sort, compare and lay out pictures' },
   { name: 'Video', blurb: 'Cut and repair clips' },
   { name: 'LLM', blurb: 'Run local language models and build apps with them' },
-  { name: 'ComfyUI', blurb: 'Start and manage your ComfyUI servers' }
+  { name: 'ComfyUI', blurb: 'Start and manage your ComfyUI servers' },
+  { name: 'Files', blurb: 'Browse and tidy the files on your PC' }
 ]
 
 export const CATALOG: CatalogApp[] = [
@@ -982,6 +983,42 @@ export const CATALOG: CatalogApp[] = [
     ],
     highlights: ['Models and custom nodes found', 'Hugging Face sources per model', 'Dry-run plan first', 'Pod install script'],
     keywords: ['bucket', 'hugging face', 'huggingface', 'workflow', 'runpod', 'pod', 'cloud', 'custom nodes', 'comfy']
+  },
+  {
+    id: 'file-manager',
+    name: 'RulZ File Manager',
+    tagline: 'Browse, search, copy, move and tidy the files on your PC',
+    description:
+      'A file manager for Windows 11 with the layout of File Explorer in the RulZ look: a sidebar with your folders ' +
+      'and drives, back, forward and up, an address bar you can type into, and Details and Icons views with sorting. ' +
+      'It opens, copies, cuts, pastes, renames, makes new folders and deletes to the Recycle Bin, shows picture ' +
+      'thumbnails and searches a folder with its subfolders. Copy and paste work with File Explorer through the Windows ' +
+      'clipboard. It never replaces or deletes a file without asking, and a replaced file goes to the Recycle Bin. ' +
+      'This first version is a base to grow from: it does not replace File Explorer as the default on your PC, and ' +
+      'it has no drag and drop, tabs or permanent delete yet.',
+    category: 'Files',
+    repo: SUITE_REPO,
+    path: 'apps/rulz-file-manager',
+    tagPrefix: 'file-manager-v',
+    branch: 'main',
+    install: {
+      kind: 'installer',
+      asset: '^RulZ-File-Manager-Setup-[\\d.]+\\.exe$',
+      uninstallName: 'RulZ File Manager',
+      shortcutName: 'RulZ File Manager'
+    },
+    launch: { target: 'RulZ File Manager.exe' },
+    requirements: [],
+    folderName: 'RulZ File Manager',
+    notes: [
+      'Runs on Windows 11. It does not change or replace File Explorer: Windows still opens folders with it unless you change that yourself.',
+      'Delete moves files to the Recycle Bin. Where Windows cannot recycle (a network drive, a USB stick, a file larger than the Recycle Bin), the file stays and you are told.',
+      'Replacing a file sends the old one to the Recycle Bin first. Folders are never merged or replaced: both are kept.',
+      'Not in this version: drag and drop, tabs, a preview pane, permanent delete, undo and zip files.',
+      'Installs with its own setup program (silently), and can be removed from Windows Settings too.'
+    ],
+    highlights: ['Explorer layout, RulZ look', 'Details and Icons views', 'Picture thumbnails', 'Search in a folder'],
+    keywords: ['files', 'file manager', 'explorer', 'folders', 'browse', 'copy', 'move', 'rename', 'search', 'thumbnails']
   }
 ]
 

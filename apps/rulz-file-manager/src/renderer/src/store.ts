@@ -570,7 +570,9 @@ export class FileManagerStore {
       choice = picked
     }
     const result = await this.api.paste(check, choice)
-    const moved = check.mode === 'move' ? check.sources : []
+    // what was skipped is still where it was
+    const skipped = new Set(choice === 'skip' ? check.conflicts.map((c) => c.name.toLowerCase()) : [])
+    const moved = check.mode === 'move' ? check.sources.filter((p) => !skipped.has(baseName(p).toLowerCase())) : []
     await this.finish(result, { gone: moved, select: true, clearCut: check.mode === 'move' })
   }
 
@@ -622,7 +624,11 @@ export class FileManagerStore {
     const v = result.value
     const failed = new Set(v.problems.map((p) => p.path.toLowerCase()))
     const goneNow = o.gone.filter((p) => !failed.has(p.toLowerCase()))
-    if (this.state.search) this.removeFromSearch(goneNow)
+    if (this.state.search) {
+      // after Cancel it is not known which ones are gone, so the search looks again
+      if (v.cancelled && o.gone.length > 0) this.startSearch()
+      else this.removeFromSearch(goneNow)
+    }
     if (o.clearCut && !v.cancelled) this.set({ cut: new Set() })
     await this.refresh(o.select && v.created.length > 0 ? { select: v.created } : {})
     void this.refreshDrives()
@@ -646,7 +652,7 @@ export class FileManagerStore {
     const shown = problems.slice(0, 100)
     await this.ask({
       title: problems.length === 1 ? 'One thing did not work' : `${problems.length.toLocaleString()} things did not work`,
-      paragraphs: ['Everything else went through. These stayed as they were:'],
+      paragraphs: ['What happened to each of these is under its name:'],
       list: shown.map((p) => ({ primary: p.path, secondary: p.reason })),
       more: problems.length > shown.length ? `and ${(problems.length - shown.length).toLocaleString()} more` : undefined,
       buttons: [{ id: 'ok', label: 'OK', kind: 'primary', autofocus: true }],

@@ -192,8 +192,21 @@ async function askToClose(me: OpenWindow, queue: OperationQueue): Promise<boolea
   if (response !== 1) return false
   queue.cancelAll()
   // the step that is running ends first: an old file that is in the Recycle Bin must get its replacement
-  await Promise.race([queue.idle(), new Promise((r) => setTimeout(r, 60_000))])
-  return true
+  const idle = queue.idle().then(() => true)
+  for (;;) {
+    if (await Promise.race([idle, new Promise<boolean>((r) => setTimeout(() => r(false), 60_000))])) return true
+    const again = await dialog.showMessageBox(me.win, {
+      type: 'warning',
+      title: NAME,
+      message: 'The last step is still not finished.',
+      detail: 'A drive may be slow or gone. If you close now, a file can be left with a temporary name that starts with "~rulz-".',
+      buttons: ['Keep waiting', 'Close anyway'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+    if (again.response === 1) return true
+  }
 }
 
 // ---- start ---------------------------------------------------------------------------------------------------------------
