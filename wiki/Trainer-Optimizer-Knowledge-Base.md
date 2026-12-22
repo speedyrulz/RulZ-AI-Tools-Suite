@@ -49,8 +49,9 @@ How much each model's recommendations rest on, from **Strong** (many reports and
 <details>
 <summary>More details</summary>
 
-The knowledge files were last updated between 2026-11-16 and 2026-12-05 (Anima is the newest). This is how much they
-stand on:
+The knowledge files were last updated on 2026-12-19 (0.35.0), when every model was checked against the training
+community's Discord logs (AI Toolkit, OneTrainer and banodoco, to December 2026) for character LoRAs and full
+fine-tunes. This is how much they stand on:
 
 | Model | Evidence |
 | --- | --- |
@@ -60,15 +61,16 @@ stand on:
 | **MiniMax-H3-Image** | **Thin.** A new model with a few single-user runs and our own measurements. Expect to change things. |
 | **MOSS-Image** | **Moderate.** Many reports, but two public recipes disagree on optimizer and timesteps, so the file starts on the safer one and documents the other. |
 | **Ideogram 4** | **Moderate.** Many reports about captions (it was trained on structured JSON captions), but no character recipe newer than June. The starting numbers are partly borrowed. |
-| **FLUX.2 Klein 9B** | **Moderate.** A handful of reports. The best-supported start is a low learning rate, which differs from the trainer's default, so the file starts in between. |
+| **Ideogram 4.6** | **Thin.** New in 0.35.0. Rank 128, plain AdamW at 1e-5 and 1024 px, after the community's best real-person runs (two near-perfect at 5000-6500 steps) and Ideogram's own recipe; AdamW8bit at 1e-4 burnt a character quickly. Few runs, none measured here. |
+| **FLUX.2 Klein 9B** | **Moderate.** A handful of reports. The best-supported start is a low learning rate, which differs from the trainer's default, so the file starts in between. LoRA against a community LoKr 4 recipe is disputed, with a race row. |
 | **FLUX.2 Klein 4B** | **None.** New in the trainer, never measured. The file borrows the 9B's recipe with 4B's sampling defaults, and most settings are marked as guesses (a few as documented or reported). One report says a 4B fine-tune lost its editing ability after about 20 epochs. |
-| **Z-Image** | **None** in RulZ AI Trainer. New in the trainer, never measured. The base and turbo recipes follow Fizgig's and ai-toolkit's published settings, and most settings are marked as guesses (a few as documented or reported). |
+| **Z-Image** | **None** in RulZ AI Trainer. New in the trainer, never measured. The base and turbo recipes follow Fizgig's and ai-toolkit's published settings, and most settings are marked as guesses (a few as documented or reported). Since 0.35.0 Base trains at 2e-4, because many community trainers found 1e-4 never locked a face on Base. |
 | **FLUX.3 Klein** | **Poor.** Several people got no likeness or a poor one on it where other models worked on the same photos. The file gives the vendor's recipe with one optimizer change. None of it is a verified character recipe. Pick another model if you can. |
 | **FIBO 2** | **Thin.** A vendor recipe for objects, one object test and a few likeness reports. Many numbers are reasoned defaults. |
 | **P-H3-Image** | **None.** No proven recipe for a person. Everything is borrowed from the MiniMax-H3 family and marked as a guess. |
 | **PAN 2** | **None from the community.** The only evidence is our own first run. |
 | **Anima** | **None.** New in the trainer, never run on real weights. The settings come from Fizgig's Anima presets and the model card; most are marked as guesses, a few as documented or reported. Train on Base; previews render on Anima Turbo. The licence is non-commercial. The community 2.9B model is a variant. |
-| **LTX-2.3** and **LTX-2.5** | **None.** Never run on the real models. The recipe is an untested starting point from Lightricks' documentation and trainer example; each setting is marked as documented or as a guess. |
+| **LTX-2.3** and **LTX-2.5** | **None** here. Never run on the real models. Since 0.35.0, community likeness reports set LTX-2.3's steps (1000-3000). The recipe is an untested starting point from Lightricks' documentation and trainer example; each setting is marked as documented or as a guess. |
 | **Wan 2.2 TI2V-5B** | **None.** Never run on the real model. An untested starting point from published defaults and ai-toolkit. |
 | **Wan 2.2 T2V-A14B** and **I2V-A14B** | **None.** Never run on the real models. An untested starting point from Wan-AI, ai-toolkit and Lightning defaults, with both experts trained and LoRA Isolation off. |
 | **SDXL** | **Old advice only.** Three public guides, and the trainer's SDXL support has never run on real weights. |

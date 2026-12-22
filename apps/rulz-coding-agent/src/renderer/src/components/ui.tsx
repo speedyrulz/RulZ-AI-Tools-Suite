@@ -168,8 +168,15 @@ export function Dialog({
   /** Don't close when something else on the page takes focus (e.g. a field that autofocuses after startup). */
   keepOnFocusOutside?: boolean
 }) {
+  const change = (o: boolean): void => {
+    // Some boxes save when they lose focus. Esc removes the box while it still has focus, and React sends no onBlur
+    // for that, so take the focus away first: Esc then saves like the X and a click outside do.
+    const el = document.activeElement
+    if (!o && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) el.blur()
+    onOpenChange(o)
+  }
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={open} onOpenChange={change}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px]" />
         <DialogPrimitive.Content

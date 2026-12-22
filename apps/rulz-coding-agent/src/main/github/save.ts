@@ -644,9 +644,11 @@ export class GithubSaver {
       const r = await this.git(p, root, ['add', '--all', `--pathspec-from-file=${spec}`, '--pathspec-file-nul'], { workTree: true, timeoutMs: LONG_MS })
       if (r.code === 0) break
       // A folder with a .git of its own but no commit can't be staged at all: it is left out and named.
-      const empty = /'([^']+)' does not have a commit checked out/.exec(String(r.stderr))
-      if (!empty || tries > 200) throw new Error(`git couldn't read the project's files: ${firstLine(r)}`)
-      nested.push(empty[1].replace(/\/+$/, ''))
+      // (The whole line: the folder's name can have an apostrophe itself.)
+      const empty = /^error: '(.+)' does not have a commit checked out\r?$/m.exec(String(r.stderr))?.[1].replace(/\/+$/, '')
+      // Named again although it was left out: another try would only fail the same way.
+      if (!empty || nested.includes(empty) || tries > 200) throw new Error(`git couldn't read the project's files: ${firstLine(r)}`)
+      nested.push(empty)
     }
     const entries = splitZ((await this.gitOk(p, root, ['ls-files', '-s', '-z'])).stdout).map((line) => {
       const tab = line.indexOf('\t')
@@ -711,11 +713,28 @@ export class GithubSaver {
     const found = (await findLinks(t.root, this.deps.maxFolders ?? MAX_FOLDERS)).filter((l) => !leftOutBy(l, t.data.githubLeftOut ?? []))
     if (!found.length) return []
     // Asked both as a file and as a folder (a link to a folder is a folder to the .gitignore rules that end in /).
-    const asked = found.flatMap((l) => [l, `${l}/`])
-    const r = await this.git(p, t.root, ['check-ignore', '--no-index', '-z', '--stdin'], { workTree: true, input: asked.join('\0') + '\0' })
-    if (r.code !== 0 && r.code !== 1) throw new Error(`git couldn't check the project's links: ${firstLine(r)}`)
-    const ignored = new Set(splitZ(r.stdout).map((x) => x.replace(/\/+$/, '').toLowerCase()))
-    return found.filter((l) => !ignored.has(l.toLowerCase())).sort()
+    const ignored = new Set<string>()
+    const ask = async (paths: string[]): Promise<RunResult> => {
+      const r = await this.git(p, t.root, ['check-ignore', '--no-index', '-z', '--stdin'], { workTree: true, input: paths.join('\0') + '\0' })
+      if (r.code === 0) for (const x of splitZ(r.stdout)) ignored.add(x.replace(/\/+$/, '').toLowerCase())
+      return r
+    }
+    const failed = (r: RunResult): Error => new Error(`git couldn't check the project's links: ${firstLine(r)}`)
+    // git refuses to look at `link/` when it sees the link as a symbolic link (a junction it takes as a folder), and
+    // the refusal ends the whole question. To git such a link is a file, so only its plain name counts.
+    const beyond = (r: RunResult): boolean => /beyond a symbolic link/.test(String(r.stderr))
+    const plain = await ask(found)
+    if (plain.code !== 0 && plain.code !== 1) throw failed(plain)
+    const left = found.filter((l) => !ignored.has(l.toLowerCase()))
+    const asFolders = left.length ? await ask(left.map((l) => `${l}/`)) : null
+    if (asFolders && asFolders.code !== 0 && asFolders.code !== 1) {
+      if (!beyond(asFolders)) throw failed(asFolders)
+      for (const l of left) {
+        const r = await ask([`${l}/`])
+        if (r.code !== 0 && r.code !== 1 && !beyond(r)) throw failed(r)
+      }
+    }
+    return left.filter((l) => !ignored.has(l.toLowerCase())).sort()
   }
 
   /**

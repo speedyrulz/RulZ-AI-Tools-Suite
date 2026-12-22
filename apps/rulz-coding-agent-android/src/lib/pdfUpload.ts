@@ -10,6 +10,8 @@ export interface PdfSource {
   size: number
   type?: string
   slice: (start: number, end: number) => Promise<Uint8Array>
+  /** Lets go of the file (a shared one: the phone's hold on it) when it is dropped without an upload. */
+  release?: () => void
 }
 
 export interface PdfDeps {
@@ -17,7 +19,11 @@ export interface PdfDeps {
   chunk: (uploadId: string, index: number, base64: string) => Promise<void>
   end: (uploadId: string) => Promise<PdfAttachment>
   remove: (projectPath: string, id: string) => Promise<void>
+  /** The computer turned out to be too old for PDFs, so what was picked or waiting to go was dropped: say so. */
+  onOlder?: () => void
 }
+
+export const TOO_OLD_FOR_PDFS = 'RulZ Coding Agent on your computer is too old to take PDFs from this phone. Update it there.'
 
 export type ChipState = 'queued' | 'uploading' | 'ready' | 'error'
 
@@ -160,9 +166,12 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
       } catch (e) {
         if (!alive()) return
         if (isUnknownChannel(e)) {
-          // A computer older than this app: no PDFs from the phone. Hide the button for it.
-          set((s) => ({ older: true, chips: s.chips.filter((c) => c.key !== chip.key) }))
-          sources.delete(chip.key)
+          // A computer older than this app: no PDFs from the phone. Hide the button for it, drop every PDF that
+          // was still to go (each would be refused the same way) and say why, once.
+          set((s) => ({ older: true, chips: s.chips.filter((c) => c.state === 'ready') }))
+          for (const src of sources.values()) src.release?.()
+          sources.clear()
+          deps.onOlder?.()
           return
         }
         patch(chip.key, { state: 'error', error: uploadError(e).text })
@@ -204,7 +213,12 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
 
       add: (files) => {
         const scope = get().scope
-        if (!scope || get().older) return []
+        if (!scope) return []
+        if (get().older) {
+          // Found out meanwhile (e.g. while the file picker was open): not dropped without a word.
+          if (files.length) deps.onOlder?.()
+          return []
+        }
         // Failed ones count too: they may be tried again.
         const have = get().chips.length
         const { accepted, problems } = checkPicked(files, have)

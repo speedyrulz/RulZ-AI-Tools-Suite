@@ -66,6 +66,7 @@ function sync(): void {
 }
 
 useLink.subscribe((s, prev) => {
+  if (s.device !== prev.device) for (const w of watchers.watchers.values()) w.setDevice(s.device)
   if (s.currentId !== prev.currentId && prev.currentId && s.computers.some((c) => c.id === prev.currentId)) {
     const ws = useWorkspace.getState()
     const task = [...ws.tasks].reverse().find((t) => t.outcome === 'running')

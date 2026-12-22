@@ -106,12 +106,16 @@ function looksText(b: Buffer): boolean {
   return !b.subarray(0, 8192).includes(0)
 }
 
-/** Whether a change reported under a watched folder can change its index. */
-export function watchMatters(event: string, name: string): boolean {
+/**
+ * Whether a change reported under a watched folder can change its index. 'folder' = only when the name is a folder's:
+ * one that is added, moved, renamed or deleted is reported by its own name only, and "v1.2" looks like a file.
+ */
+export function watchMatters(event: string, name: string): boolean | 'folder' {
   const parts = name.split(/[\\/]/)
   if (parts.some((p) => p.startsWith('.') || RAG_SKIP_DIRS.has(p.toLowerCase()))) return false
-  // A folder that is added, moved, renamed or deleted is reported by its own name only.
-  return isRagFile(name) || (event === 'rename' && ragExtension(name) === '')
+  if (isRagFile(name)) return true
+  if (event !== 'rename') return false
+  return ragExtension(name) === '' || 'folder'
 }
 
 export class RagService {
@@ -387,15 +391,34 @@ export class RagService {
     await this.save()
   }
 
+  private reindexSoon(id: string): void {
+    if (this.disposed || !this.watchers.has(id)) return
+    clearTimeout(this.timers.get(id))
+    const t = setTimeout(() => this.reindex(id), WATCH_DELAY_MS)
+    t.unref?.()
+    this.timers.set(id, t)
+  }
+
+  /** Whether `name` under the folder is a folder, or was one with indexed files when it is not there any more. */
+  private async isFolder(rec: FolderRecord, name: string): Promise<boolean> {
+    try {
+      return (await fs.stat(join(rec.path, name))).isDirectory()
+    } catch {
+      // The index being built may have files of it that the saved one does not.
+      if (this.runningId === rec.id) return true
+      const index = (await this.load(rec.id))?.index
+      const under = `${name.split(sep).join('/')}/`
+      return !!index && [index.files, index.empty ?? {}].some((l) => Object.keys(l).some((f) => f.startsWith(under)))
+    }
+  }
+
   private startWatch(rec: FolderRecord): void {
     if (!this.deps.watch || this.watchers.has(rec.id)) return
     try {
       const w = watch(rec.path, { recursive: true }, (ev, name) => {
-        if (name && !watchMatters(ev, String(name))) return
-        clearTimeout(this.timers.get(rec.id))
-        const t = setTimeout(() => this.reindex(rec.id), WATCH_DELAY_MS)
-        t.unref?.()
-        this.timers.set(rec.id, t)
+        const matters = name ? watchMatters(ev, String(name)) : true
+        if (matters === true) this.reindexSoon(rec.id)
+        else if (matters) void this.isFolder(rec, String(name)).then((yes) => { if (yes) this.reindexSoon(rec.id) })
       })
       w.on('error', () => undefined)
       this.watchers.set(rec.id, w)

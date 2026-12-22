@@ -1,6 +1,6 @@
 import { App } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
 
 // Phone features, with plain-browser fallbacks so the app also runs in a desktop browser while developing.
@@ -59,6 +59,49 @@ export function onPairingLink(fn: (url: string) => void): void {
 export function onResume(fn: () => void): void {
   if (isNative) void App.addListener('resume', fn)
   else document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && fn())
+}
+
+/**
+ * Calls `fn` each time the app comes to the front or goes to the background. The app counts as open until then, so
+ * when it was left before anyone listened (right after starting: Android doesn't repeat that), `fn(false)` is called too.
+ */
+export function onActiveChange(fn: (isActive: boolean) => void): void {
+  if (!isNative) {
+    document.addEventListener('visibilitychange', () => fn(document.visibilityState === 'visible'))
+    return
+  }
+  let told = false
+  const listening = App.addListener('appStateChange', ({ isActive }) => {
+    told = true
+    fn(isActive)
+  })
+  void listening
+    .then(() => App.getState())
+    .then(
+      // Anything told meanwhile is newer than this answer.
+      (s) => { if (!told && !s.isActive) fn(false) },
+      () => undefined
+    )
+}
+
+/** From this version of Android's WebView the page reaches behind the status and gesture bars (as Capacitor's SystemBars decides it). */
+const WEBVIEW_BEHIND_BARS = 140
+
+/**
+ * The colour of the status bar's icons: to match the app's look where the page is behind them. An older WebView
+ * leaves a strip there in the phone's own colour, so there they follow the phone.
+ */
+export function systemBarsStyle(dark: boolean, userAgent: string): SystemBarsStyle {
+  const version = Number(/\bChrome\/(\d+)/.exec(userAgent)?.[1] ?? 0)
+  if (version < WEBVIEW_BEHIND_BARS) return SystemBarsStyle.Default
+  return dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light
+}
+
+/** Colours the icons of the status and gesture bars for the app's look. */
+export function setSystemBars(dark: boolean): void {
+  if (!isNative) return
+  const style = systemBarsStyle(dark, navigator.userAgent)
+  void SystemBars.setStyle({ style }).catch(() => undefined)
 }
 
 /** The Android back button. Return true when handled; otherwise the app goes to the background. */

@@ -5,7 +5,8 @@ import { chooseModel } from '@shared/modes'
 import type { AppSettings, ConnectionInfo, ModelActivity, Theme } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { chosenRentalGone } from '../lib/modeLogic'
-import { loadPref, savePref } from '../lib/native'
+import { loadPref, savePref, setSystemBars } from '../lib/native'
+import { link } from '../lib/remote'
 
 interface AppState {
   /** The computer's settings (shared with its own window). */
@@ -19,7 +20,10 @@ interface AppState {
   init: () => Promise<void>
   /** Reloads everything from the computer after (re)connecting. */
   resync: () => Promise<void>
-  updateSettings: (patch: Partial<AppSettings>) => Promise<void>
+  /** Reads the computer's settings again: they can change there, and nothing tells the phone. Quiet when it fails. */
+  refreshSettings: () => Promise<void>
+  /** Saves on the computer; a refusal is shown. Whether it was saved. */
+  updateSettings: (patch: Partial<AppSettings>) => Promise<boolean>
   setTheme: (theme: Theme) => Promise<void>
   reconnect: () => Promise<ConnectionInfo | null>
 }
@@ -37,6 +41,7 @@ export const useApp = create<AppState>((set) => ({
     applyTheme(theme)
     on('server:changed', (connection) => set({ connection }))
     on('model:activity', (activity) => set({ activity }))
+    on('project:changed', () => void useApp.getState().refreshSettings())
   },
 
   resync: async () => {
@@ -48,11 +53,24 @@ export const useApp = create<AppState>((set) => ({
     }
   },
 
+  refreshSettings: async () => {
+    const computer = link.target?.id
+    try {
+      const settings = await invoke('settings:get')
+      // Another computer was chosen meanwhile: these are not its settings.
+      if (link.target?.id === computer) set({ settings })
+    } catch {
+      // The last known ones stay; the next reconnect loads everything again.
+    }
+  },
+
   updateSettings: async (patch) => {
     try {
       set({ settings: await invoke('settings:update', patch) })
+      return true
     } catch (e) {
       toast.error(`Could not save settings: ${errorMessage(e)}`)
+      return false
     }
   },
 
@@ -84,10 +102,14 @@ export function isDarkTheme(theme: Theme): boolean {
 
 export function applyTheme(theme: Theme): void {
   document.documentElement.classList.toggle('dark', isDarkTheme(theme))
+  setSystemBars(isDarkTheme(theme))
 }
 
 media.addEventListener('change', () => {
-  if (useApp.getState().theme === 'system') applyTheme('system')
+  // With a fixed look too: an older WebView's status bar icons follow the phone (see systemBarsStyle). Once more a
+  // moment later, because Android puts the icons' old colour back while it changes over.
+  applyTheme(useApp.getState().theme)
+  setTimeout(() => applyTheme(useApp.getState().theme), 500)
 })
 
 /**

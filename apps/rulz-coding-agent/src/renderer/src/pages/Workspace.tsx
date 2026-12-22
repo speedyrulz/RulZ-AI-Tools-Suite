@@ -556,7 +556,10 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
         rows={Math.min(14, Math.max(3, text.split('\n').length))}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onClose()
+          if (e.key === 'Escape') {
+            e.preventDefault() // handled here: it must not also stop a running task
+            onClose()
+          }
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit()
         }}
         aria-label="Edit your request"

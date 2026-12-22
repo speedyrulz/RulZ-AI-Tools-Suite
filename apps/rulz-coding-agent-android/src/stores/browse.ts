@@ -10,7 +10,8 @@ export const useBrowse = createBrowseStore({
   list: (project, dir) => invoke('files:list', project, dir),
   read: (project, path) => invoke('files:read', project, path),
   isUnknown: isUnknownChannel,
-  isConnection: (e) => /connection|Not connected|took too long/i.test(errorMessage(e)),
+  // Without the quoted parts: the computer's own errors name the file ("src/connection.ts" doesn't exist.).
+  isConnection: (e) => /connection|Not connected|took too long/i.test(errorMessage(e).replace(/"[^"]*"/g, '')),
   message: errorMessage
 })
 

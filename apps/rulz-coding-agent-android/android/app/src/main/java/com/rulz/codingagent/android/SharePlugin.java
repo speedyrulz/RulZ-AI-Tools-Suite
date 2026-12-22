@@ -21,15 +21,20 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 
 /**
- * Share into the agent: a link or text, or PDFs, handed over by Android's share sheet (SEND / SEND_MULTIPLE).
+ * Share into the agent: a link or text (also a text file), or PDFs, handed over by Android's share sheet (SEND / SEND_MULTIPLE).
  * Keeps the shared item until the web part takes it, and reads a shared PDF in pieces (readChunk) so a big file
  * is never held whole in memory or sent through the bridge in one call. Only content: addresses are accepted.
  */
@@ -40,6 +45,8 @@ public class SharePlugin extends Plugin {
     private static final String HANDLED = "com.rulz.codingagent.android.SHARE_HANDLED";
     private static final int MAX_FILES = 50;
     private static final int MAX_TEXT = 100_000;
+    /** Same as MAX_PDF_ATTACH_BYTES in src/shared/pdf.ts: counting a file's bytes stops just past it. */
+    private static final long MAX_PDF_BYTES = 50L * 1024 * 1024;
     /** One bridge call never carries more than this many bytes of a file. */
     private static final int MAX_CHUNK = 1024 * 1024;
     /** Shared file addresses kept at once; the oldest are forgotten beyond this. */
@@ -49,8 +56,13 @@ public class SharePlugin extends Plugin {
     private JSObject pending;
     private long counter = 0;
     private final Map<String, Uri> uris = new LinkedHashMap<>();
-    /** Reads the name and size of shared PDFs off the main thread (content providers can block). */
+    /** Reads the name and size of shared PDFs, and shared text files, off the main thread (content providers can block). */
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    /**
+     * Reads the pieces of a PDF (readChunk). Not on Capacitor's plugin thread, which every plugin shares: a cloud file
+     * still being downloaded would hold up notification answers. Not on the worker either, so a new share isn't held up.
+     */
+    private final ExecutorService reader = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override
@@ -69,6 +81,7 @@ public class SharePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         worker.shutdownNow();
+        reader.shutdownNow();
         synchronized (lock) {
             uris.clear();
             pending = null;
@@ -85,18 +98,10 @@ public class SharePlugin extends Plugin {
         intent.putExtra(HANDLED, true);
 
         String type = intent.getType();
-        JSObject item = null;
         if (type != null && type.equals("application/pdf")) {
             // The intent is read here, on the main thread; the provider queries run on the worker.
             final List<Uri> found = urisOf(intent);
-            try {
-                worker.execute(() -> {
-                    JSObject pdfs = pdfItem(found);
-                    if (pdfs != null) main.post(() -> publish(pdfs));
-                });
-            } catch (java.util.concurrent.RejectedExecutionException ignored) {
-                // Destroyed meanwhile.
-            }
+            publishLater(() -> pdfItem(found));
             return;
         }
         if (type != null && type.startsWith("text/")) {
@@ -105,14 +110,72 @@ public class SharePlugin extends Plugin {
                 String s = text.toString().trim();
                 if (s.length() > MAX_TEXT) s = s.substring(0, MAX_TEXT);
                 if (!s.isEmpty()) {
-                    item = new JSObject();
-                    item.put("kind", "text");
-                    item.put("text", s);
+                    publish(textItem(s));
+                    return;
                 }
             }
+            // No text in the intent itself: a text file (a .txt or a log from a file manager).
+            final List<Uri> found = urisOf(intent);
+            publishLater(() -> textFileItem(found));
         }
-        if (item == null) return;
-        publish(item);
+    }
+
+    /** Makes the item on the worker, then publishes it on the main thread. */
+    private void publishLater(Supplier<JSObject> make) {
+        try {
+            worker.execute(() -> {
+                JSObject item = make.get();
+                main.post(() -> publish(item));
+            });
+        } catch (RejectedExecutionException ignored) {
+            // Destroyed meanwhile.
+        }
+    }
+
+    private static JSObject textItem(String text) {
+        JSObject item = new JSObject();
+        item.put("kind", "text");
+        item.put("text", text);
+        return item;
+    }
+
+    /** Nothing to add: the web part only shows the sentence. */
+    private static JSObject errorItem(String text) {
+        JSObject item = new JSObject();
+        item.put("kind", "error");
+        item.put("text", text);
+        return item;
+    }
+
+    /** The text of a shared text file (UTF-8, at most MAX_TEXT characters): content: addresses only. Runs on the worker. */
+    private JSObject textFileItem(List<Uri> found) {
+        Uri uri = null;
+        for (Uri u : found) {
+            // Never a file: address (see pdfItem).
+            if (u != null && "content".equals(u.getScheme())) {
+                uri = u;
+                break;
+            }
+        }
+        if (uri == null) return errorItem("There was no text in what was shared.");
+        StringBuilder text = new StringBuilder();
+        try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("no data");
+            Reader r = new InputStreamReader(in, StandardCharsets.UTF_8);
+            char[] buf = new char[8192];
+            // One more than the limit, for a byte order mark.
+            while (text.length() <= MAX_TEXT) {
+                int n = r.read(buf, 0, Math.min(buf.length, MAX_TEXT + 1 - text.length()));
+                if (n < 0) break;
+                text.append(buf, 0, n);
+            }
+        } catch (IOException | RuntimeException e) {
+            return errorItem("The shared text file could not be read from this phone. Share it again.");
+        }
+        if (text.length() > 0 && text.charAt(0) == '\uFEFF') text.deleteCharAt(0);
+        if (text.length() > MAX_TEXT) text.setLength(MAX_TEXT);
+        String s = text.toString().trim();
+        return s.isEmpty() ? errorItem("The shared text file is empty.") : textItem(s);
     }
 
     /** Keeps the share and announces it; the event is retained until a listener takes it, so timing never matters. Main thread. */
@@ -166,7 +229,10 @@ public class SharePlugin extends Plugin {
             } catch (Exception ignored) {
                 // The provider did not answer: tried below with the file itself.
             }
-            if (size < 0) size = lengthOf(resolver, uri);
+            // Some apps say no size, or 0 for one they don't know: from the file itself, then by counting its bytes
+            // (a file handed over as a stream has no length).
+            if (size <= 0) size = lengthOf(resolver, uri);
+            if (size <= 0) size = countBytes(resolver, uri);
             if (name == null || name.isEmpty()) name = "shared.pdf";
             String id;
             synchronized (lock) {
@@ -181,11 +247,12 @@ public class SharePlugin extends Plugin {
             f.put("id", id);
             f.put("name", name);
             f.put("size", size < 0 ? 0 : size);
+            if (size < 0) f.put("unreadable", true);
             f.put("type", "application/pdf");
             files.put(f);
             taken++;
         }
-        if (taken == 0) return null;
+        if (taken == 0) return errorItem("The shared PDF could not be read from this phone. Share it again.");
         JSObject item = new JSObject();
         item.put("kind", "pdfs");
         item.put("files", files);
@@ -221,7 +288,27 @@ public class SharePlugin extends Plugin {
         }
     }
 
-    /** The shared item, once: { item: { kind: 'text', text } | { kind: 'pdfs', files: [{ id, name, size, type }] } | null }. */
+    /** The exact length of a file by reading it, or just past the limit when it is bigger than that; -1 when it can't be read. */
+    private static long countBytes(ContentResolver resolver, Uri uri) {
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) return -1;
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            while (total <= MAX_PDF_BYTES) {
+                int n = in.read(buf);
+                if (n < 0) break;
+                total += n;
+            }
+            return total;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /**
+     * The shared item, once: { item: { kind: 'text', text } | { kind: 'pdfs', files: [{ id, name, size, type, unreadable? }] }
+     * | { kind: 'error', text } | null }.
+     */
     @PluginMethod
     public void takePending(PluginCall call) {
         JSObject item;
@@ -234,7 +321,7 @@ public class SharePlugin extends Plugin {
         call.resolve(out);
     }
 
-    /** { id, offset, length }: up to 1 MB of a shared PDF from `offset`, as { data: base64, bytes }. Runs off the main thread. */
+    /** { id, offset, length }: up to 1 MB of a shared PDF from `offset`, as { data: base64, bytes }. Read on its own thread. */
     @PluginMethod
     public void readChunk(PluginCall call) {
         String id = call.getString("id");
@@ -244,7 +331,7 @@ public class SharePlugin extends Plugin {
             call.reject("Bad request.");
             return;
         }
-        Uri uri;
+        final Uri uri;
         synchronized (lock) {
             uri = uris.get(id);
         }
@@ -253,6 +340,15 @@ public class SharePlugin extends Plugin {
             return;
         }
         int want = Math.min(length, MAX_CHUNK);
+        try {
+            reader.execute(() -> answerChunk(call, uri, offset, want));
+        } catch (RejectedExecutionException e) {
+            call.reject("The app is closing.");
+        }
+    }
+
+    /** Runs on the reader; always settles the call. */
+    private void answerChunk(PluginCall call, Uri uri, int offset, int want) {
         byte[] buf = new byte[want];
         int got;
         try {

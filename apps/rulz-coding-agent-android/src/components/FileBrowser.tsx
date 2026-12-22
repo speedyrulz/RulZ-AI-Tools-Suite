@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { contentMessage, crumbs, languageOf, limitLines, LINES_CUT_MESSAGE, parentDir, tapEntry, TRUNCATED_MESSAGE } from '../lib/browseLogic'
 import { cn, formatBytes } from '../lib/format'
 import { useBrowse } from '../stores/browse'
+import { useLink } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
 import { Button } from './ui'
 
@@ -48,11 +49,14 @@ export function FileBrowser() {
   const file = useBrowse((s) => s.file)
   const scopeKey = useBrowse((s) => (s.scope ? `${s.scope.computer}\n${s.scope.project}` : ''))
 
-  // Loads the project folder when the tab opens, and again for another project or computer. The probe's own answer may already be here.
+  const running = useWorkspace((s) => s.running)
+  const linked = useLink((s) => s.state.kind === 'connected')
+
+  // Loads the folder when the tab opens, and again for another project or computer, when a task starts or ends, and
+  // after a reconnect: the agent changes files, and a list kept from before does not show them.
   useEffect(() => {
-    const s = useBrowse.getState()
-    if (s.scope && !s.listing && !s.loading) void s.go(s.dir)
-  }, [scopeKey])
+    void useBrowse.getState().refresh()
+  }, [scopeKey, running, linked])
 
   if (!project) return null
   const act = useBrowse.getState()

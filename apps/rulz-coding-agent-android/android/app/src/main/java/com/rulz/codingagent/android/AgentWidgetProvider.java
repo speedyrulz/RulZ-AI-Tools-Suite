@@ -20,6 +20,13 @@ public class AgentWidgetProvider extends AppWidgetProvider {
     @Override
     public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         for (int id : ids) manager.updateAppWidget(id, build(context));
+        // Also called every half hour (agent_widget_info.xml): if Android closed the app, nothing else corrects the
+        // widget, and the tile is just as old.
+        try {
+            AgentTileService.refresh(context);
+        } catch (RuntimeException e) {
+            // The tile is an extra.
+        }
     }
 
     /** Redraws every widget on the home screen. */

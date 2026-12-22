@@ -205,10 +205,28 @@ export const SHARE_TASK =
   'and end your reply with one line in exactly this form:\n' +
   'SHARE: <path of the packaged file, relative to the project folder>'
 
+/**
+ * The value of the last "LABEL: value" line. Backticks around the value and bold around the label, the value or the whole
+ * line are not part of it; other asterisks are (a command may end in one).
+ */
+function labelledLine(label: 'RUN' | 'SHARE', text: string): string | null {
+  const values = [...text.matchAll(new RegExp(`^\\s*(\\**)${label}:(\\**)\\s*(.+?)\\s*$`, 'gim'))].map((m) => {
+    let value = m[3]
+    // Bold that was opened before the label and not closed right after the colon (or was opened there) closes at the end of the line.
+    let open = m[1] && m[2] ? '' : m[1] || m[2]
+    if (!open && /^\*\*.+\*\*$/.test(value)) {
+      open = '**'
+      value = value.slice(2)
+    }
+    if (open && value.endsWith(open)) value = value.slice(0, -open.length)
+    return value.trim().replace(/^`+|`+$/g, '').trim()
+  })
+  return values.filter((v) => v && !v.includes('`')).pop() ?? null
+}
+
 /** Reads the "SHARE: <path>" line from the agent's answer. */
 export function parseShareLine(text: string): string | null {
-  const m = [...text.matchAll(/^\s*\**SHARE:\**\s*`*([^`\n]+?)`*\s*$/gim)].pop()
-  return m ? m[1].trim().replace(/^["']|["']$/g, '') : null
+  return labelledLine('SHARE', text)?.replace(/^["']|["']$/g, '') ?? null
 }
 
 /** What the conversation shows when the owner clicks "Check my app". */
@@ -278,6 +296,5 @@ export function fixRunTask(run: { command: string | null; exitCode?: number | nu
 
 /** Reads the "RUN: <command>" line from the agent's answer. */
 export function parseRunLine(text: string): string | null {
-  const m = [...text.matchAll(/^\s*\**RUN:\**\s*`*([^`\n]+?)`*\s*$/gim)].pop()
-  return m ? m[1].trim() : null
+  return labelledLine('RUN', text)
 }

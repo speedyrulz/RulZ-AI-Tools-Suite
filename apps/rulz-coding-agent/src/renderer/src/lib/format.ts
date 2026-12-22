@@ -38,9 +38,10 @@ export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—'
   if (ms < 1000) return `${Math.round(ms)} ms`
   const s = ms / 1000
-  if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)} s`
-  const m = Math.floor(s / 60)
-  return `${m}m ${Math.round(s % 60)}s`
+  // Rounded before it is split into minutes, so it never reads "60.0 s" or "1m 60s".
+  if (s < 59.95) return `${s.toFixed(s < 10 ? 2 : 1)} s`
+  const total = Math.round(s)
+  return `${Math.floor(total / 60)}m ${total % 60}s`
 }
 
 export function relativeTime(ts: number): string {
