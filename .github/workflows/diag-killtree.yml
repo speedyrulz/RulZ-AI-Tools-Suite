@@ -1,0 +1,31 @@
+name: Diagnose killTreeAndWait (temporary)
+on:
+  push:
+    branches: [claude/zen-meitner-z23wlp]
+    paths: ['.github/diag/**', '.github/workflows/diag-killtree.yml']
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        run:
+          - 'reuse 75'
+          - 'reuse 75 #2'
+          - 'loop 75 none'
+          - 'loop 75 none #2'
+          - 'loop 75 cpu'
+          - 'loop 75 cpu #2'
+          - 'loop 75 cpu #3'
+          - 'loop 75 cpu #4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - shell: bash
+        run: node .github/diag/killtree.mjs ${{ matrix.run }}
