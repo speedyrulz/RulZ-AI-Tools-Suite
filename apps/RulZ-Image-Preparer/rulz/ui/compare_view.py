@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from ..shadows import ShadowEdit, Stroke, _draw
@@ -148,8 +148,29 @@ class CompareView(QWidget):
         """Brush radius in picture pixels."""
         return self.brush * max(self._orig.width(), self._orig.height())
 
+    def cancel_stroke(self):
+        """Forget a stroke still being painted: another picture is opened, and it isn't that one's."""
+        self._stroke = []
+        if self._drag == "paint":
+            self._drag = None
+        self.update()
+
+    def _missed(self) -> bool:
+        """The brush never touched the picture. Moved to the picture's edge as other points outside are, such a
+        stroke painted there all the same."""
+        r, w, h = self._brush_px(), self._orig.width(), self._orig.height()
+        pts = [QPointF(p.x() * w, p.y() * h) for p in self._stroke]
+        area = QPainterPath()
+        area.addEllipse(pts[0], r, r)
+        if len(pts) > 1:
+            line = QPainterPath(pts[0])
+            for p in pts[1:]:
+                line.lineTo(p)
+            area = QPainterPathStroker(QPen(Qt.black, 2 * r, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)).createStroke(line)
+        return not area.intersects(QRectF(0, 0, w, h))
+
     def _finish_stroke(self):
-        if self._stroke and self._orig is not None:
+        if self._stroke and self._orig is not None and not self._missed():
             pts = tuple((min(1.0, max(0.0, p.x())), min(1.0, max(0.0, p.y()))) for p in self._stroke)
             self.stroked.emit(Stroke(pts, self.brush, self.tool == ERASE))
         self._stroke = []
@@ -336,6 +357,8 @@ class CompareView(QWidget):
 
     def mousePressEvent(self, e):
         pos = e.position()
+        if self._drag == "paint" and e.button() != Qt.LeftButton:
+            return  # another button in the middle of a stroke: it goes on (it was lost, its tint left behind)
         if e.button() == Qt.LeftButton and self.tool and self._orig is not None:
             self._drag = "paint"
             self._stroke_pane = self._panes().index(self._pane_at(pos))
@@ -376,6 +399,8 @@ class CompareView(QWidget):
         self._last = pos
 
     def mouseReleaseEvent(self, e):
+        if self._drag == "paint" and e.button() != Qt.LeftButton:
+            return  # the stroke ends with the button that paints it
         if self._drag == "paint":
             self._finish_stroke()
         self._drag = None

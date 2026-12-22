@@ -199,7 +199,7 @@ export async function preparePractice(kitDir: string, workRoot: string, taskId: 
   const work = join(workRoot, task.id, String(Date.now()))
   await copyTaskBin(kitDir, task, work)
   const target = join(work, task.binary)
-  return { target, prompt: task.prompt.replaceAll('{exe}', target), task }
+  return { target, prompt: task.prompt.replaceAll('{exe}', () => target), task }
 }
 
 const isFile = (path: string): Promise<boolean> => fs.stat(path).then((s) => s.isFile(), () => false)
@@ -333,7 +333,7 @@ export async function checkAnswer(task: KitTask, answer: string | null, exe: str
   const c = task.check
   switch (c.type) {
     case 'run': {
-      const r = await run(exe, c.args.map((a) => a.replaceAll('{answer}', answer)))
+      const r = await run(exe, c.args.map((a) => a.replaceAll('{answer}', () => answer)))
       return r.code === c.expect_code && r.stdout.includes(c.expect_stdout)
     }
     case 'config': {

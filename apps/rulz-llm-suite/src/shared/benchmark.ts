@@ -247,9 +247,9 @@ export interface BenchmarkRun {
   chatLayout?: 'template' | 'plain'
 }
 
-/** "b13411" from llama-server's version line ("13411 (a1b2c3d)"), or the line itself. */
+/** "b13411" from llama-server's version line ("13411 (a1b2c3d)" or "1.0.0-dev (build 13411, commit a1b2c3d)"), or the line itself. */
 export function shortBuildVersion(v: string | undefined): string {
-  const n = /^\s*(\d+)\b/.exec(v ?? '')?.[1]
+  const n = /\bbuild:?\s+(\d+)/i.exec(v ?? '')?.[1] ?? /^\s*(\d+)\b(?!\.)/.exec(v ?? '')?.[1]
   return n ? `b${n}` : (v ?? '').trim()
 }
 

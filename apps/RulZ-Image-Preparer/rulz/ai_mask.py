@@ -139,6 +139,12 @@ def _load():
     return _model
 
 
+def load() -> None:
+    """Load SAM now (find() does it by itself when needed), so that a failure to load is not taken for a picture's."""
+    with _lock:
+        _load()
+
+
 def loaded() -> bool:
     """True while SAM is in memory, so a search starts straight away."""
     return _model is not None

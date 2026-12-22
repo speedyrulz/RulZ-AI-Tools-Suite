@@ -23,8 +23,9 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]"
                    r"|\x1b[ -/]+[0-~]"
                    r"|\x1b[0-~]")
 # An escape sequence that is cut off at the end of a chunk. The length limit keeps
-# a broken sequence from holding text back for ever.
-_ANSI_PARTIAL = re.compile(r"\x1b(?:\[[0-9;?]{0,64}[ -/]{0,8}|\][^\x07\x1b\r\n]{0,256}\x1b?|[ -/]{1,8})?$")
+# a broken sequence from holding text back for ever. \Z, not $: a sequence followed by a line break is
+# not cut off, and $ also matches just before that line break.
+_ANSI_PARTIAL = re.compile(r"\x1b(?:\[[0-9;?]{0,64}[ -/]{0,8}|\][^\x07\x1b\r\n]{0,256}\x1b?|[ -/]{1,8})?\Z")
 _OTHER_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BREAKS = re.compile(r"(\r\n|\n|\r)")
 
@@ -38,6 +39,11 @@ class TextStream:
     def decode(self, data: bytes) -> str:
         """Bytes to text. Handles multi-byte characters split across chunks."""
         return self._decoder.decode(data)
+
+    @property
+    def undecoded(self) -> int:
+        """How many bytes are kept back because a character is not complete yet."""
+        return len(self._decoder.getstate()[0])
 
     def feed(self, text: str) -> list[tuple]:
         """Clean one chunk of text and return the display steps for it."""

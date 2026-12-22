@@ -5,6 +5,7 @@ import { lookup as dnsLookup, type LookupAddress } from 'node:dns'
 import http from 'node:http'
 import https from 'node:https'
 import { isIP } from 'node:net'
+import { cutAt } from '@shared/tools'
 import { formatResults, type WebSearchResult, type WebToolSettings } from '@shared/web'
 import { decodeEntities, htmlTitle, htmlToText } from './html'
 
@@ -53,9 +54,16 @@ export function isPrivateAddress(ip: string): boolean {
   }
   if (v === 6) {
     const x = ip.toLowerCase()
-    const mapped = x.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+    // An IPv4 address inside an IPv6 one: mapped, translated, compatible (::1 too) or NAT64.
+    const mapped = x.match(/^(?:::(?:ffff:(?:0:)?)?|64:ff9b::)(\d+\.\d+\.\d+\.\d+)$/)
     if (mapped) return isPrivateAddress(mapped[1])
-    return x === '::' || x === '::1' || /^f[cd]/.test(x) || /^fe[89ab]/.test(x) || /^ff/.test(x)
+    // The same address as new URL() writes it: ::ffff:7f00:1 is 127.0.0.1. 6to4 (2002:) has it at the start.
+    const hex = x.match(/^(?:::(?:ffff:(?:0:)?)?|64:ff9b::)(?:([0-9a-f]{1,4}):)?([0-9a-f]{1,4})$/) ?? x.match(/^2002:([0-9a-f]{0,4}):([0-9a-f]{0,4})/)
+    if (hex) {
+      const [hi, lo] = [parseInt(hex[1] || '0', 16), parseInt(hex[2] || '0', 16)]
+      return isPrivateAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`)
+    }
+    return x === '::' || x === '::1' || /^f[cd]/.test(x) || /^fe[89a-f]/.test(x) || /^ff/.test(x)
   }
   return true
 }
@@ -81,6 +89,17 @@ export interface FetchedPage {
 }
 
 class WebError extends Error {}
+
+/** The character set a page names in its header, or in a <meta> tag at its start; undefined when neither does. */
+function pageCharset(contentType: string, body: Buffer): string | undefined {
+  // A byte order mark counts more than any name.
+  if (body[0] === 0xef && body[1] === 0xbb && body[2] === 0xbf) return 'utf-8'
+  const header = /charset=\s*["']?([\w-]+)/i.exec(contentType)?.[1]?.toLowerCase()
+  if (header || (contentType && !/html/i.test(contentType))) return header
+  const meta = /<meta\b[^>]*?charset=\s*["']?([\w-]+)/i.exec(body.subarray(0, 2048).toString('latin1'))?.[1]?.toLowerCase()
+  // A tag that could be read as single bytes is not in UTF-16, whatever it says.
+  return meta?.startsWith('utf-16') ? 'utf-8' : meta
+}
 
 /** One GET with redirects followed, every address checked unless local ones are allowed. */
 export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, redirects = 0): Promise<FetchedPage> {
@@ -145,7 +164,7 @@ export function fetchPage(url: string, deps: WebToolDeps, signal?: AbortSignal, 
         res.on('close', () => {
           const buf = Buffer.concat(chunks)
           const contentType = String(res.headers['content-type'] ?? '')
-          const charset = /charset=([\w-]+)/i.exec(contentType)?.[1]?.toLowerCase()
+          const charset = pageCharset(contentType, buf)
           let body: string
           try {
             body = new TextDecoder(charset && charset !== 'utf8' ? charset : 'utf-8').decode(buf)
@@ -180,9 +199,9 @@ export async function fetchUrlTool(args: Record<string, unknown>, deps: WebToolD
   const isHtml = /html/.test(ct) || (!ct && /<html|<body/i.test(page.body.slice(0, 2000)))
   const title = isHtml ? htmlTitle(page.body) : ''
   const text = isHtml ? htmlToText(page.body) : page.body
-  const offset = clampInt(args.offset, 0, 0, Math.max(0, text.length))
+  const offset = cutAt(text, clampInt(args.offset, 0, 0, Math.max(0, text.length)))
   const max = clampInt(args.max_chars, 12000, 500, 20000)
-  const part = text.slice(offset, offset + max)
+  const part = text.slice(offset, cutAt(text, offset + max))
   const end = offset + part.length
   const head = [`${title ? `${title}\n` : ''}${page.url}${page.status >= 400 ? ` (HTTP ${page.status})` : ''}`, `Characters ${offset.toLocaleString('en-US')}–${end.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')}.`]
   const tail = end < text.length ? `\n\n[More: call fetch_url with offset ${end}.]` : ''

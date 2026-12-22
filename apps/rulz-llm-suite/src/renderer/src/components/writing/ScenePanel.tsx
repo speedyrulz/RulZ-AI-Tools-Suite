@@ -121,7 +121,7 @@ function ScenePanelBody() {
           onCommit={(v) => {
             if (v === scene.summary) return
             // A summary the author wrote or edited stands for the text as it is now.
-            void store.patch([
+            return store.patchChecked([
               { op: 'setScene', sceneId: scene.id, field: 'summary', value: v },
               { op: 'setScene', sceneId: scene.id, field: 'summaryOf', value: hashes[scenePath(scene)] ?? scene.summaryOf }
             ])

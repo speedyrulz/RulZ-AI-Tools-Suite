@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { FileToolScope, ToolResult, WireToolCall } from '@shared/types'
+import { cutAt } from '@shared/tools'
 import { contentToText } from './config'
 
 /** Servers that get a private process per scope. REA is the one that keeps an open target. */
@@ -143,7 +144,7 @@ export class McpScope {
       const res = await proc.callTool(where.tool, args, { timeout: this.deps.timeoutMs ?? SCOPE_CALL_TIMEOUT_MS, signal })
       let text = contentToText(res.content)
       if (!text && res.structuredContent) text = JSON.stringify(res.structuredContent)
-      if (text.length > MAX_RESULT_CHARS) text = `${text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`
+      if (text.length > MAX_RESULT_CHARS) text = `${text.slice(0, cutAt(text, MAX_RESULT_CHARS))}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`
       return { text, isError: !!res.isError }
     } catch (err) {
       if (signal?.aborted) return stopped

@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Preparer"
-APP_VERSION = "0.12.0"
+APP_VERSION = "0.12.1"
 
 
 def background_mode() -> bool:
@@ -48,3 +48,13 @@ def settings():
     from PySide6.QtCore import QSettings
 
     return QSettings("RulZ", APP_NAME)
+
+
+def stored_int(key: str, default: int, lo: int, hi: int) -> int:
+    """A whole number from the saved settings, kept within lo..hi; the default when it is damaged (text, a list,
+    nan...), so that a bad value never keeps the app from starting."""
+    try:
+        v = int(float(settings().value(key, default)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(lo, min(hi, v))

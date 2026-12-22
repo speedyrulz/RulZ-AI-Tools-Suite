@@ -589,6 +589,9 @@ class FakeSaver(QObject):
     def isRunning(self):
         return False
 
+    def wait(self):
+        return True
+
 
 class SendToCaptionerTests(_Base):
     def setUp(self):

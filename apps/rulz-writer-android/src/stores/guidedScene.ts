@@ -49,6 +49,7 @@ import {
   sceneError,
   settleDrafts,
   streamStep,
+  viewLostFile,
   viewNotOlder,
   type AskKind,
   type DraftField,
@@ -145,7 +146,7 @@ interface SceneStore {
   job: (job: GuidedSceneJob) => void
   changed: (change: GuidedSceneChange) => void
 
-  setDraft: (field: DraftField, index: number, text: string, extra?: { youDecide?: boolean; label?: string; ownerId?: string }) => void
+  setDraft: (field: DraftField, index: number, text: string, extra?: { youDecide?: boolean; label?: string; ownerId?: string; suggested?: boolean }) => void
   removeDraft: (field: DraftField, index?: number) => void
   keepMine: (field: DraftField, index?: number) => void
   useTheirs: (field: DraftField) => void
@@ -170,9 +171,11 @@ interface SceneStore {
   askMoreQuestions: () => Promise<boolean>
   changePlan: (note: string) => Promise<boolean>
   savePlan: (plan: GuidedScenePlan) => Promise<boolean>
-  writeScene: (shown?: GuidedOutlineShown) => Promise<boolean>
+  /** planId = the plan the conflict sheet showed: nothing is written when another plan is active now. */
+  writeScene: (shown?: GuidedOutlineShown, planId?: string) => Promise<boolean>
   stop: () => Promise<void>
-  approve: (force?: boolean) => Promise<boolean>
+  /** shown = the version the conflict sheet showed: nothing is approved when another version or text is active now. */
+  approve: (force?: boolean, shown?: { versionId: string; textHash: string }) => Promise<boolean>
   saveVersion: (text: string) => Promise<boolean>
   selectVersion: (versionId: string) => Promise<boolean>
   askForChanges: (scope: 'whole' | 'part', note: string) => Promise<boolean>
@@ -264,9 +267,13 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
   // Counters that make a late answer harmless: an answer applies only when nothing newer was asked since.
   let listSeq = 0
   let viewSeq = 0
+  // How many views were applied: a reload knows whether a call's newer answer came in while it was asked.
+  let applied = 0
   let textSeq = 0
   let replySeq = 0
   let bookSeq = 0
+  // Reading the book has its own counter: it must not make a running export or share look outdated, nor the other way round.
+  let bookLoadSeq = 0
   let earlierSeq = 0
   let catching = ''
   // Which call owns `busy`: an answer that settles late must not clear the flag of a newer call.
@@ -308,15 +315,32 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     return { ...list, scenes }
   }
 
-  const refreshList = async (): Promise<void> => {
-    const folder = get().folder
-    if (folder) await get().loadList(folder)
+  /** The text of a draft that no longer runs goes, unless it is the version under review (loadText replaces that one). */
+  const dropEndedLive = (): void => {
+    const live = get().live
+    if (live && !shownJob() && live.versionId !== get().view?.index?.activeVersion) set({ live: null })
   }
 
-  /** Takes a fresh view of the open scene: only when it is this scene and not older than the one shown. */
-  const applyView = (view: GuidedSceneView): boolean => {
+  const refreshList = async (): Promise<void> => {
+    const folder = get().folder
+    if (!folder) return
+    const held = get().jobs[shownJob()?.id ?? '']
+    await get().loadList(folder)
+    // The list took out the job the open scene waited for: its result is in the scene's files.
+    if (held && !get().jobs[held.id] && here(held.folder, held.sceneId)) {
+      await get().loadView()
+      dropEndedLive()
+    }
+  }
+
+  /**
+   * Takes a fresh view of the open scene: only when it is this scene and not older than the one shown. `reread` = a read
+   * of the scene with nothing applied since it was asked: a missing index or continuity record is then really gone.
+   */
+  const applyView = (view: GuidedSceneView, reread = false): boolean => {
     if (!here(view.folder, view.sceneId)) return false
-    if (!viewNotOlder(get().view, view)) return false
+    if (!viewNotOlder(get().view, view) && !(reread && viewLostFile(get().view, view))) return false
+    applied++
     const prefix = draftPrefix(get().folder!, view.sceneId)
     const settled = settleDrafts(get().drafts, view, prefix)
     const changedVersion = get().view?.index?.activeVersion !== view.index?.activeVersion
@@ -373,6 +397,13 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
         if (!here(folder, sceneId)) return
         // Another version's catch-up took over while this one waited: its buffer and live text are not this one's.
         if (catching !== versionId) return
+        if (!got.live) {
+          // The draft has ended: the stored text was cleaned up, so offsets in the stream do not fit it. Only the whole
+          // stored text counts, never a part of it (or a chunk that waited) joined to what was streamed.
+          if (got.from > 0) continue
+          set((s) => ({ live: { versionId, text: got.text }, texts: { ...s.texts, [versionId]: got.text } }))
+          return
+        }
         const joined = catchUpText(attempt === 0 ? held : '', got)
         if (joined === null) continue
         let text = joined
@@ -385,7 +416,6 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
           else if (step.kind === 'gap') gap = true
         }
         set({ live: { versionId, text } })
-        if (!got.live && !gap) set((s) => ({ texts: { ...s.texts, [versionId]: text } }))
         if (!gap) return
         // A chunk starts beyond what is known: ask again from the start.
       }
@@ -508,6 +538,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       viewSeq++
       textSeq++
       bookSeq++
+      bookLoadSeq++
       earlierSeq++
       listEvents.clear()
       dismissed.clear()
@@ -522,10 +553,19 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       const mine = ++listSeq
       listEvents.clear()
       set({ folder })
+      // The jobs running here before the computer is asked: one it no longer lists has ended (a job started meanwhile is not one of these).
+      const running = Object.values(get().jobs).filter((j) => sameFolder(j.folder, folder) && isSceneJobLive(j))
       try {
-        const [list, jobs] = await Promise.all([link.invoke('guided:scenes', folder), link.invoke('guided:sceneJobs', folder).catch(() => [] as GuidedSceneJob[])])
+        // null = the jobs could not be read, which says nothing about them.
+        const [list, jobs] = await Promise.all([link.invoke('guided:scenes', folder), link.invoke('guided:sceneJobs', folder).catch(() => null)])
         if (mine !== listSeq || !sameProject(folder)) return
         set({ list: withListEvents(list), listLoaded: true, supported: true })
+        if (!jobs) return
+        const gone = running.filter((j) => isSceneJobLive(get().jobs[j.id]) && !jobs.some((x) => x.id === j.id))
+        if (gone.length > 0) {
+          // It ended while the phone was away and the computer has forgotten it: how it ended is in the scene's files.
+          set((s) => ({ jobs: Object.fromEntries(Object.entries(s.jobs).filter(([id]) => !gone.some((j) => j.id === id))) }))
+        }
         for (const j of jobs) get().job(j)
       } catch (e) {
         if (mine !== listSeq || !sameProject(folder)) return
@@ -542,6 +582,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       await get().loadList(folder)
       if (get().openId) {
         await get().loadView()
+        dropEndedLive()
         const live = shownJob()
         if (live?.kind === 'draft' && live.versionId) await catchUpStream(folder, get().openId!, live.versionId, null)
       }
@@ -565,11 +606,12 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       const { folder, openId } = get()
       if (!folder || !openId) return
       const mine = ++viewSeq
+      const before = applied
       try {
         const view = await link.invoke('guided:scene', folder, openId)
         if (mine !== viewSeq || !here(folder, openId)) return
         set({ loadError: '' })
-        applyView(view)
+        applyView(view, applied === before)
         // A scene that is drafting: read the text so far first, then follow the events (11.3).
         const live = shownJob() ?? (view.job && isSceneJobLive(view.job) ? view.job : null)
         if (live?.kind === 'draft' && live.versionId) {
@@ -627,8 +669,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
           void get().loadView().then(() => {
             // The change sheet belongs to the scene the job was for: not to the one the author moved to meanwhile.
             if (job.kind === 'change' && job.result?.changeId && own && job.status === 'done' && here(job.folder, job.sceneId)) set({ changeOpen: true })
-            const live = get().live
-            if (live && !shownJob() && live.versionId !== get().view?.index?.activeVersion) set({ live: null })
+            dropEndedLive()
           })
         }
         void refreshList()
@@ -673,10 +714,10 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       if (!folder || !openId || !view) return
       const key = draftKey(folder, openId, field, index)
       const had = get().drafts[key]
-      const owner = had?.ownerId ?? extra.ownerId ?? ownerNow(view, field) ?? ''
+      const owner = had?.ownerId ?? extra.ownerId ?? ownerNow(view, field, index) ?? ''
       const label = had?.label ?? extra.label ?? field
       set((s) => ({
-        drafts: { ...s.drafts, [key]: { field, index, ownerId: owner, text, youDecide: extra.youDecide ?? had?.youDecide ?? false, conflict: had?.conflict ?? false, label } }
+        drafts: { ...s.drafts, [key]: { field, index, ownerId: owner, text, youDecide: extra.youDecide ?? had?.youDecide ?? false, conflict: had?.conflict ?? false, label, ...(extra.suggested ? { suggested: true } : {}) } }
       }))
     },
 
@@ -697,7 +738,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       const key = draftKey(folder, openId, field, index)
       const d = get().drafts[key]
       if (!d) return
-      let owner = ownerNow(view, field) ?? d.ownerId
+      let owner = ownerNow(view, field, index) ?? d.ownerId
       if (field === 'itemEdit' && view.continuity) {
         // An item is found by its id; its owner is the approval, the id and the rev it has now.
         const item = view.continuity.items.find((i) => i.id === d.ownerId.split(':')[1])
@@ -827,10 +868,14 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       )
     },
 
-    writeScene: (shownOverride) =>
+    writeScene: (shownOverride, shownPlan) =>
       call(
         (v) => {
           const planId = v.index?.activePlan
+          if (shownPlan !== undefined && shownPlan !== planId) {
+            toast.error(GUIDED_SCENE_STALE_MESSAGE)
+            return null
+          }
           const found = findScene(useProject.getState().state?.outline ?? { format: 1, chapters: [] }, v.sceneId)
           if (!planId || !found || !allowed(v, 'writeScene')) return null
           return link.invoke('guided:writeScene', { ...ref(v), planId, shown: shownOverride ?? outlineShown(found.scene) })
@@ -868,11 +913,16 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       }
     },
 
-    approve: (force = false) =>
+    approve: (force = false, shown) =>
       call(
         (v) => {
           const id = v.index?.activeVersion
           const meta = v.index?.versions.find((x) => x.id === id)
+          // The author chose the version the sheet showed: one that another screen made active meanwhile is not approved for it.
+          if (shown && (shown.versionId !== id || shown.textHash !== meta?.textHash)) {
+            toast.error(GUIDED_SCENE_STALE_MESSAGE)
+            return null
+          }
           if (!id || !meta || !allowed(v, 'approve')) return null
           return link.invoke('guided:approve', { ...ref(v), versionId: id, textHash: meta.textHash, ...(force ? { force: true } : {}) })
         },
@@ -1140,26 +1190,30 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     },
 
     setBookOpen: (bookOpen) => {
-      if (!bookOpen) bookSeq++
+      if (!bookOpen) {
+        bookSeq++
+        bookLoadSeq++
+      }
       set(bookOpen ? { bookOpen } : { bookOpen, bookBusy: false, bookLoading: false, bookResult: null })
     },
 
     loadBook: async () => {
       const folder = get().folder
-      if (!folder) return
-      const mine = ++bookSeq
+      if (!folder || get().bookBusy) return
+      const mine = ++bookLoadSeq
       set({ bookLoading: true, bookError: '' })
       try {
         const preview = await link.invoke('guided:book', folder)
-        if (mine !== bookSeq || !get().bookOpen || !sameProject(folder)) return
+        // An export that started meanwhile was sent for the preview on screen, and its answer brings a newer one if there is one.
+        if (mine !== bookLoadSeq || !get().bookOpen || get().bookBusy || !sameProject(folder)) return
         set({ book: preview })
       } catch (e) {
-        if (mine !== bookSeq || !sameProject(folder)) return
+        if (mine !== bookLoadSeq || !sameProject(folder)) return
         const message = sceneError(e)
         if (message === GUIDED_PHONE_UPDATE_MESSAGE) set({ s4: false })
         set({ bookError: message })
       } finally {
-        if (mine === bookSeq) set({ bookLoading: false })
+        if (mine === bookLoadSeq) set({ bookLoading: false })
       }
     },
 

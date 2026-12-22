@@ -91,7 +91,7 @@ black-and-white. Photos the camera marked as turned sideways are shown and saved
 | JPG | Quality 97 (very high), 8-bit, full color resolution (4:4:4) |
 | PNG | Lossless; 16-bit stays 16-bit; transparency kept |
 | WebP | Lossless, 8-bit; transparency kept |
-| TIFF | 16-bit stays 16-bit; transparency kept (except on a black-and-white TIFF, which loses it when it's cleaned); a cleaned TIFF loses its color profile |
+| TIFF | 16-bit stays 16-bit; transparency kept (except on a black-and-white TIFF, which loses it when it's cleaned); the color profile is kept. TIFFs with 32-bit whole-number or signed pixels, and 16-bit color ones saved "per channel" (planar), can't be read |
 | BMP | 8-bit |
 
 Transparent areas are left exactly as they were; only the visible picture is cleaned.

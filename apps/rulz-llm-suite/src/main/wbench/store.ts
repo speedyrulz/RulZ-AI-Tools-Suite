@@ -40,7 +40,12 @@ export class WritingBenchStore {
   }
   async delete(id: string): Promise<void> { await fs.rm(this.path(id), { force: true }) }
   async prompts(): Promise<BenchPrompt[]> {
-    try { return cleanPrompts(JSON.parse((await fs.readFile(this.promptFile, 'utf8')).replace(/^\uFEFF/, ''))) } catch { return [] }
+    let text: string
+    try { text = await fs.readFile(this.promptFile, 'utf8') } catch {
+      // Missing gives none; a locked file is tried again, then throws: an empty list would be saved over it with the next prompt.
+      return cleanPrompts(await readJson<unknown>(this.promptFile, []))
+    }
+    try { return cleanPrompts(JSON.parse(text.replace(/^\uFEFF/, ''))) } catch { return [] }
   }
   async savePrompts(prompts: BenchPrompt[]): Promise<BenchPrompt[]> {
     const clean = cleanPrompts(prompts)

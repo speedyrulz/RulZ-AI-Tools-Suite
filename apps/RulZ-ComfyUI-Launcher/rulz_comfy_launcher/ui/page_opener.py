@@ -57,3 +57,7 @@ class PageOpener(QObject):
         self._stopped = True
         for reply in list(self._pending.values()):
             reply.abort()
+
+    def resume(self):
+        """Open pages again after ``stop`` (a Windows logoff that was cancelled)."""
+        self._stopped = False

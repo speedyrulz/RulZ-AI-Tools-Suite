@@ -138,6 +138,8 @@ export interface VersionText {
   live: boolean
   /** Set for a finished version. */
   textHash: string | null
+  /** Nothing was read yet: `text` is a placeholder, not the version's text. */
+  reading?: boolean
 }
 
 export const noVersionText = (): VersionText => ({ versionId: null, text: '', live: false, textHash: null })
@@ -175,7 +177,7 @@ export function applyVersionAnswer(
   // A whole read of a finished version replaces what is shown (it is the text of the file).
   if (answer.from === 0 && !answer.live) return { next: { versionId, text: answer.text, live: false, textHash: answer.textHash }, catchUp: null }
   const step = applyChunk(have, { versionId, from: answer.from, text: answer.text })
-  return { next: { ...step.next, live: answer.live, textHash: answer.live ? null : answer.textHash }, catchUp: step.catchUp }
+  return { next: { ...step.next, live: answer.live, textHash: answer.live ? null : answer.textHash, reading: undefined }, catchUp: step.catchUp }
 }
 
 // ---------------------------------------------------------------------------------------------

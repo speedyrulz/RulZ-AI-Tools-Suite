@@ -12,7 +12,7 @@ from PIL import Image
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (QColor, QContextMenuEvent, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen,
                            QPixmap)
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QToolButton,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
 
 from .. import config, imaging, places, search, video
@@ -21,6 +21,7 @@ from ..db import Face
 from ..duplicates import size_text
 from . import dialogs, player as player_module, theme
 from .common import button, circle_pixmap, face_image, show_in_explorer, open_default
+from .dragout import drag_files
 from .thumbs import ThumbLoader
 
 # A frame is where a face's box belongs when its time is this close to the face's own (the times of a frame are
@@ -90,6 +91,7 @@ class _EmbedJob(QRunnable):
 class ImageCanvas(QWidget):
     faceClicked = Signal(object, QPoint)   # Face, global pos
     boxDrawn = Signal(QRectF)              # normalized box
+    draggedOut = Signal()                  # the photo is being dragged to another program
     navigate = Signal(int)
     resized = Signal()
 
@@ -109,6 +111,7 @@ class ImageCanvas(QWidget):
         self.message = ""
         self._drag_start: QPointF | None = None
         self._drag_now: QPointF | None = None
+        self._grab: QPointF | None = None  # the left button went down here on the photo (not on a face)
         self.prev_btn = self._nav_button("prev", -1)
         self.next_btn = self._nav_button("next", 1)
 
@@ -222,6 +225,11 @@ class ImageCanvas(QWidget):
                 self._drag_now = pos
                 self.update()
             return
+        if self._grab is not None and e.buttons() & Qt.LeftButton:
+            if (pos - self._grab).manhattanLength() >= QApplication.startDragDistance():
+                self._grab = None
+                self.draggedOut.emit()
+            return
         h = self._face_at(pos)
         if h != self.hover:
             self.hover = h
@@ -238,8 +246,11 @@ class ImageCanvas(QWidget):
         h = self._face_at(e.position())
         if h is not None:
             self.faceClicked.emit(self.faces[h], e.globalPosition().toPoint())
+        elif self.image_rect().contains(e.position()):
+            self._grab = e.position()
 
     def mouseReleaseEvent(self, e):
+        self._grab = None
         if not self.add_mode or self._drag_start is None:
             return
         r = QRectF(self._drag_start, e.position()).normalized()
@@ -596,6 +607,7 @@ class ViewerPage(QWidget):
         self.canvas = ImageCanvas()
         self.canvas.faceClicked.connect(self._face_menu)
         self.canvas.boxDrawn.connect(self._add_face)
+        self.canvas.draggedOut.connect(self._drag_out)
         self.canvas.navigate.connect(self.step)
         self.canvas.resized.connect(self._canvas_resized)
         left.addWidget(self.canvas, 1)
@@ -747,6 +759,11 @@ class ViewerPage(QWidget):
         self._ai_mode = ai_settings.load()["mode"]  # read once here, not on every photo step
         self._load()
         self.setFocus()
+
+    def _drag_out(self):
+        ph = self._photo() if self.ids else None
+        if ph is not None and not self._loading:  # what is on screen is this photo, not the one before
+            drag_files(self.canvas, [ph.path], self.canvas.image)
 
     def _photo(self):
         if not self.ids:

@@ -11,7 +11,7 @@ The **Library** page controls which folders RulZ watches and how it groups faces
 - Each folder shows how many photos it holds, or **folder not found** if it isn't there right now.
 - Files and folders whose names start with `.` or `$` are skipped.
 
-RulZ never edits your photos and never deletes them for good. It sends extra copies to the Recycle Bin only when you ask under [[Duplicates|Image-Organizer-Duplicates]], and only copies or moves them when you ask with **Copy to folder...** (below) or an [[export|Image-Organizer-Exports-and-Sidecars]]. It adds `.xmp` files next to them only when you ask for [[sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]].
+RulZ never edits your photos and never deletes them for good. It sends photos to the Recycle Bin only when you ask, with **Move to Recycle Bin...** (below) or under [[Duplicates|Image-Organizer-Duplicates]], and only copies or moves them when you ask with **Copy to folder...** (below) or an [[export|Image-Organizer-Exports-and-Sidecars]]. It adds `.xmp` files next to them only when you ask for [[sidecars|Image-Organizer-Exports-and-Sidecars#xmp-sidecars]].
 
 ## Copy or move photos to a folder
 
@@ -27,6 +27,16 @@ On the **Photos** page, select photos (tick their circles, or Shift-click a rang
 - **Moves to another drive** copy first and remove the original only once the copy reads back identical, byte for byte. If the original can't be removed (another program has it open), both files are kept and RulZ tells you.
 - A running scan pauses while photos are copied and carries on afterwards. **Pause** (on this page, while it runs) stops a copy after the photo it is working on; nothing is left half-copied.
 - Photos that were skipped (a missing file, a move into the folder it is already in, a move into a library folder of a photo that changed since the last scan, an error) are listed with the reason when it finishes.
+
+## Move photos to the Recycle Bin
+
+Since 2.3.0. Select photos on the **Photos** page or on a [[person's page|Image-Organizer-People-and-Corrections#select-photos-of-a-person]] and press the bin button (**Delete...** on a person's page) in the bar, or right-click a photo and choose **Move to Recycle Bin...**. RulZ says how many photos it is about and asks first.
+
+- RulZ checks for each file that it really arrived in the Recycle Bin, as it does for [[duplicates|Image-Organizer-Duplicates]].
+- The photo's names, albums, favourite and AI tags are forgotten. A person whose photos are all gone disappears from the People page.
+- [[Undo|Image-Organizer-Undo]] doesn't cover this, and it clears the undo list. To get a photo back, restore it from the Recycle Bin; the next scan adds it as a new photo.
+- Skipped and listed: files on a network drive, a USB stick or a memory card (they have no Recycle Bin RulZ can rely on), files that changed since the last scan, and files that don't fit in the Recycle Bin.
+- An `.xmp` sidecar next to the photo stays.
 
 ## When scanning happens
 

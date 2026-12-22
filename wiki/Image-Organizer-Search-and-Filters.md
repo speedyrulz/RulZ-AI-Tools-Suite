@@ -9,6 +9,8 @@ The search box on the **Photos** page understands people, expressions, head dire
 - `Ctrl` + mouse wheel makes the tiles bigger or smaller.
 - Click a photo to open it in the [[Photo Viewer|Image-Organizer-Photo-Viewer]]. Right-click it for **Open**, **Show in folder**, **Open with default app**, **Copy path**, **Look for something in this photo...** and **Tag with AI...** (the last two are explained in [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]).
 - Select several (tick the circle on a tile, `Ctrl`+click, `Shift`+click for a range, or `Ctrl+A`) and a bar offers **Show in folder**, **Copy paths** (one file path per line), **Look for...** and **Tag with AI**. `Esc` clears the selection.
+- The bin button in that bar (or right-click, **Move to Recycle Bin...**) removes the selected photos after asking. See [[Library and Scanning|Image-Organizer-Library-and-Scanning#move-photos-to-the-recycle-bin]].
+- Drag a photo out of the window into Explorer, a chat or an editor to copy it there. If it is one of several selected photos, they all go.
 - The **AI** button next to **Filters** opens a menu: **Look for something...**, **Tag photos with AI...** and **AI settings...** (which jumps to the AI card on the Library page).
 
 ## How the search box works
