@@ -106,7 +106,7 @@ app could not write (a read-only or locked caption file): it is offered again by
 
 Open runs are kept in `%APPDATA%\RulzCaptioner\vast_runs.json`, written before the rental is made. When the app
 starts with an open run (or from **Server ▸ vast.ai runs…**) it offers to **Download remaining captions now**
-(starting the instance if it was stopped), **Destroy** it, or **Leave it**. Captions that arrive this way are
+(starting the instance if it was stopped and still has captions to fetch), **Destroy** it, or **Leave it**, which goes on to the next open run. A run another open window of the app is using is not offered; the log says so. Captions that arrive this way are
 written only where the caption file is still as it was when the run started; changed ones are kept and listed in
 the log, and so are captions whose text in the window was changed but not saved yet. Images no longer in the
 list are still written by path when their caption file is unchanged, and listed in the log. Each caption the
