@@ -43,3 +43,11 @@ def test_the_set_up_swaps_the_blocks_its_own_rank_needs():
     assert form.w["lora_rank"].value == 64
     assert g.recs["block_swap"][0] > 0
     assert form.w["block_swap"].value == g.recs["block_swap"][0]
+
+
+@pytest.mark.parametrize("model,finetune", [("Wan-AI/Wan2.2-T2V-A14B-Diffusers", False), (RAW, True)])
+def test_isolation_is_not_suggested_where_the_start_refuses_it(model, finetune):
+    cfg = TrainConfig(model_path=model, finetune=finetune, trigger_word="gwelt")
+    assert "isolation" not in G.wizard_recommendations(cfg, "character", [], None)
+    lora = TrainConfig(model_path=RAW, trigger_word="gwelt")
+    assert G.wizard_recommendations(lora, "character", [], None)["isolation"][0] is True
