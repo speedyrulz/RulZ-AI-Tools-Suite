@@ -680,9 +680,12 @@ class RaceSchedule:
             self.pending = []
             return
         if not self.pending:
-            entry = {"round": self.round, "scores": {self.names[i]: self.scores.get(i) for i in self.alive},
-                     "steps": {self.names[i]: self.steps.get(i) for i in self.alive},
+            here = [i for i in self.members if i in self.alive or i in self.left]  # (left: out earlier this round)
+            entry = {"round": self.round, "scores": {self.names[i]: self.scores.get(i) for i in here},
+                     "steps": {self.names[i]: self.steps.get(i) for i in here},
                      "dropped": self.names[idx], "manual": True}
+            if self.left:
+                entry["left"] = {self.names[i]: w for i, w in self.left.items()}
             if self.follow:  # the round still names its leader (nobody continues from it: weights stay as they are)
                 self.leader = max(self.alive, key=lambda i: (-math.inf if self.scores.get(i) is None
                                                              else self.scores[i], -i))
