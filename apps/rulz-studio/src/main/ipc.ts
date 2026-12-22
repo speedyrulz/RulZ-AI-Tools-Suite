@@ -184,6 +184,7 @@ export function createHandlers(d: IpcDeps): Record<string, Handler> {
     'queue.cancel': (jobId) => d.scheduler.cancel(id(jobId, 'The job id')),
     'queue.cancelBatch': (batchId) => d.scheduler.cancelBatch(id(batchId, 'The batch id')),
     'queue.cancelAll': () => d.scheduler.cancelAll(),
+    'queue.freeMemory': (jobId) => d.scheduler.freeMemory(id(jobId, 'The job id')),
     'queue.clearFinished': () => d.scheduler.clearFinished(),
 
     'library.query': (q) => d.library.query(parseLibraryQuery(q)),
