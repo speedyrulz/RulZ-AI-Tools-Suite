@@ -1,24 +1,17 @@
-// Pure logic of measuring on a rented vast.ai GPU (Q5): request checks, the job.json blocks, the run / dry-run / check
-// scripts, mqo's vast.ai lines, masking of keys, the app SSH key, and the rental check. No I/O except the injected HTTP
-// call of addSshKeyToVast.
+// Pure logic of measuring on a rented vast.ai GPU (Q5): request checks, the job.json blocks, mqo's vast.ai lines, masking
+// of keys, and the calls to the vast.ai account (its SSH keys and its number) over the injected HTTP function. The rental
+// records and the rule that says a machine is gone are in rentals.ts, the app's SSH key in sshKey.ts, what is started and
+// with which environment in winEngine.ts (onlineSpec).
 //
-// Keys never appear in anything built here: scripts read them from the environment of wsl.exe (WSLENV), job.json holds
-// none, and errors never quote a response body.
+// Keys never appear in anything built here: job.json holds none, and errors never quote a response body.
 import type {
-  QuantKeyName,
   QuantMeasureRequest,
   QuantRentalState,
   QuantVastOffer,
   QuantVastOptions
 } from '@shared/quant'
-import type { OwnServerSettings } from '@shared/types'
-import { bashPath } from '../server/scripts'
-import { shellQuote, type WslOptions } from '../server/wsl'
-import { pythonExpr, START_TIME_OF } from './scripts'
+import { accountId } from './rentals'
 
-/** The app's own SSH key pair in WSL. */
-export const SSH_DIR = '$HOME/.rulz-model-merger/ssh'
-export const SSH_KEY = `${SSH_DIR}/id_ed25519`
 /** Local files above this are worth a note: their upload takes a while and traffic is billed apart from the cap. */
 export const UPLOAD_WARN_BYTES = 2 * 1024 ** 3
 export const VAST_API = 'https://console.vast.ai/api/v0/'
@@ -157,14 +150,16 @@ export function vastSourceName(req: QuantMeasureRequest): string {
 /** Map UI rental and build options to mqo's job contract (CONTRACTS.md: vast + build blocks). */
 const idList = (ids: number[]): number[] => [...new Set(ids.filter((n) => Number.isSafeInteger(n) && n > 0))].sort((a, b) => a - b)
 
-/** `ignoreMachines` / `favoriteMachines`: vast.ai machine ids from the shared list; the engine skips the first and prefers the second. Missing = none. */
-export function vastJobBlocks(req: QuantMeasureRequest, ignoreMachines: number[] = [], favoriteMachines: number[] = []): Record<string, unknown> {
+/** `ignoreMachines` / `favoriteMachines`: vast.ai machine ids from the shared list; the engine skips the first and prefers the second. Missing = none.
+ *  `label`: the exact label of the machine (a real run; the price check rents nothing and has none). */
+export function vastJobBlocks(req: QuantMeasureRequest, ignoreMachines: number[] = [], favoriteMachines: number[] = [], label: string | null = null): Record<string, unknown> {
   const v = req.vast
   if (!v) throw new Error('Rental options are required.')
   const result: Record<string, unknown> = {
     ignore_machines: idList(ignoreMachines),
     favorite_machines: idList(favoriteMachines.filter((n) => !ignoreMachines.includes(n))),
     vast: {
+      ...(label ? { label } : {}),
       gpu_names: v.gpuNames,
       max_dph: v.maxDph,
       max_total_usd: v.maxTotalUsd,
@@ -195,26 +190,7 @@ export function vastJobBlocks(req: QuantMeasureRequest, ignoreMachines: number[]
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// keys: environment and masking
-
-export type KeyValues = Partial<Record<QuantKeyName, string | null>>
-
-/**
- * Environment of wsl.exe for a vast run, passed into WSL by WSLENV (/u). All three names are always given: a key that is
- * not set goes as an empty string. mqo's load_secrets reads os.environ first and its own .env file only for a name that is
- * missing, so an empty value (WSL passes it through) keeps a token that this app does not know about, and the user did not
- * confirm, from being picked up from that file and sent to the machine.
- */
-export function rentalEnv(keys: KeyValues): WslOptions {
-  const env: NodeJS.ProcessEnv = {}
-  const wslenv: string[] = []
-  for (const name of ['VAST_API_KEY', 'HF_TOKEN', 'CIVITAI_TOKEN'] as QuantKeyName[]) {
-    const v = keys[name]
-    env[name] = typeof v === 'string' ? v : ''
-    wslenv.push(`${name}/u`)
-  }
-  return { env, wslenv }
-}
+// masking of keys
 
 export const HIDDEN_LINE = '[hidden] (this line held a key)'
 
@@ -278,39 +254,7 @@ export function makeMasker(secrets: Array<string | null | undefined>): (text: st
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// app SSH key
-
-/** Prints RULZ_SSH_PUB=<public key> and RULZ_SSH_FP=<fingerprint line> when the key exists. With `create`, makes it
- *  first (owner-only folder and file); never prints or reads the private key. */
-export function buildSshKeyScript(create: boolean): string {
-  const lines = [`D="${SSH_DIR}"`, `K="${SSH_KEY}"`]
-  if (create) {
-    lines.push(
-      'command -v ssh-keygen >/dev/null 2>&1 || { echo "RULZ_ERR=ssh-keygen is not installed in WSL (sudo apt install openssh-client)."; exit 3; }',
-      'umask 077',
-      'mkdir -p -- "$D" && chmod 700 -- "$D" || { echo "RULZ_ERR=The SSH key folder could not be made."; exit 3; }',
-      'if [ ! -f "$K" ]; then ssh-keygen -q -t ed25519 -N "" -C rulz-model-merger -f "$K" </dev/null >/dev/null 2>&1 || { echo "RULZ_ERR=ssh-keygen could not make the key."; exit 3; }; fi',
-      'chmod 600 -- "$K" || true',
-      'if [ ! -f "$K.pub" ]; then ssh-keygen -y -f "$K" > "$K.pub" 2>/dev/null || { echo "RULZ_ERR=The public key could not be written."; exit 3; }; fi'
-    )
-  }
-  lines.push(
-    'if [ -f "$K" ] && [ -f "$K.pub" ]; then',
-    '  echo "RULZ_SSH_PUB=$(head -n 1 -- "$K.pub")"',
-    '  echo "RULZ_SSH_FP=$(ssh-keygen -lf "$K.pub" 2>/dev/null | head -n 1)"',
-    'fi',
-    'true',
-    ''
-  )
-  return lines.join('\n')
-}
-
-export function parseSshKey(stdout: string): { exists: boolean; publicKey: string | null; fingerprint: string | null; error: string | null } {
-  const err = /^RULZ_ERR=(.*)$/m.exec(stdout)?.[1]?.replace(/\r$/, '') ?? null
-  const pub = /^RULZ_SSH_PUB=(ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]*)?)\r?$/m.exec(stdout)?.[1] ?? null
-  const fp = /^RULZ_SSH_FP=([^\r\n]+)\r?$/m.exec(stdout)?.[1]?.trim() || null
-  return { exists: !!pub, publicKey: pub, fingerprint: pub ? fp : null, error: err }
-}
+// the vast.ai account
 
 export type HttpFn = (
   method: 'GET' | 'POST',
@@ -380,119 +324,52 @@ export async function vastHasSshKey(publicKey: string, apiKey: string, http: Htt
   return vastListsKey(list.text, publicKey)
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// preflight in WSL
-
-/** Prints the tools a vast run needs: ssh, scp, ssh-agent, ssh-add, the app key, and Python's requests and
- *  huggingface_hub (version, and whether it has bucket support). Starts nothing, imports no torch. */
-export function buildVastCheckScript(s: OwnServerSettings): string {
-  const has = (tool: string, name: string): string =>
-    `if command -v ${tool} >/dev/null 2>&1; then echo "RULZ_VCHK_${name}=1"; else echo "RULZ_VCHK_${name}=0"; fi`
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || RULZ_COMFY=""`,
-    has('ssh', 'SSH'),
-    has('scp', 'SCP'),
-    has('ssh-agent', 'AGENT'),
-    has('ssh-add', 'ADD'),
-    `if [ -f "${SSH_KEY}" ] && [ -f "${SSH_KEY}.pub" ]; then echo "RULZ_VCHK_KEY=1"; else echo "RULZ_VCHK_KEY=0"; fi`,
-    'export CUDA_VISIBLE_DEVICES=',
-    `PY=${pythonExpr(s)}`,
-    'R="$("$PY" -c "import requests; print(requests.__version__)" 2>/dev/null | tail -n 1)"',
-    'echo "RULZ_VCHK_REQUESTS=$R"',
-    'H="$("$PY" -c "import huggingface_hub as h; print(h.__version__, int(hasattr(h, \'download_bucket_files\')))" 2>/dev/null | tail -n 1)"',
-    'echo "RULZ_VCHK_HUB=$H"',
-    'true',
-    ''
-  ].join('\n')
+/** The number of the account an API key belongs to (GET users/current/; not secret), or null when vast.ai does not say. */
+export async function vastAccountId(apiKey: string, http: HttpFn): Promise<string | null> {
+  try {
+    const r = await http('GET', `${VAST_API}users/current/`, { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' })
+    if (r.status !== 200) return null
+    return accountId((JSON.parse(r.text) as { id?: unknown } | null)?.id)
+  } catch {
+    return null
+  }
 }
 
-export interface VastEnvFacts {
-  ssh: boolean
-  scp: boolean
-  agent: boolean
-  sshKey: boolean
+// ---------------------------------------------------------------------------------------------------------------
+// what the price check needs from ComfyUI's Python
+
+/** Run as `python -c`: the versions of requests and huggingface_hub, and whether the latter has bucket support. No torch. */
+export const VAST_TOOLS_PY = [
+  'try:',
+  '    import requests',
+  '    print("RULZ_VCHK_REQUESTS=" + str(requests.__version__))',
+  'except Exception:',
+  '    print("RULZ_VCHK_REQUESTS=")',
+  'try:',
+  '    import huggingface_hub as h',
+  '    print("RULZ_VCHK_HUB=" + str(h.__version__) + " " + str(int(hasattr(h, "download_bucket_files") or hasattr(h.HfApi, "download_bucket_files"))))',
+  'except Exception:',
+  '    print("RULZ_VCHK_HUB=")',
+  ''
+].join('\n')
+
+export interface VastTools {
   requests: string | null
   hub: string | null
   hubBuckets: boolean
 }
 
-export function parseVastCheck(stdout: string): VastEnvFacts {
-  const flag = (n: string): boolean => new RegExp(`^RULZ_VCHK_${n}=1`, 'm').test(stdout)
-  const val = (n: string): string | null => new RegExp(`^RULZ_VCHK_${n}=(.*)$`, 'm').exec(stdout)?.[1]?.replace(/\r$/, '').trim() || null
+/** Null when the check did not run to its end (then nothing is known). */
+export function parseVastTools(stdout: string): VastTools | null {
+  const val = (n: string): string | null | undefined => {
+    const m = new RegExp(`^RULZ_VCHK_${n}=(.*)$`, 'm').exec(stdout)
+    return m ? m[1].replace(/\r$/, '').trim() || null : undefined
+  }
+  const requests = val('REQUESTS')
   const hub = val('HUB')
-  const [hubVersion, buckets] = hub ? hub.split(/\s+/) : [null, null]
-  return {
-    ssh: flag('SSH'),
-    scp: flag('SCP'),
-    agent: flag('AGENT') && flag('ADD'),
-    sshKey: flag('KEY'),
-    requests: val('REQUESTS'),
-    hub: hubVersion || null,
-    hubBuckets: buckets === '1'
-  }
-}
-
-/** `stat` of local files: RULZ_FSIZE|<index>|<bytes> per file that exists. */
-export function buildFileSizesScript(paths: string[]): string {
-  const lines = paths.map((p, i) => `S=$(stat -c %s -- ${shellQuote(p)} 2>/dev/null) && echo "RULZ_FSIZE|${i}|$S"`)
-  return [...lines, 'true', ''].join('\n')
-}
-
-export function parseFileSizes(stdout: string): Map<number, number> {
-  const out = new Map<number, number>()
-  for (const raw of stdout.split('\n')) {
-    const m = /^RULZ_FSIZE\|(\d+)\|(\d+)\r?$/.exec(raw)
-    if (m) out.set(Number(m[1]), Number(m[2]))
-  }
-  return out
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// run script
-
-export interface VastScriptOptions {
-  /** Absolute WSL run folder (holds job.json). */
-  cwd: string
-  installDir: string
-  /** `mqo run job.json --dry-run`: only the offer, no ssh-agent. */
-  dryRun: boolean
-}
-
-/**
- * `python -m mqo run job.json` for target "vast". No systemd-run. The real run starts a private ssh-agent with the app
- * key: `exec ssh-agent -- bash -c '... exec python ...'` keeps this shell's pid all the way down to Python (ssh-agent
- * runs the command in its original process and forks the agent off, which exits when Python does), so RULZ_PID is the
- * Python process and a SIGINT sent there reaches mqo's handler, which destroys the instance. Keys come only from the
- * environment (WSLENV); none is in this text.
- */
-export function buildVastScript(s: OwnServerSettings, o: VastScriptOptions): string {
-  const py = pythonExpr(s)
-  const args = ['run', 'job.json', ...(o.dryRun ? ['--dry-run'] : [])].map(shellQuote).join(' ')
-  const lines = [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
-    `cd -- ${shellQuote(o.cwd)} || { echo "RULZ_ERR=The run folder was not found."; exit 3; }`,
-    '[ -n "$VAST_API_KEY" ] || { echo "RULZ_ERR=The vast.ai API key did not reach WSL."; exit 3; }',
-    'export CUDA_VISIBLE_DEVICES=',
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    'export MQO_COMFY_ROOT="$RULZ_COMFY"',
-    `RULZ_PY=${py}`
-  ]
-  if (o.dryRun) {
-    lines.push(`exec "$RULZ_PY" -m mqo ${args}`, '')
-    return lines.join('\n')
-  }
-  lines.push(
-    `K="${SSH_KEY}"`,
-    '[ -f "$K" ] || { echo "RULZ_ERR=The app SSH key is missing. Make it on the Quantize page first."; exit 3; }',
-    'command -v ssh-agent >/dev/null 2>&1 && command -v ssh-add >/dev/null 2>&1 || { echo "RULZ_ERR=ssh-agent or ssh-add is not installed in WSL."; exit 3; }',
-    `RULZ_START="${START_TIME_OF('$$')}"`,
-    'echo "RULZ_PID=$$"',
-    'echo "RULZ_START=$RULZ_START"',
-    `exec ssh-agent -- bash -c 'ssh-add -q "$1" </dev/null >/dev/null 2>&1 || { echo "RULZ_ERR=The app SSH key could not be loaded into ssh-agent."; exit 3; }; shift; exec "$@"' rulz-agent "$K" "$RULZ_PY" -m mqo ${args}`,
-    ''
-  )
-  return lines.join('\n')
+  if (requests === undefined || hub === undefined) return null
+  const [version, buckets] = hub ? hub.split(/\s+/) : [null, null]
+  return { requests, hub: version || null, hubBuckets: buckets === '1' }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -502,6 +379,8 @@ export type VastLine =
   | { kind: 'offer'; offer: QuantVastOffer }
   | { kind: 'created'; instanceId: number; label: string }
   | { kind: 'unclear'; label: string }
+  /** The engine found machines by the run's label after a rental request without a clear answer (and destroys them). */
+  | { kind: 'found'; instanceIds: number[] }
   | { kind: 'rate'; rate: number }
   | { kind: 'status'; status: 'starting' | 'running' | 'complete' | 'failed' }
   | { kind: 'capped' }
@@ -530,7 +409,12 @@ export function parseVastLine(raw: string): VastLine | null {
   if (offer && line.startsWith('Offer ')) return { kind: 'offer', offer }
   let m = /^Vast instance (\d+) created \((mqo-[A-Za-z0-9._-]+)\)$/.exec(line)
   if (m) return { kind: 'created', instanceId: Number(m[1]), label: m[2] }
-  m = /looking for instance labelled (mqo-[A-Za-z0-9._-]+)/.exec(line)
+  m = /destroyed instance\(s\) \[([\d, ]+)\] labelled mqo-/.exec(line)
+  if (m) return { kind: 'found', instanceIds: m[1].split(',').map(Number).filter((n) => Number.isSafeInteger(n) && n > 0) }
+  m = /^Destroyed instance (\d+) \(mqo-/.exec(line) ?? /^Could not destroy instance (\d+); run: /.exec(line)
+  if (m) return { kind: 'found', instanceIds: [Number(m[1])] }
+  // Not "Interrupted while renting; looking for ...": that is the engine after a stop, not an answer of vast.ai.
+  m = /^Vast create response unclear; looking for instance labelled (mqo-[A-Za-z0-9._-]+)/.exec(line)
   if (m) return { kind: 'unclear', label: m[1] }
   m = /no instance labelled (mqo-[A-Za-z0-9._-]+) was found/.exec(line)
   if (m) return { kind: 'unclear', label: m[1] }
@@ -573,276 +457,4 @@ export function mapUploads(json: unknown, mask: (text: string) => string = (text
     })
   }
   return out
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// rental check (destroy confirmation)
-
-/** List folders with unconfirmed markers or an unconfirmed pending create. No API call or key. */
-export function buildOpenRentalsScript(): string {
-  return [
-    'ERR=0',
-    'for M in "$HOME"/.rulz-model-merger/quant/*/.mqo-*.state "$HOME"/.rulz-model-merger/quant/*/.rulz-rental-pending; do',
-    '  [ -f "$M" ] || continue',
-    '  D="$(cd -P -- "$(dirname -- "$M")" && pwd -P)" || { echo "RULZ_SCANERR|folder resolution failed"; ERR=1; continue; }',
-    '  if [ "${M##*/}" = .rulz-rental-pending ]; then',
-    '    [ -f "$D/.rulz-rental-pending-confirmed" ] || echo "RULZ_OPEN|$D"',
-    '    continue',
-    '  fi',
-    '  R="${M##*/.mqo-}"; R="${R%.state}"',
-    '  case "$R" in ""|*[!A-Za-z0-9._-]*) echo "RULZ_SCANERR|invalid run id"; ERR=1; continue;; esac',
-    '  [ -f "$D/.rulz-rental-confirmed-$R" ] && continue',
-    '  S="$(head -c 64 -- "$M")" || { echo "RULZ_SCANERR|marker read failed"; ERR=1; continue; }',
-    '  S="$(printf "%s" "$S" | tr -d "[:space:]")"',
-    '  [ "$S" = destroyed ] || echo "RULZ_OPEN|$D"',
-    'done',
-    'exit "$ERR"',
-    ''
-  ].join('\n')
-}
-
-export function parseOpenRentals(stdout: string): string[] {
-  const out = new Set<string>()
-  for (const raw of stdout.split('\n')) {
-    const m = /^RULZ_OPEN\|(\/.*?)\r?$/.exec(raw)
-    if (m) out.add(m[1])
-  }
-  return [...out]
-}
-
-/**
- * Asks vast.ai, with mqo's own code, whether the rentals of run folders (and explicit labels) are gone. For every
- * `<dir>/.mqo-<run>.state` marker: the label from mqo's `vast._label(job.json, run)`, the instances listed under it
- * (`vast._find_by_label`) and which of them are not gone (`reaper._gone`), and the instance id in remote_run.json
- * when its label matches (`reaper._gone` on that id). Never writes mqo's marker: "destroyed" there makes mqo's reaper
- * exit. It writes an app-owned confirmation per run. `always` asks the API even when the marker says destroyed.
- * Prints RULZ_RENTAL|<json> lines, then RULZ_RENTAL_END when every argument was handled (see rentalCheckComplete). A
- * row whose check raised carries `error` and no listed/alive data. The key comes from the environment.
- */
-export function buildRentalCheckScript(s: OwnServerSettings, installDir: string, q: { dirs: string[]; labels: string[]; always: boolean }): string {
-  const argv = [...q.dirs.map((d) => `dir=${d}`), ...q.labels.map((l) => `label=${l}`), ...(q.always ? ['always'] : [])].map(shellQuote).join(' ')
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || RULZ_COMFY=""`,
-    'export CUDA_VISIBLE_DEVICES=',
-    `export PYTHONPATH=${shellQuote(installDir)}`,
-    `${pythonExpr(s)} - ${argv} <<'RULZ_PY'`,
-    'import glob, json, os, re, sys',
-    'def emit(d):',
-    '    print("RULZ_RENTAL|" + json.dumps(d), flush=True)',
-    'try:',
-    '    import requests',
-    '    from mqo.remote import reaper, vast',
-    'except Exception as exc:',
-    '    emit({"error": "mqo or requests could not be loaded (" + type(exc).__name__ + ")"})',
-    '    print("RULZ_RENTAL_END", flush=True)',
-    '    sys.exit(0)',
-    'key = os.environ.get("VAST_API_KEY", "")',
-    'args = sys.argv[1:]',
-    'always = "always" in args',
-    'def ask(label, out):',
-    '    if not key:',
-    '        out["error"] = "no key"',
-    '        return',
-    '    found = vast._find_by_label(label, key)',
-    '    out["listed"] = found',
-    '    if found:',
-    '        out["alive"] = [i for i in found if not reaper._gone(i, key, requests.request)]',
-    '    elif found is not None:',
-    '        out["alive"] = []',
-    'def note_instance(out):',
-    '    inst = out.get("instance")',
-    '    if not key or isinstance(inst, bool) or not isinstance(inst, int) or inst <= 0:',
-    '        return',
-    '    out["instanceGone"] = bool(reaper._gone(inst, key, requests.request))',
-    'def remember(d, out, filename):',
-    '    # Positive evidence only. An empty label list is not proof, and mqo\'s marker is never written here.',
-    '    if out.get("instanceGone") is False:',
-    '        return',
-    '    alive = out.get("alive")',
-    '    if isinstance(alive, list) and len(alive) > 0:',
-    '        return',
-    '    # A gone instance id counts only when the label lookup itself worked (listed is a list): a failed lookup could',
-    '    # have missed a second instance under the same label.',
-    '    gone = out.get("state") == "destroyed" or (out.get("instanceGone") is True and isinstance(out.get("listed"), list))',
-    '    listed = out.get("listed")',
-    '    if isinstance(listed, list) and len(listed) > 0 and isinstance(alive, list) and len(alive) == 0:',
-    '        gone = True',
-    '    if not gone:',
-    '        return',
-    '    try:',
-    '        with open(os.path.join(d, filename), "w", encoding="utf-8") as f:',
-    '            f.write("confirmed")',
-    '    except OSError:',
-    '        pass',
-    'def failed(out, exc):',
-    '    # A partial answer is not evidence: the row is marked failed and never counts as gone.',
-    '    out["listed"] = None',
-    '    out["alive"] = None',
-    '    out["error"] = "check failed (" + type(exc).__name__ + ")"',
-    'for a in args:',
-    '    if a.startswith("label="):',
-    '        out = {"label": a[6:], "listed": None, "alive": None, "instance": None, "instanceGone": None}',
-    '        try:',
-    '            ask(a[6:], out)',
-    '        except Exception as exc:',
-    '            failed(out, exc)',
-    '        emit(out)',
-    '        continue',
-    '    if not a.startswith("dir="):',
-    '        continue',
-    '    d = a[4:]',
-    '    pending = os.path.join(d, ".rulz-rental-pending")',
-    '    if os.path.exists(pending):',
-    '        out = {"dir": d, "state": "pending", "label": None, "listed": None, "alive": None}',
-    '        try:',
-    '            with open(pending, encoding="utf-8") as f:',
-    '                label = f.read().strip()',
-    '            if re.fullmatch(r"mqo-[A-Za-z0-9._-]+", label):',
-    '                out["label"] = label',
-    '                ask(label, out)',
-    '                # Empty lookup is unknown: the user must check the vast.ai console.',
-    '                remember(d, out, ".rulz-rental-pending-confirmed")',
-    '        except OSError:',
-    '            out["listed"] = None',
-    '            out["alive"] = None',
-    '            out["error"] = "pending label could not be read"',
-    '        except Exception as exc:',
-    '            failed(out, exc)',
-    '        emit(out)',
-    '    for marker in sorted(glob.glob(os.path.join(glob.escape(d), ".mqo-*.state"))):',
-    '        run_id = os.path.basename(marker)[len(".mqo-"):-len(".state")]',
-    '        out = {"dir": d, "run": run_id, "state": "", "label": None, "listed": None, "alive": None, "instance": None, "instanceGone": None, "cost": None}',
-    '        try:',
-    '            valid_run = re.fullmatch(r"[A-Za-z0-9._-]+", run_id) is not None',
-    '            try:',
-    '                with open(marker, encoding="utf-8") as f:',
-    '                    state = f.read().strip()',
-    '            except OSError:',
-    '                state = ""',
-    '            out["state"] = state[:32]',
-    '            try:',
-    '                with open(os.path.join(d, "job.json"), encoding="utf-8-sig") as f:',
-    '                    out["label"] = vast._label(json.load(f), run_id)',
-    '            except Exception:',
-    '                pass',
-    '            try:',
-    '                with open(os.path.join(d, "remote_run.json"), encoding="utf-8") as f:',
-    '                    rr = json.load(f)',
-    '                if isinstance(out["label"], str) and out["label"] and rr.get("label") == out["label"]:',
-    '                    out["instance"] = rr.get("instance_id")',
-    '                    out["cost"] = rr.get("cost_usd")',
-    '            except Exception:',
-    '                pass',
-    '            if always or state != "destroyed":',
-    '                if out["label"]:',
-    '                    ask(out["label"], out)',
-    '                note_instance(out)',
-    '            if valid_run:',
-    '                remember(d, out, ".rulz-rental-confirmed-" + run_id)',
-    '        except Exception as exc:',
-    '            failed(out, exc)',
-    '        emit(out)',
-    'print("RULZ_RENTAL_END", flush=True)',
-    'RULZ_PY',
-    ''
-  ].join('\n')
-}
-
-export interface RentalCheckRow {
-  dir: string | null
-  run: string | null
-  state: string | null
-  label: string | null
-  /** Instances listed under the label; null = the API could not be asked. */
-  listed: number[] | null
-  /** Listed instances that are not gone; null = unknown. An empty list is "all listed are gone" only when `listed` is non-empty. */
-  alive: number[] | null
-  instance: number | null
-  /** `reaper._gone` on the instance id from remote_run.json; null = not checked. */
-  instanceGone: boolean | null
-  cost: number | null
-  error: string | null
-}
-
-/**
- * Whether the rental check ran to its end: its last act is a `RULZ_RENTAL_END` line. Without it (a crash or a timeout
- * mid-loop) the rows are partial and must not be trusted. Looks at the raw stdout.
- */
-export function rentalCheckComplete(stdout: string): boolean {
-  return /^RULZ_RENTAL_END\r?$/m.test(stdout)
-}
-
-const ids = (v: unknown): number[] | null => (Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)) : null)
-
-export function parseRentalCheck(stdout: string): RentalCheckRow[] {
-  const out: RentalCheckRow[] = []
-  for (const raw of stdout.split('\n')) {
-    const m = /^RULZ_RENTAL\|(\{.*\})\r?$/.exec(raw)
-    if (!m) continue
-    let o: Record<string, unknown>
-    try {
-      o = JSON.parse(m[1]) as Record<string, unknown>
-    } catch {
-      continue
-    }
-    const str = (k: string): string | null => (typeof o[k] === 'string' ? (o[k] as string) : null)
-    out.push({
-      dir: str('dir'),
-      run: str('run'),
-      state: str('state'),
-      label: str('label'),
-      listed: ids(o.listed),
-      alive: ids(o.alive),
-      instance: typeof o.instance === 'number' ? o.instance : null,
-      instanceGone: o.instanceGone === true ? true : o.instanceGone === false ? false : null,
-      cost: typeof o.cost === 'number' && Number.isFinite(o.cost) ? o.cost : null,
-      error: str('error')
-    })
-  }
-  return out
-}
-
-/** Hides keys in the text fields of a check row (label and error can come from files the remote run wrote). */
-export function maskRentalFields(row: RentalCheckRow, mask: (text: string) => string): RentalCheckRow {
-  const hide = (value: string | null): string | null => (value === null ? null : mask(value))
-  return { ...row, label: hide(row.label), error: hide(row.error) }
-}
-
-/**
- * Whether a rental is confirmed gone. Positive evidence only: mqo's marker says "destroyed", a known instance id is
- * `_gone`, or the label lookup listed at least one instance and every listed one is `_gone`. A known instance that is
- * not `_gone` is alive. An empty label list with no known instance is unknown: false when a create was attempted,
- * null when it was not (nothing was rented).
- */
-export function rentalVerdict(rows: RentalCheckRow[], createAttempted: boolean): { destroyed: boolean | null; alive: number[] | null } {
-  if (rows.length === 0) return { destroyed: createAttempted ? false : null, alive: null }
-  const alive: number[] = []
-  let gone = false
-  let required = 0
-  let requiredGone = 0
-  for (const r of rows) {
-    const rowAlive: number[] = []
-    if (typeof r.instance === 'number' && r.instanceGone === false) rowAlive.push(r.instance)
-    if (r.listed && r.listed.length > 0 && r.alive && r.alive.length > 0) rowAlive.push(...r.alive)
-    if (rowAlive.length) {
-      alive.push(...rowAlive)
-      continue
-    }
-    // A row whose check failed is never evidence, and it blocks "destroyed" for the whole answer.
-    if (r.error !== null) {
-      required++
-      continue
-    }
-    // A gone instance id is proof only when the label lookup itself worked (listed not null).
-    let rowGone = r.state === 'destroyed' || (r.instanceGone === true && r.listed !== null)
-    if (r.listed && r.listed.length > 0 && r.alive && r.alive.length === 0) rowGone = true
-    if (r.run !== null || r.state === 'pending') {
-      required++
-      if (rowGone) requiredGone++
-    }
-    if (rowGone) gone = true
-  }
-  if (alive.length) return { destroyed: false, alive: [...new Set(alive)] }
-  if (required ? requiredGone === required : gone) return { destroyed: true, alive: [] }
-  return { destroyed: createAttempted ? false : null, alive: null }
 }

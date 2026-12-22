@@ -39,7 +39,7 @@ import { blockNodeOptions } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
 import type { MergeConnection } from '../merge/runner'
 import { BusyError, TargetError } from '../queue/busy'
-import { sourcePath } from '../merge/wslFiles'
+import { sourcePath } from '../merge/modelFiles'
 import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
 
 export type { GridClient }
@@ -141,7 +141,7 @@ function modelFileProblems(models: unknown, values: number[]): string[] {
   const names = (models as string[]).map(normalizeModelName)
   for (const n of names) {
     try {
-      sourcePath('/models', 'diffusion', n)
+      sourcePath('C:\\models', 'diffusion', n)
     } catch {
       problems.push(`"${n}" is not a file name inside the diffusion_models folder.`)
       continue

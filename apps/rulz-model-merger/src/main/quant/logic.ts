@@ -148,39 +148,6 @@ export function mqoErrorMessage(stderr: string): string | null {
   return found ? found[1].trim() : null
 }
 
-function lastLines(text: string, n: number): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim() !== '')
-    .slice(-n)
-}
-
-/** What a failed mqo exit means, as a plain sentence. `log` = the run's stdout+stderr lines. */
-export function exitMessage(code: number | null, log: string): string {
-  const mqo = mqoErrorMessage(log)
-  if (code === 2) return mqo ? `mqo: ${mqo}` : 'mqo stopped with a checked error.'
-  if (code === 86) {
-    const last = lastLines(log, 1)[0]
-    return `The memory guard stopped the run before the machine ran out of memory.${last ? ` ${last}` : ''}`
-  }
-  if (code === 130) return 'The run was interrupted.'
-  const tail = lastLines(log, 40).join('\n')
-  const head = code === null ? 'mqo did not finish' : `mqo crashed (exit code ${code})`
-  return tail ? `${head}. Last log lines:\n${tail}` : `${head}.`
-}
-
-/** The message of a failed `mqo inspect` (or other quick call). */
-export function quickFailure(code: number | null, stderr: string, stdout = ''): string {
-  const mqo = mqoErrorMessage(stderr)
-  if (mqo) return mqo
-  if (code === null) return stderr.trim() || 'The engine did not answer in time.'
-  const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)
-  if (err) return err[1]
-  const tail = lastLines(stderr, 6).join('\n')
-  return tail ? `mqo stopped (exit code ${code}): ${tail}` : `mqo stopped (exit code ${code}).`
-}
-
 /** Splits a text stream into lines (handles \r\n and a lone \r from progress bars); keeps the unfinished tail. */
 export class LineSplitter {
   private rest = ''

@@ -1,5 +1,5 @@
-// Pure logic of the measuring run (Q2): request checks, the model files a workflow loads, job.json for `mqo run`, the
-// run script, progress lines and the issue list of quant:checkMeasure. No I/O.
+// Pure logic of the measuring run (Q2): request checks, the model files a workflow loads, job.json for `mqo run`,
+// what the engine's source and node-pack checks print, progress lines and the issue list of quant:checkMeasure. No I/O.
 import { createHash } from 'node:crypto'
 import type { GridTemplateInfo } from '@shared/grid'
 import {
@@ -8,11 +8,8 @@ import {
   type QuantMeasureIssue,
   type QuantMeasureRequest
 } from '@shared/quant'
-import type { GpuInfo, OwnServerSettings } from '@shared/types'
-import { bashPath } from '../server/scripts'
+import type { GpuInfo } from '@shared/types'
 import { namePartProblem } from '../win/paths'
-import { shellQuote } from '../server/wsl'
-import { pythonExpr, START_TIME_OF } from './scripts'
 import { validateVastRequest, vastJobBlocks } from './vast'
 
 /** Free VRAM below this asks for a confirmation before a measurement. */
@@ -254,13 +251,15 @@ export function flattenLoaderNames(workflow: Record<string, unknown>, files: Wor
 
 export interface MeasureJobParts {
   name: string
-  /** Absolute path of the diffusion model (a Windows path for a local run; a rental's paths are still WSL's). */
+  /** Absolute path of the diffusion model (a Windows path). */
   modelPath: string
   modelNode: string
   extraFiles: Array<{ comfy_folder: string; name: string; source: string }>
   inputFiles?: Array<{ source: string; name: string }>
   /** target "vast" only: local ComfyUI custom node packs to upload and install on the rental. */
   customNodePacks?: CustomNodePackSpec[]
+  /** target "vast" only: the exact label of the machine this run may rent (rentals.ts newRentalLabel). */
+  vastLabel?: string | null
   runDir: string
   comfyRoot: string
   /**
@@ -322,7 +321,7 @@ export function buildJobJson(req: QuantMeasureRequest, p: MeasureJobParts, loadC
     measure: { formats: ['int8_convrot', 'nvfp4'], benchmark: req.benchmark, bench_iters: 20 },
     verify: { enabled: false },
     output: { dir: p.runDir },
-    ...(remote ? vastJobBlocks(req, ignoreMachines, favoriteMachines) : { local })
+    ...(remote ? vastJobBlocks(req, ignoreMachines, favoriteMachines, p.vastLabel ?? null) : { local })
   }
 }
 
@@ -334,122 +333,7 @@ export function measureJobName(source: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// run script
-
-export interface MeasureScriptOptions {
-  /** Absolute run folder (holds job.json): `<base>\quant\<id>` for a local run. */
-  cwd: string
-  installDir: string
-  device: QuantMeasureRequest['device']
-  /** Kernel memory cap in GiB through systemd-run; null/undefined = none. */
-  memCapGb?: number | null
-  /** `systemd-run --user --scope` works in the distro. */
-  systemdRun: boolean
-  args: string[]
-}
-
-/**
- * `python -m mqo <args>` for a measurement, with identity lines first. A GPU run keeps CUDA_VISIBLE_DEVICES as it is
- * (mqo sets it from local.cuda_device; with PCI_BUS_ID order that number is the nvidia-smi index); a CPU run empties it.
- * With a cap and systemd-run, `exec systemd-run --scope` replaces bash and then the command itself, so the pid printed
- * first stays the Python process.
- */
-export function buildMeasureScript(s: OwnServerSettings, o: MeasureScriptOptions): string {
-  const python = `${pythonExpr(s)} -m mqo ${o.args.map(shellQuote).join(' ')}`
-  const cap = o.memCapGb !== null && o.memCapGb !== undefined && o.systemdRun ? Math.max(1, Math.round(o.memCapGb)) : null
-  const lines = [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
-    `cd -- ${shellQuote(o.cwd)} || { echo "RULZ_ERR=The run folder was not found."; exit 3; }`,
-    `RULZ_START="${START_TIME_OF('$$')}"`,
-    'echo "RULZ_PID=$$"',
-    'echo "RULZ_START=$RULZ_START"',
-    ...(o.device.kind === 'cpu' ? ['export CUDA_VISIBLE_DEVICES='] : []),
-    'export CUDA_DEVICE_ORDER=PCI_BUS_ID',
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    'export MQO_COMFY_ROOT="$RULZ_COMFY"',
-    cap !== null ? `exec systemd-run --user --scope -q -p MemoryMax=${cap}G -p MemorySwapMax=0 -- ${python}` : `exec ${python}`,
-    ''
-  ]
-  return lines.join('\n')
-}
-
-/** Prints RULZ_CHK_SYSTEMD=0|1 and RULZ_CHK_LPIPS=<version or empty>; starts no GPU work and imports no torch. */
-export function buildCheckEnvScript(s: OwnServerSettings): string {
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || RULZ_COMFY=""`,
-    'if systemd-run --user --scope -q -p MemoryMax=1G -p MemorySwapMax=0 true >/dev/null 2>&1; then echo "RULZ_CHK_SYSTEMD=1"; else echo "RULZ_CHK_SYSTEMD=0"; fi',
-    'export CUDA_VISIBLE_DEVICES=',
-    `PY=${pythonExpr(s)}`,
-    'V="$("$PY" -c "from importlib import metadata; print(metadata.version(\'lpips\'))" 2>/dev/null | tail -n 1)"',
-    'echo "RULZ_CHK_LPIPS=$V"',
-    'true',
-    ''
-  ].join('\n')
-}
-
-export function parseCheckEnv(stdout: string): { systemdRun: boolean; lpips: string | null } {
-  const lp = /^RULZ_CHK_LPIPS=(.*)$/m.exec(stdout)?.[1]?.replace(/\r$/, '').trim()
-  return { systemdRun: /^RULZ_CHK_SYSTEMD=1/m.test(stdout), lpips: lp ? lp : null }
-}
-
-export interface NodePacksScriptOptions {
-  /** Absolute ComfyUI folder in WSL. */
-  comfyRoot: string
-  /** Absolute WSL path of the pruned API-format workflow JSON. */
-  workflowPath: string
-  /** Absolute WSL folder holding the bundled mqo package. */
-  installDir: string
-}
-
-const NODE_PACKS_START = 'RULZ_NODE_PACKS_START'
-const NODE_PACKS_END = 'RULZ_NODE_PACKS_END'
-
-/** Runs `mqo node-packs` on CPU (CUDA_VISIBLE_DEVICES empty for this command only) and wraps stdout in markers. */
-export function buildNodePacksScript(s: OwnServerSettings, o: NodePacksScriptOptions): string {
-  return [
-    `RULZ_COMFY=${shellQuote(o.comfyRoot)}`,
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    `echo ${NODE_PACKS_START}`,
-    `CUDA_VISIBLE_DEVICES= ${pythonExpr(s)} -m mqo node-packs --comfy-root ${shellQuote(o.comfyRoot)} --workflow ${shellQuote(o.workflowPath)}`,
-    'RULZ_RC=$?',
-    'echo ""',
-    `echo ${NODE_PACKS_END}`,
-    'exit "$RULZ_RC"',
-    ''
-  ].join('\n')
-}
-
-export interface SourceCheckScriptOptions {
-  /** Absolute WSL folder holding the bundled mqo package. */
-  installDir: string
-  /** Remote sources (`hf:`, `civitai:`) to look up. */
-  sources: string[]
-  /** Pass --tokens: mqo reads HF_TOKEN / CIVITAI_TOKEN from the environment (never from the command line). */
-  tokens: boolean
-}
-
-const SOURCE_CHECK_START = 'RULZ_SOURCE_CHECK_START'
-const SOURCE_CHECK_END = 'RULZ_SOURCE_CHECK_END'
-
-/** Runs `mqo check-sources` (no torch, no ComfyUI) and wraps stdout in markers. */
-export function buildSourceCheckScript(s: OwnServerSettings, o: SourceCheckScriptOptions): string {
-  const args = ['-m mqo check-sources', ...(o.tokens ? ['--tokens'] : []), ...o.sources.map(shellQuote)].join(' ')
-  return [
-    // pythonExpr resolves a relative interpreter (the ComfyUI venv) against $RULZ_COMFY
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || RULZ_COMFY=""`,
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    `echo ${SOURCE_CHECK_START}`,
-    `${pythonExpr(s)} ${args}`,
-    'RULZ_RC=$?',
-    'echo ""',
-    `echo ${SOURCE_CHECK_END}`,
-    'exit "$RULZ_RC"',
-    ''
-  ].join('\n')
-}
+// the engine's checks before a rental
 
 export type SourceStatus = 'ok' | 'not-found' | 'denied' | 'unreachable' | 'invalid' | 'skipped'
 
@@ -461,16 +345,9 @@ export interface SourceCheckEntry {
 
 const SOURCE_STATUSES = new Set<string>(['ok', 'not-found', 'denied', 'unreachable', 'invalid', 'skipped'])
 
-/** Parses `mqo check-sources` stdout (markers optional, log lines before the JSON tolerated). */
+/** Parses `mqo check-sources` stdout (log lines before the JSON tolerated). */
 export function parseSourceCheck(stdout: string): SourceCheckEntry[] {
-  let slice = stdout
-  const startMatch = new RegExp(`^${SOURCE_CHECK_START}\\r?$`, 'm').exec(stdout)
-  if (startMatch) {
-    const afterStart = stdout.slice(startMatch.index + startMatch[0].length)
-    const endMatch = new RegExp(`^${SOURCE_CHECK_END}\\r?$`, 'm').exec(afterStart)
-    slice = endMatch ? afterStart.slice(0, endMatch.index) : afterStart
-  }
-  const raw = trailingJsonObject(slice)
+  const raw = trailingJsonObject(stdout)
   if (!raw) throw new Error('mqo check-sources printed no valid JSON.')
   if (raw.schema !== 'mqo/1' || raw.kind !== 'source-check' || !Array.isArray(raw.sources)) {
     throw new Error('mqo check-sources returned an unexpected result.')
@@ -541,22 +418,12 @@ function trailingJsonObject(text: string): Record<string, unknown> | null {
 
 const PACK_METHODS = new Set(['git', 'tracking', 'file'])
 
-/** Parses `mqo node-packs` stdout (with or without wrapper markers, tolerating surrounding log lines). */
+/** Parses `mqo node-packs` stdout (log lines before the JSON tolerated). */
 export function parseNodePacks(stdout: string): NodePacksResult {
-  let slice = stdout
-  const startMatch = new RegExp(`^${NODE_PACKS_START}\\r?$`, 'm').exec(stdout)
-  if (startMatch) {
-    const afterStart = stdout.slice(startMatch.index + startMatch[0].length)
-    const endMatch = new RegExp(`^${NODE_PACKS_END}\\r?$`, 'm').exec(afterStart)
-    slice = endMatch ? afterStart.slice(0, endMatch.index) : afterStart
-  }
   // mqo prints the result last: it must run to the end of the output, so an earlier complete object (a log line) can
   // never stand in for a cut-off result.
-  const raw = trailingJsonObject(slice)
-  if (!raw) {
-    const err = /RULZ_ERR=([^\r\n]*)/.exec(stdout)?.[1]?.trim()
-    throw new Error(err || 'mqo node-packs printed no valid JSON.')
-  }
+  const raw = trailingJsonObject(stdout)
+  if (!raw) throw new Error('mqo node-packs printed no valid JSON.')
   if (raw.schema !== 'mqo/1' || raw.kind !== 'node-packs') {
     throw new Error('mqo node-packs returned an unexpected result.')
   }
@@ -660,74 +527,8 @@ export function nodePacksConfirmCode(packs: NodePackInfo[]): string {
   return `node-packs-${createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, 12)}`
 }
 
-/** For every wanted file the first candidate that exists: `RULZ_XFILE|<index>|<absolute path>` (nothing when none exists). */
-export function buildFindFilesScript(modelsAbs: string, wanted: string[][]): string {
-  const base = modelsAbs.replace(/\/+$/, '')
-  const lines: string[] = []
-  wanted.forEach((cands, i) => {
-    const list = cands.map((c) => shellQuote(`${base}/${c}`)).join(' ')
-    lines.push(`for P in ${list}; do if [ -f "$P" ]; then echo "RULZ_XFILE|${i}|$P"; break; fi; done`)
-  })
-  lines.push('true', '')
-  return lines.join('\n')
-}
-
-export function parseFoundFiles(stdout: string): Map<number, string> {
-  const out = new Map<number, string>()
-  for (const raw of stdout.split('\n')) {
-    const m = /^RULZ_XFILE\|(\d+)\|(\/.*)$/.exec(raw.replace(/\r$/, ''))
-    if (m) out.set(Number(m[1]), m[2])
-  }
-  return out
-}
-
-/** Check absolute input paths in one WSL call using the same protocol as model file checks. */
-export function buildFindInputFilesScript(files: Array<{ path: string; base: string }>): string {
-  // A file counts only when its real path (symlinks followed) stays inside its ComfyUI folder, so a symlink in
-  // ComfyUI/input can never send a file from elsewhere (an SSH key, say) to a rented machine. The real path is reported.
-  const lines = files.map(
-    (f, i) =>
-      `P=${shellQuote(f.path)}; B=${shellQuote(f.base)}; if [ -f "$P" ]; then R=$(realpath -e -- "$P" 2>/dev/null) && RB=$(realpath -e -- "$B" 2>/dev/null) && case "$R" in "$RB"/*) echo "RULZ_XFILE|${i}|$R";; esac; fi`
-  )
-  return [...lines, 'true', ''].join('\n')
-}
-
-export function parseFoundInputFiles(stdout: string): Map<number, string> {
-  return parseFoundFiles(stdout)
-}
-
-/** `du -sb` of the calibration folder: RULZ_DU=<bytes> (0 when the folder is missing). */
-export function buildCaptureSizeScript(runDir: string): string {
-  return [`D=${shellQuote(`${runDir.replace(/\/+$/, '')}/${CAPTURE_DIR}`)}`, 'if [ -d "$D" ]; then echo "RULZ_DU=$(du -sb -- "$D" 2>/dev/null | cut -f1)"; else echo "RULZ_DU=0"; fi', 'true', ''].join('\n')
-}
-
-export function parseCaptureSize(stdout: string): number | null {
-  const m = /RULZ_DU=(\d+)/.exec(stdout)
-  return m ? Number(m[1]) : null
-}
-
 /** Where mqo writes the layer captures of a run (engine calibrate.py: `<out_dir>/calibration`). */
 export const CAPTURE_DIR = 'calibration'
-
-/**
- * Deletes only `<runDir>/calibration`; refuses a symlink, and refuses when the run folder's physical path (every link
- * resolved) is no longer exactly the recorded one (runDir was recorded with `pwd -P` when the run started). The caller
- * has checked runDir with isRunDir.
- */
-export function buildDeleteCapturesScript(runDir: string): string {
-  const run = runDir.replace(/\/+$/, '')
-  return [
-    `RUN=${shellQuote(run)}`,
-    'REAL="$(cd -P -- "$RUN" 2>/dev/null && pwd -P)" || REAL=""',
-    'if [ "$REAL" != "$RUN" ]; then echo "RULZ_ERR=The run folder has moved or is reached through a link, so nothing was deleted."; exit 3; fi',
-    `D=${shellQuote(`${run}/${CAPTURE_DIR}`)}`,
-    'if [ -L "$D" ]; then echo "RULZ_ERR=The captures folder is a link and was left alone."; exit 3; fi',
-    'if [ -d "$D" ]; then rm -rf -- "$D" || { echo "RULZ_ERR=The captures could not be deleted."; exit 4; }; fi',
-    'echo RULZ_DELETED=1',
-    'true',
-    ''
-  ].join('\n')
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // progress
@@ -760,8 +561,6 @@ export interface DeviceFacts {
   computeCaps: Record<number, number>
   /** The own ComfyUI server is starting or running on this GPU index. */
   ownServerGpu: number | null
-  /** Always false on Windows (kept for the vast checks, which do not use it). The memory cap needs no tool now. */
-  systemdRun?: boolean
   lpips: string | null
 }
 

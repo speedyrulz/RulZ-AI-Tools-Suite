@@ -1,19 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/types'
 import { DEFAULT_VERIFY, type QuantVerifyRequest } from '@shared/quant'
 import {
-  buildDeleteVerifyFilesScript,
-  buildLinkScript,
-  buildListSidecarsScript,
-  buildLpipsInstallScript,
-  buildRefSizeScript,
-  buildUpToDateScript,
-  buildVerifyCleanupScript,
   buildVerifyJobJson,
   imageFileName,
   mapVerifyJson,
   parseSidecar,
-  parseSidecarList,
   parseUpToDate,
   parseVerifyLine,
   referenceFileName,
@@ -26,7 +17,6 @@ import {
 } from '../src/main/quant/verify'
 
 const RUN = '/home/jeff/.rulz-model-merger/quant/q-test-1'
-const SETTINGS = { ...DEFAULT_SETTINGS.ownServer, comfyDir: '/home/jeff/ComfyUI', python: 'venv/bin/python' }
 const SHA = 'a'.repeat(64)
 
 const req = (over: Partial<QuantVerifyRequest> = {}): QuantVerifyRequest => ({
@@ -164,78 +154,12 @@ describe('job.json', () => {
   })
 })
 
-describe('scripts', () => {
-  it('lists the sidecars of files below diffusion_models, following links', () => {
-    const s = buildListSidecarsScript('/home/jeff/ComfyUI/models/')
-    expect(s).toContain("cd '/home/jeff/ComfyUI/models/diffusion_models'")
-    expect(s).toContain('find -L .')
-    expect(s).toContain('[ -f "$f.recipe.json" ]')
-    expect(parseSidecarList('RULZ_SIDECAR|b/Z.safetensors\r\nRULZ_SIDECAR|a.safetensors\nRULZ_SIDECAR|../x.safetensors\nRULZ_SIDECAR|c.txt\nnoise\nRULZ_SIDECAR|a.safetensors\n')).toEqual(['a.safetensors', 'b/Z.safetensors'])
-  })
-
-  it('the link script makes one relative link in the run folder to an absolute target, and refuses bad names', () => {
-    const s = buildLinkScript(RUN, 'x_int8.safetensors', '/m/diffusion_models/quantized/x_int8.safetensors')
-    expect(s).toContain(`cd -- '${RUN}'`)
-    expect(s).toContain("ln -s -- '/m/diffusion_models/quantized/x_int8.safetensors' 'x_int8.safetensors'")
-    expect(s).toContain('already has a file named that')
-    expect(s).not.toMatch(/rm /)
-    expect(() => buildLinkScript('/home/jeff/models', 'x.safetensors', '/m/x.safetensors')).toThrow(/run folder/)
-    expect(() => buildLinkScript(RUN, '../x.safetensors', '/m/x.safetensors')).toThrow(/output name/)
-    expect(() => buildLinkScript(RUN, '.x.safetensors', '/m/x.safetensors')).toThrow(/output name/)
-    expect(() => buildLinkScript(RUN, 'a/x.safetensors', '/m/x.safetensors')).toThrow(/output name/)
-    expect(() => buildLinkScript(RUN, 'x.safetensors', 'relative/x.safetensors')).toThrow(/target path/)
-  })
-
-  it("the up-to-date script asks mqo's own check on the CPU and imports nothing else", () => {
-    const s = buildUpToDateScript(SETTINGS, { runDir: RUN, installDir: '/i/abc', linkName: 'x_int8.safetensors', modelSha: SHA })
-    expect(s).toContain('export CUDA_VISIBLE_DEVICES=\n')
-    expect(s).toContain("export PYTHONPATH='/i/abc'")
-    expect(s).toContain(`export RULZ_LINK='${RUN}/x_int8.safetensors'`)
-    expect(s).toContain(`export RULZ_SHA='${SHA}'`)
-    expect(s).toContain('pipeline._up_to_date(')
-    expect(s).toContain("<<'RULZ_PY'")
-    expect(() => buildUpToDateScript(SETTINGS, { runDir: RUN, installDir: '/i', linkName: 'x.safetensors', modelSha: "a'; rm -rf /" })).toThrow()
+describe('the reuse check', () => {
+  it('only a clear yes or no counts', () => {
     expect(parseUpToDate('RULZ_UPTODATE=1\n')).toBe(true)
     expect(parseUpToDate('RULZ_UPTODATE=0\n')).toBe(false)
     expect(parseUpToDate('RULZ_UPTODATE=?\nRULZ_UPTODATE_WHY=x\n')).toBeNull()
     expect(parseUpToDate('')).toBeNull()
-  })
-
-  it('the delete script removes the reference and a link only, after the physical-path check', () => {
-    const s = buildDeleteVerifyFilesScript(RUN, 'x_mqo_all_int8_convrot.safetensors', 'x_int8.safetensors')
-    const real = s.indexOf('REAL="$(cd -P -- "$RUN"')
-    const refuse = s.indexOf('if [ "$REAL" != "$RUN" ]')
-    const rmRef = s.indexOf('rm -f -- "$R"')
-    const isLink = s.indexOf('if [ -L "$L" ]; then rm -- "$L"')
-    expect(real).toBeGreaterThan(-1)
-    expect(refuse).toBeGreaterThan(real)
-    expect(rmRef).toBeGreaterThan(refuse)
-    expect(isLink).toBeGreaterThan(rmRef)
-    expect(s).toContain('if [ -L "$R" ]')
-    expect(s).not.toMatch(/rm -r|-rf|\*/)
-    expect(buildDeleteVerifyFilesScript(RUN, 'r.safetensors', null)).not.toContain('"$L"')
-    expect(() => buildDeleteVerifyFilesScript('/home/jeff/x', 'r.safetensors', null)).toThrow(/run folder/)
-    expect(() => buildDeleteVerifyFilesScript(RUN, '../r.safetensors', null)).toThrow(/file name/)
-    expect(() => buildDeleteVerifyFilesScript(RUN, 'r.safetensors', '../l')).toThrow(/output name/)
-  })
-
-  it('the size and cleanup scripts only touch plain files in the run folder', () => {
-    const size = buildRefSizeScript(RUN, 'r.safetensors')
-    expect(size).toContain('[ ! -L "$F" ]')
-    expect(() => buildRefSizeScript(RUN, 'a/b')).toThrow()
-    const clean = buildVerifyCleanupScript(RUN, ['x.safetensors', 'r.safetensors'])
-    expect(clean).toContain("'x.safetensors.partial'")
-    expect(clean).toContain("'r.safetensors.partial'")
-    expect(clean).not.toMatch(/-rf|\*/)
-    expect(() => buildVerifyCleanupScript(RUN, ['../x'])).toThrow()
-    expect(() => buildVerifyCleanupScript('/x', ['x'])).toThrow()
-  })
-
-  it('the lpips script installs lpips and nothing else', () => {
-    const s = buildLpipsInstallScript(SETTINGS)
-    const exec = s.split('\n').find((l) => l.startsWith('exec '))
-    expect(exec).toBe(`exec "$RULZ_COMFY"/'venv/bin/python' -m pip install lpips`)
-    expect(s).not.toMatch(/sudo|apt|--upgrade|-U\b|torch|requirements/)
   })
 })
 

@@ -1549,25 +1549,22 @@ describe('Quantize page on Windows', () => {
     expect(verifyStartReason({ inputs: null, engine: null, busy: false, starting: false, checking: false, checkError: null, check: check as never, confirmed: [] } as never)).toBe('The ComfyUI server uses this card.')
   })
 
-  it('the rental controls are there but off, with the plain text, and vast.ai cannot be picked', async () => {
-    const text = 'vast.ai rentals are not available on Windows yet.'
+  // Old: "the rental controls are there but off, with the plain text, and vast.ai cannot be picked" (VAST_RENTALS_ON false,
+  // VAST_OFF_TEXT, a disabled "Rented GPU" option, a <fieldset disabled>, vastOffReason). The rental is on now.
+  it('the rental controls are on: vast.ai can be picked, the Rental card is not disabled, and no text says rentals are unavailable', async () => {
     const where = await html('where')
-    expect(where).toContain(text)
     expect(where).toContain('Rented GPU (vast.ai)')
-    expect(where).toMatch(/<button[^>]*aria-disabled="true"[^>]*>(<[^>]*>)*Rented GPU \(vast\.ai\)/)
+    expect(where).not.toContain('aria-disabled')
     expect(where).toContain('The measurement runs on this PC.')
-    expect(where).not.toMatch(/WSL/)
+    expect(where).not.toMatch(/WSL|not available|Windows yet/)
     const rental = await html('rental')
-    expect(rental).toContain(text)
-    expect(rental).toContain('<fieldset disabled')
+    expect(rental).not.toContain('<fieldset')
+    expect(rental).not.toMatch(/not available|Windows yet/)
     expect(rental).toContain('Check price')
     expect(rental).toContain('Spend cap (USD)')
-    // the start button's reason, for a measurement that was opened again from History as a rental
-    const { vastOffReason, VAST_OFF_TEXT, VAST_RENTALS_ON } = await import('../src/renderer/src/lib/quantVast')
-    expect(VAST_RENTALS_ON).toBe(false)
-    expect(VAST_OFF_TEXT).toBe(text)
-    expect(vastOffReason('vast')).toBe(text)
-    expect(vastOffReason('local')).toBeNull()
+    // the switch and its start-button reason are gone
+    const lib = (await import('../src/renderer/src/lib/quantVast')) as Record<string, unknown>
+    for (const name of ['VAST_RENTALS_ON', 'VAST_OFF_TEXT', 'vastOffReason']) expect(lib[name], name).toBeUndefined()
   })
 
   it('a radio option that is off ignores a click and the arrow keys', async () => {
@@ -1597,7 +1594,8 @@ describe('Quantize page on Windows', () => {
     })
 
     it('shows with the exact text until it is dismissed, then never again', async () => {
-      const text = 'Rentals started by earlier versions (under WSL) are not checked by this version. Look at your vast.ai console once and destroy any you no longer need.'
+      // Old: "Rentals started by earlier versions (under WSL) are not checked by this version. ..."
+      const text = 'Rentals started by versions before 0.27.0 (under WSL) are not known to this version. Look at your vast.ai console once and destroy any you no longer need.'
       const first = await html('note')
       expect(first).toContain(text)
       expect(first).toContain('Dismiss')

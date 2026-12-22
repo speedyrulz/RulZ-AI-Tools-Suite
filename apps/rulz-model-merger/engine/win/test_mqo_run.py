@@ -442,5 +442,150 @@ class ComfyEnvTests(unittest.TestCase):
         self.assertEqual(r.returncode, 88, r.stderr)
 
 
+class RentalStopTest(unittest.TestCase):
+    """A stop of a rental before the machine exists (tests/rental has the whole run with real processes)."""
+
+    DRIVER = """
+        import signal
+        import mqo_run
+        from mqo.remote import vast
+        def create(*args):
+            print("RENTED", flush=True)
+        vast._create_instance = create
+        def run_vast(where):
+            print("begun", flush=True)
+            if where == "in the run":
+                try:
+                    signal.raise_signal(signal.SIGINT)
+                except KeyboardInterrupt:
+                    print("swallowed", flush=True)
+            vast._create_instance()
+        vast.run_vast = run_vast
+        stop = mqo_run.RentalStop()
+        stop.install()
+        where = {where!r}
+        if where == "while importing":
+            try:
+                signal.raise_signal(signal.SIGINT)
+            except:
+                pass
+        try:
+            vast.run_vast(where)
+        except KeyboardInterrupt:
+            print("stopped", flush=True)
+    """
+
+    def run_driver(self, where):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run_code(self.DRIVER.replace("{where!r}", repr(where)), tmp)
+
+    def test_a_swallowed_stop_never_rents(self):
+        r = self.run_driver("never")
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["begun", "RENTED"]), r.stderr)
+        r = self.run_driver("while importing")
+        self.assertEqual((r.returncode, r.stdout), (130, ""), r.stderr)
+        r = self.run_driver("in the run")
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["begun", "swallowed", "stopped"]), r.stderr)
+
+    MARKS = """
+        import signal
+        import mqo_run
+        from mqo.remote import vast
+        case = {case!r}
+        def create(*args):
+            print("called", file=__import__("sys").stderr, flush=True)
+            if case == "id":
+                return 5001
+            if case == "stopped":
+                signal.raise_signal(signal.SIGINT)
+            raise {"refused": RuntimeError("Vast refused the rental request"),
+                   "unclear": RuntimeError("Vast create response was unclear and no instance labelled x was found"),
+                   "other": ValueError("Vast refused the rental request")}[case]
+        vast._create_instance = create
+        vast.run_vast = lambda: print("returned", vast._create_instance(), flush=True)
+        stop = mqo_run.RentalStop()
+        stop.install()
+        stop.asked = case == "stopped before"
+        try:
+            vast.run_vast()
+        except (RuntimeError, ValueError, KeyboardInterrupt) as exc:
+            print(type(exc).__name__, flush=True)
+    """
+
+    def test_the_marks_around_the_request(self):
+        for case, out, marks in (
+                ("id", "returned 5001", ["RULZ_RENT_ASKED", "called", "RULZ_RENT_ID 5001"]),
+                ("refused", "RuntimeError", ["RULZ_RENT_ASKED", "called", "RULZ_RENT_REFUSED"]),
+                ("unclear", "RuntimeError", ["RULZ_RENT_ASKED", "called"]),
+                ("other", "ValueError", ["RULZ_RENT_ASKED", "called"]),
+                ("stopped", "KeyboardInterrupt", ["RULZ_RENT_ASKED", "called"]),
+                ("stopped before", "KeyboardInterrupt", [])):
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                r = run_code(self.MARKS.replace("{case!r}", repr(case)), tmp)
+                self.assertEqual((r.returncode, r.stdout.strip(), r.stderr.splitlines()), (0, out, marks))
+
+    def test_a_mark_after_an_unfinished_line_has_a_line_of_its_own(self):
+        create = '            print("called", file=__import__("sys").stderr, flush=True)\n'
+        run = "            vast.run_vast()\n"
+        half = '            __import__("sys").stderr.write("loading 40%")\n'
+        self.assertEqual((self.MARKS.count(create), self.MARKS.count(run)), (1, 1))
+        for case, answer in (("id", "RULZ_RENT_ID 5001"), ("refused", "RULZ_RENT_REFUSED")):
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                code = self.MARKS.replace(create, half).replace(run, half + run).replace("{case!r}", repr(case))
+                r = run_code(code, tmp)
+                self.assertEqual((r.returncode, r.stderr.splitlines()),
+                                 (0, ["loading 40%", "RULZ_RENT_ASKED", "loading 40%", answer]))
+
+    def test_a_stderr_that_breaks_after_the_request_keeps_the_number_for_the_engine(self):
+        create = '            print("called", file=__import__("sys").stderr, flush=True)\n'
+        breaks = ('            def broken(text):\n                raise RuntimeError("reentrant call")\n'
+                  '            __import__("sys").stderr.write = broken\n')
+        self.assertEqual(self.MARKS.count(create), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_code(self.MARKS.replace(create, breaks).replace("{case!r}", repr("id")), tmp)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "returned 5001"), r.stderr)
+
+    def test_the_refusal_is_the_engines_own(self):
+        """The text stands for "nothing was rented": only _create_instance raises it, before it looks for a machine."""
+        import inspect
+
+        from mqo.remote import vast
+        said = f'raise RuntimeError("{mqo_run.REFUSED}")'
+        source, create = inspect.getsource(vast), inspect.getsource(vast._create_instance)
+        self.assertEqual((source.count(mqo_run.REFUSED), create.count(said)), (2, 2))
+        self.assertLess(create.rindex(said), create.index("_find_by_label"))
+
+        class Answer:
+            def __init__(self, status):
+                self.status_code = status
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError("HTTP")
+
+            def json(self):
+                return {"success": False}
+        saved = vast.requests.request
+        try:
+            for status in (400, 200):   # refused by its status, and by its answer
+                vast.requests.request = lambda *a, status=status, **k: Answer(status)
+                with self.assertRaises(RuntimeError) as caught:
+                    vast._create_instance({"id": 1}, {}, "mqo-x", "made-up")
+                self.assertEqual(str(caught.exception), mqo_run.REFUSED)
+        finally:
+            vast.requests.request = saved
+
+    def test_is_rental(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "job.json"
+            for value, expected in (({"target": "vast"}, True), ({"target": "local"}, False), ([], False), (None, False)):
+                job.write_text(json.dumps(value) if value is not None else "{", encoding="utf-8")
+                self.assertIs(mqo_run.is_rental(["run", str(job)]), expected)
+            job.write_text('{"target": "vast"}', encoding="utf-8")
+            self.assertTrue(mqo_run.is_rental(["run", "--dry-run", str(job)]))
+            for argv in ([], ["run"], ["run", str(job), "--force-local"], ["calibrate", str(job)], ["run", str(job) + "x"]):
+                self.assertFalse(mqo_run.is_rental(argv), argv)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

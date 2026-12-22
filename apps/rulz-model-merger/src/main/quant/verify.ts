@@ -1,13 +1,9 @@
-// Pure logic of the verify run (Q4): request checks, the sidecar of a quantized file, job.json for `mqo verify`, the
-// scripts that link the target into the run folder, progress lines, and the mapping of verify.json to the app's
+// Pure logic of the verify run (Q4): request checks, the sidecar of a quantized file, job.json for `mqo verify`,
+// progress lines, and the mapping of verify.json to the app's
 // QuantVerifyResult. No I/O.
 import { MEASURE_MAX_PROMPTS, VERIFY_MAX_SEEDS, type QuantRecord, type QuantVerifyModelStats, type QuantVerifyRequest, type QuantVerifyResult, type QuantVerifySample } from '@shared/quant'
-import type { OwnServerSettings } from '@shared/types'
-import { bashPath } from '../server/scripts'
 import { namePartProblem } from '../win/paths'
-import { shellQuote } from '../server/wsl'
 import { baseName, effectiveMaxRamGb, type MeasureJobParts } from './measure'
-import { isRunDir, pythonExpr, START_TIME_OF } from './scripts'
 
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v)
 
@@ -147,160 +143,13 @@ export function verifyJobName(target: string): string {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// scripts
+// the reuse check
 
-/** Lists `<models>/diffusion_models/**.safetensors` that have a sidecar: `RULZ_SIDECAR|<relative path>`. */
-export function buildListSidecarsScript(modelsAbs: string): string {
-  const dir = `${modelsAbs.replace(/\/+$/, '')}/diffusion_models`
-  return [
-    `cd ${shellQuote(dir)} 2>/dev/null || exit 0`,
-    'find -L . -type f -name "*.safetensors" -print0 2>/dev/null | while IFS= read -r -d "" f; do',
-    '  case "$f" in *[[:cntrl:]]*) continue;; esac',
-    '  if [ -f "$f.recipe.json" ]; then echo "RULZ_SIDECAR|${f#./}"; fi',
-    'done',
-    'true',
-    ''
-  ].join('\n')
-}
-
-export function parseSidecarList(stdout: string): string[] {
-  const out = new Set<string>()
-  for (const raw of stdout.split('\n')) {
-    const line = raw.replace(/\r$/, '')
-    if (!line.startsWith('RULZ_SIDECAR|')) continue
-    const name = line.slice('RULZ_SIDECAR|'.length)
-    if (!name || !name.endsWith('.safetensors') || name.split('/').some((p) => p === '' || p === '.' || p === '..')) continue
-    out.add(name)
-  }
-  return [...out].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true }) || (a < b ? -1 : a > b ? 1 : 0))
-}
-
-/**
- * Links the target into the run folder under the recipe's output name (`ln -s -- <absolute target> <name>`). The
- * name is a plain file name (checked by the caller and again here), so the link cannot land outside the run folder.
- */
-export function buildLinkScript(runDir: string, linkName: string, target: string): string {
-  if (!isRunDir(runDir)) throw new Error('Not a run folder of this app.')
-  if (!safeLinkName(linkName)) throw new Error('Invalid output name.')
-  if (!target.startsWith('/') || target.includes('\0')) throw new Error('Invalid target path.')
-  return [
-    `cd -- ${shellQuote(runDir)} || { echo "RULZ_ERR=The run folder was not found."; exit 3; }`,
-    `if [ -e ${shellQuote(linkName)} ] || [ -L ${shellQuote(linkName)} ]; then echo "RULZ_ERR=The run folder already has a file named that."; exit 3; fi`,
-    `[ -f ${shellQuote(target)} ] || { echo "RULZ_ERR=The quantized file was not found."; exit 3; }`,
-    `ln -s -- ${shellQuote(target)} ${shellQuote(linkName)} || { echo "RULZ_ERR=The link to the quantized file could not be made."; exit 3; }`,
-    'echo RULZ_LINKED=1',
-    'true',
-    ''
-  ].join('\n')
-}
-
-/**
- * Asks mqo itself (its `_up_to_date`, the check `mqo verify` makes) whether the linked target counts as built from
- * recipe.json and the original with checksum `modelSha`, so a mismatch is found before mqo builds anything. Imports
- * torch on the CPU only; starts no GPU work. Prints `RULZ_UPTODATE=1|0`, or `RULZ_UPTODATE=?` when it could not tell.
- */
-export function buildUpToDateScript(s: OwnServerSettings, o: { runDir: string; installDir: string; linkName: string; modelSha: string }): string {
-  if (!isRunDir(o.runDir)) throw new Error('Not a run folder of this app.')
-  if (!safeLinkName(o.linkName) || !/^[0-9a-f]{64}$/.test(o.modelSha)) throw new Error('Invalid check arguments.')
-  const py = [
-    'import os',
-    'from pathlib import Path',
-    'try:',
-    '    from mqo import build, pipeline',
-    "    recipe = build.load_recipe('recipe.json')",
-    "    ok = pipeline._up_to_date(Path(os.environ['RULZ_LINK']), recipe, os.environ['RULZ_SHA'])",
-    "    print('RULZ_UPTODATE=' + ('1' if ok else '0'))",
-    'except Exception as e:',
-    "    print('RULZ_UPTODATE=?')",
-    "    print('RULZ_UPTODATE_WHY=' + type(e).__name__ + ': ' + (str(e).splitlines() or [''])[0])"
-  ].join('\n')
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
-    `cd -- ${shellQuote(o.runDir)} || { echo "RULZ_ERR=The run folder was not found."; exit 3; }`,
-    'export CUDA_VISIBLE_DEVICES=',
-    'export PYTHONUNBUFFERED=1',
-    `export PYTHONPATH=${shellQuote(o.installDir)}`,
-    'export MQO_COMFY_ROOT="$RULZ_COMFY"',
-    `export RULZ_LINK=${shellQuote(`${o.runDir.replace(/\/+$/, '')}/${o.linkName}`)}`,
-    `export RULZ_SHA=${shellQuote(o.modelSha)}`,
-    `${pythonExpr(s)} - <<'RULZ_PY' 2>&1 | grep '^RULZ_UPTODATE' || echo "RULZ_UPTODATE=?"`,
-    py,
-    'RULZ_PY',
-    'true',
-    ''
-  ].join('\n')
-}
-
+/** What engine/win/verify_reuse.py printed: whether mqo will use the linked file as it is; null when it could not tell. */
 export function parseUpToDate(stdout: string): boolean | null {
   const m = /^RULZ_UPTODATE=([01?])/m.exec(stdout)
   if (!m || m[1] === '?') return null
   return m[1] === '1'
-}
-
-/** `RULZ_REFSIZE=<bytes>` of a regular file in the run folder (a link counts as none); 0 when it is not there. */
-export function buildRefSizeScript(runDir: string, refName: string): string {
-  if (!isRunDir(runDir)) throw new Error('Not a run folder of this app.')
-  if (!safeOutputName(refName)) throw new Error('Invalid file name.')
-  const f = `${runDir.replace(/\/+$/, '')}/${refName}`
-  return [`F=${shellQuote(f)}`, 'if [ -f "$F" ] && [ ! -L "$F" ]; then echo "RULZ_REFSIZE=$(stat -c %s -- "$F" 2>/dev/null)"; else echo "RULZ_REFSIZE=0"; fi', 'true', ''].join('\n')
-}
-
-export function parseRefSize(stdout: string): number | null {
-  const m = /RULZ_REFSIZE=(\d+)/.exec(stdout)
-  return m ? Number(m[1]) : null
-}
-
-/**
- * Deletes the all-int8 reference file of a verification (`<refName>` and `<refName>.partial`, plain files only) and
- * removes the target's link (a link only: `[ -L ]`, then `rm --` of the link itself, never what it points to). Refuses
- * when the run folder's physical path (every link resolved) is not exactly the recorded one. The caller has checked
- * runDir with isRunDir.
- */
-export function buildDeleteVerifyFilesScript(runDir: string, refName: string, linkName: string | null): string {
-  if (!isRunDir(runDir)) throw new Error('Not a run folder of this app.')
-  if (!safeOutputName(refName)) throw new Error('Invalid file name.')
-  if (linkName !== null && !safeLinkName(linkName)) throw new Error('Invalid output name.')
-  const run = runDir.replace(/\/+$/, '')
-  const lines = [
-    `RUN=${shellQuote(run)}`,
-    'REAL="$(cd -P -- "$RUN" 2>/dev/null && pwd -P)" || REAL=""',
-    'if [ "$REAL" != "$RUN" ]; then echo "RULZ_ERR=The run folder has moved or is reached through a link, so nothing was deleted."; exit 3; fi',
-    `R=${shellQuote(`${run}/${refName}`)}`,
-    'if [ -L "$R" ]; then echo "RULZ_ERR=The reference file is a link and was left alone."; exit 3; fi',
-    'if [ -f "$R" ]; then rm -f -- "$R" || { echo "RULZ_ERR=The reference file could not be deleted."; exit 4; }; fi',
-    'if [ -f "$R.partial" ] && [ ! -L "$R.partial" ]; then rm -f -- "$R.partial"; fi'
-  ]
-  if (linkName !== null) {
-    lines.push(`L=${shellQuote(`${run}/${linkName}`)}`, 'if [ -L "$L" ]; then rm -- "$L" || { echo "RULZ_ERR=The link could not be removed."; exit 4; }; fi')
-  }
-  lines.push('echo RULZ_DELETED=1', 'true', '')
-  return lines.join('\n')
-}
-
-/** Removes the unfinished `<name>.partial` files mqo leaves in the run folder after a stop (plain files only). */
-export function buildVerifyCleanupScript(runDir: string, names: string[]): string {
-  if (!isRunDir(runDir)) throw new Error('Not a run folder of this app.')
-  if (names.some((n) => !safeOutputName(n))) throw new Error('Invalid file name.')
-  return [
-    `cd -- ${shellQuote(runDir)} 2>/dev/null || exit 0`,
-    ...names.map((n) => `if [ -f ${shellQuote(`${n}.partial`)} ] && [ ! -L ${shellQuote(`${n}.partial`)} ]; then rm -f -- ${shellQuote(`${n}.partial`)}; fi`),
-    'true',
-    ''
-  ].join('\n')
-}
-
-/** `<python> -m pip install lpips` in the ComfyUI folder, with identity lines so it can be stopped. Nothing else is installed. */
-export function buildLpipsInstallScript(s: OwnServerSettings): string {
-  return [
-    `RULZ_COMFY="$(cd ${bashPath(s.comfyDir)} 2>/dev/null && pwd -P)" || { echo "RULZ_ERR=The ComfyUI folder was not found."; exit 3; }`,
-    'cd -- "$RULZ_COMFY" || exit 3',
-    `RULZ_START="${START_TIME_OF('$$')}"`,
-    'echo "RULZ_PID=$$"',
-    'echo "RULZ_START=$RULZ_START"',
-    'export PYTHONUNBUFFERED=1',
-    `exec ${pythonExpr(s)} -m pip install lpips`,
-    ''
-  ].join('\n')
 }
 
 // ---------------------------------------------------------------------------------------------------------------

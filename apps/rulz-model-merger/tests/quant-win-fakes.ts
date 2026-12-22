@@ -8,7 +8,6 @@ import type { LpipsInstallResult } from '@shared/scores'
 import type { GpuInfo } from '@shared/types'
 import { moveNoOverwrite } from '../src/main/merge/modelFiles'
 import { QuantService, type PythonResult, type QuantServiceDeps } from '../src/main/quant/service'
-import { createUnavailableWslRunner } from '../src/main/server/wsl'
 import type { HostedProcess, HostedSpec } from '../src/main/win/processHost'
 import { FakeHostFactory, type FakeHosted } from './fixtures/fakeHosted'
 import { makeModelsTree, type ModelsTree } from './fixtures/modelsTree'
@@ -84,7 +83,8 @@ export interface WinFake {
   unlinked: string[]
   moves: Array<{ from: string; toDir: string }>
   moveError: Error | null
-  wslScripts: string[]
+  /** Rental runs that were started: a local run never starts one. */
+  rentalStarts: number
   clock: { t: number }
   /** The host does not name the build's process (its first line is still on its way). */
   holdBuildName: boolean
@@ -131,7 +131,7 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
     unlinked: [],
     moves: [],
     moveError: null,
-    wslScripts: [],
+    rentalStarts: 0,
     clock: { t: 1000 },
     holdBuildName: false,
     runDir: win32.join(tree.base, 'quant', 'q-test-1'),
@@ -139,12 +139,6 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
     source
   } as unknown as WinFake
   let ids = 0
-  const wsl = createUnavailableWslRunner()
-  const run = wsl.run.bind(wsl)
-  wsl.run = async (d, script, o) => {
-    f.wslScripts.push(script)
-    return run(d, script, o)
-  }
   const start = (spec: HostedSpec): HostedProcess => {
     f.specs.push(spec)
     f.host.holdName = f.holdBuildName && spec.target[2] === 'build'
@@ -160,7 +154,11 @@ export function setupWin(opts: { files?: string[]; over?: Partial<QuantServiceDe
     return h as unknown as HostedProcess
   }
   f.svc = new QuantService({
-    wsl,
+    startRental: () => {
+      f.rentalStarts++
+      throw new Error('No rental may start in these tests.')
+    },
+    rentalsDir: win32.join(tree.dir, 'userData', 'quant', 'rentals'),
     settings: () => ({ ...tree.settings }),
     appVersion: '9.9.9',
     engineDir: () => 'C:\\app\\engine',

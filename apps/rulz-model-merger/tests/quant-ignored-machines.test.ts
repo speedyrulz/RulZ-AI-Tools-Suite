@@ -9,7 +9,9 @@ import { parseVastOffer, vastJobBlocks } from '../src/main/quant/vast'
 
 const hooks = vi.hoisted(() => ({
   rename: null as null | ((from: string, to: string) => void),
-  failTokenWrite: false
+  failTokenWrite: false,
+  /** So many opens of the lock file fail as Windows does while that file is being deleted. */
+  denyLock: 0
 }))
 vi.mock('node:fs/promises', async (orig) => {
   const real = await orig<typeof import('node:fs/promises')>()
@@ -20,6 +22,10 @@ vi.mock('node:fs/promises', async (orig) => {
       return real.rename(from, to)
     },
     open: async (...args: Parameters<typeof real.open>) => {
+      if (hooks.denyLock > 0 && String(args[0]).endsWith('.lock')) {
+        hooks.denyLock--
+        throw Object.assign(new Error(`EPERM: operation not permitted, open '${String(args[0])}'`), { code: 'EPERM' })
+      }
       const h = await real.open(...args)
       if (hooks.failTokenWrite && String(args[0]).endsWith('.lock')) h.writeFile = (async () => { throw new Error('disk full') }) as typeof h.writeFile
       return h
@@ -333,6 +339,20 @@ describe('ignored vast.ai machines: file', () => {
     // marking that machine replaces its non-object value
     await addIgnored({ machineId: 5 })
     expect(JSON.parse(text()).ignored['5']).toMatchObject({ app: 'model-merger' })
+  })
+
+  it('a lock file that is just being deleted ("no permission" on Windows) is waited for; a folder that stays closed says why', async () => {
+    hooks.denyLock = 3
+    await addIgnored({ machineId: 71 }, { retryMs: 5, lockWaitMs: 2000 })
+    expect(hooks.denyLock).toBe(0)
+    expect(ignoredIds()).toContain(71)
+    hooks.denyLock = Number.MAX_SAFE_INTEGER
+    try {
+      await expect(addIgnored({ machineId: 72 }, { retryMs: 5, lockWaitMs: 60 })).rejects.toThrow(/could not be locked: EPERM/)
+    } finally {
+      hooks.denyLock = 0
+    }
+    expect(ignoredIds()).not.toContain(72)
   })
 
   it('two adds at once both land', async () => {

@@ -77,7 +77,7 @@ describe('QuantService read-only calls', () => {
     expect(p).toMatchObject({ ok: true, installed: true, engineCommit: manifest.commit, python: '3.12.3', torch: '2.8.0', cuda: true })
     // Old: the first WSL script installed the engine (it held the manifest digest). Now the engine is checked in place.
     expect(f.verifyCalls).toEqual([{ dir: 'C:\\app\\engine', helpers: HELPERS }])
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
   })
 })
 

@@ -1,32 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type OwnServerSettings } from '@shared/types'
 import { buildServerArgs, extraPathsYaml, pythonOf, yamlQuote } from '../src/main/server/launch'
-import { bashPath } from '../src/main/server/scripts'
 import { argvHasBase, argvHasMain, argvHasPort, parseServerRecord, staleMismatch, type ServerRecord } from '../src/main/server/serverRecord'
-import { shellQuote, toWslPath } from '../src/main/server/wsl'
 import { splitCommandLine } from '../src/main/win/processInfo'
 
 const base: OwnServerSettings = { ...DEFAULT_SETTINGS.ownServer, baseDir: 'C:\\Users\\x\\AppData\\Roaming\\rulz-model-merger\\comfy', comfyDir: 'C:\\ai\\ComfyUI' }
 const BASE = base.baseDir
-
-describe('wsl path helpers', () => {
-  it('converts windows paths', () => {
-    expect(toWslPath('C:\\a b\\c')).toBe('/mnt/c/a b/c')
-    expect(toWslPath('D:/x/y.sh')).toBe('/mnt/d/x/y.sh')
-    expect(toWslPath('\\\\wsl.localhost\\Ubuntu-24.04\\home\\user\\x')).toBe('/home/user/x')
-  })
-  it('single-quotes for bash', () => {
-    expect(shellQuote('a b')).toBe("'a b'")
-    expect(shellQuote("it's")).toBe("'it'\\''s'")
-    expect(shellQuote('')).toBe("''")
-  })
-  it('leaves a leading tilde unquoted', () => {
-    expect(bashPath('~/ComfyUI')).toBe("~/'ComfyUI'")
-    expect(bashPath('~/my dir/x')).toBe("~/'my dir/x'")
-    expect(bashPath('/opt/a b')).toBe("'/opt/a b'")
-    expect(bashPath('~')).toBe('~')
-  })
-})
 
 describe('buildServerArgs', () => {
   it('starts on the CPU by default, with the absolute base folder, PCI bus order and unbuffered output', () => {

@@ -193,7 +193,7 @@ describe('verifiableFiles', () => {
     writeFileSync(win32.join(dm, 'quantized', 'gone.safetensors.recipe.json'), JSON.stringify(sidecar()))
     expect(await f.svc.verifiableFiles()).toEqual(['quantized/a_mix.safetensors', TARGET])
     // Old: a `find -L .` script in WSL. Now the folder is walked on Windows.
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
   })
 })
 
@@ -383,7 +383,7 @@ describe('startVerify', () => {
     // a verification is neither a quantize job nor a measurement
     expect(f.svc.jobs()).toHaveLength(0)
     expect(f.svc.measureJobs()).toHaveLength(0)
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
     // and the slot is free again
     expect((await f.svc.checkVerify(vreq())).issues.some((i) => i.code === 'busy')).toBe(false)
   })
@@ -807,7 +807,7 @@ describe('stored verifications', () => {
     const stored = JSON.parse(await readFile(join(f.store, 'q-test-1', 'job.json'), 'utf8')) as QuantVerifyJob
     expect(stored.referenceBytes).toBeNull()
     expect(stored.result).not.toBeNull()
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
   })
 
   it('deleteVerifyFiles refuses a reference file that is a link; a file under the link name that this run did not see the engine write stays, and so does a folder', async () => {
@@ -911,7 +911,7 @@ describe('lpips', () => {
     // Python or venv: no engine run, no Python of the service, no WSL.
     expect(f.host.runs).toHaveLength(0)
     expect(f.pythonCalls).toEqual([])
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
     expect(await f.svc.lpipsStatus()).toEqual({ installed: true, version: '0.1.4' })
   })
 

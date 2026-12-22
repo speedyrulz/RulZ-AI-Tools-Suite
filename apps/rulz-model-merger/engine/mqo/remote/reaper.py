@@ -101,6 +101,22 @@ def pid_alive(pid):
     return True
 
 
+def runner_watch(pid):
+    """A function like pid_alive for this one process. On Windows the process is held open from now on: its number then
+    cannot pass to another program, which would look like a runner that is still alive."""
+    if os.name != "nt":
+        return pid_alive
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes, k32.WaitForSingleObject.restype = [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD
+    handle = k32.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+    if not handle:
+        return pid_alive
+    return lambda _pid: k32.WaitForSingleObject(handle, 0) != 0  # 0: it has ended; a failed call counts as alive
+
+
 def _state(marker):
     try:
         with open(marker, encoding="utf-8") as stream:
@@ -110,12 +126,13 @@ def _state(marker):
 
 
 def watch(instance, key, pid, marker, deadline, *, poll=5.0, rounds=20, clock=time.time, sleep=time.sleep,
-          alive=pid_alive, destroy=destroy_with_retry, log=print):
+          alive=pid_alive, destroy=destroy_with_retry, log=print, mono=time.monotonic):
     """Wait for the runner; destroy the instance if it dies or the deadline passes. Returns exit code."""
+    latest = mono() + max(0.0, deadline - clock())  # the same moment on a clock nobody can set back
     while True:
         if _state(marker) == "destroyed":
             return 0
-        if clock() >= deadline:
+        if clock() >= deadline or mono() >= latest:
             reason = "deadline passed"
             break
         if not alive(pid):
@@ -153,7 +170,7 @@ def main(argv=None):
     if not args.instance.isdecimal():
         print("Instance id must be numeric", file=sys.stderr)
         return 2
-    return watch(args.instance, key, args.pid, args.marker, args.deadline, poll=args.poll)
+    return watch(args.instance, key, args.pid, args.marker, args.deadline, poll=args.poll, alive=runner_watch(args.pid))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { QUEUE_INTERRUPTED_TEXT, QUEUE_KINDS, QUEUE_MAX_ENTRIES, QUEUE_RESTART_REASON, QUEUE_VERSION, type QueueAddRequest, type QueueKind, type QueueState } from '@shared/queue'
-import { QUANT_VAST_UNAVAILABLE } from '@shared/quant'
+import { QUANT_QUEUE_NO_RENTAL } from '@shared/quant'
 import { BusyError, TargetError } from '../src/main/queue/busy'
 import { validateMixBuildRequest, validateQuickQuantRecipe } from '../src/main/queue/validate'
 import { QUEUE_MOVED_NOTE, QueueService, type JobView, type PrecheckResult, type QueueAdapter, type QueueHost, type QueueStoreLike, type TargetNow } from '../src/main/queue/service'
@@ -1015,7 +1015,7 @@ describe('queue file of version 1 (the WSL days)', () => {
 
   // Old: both waiting jobs became errors ("Quantize is not available on Windows yet") and nothing was started. Now Quantize
   // runs on this PC: they are kept like the other kinds (the Windows folders and a note) and started. Only a job that
-  // asked for a vast.ai rental fails, with the plain text of the rentals switch.
+  // asked for a vast.ai rental fails, with that plain text.
   it('waiting Quantize and mix-build jobs are kept, moved to the Windows folders and run', async () => {
     const r = rig()
     r.store.loaded = {
@@ -1057,9 +1057,9 @@ describe('queue file of version 1 (the WSL days)', () => {
     await r.q.load()
     const e = r.q.get().entries
     expect(e.map((x) => x.status)).toEqual(['error', 'error', 'waiting'])
-    expect(e[0].error).toBe(QUANT_VAST_UNAVAILABLE)
-    expect(e[1].error).toBe(QUANT_VAST_UNAVAILABLE)
-    expect(QUANT_VAST_UNAVAILABLE).toBe('vast.ai rentals are not available on Windows yet.')
+    expect(e[0].error).toBe(QUANT_QUEUE_NO_RENTAL)
+    expect(e[1].error).toBe(QUANT_QUEUE_NO_RENTAL)
+    expect(QUANT_QUEUE_NO_RENTAL).toBe('Measurements on a rented machine are not run from the queue. Start them on the Quantize page.')
     expect(e[0].finishedAt).not.toBeNull()
     r.q.start()
     await advance(5000)
@@ -1070,7 +1070,7 @@ describe('queue file of version 1 (the WSL days)', () => {
   it('adding a Quantize job that asks for a vast.ai rental is refused with the rentals text', async () => {
     const r = rig()
     r.adapters.quantize.validate = validateQuickQuantRecipe
-    await expect(r.q.add({ kind: 'quantize', recipe: { source: 's', format: 'nvfp4', outputName: 'o', target: 'vast' } } as never)).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
+    await expect(r.q.add({ kind: 'quantize', recipe: { source: 's', format: 'nvfp4', outputName: 'o', target: 'vast' } } as never)).rejects.toThrow(QUANT_QUEUE_NO_RENTAL)
     expect(r.q.get().entries).toHaveLength(0)
   })
 

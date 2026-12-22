@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { dismissEarlierRentalsNote, earlierRentalsNoteDismissed, EARLIER_RENTALS_NOTE } from '../../lib/quantNotes'
 import { Button } from '../ui'
 
-/** Shown once on the Quantize page: rentals of earlier versions ran under WSL and are not looked at any more. Dismissed for good with the button. */
+/** Shown once on the Quantize page: rentals of versions before 0.27.0 ran under WSL and are not known to this version. Dismissed for good with the button. */
 export function EarlierRentalsNote() {
   const [shown, setShown] = useState(() => !earlierRentalsNoteDismissed())
   if (!shown) return null

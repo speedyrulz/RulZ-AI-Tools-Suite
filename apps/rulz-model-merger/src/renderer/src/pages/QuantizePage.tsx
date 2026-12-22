@@ -6,6 +6,7 @@ import { EarlierRentalsNote } from '../components/quant/EarlierRentalsNote'
 import { EngineCard } from '../components/quant/EngineCard'
 import { CalibrationCard, DeviceCard, MeasureCheckCard, MeasureRunCard, WorkflowCard, useMeasureSection } from '../components/quant/MeasureCards'
 import { RentalCard, WhereCard } from '../components/quant/VastCards'
+import { RentalsCard } from '../components/quant/RentalsCard'
 import { EstimateCard, Heatmap, LayersTable, MixesCard, OptimizerCard, ReportCard } from '../components/quant/MixCards'
 import { QuickCard } from '../components/quant/QuickCard'
 import { RunCard } from '../components/quant/RunCard'
@@ -172,6 +173,7 @@ export function QuantizePage() {
     <div className="space-y-6">
       <PageTitle title="Quantize">{INTRO[section]}</PageTitle>
       <EarlierRentalsNote />
+      <RentalsCard />
       <Segmented label="Section" value={section} options={SECTIONS} onChange={setSection} />
       {section === 'quick' ? <QuickSection /> : section === 'measure' ? <MeasureSection /> : section === 'verify' ? <VerifySection /> : <MixesSection />}
     </div>

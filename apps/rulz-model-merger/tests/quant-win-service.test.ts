@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DEFAULT_MEASURE, QUANT_VAST_UNAVAILABLE, type QuantKeysStatus, type QuantMeasureRequest, type QuantMix, type QuantReport, type QuantReportMeta } from '@shared/quant'
+import { DEFAULT_MEASURE, type QuantKeysStatus, type QuantMeasureRequest, type QuantMix, type QuantReport, type QuantReportMeta } from '@shared/quant'
 import { relName, type QuantOptimizerApi, type QuantReportsApi, type QuantServiceDeps } from '../src/main/quant/service'
 import { CTRL_C_EXIT, type FakeHosted } from './fixtures/fakeHosted'
 import { MEMORY_GUARD_NOTE } from '../src/main/quant/logic'
@@ -9,7 +9,7 @@ import { pythonOf } from '../src/main/server/launch'
 import { GPUS, HELPERS, PROBE_OUT, SHA, engineRun, finishBuild, lastJob, putLpips, setupWin, until, type WinFake } from './quant-win-fakes'
 
 // The Windows parts of the Quantize service besides the quick build (quant-service.test.ts): the probe, the model list,
-// the engine check, the report's source, mix builds, and the refusal of vast.ai rentals.
+// the engine check, the report's source and mix builds. vast.ai rentals: quant-vast-service.test.ts.
 
 const made: WinFake[] = []
 function setup(opts: Parameters<typeof setupWin>[0] = {}): WinFake {
@@ -227,7 +227,7 @@ describe('report source and mix builds on Windows', () => {
     const next = await f.svc.setReportSource(meta.id, 'sub//y.safetensors')
     expect(next.source).toBe('sub/y.safetensors')
     expect(f.hashCalls).toContain(win32.join(f.models, 'diffusion_models', 'sub', 'y.safetensors'))
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
   })
 
   it('buildMix refuses a report without a source, then builds the recipe the main process made', async () => {
@@ -269,39 +269,39 @@ describe('report source and mix builds on Windows', () => {
   })
 })
 
-describe('vast.ai rentals are refused on Windows', () => {
+describe('vast.ai rentals beside local runs', () => {
+  // Old: every rental, SSH-key and dry-run entry point answered QUANT_VAST_UNAVAILABLE. Rentals are on now; what they
+  // need and refuse is in quant-vast-service.test.ts. Here: without the pieces of a rental nothing half-starts.
   const vastReq = (): QuantMeasureRequest =>
     ({ ...DEFAULT_MEASURE, source: 'x.safetensors', workflowPath: 'C:\\w\\flow.json', prompts: ['a fox'], seeds: [1], target: 'vast' }) as unknown as QuantMeasureRequest
+  const keys = { status: keysStatus, get: () => 'secret-key', read: () => ({ value: 'secret-key', from: 'app' as const, envVar: null }) }
 
-  it('every rental, SSH-key and dry-run entry point answers with the same sentence, before touching WSL', async () => {
-    const f = setup({ over: { keys: { status: keysStatus, get: () => 'secret-key', read: () => ({ value: 'secret-key', from: 'app', envVar: null }) } } })
-    await expect(f.svc.startMeasure(vastReq())).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
-    await expect(f.svc.vastDryRun(vastReq())).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
-    await expect(f.svc.checkRental('q-1')).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
-    await expect(f.svc.checkEarlierRentals()).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
-    await expect(f.svc.createSshKey()).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
-    await expect(f.svc.addSshKeyToVast()).rejects.toThrow(QUANT_VAST_UNAVAILABLE)
-    const check = await f.svc.checkMeasure(vastReq())
-    expect(check.issues).toContainEqual({ level: 'block', code: 'vast-unavailable', message: QUANT_VAST_UNAVAILABLE })
-    expect(QUANT_VAST_UNAVAILABLE).toBe('vast.ai rentals are not available on Windows yet.')
-    // No error job was added for the earlier rentals, and no script reached WSL.
+  it('a rental request without rental options is refused in plain words, and nothing is started or recorded', async () => {
+    const f = setup({ over: { keys } })
+    await expect(f.svc.startMeasure(vastReq())).rejects.toThrow(/Set the rental options/)
+    await expect(f.svc.vastDryRun(vastReq())).rejects.toThrow(/Set the rental options/)
+    await expect(f.svc.checkRental('q-1')).rejects.toThrow(/no rental of this app/)
+    await f.svc.checkOpenRentals()
+    expect((await f.svc.rentals()).open).toEqual([])
     expect(f.svc.jobs()).toEqual([])
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
     expect(f.measureJobs).toEqual([])
+    expect(f.svc.isBusy()).toBe(false)
   })
 
-  it('the key status still answers; the SSH key (which lived in WSL) shows as not made', async () => {
-    const f = setup({ over: { keys: { status: keysStatus, get: () => null, read: () => ({ value: null, from: null, envVar: null }) } } })
+  it('without the SSH key store the key status still answers, and nothing can be made or added', async () => {
+    const f = setup({ over: { keys } })
     const st = await f.svc.keysStatus()
     expect(st.set.VAST_API_KEY).toBe(true)
     expect(st.sshKey).toEqual({ exists: false, publicKey: null, fingerprint: null })
-    expect(f.wslScripts).toEqual([])
+    await expect(f.svc.createSshKey()).rejects.toThrow(/not available/)
+    await expect(f.svc.addSshKeyToVast()).rejects.toThrow(/Make the app SSH key first/)
   })
 
-  it('a local measurement is not refused by the vast rule', async () => {
+  it('a local measurement asks nothing about a rental', async () => {
     const f = setup()
     const check = await f.svc.checkMeasure({ ...vastReq(), target: 'local' } as QuantMeasureRequest)
-    expect(check.issues.map((i) => i.code)).not.toContain('vast-unavailable')
+    expect(check.issues.map((i) => i.code).filter((c) => /vast|ssh|key|rental/.test(c))).toEqual([])
   })
 })
 

@@ -262,7 +262,7 @@ describe('checkMeasure', () => {
     // The check starts nothing but `mqo inspect` of the source, asks WSL nothing, and a local measure never runs node-packs.
     // Old: no spawn, and no script with node-packs.
     expect(f.host.runs.map((r) => r.spec.target[2])).toEqual(['inspect'])
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
     expect(existsSync(f.runDir)).toBe(false)
   })
 
@@ -471,7 +471,7 @@ describe('startMeasure', () => {
     expect(f.svc.jobs()).toHaveLength(0)
     expect(f.svc.log('q-test-1')).toContain('[mqo] measured 10/300 layers')
     expect(readFileSync(runFile(f, 'run.log'), 'utf8')).toContain('[mqo] measured 10/300 layers')
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
   })
 
   it('on a PC with little memory the default memory cap is not sent, so the guard keeps its own lower limit', async () => {
@@ -621,7 +621,7 @@ describe('startMeasure', () => {
     await until(() => lastM(f).status === 'error', 'end')
     expect(lastM(f).error).toMatch(/^The measurement finished but its report could not be read: /)
     expect(lastM(f).error).toContain(`It is in ${runFile(f, 'report.json')}.`)
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
   })
 })
 
@@ -642,7 +642,7 @@ describe('deleteCaptures', () => {
     expect(existsSync(runFile(f, 'report.json'))).toBe(true)
     expect(existsSync(runFile(f, 'job.json'))).toBe(true)
     expect(existsSync(runFile(f, 'workflow.json'))).toBe(true)
-    expect(f.wslScripts).toEqual([])
+    expect(f.rentalStarts).toBe(0)
   })
 
   it('a calibration folder that is a link (junction) is refused, and what it points to stays', async () => {
