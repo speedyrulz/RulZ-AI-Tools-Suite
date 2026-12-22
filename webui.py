@@ -556,7 +556,11 @@ def load_form_state() -> dict | None:
         state = json.loads(FORM_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return state if isinstance(state, dict) else None
+    if not isinstance(state, dict):
+        return None
+    if isinstance(state.get("form"), dict):  # (saved by an older version: its keys in this one's, as the new UI's draft)
+        state["form"] = TrainConfig.upgrade(state["form"])
+    return state
 
 
 def save_form_state(text: str) -> bool:
@@ -7347,7 +7351,9 @@ def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
 
 def config_from_dict(data: dict) -> tuple[TrainConfig, list[str]]:
     """A TrainConfig from a recorded config the way Load builds one (TrainConfig.parse_report): options this version
-    no longer has are dropped (and named in the second value), options it added take their defaults."""
+    no longer has are dropped (and named in the second value), options it added take their defaults, and the keys of an
+    older version are put into this one's (TrainConfig.upgrade: every_unit, a removed optimizer)."""
+    data = TrainConfig.upgrade(data)
     known = set(train_config_keys())
     unknown = sorted(k for k in data if k not in known)
     return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known})), unknown
