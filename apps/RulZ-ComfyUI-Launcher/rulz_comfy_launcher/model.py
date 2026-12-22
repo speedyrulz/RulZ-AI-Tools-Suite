@@ -333,7 +333,7 @@ class ConfigStore:
             self.profiles.append(Profile())
             return
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(self.path.read_text(encoding="utf-8-sig"))   # with or without a BOM
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
             if "profiles" in data and not isinstance(data["profiles"], list):

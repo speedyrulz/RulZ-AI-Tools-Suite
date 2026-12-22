@@ -12,6 +12,7 @@ import {
   isActDraftEdited,
   isEdited,
   isPlanJobRunning,
+  JOB_GONE_MESSAGE,
   PLAN_UPDATE_MESSAGE,
   planError,
   planUnsupported,
@@ -66,7 +67,10 @@ interface GuidedPlanStore {
   /** Counts guided:planChanged events applied; taken before a guided:get is sent. */
   planEventMark: () => number
   setPlan: (change: GuidedPlanChange) => void
-  loadJobs: (jobs: GuidedPlanJob[]) => void
+  /** The ids of this phone's jobs that run now; taken before guided:planJobs is sent. */
+  runningOwn: () => string[]
+  /** The computer's jobs. `running`: runningOwn() from when the request was sent; one the computer does not list has ended. */
+  loadJobs: (jobs: GuidedPlanJob[], running?: string[]) => void
   refreshPlan: () => Promise<void>
   hasEdits: () => boolean
   setIntent: (intent: GuideIntent | null) => void
@@ -199,8 +203,15 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
       }))
     },
 
-    loadJobs: (jobs) => {
+    runningOwn: () => get().ownJobs.filter((id) => get().jobs[id] && isPlanJobRunning(get().jobs[id])),
+
+    loadJobs: (jobs, running = []) => {
       for (const j of jobs) get().job(j)
+      // The computer keeps jobs in memory only: after a restart no event ever ends them here.
+      for (const id of running) {
+        const had = get().jobs[id]
+        if (had && isPlanJobRunning(had) && !jobs.some((j) => j.id === id)) get().job({ ...had, status: 'error', error: JOB_GONE_MESSAGE, endedAt: Date.now() })
+      }
     },
 
     refreshPlan: async () => {
@@ -232,12 +243,13 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
         return null
       }
       if (get().starting || get().ownJobs.some((id) => get().jobs[id] && isPlanJobRunning(get().jobs[id]))) return null
-      set({ starting: true, lastRequest: req })
+      set({ starting: true })
       const token = ++startSeq
       try {
         const job = await link.invoke('guided:planJob', req)
         if (!mine(req.folder)) return null
-        set((s) => ({ ownJobs: [...s.ownJobs, job.id], shownJobId: job.id }))
+        // Retry belongs to the job shown: a refused request must not replace the one it repeats.
+        set((s) => ({ ownJobs: [...s.ownJobs, job.id], shownJobId: job.id, lastRequest: req }))
         get().job(get().jobs[job.id] ?? job)
         return job
       } catch (e) {
@@ -267,6 +279,9 @@ export const useGuidedPlan = create<GuidedPlanStore>((set, get) => {
 
     job: (job) => {
       if (!mine(job.folder)) return
+      // An ended job stays ended: an older snapshot (guided:planJobs, the answer of a start) must not make it run again.
+      const had = get().jobs[job.id]
+      if (had && !isPlanJobRunning(had) && isPlanJobRunning(job)) return
       set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }))
       const own = get().ownJobs.includes(job.id)
       if (own && !isPlanJobRunning(job) && !dismissed.has(job.id)) {

@@ -56,6 +56,7 @@ choose a path or type an action, and use the map to return to earlier passages. 
   phone's own voice. The bar above the buttons has the speed and **Stop**; reading stops when you leave the scene or
   the app. The phone needs a text-to-speech voice (Android's settings, Text-to-speech).
 - **Quick notes** (0.17.0): share text from any app to RulZ Writer, or long-press the app icon and tap **Quick note**.
+  A shared plain text file (UTF-8, up to 1 MB) becomes a note too (0.20.0).
   Pick the project and the Bible entry (an entry called Inbox by default, made when needed); the note is added at
   the end with the date and time. When the computer can't be reached, the note waits on the phone and is added when
   it is back; the Projects page shows the notes still waiting. The note screen opens on top of what you were doing,

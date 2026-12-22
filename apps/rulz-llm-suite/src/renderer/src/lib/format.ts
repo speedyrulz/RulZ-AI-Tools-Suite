@@ -23,7 +23,8 @@ export function formatNumber(n: number | null | undefined): string {
 }
 
 export function formatCompact(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
+  // From 999,950 on, one decimal of thousands would round to "1000.0K".
+  if (n >= 999_950) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 ? 1 : 0)}K`
   return String(n)
 }
@@ -38,9 +39,9 @@ export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—'
   if (ms < 1000) return `${Math.round(ms)} ms`
   const s = ms / 1000
-  if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)} s`
-  const m = Math.floor(s / 60)
-  return `${m}m ${Math.round(s % 60)}s`
+  if (s < 59.95) return `${s.toFixed(s < 10 ? 2 : 1)} s`
+  const t = Math.round(s)
+  return `${Math.floor(t / 60)}m ${t % 60}s`
 }
 
 export function relativeTime(ts: number): string {

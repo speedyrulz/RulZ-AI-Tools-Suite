@@ -10,6 +10,7 @@ import { parseLoadConfig, parseModeDefaults, parseModeEntry, parsePresets, parse
 export class SettingsStore {
   private settings!: AppSettings
   private modelDefaults: Record<string, LoadConfig> = {}
+  private defaultsChain: Promise<unknown> = Promise.resolve()
   /** Per model and mode; its own file so older versions keep reading model-defaults.json. A Map, so ids like '__proto__' are plain keys. */
   private modeMap = new Map<string, ModelModeDefaults>()
   private modeChain: Promise<unknown> = Promise.resolve()
@@ -18,6 +19,7 @@ export class SettingsStore {
   private labelChain: Promise<unknown> = Promise.resolve()
   private updateChain: Promise<unknown> = Promise.resolve()
   private presets: Preset[] = []
+  private presetsChain: Promise<unknown> = Promise.resolve()
   private readonly settingsPath: string
   private readonly modelDefaultsPath: string
   private readonly presetsPath: string
@@ -103,10 +105,18 @@ export class SettingsStore {
     return custom ? { config: custom, custom: true } : { config: this.settings.defaultLoadConfig, custom: false }
   }
 
+  /** One after another, so none is lost; memory only changes when the file was written. */
   async setModelDefaults(modelId: string, config: LoadConfig | null): Promise<void> {
-    if (config) this.modelDefaults[modelId] = parseLoadConfig(config)
-    else delete this.modelDefaults[modelId]
-    await this.save(this.modelDefaultsPath, this.modelDefaults)
+    const parsed = config ? parseLoadConfig(config) : null
+    const run = this.defaultsChain.then(async () => {
+      const next = { ...this.modelDefaults }
+      if (parsed) next[modelId] = parsed
+      else delete next[modelId]
+      await this.save(this.modelDefaultsPath, next)
+      this.modelDefaults = next
+    })
+    this.defaultsChain = run.catch(() => undefined)
+    return run
   }
 
   /** Every model's settings per mode (a copy). */
@@ -198,8 +208,9 @@ export class SettingsStore {
 
   /** A deleted or forgotten model: its default load settings and all its modes go; only the files that change are written. */
   async forgetModel(modelId: string): Promise<void> {
-    if (Object.prototype.hasOwnProperty.call(this.modelDefaults, modelId)) await this.setModelDefaults(modelId, null)
     // After a save still under way, which may be this model's first.
+    await this.defaultsChain
+    if (Object.prototype.hasOwnProperty.call(this.modelDefaults, modelId)) await this.setModelDefaults(modelId, null)
     await this.modeChain
     if (this.modeMap.has(modelId)) await this.changeModes((all) => all.delete(modelId))
     await this.labelChain
@@ -218,14 +229,22 @@ export class SettingsStore {
   async savePreset(preset: Preset): Promise<Preset[]> {
     const [parsed] = parsePresets([{ ...preset, updatedAt: Date.now() }])
     if (!parsed) throw new Error('Invalid preset')
-    this.presets = [...this.presets.filter((p) => p.id !== parsed.id), parsed]
-    await this.save(this.presetsPath, this.presets)
-    return this.listPresets()
+    return this.changePresets((all) => [...all.filter((p) => p.id !== parsed.id), parsed])
   }
 
   async deletePreset(id: string): Promise<Preset[]> {
-    this.presets = this.presets.filter((p) => p.id !== id)
-    await this.save(this.presetsPath, this.presets)
-    return this.listPresets()
+    return this.changePresets((all) => all.filter((p) => p.id !== id))
+  }
+
+  /** Changes to the presets file go one after another, so none is lost; memory only changes when the file was written. */
+  private changePresets(change: (all: Preset[]) => Preset[]): Promise<Preset[]> {
+    const run = this.presetsChain.then(async () => {
+      const next = change(this.presets)
+      await this.save(this.presetsPath, next)
+      this.presets = next
+      return this.listPresets()
+    })
+    this.presetsChain = run.catch(() => undefined)
+    return run
   }
 }

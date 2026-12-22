@@ -9,7 +9,7 @@ from nicegui import run, ui
 from .. import __version__, config, hub
 from ..platform_utils import open_folder, platform_label, to_local_path
 from .common import frame, masked_hint, notify_error, notify_ok, switch_look
-from .pickers import pick_local
+from .pickers import LatestOnly, pick_local
 
 TOKEN_SOURCES = {
     'app': ('key', 'positive', 'Using the token saved in this app.'),
@@ -77,7 +77,10 @@ async def settings_page() -> None:
                 ui.label(text)
             import_btn.set_visibility(src in {'env', 'cli'} or (bool(hub.external_token()) and not s.token))
 
+        testing = LatestOnly()  # the page's first test can end after the one of a token saved meanwhile
+
         async def test_token() -> None:
+            ticket = testing.start()
             result.clear()
             with result:
                 ui.spinner()
@@ -85,10 +88,14 @@ async def settings_page() -> None:
             try:
                 ident = await run.io_bound(hub.whoami, True)
             except Exception as e:  # noqa: BLE001
+                if not testing.is_current(ticket):
+                    return
                 result.clear()
                 with result, ui.row().classes('items-center gap-2 rz-err'):
                     ui.icon('error')
                     ui.label(hub.friendly_error(e))
+                return
+            if not testing.is_current(ticket):
                 return
             result.clear()
             with result:

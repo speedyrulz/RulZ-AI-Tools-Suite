@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, CircleHelp, Disc, FileText, Film, Folder, FolderOpen, PinOff, SquareArrowOutUpRight, HardDrive, House, Image as ImageIcon, Monitor, Moon, Music, Network, Search, Settings as SettingsIcon, Sun, Download, X, Usb, ArrowUpDown } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { Drive, PlaceId } from '@shared/types'
+import { ICON_SIZES, ICON_STEP, viewOf, type Drive, type PlaceId } from '@shared/types'
 import { actionsFor, isEnabled, keyText, type Action, type ActionContext, type Surface } from './actions'
 import { baseName, breadcrumbs, samePath } from './breadcrumbs'
 import { formatCount, formatPercent, formatSize } from './format'
@@ -231,6 +231,22 @@ export function Toolbar(props: { s: FMState; store: FileManagerStore; ctx: Actio
           {main.map((a) => <ActionButton key={a.id} a={a} c={ctx} label={a.id === 'new-folder'} />)}
         </div>
         <span className="fm-grow" />
+        {viewOf(s.settings, s.folder) === 'icons' && (
+          <label className="fm-size" title="Picture size">
+            <ImageIcon className="rz-icon fm-size__s" aria-hidden />
+            <input
+              type="range"
+              min={ICON_SIZES[0]}
+              max={ICON_SIZES[ICON_SIZES.length - 1]}
+              step={ICON_STEP}
+              value={s.settings.iconSize}
+              aria-label="Picture size"
+              aria-valuetext={`${s.settings.iconSize} pixels`}
+              onChange={(e) => void store.setSettings({ iconSize: Number(e.target.value) })}
+            />
+            <ImageIcon className="rz-icon" aria-hidden />
+          </label>
+        )}
         <button
           type="button"
           ref={sortBtn}

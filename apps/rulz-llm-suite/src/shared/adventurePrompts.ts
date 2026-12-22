@@ -289,9 +289,23 @@ function findJson(raw: string): unknown {
 
 const LIST_MARKER = /^\s*(?:[-*•]+|\d+[.):]|[A-Da-d][.)])\s+/
 
+/** Removes quotes and * or _ marks around the whole choice; a choice with more of them inside ('Shout "Stop!"') keeps them. */
+function unwrapChoice(s: string): string {
+  let t = s
+  for (let last = ''; t !== last; ) {
+    last = t
+    t = t
+      .replace(/^[*_]*([^*_]*)[*_]*$/, '$1')
+      .replace(/^["“]?([^"“”]*)["”]?$/, '$1')
+      // An apostrophe between letters does not end the quote.
+      .replace(/^['‘]((?:[^'‘’]|(?<=\p{L})['’](?=\p{L}))*)['’]$/u, '$1')
+      .trim()
+  }
+  return t
+}
+
 function cleanChoice(s: string): string {
-  let t = s.replace(LIST_MARKER, '').replace(/\s+/g, ' ').trim()
-  t = t.replace(/^[*_"'“‘]+/, '').replace(/[*_"'”’]+$/, '').trim()
+  const t = unwrapChoice(s.replace(LIST_MARKER, '').replace(/\s+/g, ' ').trim())
   return t.length > 300 ? `${t.slice(0, 299).trimEnd()}…` : t
 }
 

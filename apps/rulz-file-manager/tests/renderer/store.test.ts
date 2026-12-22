@@ -75,6 +75,10 @@ function fixture(): Fixture {
       return () => search.delete(l)
     },
     pin: spy('pin', async () => ({ ok: true as const, value: null })),
+    dragOut: spy('dragOut', async () => ({ ok: true as const, value: null })),
+    dragCancel: async () => undefined,
+    setFolderView: spy('setFolderView', async () => ({ ok: true as const, value: null })),
+    onFolderViews: () => () => undefined,
     onPins: (l: (p: string[]) => void) => {
       pinListeners.add(l)
       return () => pinListeners.delete(l)
@@ -583,6 +587,52 @@ describe('Git pull', () => {
     expect(f.store.getState().dialog?.list).toEqual([{ primary: 'fatal: x' }])
     f.store.answerDialog('ok')
     await failed
+  })
+})
+
+describe('settings', () => {
+  it('each folder keeps its own view; the others use the one from Settings', async () => {
+    const f = fixture()
+    f.folders.set('C:\\a\\sub', [])
+    await boot(f)
+    const view = (): string => f.store.actionContext().view
+    f.store.runAction('view-icons')
+    expect(f.fn.setFolderView).toHaveBeenLastCalledWith('C:\\a', 'icons')
+    expect(view()).toBe('icons')
+    await f.store.navigate('C:\\a\\sub')
+    expect(view()).toBe('details')
+    await f.store.setSettings({ zoom: 100 })
+    await f.store.navigate('C:\\a')
+    expect(view()).toBe('icons')
+  })
+
+  it('an older answer does not undo a newer change, as while the size slider is dragged', async () => {
+    const f = fixture()
+    await boot(f)
+    const answers: (() => void)[] = []
+    f.api.setSettings = (c) => new Promise((r) => answers.push(() => r({ ...DEFAULT_SETTINGS, ...c })))
+    const both = [f.store.setSettings({ iconSize: 160 }), f.store.setSettings({ iconSize: 176 })]
+    answers[0]?.()
+    await both[0]
+    expect(f.store.getState().settings.iconSize).toBe(176)
+    answers[1]?.()
+    await both[1]
+    expect(f.store.getState().settings.iconSize).toBe(176)
+  })
+})
+
+describe('dragging out', () => {
+  it('takes the selection along, the pressed item first, or only an item outside it', async () => {
+    const f = fixture()
+    await boot(f)
+    const keys = f.store.getState().keys
+    const [first, second, third] = keys as [string, string, string]
+    f.store.clickItem(first, { ctrl: false, shift: false })
+    f.store.clickItem(second, { ctrl: true, shift: false })
+    await f.store.dragOut(second)
+    expect(f.fn.dragOut).toHaveBeenLastCalledWith([second, first])
+    await f.store.dragOut(third)
+    expect(f.fn.dragOut).toHaveBeenLastCalledWith([third])
   })
 })
 

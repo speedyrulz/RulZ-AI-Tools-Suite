@@ -2,6 +2,7 @@
 // embedding model (its own llama-server, on the CPU by default); a chat that has folders attached gets the most relevant
 // chunks added to each of your messages, and the reply lists the files they came from. Read-only on your files; nothing
 // leaves this PC unless you allow the chunks to go to OpenRouter chats. Shared by main and the renderer.
+import { cutAt } from './tools'
 
 export interface RagSettings {
   /** The embedding model: a library model id (a GGUF made for embeddings), or null when none is chosen. */
@@ -80,7 +81,7 @@ export const RAG_TEXT_EXTENSIONS = new Set([
 ])
 export const RAG_PDF_EXTENSIONS = new Set(['pdf'])
 /** Folders never walked into. */
-export const RAG_SKIP_DIRS = new Set(['node_modules', '__pycache__', 'venv', '.venv', 'dist', 'build', 'out', 'target', 'bin', 'obj', '.git'])
+export const RAG_SKIP_DIRS = new Set(['node_modules', '__pycache__', 'venv', '.venv', 'dist', 'build', 'out', 'target', 'bin', 'obj', '.git', '$recycle.bin', 'system volume information'])
 
 export function ragExtension(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? ''
@@ -107,7 +108,7 @@ export function withinBudget(hits: RagHit[], budgetTokens: number): RagHit[] {
   let used = 0
   for (const h of hits) {
     if (used + h.text.length > maxChars) {
-      if (!out.length) out.push({ ...h, text: h.text.slice(0, maxChars) })
+      if (!out.length) out.push({ ...h, text: h.text.slice(0, cutAt(h.text, maxChars)) })
       continue
     }
     out.push(h)

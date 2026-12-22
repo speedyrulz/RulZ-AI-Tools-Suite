@@ -173,7 +173,8 @@ rcl --config <file> ...            talks to the launcher that was started with -
 ```
 
 `--start` and `--status` start a launcher in the tray when none is running; `--stop` and `--stop-all`
-do not. Exit codes:
+do not: they end with 0 when nothing runs, and with 5 when the launcher left a server running that may still
+be up (**Keep running when the launcher closes**); start the launcher, then stop it again. Exit codes:
 
 | Code | Meaning |
 | --- | --- |
@@ -181,7 +182,7 @@ do not. Exit codes:
 | 2 | Wrong arguments, or a name that matches several configurations (use the id). |
 | 3 | No configuration has that name. |
 | 4 | The start was refused; the reasons are printed. A configuration that is still stopping is refused too: start it again when it has stopped. |
-| 5 | The launcher cannot be reached, is closing, is waiting for an answer in its window (a "Start anyway?" question is open), or is too old for rcl. |
+| 5 | The launcher cannot be reached (for a stop: only when it left a server running), is closing, is waiting for an answer in its window (a "Start anyway?" question is open), or is too old for rcl. |
 | 6 | `--wait`: the configuration failed or stopped. |
 | 7 | `--wait`: still not running when the time was up. |
 

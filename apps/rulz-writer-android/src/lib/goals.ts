@@ -158,7 +158,11 @@ export function watchSave(
   if (next && next.saving !== null && next.folder === watch.folder && next.path === watch.path) {
     return { watch: nextApplying && !watch.applying ? { ...watch, applying: true } : watch, done: null }
   }
-  // The save ended. Counted only for an ok answer: the same file, nothing in flight, and the saved text is the sent text.
-  const ok = !!next && next.saving === null && next.folder === watch.folder && next.path === watch.path && next.savedText === watch.text && !!prev && prev.saving !== null
-  return { watch: null, done: ok ? watch : null }
+  // The save ended. Counted only when the computer holds a new text of the owner's: the same file, nothing in flight, and
+  // the saved text moved. That is the sent text, or the one of an earlier save whose answer was lost (the newer text is
+  // sent again on top of it, and counted from there). A refused, lost or conflicting save leaves the saved text as it was.
+  // (That earlier text is typed words also while a replacement is being saved: one that got no answer is taken back out.)
+  const ended = !!next && next.saving === null && next.folder === watch.folder && next.path === watch.path && !!prev && prev.saving !== null
+  if (!ended || (next.savedText !== watch.text && next.savedText === watch.before)) return { watch: null, done: null }
+  return { watch: null, done: next.savedText === watch.text ? watch : { ...watch, text: next.savedText, applying: false } }
 }

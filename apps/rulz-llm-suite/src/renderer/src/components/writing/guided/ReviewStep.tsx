@@ -61,7 +61,7 @@ export function ReviewStep() {
   if (!view || !ix || !id) return null
   const off = calling > 0
   const approved = ix.approved?.versionId === id && ix.step === 'approved'
-  const ready = text.versionId === id && !text.live
+  const ready = text.versionId === id && !text.live && !text.reading
   const edit = store.typedState('versionEdit', id)
   const editing = edit.dirty
   const shown = editing ? edit.text : toLf(text.text)

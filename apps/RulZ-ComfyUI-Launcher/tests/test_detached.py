@@ -63,6 +63,8 @@ class FakeHelper(QObject):
         self.started = False
         self.stopped = False
         self.disposed = False
+        self.consumed = 0
+        self.text.connect(lambda text: setattr(self, "consumed", self.consumed + len(text.encode("utf-8"))))
         FakeHelper.made.append(self)
 
     def start(self):
@@ -464,7 +466,8 @@ def test_helper_ending_without_its_end_marker_is_not_an_end(rig):
     inst._check_identity()
     rig.bash("rcl_check")[-1].answer(0, f"alive 0 321 98765 {BOOT}\nrcl-check-done\n")
     assert inst.state == State.RUNNING and FakeHelper.made[-1] is not helper
-    assert "tail -n 0 -F" in FakeHelper.made[-1].script
+    # The new reader goes on where the last one stopped: nothing twice, nothing skipped.
+    assert f"tail -c +{helper.consumed + 1} -F" in FakeHelper.made[-1].script and helper.consumed
     assert rig.crashed == [] and rig.scheduled == []
 
 
@@ -545,7 +548,7 @@ def test_reattach_after_a_launcher_restart(rig):
     check.answer(0, f"alive 0 321 98765 {BOOT}\nrcl-check-done\n")
     assert inst.state == State.RUNNING and not inst.checking and inst.linux_pid == 321
     assert rig.opened == [(4242, 1234)]
-    assert "tail -n 777 -F" in FakeHelper.made[-1].script   # only the last log lines
+    assert "tail -n 777 " in FakeHelper.made[-1].script   # only the last log lines
     assert "kept running while the launcher was closed" in rig.log(p.id)
     # Stop works again, and the reopened wsl.exe gives the exit code.
     rig.mgr.stop(p.id)

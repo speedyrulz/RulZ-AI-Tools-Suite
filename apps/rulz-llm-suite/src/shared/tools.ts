@@ -173,6 +173,17 @@ export function resolveTool(tools: McpToolInfo[], name: string): McpToolInfo | u
   return bare.length === 1 ? bare[0] : undefined
 }
 
+/**
+ * The nearest place at or before `at` where text can be cut without splitting a character such as an emoji. Half of one
+ * is written by JSON.stringify as "\\ud83d", which llama-server refuses together with the whole request.
+ */
+export function cutAt(text: string, at: number): number {
+  if (at <= 0 || at >= text.length) return at
+  const low = text.charCodeAt(at)
+  const high = text.charCodeAt(at - 1)
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? at - 1 : at
+}
+
 // ---------- Compacting old tool results ----------
 
 /** Results at or below this size are always sent in full. */
@@ -187,10 +198,10 @@ const TAIL_CHARS = 200
 export function compactToolResult(text: string): string {
   if (text.length <= COMPACT_MIN_CHARS) return text
   // Cut on line breaks when one is near, so the excerpt doesn't end mid-line.
-  let head = text.slice(0, HEAD_CHARS)
+  let head = text.slice(0, cutAt(text, HEAD_CHARS))
   const nl = head.lastIndexOf('\n')
   if (nl > HEAD_CHARS * 0.6) head = head.slice(0, nl)
-  let tail = text.slice(-TAIL_CHARS)
+  let tail = text.slice(cutAt(text, text.length - TAIL_CHARS))
   const tnl = tail.indexOf('\n')
   if (tnl >= 0 && tnl < TAIL_CHARS * 0.4) tail = tail.slice(tnl + 1)
   const omitted = text.length - head.length - tail.length

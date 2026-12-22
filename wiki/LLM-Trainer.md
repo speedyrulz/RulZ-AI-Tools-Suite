@@ -307,6 +307,9 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about this
+  PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the port
+  that is not a web server no longer stops the tray icon with an error.
 - **0.9.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.8.1:** **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself.

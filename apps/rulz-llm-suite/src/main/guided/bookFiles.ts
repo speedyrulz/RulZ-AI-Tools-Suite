@@ -324,8 +324,9 @@ async function publishOne(
     } catch (e) {
       const c = code(e)
       if (c === 'EEXIST') throw new NameTaken()
-      if (c !== 'EPERM' && c !== 'ENOTSUP' && c !== 'EXDEV' && c !== 'ENOSYS' && c !== 'EOPNOTSUPP') throw e
+      if (c !== 'EPERM' && c !== 'ENOTSUP' && c !== 'EXDEV' && c !== 'ENOSYS' && c !== 'EOPNOTSUPP' && c !== 'EISDIR') throw e
       // No hard links here (FAT, exFAT, some network shares): create the final name directly, exclusively.
+      // EISDIR is Node's code for Windows' ERROR_INVALID_FUNCTION, which exFAT and FAT32 answer to a hard link.
       try {
         const fid = await writeExclusive(final, file.data, hooks)
         owned = { path: final, dev: fid.dev, ino: fid.ino, sha }

@@ -5,7 +5,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QStackedWidget,
                                QVBoxLayout, QWidget)
 
@@ -14,7 +14,7 @@ from ..db import Companion
 from . import dialogs, theme
 from .bgquery import BackgroundQuery
 from .common import (SelectionBar, Segmented, button, circle_pixmap, ctx_items, face_image, h_scroll, label,
-                     menu_action, month_sections, photo_tile, plural, year_sections)
+                     menu_action, month_sections, open_default, photo_tile, plural, show_in_explorer, year_sections)
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -377,6 +377,18 @@ class PersonPage(QWidget):
         lay.addLayout(tabs_row)
 
         # selection bars
+        self.photo_bar = SelectionBar()  # for the Photos and Timeline tabs
+        self.photo_bar.add(button("Copy to folder…", "open_folder", tooltip="Copy or move these photos to a folder on "
+                                                                            "this PC")) \
+            .clicked.connect(lambda: self._transfer(self._picked()))
+        self.fav_btn = self.photo_bar.add(button("Favourite", "heart", tooltip="Mark these photos as favourites (or "
+                                                                               "take them off again)"))
+        self.fav_btn.clicked.connect(lambda: self._favorite(self._picked()))
+        self.photo_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album")) \
+            .clicked.connect(lambda: self._add_to_album(self._picked()))
+        self.recycle_btn = self.photo_bar.add(button("Delete…", "delete", danger=True,
+                                                         tooltip="Move these photos to the Recycle Bin"))
+        self.recycle_btn.clicked.connect(lambda: self._recycle(self._picked()))
         self.face_bar = SelectionBar()
         self.not_btn = self.face_bar.add(button("Not this person", "block"))
         self.not_btn.clicked.connect(self._not_person)
@@ -392,12 +404,13 @@ class PersonPage(QWidget):
         self.no_btn.clicked.connect(self._reject_suggestions)
         bars = QVBoxLayout()
         bars.setContentsMargins(24, 0, 24, 6)
+        bars.addWidget(self.photo_bar)
         bars.addWidget(self.face_bar)
         bars.addWidget(self.sug_bar)
         lay.addLayout(bars)
 
         self.stack = QStackedWidget()
-        self.photos = TileGrid(tile_size=190, spacing=4, selectable=False)
+        self.photos = TileGrid(tile_size=190, spacing=4)
         self.photos.activated.connect(self._open_photo)
         self.faces = TileGrid(tile_size=120, spacing=10)
         self.faces.activated.connect(self._open_face)
@@ -408,8 +421,13 @@ class PersonPage(QWidget):
         self.suggest.activated.connect(self._open_face)
         self.suggest.selectionChanged.connect(self._sug_sel)
         self.sug_bar.cleared.connect(self.suggest.clear_selection)
-        self.timeline = TileGrid(tile_size=190, spacing=4, selectable=False)
+        self.timeline = TileGrid(tile_size=190, spacing=4)
         self.timeline.activated.connect(self._open_timeline)
+        for g in (self.photos, self.timeline):
+            g.drag_path = lambda t: t.data.path
+            g.contextMenuRequested.connect(self._photo_menu)
+            g.selectionChanged.connect(self._photos_sel)
+            self.photo_bar.cleared.connect(g.clear_selection)
         for g in (self.photos, self.faces, self.suggest, self.timeline):
             self.stack.addWidget(g)
         lay.addWidget(self.stack, 1)
@@ -472,6 +490,8 @@ class PersonPage(QWidget):
         self.yes_btn.setText(f"Yes, it's {p.name}" if p.name else "Yes, same person")
 
         data = self._data(p.id)
+        if reset_scroll or self._shown is None or self._shown[0] != p.id:  # nothing stays selected from before
+            self._clear_photos()
         if self._shown != (p.id, data.version) or reset_scroll:
             self._shown = (p.id, data.version)
             self.photos.set_sections(data.photo_sections, keep_scroll=not reset_scroll)
@@ -565,10 +585,13 @@ class PersonPage(QWidget):
             f"Unassigned faces that might be {who}. Select the right ones and confirm.",
             f"The photos of {who} by year, newest first. Click one to open it with {who}'s face marked.",
         ][i])
+        self.photo_bar.setVisible(i in (self.TAB_PHOTOS, self.TAB_TIMELINE) and bool(self._picked()))
         self.face_bar.setVisible(i == self.TAB_FACES and bool(self.faces.selected))
         self.sug_bar.setVisible(i == self.TAB_SUGGEST and bool(self.suggest.selected))
 
     def _tab_changed(self, i: int):
+        # What is selected on one tab isn't seen on the other: start afresh.
+        self._clear_photos()
         self.stack.setCurrentIndex(i)
         if i == self.TAB_SUGGEST:
             self._show_suggestions()
@@ -612,6 +635,56 @@ class PersonPage(QWidget):
     def _open_photo(self, tile):
         ids = [t.key for t in self.photos.flat]
         self.ctx.open_viewer(ids, ids.index(tile.key))
+
+    def _picked(self) -> list[Tile]:
+        """The photos selected on the Photos or Timeline tab, whichever is shown."""
+        return (self.timeline if self.stack.currentIndex() == self.TAB_TIMELINE else self.photos).selected_tiles()
+
+    def _photos_sel(self):
+        tiles = self._picked()
+        self.photo_bar.update_count(len(tiles))
+        self.fav_btn.setText("Remove favourite" if tiles and all(t.fav for t in tiles) else "Favourite")
+        self._update_hint()
+
+    def _clear_photos(self):
+        self.photos.clear_selection()
+        self.timeline.clear_selection()
+
+    def _transfer(self, tiles: list):
+        if tiles and self.ctx.copy_photos([t.key for t in tiles], {t.key: t.data.path for t in tiles}):
+            self._clear_photos()
+
+    def _favorite(self, tiles: list):
+        if tiles:
+            self.ctx.toggle_favorites([t.key for t in tiles])
+            self._photos_sel()  # the button now offers the opposite
+
+    def _add_to_album(self, tiles: list):
+        if tiles and self.ctx.add_to_album([t.key for t in tiles]):
+            self._clear_photos()
+
+    def _recycle(self, tiles: list):
+        if tiles and self.ctx.recycle_photos(tiles):
+            self._clear_photos()
+
+    def _photo_menu(self, tile, pos):
+        picked = self._picked() or [tile]
+        all_fav = all(t.fav for t in picked)
+        m = QMenu(self)
+        menu_action(m, "show", "Open", lambda: (self._open_timeline if self.stack.currentIndex() == self.TAB_TIMELINE
+                                                else self._open_photo)(tile))
+        menu_action(m, "open_folder", "Show in folder", lambda: show_in_explorer(tile.data.path))
+        menu_action(m, "photos", "Open with default app", lambda: open_default(tile.data.path))
+        m.addSeparator()
+        menu_action(m, "tag", "Copy path" if len(picked) == 1 else "Copy paths",
+                    lambda: QGuiApplication.clipboard().setText("\n".join(t.data.path for t in picked)))
+        menu_action(m, "open_folder", "Copy to folder…", lambda: self._transfer(picked))
+        menu_action(m, "heart_fill" if all_fav else "heart", "Remove from favourites" if all_fav else
+                    "Add to favourites", lambda: self._favorite(picked))
+        menu_action(m, "album", "Add to album…", lambda: self._add_to_album(picked))
+        m.addSeparator()
+        menu_action(m, "delete", "Move to Recycle Bin…", lambda: self._recycle(picked))
+        m.exec(pos)
 
     def _open_face(self, tile):
         f = self.ctx.db.face(tile.key)

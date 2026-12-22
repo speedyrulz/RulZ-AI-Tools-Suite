@@ -146,6 +146,11 @@ export const useAlerts = create<AlertsState>((set, get) => {
             void get().refreshStatus()
           }
         })
+        // The app may have been left while the settings were read: that event came before the listener and is not repeated.
+        void App.getState().then(
+          (s) => (active = s.isActive),
+          () => undefined
+        )
       } else {
         document.addEventListener('visibilitychange', () => (active = document.visibilityState === 'visible'))
       }

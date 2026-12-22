@@ -248,7 +248,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     if (!open || !view || !isOpenScene(open, folder, sceneId) || !view.index) return 'error'
     const ctx = { folder: open.folder, sceneId }
     const ix = view.index
-    const fresh = (call: () => Promise<GuidedSceneResult>): Promise<CallOutcome> => callScene(ctx, call).then((r) => r.outcome)
+    const fresh = (call: () => Promise<GuidedSceneResult>): Promise<CallOutcome> => callScene(ctx, call, key).then((r) => r.outcome)
     switch (kind) {
       case 'answers': {
         const last = lastRound(view)
@@ -287,7 +287,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
         return fresh(() => invoke('guided:savePlan', { ...ctx, basePlanId: base.id, plan: r.plan }))
       }
       case 'versionEdit': {
-        const base = get().text.versionId === id ? get().text.text : (await get().versionText(id)) ?? null
+        const base = await get().versionText(id)
         if (base === null) {
           setBanner({ tone: 'danger', text: 'That version could not be read, so your edit was not saved. It is kept here.' })
           return 'error'
@@ -338,14 +338,19 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     }
   }
 
-  /** Typed boxes whose round, plan, version or item is gone: shown once as "Not sent", with Copy. */
-  const reconcileTyped = (view: GuidedSceneView): void => {
+  /**
+   * Typed boxes whose round, plan, version or item is gone: shown once as "Not sent", with Copy. `answered` is the box whose
+   * send was just answered; a box whose send still runs is left alone until its own answer comes.
+   */
+  const reconcileTyped = (view: GuidedSceneView, answered?: { key: string; ok: boolean }): void => {
     const gone: Orphan[] = []
     for (const [key, core] of [...cores]) {
       const p = parseKey(key)
       if (!isOpenScene({ folder: view.folder, sceneId: view.sceneId }, p.folder, p.sceneId)) continue
       if (!typedOwnerGone(p.kind, p.id, view)) continue
-      if (core.dirty && core.draft.trim() !== '') {
+      const own = answered?.key === key ? answered : null
+      if (core.committing && !own) continue
+      if ((core.dirty || own?.ok === false) && core.draft.trim() !== '') {
         const readable = typedReadable(p.kind, p.id, core.draft, view)
         if (readable.trim() !== '') gone.push({ id: `o${++orphanSeq}`, label: typedLabel(p.kind), text: readable })
       }
@@ -359,10 +364,10 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
   // ---- views and text ------------------------------------------------------------------------
 
   /** Takes a view (a result, an event's reload) if it is for the open scene and not older than the one shown. */
-  const takeView = (ctx: OpenScene, view: GuidedSceneView): boolean => {
+  const takeView = (ctx: OpenScene, view: GuidedSceneView, answered?: { key: string; ok: boolean }): boolean => {
     if (!still(ctx) || !acceptView(get().open, get().view, view)) return false
     set({ view, loading: false, loadError: null })
-    reconcileTyped(view)
+    reconcileTyped(view, answered)
     void syncText()
     return true
   }
@@ -388,7 +393,10 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       applyAnswer(ctx, versionId, a)
       if (!a.live) set((s) => ({ texts: { ...s.texts, [versionId]: a.text } }))
     } catch (e) {
-      if (still(ctx)) setBanner({ tone: 'danger', text: `The version could not be read: ${errorMessage(e)}` })
+      if (!still(ctx)) return
+      setBanner({ tone: 'danger', text: `The version could not be read: ${errorMessage(e)}` })
+      // The placeholder goes, so the next view reads it again.
+      if (get().text.versionId === versionId && get().text.reading) set({ text: noVersionText() })
     }
   }
 
@@ -432,21 +440,25 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       if (have.live && finished && !(get().job && get().job?.versionId === want && get().job?.status === 'writing')) await readWhole(ctx, want)
       return
     }
-    set({ text: { versionId: want, text: '', live: false, textHash: null } })
+    set({ text: { versionId: want, text: '', live: false, textHash: null, reading: true } })
     await readWhole(ctx, want)
   }
 
   // ---- calls ---------------------------------------------------------------------------------
 
-  /** One changing call: the result is applied only for the scene still open; the rest only refreshes the list row. */
-  const callScene = async (ctx: OpenScene, call: () => Promise<GuidedSceneResult>): Promise<{ outcome: CallOutcome; res: GuidedSceneResult | null }> => {
+  /** One changing call: the result is applied only for the scene still open; the rest only refreshes the list row. `key`: the typed box it sends. */
+  const callScene = async (ctx: OpenScene, call: () => Promise<GuidedSceneResult>, key?: string): Promise<{ outcome: CallOutcome; res: GuidedSceneResult | null }> => {
     const e0 = epoch
     set((s) => ({ calling: s.calling + 1, banner: null }))
     let res: GuidedSceneResult | null = null
     try {
       res = await call()
     } catch (e) {
-      if (still(ctx, e0)) setBanner({ tone: 'danger', text: errorMessage(e) })
+      if (still(ctx, e0)) {
+        setBanner({ tone: 'danger', text: errorMessage(e) })
+        const shown = get().view
+        if (key && shown) reconcileTyped(shown, { key, ok: false })
+      }
       set((s) => ({ calling: Math.max(0, s.calling - 1) }))
       return { outcome: 'error', res: null }
     }
@@ -458,7 +470,11 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
       return { outcome: outcomeOf(res), res: null }
     }
     const view = resultView(res)
-    if (view) takeView(ctx, view)
+    const answered = key ? { key, ok: res.ok } : undefined
+    const taken = view ? takeView(ctx, view, answered) : false
+    // The view on screen may already be newer than the answer.
+    const shown = get().view
+    if (!taken && answered && shown) reconcileTyped(shown, answered)
     if (res.ok) {
       set({ conflict: null })
       if (res.job) followJob(ctx, res.job)
@@ -862,7 +878,7 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     beginVersionEdit: () => {
       const id = get().view?.index?.activeVersion
       const text = get().text
-      if (!id || text.versionId !== id) return
+      if (!id || text.versionId !== id || text.live || text.reading) return
       const c = coreFor('versionEdit', id)
       // The editor works on LF text; the version's own line ending comes back when it is saved.
       if (c && !c.dirty) c.type(text.text.replace(/\r\n?/g, '\n'))
@@ -1089,7 +1105,8 @@ export const useGuidedScene = create<GuidedSceneState>((set, get) => {
     versionText: async (versionId) => {
       const cached = get().texts[versionId]
       if (cached !== undefined) return cached
-      if (get().text.versionId === versionId && !get().text.live) return get().text.text
+      const shown = get().text
+      if (shown.versionId === versionId && !shown.live && !shown.reading) return shown.text
       const open = get().open
       if (!open) return null
       try {
