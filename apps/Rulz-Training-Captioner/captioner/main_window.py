@@ -844,6 +844,15 @@ class MainWindow(QMainWindow):
         self._preview = w
         w.show()
 
+    def _preview_path(self, path):
+        """The preview of this image, or a message when it is not shown any more (never another image)."""
+        row = self.model.index_of.get(path)
+        idx = self.proxy.mapFromSource(self.model.index(row)) if row is not None else None
+        if idx is not None and idx.isValid():
+            self._open_preview(idx)
+        else:
+            self.statusBar().showMessage(f"{os.path.basename(path)} is no longer shown in the grid", 4000)
+
     def _filter_changed(self, i):
         mode = FILTERS[i][0]
         if mode == "review":
@@ -879,16 +888,17 @@ class MainWindow(QMainWindow):
             return
         if not self.grid.selectionModel().isSelected(idx):
             self.grid.setCurrentIndex(idx)
+        path = self.proxy.data(idx, PathRole)  # not idx: captions arriving while the menu is open move the rows
         m = QMenu(self)
-        m.addAction("Preview", lambda: self._open_preview(idx))
+        m.addAction("Preview", lambda: self._preview_path(path))
         m.addAction("Caption selected", lambda: self.caption("selected"))
         m.addAction("Compare prompts…", self.compare_prompts)
         m.addAction("Export selected…", lambda: self.export_dataset(True))
         m.addAction("Clear caption(s)", self._clear_selected_captions)
         if any(self.model.items[r].get("issues") for r in self._selected_rows()):
             m.addAction("Mark as checked", self.mark_checked)
-        m.addAction("Show in Explorer", lambda: subprocess.Popen(
-            ["explorer", "/select,", os.path.normpath(self.proxy.data(idx, PathRole))]))
+        # one string, quoted here: a list leaves a path with a comma and no space unquoted, and Explorer cuts it there
+        m.addAction("Show in Explorer", lambda: subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"'))
         m.addAction("Remove from list", self.remove_selected)
         m.exec(self.grid.viewport().mapToGlobal(pos))
 
@@ -1150,33 +1160,41 @@ class MainWindow(QMainWindow):
         if not self.servers.running():  # stopped (or one died) between its health check and now
             return self._servers_cancelled()
         self.starting = False
-        self.progress.setVisible(False)
         self.statusBar().showMessage(f"{len(eps)} server(s) ready", 4000)
         if self.pending_job:
             job, self.pending_job = self.pending_job, None
             self._run_engine(eps, *job)
-        elif not self.engine.active and not self.vast.active:  # a vast.ai job's rows are queued too
-            self.a_stop.setEnabled(False)  # its job was cleared away while the model loaded
-            self._reset_queued()  # Stop came just as the model finished: its rows still say queued
-            self._update_undo()  # undo was off while Stop was on
+        else:
+            self._start_ended()  # its job was cleared away, or Stop came just as the model finished
 
     def _servers_error(self, msg):
         self.starting = False
-        self.progress.setVisible(False)
         self.server_sig = None
-        self._reset_queued()
-        self.pending_job = None
-        self.a_stop.setEnabled(False)
+        waiting, self.pending_job = self.pending_job, None
+        self._start_ended()
+        if waiting:  # the job ends here; before the box, which stays open until you are back at the PC
+            self._post_job_note(msg)
         QMessageBox.critical(self, "Server failed to start", msg)
 
     def _servers_cancelled(self):
         self.starting = False
-        self.progress.setVisible(False)
         self.server_sig = None
-        self._reset_queued()
-        self.pending_job = None
-        self.a_stop.setEnabled(False)
+        if self.pending_job:  # stopped by the user: no note
+            self.pending_job = self.job_note = None
+        self._start_ended()
         self.statusBar().showMessage("Server start stopped", 4000)
+
+    def _start_ended(self):
+        """A server start ended without a job to run: the controls go back to idle, unless a job runs elsewhere
+        (vast.ai or an external server). The rows, the progress bar and Stop are that job's then."""
+        if not self.engine.active and not self.vast.active:
+            self._controls_idle()
+
+    def _controls_idle(self):
+        self._reset_queued()
+        self.progress.setVisible(False)
+        self.a_stop.setEnabled(False)
+        self._update_undo()  # after Stop: undo is off while Stop is on
 
     # ------------------------------------------------------------------ captioning
     def _commit_open_editors(self):
@@ -1199,6 +1217,15 @@ class MainWindow(QMainWindow):
             w.save_typed()
         except RuntimeError:  # the window is already deleted
             self._preview = None
+
+    def _commit_preview_of(self, path):
+        """Save the preview's typing when a job's caption arrives for that image (or for the other image of a pair
+        sharing its caption file). Not for other images: each save would be an undo step of its own, tidy the text
+        in the middle of typing, and show its error again."""
+        w = self._preview
+        if w is not None and w.path and (os.path.normcase(caption_path(w.path))
+                                         == os.path.normcase(caption_path(path))):
+            self._commit_preview()
 
     def _busy(self):
         return self.engine.active or self.starting or self.vast.active
@@ -1440,26 +1467,38 @@ class MainWindow(QMainWindow):
     def export_dataset(self, selected_only=False):
         """File > Export dataset: copy the images and captions into a new dataset folder (export.py). The
         dialog stays open beside the window while the copy runs; the captions are the ones the list has now."""
-        if self._export_dlg is not None and self._export_dlg.isVisible():
-            self._export_dlg.raise_()
-            self._export_dlg.activateWindow()
-            return
+        dlg = self._export_dlg
+        if dlg is not None and dlg.isVisible():
+            if dlg.worker is None and dlg.finished_path and self.model.items:
+                dlg.close()  # one export per dialog: a new one below
+            else:
+                if dlg.worker is None and not dlg.finished_path:  # not started yet: show the list as it is now
+                    dlg.set_items(self._export_items(), self._selected_paths(), selected_only)
+                dlg.raise_()
+                dlg.activateWindow()
+                return
         if not self.model.items:
             self.statusBar().showMessage("The list is empty: add images to export first", 4000)
             return
-        self._commit_open_editors()
-        self.model.recheck()  # the check trails captions by a moment: flag what is true now
-        items = [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
-        selected = {self.model.items[r]["path"] for r in self._selected_rows()}
-        dlg = ExportDialog(items, selected, self.s.get("trainer_dir") or "", self.s.get("export") or {},
+        dlg = ExportDialog(self._export_items(), self._selected_paths(), self.s.get("trainer_dir") or "",
+                           self.s.get("export") or {},
                            self._save_export_state, self._save_trainer_dir, selected_only, self._busy(),
                            parent=self)
         dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
         dlg.live = self._export_live
+        dlg.fresh = self._export_items
         dlg.finished.connect(lambda _=0, d=dlg: (setattr(self, "_export_dlg", None) if self._export_dlg is d
                                                  else None, d.deleteLater()))
         self._export_dlg = dlg
         dlg.show()
+
+    def _export_items(self):
+        self._commit_open_editors()
+        self.model.recheck()  # the check trails captions by a moment: flag what is true now
+        return [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
+
+    def _selected_paths(self):
+        return {self.model.items[r]["path"] for r in self._selected_rows()}
 
     def _save_export_state(self, state):
         self.s["export"] = state
@@ -1510,7 +1549,7 @@ class MainWindow(QMainWindow):
         row = self.model.index_of.get(path)
         if row is None or self.job_engine.is_dropped(path):  # removed during the job (maybe added again)
             return True
-        self._commit_preview()
+        self._commit_preview_of(path)
         # an inline editor open on this card holds the old text: commit it now, so it can't
         # overwrite the model's caption later and any typing in it counts as an edit below
         ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
@@ -1567,10 +1606,7 @@ class MainWindow(QMainWindow):
     def _on_finished(self):
         if self.job_engine.active:  # late signal of the previous job, after the next one started
             return
-        self._reset_queued()
-        self._update_undo()
-        self.progress.setVisible(False)
-        self.a_stop.setEnabled(False)
+        self._controls_idle()
         self.a_start_srv.setEnabled(True)
         notes = [f"{self.failures} failed"] if self.failures else []
         notes += [f"{self.warnings} warning(s)"] if self.warnings else []
@@ -1842,7 +1878,7 @@ class MainWindow(QMainWindow):
         text = tidy(text)  # as set_caption saves it, so "already written" compares like with like
         if self.vast.is_dropped(path):
             return True
-        self._commit_preview()
+        self._commit_preview_of(path)
         row = self.model.index_of.get(path)
         if row is not None:  # an open caption box holds what is being typed: that counts as the caption now
             ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
