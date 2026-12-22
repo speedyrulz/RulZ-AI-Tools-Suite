@@ -382,6 +382,7 @@ def test_ls_with_names_that_are_not_utf8(tmp_path):
 
 
 def test_a_transfer_that_died_says_why(monkeypatch, tmp_path):
+    monkeypatch.setattr(remote_agent, 'runner_alive', lambda pid, folder: False)  # on Windows it always says True
     monkeypatch.setattr(remote_agent, 'JOBS', str(tmp_path))
     (tmp_path / 'j').mkdir()
     (tmp_path / 'j' / 'job.json').write_text('{"id": "j"}')
