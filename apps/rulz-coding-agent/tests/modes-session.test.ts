@@ -772,7 +772,7 @@ describe('batch runs and OpenRouter models', () => {
     }
   }, 60_000)
 
-  it('a run on a local model still goes on when the owner picks another local model (as before)', async () => {
+  it('a run on a local model stops when the owner picks another local model: its results are for one model', async () => {
     const h = await harness([{ content: 'ANSWER: 42' }, { content: 'ANSWER: 42' }], {
       models: [...both, { id: 'gemma', state: 'loaded' }],
       onTaskEnd: ({ settings }) => {
@@ -782,8 +782,9 @@ describe('batch runs and OpenRouter models', () => {
     try {
       await h.runner.start(h.root, '', h.options(), true, false)
       const run = await h.finished()
-      expect(run.items.map((i) => i.status)).toEqual(['solved', 'solved'])
-      expect(h.mock.requests.map((r) => r.body.model)).toEqual([LOCAL, 'gemma'])
+      expect(run.items.map((i) => i.status)).toEqual(['solved', 'pending'])
+      expect(run.stopNote).toMatch(/model changed/)
+      expect(h.mock.requests.map((r) => r.body.model)).toEqual([LOCAL])
     } finally {
       await h.close()
     }

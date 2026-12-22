@@ -42,6 +42,19 @@ export function messageTokens(m: WireMessage): number {
 
 export const totalTokens = (messages: WireMessage[]): number => messages.reduce((n, m) => n + messageTokens(m), 0)
 
+/** The first `n` characters, without cutting an emoji in half (the server refuses a request with half a character in it). */
+export function headChars(text: string, n: number): string {
+  const c = text.charCodeAt(n - 1)
+  return text.slice(0, n < text.length && c >= 0xd800 && c <= 0xdbff ? n - 1 : n)
+}
+
+/** The last `n` characters, without cutting an emoji in half. */
+export function tailChars(text: string, n: number): string {
+  const from = Math.max(0, text.length - n)
+  const c = text.charCodeAt(from)
+  return text.slice(from > 0 && c >= 0xdc00 && c <= 0xdfff ? from + 1 : from)
+}
+
 /** Results at or below this size are always sent in full. */
 export const COMPACT_MIN_CHARS = 800
 const HEAD_CHARS = 500
@@ -50,10 +63,10 @@ const TAIL_CHARS = 200
 /** Shortens a tool result to its beginning and end (adapted from RulZ LLM Suite). */
 export function compactToolResult(text: string): string {
   if (text.length <= COMPACT_MIN_CHARS) return text
-  let head = text.slice(0, HEAD_CHARS)
+  let head = headChars(text, HEAD_CHARS)
   const nl = head.lastIndexOf('\n')
   if (nl > HEAD_CHARS * 0.6) head = head.slice(0, nl)
-  let tail = text.slice(-TAIL_CHARS)
+  let tail = tailChars(text, TAIL_CHARS)
   const tnl = tail.indexOf('\n')
   if (tnl >= 0 && tnl < TAIL_CHARS * 0.4) tail = tail.slice(tnl + 1)
   const omitted = text.length - head.length - tail.length
@@ -65,8 +78,10 @@ const BULKY_ARGS = ['content', 'new_text', 'old_text']
 
 function compactArgText(text: string): string {
   if (text.length <= COMPACT_MIN_CHARS) return text
-  const omitted = text.length - HEAD_CHARS - TAIL_CHARS
-  return `${text.slice(0, HEAD_CHARS)}\n[… ${omitted.toLocaleString('en-US')} characters omitted to save space; read the file if you need them …]\n${text.slice(-TAIL_CHARS)}`
+  const head = headChars(text, HEAD_CHARS)
+  const tail = tailChars(text, TAIL_CHARS)
+  const omitted = text.length - head.length - tail.length
+  return `${head}\n[… ${omitted.toLocaleString('en-US')} characters omitted to save space; read the file if you need them …]\n${tail}`
 }
 
 /** A call's arguments with the file contents in them shortened (still valid JSON); the same call when there is nothing to shorten. */
@@ -155,7 +170,7 @@ export function summaryRange(messages: WireMessage[], taskStart: number, keepTai
   return cut > 1 ? { from: 1, to: cut } : null
 }
 
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
+const clip = (s: string, n: number): string => (s.length > n ? `${headChars(s, n)}…` : s)
 
 /** Plain-text transcript of messages for the summariser, sized to fit `maxChars`. */
 export function transcript(messages: WireMessage[], maxChars: number): string {
@@ -167,23 +182,62 @@ export function transcript(messages: WireMessage[], maxChars: number): string {
     return `${who}: ${contentText(m.content)}${calls ? `\n${calls}` : ''}`
   })
   let text = parts.join('\n\n')
-  if (text.length > maxChars) text = `[…earlier part omitted…]\n${text.slice(-maxChars)}`
+  if (text.length > maxChars) text = `[…earlier part omitted…]\n${tailChars(text, maxChars)}`
   return text
 }
 
-/** Summary without the model, used when the summary request fails. */
-export function mechanicalSummary(messages: WireMessage[]): string {
+const OLDER_LEFT_OUT = '[…older notes left out to save space…]'
+
+/** The most the project's summary may hold: a share of the model's context, since every request carries it. A summary the model wrote (at most 1500 tokens) always fits. */
+export const summaryCap = (nCtx: number): number => Math.min(12000, Math.max(6000, Math.floor(nCtx * CHARS_PER_TOKEN * 0.15)))
+
+/** The summary cut to `max` characters by leaving out its oldest lines. */
+export function trimSummary(summary: string, max: number): string {
+  if (summary.length <= max) return summary
+  const tail = tailChars(summary, Math.max(0, max - OLDER_LEFT_OUT.length - 1))
+  const nl = tail.indexOf('\n')
+  // From the start of a line, unless that would throw much away.
+  return `${OLDER_LEFT_OUT}\n${nl >= 0 && nl < tail.length / 2 ? tail.slice(nl + 1) : tail}`
+}
+
+/** The summary when the summary request failed: the one before and the new part's own notes, never longer than `max`. */
+export function fallbackSummary(before: string, part: WireMessage[], max: number): string {
+  const added = mechanicalSummary(part, Math.min(6000, Math.floor(max / 2)))
+  const kept = trimSummary(before.trim(), max - added.length - 1)
+  return [kept, added].filter(Boolean).join('\n')
+}
+
+/** Summary without the model, used when the summary request fails. When it gets too long, the owner's requests and the newest steps stay. */
+export function mechanicalSummary(messages: WireMessage[], max = 6000): string {
   const lines: string[] = []
+  const asked = new Set<number>()
   for (const m of messages) {
     const text = contentText(m.content).trim()
     if (m.synthetic) continue
-    if (m.role === 'user') lines.push(`- The owner asked: ${clip(text, 300)}`)
+    if (m.role === 'user') {
+      // (The app's own notes to the model start with a bracket.)
+      if (m.task || !text.startsWith('[')) asked.add(lines.length)
+      lines.push(`- The owner asked: ${clip(text, 300)}`)
+    }
     else if (m.role === 'assistant') {
       if (text) lines.push(`- Agent: ${clip(text, 200)}`)
       for (const c of m.tool_calls ?? []) lines.push(`  - ${c.function.name} ${clip(c.function.arguments, 120)}`)
     }
   }
-  return clip(lines.join('\n'), 6000)
+  if (lines.join('\n').length <= max) return lines.join('\n')
+  // The newest first: requests up to half of the room, then whatever still fits.
+  const keep = new Set<number>()
+  let room = max - OLDER_LEFT_OUT.length
+  const take = (i: number, floor: number): boolean => {
+    if (room - lines[i].length - 1 < floor) return false
+    keep.add(i)
+    room -= lines[i].length + 1
+    return true
+  }
+  const newest = lines.map((_, i) => lines.length - 1 - i)
+  for (const i of newest) if (asked.has(i) && !take(i, max / 2)) break
+  for (const i of newest) if (!keep.has(i) && !take(i, 0)) break
+  return [OLDER_LEFT_OUT, ...lines.filter((_, i) => keep.has(i))].join('\n')
 }
 
 export const SUMMARY_PROMPT =

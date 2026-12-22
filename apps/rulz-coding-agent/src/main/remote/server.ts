@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import type { AddressInfo, Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { REMOTE_PROTOCOL } from '@shared/defaults'
@@ -114,6 +114,8 @@ export function settingsPatchFromPhone(patch: unknown): Partial<AppSettings> {
 
 export class RemoteServer {
   private servers: Server[] = []
+  /** Every open connection, also one that has not sent anything yet: Node's close() would wait for those. */
+  private readonly sockets = new Set<Socket>()
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 })
   private readonly conns = new Map<string, Conn>()
   /** Connections still waiting for their hello. */
@@ -178,7 +180,10 @@ export class RemoteServer {
     this.pending.clear()
     const servers = this.servers
     this.servers = []
-    await Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r()))))
+    const closed = Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r()))))
+    // Off means off now: a connection still waiting to say hello is cut too.
+    for (const socket of this.sockets) socket.destroy()
+    await closed
   }
 
   private listenOn(address: string, port: number): Promise<Server> {
@@ -191,7 +196,14 @@ export class RemoteServer {
         res.writeHead(404).end()
       }
     })
-    server.on('upgrade', (req, socket, head) => this.upgrade(req, socket, head))
+    server.on('connection', (socket) => {
+      this.sockets.add(socket)
+      socket.once('close', () => this.sockets.delete(socket))
+    })
+    server.on('upgrade', (req, socket, head) => {
+      if (server.listening) this.upgrade(req, socket, head)
+      else socket.destroy()
+    })
     return new Promise((resolve, reject) => {
       server.once('error', reject)
       server.listen(port, address, () => {
@@ -281,7 +293,10 @@ export class RemoteServer {
       const conn: Conn = { info: { id: randomUUID(), device, address, since: Date.now() }, ws, alive: true }
       this.conns.set(conn.info.id, conn)
       ws.on('pong', () => (conn.alive = true))
-      ws.on('message', (d) => void this.request(conn, parse(d)))
+      ws.on('message', (d) => {
+        // A request that was still in the buffer when phone access was turned off is not run.
+        if (this.conns.has(conn.info.id)) void this.request(conn, parse(d))
+      })
       ws.on('close', () => {
         this.host.disconnected?.(conn.info.id)
         if (this.conns.delete(conn.info.id)) this.onClientsChanged(this.clients())

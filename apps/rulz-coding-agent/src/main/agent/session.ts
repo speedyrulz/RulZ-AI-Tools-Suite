@@ -42,15 +42,17 @@ import {
   CHARS_PER_TOKEN,
   CONTEXT_SHARE,
   estimateTokens,
+  fallbackSummary,
   fitMessages,
   MAX_TOKEN_SCALE,
-  mechanicalSummary,
   SMALL_CONTEXT,
   SUMMARY_PROMPT,
+  summaryCap,
   summaryRange,
   tokenScale,
   totalTokens,
-  transcript
+  transcript,
+  trimSummary
 } from './context'
 import * as files from './fileTools'
 import type { ToolOutcome } from './fileTools'
@@ -109,6 +111,8 @@ const PLAN_ONLY_LIMIT = 4
 const MIN_REPLY_TOKENS = 1024
 /** The smallest reply asked for when nothing more can be tidied up. */
 const LAST_RESORT_REPLY_TOKENS = 256
+/** How long finding out whether the model sees pictures may take before a message with pictures starts. */
+const VISION_WAIT_MS = 5 * 60_000
 /** Saves are spaced further apart while a task runs: the whole project state is written each time. */
 const SAVE_DELAY_MS = 1500
 const SAVE_DELAY_RUNNING_MS = 5000
@@ -170,6 +174,9 @@ type StartOptions = {
    */
   practice?: boolean
 }
+
+/** The app's own notes to the model, in front of the text of a request. */
+const withNotes = (notes: string[], text: string): string => (notes.length ? `${notes.map((n) => `[Note: ${n}]`).join('\n')}\n\n${text}` : text)
 
 /** What a coding practice task hears when it reaches for a command or an outside tool. */
 export const PRACTICE_REFUSAL = "Practice tasks can't run commands or use outside tools; use the file tools in this folder."
@@ -332,6 +339,8 @@ export class ProjectSession {
   private reDescribed = new Set<string>()
   /** Index in data.messages of the current task's first message. */
   private taskStart = 0
+  /** See taskToolRounds. */
+  private toolRounds = 0
   private saveTimer: NodeJS.Timeout | null = null
   private statusNow: AgentStatus = { phase: 'idle' }
   /** Real tokens per estimated token, learnt from the server's counts (see tokenScale). */
@@ -442,6 +451,11 @@ export class ProjectSession {
    */
   get lastErrorRetryable(): boolean {
     return this.errorRetryable
+  }
+
+  /** How many replies of the running (or else the last) task called tools, counted as they come: tidying up the history doesn't change it. */
+  get taskToolRounds(): number {
+    return this.toolRounds
   }
 
   state(name: string, lastOpened: number): ProjectState {
@@ -562,7 +576,7 @@ export class ProjectSession {
     if (!inExclusive && pdfs.some((p) => this.deps.pdf?.attachments.wasRemoved(this.root, p.id))) throw new Error('One of the attached files was removed. Send the message again without it, or attach it again.')
     const visible = opts.shown?.trim() || trimmed || attachedLabelOf(pdfs)
     const title = visible.split('\n')[0].slice(0, 80) + (visible.split('\n')[0].length > 80 ? '…' : '')
-    const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [] }
+    const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [], unsent: true }
     if (opts.howToRun || opts.share || opts.check || opts.savedChecks || visible !== trimmed || pdfs.length) {
       task.request = {
         text: trimmed,
@@ -585,6 +599,7 @@ export class ProjectSession {
     this.data.timeline.push(item)
     if (pdfs.length) this.deps.pdf?.attachments.taken(pdfs.map((p) => p.id))
     this.running = true
+    this.toolRounds = 0
     this.unattended = opts.batch === true
     this.practiceOnly = opts.batch === true && opts.practice === true
     this.modelCheck = opts.modelCheck ?? null
@@ -646,7 +661,8 @@ export class ProjectSession {
     let props: Awaited<ReturnType<RulzClient['modelProps']>>
     try {
       // Always asked anew: the model may have been reloaded with or without a vision projector since the properties were read.
-      props = await this.deps.client.modelProps(choice.model, undefined, headers, true)
+      // The message is not sent yet and nothing can be stopped, so this waits a few minutes at most; the task itself waits longer.
+      props = await this.deps.client.modelProps(choice.model, AbortSignal.timeout(VISION_WAIT_MS), headers, true)
     } catch {
       return
     }
@@ -867,10 +883,11 @@ export class ProjectSession {
       const changed = task.files.length > 0 && !task.undone
       if (changed) {
         await this.undoNow(task.id)
-        // The exchange goes too, so the model has nothing left to be told about.
-        this.data.notes.pop()
+        // The exchange goes too, so the model has nothing left to be told about, unless the summary describes part of it.
+        const range = exchangeRange(this.data.messages, task.id)
+        if (range && !this.data.messages[range.from].folded) this.data.notes.pop()
       }
-      this.forgetExchange(task.id, item.text)
+      this.forgetExchange(task.id, item.text, true)
       if (changed) this.notice(`Put back the files “${task.title}” changed, then ran your request again.`, 'info')
       try {
         this.begin(request.text, { ...request.opts, attachments }, true)
@@ -883,12 +900,31 @@ export class ProjectSession {
     })
   }
 
-  private forgetExchange(taskId: string, text: string): void {
-    // A task that only ran the saved checks never spoke to the model: there is nothing for it to forget.
-    const modelFree = !!this.data.tasks.find((t) => t.id === taskId)?.request?.savedChecks
-    if (!dropExchange(this.data, taskId) && !modelFree) {
-      // Already folded into the summary (or saved by an older version).
-      this.data.notes.push(`The owner deleted their earlier request "${text.slice(0, 200)}" and its replies from the conversation. Don't act on it any more.`)
+  /** `again`: the request is about to be run again (perhaps edited), so the model is not told to leave it alone. */
+  private forgetExchange(taskId: string, text: string, again = false): void {
+    const task = this.data.tasks.find((t) => t.id === taskId)
+    // A task that only ran the saved checks, or ended before its request was sent, never spoke to the model: there is
+    // nothing for it to forget.
+    const modelFree = !!task?.request?.savedChecks || !!task?.unsent
+    const range = exchangeRange(this.data.messages, taskId)
+    const opening = range && this.data.messages[range.from]
+    const next = range ? this.data.messages[range.to] : undefined
+    const dropped = dropExchange(this.data, taskId)
+    if (opening?.notes?.length) {
+      // The app's notes that went with the request (an earlier Undo, say) still hold. They stay at their place in the
+      // conversation, since later tasks may have changed the files again: with the next request, or the one to come.
+      if (next) {
+        next.content = typeof next.content === 'string' ? withNotes(opening.notes, next.content) : [{ type: 'text', text: withNotes(opening.notes, '') }, ...next.content]
+        next.notes = [...opening.notes, ...(next.notes ?? [])]
+      } else this.data.notes.unshift(...opening.notes)
+    }
+    // Already folded into the summary, as a whole (or saved by an older version) or in part.
+    if ((!dropped && !modelFree) || opening?.folded) {
+      this.data.notes.push(
+        again
+          ? `The owner is running their earlier request "${text.slice(0, 200)}" again (it may be changed, see below). The first try no longer counts, whatever the summary of earlier work says about it.`
+          : `The owner deleted their earlier request "${text.slice(0, 200)}" and its replies from the conversation. Don't act on it any more.`
+      )
     }
   }
 
@@ -985,6 +1021,8 @@ export class ProjectSession {
       this.extraServers = this.practiceOnly ? [] : ((await this.deps.toolServers?.configured().catch(() => [])) ?? [])
       // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
       for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
+      // Nor more than fit: this task's context may be smaller than the one they were loaded for (see switchModel).
+      this.loadTools([])
       await this.readTaskSkills(task, signal)
       // What the history last told the model: commands may have ended since (Undo, a crash, reopening).
       this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
@@ -994,14 +1032,16 @@ export class ProjectSession {
       // The model's copy of a message with PDFs starts with a note naming them; the conversation shows only what was typed.
       const block = [attachmentBlock(pdfs), imageBlock(images)].filter(Boolean).join('\n')
       const body = block ? `${block}\n\n${typed || (images.length && pdfs.length > images.length ? 'The owner sent these files without a message.' : images.length ? 'The owner sent these pictures without a message.' : 'The owner sent these PDFs without a message.')}` : typed
-      const content = notes.length ? `${notes.map((n) => `[Note: ${n}]`).join('\n')}\n\n${body}` : body
+      const content = withNotes(notes, body)
       this.taskStart = this.data.messages.length
       // The history holds a marker for each picture (never its bytes); the request carries the picture itself.
       this.data.messages.push({
         role: 'user',
         content: images.length ? [{ type: 'text', text: content }, ...images.map((a) => ({ type: 'image' as const, attachment: a.id, name: a.name }))] : content,
-        task: task.id
+        task: task.id,
+        ...(notes.length ? { notes } : {})
       })
+      delete task.unsent
 
       const ended = await this.loop(task, signal, snap)
       if (ended === 'cut-off') this.endCutOff = true
@@ -1009,8 +1049,7 @@ export class ProjectSession {
       if (ended === 'done' && this.savingOffered()) await this.autoChecks(task, signal, snap)
       task.outcome = 'done'
       if (howToRun) {
-        const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && contentText(m.content).trim())
-        const cmd = last ? parseRunLine(contentText(last.content)) : null
+        const cmd = parseRunLine(this.lastReply())
         // "Run my app" runs this line later without asking, so it gets the same check as any command.
         const verdict = cmd ? classifyStartCommand(cmd, this.root) : null
         if (cmd && verdict?.verdict === 'refuse') {
@@ -1184,8 +1223,7 @@ export class ProjectSession {
 
   /** After "Share my app": points the owner at the packaged file the agent named, if it is really there. */
   private async reportShare(task: TaskRecord): Promise<void> {
-    const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && contentText(m.content).trim())
-    const rel = last ? parseShareLine(contentText(last.content)) : null
+    const rel = parseShareLine(this.lastReply())
     const target = rel ? await resolveInProject(this.root, rel).catch(() => null) : null
     const st = target ? await fs.stat(target.abs).catch(() => null) : null
     if (target && st?.isFile()) {
@@ -1194,6 +1232,12 @@ export class ProjectSession {
     } else {
       this.notice("I couldn't find a packaged file to share, so it may not have worked. Read my last message for what happened.", 'warn', task.id)
     }
+  }
+
+  /** The model's last words in the running task ('' for none): never an earlier task's, whose RUN, SHARE or ANSWER line is not this one's. */
+  private lastReply(): string {
+    const last = this.data.messages.slice(this.taskStart).reverse().find((m) => m.role === 'assistant' && contentText(m.content).trim())
+    return last ? contentText(last.content) : ''
   }
 
   /** The last thing the agent said in a task: its report. */
@@ -1721,6 +1765,8 @@ export class ProjectSession {
       const nCtx = this.nCtx
       this.deliverNotes(task)
       const request = await this.buildRequest(model, nCtx, signal)
+      // Tidying up can take a minute: a note written meanwhile goes in now, not after a whole reply that doesn't know of it.
+      if (this.notes.size) continue
       let turn: Awaited<ReturnType<ProjectSession['streamTurn']>>
       try {
         turn = await this.streamTurn(task, model, request, nCtx, signal)
@@ -1741,6 +1787,16 @@ export class ProjectSession {
       }
       const content = cleanContent(turn.content)
       const calls = turn.toolCalls
+      // Nothing but thinking (some models write their tool call there, or stop right after it): ask for the rest. The empty
+      // reply stays out of the history; some chat templates refuse one.
+      const empty = !calls.length && !content && turn.finishReason !== 'length'
+      if (empty && ++textCalls <= MAX_TEXT_CALLS) {
+        this.data.messages.push({
+          role: 'user',
+          content: '[Note: Your last reply had no answer and no tool call in it. If the work is not finished, call the next tool using the tool-calling format; if it is, write your answer to the owner.]'
+        })
+        continue
+      }
       this.data.messages.push({ role: 'assistant', content, item: turn.itemId, ...(calls.length ? { tool_calls: calls } : {}) })
 
       if (!calls.length) {
@@ -1764,7 +1820,8 @@ export class ProjectSession {
           return 'cut-off'
         }
         // Tool calls that came through as plain text: ask for a proper call.
-        if (/<tool_call>|<function=/.test(content) && ++textCalls <= MAX_TEXT_CALLS) {
+        const asText = /<tool_call>|<function=/.test(content)
+        if (asText && ++textCalls <= MAX_TEXT_CALLS) {
           this.data.messages.push({
             role: 'user',
             content: '[Note: Your last tool call came through as plain text, so nothing ran. Call the tool again using the tool-calling format.]'
@@ -1773,8 +1830,19 @@ export class ProjectSession {
         }
         // A note that came in during the final reply: the model gets to act on it.
         if (this.notes.size) continue
+        // A practice task goes on to its grading (without an answer it counts as failed); any other task that got nowhere is no success.
+        const practice = this.practiceOnly || !!task.re?.practice
+        if (asText) {
+          const message = 'The model kept writing its tool calls as plain text, so they did not run. Try again, or choose another model.'
+          if (!practice) throw new FriendlyError(message)
+          this.notice(message, 'warn', task.id)
+        } else if (empty) {
+          if (!practice && !task.steps.length) throw new FriendlyError('The model stopped without an answer and without doing anything. Try again, or choose another model.')
+          this.notice('The model stopped without a final answer. Look at the steps and files to see what was done, or ask it to go on.', 'warn', task.id)
+        }
         return 'done'
       }
+      this.toolRounds++
       textCalls = 0
       cutOffs = 0
 
@@ -2056,10 +2124,10 @@ export class ProjectSession {
   /** Checks a practice task's answer with RulZ LLM Suite and grades the recorded session. */
   private async gradePractice(task: TaskRecord, signal: AbortSignal): Promise<void> {
     const p = task.re!.practice!
-    const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && contentText(m.content).trim())
+    const reply = this.lastReply()
     try {
       // Stop must not wait for the server's answer (up to a minute): the client takes no signal, so the wait is cut here.
-      const r = await abortable(this.deps.client.gradePractice(p.taskId, task.re!.target, last ? contentText(last.content) : ''), signal)
+      const r = await abortable(this.deps.client.gradePractice(p.taskId, task.re!.target, reply), signal)
       Object.assign(p, { answer: r.answer, expected: r.expected, passed: r.passed })
       if (r.passed) this.notice(`✅ Practice solved: **${r.answer}** is right.`, 'ok', task.id)
       else if (!r.answer) this.notice(`❌ No \`ANSWER:\` line in the reply, so the practice task counts as failed. The answer was **${r.expected}**.`, 'warn', task.id)
@@ -2089,7 +2157,8 @@ export class ProjectSession {
         projectPath: this.root,
         projectName: this.root.split(/[\\/]/).pop() ?? this.root,
         date: new Date().toDateString(),
-        summary: this.data.summary,
+        // Capped here too: a project saved by an older version may have a summary that alone is too long for the model.
+        summary: trimSummary(this.data.summary, summaryCap(nCtx)),
         memory: this.data.memory,
         pdfs: this.taskPdfs,
         skills: this.taskSkills,
@@ -2135,7 +2204,8 @@ export class ProjectSession {
   private async summarise(model: string, range: { from: number; to: number }, budget: number, signal: AbortSignal): Promise<void> {
     this.setStatus({ phase: 'thinking', text: 'Tidying up my notes to save space…' })
     const part = this.data.messages.slice(range.from, range.to)
-    const earlier = this.data.summary.trim() ? `Summary of even earlier work:\n${this.data.summary}\n\nTranscript:\n` : ''
+    const before = trimSummary(this.data.summary, summaryCap(this.nCtx))
+    const earlier = before.trim() ? `Summary of even earlier work:\n${before}\n\nTranscript:\n` : ''
     const maxChars = Math.max(4000, Math.floor((budget - 2500) * CHARS_PER_TOKEN) - earlier.length)
     let summary: string
     try {
@@ -2158,10 +2228,12 @@ export class ProjectSession {
       // A rental that said no (or lost its connection) is not a reason to make do with a mechanical summary. Nor is an OpenRouter
       // error: it ends the task, and buildRequest does not ask again.
       if (signal.aborted || isRentalTrouble(e) || (e instanceof ServerError && isCloudCode(e.code))) throw e
-      summary = `${this.data.summary ? `${this.data.summary}\n` : ''}${mechanicalSummary(part)}`
+      summary = fallbackSummary(this.data.summary, part, summaryCap(this.nCtx))
     }
     this.data.summary = summary
     this.data.messages.splice(range.from, range.to - range.from)
+    // Part of the current task: removing its exchange later doesn't remove this part (see forgetExchange).
+    if (range.from > 0) this.data.messages[this.taskStart].folded = true
     // Screenshots in what was folded away are of no use any more.
     void this.releasePdfs(imageIds(part.filter((m) => m.synthetic)).map((id) => ({ id })))
     if (range.to <= this.taskStart) this.taskStart -= range.to - range.from
@@ -2562,7 +2634,7 @@ export class ProjectSession {
         if (target instanceof Error) return { text: target.message, isError: true }
         const exists = await fs.stat(target.abs).then(() => true, () => false)
         const verb = name === 'edit_file' ? 'Change' : exists ? 'Replace' : 'Create'
-        const preview = name === 'write_file' ? String(args.content ?? '').slice(0, 3000) : `Replace:\n${String(args.old_text ?? '')}\n\nWith:\n${String(args.new_text ?? '')}`.slice(0, 3000)
+        const preview = name === 'write_file' ? (files.fileContentText(args.content) ?? '').slice(0, 3000) : `Replace:\n${String(args.old_text ?? '')}\n\nWith:\n${String(args.new_text ?? '')}`.slice(0, 3000)
         const ok = await this.approve(step, { type: 'write' }, { action: `${verb} the file ${target.rel}`, detail: `${target.rel}\n\n${preview}` }, signal)
         if (!ok) return denied(`${verb.toLowerCase()} ${target.rel}`)
         await beforeChange(target.rel)

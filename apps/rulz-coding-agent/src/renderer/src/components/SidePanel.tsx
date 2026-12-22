@@ -12,7 +12,12 @@ export function SidePanel() {
   const selected = useWorkspace((s) => s.selectedTaskId)
   const select = useWorkspace((s) => s.selectTask)
   const task = shownTask(tasks, selected)
-  const [diffFile, setDiffFile] = useState<ChangedFile | null>(null)
+  /** The open diff, with the task it was clicked in: another task may start (and be shown here) while it is being read. */
+  const [diff, setDiff] = useState<{ taskId: string; file: ChangedFile } | null>(null)
+  // Its task is gone (another project was opened, or History deleted it): there is nothing left to show.
+  useEffect(() => {
+    if (diff && !tasks.some((t) => t.id === diff.taskId)) setDiff(null)
+  }, [diff, tasks])
 
   return (
     <aside className="flex w-[380px] shrink-0 flex-col border-l border-border bg-panel">
@@ -50,7 +55,7 @@ export function SidePanel() {
             task.files.map((f) => (
               <button
                 key={f.path}
-                onClick={() => setDiffFile(f)}
+                onClick={() => setDiff({ taskId: task.id, file: f })}
                 className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-hover"
                 title={f.path}
               >
@@ -68,7 +73,7 @@ export function SidePanel() {
           )}
         </div>
       </section>
-      {task && <DiffDialog taskId={task.id} file={diffFile} onClose={() => setDiffFile(null)} />}
+      <DiffDialog taskId={diff?.taskId ?? ''} file={diff?.file ?? null} onClose={() => setDiff(null)} />
     </aside>
   )
 }

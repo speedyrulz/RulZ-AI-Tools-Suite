@@ -620,7 +620,13 @@ export class CodingRunner {
       await writeJsonAtomic(this.deps.returnFile, { v: 1, runId: run.id, path: back } satisfies ReturnFile)
       await this.deps.store.put(run)
     } catch (e) {
+      // No run started: it leaves the list again (put() lists it before writing), and the return file goes back to what it was.
+      await this.deps.store.remove(run.id).catch(() => undefined)
+      await (pending ? writeJsonAtomic(this.deps.returnFile, pending) : fs.rm(this.deps.returnFile, { force: true })).catch((err) =>
+        console.error('[coding] could not put the return file back:', err)
+      )
       this.activeId = null
+      this.changed()
       throw e
     }
     const state = this.changed()
@@ -865,7 +871,7 @@ export class CodingRunner {
       this.halt = `${why}, so the run was stopped.`
       return void this.patchItem(index, { status: 'error', error: `${why}.`, ms, ...(timedOut ? { timedOut: true } : {}), ...modelUsed })
     }
-    const rounds = toolRounds(session, t)
+    const rounds = toolRounds(session)
     if (this.stopNowAsked() && !timedOut) return void this.patchItem(index, { status: 'stopped', ms, toolRounds: rounds, ...modelUsed })
     // The model could not be used (a rental said no, OpenRouter refused, the model changed): every later task would fail the same way.
     if (t.outcome === 'error' && session.modelRefusal) {

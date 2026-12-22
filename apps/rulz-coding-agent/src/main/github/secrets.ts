@@ -170,6 +170,8 @@ const realUrlPassword = (v: string): boolean =>
 interface Pattern {
   kind: string
   re: RegExp
+  /** Used instead of `re` in source code (see CODE_FILE). */
+  codeRe?: RegExp
   /** The part of the match that is the secret (a capture group), default the whole match. */
   group?: number
   check?: (value: string) => boolean
@@ -180,6 +182,20 @@ interface Pattern {
 // Left boundaries: a key never starts in the middle of a word (`task-list-…` is not `sk-…`).
 const B = '(?<![A-Za-z0-9_-])'
 const hasDigitAndLetter = (v: string): boolean => /[0-9]/.test(v) && /[A-Za-z]/.test(v)
+
+/**
+ * Files where a value without quotes is an expression, so `token = makeToken(32)` is no key. Not the kinds where an
+ * unquoted value is the value itself (.env, YAML, INI, shell scripts, plain text): there everything is looked at.
+ */
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|html?|pyw?|ipynb|ps[md]?1|cs|vb|java|kts?|scala|groovy|dart|swift|go|rs|rb|php|lua|c|cc|cpp|cxx|h|hh|hpp|m|mm|ex|exs|r|jl)$/i
+
+/**
+ * The start of a function call: `crypto.randomBytes(`, `list[0].take2<T>(`, PowerShell's `[Convert]::ToBase64String(`.
+ * Not when a letter, digit or sign comes right after a closing bracket (`abc9(fK2m)vL4x`): that is no code.
+ */
+const CALL = '(?:\\[[\\w.]+\\]::)?[A-Za-z_$][\\w$]*(?:(?:\\?\\.|\\.|::|->)[A-Za-z_$][\\w$]*|\\[\\w+\\])*(?:<[\\w.[\\]]+>)?\\((?![^\\s"\'`,;]{0,200}\\)[\\w$#@%^~])'
+const NAMED = '(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["\']?\\s*[:=]\\s*'
+const VALUE = '([^\\s"\'`,;]{16,})'
 
 const PATTERNS: Pattern[] = [
   { kind: 'private key', re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g, token: true },
@@ -201,7 +217,9 @@ const PATTERNS: Pattern[] = [
   { kind: 'password in a web address', re: /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^:/\s@"'<>]+:([^@\s/"'<>]{3,})@/gi, group: 1, check: realUrlPassword, token: true },
   {
     kind: 'password or key',
-    re: /(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?([^\s"'`,;]{16,})/gi,
+    re: new RegExp(`${NAMED}["']?${VALUE}`, 'gi'),
+    // The call is skipped by not matching at all, so a key given to it (`login({ password: "…" })`) is still looked at.
+    codeRe: new RegExp(`${NAMED}(?:["']|(?!${CALL}))${VALUE}`, 'gi'),
     group: 1,
     check: looksRandom,
     token: false
@@ -260,6 +278,7 @@ export function scanText(text: string, file: string, opts: ScanTextOptions = {})
   const limit = opts.limit ?? MAX_HITS_PER_FILE + 1
   const lines = text.split(/\r\n|\n|\r/)
   const patterns = opts.tokensOnly ? PATTERNS.filter((p) => p.token) : PATTERNS
+  const code = CODE_FILE.test(file)
   // A service account key id counts where the same file has its private key.
   const serviceAccount = opts.serviceAccount ?? text.includes('"private_key"')
   // Whole lines, however long (a key in one-line JSON or a bundle counts): the patterns are linear.
@@ -268,8 +287,9 @@ export function scanText(text: string, file: string, opts: ScanTextOptions = {})
     const taken = new Taken()
     for (const p of patterns) {
       if (p.kind === 'Google service account key' && !serviceAccount) continue
-      p.re.lastIndex = 0
-      for (const m of line.matchAll(p.re)) {
+      const re = (code && p.codeRe) || p.re
+      re.lastIndex = 0
+      for (const m of line.matchAll(re)) {
         const value = p.group ? m[p.group] : m[0]
         if (!value) continue
         const start = m.index + (p.group ? m[0].lastIndexOf(value) : 0)

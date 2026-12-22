@@ -54,6 +54,8 @@ export async function checkSyntax(abs: string, rel: string, opts: SyntaxCheckOpt
   } catch {
     return null
   }
+  // Qt's translation files are XML that is also named .ts.
+  if (ext === 'ts' && /^\s*<(\?xml|!DOCTYPE TS)\b/i.test(source)) return null
   const find: Find = opts.find ?? ((name) => findProgram(name, opts.root))
   let detail: string | null
   try {

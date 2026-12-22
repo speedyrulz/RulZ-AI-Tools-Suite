@@ -104,7 +104,7 @@ const clean = (s: string): string => s.replace(/\u0000/g, '').replace(/[\u00a0\u
  */
 export function itemsToText(items: TextItemLike[]): string {
   let out = ''
-  let prev: { y: number; end: number; size: number } | null = null
+  let prev: { y: number; start: number; end: number; size: number } | null = null
   const endsWithBreak = (): boolean => out === '' || out.endsWith('\n')
   for (const it of items) {
     if (typeof it.str !== 'string') continue
@@ -120,12 +120,14 @@ export function itemsToText(items: TextItemLike[]): string {
         out = out.replace(/ +$/, '')
         if (!endsWithBreak()) out += dy > Math.max(prev.size, size) * 1.9 ? '\n\n' : '\n'
         else if (dy > Math.max(prev.size, size) * 1.9 && !out.endsWith('\n\n')) out += '\n'
-      } else if (!endsWithBreak() && !/\s$/.test(out) && !/^\s/.test(str) && x - prev.end > Math.max(prev.size, size) * 0.15) {
-        out += ' '
+      } else if (!endsWithBreak() && !/\s$/.test(out) && !/^\s/.test(str)) {
+        // The gap is after the previous item, or before it when the file draws the line's cells right to left.
+        const gap = Math.max(x - prev.end, prev.start - (x + (it.width || 0)))
+        if (gap > Math.max(prev.size, size) * 0.15) out += ' '
       }
     }
     out += str
-    if (str.length && x !== null && y !== null) prev = { y, end: x + (it.width || 0), size }
+    if (str.length && x !== null && y !== null) prev = { y, start: x, end: x + (it.width || 0), size }
     if (it.hasEOL) {
       out = out.replace(/ +$/, '')
       if (!endsWithBreak()) out += '\n'

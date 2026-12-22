@@ -191,6 +191,8 @@ export class BatchRunner {
     const session = this.deps.session()
     if (!session || resolve(session.root).toLowerCase() !== resolve(projectPath).toLowerCase()) throw new Error('That project is not open.')
     if (session.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    // Undo, Redo or Delete is still working: every task would fail at once until it ends.
+    if (session.busyWith) throw new Error(`Wait for ${session.busyWith} to finish first.`)
     const opts = cleanBatchOptions(options)
     const chosen = this.choice()
     if (!chosen.ok) throw new Error(chosen.reason)
@@ -211,6 +213,7 @@ export class BatchRunner {
     if (this.activeId) throw new Error('A batch run is already going.')
     this.deps.othersIdle?.()
     if (session.isRunning || this.deps.session() !== session) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    if (session.busyWith) throw new Error(`Wait for ${session.busyWith} to finish first.`)
     const run: BatchRun = {
       id: randomUUID(),
       label: label.trim().slice(0, 80),
@@ -266,9 +269,8 @@ export class BatchRunner {
     return this.patchRun((r) => ({ ...r, items: r.items.map((it, i) => (i === index ? { ...it, ...patch } : it)) }))
   }
 
-  /** Why the next task must not start: the model is gone, or became a rental's in a run that was not given the yes. */
-  private modelProblem(run: BatchRun): string | null {
-    const c = this.choice()
+  /** Why the next task must not start: the model is gone, is another one, or became a rental's in a run that was not given the yes. */
+  private modelProblem(run: BatchRun, c: ModelChoice = this.choice()): string | null {
     if (!c.ok) return c.reason
     // OpenRouter costs money and sends the code away: a run that is on one, or about to be, never moves to another model by itself.
     if ((c.cloud || run.modelCloud) && (c.model !== run.modelName || !!c.cloud !== !!run.modelCloud)) {
@@ -277,6 +279,8 @@ export class BatchRunner {
     if (c.rental && !run.rentalOk) {
       return `The model in use, ${c.model}, is now on a rented computer, and this run was not started with the yes for that. The run was stopped. Choose a model on this computer, or start a new run and say yes.`
     }
+    // The scoreboard credits the whole run to one model.
+    if (c.model !== run.modelName) return `The model changed during the run (to ${c.model}), so the run was stopped: a run measures one model. Start a new run for the other model.`
     return null
   }
 
@@ -345,8 +349,16 @@ export class BatchRunner {
     this.timedOut = false
     const ended = new Promise<TaskRecord>((resolveEnd) => (this.waiter = resolveEnd))
     let timer: NodeJS.Timeout | undefined
+    // Asked again with the model the task itself resolves: it may have changed since the check before the task.
+    let moved = null as string | null
     try {
-      session.start(started.text, { shown: started.shown, re: started.info, batch: true, rentalOk: run.rentalOk === true })
+      session.start(started.text, {
+        shown: started.shown,
+        re: started.info,
+        batch: true,
+        rentalOk: run.rentalOk === true,
+        modelCheck: (c) => (moved = this.modelProblem(run, { ok: true, ...c }))
+      })
     } catch (e) {
       this.waiter = null
       return fail(errorText(e))
@@ -371,9 +383,15 @@ export class BatchRunner {
     const timedOut = this.timedOut
     const stopNow = this.stopNowAsked()
 
+    if (moved) {
+      // Refused before anything was sent: the task has not had its try.
+      this.halt = moved
+      this.patchItem(index, { status: 'pending', startedAt: undefined, taskRecordId: undefined })
+      return
+    }
     const p = task.re?.practice
     const graded = task.outcome === 'done' && p?.passed !== undefined
-    const rounds = toolRounds(session, task)
+    const rounds = toolRounds(session)
     const common = { ms, toolRounds: rounds, ...(p?.answer ? { answer: p.answer } : {}), ...(p?.expected ? { expected: p.expected } : {}) }
 
     if (!graded && stopNow) {
@@ -418,18 +436,12 @@ export class BatchRunner {
   }
 }
 
-/** Model replies that called tools, in the task's part of the conversation. */
-export function toolRounds(session: ProjectSession, task: TaskRecord): number {
-  const msgs = session.data.messages
-  let start = -1
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i].role === 'user' && msgs[i].task === task.id) {
-      start = i
-      break
-    }
-  }
-  if (start < 0) return 0
-  return msgs.slice(start + 1).filter((m) => m.role === 'assistant' && m.tool_calls?.length).length
+/**
+ * Model replies that called tools in the session's last task. Counted by the session as they happen, not from the
+ * conversation: a long task's older steps are folded into the summary.
+ */
+export function toolRounds(session: ProjectSession): number {
+  return session.taskToolRounds
 }
 
 /** Why a task ended without a grade: the last error (or warning) the conversation shows for it. */

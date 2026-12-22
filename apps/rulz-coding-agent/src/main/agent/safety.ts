@@ -60,9 +60,12 @@ const QUOTED_JOIN = /['"]\s*\+\s*['"]|-join\b|\s-f\s|\[char\]/i
 const STRING_BUILD =
   /['"]\s*\+|\+\s*['"]|\+=|\$[\w:]+\s*\+\s*\$|-join\b|\s-f\s|\[char\]|-c?replace\b|-split\b|\.(?:replace|substring|insert|remove|split|reverse)\s*\(|\[(?:system\.)?string\]::|\[(?:system\.)?convert\]::|\.getstring\s*\(|-bxor\b|\[regex\]::|\[array\]::reverse|\b(?:gcm|get-command|gal|get-alias)\b[^\n;|]*[*?]/i
 
+const SHUTDOWN = new RegExp(String.raw`${START}(shutdown(\.exe)?|restart-computer|stop-computer|logoff(\.exe)?)${END}`, 'i')
+
 const REFUSE: Rule[] = [
   {
-    re: /\bformat(\.com)?\s+[a-z]:|\b(format-volume|clear-disk|initialize-disk|remove-partition|new-partition|resize-partition|set-partition|diskpart|mkfs)\b|\bcipher(\.exe)?\s+\/w\b|\b(vssadmin|wbadmin)(\.exe)?\s+delete\b|\b(bcdedit|bootrec|bcdboot)\b/i,
+    // (Not the time in `Get-Date -Format H:mm`, which can't name a drive.)
+    re: /\bformat(\.com)?\s+(?!(?<=-format\s+)(?:h:mm|m:ss)(?![\w\\/]))[a-z]:|\b(format-volume|clear-disk|initialize-disk|remove-partition|new-partition|resize-partition|set-partition|diskpart|mkfs)\b|\bcipher(\.exe)?\s+\/w\b|\b(vssadmin|wbadmin)(\.exe)?\s+delete\b|\b(bcdedit|bootrec|bcdboot)\b/i,
     reason: 'It would format or repartition a disk, which can erase everything on it.'
   },
   {
@@ -77,7 +80,7 @@ const REFUSE: Rule[] = [
     reason: 'It would turn off security protection on this computer.'
   },
   {
-    re: new RegExp(String.raw`${START}(shutdown(\.exe)?|restart-computer|stop-computer|logoff(\.exe)?)${END}`, 'i'),
+    re: SHUTDOWN,
     reason: 'It would shut down, restart or sign out of the computer.'
   },
   {
@@ -90,6 +93,93 @@ const REFUSE: Rule[] = [
     reason: 'It would download a script from the internet and run it without anyone checking it.'
   }
 ]
+
+interface Token {
+  text: string
+  quoted: boolean
+}
+
+/**
+ * The statements (also those of a pipeline) of a command made only of plain words and plain quoted
+ * texts, for the few exceptions below. Null when it has anything else: a variable, a bracket, a
+ * block, a call (`&`), a redirect, an escape, a here-string, a comment, or quotes joined to a word.
+ */
+function plainStatements(command: string): Token[][] | null {
+  const token = /([^\S\n]+)|(;|\n|&&|\|\|?)|"([^"\u201c-\u201f`$\n]*)"(?=$|[\s;|&])|'([^'\u2018-\u201b\n]*)'(?=$|[\s;|&])|([\w.,*:\/\\=+-]+)(?=$|[\s;|&])/y
+  const text = command.replace(/\r\n/g, '\n').trim()
+  const statements: Token[][] = [[]]
+  while (token.lastIndex < text.length) {
+    const m = token.exec(text)
+    if (!m) return null
+    const current = statements[statements.length - 1]
+    if (m[2]) {
+      // The statement goes on after a line that ends in `,`.
+      if (m[2] === '\n' && current[current.length - 1]?.text.endsWith(',')) return null
+      statements.push([])
+    } else if (m[1] === undefined) current.push({ text: m[3] ?? m[4] ?? m[5], quoted: m[5] === undefined })
+  }
+  return statements.filter((s) => s.length)
+}
+
+/** Commands that only read, list or show, and never run what they are given. */
+const ONLY_SHOWS = /^(?:cd|set-location|get-childitem|gci|ls|dir|get-content|gc|cat|type|select-object|select|sort-object|measure-object|format-table|ft|format-list|fl|out-string|out-host)$/
+
+/**
+ * For a command with the word "shutdown" (or another name of the SHUTDOWN rule) in it: 'text' when
+ * it is only in a commit message or a searched text, and nothing else in the command could run it;
+ * 'argument' when it is a plain word given to a project's script (`python manage.py shutdown`), or
+ * scripts run next to such a text. Null, which refuses, for everything else.
+ */
+function shutdownMention(command: string): 'text' | 'argument' | null {
+  const statements = plainStatements(command)
+  if (!statements) return null
+  let runsScript = false
+  let onlyShutdown = true
+  for (const [name, ...args] of statements) {
+    if (name.quoted) return null
+    const program = name.text.toLowerCase().replace(/\.exe$/, '')
+    const first = args[0]?.quoted === false ? args[0].text.toLowerCase() : ''
+    // Which arguments may hold the word.
+    let mayHold: (i: number) => boolean = () => false
+    if (program === 'select-string' || program === 'sls') mayHold = () => true
+    else if (program === 'findstr') mayHold = (i) => !/[&|<>%^]/.test(args[i].text)
+    else if (program === 'git' && first === 'commit') mayHold = (i) => args[i].quoted && !args[i - 1].quoted && /^(?:-a?m|--message)$/.test(args[i - 1].text) && !/[&|<>%^]/.test(args[i].text)
+    else if ((/^(?:python3?|py)$/.test(program) && /^[\w.][\w.\\/-]*\.py$/.test(first)) || (program === 'node' && /^[\w.][\w.\\/-]*\.[cm]?js$/.test(first))) {
+      runsScript = true
+      // `python run.py shutdown /s` may pass the switch on, and shutdown does nothing without one.
+      mayHold = (i) => i > 0 && !args.slice(i + 1).some((a) => /(?:^|\s)[-/]/.test(a.text))
+    } else if (program === 'npm' && /^(?:run|test|install|ci)$/.test(first) && args.length <= 2) {
+      runsScript = true
+      mayHold = (i) => first === 'run' && i === 1
+    } else if (!ONLY_SHOWS.test(program) && !(program === 'git' && /^(?:add|status|diff|log|show|push)$/.test(first))) return null
+    for (let i = 0; i < args.length; i++) {
+      const text = normalizeCommand(args[i].text)
+      if (!SHUTDOWN.test(text)) continue
+      // Written with a switch, it is a command and not a mention.
+      if (!mayHold(i) || /shutdown(?:\.exe)?\W*[-/][^\s-]/i.test(text)) return null
+      if (/restart-computer|stop-computer|logoff/i.test(text)) onlyShutdown = false
+    }
+    if (SHUTDOWN.test(program)) return null
+  }
+  if (!runsScript) return 'text'
+  return onlyShutdown ? 'argument' : null
+}
+
+/** Programs and cmdlets that can't give `cd` another meaning (as an alias, a function or a script run in place could). */
+const KEEPS_CD =
+  /^(?:cd|set-location|remove-item|ri|rm|rmdir|rd|del|erase|copy-item|cp|copy|move-item|mv|move|mkdir|get-childitem|ls|dir|write-output|write-host|echo|out-null|npm|npx|pnpm|yarn|git|node|python3?|py|pip|pytest|tsc|dotnet|cargo|go)$/
+
+/**
+ * The command without a last statement that is exactly `cd ..`: it only goes back up, with nothing
+ * after it (every command starts in the project folder again). Null when there is none, or when the
+ * rest isn't plain enough to be sure of that.
+ */
+function withoutLastCdUp(command: string): string | null {
+  const m = /[;\n]\s*(?:cd|set-location)[^\S\n]+\.\.[\\/]?\s*$/i.exec(command)
+  const statements = m && plainStatements(command)
+  if (!statements || !statements.every(([name]) => !name.quoted && KEEPS_CD.test(name.text.toLowerCase()))) return null
+  return command.slice(0, m.index)
+}
 
 /** Code that is put together, decoded or downloaded while it runs: what it does can't be checked first. */
 const HIDDEN: Rule[] = [
@@ -151,7 +241,7 @@ const ASK: (Rule & { kind: RiskKind })[] = [
   },
   {
     kind: 'system-settings',
-    re: /\bsetx(\.exe)?\b|\[(system\.)?environment\]::setenvironmentvariable\b[^\n]*['"](machine|user)['"]|\bset-executionpolicy\b|\bnetsh(\.exe)?\b|\bsc(\.exe)?\s+(config|create|delete|stop|start)\b|\b(new|set|remove|stop|start|restart|suspend)-service\b|\bschtasks(\.exe)?\b|\b(register|unregister|set)-scheduledtask\b|\bpowercfg\b|\bset-(date|timezone)\b|\btakeown\b|\bicacls\b|\b(new|set|remove)-netfirewallrule\b|\b(enable|disable)-windowsoptionalfeature\b|\bdism(\.exe)?\b/i,
+    re: /\bsetx(\.exe)?\b|\[(system\.)?environment\]::setenvironmentvariable\b[^\n]*(?:['"](machine|user)['"]|environmentvariabletarget\]::(machine|user)\b)|\bnet1?(\.exe)?\s+(stop|start|pause|continue)\b|\bset-executionpolicy\b|\bnetsh(\.exe)?\b|\bsc(\.exe)?\s+(config|create|delete|stop|start)\b|\b(new|set|remove|stop|start|restart|suspend)-service\b|\bschtasks(\.exe)?\b|\b(register|unregister|set)-scheduledtask\b|\bpowercfg\b|\bset-(date|timezone)\b|\btakeown\b|\bicacls\b|\b(new|set|remove)-netfirewallrule\b|\b(enable|disable)-windowsoptionalfeature\b|\bdism(\.exe)?\b/i,
     reason: 'This changes a Windows setting.'
   },
   {
@@ -162,7 +252,7 @@ const ASK: (Rule & { kind: RiskKind })[] = [
   },
   {
     kind: 'stop-programs',
-    re: /\b(taskkill|stop-process|pkill|killall)\b|(^|[\s;&|])(kill|spps)\s/i,
+    re: /\b(taskkill|stop-process|pkill|killall)\b|(^|[\s;&|({])(kill|spps)(?=$|[\s;&|)}'"])|\.kill\s*\(|\bkill-port\b/i,
     reason: 'This closes programs that are running on your computer.'
   }
 ]
@@ -178,6 +268,11 @@ const DELETE = new RegExp(
 const ENV_PATH =
   /\$\{?env:(userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive|allusersprofile)\b|%(userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive)%|\$home\b|\$profile\b|\[(system\.)?environment\]::getfolderpath\b|(^|[\s'"(=,;:])~(?=$|[\\/\s'";)])|\[(system\.)?environment\]::getenvironmentvariable\s*\(\s*['"](userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive|allusersprofile)['"]|(^|[\s'"(=,;])env:[\\/]?(userprofile|appdata|localappdata|programfiles|programdata|windir|systemroot|systemdrive|temp|tmp|homepath|homedrive|public|onedrive|allusersprofile)\b/i
 const QUOTED_PATH = /(["'])([a-z]:[\\/][^"'\n]*|\\\\[^"'\n]+)\1/gi
+/**
+ * A path in double quotes read whole, for one with an apostrophe in it (`"C:\Users\me\App's old"`),
+ * which the other patterns cut short, or with a space after a single backslash. Only ever adds to what is found.
+ */
+const QUOTED_WHOLE = /"((?:[a-z]:[\\/]|\\(?![\\?"])|\/(?![\/?"]))[^"\n]*)"/gi
 const ABS_PATH = /(?:^|[\s'"(=,;:>])([a-z]:[\\/][^\s'"`;|&)<>,]*|\\\\[^\s'"`;|&)<>,]+)/gi
 /** `\Users\me`: a path from the root of the project's drive. */
 const ROOT_PATH = /(?:^|[\s'"(=,;>])(\\(?![\\?])[^\s'"`;|&)<>,]+)/g
@@ -505,6 +600,33 @@ export function normalizeCommand(command: string): string {
     .replace(/""|''/g, '')
 }
 
+/** Stands for a quote or a typographic dash of the project's own path, in the text checked for paths (a private-use character, in no real name). */
+const MARK = '\ue000'
+const markRoot = (root: string): string => root.replace(/['"`^\u2010-\u2015\u2212\u2018-\u201f]/g, MARK)
+const QUOTED_OR_WORD = /['\u2018-\u201b]((?:[^'\u2018-\u201b]|['\u2018-\u201b]{2})*)['\u2018-\u201b]|"([^"\u201c-\u201f]*)"|[^\s'"\u2018-\u201f;|&(),=]+/g
+
+/**
+ * A script with the project's own path marked (markRoot) where it is written out exactly, so a
+ * folder like `Mum's Recipes` or `Shop – Kopie` isn't cut at the quote or mixed up with one named
+ * almost the same. Only for a whole argument that is the project folder or a plainly written path
+ * in it; everything else stays as it is, and so counts as outside.
+ */
+function withMarkedRoot(script: string, root: string): string {
+  const marked = markRoot(root)
+  // Here-strings, comments, escapes and `--%` change which quotes count, so nothing is marked then.
+  // The mark itself in a command is not the project's quote.
+  if (script.includes(MARK)) return script.replaceAll(MARK, '\ue001')
+  if (marked === root || /[`#\u201c-\u201f]|@['"\u2018-\u201b]|[-\u2010-\u2015]{2}%/.test(script)) return script
+  const same = (a: string): string => a.replace(/\//g, '\\').toLowerCase()
+  return script.replace(QUOTED_OR_WORD, (whole, single?: string, double?: string) => {
+    // A quote inside single quotes is written twice.
+    const text = single?.replace(/['\u2018-\u201b]{2}/g, (pair) => pair[0]) ?? double ?? whole
+    const tail = text.slice(root.length)
+    if (same(text.slice(0, root.length)) !== same(root) || !/^(?:[\\/][^'"`$%;&|<>(){}@:\u2018-\u201f\r\n]*)?$/.test(tail)) return whole
+    return single === undefined && double === undefined ? marked + tail : `"${marked}${tail}"`
+  })
+}
+
 /** `powershell -enc <base64>` (PowerShell takes -e, -ec and any start of -EncodedCommand). */
 const ENCODED = /\b(?:powershell|pwsh)(?:\.exe)?['"]?[^\n;|]*?\s-(?:e|ec|en\w*)[\s:]+['"]?([A-Za-z0-9+/]{8,}={0,2})(?=$|[\s'"])/gi
 
@@ -528,6 +650,9 @@ export function outsidePaths(command: string, root: string): string[] {
   for (const m of rest.matchAll(ABS_PATH)) {
     const p = m[1].replace(/[.:]+$/, '')
     if (!isInside(root, resolve(p))) found.push(p)
+  }
+  for (const [, p] of rest.matchAll(QUOTED_WHOLE)) {
+    if (!isInside(root, resolve(root, p)) && (!p.startsWith('/') || rootFolderExists(root, p) || KNOWN_ROOT_START.test(p))) found.push(p)
   }
   for (const m of rest.matchAll(ROOT_PATH)) if (!isInside(root, resolve(root, m[1]))) found.push(m[1])
   for (const m of rest.matchAll(SLASH_UNC)) found.push(m[1])
@@ -586,6 +711,8 @@ export function classifyStartCommand(command: string, root: string): CommandVerd
 
 export function classifyCommand(command: string, root: string): CommandVerdict {
   let text = normalizeCommand(command)
+  // The command and its decoded scripts as written.
+  const scripts = [command]
   const risks: Risk[] = []
   const add = (kind: RiskKind, reason: string): void => {
     if (!risks.some((r) => r.kind === kind)) risks.push({ kind, reason })
@@ -595,16 +722,24 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
     const inner = encodedScripts(text)
     if (!inner.length) break
     if (inner.includes(null)) add('hidden', 'This runs a hidden (encoded) script, so what it does can’t be checked first.')
-    text = [text, ...inner.filter((s): s is string => s !== null).map(normalizeCommand)].join('\n')
+    const decoded = inner.filter((s): s is string => s !== null)
+    scripts.push(...decoded)
+    text = [text, ...decoded.map(normalizeCommand)].join('\n')
   }
 
-  for (const r of REFUSE) if (matches(r, text)) return { verdict: 'refuse', reason: r.reason }
-  const outside = outsidePaths(text, root)
+  const mention = SHUTDOWN.test(text) ? shutdownMention(command) : null
+  for (const r of REFUSE) if (matches(r, text) && !(mention && r.re === SHUTDOWN)) return { verdict: 'refuse', reason: r.reason }
+  const findOutside = (parts: string[]): string[] =>
+    outsidePaths(parts.map((s) => normalizeCommand(withMarkedRoot(s, root))).join('\n'), markRoot(root)).map((p) => p.replaceAll(markRoot(root), () => root))
+  let outside = findOutside(scripts)
   const split = splitCommand(text)
   let deleting = split.statements.filter((s) => s.deletes)
   // A delete written over more than one statement (`robocopy a "b;c" /MIR`) counts as the whole command.
   if (!deleting.length && DELETE.test(text)) deleting = [{ text, code: false, deletes: true }]
   const deletes = deleting.length > 0
+  // `cd backend; Remove-Item dist; cd ..`: going back up at the end is not a place it deletes.
+  const withoutCdUp = deletes && outside.length ? withoutLastCdUp(command) : null
+  if (withoutCdUp !== null) outside = findOutside([withoutCdUp, ...scripts.slice(1)])
   // `p.parent.mkdir(); p.unlink()`: a one-liner's delete under another name, and the parent of some file. Asked about, not refused.
   const parentOfFile =
     !DELETE.test(text) && deleting.every((s) => s.code) && outside.every((p) => /^\.parent$/i.test(p)) && [...text.matchAll(new RegExp(PARENT_LOOKUP, 'gi'))].every((m) => /^\.parent$/i.test(m[0]))
@@ -620,6 +755,7 @@ export function classifyCommand(command: string, root: string): CommandVerdict {
   for (const r of HIDDEN) if (matches(r, text)) add('hidden', r.reason)
   if (cut === 'unclear' || (deletes && outside.length)) add('hidden', 'This deletes files at a place worked out while it runs, so it can’t be checked first.')
   for (const r of ASK) if (matches(r, text)) add(r.kind, r.reason)
+  if (mention === 'argument') add('system-settings', 'This has the word “shutdown” in it. Check that it only stops your app and not the computer.')
   if (GLOBAL_PIP.test(text) && !/\bactivate(\.ps1|\.bat)?\b/i.test(text)) {
     add('install-global', 'This installs Python packages for your whole computer, not just this project.')
   }

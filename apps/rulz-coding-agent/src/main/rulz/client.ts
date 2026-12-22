@@ -5,6 +5,8 @@ import { noDraftMsPerToken } from './draft'
 import { errorCodeFromBody, errorFromBody, type GenTimings, interpretChunk, SseParser, ToolCallAccumulator } from './sse'
 import { parseReSkill, parseReSkills, type ReSkillList, type ReSkillText, SKILL_NAME } from './skills'
 import { type ImageLoader, toSentMessages } from '../agent/imageMessages'
+import { patientFetch } from './patientFetch'
+import { wellFormedValue } from './wellFormed'
 import { jsonifyToolCallArgs, templateStringifiesArgs, validToolCallArgs } from './toolArgs'
 
 /** The sentence for a 404 on the skills list: an LLM Suite older than 0.44.0. */
@@ -223,7 +225,15 @@ export class RulzClient {
     const cached = this.props.get(model)
     if (cached && !refresh) return cached
     const { url, apiKey } = this.config()
-    const res = await fetch(`${url}/props?model=${encodeURIComponent(model)}`, { headers: { ...headers(apiKey), ...extra }, signal })
+    // The answer may wait for the model to load, like the start of a turn.
+    const limit = AbortSignal.timeout(timeouts.startMs)
+    const res = await patientFetch(`${url}/props?model=${encodeURIComponent(model)}`, {
+      headers: { ...headers(apiKey), ...extra },
+      signal: signal ? AbortSignal.any([signal, limit]) : limit
+    }).catch((e: unknown) => {
+      if (limit.aborted && !signal?.aborted) throw new Error('The server did not answer for a long time. Check that RulZ LLM Suite (or the rented GPU) is still running, then try again.')
+      throw e
+    })
     if (!res.ok) {
       const text = await res.text()
       throw new ServerError(errorFromBody(res.status, text), res.status, errorCodeFromBody(text))
@@ -279,12 +289,12 @@ export class RulzClient {
       noAnswer = true
       link.abort()
     }, timeouts.startMs)
-    const res = await fetch(`${url}/v1/chat/completions`, {
+    const res = await patientFetch(`${url}/v1/chat/completions`, {
       method: 'POST',
       headers: { ...headers(apiKey, true), ...extra },
       // return_progress: llama-server then streams prompt_progress chunks while it reads the prompt
       // (RulZ LLM Suite passes the body through unchanged), which onProgress turns into a percentage.
-      body: JSON.stringify({ ...body, messages: sent, stream: true, return_progress: true }),
+      body: JSON.stringify({ ...body, messages: sent, stream: true, return_progress: true }, wellFormedValue),
       signal: link.signal
     })
       .catch((e: unknown) => {
@@ -532,10 +542,10 @@ export class RulzClient {
     // A total limit, so a connection that goes quiet cannot hang a summary forever. The caller's own
     // signal still aborts first and still reads as Stop (it is the caller's signal that is checked).
     const limit = AbortSignal.timeout(timeouts.completeMs)
-    const res = await fetch(`${url}/v1/chat/completions`, {
+    const res = await patientFetch(`${url}/v1/chat/completions`, {
       method: 'POST',
       headers: { ...headers(apiKey, true), ...extra },
-      body: JSON.stringify({ model, messages, max_tokens: maxTokens, stream: false, temperature: 0.3 }),
+      body: JSON.stringify({ model, messages, max_tokens: maxTokens, stream: false, temperature: 0.3 }, wellFormedValue),
       signal: signal ? AbortSignal.any([signal, limit]) : limit
     }).catch((e: unknown) => {
       if (limit.aborted && !signal?.aborted) throw new Error('The server stopped answering while writing a summary. Check that RulZ LLM Suite (or the rented GPU) is still running, then try again.')
