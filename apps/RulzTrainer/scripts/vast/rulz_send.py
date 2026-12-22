@@ -2285,7 +2285,9 @@ class SendManager:
         if rec is not None or found == "running":
             self._advance(sid, "queue", "queued")
             return
-        line = next((r for r in q["recent"] if r.get("id") == sid), None)
+        # (a line from before this queueing is an earlier try's, which Retry left behind: it says nothing about this one)
+        line = next((r for r in q["recent"] if r.get("id") == sid
+                     and (r.get("time") or 0) >= (s.get("queueing") or 0)), None)
         if line and line.get("error"):
             self._fail(sid, f"The instance refused the run: {clean(line['error'])}", step="queue")
             return
