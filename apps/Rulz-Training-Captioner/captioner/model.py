@@ -1,5 +1,6 @@
 """Image list model, lazy thumbnail loading and caption .txt persistence."""
 import copy
+import errno
 import functools
 import os
 import re
@@ -21,6 +22,7 @@ StatusRole = Qt.UserRole + 2
 HasFileRole = Qt.UserRole + 3
 ReviewRole = Qt.UserRole + 4  # what the caption check found, in a word or two each; "" when nothing
 IsVideoRole = Qt.UserRole + 5  # True for a video clip (the grid draws a "clip" mark on it)
+UnsavedRole = Qt.UserRole + 6  # text typed for the caption that could not be saved, else None
 THUMB_GEN = 256
 RECHECK_MS = 500   # the caption check runs at most this often while captions change (a job, typing)
 LOOK_SLICE = 0.04  # seconds of looking at new captions per pass of the check, then
@@ -100,8 +102,10 @@ class History:
         """Add a change. Returns True when the list of steps changed (not just the newest step's size)."""
         fresh = bool(self.redo)
         self.redo.clear()
-        if group is not None and self.undo and self.undo[-1]["group"] == group:
-            self.undo[-1]["changes"].append(change)
+        # not only the newest step: an edit made during a run must not split the run
+        step = next((s for s in reversed(self.undo) if s["group"] == group), None) if group is not None else None
+        if step is not None:
+            step["changes"].append(change)
             return self._trim() or fresh
         self.undo.append({"group": group, "label": group[1] if group else "edit", "changes": [change]})
         del self.undo[:-UNDO_STEPS]
@@ -188,6 +192,7 @@ def write_caption(img_path, text):
         raise PermissionError(13, "The caption file is read-only", path)
     data = text.encode("utf-8")
     tmp = f"{path}.{os.getpid()}.tmp"
+    f = None
     try:
         try:
             with open(tmp, "wb") as f:
@@ -196,6 +201,10 @@ def write_caption(img_path, text):
                     f.flush()
                     os.fsync(f.fileno())
         except (PermissionError, FileNotFoundError):  # can't create it (a full disk is raised)
+            return _write_in_place(path, data)
+        except OSError as e:  # opening it: only its name is over the limit for one name (EINVAL on Windows)
+            if f is not None or e.errno not in (errno.ENAMETOOLONG, errno.EINVAL):
+                raise
             return _write_in_place(path, data)
         for attempt in range(REPLACE_TRIES):
             try:
@@ -373,17 +382,19 @@ class _ThumbJob(QRunnable):
 class ImageModel(QAbstractListModel):
     stats_changed = Signal()
     history_changed = Signal()   # there is something else to undo or redo now
+    disk_replaced = Signal(str)  # (image path) typed text was saved over a caption another program had written
 
     def __init__(self):
         super().__init__()
         # dicts: path, caption, has_file, status (+ unreadable: error text; issues: what the caption
         # check found; cut_off: the model's reply hit the token limit; ok: the caption the user marked
-        # as checked; own: the check's cached look at this caption)
+        # as checked; own: the check's cached look at this caption; unsaved: typed text a save failed for)
         self.items = []
         self.index_of = {}       # path -> row
         self.history = History()
         self._recording = True   # off while undo / redo write captions themselves
         self.review = 0          # images the "Needs review" filter shows
+        self.failed = 0          # images whose status was ERROR at the last recheck
         # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words
         self._review_opts = ((), frozenset(), "", "", "", (), (), {})
         self._find_word = check.word_finder(())
@@ -430,6 +441,8 @@ class ImageModel(QAbstractListModel):
             return it["has_file"]
         if role == IsVideoRole:
             return video.is_video(it["path"])
+        if role == UnsavedRole:
+            return it.get("unsaved")
         if role == Qt.DecorationRole:
             p = it["path"]
             pm = self.cache.get(p)
@@ -444,8 +457,38 @@ class ImageModel(QAbstractListModel):
 
     def setData(self, index, value, role=Qt.EditRole):
         if role == Qt.EditRole and index.isValid():
-            return self.set_caption(index.row(), str(value))
+            return self._save_typed(index.row(), str(value))
         return False
+
+    def _save_typed(self, row, text):
+        """set_caption for text typed by hand. A caption another program wrote since goes into the list first, so
+        that undo brings that one back, not the older one. Text that can't be saved is kept (UnsavedRole)."""
+        it = self.items[row]
+        unreadable = it.get("unreadable")
+        disk = None
+        try:
+            # nothing to save when the text is the list's caption, or still empty with no file
+            if tidy(text) != it["caption"] or (tidy(text) and not it["has_file"]):
+                disk = self.changed_on_disk(row)
+                if disk and disk.strip():  # (deleted or emptied: undo has the list's caption, the only one left)
+                    self.show_caption(row, disk)
+                else:
+                    disk = None
+            saved = self.set_caption(row, text)
+        except RuntimeError:
+            if not (unreadable and it["caption"]):  # not over a caption that is shown for the first time now
+                it["unsaved"] = text
+            raise
+        it.pop("unsaved", None)
+        if saved and disk is not None:
+            self.disk_replaced.emit(it["path"])
+        return saved
+
+    def forget_unsaved(self, path):
+        """The user threw the typed text away (Esc in its box, or closing the preview without saving)."""
+        row = self.index_of.get(path)
+        if row is not None:
+            self.items[row].pop("unsaved", None)
 
     # -- thumbnails
     def drop_queued_thumbs(self):
@@ -530,7 +573,7 @@ class ImageModel(QAbstractListModel):
 
     def clear(self):
         self.beginResetModel()
-        self.items, self.index_of, self.captioned, self.review = [], {}, 0, 0
+        self.items, self.index_of, self.captioned, self.review, self.failed = [], {}, 0, 0, 0
         self.cache.clear()
         self.cache_bytes = 0
         self.endResetModel()
@@ -650,7 +693,7 @@ class ImageModel(QAbstractListModel):
             raise RuntimeError(f"Could not remove {cp}: {e}")
         self.captioned -= _has_text(it["caption"])
         it["caption"], it["has_file"] = "", False
-        for k in ("cut_off", "ok", "stamp"):
+        for k in ("cut_off", "ok", "stamp", "unsaved"):
             it.pop(k, None)
         if it["status"] == ERROR:
             it["status"] = IDLE
@@ -686,7 +729,7 @@ class ImageModel(QAbstractListModel):
     def _store(self, it, text):
         self.captioned += _has_text(text) - _has_text(it["caption"])
         it["caption"], it["has_file"] = text, True
-        for k in ("unreadable", "cut_off", "ok", "stamp"):  # those were about the caption it had
+        for k in ("unreadable", "cut_off", "ok", "stamp", "unsaved"):  # those were about the caption it had
             it.pop(k, None)
         self._stale()
 
@@ -762,7 +805,7 @@ class ImageModel(QAbstractListModel):
             return
         skip = self._review_opts[1]
         found = check.review([it["own"][2] for it in self.items], skip)
-        changed, review = [], 0
+        changed, review, failed = [], 0, 0
         for row, (it, issues) in enumerate(zip(self.items, found)):
             if it.get("cut_off") and "cut" not in skip and it["caption"].strip():
                 issues = (("cut", CUT_OFF_NOTE),) + tuple(i for i in issues if i[0] != "cut")
@@ -772,10 +815,11 @@ class ImageModel(QAbstractListModel):
                 it["issues"] = issues
                 changed.append(row)
             review += bool(issues) or it["status"] == ERROR
+            failed += it["status"] == ERROR
         for lo, hi in _runs(changed):
             self.dataChanged.emit(self.index(lo), self.index(hi), [ReviewRole, Qt.ToolTipRole])
-        if changed or review != self.review:
-            self.review = review
+        if changed or review != self.review or failed != self.failed:  # a flagged image that fails is in review already
+            self.review, self.failed = review, failed
             self.stats_changed.emit()
 
     def mark_cut_off(self, path):
@@ -833,7 +877,17 @@ class FilterProxy(QSortFilterProxyModel):
     def release(self, path):
         if path in self.held:
             self.held.discard(path)
-            QTimer.singleShot(0, self.invalidateFilter)  # not from inside Qt's closing of the editor
+            QTimer.singleShot(0, self.refilter)  # not from inside Qt's closing of the editor
+
+    def refilter(self):
+        """Filter again now. The window's "showing N" is told when images left the grid (or came back)."""
+        try:
+            shown = self.rowCount()
+            self.invalidateFilter()
+            if self.sourceModel() is not None and self.rowCount() != shown:
+                self.sourceModel().stats_changed.emit()
+        except RuntimeError:  # the window was closed meanwhile
+            pass
 
     def set_filter(self, mode=None, text=None):
         if mode is not None:

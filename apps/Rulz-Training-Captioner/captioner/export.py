@@ -8,6 +8,8 @@ import json
 import os
 import re
 import shutil
+import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from . import folder_settings as fs
 from .config import VIDEO_EXTS
 
 PARTIAL = ".rulz-partial"
+RENAME_TRIES = 20   # a virus scanner or the search indexer has a file just written open for a moment, and Windows
+RENAME_WAIT = 0.25  # then refuses to rename its folder (seconds between the tries)
 MARGIN = 16 * 1024 * 1024  # free space wanted on top of the files themselves
 COPY_CHUNK = 8 * 1024 * 1024  # a clip can be many GB: copied in pieces, so Cancel works between them
 # the image types RulZ Trainer reads (rulztrainer/dataset.py); the Captioner lists a few more (.gif, .tif).
@@ -61,10 +65,13 @@ def name_error(name, parent):
         return "Use letters, digits, spaces, - _ and . (starting with a letter or digit), up to 64 characters."
     if parent:
         base = Path(parent)
-        if (base / name).exists():
-            return f"There is already a folder called {name} there. Pick another name."
-        if (base / (name + PARTIAL)).exists():
-            return f"The folder {name}{PARTIAL} is left over from an earlier export there. Pick another name."
+        try:
+            if (base / name).exists():
+                return f"There is already a folder called {name} there. Pick another name."
+            if (base / (name + PARTIAL)).exists():
+                return f"The folder {name}{PARTIAL} is left over from an earlier export there. Pick another name."
+        except OSError as e:  # a share that refuses the login, a locked drive
+            return f"{parent} can't be opened ({e.strerror or e}). Choose another folder."
     return None
 
 
@@ -93,7 +100,8 @@ def datasets_dir(trainer):
 # ------------------------------------------------------------------ layout
 def _volume_name(shown):
     p = Path(shown)
-    name = p.name or p.drive.replace(":", "").strip("\\/ ")
+    # the last part of the drive: "D" for D:\, "dataset" for the root of the share \\nas\dataset
+    name = p.name or re.split(r"[\\/]", p.drive.replace(":", "").strip("\\/ "))[-1]
     return name or "images"
 
 
@@ -291,6 +299,12 @@ def run_export(plan, parent, name, metadata=False, progress=None, cancelled=None
     def cleanup():
         """Remove our temporary folder; True when something of it is still there."""
         if made:
+            for folder, _, names in os.walk(tmp):  # copies of read-only images are read-only: Windows keeps those
+                for n in names:
+                    try:
+                        os.chmod(os.path.join(folder, n), stat.S_IWRITE)
+                    except OSError:
+                        pass
             shutil.rmtree(tmp, ignore_errors=True)
             return tmp.exists()
         return False
@@ -320,9 +334,16 @@ def run_export(plan, parent, name, metadata=False, progress=None, cancelled=None
                 progress(i, len(plan.files))
         if metadata:
             (tmp / "metadata.jsonl").write_bytes(_metadata(plan).encode("utf-8"))
-        if stop():
-            raise Cancelled()
-        os.rename(tmp, final)
+        for attempt in range(1, RENAME_TRIES + 1):
+            if stop():
+                raise Cancelled()
+            try:
+                os.rename(tmp, final)
+                break
+            except PermissionError:
+                if attempt == RENAME_TRIES:
+                    raise
+                time.sleep(RENAME_WAIT)
         made = False
         return final
     except (Cancelled, ExportError) as e:

@@ -276,10 +276,13 @@ class SettingsForm(QWidget):
 
     def result_settings(self):
         s = dict(self.s)
+
+        def path(row):  # Explorer's "Copy as path" puts the path in quotes
+            return row.edit.text().strip().strip('"').strip()
         s.update(
             backend="managed" if self.r_managed.isChecked() else "external",
-            llama_server=self.server.edit.text().strip(), model=self.model.edit.text().strip(),
-            mmproj=self.mmproj.edit.text().strip(), ctx_size=self.ctx.value(), ngl=self.ngl.value(),
+            llama_server=path(self.server), model=path(self.model),
+            mmproj=path(self.mmproj), ctx_size=self.ctx.value(), ngl=self.ngl.value(),
             base_port=self.port.value(), extra_args=self.extra.text(),
             external_urls=self.urls.toPlainText(), external_model=self.ext_model.text().strip(),
             api_key=self.key.text().strip(),

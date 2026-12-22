@@ -281,6 +281,8 @@ class TermsPanel(QWidget):
             self.active = ""
             self.filter_row.hide()
             self.filter_requested.emit("", self.mode)
+            if self.mode == terms.TAGS:  # a tag as it is counted; the first one of a tag split into several
+                new = next((t for t in map(terms.norm_tag, terms.split_tags(new)) if t), "")
             if new:
                 self.set_active(new)
         self.refresh(force=True)
