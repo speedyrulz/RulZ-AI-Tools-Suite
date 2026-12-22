@@ -327,9 +327,9 @@ def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
 
 
 def _holds(run: Run, raw: dict) -> bool:
-    """Does the folder's status.json belong to the run's record (its run_id, when it has one)?"""
-    rid = raw.get("run_id")
-    return not rid or rid == (run.record or {}).get("id")
+    """Does the folder's status.json belong to the run's record (its run_id, when it has one; a run downloaded from
+    vast.ai holds its own folder: clarity.record_holds)?"""
+    return clarity.record_holds(run.record, raw)
 
 
 # ---------------------------------------------------------------- pictures
