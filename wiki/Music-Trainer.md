@@ -612,6 +612,10 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.1:** **Two fixes for runs sent to vast.ai.** When an upload of a changed dataset failed and the folder was put
+  back as it was before **Retry**, the run was told to read a dataset that is not on the instance, or an older copy. It
+  now reads the right one. A download from your Hugging Face bucket no longer stops after 10 dropped connections in
+  total, only after 10 in a row.
 - **0.24.0:** Fixes from an audit of the whole app (about 120 bugs). Among them:
   - **Training:** Try it works for Stable Audio 3 again, and shows the lyrics for YuE2 and HeartMuLa. Samples render
     during a Stable Audio 3 full fine-tune. **Keep this one** never uses the weight average of an earlier run in the
