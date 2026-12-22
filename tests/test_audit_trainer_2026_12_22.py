@@ -52,3 +52,20 @@ def test_strangers_file_is_written_whole(tmp_path, monkeypatch):
     scorer.save_strangers(path)
     with np.load(path) as z:
         assert set(z.files) == set(BA.BACKBONES)
+
+
+def test_failed_body_embedding_is_not_cached(tmp_path):
+    """One run's failure (out of memory) must not leave the photo without a body target in every later run."""
+    it, cache = _item(tmp_path), tmp_path / "bodies.json"
+    key = str(it.image.resolve())
+
+    def broken(path):
+        raise RuntimeError("CUDA out of memory")
+
+    assert R.analyze_bodies([it], broken, cache) == {key: None}
+    assert R.analyze_bodies([it], lambda p: [1.0, 0.0], cache) == {key: [1.0, 0.0]}
+    looked = []
+    it2 = _item(tmp_path, "b.png")
+    R.analyze_bodies([it2], lambda p: looked.append(p), cache)  # a photo without a usable window stays cached
+    R.analyze_bodies([it2], lambda p: looked.append(p), cache)
+    assert len(looked) == 1
