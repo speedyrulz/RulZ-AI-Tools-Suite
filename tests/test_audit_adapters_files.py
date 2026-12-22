@@ -53,3 +53,23 @@ def test_a_soup_of_kohya_files_is_a_kohya_file_the_model_reads(tmp_path):
         want = (deltas[0][n] + deltas[1][n]) / 2
         assert torch.allclose(m.delta_weight(), want, atol=0.03 * float(want.abs().max()))
     assert L.attach_extra_lora(Unet(), out) == 2
+
+
+@pytest.mark.parametrize("keys", ["diffusion_model.{}.lora_down/up", "transformer.{}.lora_A/B", "lora_unet_{}.lora_down/up"])
+def test_a_lora_file_without_alpha_loads_at_scale_1(tmp_path, keys):
+    stem, pair = keys.rsplit(".", 1)
+    first, second = ("lora_down", "lora_up") if "down" in pair else ("lora_A", "lora_B")
+    torch.manual_seed(0)
+    state, want = {}, {}
+    for n in NAMES:
+        down, up = torch.randn(4, 16), torch.randn(16, 4)
+        key = stem.format(n.replace(".", "_") if stem.startswith("lora_unet_") else n)
+        state[f"{key}.{first}.weight"], state[f"{key}.{second}.weight"] = down, up
+        want[n] = up @ down
+    path = tmp_path / "x.safetensors"
+    save_file(state, str(path))
+    inj = L.inject_lora(Net(), 4, 2, [], names=NAMES)  # alpha 2 at rank 4: scale 0.5
+    assert L.load_lora_weights(inj, path) == 2
+    for n, m in inj.items():
+        assert m.alpha == 2 and m.scale == 0.5
+        assert torch.allclose(m.delta_weight(), want[n], atol=1e-5)

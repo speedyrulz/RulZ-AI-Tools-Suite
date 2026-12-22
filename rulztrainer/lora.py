@@ -2140,18 +2140,16 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             m.lora_up.weight.copy_(up.float())
         if folded is not None:
             m.alpha = alpha
-        elif peft and key.startswith(COMFY_PREFIX):
-            alpha = state.get(f"{key}.alpha")
-            if alpha is None:  # comfy_ab: the file's delta is lora_B @ lora_A at scale 1; keep the module's alpha
-                with torch.no_grad():
-                    m.lora_up.weight.mul_(1.0 / m.scale)
-        elif peft:
+        elif peft and not key.startswith(COMFY_PREFIX):
             alpha = (peft_meta.get("alpha_pattern") or {}).get(name, peft_meta.get("lora_alpha"))
         else:
             alpha = state.get(f"{key}.alpha")
         if alpha is not None:
             m.alpha = float(alpha)
             m.scale = m.alpha / m.rank
+        else:  # comfy_ab, or a file that records none: its delta is up @ down at scale 1; keep the module's alpha
+            with torch.no_grad():
+                m.lora_up.weight.mul_(1.0 / m.scale)
         loaded.append(name)
     with torch.no_grad():
         for m in dora_fresh:  # m = ||W + delta|| per input column: the loaded LoRA's effect unchanged (scale 1)
