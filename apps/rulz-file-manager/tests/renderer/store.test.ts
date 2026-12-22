@@ -75,6 +75,8 @@ function fixture(): Fixture {
       return () => search.delete(l)
     },
     pin: spy('pin', async () => ({ ok: true as const, value: null })),
+    dragOut: spy('dragOut', async () => ({ ok: true as const, value: null })),
+    dragCancel: async () => undefined,
     setFolderView: spy('setFolderView', async () => ({ ok: true as const, value: null })),
     onFolderViews: () => () => undefined,
     onPins: (l: (p: string[]) => void) => {
@@ -616,6 +618,21 @@ describe('settings', () => {
     answers[1]?.()
     await both[1]
     expect(f.store.getState().settings.iconSize).toBe(176)
+  })
+})
+
+describe('dragging out', () => {
+  it('takes the selection along, the pressed item first, or only an item outside it', async () => {
+    const f = fixture()
+    await boot(f)
+    const keys = f.store.getState().keys
+    const [first, second, third] = keys as [string, string, string]
+    f.store.clickItem(first, { ctrl: false, shift: false })
+    f.store.clickItem(second, { ctrl: true, shift: false })
+    await f.store.dragOut(second)
+    expect(f.fn.dragOut).toHaveBeenLastCalledWith([second, first])
+    await f.store.dragOut(third)
+    expect(f.fn.dragOut).toHaveBeenLastCalledWith([third])
   })
 })
 
