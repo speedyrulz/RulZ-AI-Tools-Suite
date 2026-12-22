@@ -183,7 +183,7 @@ class _Window(unittest.TestCase):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.dir = Path(d.name)
-        _settings.clear()
+        config.settings().clear()  # (in a full run, the last test module's temporary file)
         for i in range(3):
             cv2.imwrite(str(self.dir / f"p{i}.png"), np.random.default_rng(i).integers(0, 255, (90, 60, 3), np.uint8))
         self.out = self.dir / "out"
@@ -234,8 +234,8 @@ class SavingAgain(_Window):
 class DamagedSettings(_Window):
     def test_the_app_starts(self):
         for value, brush in (("abc", 40), ("", 40), ("nan", 40), ("1e999", 40), ("50.5", 50), ("5000", 100), ("-5", 1)):
-            _settings.setValue("global/color", value)
-            _settings.setValue("shadow_brush", value)
+            config.settings().setValue("global/color", value)
+            config.settings().setValue("shadow_brush", value)
             w = main_window.MainWindow()
             self.assertEqual(w.editor.brush.value(), brush, value)
             self.assertEqual(w.globals["color"], w.global_rows["color"].slider.value(), value)
@@ -243,7 +243,7 @@ class DamagedSettings(_Window):
 
     def test_auto_crop_opens(self):
         for d in ({"crop": {"divisible_by": 1e20}}, {"crop": {"divisible_by": 2 ** 31}}, {"confidence": 10 ** 400}):
-            _settings.setValue(SETTINGS_KEY, json.dumps(d))
+            config.settings().setValue(SETTINGS_KEY, json.dumps(d))
             dlg = AutoCropDialog([ImageItem(Path("a.jpg"))], G, "balanced")
             self.assertLessEqual(dlg.divisible.value(), 1024)
             dlg.done(0)
