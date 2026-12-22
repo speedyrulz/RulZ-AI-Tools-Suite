@@ -214,13 +214,20 @@ export class FileManagerStore {
 
   /** Loads what the window needs before its first paint, then opens the first folder. */
   async boot(): Promise<void> {
+    // before the settings are asked for: another window may pin something meanwhile
+    let pins: readonly string[] | null = null
+    this.unsubscribers.push(
+      this.api.onPins((pinned) => {
+        pins = pinned
+        this.set({ settings: { ...this.state.settings, pinned } })
+      })
+    )
     const [settings, start, places] = await Promise.all([this.api.getSettings(), this.api.startFolder(), this.api.places()])
-    this.set({ settings, places, ready: true })
+    this.set({ settings: { ...settings, pinned: pins ?? settings.pinned }, places, ready: true })
     void this.refreshDrives() // a network drive that does not answer must not hold up the window
     this.unsubscribers.push(
       this.api.onFolderChanged((p) => this.folderChanged(p)),
       this.api.onProgress((p) => this.set({ progress: p })),
-      this.api.onPins((pinned) => this.set({ settings: { ...this.state.settings, pinned } })),
       this.api.onSearch((b) => this.searchBatch(b))
     )
     void this.navigate(start, { mode: 'replace' })
@@ -286,7 +293,7 @@ export class FileManagerStore {
   async setSettings(change: Partial<Settings>): Promise<void> {
     this.set({ settings: { ...this.state.settings, ...change } })
     const saved = await this.api.setSettings(change)
-    this.set({ settings: saved })
+    this.set({ settings: { ...saved, pinned: this.state.settings.pinned } }) // the pins have their own message
   }
 
   // ---------- going to folders ----------

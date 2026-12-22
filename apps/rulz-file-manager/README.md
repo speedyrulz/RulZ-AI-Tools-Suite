@@ -4,7 +4,7 @@ A file manager for Windows 11. It looks and works like File Explorer, in the Rul
 manager that later gets functions for the other RulZ apps. Part of the RulZ AI Tools family.
 
 It has the everyday things: browse folders and drives, open files, copy, cut, paste, rename, make folders,
-delete to the Recycle Bin, picture thumbnails, a search in the folder you are in, and Git pull. It does not replace File Explorer
+delete to the Recycle Bin, picture thumbnails, a search in the folder you are in, pinned folders and Git pull. It does not replace File Explorer
 on your PC: Windows still opens folders with File Explorer unless you change that yourself.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Files**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/File-Manager)**
@@ -21,6 +21,8 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 
 - **Sidebar** with Home, Desktop, Downloads, Documents, Pictures, Music and Videos, and **This PC** with your drives and
   how much space each has left.
+- **Pinned folders.** Right-click a folder, or the empty space of the folder you are in, and pick **Pin to sidebar**. It stays
+  in the sidebar under **Pinned**. Right-click it there to open it in a new window or to unpin it; the folder itself stays.
 - **Back, forward, up and refresh**, and an address bar made of buttons for each folder. Click beside the buttons (or
   press Ctrl+L) to type a path.
 - **Details and Icons views.** Details has the columns Name, Date modified, Type and Size; click a column's head to sort

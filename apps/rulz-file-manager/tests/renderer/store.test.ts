@@ -587,6 +587,18 @@ describe('Git pull', () => {
 })
 
 describe('pinned folders', () => {
+  it('a pin made in another window while this one starts is not lost', async () => {
+    const f = fixture()
+    f.api.places = async () => {
+      ;(f as unknown as { pinListeners: Set<(p: string[]) => void> }).pinListeners.forEach((l) => l(['D:\\x']))
+      return []
+    }
+    await boot(f)
+    expect(f.store.getState().settings.pinned).toEqual(['D:\\x'])
+    await f.store.setSettings({ zoom: 100 })
+    expect(f.store.getState().settings.pinned).toEqual(['D:\\x'])
+  })
+
   it('offers Pin or Unpin for one folder, and neither for a file or what the sidebar already has', async () => {
     const f = fixture()
     f.api.drives = async () => [{ path: 'C:\\', label: 'Disk', kind: 'fixed', total: null, free: null }]

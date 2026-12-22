@@ -273,7 +273,7 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
   const { s, store } = props
   const placeMatch = s.places.find((p) => samePath(p.path, s.folder))
   const pinMatch = placeMatch ? undefined : s.settings.pinned.find((p) => samePath(p, s.folder))
-  const [menu, setMenu] = useState<{ x: number; y: number; path: string } | null>(null)
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string; from: HTMLElement } | null>(null)
   return (
     <nav className="fm-side" aria-label="Folders">
       <ul className="fm-side__list">
@@ -306,7 +306,7 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
                     const r = e.currentTarget.getBoundingClientRect()
                     // the Menu key gives no mouse place: the menu opens at the button then
                     const mouse = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
-                    setMenu({ x: mouse ? e.clientX : r.left + 32, y: mouse ? e.clientY : r.top + r.height / 2, path })
+                    setMenu({ x: mouse ? e.clientX : r.left + 32, y: mouse ? e.clientY : r.top + r.height / 2, path, from: e.currentTarget })
                   }}
                 >
                   <Folder className="rz-icon" aria-hidden />
@@ -328,7 +328,7 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
           y={menu.y}
           zoom={s.settings.zoom / 100}
           label="Pinned folder"
-          onClose={() => setMenu(null)}
+          onClose={() => { setMenu(null); menu.from.focus() }}
         />
       )}
       <h2 className="fm-side__head">This PC</h2>

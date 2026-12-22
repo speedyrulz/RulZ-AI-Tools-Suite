@@ -143,11 +143,16 @@ export function createHandlers(d: IpcDeps): Handlers {
     d.pinsChanged(d.settings.set({ pinned }).pinned)
   }
 
+  function mustBeSaved(): void {
+    if (!d.settings.saved()) throw new Refused('This works until you close the app, but it could not be saved.')
+  }
+
   async function pin(given: unknown, on: unknown): Promise<null> {
     const path = onePath(given)
     const others = d.settings.get().pinned.filter((p) => !sameText(p, path))
     if (on !== true) {
       setPins(others)
+      mustBeSaved()
       return null
     }
     const folder = await d.reader.folder(path)
@@ -155,6 +160,7 @@ export function createHandlers(d: IpcDeps): Handlers {
     if (now.some((p) => sameText(p, folder))) return null
     if (now.length >= PIN_LIMIT) throw new Refused(`You can pin up to ${PIN_LIMIT} folders.`)
     setPins([...now, folder])
+    mustBeSaved()
     return null
   }
 

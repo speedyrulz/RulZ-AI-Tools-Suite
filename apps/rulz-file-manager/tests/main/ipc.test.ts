@@ -263,6 +263,15 @@ describe('pinned folders', () => {
     expect(pins.at(-1)).toEqual([w.d])
   })
 
+  it('say so when they cannot be saved', async () => {
+    const w = new World()
+    const { call, pins } = app(w, { settings: loadSettings(join(w.root, 'not there', 'settings.json')) })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(await call('pin', w.c, true)).toMatchObject({ ok: false, error: expect.stringMatching(/could not be saved/) })
+    expect(pins).toEqual([[w.c]])
+    error.mockRestore()
+  })
+
   it('follow a folder that is renamed here, with what is pinned inside it, but not a neighbour', async () => {
     const { w, call, pins } = app()
     for (const n of ['a', 'a/in', 'ab']) fs.mkdirSync(join(w.c, n))

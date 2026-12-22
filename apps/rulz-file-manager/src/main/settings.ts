@@ -62,10 +62,13 @@ export function writeAtomic(file: string, text: string): void {
 export interface SettingsStore {
   get(): Settings
   set(change: unknown): Settings
+  /** False when the last change could not be written to the file. */
+  saved(): boolean
 }
 
 export function loadSettings(file: string): SettingsStore {
   let now = DEFAULT_SETTINGS
+  let saved = true
   try {
     now = mergeSettings(DEFAULT_SETTINGS, JSON.parse(readFileSync(file, 'utf8')))
   } catch {
@@ -73,11 +76,14 @@ export function loadSettings(file: string): SettingsStore {
   }
   return {
     get: () => ({ ...now }),
+    saved: () => saved,
     set(change) {
       now = mergeSettings(now, change)
       try {
         writeAtomic(file, JSON.stringify(now, null, 2))
+        saved = true
       } catch (e) {
+        saved = false
         console.error('RulZ File Manager: the settings could not be saved:', e)
       }
       return { ...now }
