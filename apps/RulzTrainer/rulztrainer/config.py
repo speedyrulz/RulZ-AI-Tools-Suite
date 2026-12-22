@@ -3817,13 +3817,19 @@ class TrainConfig:
         as JSON alike, and a text learning rate then fails in a comparison with a message that names no setting.
         Text that is no number is left for validate to refuse. The other way round too: a whole number written as
         2.0e+3 or 16.0 is an int option's int, and a bare number in a text option (lora_blocks: 5) is its text. The
-        numbers in a list and the settings of a race row are read the same way."""
+        numbers in a list and the settings of a race row are read the same way. A setting with nothing after its colon
+        (null) is not given: a number, a list or a quantization takes its default, a text is empty, and in a race row
+        the shared setting stays (a switch left blank stays off, as null always was)."""
         kinds = {f.name: str(f.type) for f in dataclasses.fields(cls)}
+        plain = cls() if any(v is None for v in data.values()) else None
         out = dict(data)
         for key, value in data.items():
             kind = kinds.get(key, "")
+            if value is None and kind.startswith(("int", "float", "list", "str")):
+                out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
+                continue
             if key == "race_configs" and isinstance(value, list):
-                out[key] = [cls.numbers(r) if isinstance(r, dict) else r for r in value]
+                out[key] = [cls.numbers({k: v for k, v in r.items() if v is not None}) if isinstance(r, dict) else r for r in value]
                 continue
             if kind in ("list[float]", "list[int]") and isinstance(value, list):
                 item = kind[5:-1]
