@@ -468,9 +468,7 @@ REVISE_RULE = ("This {kind} already has a caption: \"{caption}\"\n"
 def _in_word(raw_space, a, b):
     """True when a cut between `a` and `b` would split a word: the prefix or suffix was set with a space there
     ("photo "), but the caption has none ("photograph"). Set without one it is written glued to the text."""
-    if not raw_space.isspace() or not b or b.isspace():
-        return False
-    return a.isalnum() or a == "_"
+    return bool(raw_space.isspace() and b and (a.isalnum() or a == "_") and (b.isalnum() or b in "_-'’"))
 
 
 def caption_to_revise(text, prefix="", suffix="", trigger=""):
@@ -479,7 +477,7 @@ def caption_to_revise(text, prefix="", suffix="", trigger=""):
     t = str(text or "").strip()
     p, x = str(prefix or "").strip(), str(suffix or "").strip()
     if p and t.startswith(p) and not _in_word(str(prefix)[-1], p[-1], t[len(p):len(p) + 1]):
-        t = t[len(p):]
+        t = re.sub(r"^[.:;](?=\s)", "", t[len(p):])  # "Film still. A man": the stop belonged to the prefix
     if x and t.endswith(x) and not _in_word(str(suffix)[0], x[0], t[:-len(x)][-1:]):
         t = t[:-len(x)]
     t = t.strip().strip(",").strip()

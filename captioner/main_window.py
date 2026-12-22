@@ -796,6 +796,9 @@ class MainWindow(QMainWindow):
 
     def clear_list(self):
         if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
+            if not self._save_open_editors():  # the text typed there would go with the list
+                self.statusBar().showMessage("The list was not cleared: a caption could not be saved", 8000)
+                return
             self.add_gen += 1  # images still being scanned are dropped too
             self._no_job_note()
             if self.engine.active:
@@ -804,7 +807,6 @@ class MainWindow(QMainWindow):
             if self.vast.active:  # the rented instance finishes; its results are ignored
                 self.vast.drop(list(self.model.index_of))
             self.pending_job = None  # nor for a job waiting for the model (which goes on loading)
-            self._commit_open_editors()
             self.model.clear()
             self.terms_panel.clear_filter()
             self.proxy.set_term("")  # also when the panel never knew of a term
@@ -1560,6 +1562,8 @@ class MainWindow(QMainWindow):
             self.grid.commitData(ed)
             self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
         before = self.snapshots.pop(path, None)
+        if self._keep_unsaved(row, text):
+            return True
         if before is not None and self.model.items[row]["caption"] != before:
             self.model.set_status(path, IDLE)
             self._log(f"Kept your edit of {os.path.basename(path)} (model caption not saved): {text}")
@@ -1587,6 +1591,22 @@ class MainWindow(QMainWindow):
             self.failures += 1
             self._log(f"FAILED {os.path.basename(path)}: {e}")
             return False
+
+    def _keep_unsaved(self, row, text):
+        """Text the user typed for this image that could not be saved earlier wins over the model's caption `text`, as
+        any edit does; it is tried again now. False when there is none."""
+        typed = self.model.items[row].get("unsaved")
+        if typed is None:
+            return False
+        path = self.model.items[row]["path"]
+        name = os.path.basename(path)
+        try:
+            self.model.setData(self.model.index(row), typed)
+            self.model.set_status(path, IDLE)
+            self._log(f"Kept your edit of {name}, saved now (model caption not saved): {text}")
+        except RuntimeError as e:  # shown in red; the text is still in its caption box
+            self._log(f"Kept your edit of {name}, which still can't be saved ({e}). Model caption not saved: {text}")
+        return True
 
     def _on_failed(self, path, err):
         if self.job_engine.is_dropped(path):
@@ -1936,6 +1956,8 @@ class MainWindow(QMainWindow):
             if ed is not None:
                 self.grid.commitData(ed)
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+            if self._keep_unsaved(row, text):
+                return True
         try:
             stored = self.vast.hash_of(path)
             on_disk, exists = read_caption(path)

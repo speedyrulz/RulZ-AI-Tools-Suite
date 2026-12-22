@@ -911,6 +911,7 @@ class NewFrame(QObject):
         w = self.w
         if self.side_name == "settings" and not self.side.isHidden():  # edits not applied yet: see build()
             w._settings_draft = self.settings_form.result_settings()
+            w._side_after = "settings"  # two rebuilds in a row: the panel, and with it the draft, is taken up again
         self.poll.stop()
         for a in w.all_actions():
             w.removeAction(a)

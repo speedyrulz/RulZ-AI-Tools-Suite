@@ -467,7 +467,8 @@ class ImageModel(QAbstractListModel):
         unreadable = it.get("unreadable")
         disk = None
         try:
-            if not (it["has_file"] and tidy(text) == it["caption"]):  # else there is nothing to save
+            # nothing to save when the text is the list's caption, or still empty with no file
+            if tidy(text) != it["caption"] or (tidy(text) and not it["has_file"]):
                 disk = self.changed_on_disk(row)
                 if disk and disk.strip():  # (deleted or emptied: undo has the list's caption, the only one left)
                     self.show_caption(row, disk)
@@ -484,7 +485,7 @@ class ImageModel(QAbstractListModel):
         return saved
 
     def forget_unsaved(self, path):
-        """The user threw the typed text away (Esc in its box)."""
+        """The user threw the typed text away (Esc in its box, or closing the preview without saving)."""
         row = self.index_of.get(path)
         if row is not None:
             self.items[row].pop("unsaved", None)
