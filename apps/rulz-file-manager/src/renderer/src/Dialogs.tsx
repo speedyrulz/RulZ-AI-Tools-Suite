@@ -86,6 +86,9 @@ export function SettingsDialog(props: { s: FMState; store: FileManagerStore }): 
         { value: 'light', label: 'Light', icon: <Sun className="rz-icon" aria-hidden /> }
       ]} />
       <Choice label="Page size" value={st.zoom} onPick={(zoom) => set({ zoom })} options={([80, 90, 100, 110, 125] as const).map((z) => ({ value: z, label: `${z}%` }))} />
+      <Choice label="View in folders you have not switched yet" value={st.view} onPick={(view) => set({ view })} options={[
+        { value: 'details', label: 'Details' }, { value: 'icons', label: 'Icons' }
+      ]} />
       <Check_ label="Show hidden files" hint="Hidden items look faded." checked={st.showHidden} onChange={(showHidden) => set({ showHidden })} />
       <Check_ label="Show file name extensions" hint="Such as .png or .txt after a name." checked={st.showExtensions} onChange={(showExtensions) => set({ showExtensions })} />
     </Dialog>

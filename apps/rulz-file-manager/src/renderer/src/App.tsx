@@ -8,6 +8,7 @@ import { FileList, ListNote } from './FileList'
 import { baseName } from './breadcrumbs'
 import { shouldIgnoreKey } from './keys'
 import type { FileManagerStore } from './store'
+import { viewOf } from '@shared/types'
 import type { ThumbLoader } from './thumbs'
 import { Menu } from './ui/Menu'
 
@@ -28,7 +29,7 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
   const ctx = useMemo(
     () => store.actionContext(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [store, s.sel, s.rows, s.history, s.folder, s.parent, s.search, s.git, s.pulling, s.places, s.drives, settings.pinned, settings.view, settings.sortKey, settings.sortDescending]
+    [store, s.sel, s.rows, s.history, s.folder, s.parent, s.search, s.git, s.pulling, s.places, s.drives, settings.pinned, viewOf(settings, s.folder), settings.sortKey, settings.sortDescending]
   )
 
   const selectedBytes = useMemo(() => {

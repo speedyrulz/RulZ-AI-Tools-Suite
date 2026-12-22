@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, CircleHelp, Disc, FileText, Film, Folder, FolderOpen, PinOff, SquareArrowOutUpRight, HardDrive, House, Image as ImageIcon, Monitor, Moon, Music, Network, Search, Settings as SettingsIcon, Sun, Download, X, Usb, ArrowUpDown } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { ICON_SIZES, ICON_STEP, type Drive, type PlaceId } from '@shared/types'
+import { ICON_SIZES, ICON_STEP, viewOf, type Drive, type PlaceId } from '@shared/types'
 import { actionsFor, isEnabled, keyText, type Action, type ActionContext, type Surface } from './actions'
 import { baseName, breadcrumbs, samePath } from './breadcrumbs'
 import { formatCount, formatPercent, formatSize } from './format'
@@ -231,7 +231,7 @@ export function Toolbar(props: { s: FMState; store: FileManagerStore; ctx: Actio
           {main.map((a) => <ActionButton key={a.id} a={a} c={ctx} label={a.id === 'new-folder'} />)}
         </div>
         <span className="fm-grow" />
-        {s.settings.view === 'icons' && (
+        {viewOf(s.settings, s.folder) === 'icons' && (
           <label className="fm-size" title="Picture size">
             <ImageIcon className="rz-icon fm-size__s" aria-hidden />
             <input

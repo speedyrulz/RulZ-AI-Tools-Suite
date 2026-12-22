@@ -10,7 +10,7 @@ import type { OperationQueue } from './operationQueue'
 import type { Engine } from './operations'
 import { fullPath, isShellSafe, sameText } from './paths'
 import type { Searches } from './search'
-import { movePins, type SettingsStore } from './settings'
+import { movePins, moveViews, withView, type SettingsStore } from './settings'
 import type { Thumbnails } from './thumbnails'
 import type { FolderWatchers } from './watch'
 
@@ -28,6 +28,7 @@ export interface IpcDeps {
   settingsChanged: (settings: Settings) => void
   /** Tells every window. */
   pinsChanged: (pinned: readonly string[]) => void
+  viewsChanged: (views: Settings['folderViews']) => void
   places: () => Place[]
   drives: () => Promise<Drive[]>
   /** The folder a window was opened with. */
@@ -143,6 +144,17 @@ export function createHandlers(d: IpcDeps): Handlers {
     d.pinsChanged(d.settings.set({ pinned }).pinned)
   }
 
+  function setViews(folderViews: Settings['folderViews']): void {
+    d.viewsChanged(d.settings.set({ folderViews }).folderViews)
+  }
+
+  function setFolderView(given: unknown, view: unknown): null {
+    const folder = onePath(given)
+    if (view !== 'details' && view !== 'icons') throw new Refused('This call is not valid.')
+    setViews(withView(d.settings.get().folderViews, folder, view))
+    return null
+  }
+
   function mustBeSaved(): void {
     if (!d.settings.saved()) throw new Refused('This works until you close the app, but it could not be saved.')
   }
@@ -170,6 +182,9 @@ export function createHandlers(d: IpcDeps): Handlers {
     const pinned = d.settings.get().pinned
     const next = movePins(pinned, path, to)
     if (next !== pinned) setPins(next)
+    const views = d.settings.get().folderViews
+    const nextViews = moveViews(views, path, to)
+    if (nextViews !== views) setViews(nextViews)
     return to
   }
 
@@ -200,6 +215,7 @@ export function createHandlers(d: IpcDeps): Handlers {
     newFolder: result((_w, parent) => d.engine.newFolder(onePath(parent))),
     rename: result((_w, path, name) => rename(path, name)),
     pin: result((_w, folder, on) => pin(folder, on)),
+    setFolderView: result(async (_w, folder, view) => setFolderView(folder, view)),
     clipboardSet: result(async (_w, mode, paths) => {
       if (mode !== 'copy' && mode !== 'move') throw new Refused('This call is not valid.')
       await d.clipboard.write({ mode, paths: manyPaths(paths) })
