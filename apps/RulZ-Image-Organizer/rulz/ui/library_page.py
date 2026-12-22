@@ -148,8 +148,8 @@ class LibraryPage(QWidget):
         grp.lay.addWidget(self.slider_value)
         row = QHBoxLayout()
         self.regroup_btn = button("Apply and regroup", "refresh")
-        self.regroup_btn.setToolTip("Rebuilds the unnamed groups. Named people, hidden groups and your corrections "
-                                    "are kept.")
+        self.regroup_btn.setToolTip("Rebuilds the unnamed groups. Named people, groups you merged or hid, and your "
+                                    "corrections are kept.")
         self.regroup_btn.clicked.connect(self._regroup)
         reset = button("Reset to default", flat=True)
         reset.clicked.connect(lambda: self.slider.setValue(round(config.DEFAULT_MATCH_THRESHOLD * 100)))

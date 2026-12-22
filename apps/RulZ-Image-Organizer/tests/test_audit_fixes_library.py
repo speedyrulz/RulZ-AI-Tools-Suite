@@ -227,3 +227,55 @@ def test_drawn_box_takes_the_face_it_was_drawn_on(embed):
 def test_names_with_sharp_s_and_double_s_are_two_names(db):
     weiss = db.create_person("Weiß")
     assert db.person_by_name("Weiss") is None and db.person_by_name("weiß").id == weiss
+
+
+# ---- regrouping keeps what the user merged ------------------------------------------------------------------------
+def _two_looks(db):
+    """Two unnamed groups of three faces each that look nothing alike, as one person can."""
+    _library(db, 9)
+    groups = []
+    for look in (0, 1):
+        pid = db.create_person()
+        groups.append((pid, [_face(db, 3 * look + i, pid, np.eye(128)[look]) for i in (1, 2, 3)]))
+    return groups
+
+
+def _people_of(db, faces):
+    return {db.face(f).person_id for f in faces}
+
+
+def test_regroup_keeps_groups_the_user_merged(db):
+    (a, a_faces), (b, b_faces) = _two_looks(db)
+    alone = db.create_person()
+    others = [_face(db, i, alone, np.eye(128)[2]) for i in (7, 8, 9)]
+    db.merge_people([b], a)
+    for _ in range(2):
+        clustering.regroup(db)
+        assert _people_of(db, a_faces + b_faces) == {a}
+    assert len(db.people()) == 2 and alone not in _people_of(db, others)  # a group nobody merged is made anew
+    assert {db.face(f).assigned_by for f in a_faces + b_faces} == {"auto"}  # nobody confirmed these faces
+    db.merge_people([a], *_people_of(db, others))  # merged on into another group
+    clustering.regroup(db)
+    assert len(_people_of(db, a_faces + b_faces + others)) == 1
+
+
+def test_a_merge_that_was_undone_or_never_was_one_is_not_kept(db):
+    (a, a_faces), (b, b_faces) = _two_looks(db)
+    db.merge_people([a], a)
+    assert db.enable_undo() is not False
+    with db.undoable("Merge"):
+        db.merge_people([b], a)
+    assert db.one("SELECT merged FROM people WHERE id=?", (a,))[0] == 1
+    assert db.undo_last().status == "done"
+    assert [r[0] for r in db.q("SELECT merged FROM people")] == [0, 0]
+    clustering.regroup(db)
+    assert _people_of(db, a_faces).isdisjoint(_people_of(db, b_faces)) and not {a, b} & _people_of(db, a_faces + b_faces)
+
+
+def test_a_library_of_an_older_version_gets_the_merged_mark(db):
+    db.create_person("Mom")
+    path = db.path
+    db.x("ALTER TABLE people DROP COLUMN merged")
+    again = Database(path)
+    assert [tuple(r) for r in again.q("SELECT name, merged FROM people")] == [("Mom", 0)]
+    again.close()
