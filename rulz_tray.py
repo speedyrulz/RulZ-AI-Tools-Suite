@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import datetime
+import http.client
 import json
 import os
 import re
@@ -201,13 +202,19 @@ def local_url(port: int, path: str = "/") -> str:
     return f"http://127.0.0.1:{int(port)}{path}"
 
 
+def _open_local(url: str, timeout: float):
+    """urlopen for this computer's own addresses, never through a proxy: with HTTP_PROXY set the proxy's error page for
+    a port nobody listens on read as "another program uses the port", and the app never started."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=timeout)
+
+
 def http_answers(url: str, timeout: float = 2.0) -> bool:
-    """True when something answers HTTP at `url`; any status counts (a 404 is an answer), a refused or timed-out
-    connection does not."""
+    """True when something answers at `url`; any status counts (a 404 is an answer), and so does an answer that is not
+    HTTP (another kind of server has the port). A refused or timed-out connection does not."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout):
+        with _open_local(url, timeout):
             return True
-    except urllib.error.HTTPError:
+    except (urllib.error.HTTPError, http.client.HTTPException):
         return True
     except (OSError, ValueError):  # URLError, refused, timeout, reset
         return False
@@ -217,7 +224,7 @@ def is_our_app(port: int, timeout: float = 1.5) -> bool:
     """True only when GET /_rulz/status answers 200 with a JSON object, as every RulZ app does. Another web server (a
     404, an HTML page) or an old version of the app without the route is not "our copy"."""
     try:
-        with urllib.request.urlopen(local_url(port, STATUS_PATH), timeout=timeout) as r:
+        with _open_local(local_url(port, STATUS_PATH), timeout) as r:
             if r.status != 200:
                 return False
             return isinstance(json.loads(r.read(65536).decode("utf-8", errors="replace")), dict)
@@ -229,7 +236,7 @@ def fetch_status(port: int, timeout: float = 2.0) -> dict:
     """GET /_rulz/status for its "urls" (any error or a 404 reads as "not busy", no urls). Never used to decide that
     the app is idle: Quit asks check_busy."""
     try:
-        with urllib.request.urlopen(local_url(port, STATUS_PATH), timeout=timeout) as r:
+        with _open_local(local_url(port, STATUS_PATH), timeout) as r:
             return parse_status(r.read(65536).decode("utf-8", errors="replace"))
     except Exception:  # noqa: BLE001  (HTTP error, refused, timeout: not busy)
         return parse_status(None)
