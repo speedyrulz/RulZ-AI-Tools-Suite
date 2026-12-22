@@ -13113,6 +13113,8 @@ class Wizard(Guide):
         self.race_keys: list[str] = ["learning_rate"]
         self.racer_vals: list[dict] = []
         self.racers_loaded = False  # the Train tab's race rows were read in once
+        self.racers_written = None  # the race rows as last read or written here: others came from a load or the Train tab
+        self.max_racers = 8  # the Racers box's limit (more when the rows read in are more)
         self.review_task = None  # the pending (debounced) re-render of the review on the last page
         # what the form's rules call after a change the review follows (an extra's control: wire("review", key))
         f.rules.review = lambda: background_tasks.create(self.render_review(), name="wizard review")
@@ -14457,11 +14459,13 @@ class Wizard(Guide):
             self.w[key].on_value_change(lambda _: self.estimate_race())
 
     def load_racers(self):
-        """Read the Train tab's race rows in once (a loaded config, or rows typed there)."""
-        if self.racers_loaded:
+        """Read the Train tab's race rows in (a loaded config, or rows typed there): once, and again when they are no
+        longer the ones written here."""
+        rows = self.w["race_configs"].value or []
+        if self.racers_loaded and rows == self.racers_written:
             return
         self.racers_loaded = True
-        rows = self.w["race_configs"].value or []
+        self.racers_written = rows
         if len(rows) < 2:
             return
         from rulztrainer import race
@@ -14474,12 +14478,13 @@ class Wizard(Guide):
         self.racer_vals = [{"name": str(r.get("name") or f"r{i + 1}"),
                             **{k: v for k, v in race.row_overrides(r).items() if k in race.ALLOWED}}
                            for i, r in enumerate(rows)]
+        self.max_racers = self.racer_count.max = max(8, self.n_racers)  # (a loaded race keeps all its racers)
         self.racer_count.value = self.n_racers
         self.race_picker.value = list(self.race_keys)
 
     def set_racer_count(self, n):
         try:
-            self.n_racers = max(2, min(8, int(n or 2)))
+            self.n_racers = max(2, min(self.max_racers, int(n or 2)))
         except (TypeError, ValueError):
             return
         self.rebuild_racers()
@@ -14545,6 +14550,7 @@ class Wizard(Guide):
             over = {k: vals[k] for k in self.race_keys if k in vals and not _same(vals[k], getattr(base, k))}
             rows.append({"name": vals.get("name") or f"r{i + 1}", **over})
         self.w["race_configs"].value = rows
+        self.racers_written = self.w["race_configs"].value or []
         self.check_race()
 
     def check_race(self):
