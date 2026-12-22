@@ -106,6 +106,8 @@ export interface QueueRow {
 
 export interface AfterInfo {
   action: 'nothing' | 'sleep' | 'hibernate' | 'shutdown' | 'command'
+  /** The saved command (kept with every action). */
+  command?: string
   counting: boolean
   seconds_left: number | null
   notice: string
