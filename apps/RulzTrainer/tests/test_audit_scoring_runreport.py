@@ -38,3 +38,16 @@ def test_every_probe_is_listed_on_as_many_pages_as_it_takes(tmp_path, monkeypatc
     monkeypatch.setattr(R.Page, "text", spy)
     R.generate(job)
     assert sorted(drawn) == [r["step"] for r in rows] and max(drawn.values()) < 0.95
+
+
+def test_a_step_probed_again_after_a_resume_shows_the_later_scores(tmp_path):
+    job = _job(tmp_path, maps=False, dataset=False)  # the later run wrote its pictures over the earlier ones
+    with open(job / "likeness.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"step": 40, "face_norm": 77.0, "people": {"ann": {"face_norm": 66.0}}}) + "\n")
+    with open(job / "likeness.jsonl", "r+", encoding="utf-8") as f:
+        old = f.read().replace('"step": 10,', '"step": 40, "people": {"ann": {"face_norm": 1.0}},')
+        f.seek(0)
+        f.write(old)
+    run = R.load(job)
+    assert R.record_at(run, 40)["face_norm"] == 77.0
+    assert R.person_record(run, 40, "ann")["face_norm"] == 66.0
