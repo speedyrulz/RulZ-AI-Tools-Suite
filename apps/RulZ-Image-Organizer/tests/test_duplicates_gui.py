@@ -5,12 +5,12 @@ import threading
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QKeyEvent, QMouseEvent
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QPushButton
 
 from rulz import duplicates, recycle
 from rulz.duplicates import ALIKE, IDENTICAL
-from rulz.ui.thumbs import ThumbLoader
+from rulz.ui import thumbs
 from test_duplicates_find import SAME, Lib, add_face, version
 from test_transfer_gui import _wait, window  # noqa: F401 - a fixture
 
@@ -26,7 +26,10 @@ def _delete_windows(qapp):
 
 
 @pytest.fixture
-def lib(window, tmp_path):  # noqa: F811
+def lib(window, tmp_path, monkeypatch):  # noqa: F811
+    """These photos have no thumbnails, so each repaint after a change would open the files themselves, also while a
+    job moves them. Windows doesn't move a file that is open, and the tests would fail now and then."""
+    monkeypatch.setattr(thumbs, "_read", lambda path, fallback, max_side: QImage())
     return Lib(window.db, tmp_path / "photos")
 
 
@@ -50,9 +53,6 @@ def _open(qapp, window, kind=0):  # noqa: F811
     assert window.pages.currentWidget() is page
     _wait(qapp, lambda: page.found is not None and not page._searching)
     page.kinds.buttons[kind].click()
-    # These photos have no thumbnails, so the tiles read the files themselves; nobody can move a file meanwhile.
-    qapp.processEvents()
-    ThumbLoader.instance().pool.waitForDone(20000)
     qapp.processEvents()
     return page
 

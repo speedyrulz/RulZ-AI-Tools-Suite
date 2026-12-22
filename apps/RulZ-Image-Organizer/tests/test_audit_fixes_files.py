@@ -257,3 +257,17 @@ def test_a_second_name_fits_as_well():
     wide = "\U0001f600" * 60 + "x" * 11 + ".jpg"     # one character, more than one unit
     assert all(_length(n) <= 255 for n in first(wide))
     assert transfer._fit_name("\ud800" * 300, ".jpg").endswith("\ud800.jpg")  # half a character, as Windows allows
+
+
+# ---- Show in folder: Explorer splits an unquoted path at its commas ----------------------------------------------
+@pytest.mark.parametrize("name", ["Paris,2019", "Paris, 2019", "plain", "Zoë & Ünal"])
+def test_show_in_folder_gives_explorer_the_path_in_quotes(tmp_path, monkeypatch, name):
+    from rulz.ui import common
+
+    photo = tmp_path / name / "a,b.jpg"
+    photo.parent.mkdir()
+    photo.write_bytes(b"x")
+    calls = []
+    monkeypatch.setattr(common.subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
+    common.show_in_explorer(str(photo))
+    assert calls == [((f'explorer /select,"{os.path.normpath(photo)}"',), {})]
