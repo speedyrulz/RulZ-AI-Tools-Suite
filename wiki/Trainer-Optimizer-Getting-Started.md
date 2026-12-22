@@ -20,7 +20,7 @@ reinstalling keeps them. Launching it a second time while it's running just open
 
 Get the app's folder from the [source code](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/RulZ-AI-Trainer-Optimizer)
 and double-click **`start-windows.bat`**. The first run makes a Python environment (`.venv`) and installs what the app
-needs; after that it starts straight away. You need Python 3.10 or newer from <https://www.python.org/downloads/> (tick
+needs; after that it starts straight away. You need Python 3.11 or newer from <https://www.python.org/downloads/> (tick
 **Add python.exe to PATH** when you install it).
 
 Options go after the file name, for example `start-windows.bat --port 9000`:
@@ -29,7 +29,7 @@ Options go after the file name, for example `start-windows.bat --port 9000`:
 | --- | --- |
 | `--port 9000` | Use another port (the default is 8775) |
 | `--no-browser` | Start without opening the browser |
-| `--host 0.0.0.0` | Listen on your whole network. Not recommended: anyone who can reach it can read your run folders and start the AI helpers |
+| `--host 0.0.0.0` | Listen on your whole network (an address of one network card starts in a console window instead of the tray). Not recommended: anyone who can reach it can read your run folders and start the AI helpers |
 
 If another program holds port 8775, the app started from the tray icon does not start and an error box names the port; with `--console` it uses the next free one and the console window says which.
 

@@ -23,7 +23,7 @@ with the code that depends on it.
 4. **Ask an AI**: sends the knowledge for the chosen model, the dataset summary, the recommendation and/or the run
    analysis to Claude Code, Codex, Grok Build or Antigravity (the user's choice), read-only, and shows the answer.
 
-No torch, no GPU. Dependencies: `nicegui>=4.0,<5`, `pyyaml`, `pillow`. Python 3.10+.
+No torch, no GPU. Dependencies: `nicegui>=4.0,<5`, `pyyaml`, `pillow`. Python 3.11+ (NiceGUI 4 needs it).
 
 ## Layout
 
@@ -131,7 +131,8 @@ base:                             # the character starting recipe: TrainConfig k
   lora_rank: {...}
   learning_rate: {...}
 steps:                            # how many steps; total = clamp(round_to(epochs * count * repeats / batch)), where
-                                  # count = images * crop factor + videos; the factor comes from the recommended
+                                  # count = images * crop factor + videos (videos only when the recipe trains
+                                  # clips, train_frames > 1); the factor comes from the recommended
                                   # crop_augment (face 1.6, face+bust 2.2, otherwise 1; always 1 for ideogram4)
   epochs: 100
   min: 1000
@@ -356,7 +357,8 @@ def live_findings(run: Run) -> list[Finding]     # warnings on a run still going
     # limited to LIVE_SYMPTOMS, with peaked_early meaning "peaked and now falling" (>= 2 probes after the best and a drop
     # of PEAK_DROP, no EARLY_FRACTION) and lr_collapsed needing 20 logged rates; races as detect (per racer, prefixed).
     # Warnings only: nothing stops a run
-def propose(k: Knowledge, model_id: str, symptoms: list[str]) -> list[Proposal]
+def propose(k: Knowledge, model_id: str, symptoms: list[str], config: dict | None = None) -> list[Proposal]
+    # config: the run's own; fixes its model refuses are left out
     # model flaws first, then general; a fix that sets a key an earlier fix already sets gets alternative_of = that
     # fix's index. The UI shows it indented under that fix, unticked, and ticking one unticks the other
 def next_config(run: Run, proposals: list[Proposal], chosen: list[int]) -> dict
@@ -371,7 +373,9 @@ def find_trainer(hint: Path | None) -> TrainerInstall | None   # settings path, 
 def validate(inst: TrainerInstall, cfg_path: Path) -> tuple[bool, str]   # TrainConfig.load(path).validate() in the
     # trainer's python; returns (ok, message)
 def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool, str]  # TrainQueue(output).add(...)
-def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path]) -> tuple[bool, str]
+def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path],
+               upload_files: bool = False) -> tuple[bool, str]
+def needs_upload_ok(text) -> str | None   # the fleet's refusal that asks for --upload-local-files; the UI then confirms
     # rulz_fleet.py queue add ... in the trainer's python; exit codes 0 ok, 1 refused, 2 timeout, 3 unreachable
 def comfy_name(job: str, step: int | None, kind: str) -> str   # <job>_step<step>_<kind>.safetensors (kind: face|body|
     # combined|best; no step part when step is None; job and kind reduced to letters, digits, - and _)
@@ -607,7 +611,8 @@ def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.comb
     # current (else the first row); ruler max(4, |twin - reference|); ahead / behind / too close to call / not enough
     # probes yet / left the race; None without two named rows; the text always says one seed and names the second.
     # A row in the trainer's race state `dropped` but also in `finished` trained all its steps (it did not leave);
-    # while a race runs, rows are compared only up to the last step every row with second-half probes has reached.
+    # rows are always compared only up to the last step every row with second-half probes has reached. When the
+    # reference row was dropped there is no verdict; a dropped second-seed twin is not used as the ruler.
     # race_config also sets race_drop_drift 0, so no row leaves early.
 
 # flawspot.py   (AI flaw spotting; nothing here sends anything by itself)

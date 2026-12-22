@@ -29,7 +29,25 @@ def build(state: AppState) -> None:
             model_in = ui.input(label="Model (optional)", value=cfg.model_for(default)) \
                 .props("outlined dense clearable").classes("w-60")
             ui.label("").classes("flex-grow")
-        provider.on_value_change(lambda e: model_in.set_value(settings.get().model_for(e.value)))
+        filled = {"provider": default, "model": cfg.model_for(default)}  # what the settings put in the two fields
+
+        def fill_model(name: str | None) -> None:
+            filled["model"] = settings.get().model_for(name)
+            model_in.set_value(filled["model"])
+
+        def settings_saved() -> None:
+            """Saved settings show here at once, but not over what the user picked or typed on this tab."""
+            advisor_name = settings.get().advisor
+            wanted = advisor_name if advisor_name in advisor.PROVIDERS else None
+            if (model_in.value or "") != filled["model"]:
+                return  # a typed model name belongs to the provider picked with it
+            if provider.value == filled["provider"]:
+                filled["provider"] = wanted
+                provider.set_value(wanted)
+            fill_model(provider.value)
+
+        provider.on_value_change(lambda e: fill_model(e.value))
+        state.on_settings_saved.append(settings_saved)
         status = ui.label("").classes("text-xs rulz-muted")
 
         def show_status() -> None:
@@ -59,7 +77,11 @@ def build(state: AppState) -> None:
             preview = ui.label("").classes("rz-pre rz-box p-3 w-full").style("max-height: 420px; overflow: auto")
 
         def make_context() -> str:
-            mid = state.model_id or (getattr(state.run, "arch", None) if state.run else None) or ""
+            mid = state.model_id or ""
+            if state.run is not None and include_run.value and knowledge is not None \
+                    and (state.focus == "run" or not mid or not (include_rec.value and state.rec)):
+                run_model = state.run.arch or state.run.config.get("model_arch")
+                mid = run_model if run_model in knowledge.models else mid
             return advisor.build_context(
                 knowledge, mid,
                 scan=state.scan if include_scan.value else None,

@@ -100,7 +100,8 @@ Only images inside a run folder the app has found are ever shown.
 A race run gets a **Race verdict** card: each row's mean combined likeness over the second half of the run, its gap
 to `current`, the ruler (4 points or the twin row's gap, whichever is larger) and **ahead**, **behind** or **too close
 to call**. It always says it is one seed and names the seed to race next, and never names a winner when the gap is too
-small. A row the trainer stopped early is shown as having left the race.
+small. A row the trainer stopped early is shown as having left the race. Rows are compared only up to the last step they
+all reached, and when the row they are measured against left the race there is no verdict.
 
 ### Samples
 

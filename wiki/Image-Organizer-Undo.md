@@ -22,8 +22,8 @@ A text box you are typing in keeps Ctrl+Z for its own text.
 
 ## What is not undone
 
-- Scans, **Apply and regroup**, adding or removing library folders, AI tagging and **Look for**, **Copy to folder**, [[removing duplicates|Image-Organizer-Duplicates]], and [[exports and sidecars|Image-Organizer-Exports-and-Sidecars]] are not undone.
-- **Apply and regroup**, removing a folder, removing duplicates and updating RulZ clear the list, because older changes can no longer be undone safely after them. Undo waits while they run.
+- Scans, **Apply and regroup**, adding or removing library folders, AI tagging and **Look for**, **Copy to folder**, [[removing duplicates|Image-Organizer-Duplicates]], **Move to Recycle Bin**, and [[exports and sidecars|Image-Organizer-Exports-and-Sidecars]] are not undone.
+- **Apply and regroup**, removing a folder, removing duplicates, moving photos to the Recycle Bin and updating RulZ clear the list, because older changes can no longer be undone safely after them. Undo waits while they run.
 
 ## Undo never overwrites newer changes
 
