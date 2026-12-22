@@ -34,3 +34,14 @@ def test_the_status_of_a_run_with_an_infinite_setting(world, run_id):  # noqa: F
 def test_compare_settings_with_an_infinite_setting(world, run_id):  # noqa: F811
     r = get(world, f"/compare/settings?runs={run_id},{world.info['runs']['finished_b']['id']}")
     assert r.status_code == 200, r.text
+
+
+def test_the_settings_of_a_running_vast_run_with_an_infinite_setting():
+    from types import SimpleNamespace
+
+    from rulztrainer.app import remoterun
+
+    run = SimpleNamespace(fleet_record=lambda: {"config": {"hull_clip": float("inf"), "steps": 7}})
+    got = remoterun.config_answer(run)
+    assert got["config"] == {"hull_clip": "inf", "steps": 7} and "hull_clip" in got["changed"]
+    json.dumps(got, allow_nan=False)  # (what the answer is written with)
