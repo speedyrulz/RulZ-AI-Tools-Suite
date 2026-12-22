@@ -396,7 +396,7 @@ def steps_shown(run: Run, n: int, racer: str = "") -> list[int]:
 def record_at(run: Run, step: int, racer: str = "") -> dict:
     """The probe record of `racer` (run.images' naming) at `step`: in a race every configuration is probed at the
     same own step counts, so the step alone names one of several."""
-    for r in run.probes:
+    for r in reversed(run.probes):  # a step probed again after a resume: the later one, whose pictures these are
         if r.get("step") == step and probe_racer(run, r) == racer:
             return r
     return {}
@@ -428,7 +428,7 @@ def people(run: Run) -> list[str]:
 
 def person_record(run: Run, step: int, person: str) -> dict:
     """One person's own probe record at `step` (its scores and seed lists), {} when it has none."""
-    for r in run.probes:
+    for r in reversed(run.probes):
         if r.get("step") == step and isinstance(r.get("people"), dict):
             return r["people"].get(person) or {}
     return {}
