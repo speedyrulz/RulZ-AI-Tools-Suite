@@ -79,3 +79,10 @@ def test_a_setting_left_blank_is_not_given():
 def test_a_shift_or_dropout_no_run_can_use_is_refused_before_the_start(line):
     with pytest.raises(ValueError, match=line.split(":")[0]):
         read(line).validate()
+
+
+def test_one_value_where_a_list_is_expected_is_a_list_of_one():
+    cfg = read("sample_prompts: a photo of a dog\nface_refs: a.png\nresolutions: 1\nlora_targets: q\nbody_refs: ''\n")
+    cfg.validate()
+    assert cfg.sample_prompts == ["a photo of a dog"]  # not one prompt per letter
+    assert (cfg.face_refs, cfg.resolutions, cfg.lora_targets, cfg.body_refs) == (["a.png"], [1.0], ["q"], [])
