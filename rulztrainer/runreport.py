@@ -776,7 +776,7 @@ class Page:
 
 
 def likeness_chart(ax, run: Run, legend=True):
-    pr = [r for r in run.probes if r.get("step") is not None]
+    pr = clarity_rows(run)  # in a race the winner's own line, not every configuration's in one zigzag
     if not pr:
         ax.text(0.5, 0.5, "no likeness probes", ha="center", va="center", color=MUTED, transform=ax.transAxes)
         return
