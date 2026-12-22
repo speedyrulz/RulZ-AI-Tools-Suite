@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from pathlib import Path
 from typing import Callable
@@ -23,10 +24,12 @@ from PySide6.QtWidgets import (
 
 from posematch import gpu
 from posematch.library import LibraryError, add_sources
+from posematch.library.datadir import DB_NAME
 from posematch.library.store import classify_source
 
 from . import theme
 from .errors import HostError
+from .names import device_label
 from .settings import THEMES, Settings
 from .widgets import Button, Label, Switch
 
@@ -214,7 +217,12 @@ class LibraryDialog(BaseDialog):
 
     def pick_files(self) -> None:
         self._open_picker(QFileDialog.FileMode.ExistingFiles, "Choose images",
-                          lambda files: [self.add_path(f) for f in files])
+                          self.add_files)
+
+    def add_files(self, files: list[str]) -> None:
+        """Add every file that can be used and show the reason for each that cannot."""
+        problems = [self.error_label.text() for f in files if not self.add_path(f)]
+        self.show_error("\n".join(problems))
 
     def save(self) -> None:
         name = self.name_edit.text().strip()
@@ -228,6 +236,9 @@ class LibraryDialog(BaseDialog):
             add_sources(self._data_dir, name, self.paths(), self.subfolders_switch.isChecked())
         except (LibraryError, OSError) as exc:
             self.show_error(str(exc))
+            return
+        except sqlite3.Error as exc:
+            self.show_error(f"The saved libraries in {self._data_dir / DB_NAME} could not be used: {exc}")
             return
         self.library_saved.emit(name)
         self.accept()
@@ -246,8 +257,13 @@ class VramDialog(BaseDialog):
         self.card_buttons: dict[str, Button] = {}
         self.cancel_button = self.add_button("Cancel", "ghost")
         self.cancel_button.clicked.connect(self.reject)
-        for name, free in (error.cards or ()):
-            if error.card_name and (name == error.card_name or error.card_name in name or name in error.card_name):
+        cards = list(error.cards or ())
+        full = error.card_name
+        exact = any(name == full for name, _free in cards)
+        for name, free in cards:
+            # The card that is full is not offered. Its name is compared in part only when no card
+            # has exactly that name: "RTX 4060" must not hide "RTX 4060 Ti".
+            if name == full or (full and not exact and (full in name or name in full)):
                 continue
             button = self.add_button(f"Use {name}", "primary", icon="cpu")
             button.setToolTip(f"{free} MiB free")
@@ -260,14 +276,17 @@ class VramDialog(BaseDialog):
 
 
 def pick_card(cards, saved: str | None):
-    """The card to select: the saved one when it is in the list, else the one whose name contains
+    """The card to select: the saved one (its full name or UUID, then part of its name), else the one whose name contains
     'RTX 4060 Ti', else the first."""
     if not cards:
         return None
     if saved and saved.lower() not in ("cpu", gpu.AUTO_DEVICE):
         low = saved.lower()
         for card in cards:
-            if card.name.lower() == low or low in card.name.lower():
+            if low in (card.name.lower(), card.uuid.lower()):
+                return card
+        for card in cards:
+            if low in card.name.lower():
                 return card
     for card in cards:
         if PREFERRED_CARD.lower() in card.name.lower():
@@ -395,6 +414,11 @@ class SettingsDialog(BaseDialog):
         self._engine_changed()
         self._initial = self.values()  # what the dialog showed when it opened
 
+    def set_clear_enabled(self, enabled: bool) -> None:
+        """An analysis started or ended while the dialog is open."""
+        self.clear_button.setEnabled(enabled)
+        self.clear_note.setVisible(not enabled)
+
     def cards_pending(self) -> bool:
         """True until the card lookup has answered."""
         return self._cards_pending
@@ -433,8 +457,21 @@ class SettingsDialog(BaseDialog):
         self._engine_changed()
         # What the dialog "showed when it opened" now includes the picked card, as it did when the
         # lookup was synchronous; a card the user changed meanwhile stays a change.
-        if untouched:
-            self._initial["device"] = self.values()["device"]
+        if not untouched:
+            return
+        running = str(self._running["device"])
+        if self.cards and self._needs_card() and running.lower() not in ("cpu", gpu.AUTO_DEVICE):
+            try:
+                gpu.find_card(running, self.cards)
+            except gpu.GpuError:
+                # The card in use is gone (or its name no longer fits one card). Another one is
+                # shown, so that is a change: Apply switches to it.
+                self.card_note.setText(
+                    f"{device_label(running)} was not found. Press Apply to use the card shown here.")
+                self.card_note.setToken("warn-text")
+                self.card_note.setVisible(True)
+                return
+        self._initial["device"] = self.values()["device"]
 
     def _fill_cards(self, cards: list, error: str | None) -> None:
         self.cards = list(cards)
@@ -443,14 +480,17 @@ class SettingsDialog(BaseDialog):
         # the card shown: the running one; for an engine that runs on the CPU, the saved one
         running_device = str(self._running["device"])
         saved = running_device if running_device.lower() != "cpu" else self._settings.device
+        names = [card.name for card in self.cards]
         for card in self.cards:
-            self.card_combo.addItem(f"{card.name}  ·  {card.free_mib:,} MiB free", card.name)
+            # Two cards of the same name can only be told apart by their UUID.
+            device = card.uuid if names.count(card.name) > 1 and card.uuid else card.name
+            self.card_combo.addItem(f"{card.name}  ·  {card.free_mib:,} MiB free", device)
         if self.cards:
             chosen = pick_card(self.cards, saved)
-            self.card_combo.setCurrentIndex(self.card_combo.findData(chosen.name))
+            self.card_combo.setCurrentIndex(next(i for i, card in enumerate(self.cards) if card is chosen))
         else:
             keep = saved if saved.lower() != "cpu" else gpu.AUTO_DEVICE
-            self.card_combo.addItem(keep, keep)
+            self.card_combo.addItem(device_label(keep) if keep.lower().startswith("gpu-") else keep, keep)
         if self.card_error:
             self.card_note.setText(f"The cards could not be listed: {self.card_error}. The saved card name is kept.")
             self.card_note.setToken("warn-text")

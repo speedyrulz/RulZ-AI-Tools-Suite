@@ -23,8 +23,7 @@ $ErrorActionPreference = 'Continue'
 & $python -c "import PyInstaller"
 $importExit = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
-$LASTEXITCODE = $importExit
-if ($LASTEXITCODE -ne 0) {
+if ($importExit -ne 0) {
     throw 'PyInstaller cannot be imported by .venv. Install it yourself (this script installs nothing), then run build.ps1 again.'
 }
 
@@ -51,8 +50,7 @@ if ($Test) {
     finally {
         Restore-CudaVisibleDevices
     }
-    $LASTEXITCODE = $testExit
-    if ($LASTEXITCODE -ne 0) { throw 'Tests failed; nothing was built.' }
+    if ($testExit -ne 0) { throw 'Tests failed; nothing was built.' }
 }
 
 $stageRoot = Join-Path $PSScriptRoot 'build\stage'
@@ -72,8 +70,7 @@ $ErrorActionPreference = 'Continue'
 & $python -m PyInstaller --noconfirm --distpath $stageRoot --workpath $workPath (Join-Path $PSScriptRoot 'packaging\posematch.spec')
 $pyInstallerExit = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
-$LASTEXITCODE = $pyInstallerExit
-if ($LASTEXITCODE -ne 0) { throw 'Packaging failed.' }
+if ($pyInstallerExit -ne 0) { throw 'Packaging failed.' }
 if (-not (Test-Path -LiteralPath (Join-Path $stage "$appName.exe"))) {
     throw "PyInstaller did not produce $appName.exe in $stage"
 }
@@ -101,8 +98,7 @@ try {
 finally {
     Restore-CudaVisibleDevices
 }
-$LASTEXITCODE = $selfCheckExit
-if ($LASTEXITCODE -ne 0) { throw "The self-check failed (exit code $LASTEXITCODE)." }
+if ($selfCheckExit -ne 0) { throw "The self-check failed (exit code $selfCheckExit)." }
 
 $bytes = (Get-ChildItem -LiteralPath $dest -Recurse -Force -File -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -notlike "$models*" } | Measure-Object -Property Length -Sum).Sum

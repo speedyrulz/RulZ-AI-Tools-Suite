@@ -149,7 +149,13 @@ For each source of the library:
   reported as not listed completely. Both keep their `source_files` as they were.
 - A source listed completely gets its `source_files` replaced by what was found.
 - Every file found is stat-ed and its `files` row is added or updated (`path`, `size`,
-  `mtime_ns`).
+  `mtime_ns`; a damaged modified time outside the range of a signed 64-bit number is held at the
+  end of that range).
+- A file that is already known but cannot be stat-ed now keeps its row and its saved analysis;
+  without a valid analysis it is counted as "not listed". If the source itself is gone by then (a drive
+  that dropped), the source is reported as missing and nothing of it changes.
+- A file whose name cannot be saved (half a UTF-16 pair, which Windows allows) is skipped and
+  reported.
 
 The scan deletes nothing else. A file removed from a folder that was listed completely leaves
 the library at the next scan; its `files` row, analysis, people and thumbnail stay until `prune`.
@@ -201,7 +207,8 @@ The command line uses an `EngineWorker` by default, which runs the engine in a s
    `engine_error`) that also has `.people` (the count) and `.error` attributes.
 
 The returned `IndexSummary` has: `members`, `already_valid`, `analysed` (a count per status),
-`not_listed`, `missing_sources`, `incomplete_sources` (path and first problem), `to_do`,
+`not_listed`, `missing_sources`, `incomplete_sources` (path and first problem), `unusable_names`
+(files skipped because their name cannot be saved), `to_do`,
 `stopped`, `seconds` and `model_load_s` (None if the model was never loaded).
 
 ## 7. Thumbnails

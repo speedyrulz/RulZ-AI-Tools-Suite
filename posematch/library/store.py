@@ -102,6 +102,31 @@ class SourceError(LibraryError):
     """A path given as a source cannot be used."""
 
 
+def readonly_uri(db: Path) -> str:
+    """The SQLite URI that opens `db` for reading only. as_uri() percent-encodes spaces and the
+    like; a network path gives file://server/..., which SQLite refuses (it takes no host name),
+    so it is written as file:////server/... ."""
+    uri = db.as_uri()
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri[len("file://"):]
+    return uri + "?mode=ro"
+
+
+def storable_mtime(mtime_ns: int) -> int:
+    """A file's modified time as SQLite can store it (a signed 64-bit integer). Damaged dates
+    (before 1678 or after 2262) are held at the end of that range."""
+    return min(max(mtime_ns, -(2**63)), 2**63 - 1)
+
+
+def storable_text(text: str) -> bool:
+    """False for a name with half a UTF-16 pair (Windows allows it): SQLite cannot store it."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def file_key(path: str | Path) -> str:
     """The identity of a file: normalised absolute path, so C:\\A\\b.jpg and c:\\a\\B.JPG match."""
     return os.path.normcase(os.path.abspath(path))
@@ -150,8 +175,7 @@ def connect_readonly(data_dir: str | Path) -> sqlite3.Connection:
         raise NoLibraryData(
             f"no library data in {Path(data_dir)} yet; run library add and index first"
         )
-    uri = db.absolute().as_uri() + "?mode=ro"  # as_uri() percent-encodes spaces and the like
-    conn = sqlite3.connect(uri, uri=True, timeout=30.0, isolation_level=None)
+    conn = sqlite3.connect(readonly_uri(db.absolute()), uri=True, timeout=30.0, isolation_level=None)
     try:
         conn.row_factory = sqlite3.Row
         try:
@@ -221,10 +245,11 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
+        conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # on a full disk SQLite has already rolled back by itself
+            conn.execute("ROLLBACK")
         raise
-    conn.execute("COMMIT")
 
 
 # --------------------------------------------------------------------------------------------
@@ -264,6 +289,8 @@ def is_supported(path: str | Path) -> bool:
 def classify_source(path: str | Path) -> tuple[str, str]:
     """(kind, absolute path) of a path given as a source. Raises SourceError."""
     absolute = os.path.abspath(path)
+    if not storable_text(absolute):
+        raise SourceError(f"{absolute!r}: the name has a character that cannot be saved; rename it")
     if os.path.isdir(absolute):
         return "folder", absolute
     if os.path.isfile(absolute):
@@ -280,6 +307,7 @@ def _source_from_row(r: sqlite3.Row) -> SourceInfo:
 
 
 def get_library_id(conn: sqlite3.Connection, name: str) -> int:
+    name = name.strip()  # as add_sources stores it
     row = conn.execute("SELECT id FROM libraries WHERE name = ?", (name,)).fetchone()
     if row is None:
         raise LibraryNotFound(f"no library named {name!r}")

@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 from posematch.library.rank import GROUP_ORDER, GROUP_TITLES, RankedEntry, RankResult
 
 from . import theme
-from .widgets import Button, Chip, IconLabel, Label, SectionHeader
+from .widgets import Button, Chip, FlowLayout, IconLabel, Label, SectionHeader
 
 ITEM_W, ITEM_H = 176, 236  # a tile in the old look
 THUMB_W, THUMB_H = 160, 120
@@ -84,6 +84,11 @@ class ThumbCache:
         while len(self._items) > self._limit:
             self._items.popitem(last=False)
         return value
+
+    def forget_missing(self) -> None:
+        """Try a thumbnail that could not be read again the next time it is drawn."""
+        for path in [p for p, pixmap in self._items.items() if pixmap is None]:
+            del self._items[path]
 
     def __len__(self) -> int:
         return len(self._items)
@@ -253,6 +258,14 @@ class DragGrid(QListView):
             self.drag_wanted.emit(index)
 
 
+class _GivingStack(QStackedWidget):
+    """The pages under the chips. In a low window they give way, so the chips keep their height:
+    without this the wrapped text of the empty page claims half of the space."""
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return False
+
+
 class ResultsPanel(QFrame):
     """Chips, the grid and the group lists, with an empty state in front of them."""
 
@@ -274,7 +287,7 @@ class ResultsPanel(QFrame):
         self.header.addAction(self.summary)
         col.addWidget(self.header)
 
-        self.chip_row = QHBoxLayout()
+        self.chip_row = FlowLayout()
         self.chip_row.setSpacing(int(theme.SPACE["space-2"]))
         self.chip_widget = QWidget()
         self.chip_widget.setLayout(self.chip_row)
@@ -334,7 +347,8 @@ class ResultsPanel(QFrame):
         empty_col.addWidget(self.empty)
         empty_col.addWidget(self.empty_button, 0, Qt.AlignmentFlag.AlignHCenter)
         empty_col.addStretch(1)
-        self.stack = QStackedWidget()
+        self.stack = _GivingStack()
+        self.stack.setMinimumHeight(60)
         self.stack.addWidget(self.empty_page)  # 0
         self.stack.addWidget(self.grid)  # 1
         self.stack.addWidget(self.group_table)  # 2
@@ -402,6 +416,7 @@ class ResultsPanel(QFrame):
     def set_result(self, result: RankResult | None) -> None:
         self._result = result
         self._message = None
+        self.cache.forget_missing()
         self._keeping_current(lambda: self.model.set_entries([] if result is None else result.ranked))
         if self._group != MATCHES_KEY and (result is None or not result.groups.get(self._group)):
             self._group = MATCHES_KEY
@@ -413,6 +428,7 @@ class ResultsPanel(QFrame):
         self._result = None
         self._group = MATCHES_KEY
         self._message = message
+        self.cache.forget_missing()
         self.model.set_entries([])
         self._refresh()
 
@@ -467,6 +483,8 @@ class ResultsPanel(QFrame):
         elif shown == 0:
             if result.scored == 0:
                 text = "Nothing in this library could be scored yet. Analyse the library first, or look at the groups above."
+            elif not result.ranked:
+                text = "Not enough of the body is visible to compare. Look at the groups above."
             else:
                 text = f"No match at or above {self._min_score}"
             self._show_empty(self._message or text)
@@ -506,7 +524,6 @@ class ResultsPanel(QFrame):
             chip.clicked.connect(lambda _checked=False, k=key: self.select_group(k))
             self.chip_row.addWidget(chip)
             self._chips[key] = chip
-        self.chip_row.addStretch(1)
         self.chip_widget.setVisible(len(entries) > 1)
 
     def _fill_group(self, key: str) -> None:

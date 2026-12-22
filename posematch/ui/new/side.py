@@ -129,6 +129,7 @@ class SettingsSection(SettingsDialog):
         """Apply what changed and stay open: what the panel shows is now the starting point."""
         self.applied.emit(self.changed())
         self._initial = self.values()
+        self.card_note.setVisible(False)
 
     def closing(self) -> None:
         """The panel is closing: stop listening for the card lookup."""

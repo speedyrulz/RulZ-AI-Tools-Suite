@@ -6,6 +6,7 @@ engine host. While an index run is going every edit is disabled.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Signal
@@ -24,6 +25,13 @@ from .names import engine_label
 from .settings import Settings
 from .widgets import Button, IconButton, Label, ProgressBar, SectionHeader
 
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _same_library(a: str | None, b: str | None) -> bool:
+    """The store's idea of one name: letters A-Z match in either case, other letters do not."""
+    return (a or "").translate(_ASCII_LOWER) == (b or "").translate(_ASCII_LOWER)
+
 
 class LibraryPanel(QFrame):
     library_selected = Signal(str)  # the chosen library's name ("" when there is none)
@@ -40,6 +48,7 @@ class LibraryPanel(QFrame):
         self._engine_name = engine_name
         self._libraries: list[LibraryInfo] = []
         self._running = False
+        self._read_failed = False  # the last refresh could not read the saved libraries
         self.dialog: QWidget | None = None  # the dialog that is open, if any
 
         pad = int(theme.SPACE["space-3.5"])
@@ -144,36 +153,56 @@ class LibraryPanel(QFrame):
 
     def set_engine(self, engine_id: str, engine_name: str) -> None:
         self._engine_id, self._engine_name = engine_id, engine_name
-        self._show_info()
+        self.refresh(notify=False)  # a run the switch ended has saved results since the last reading
 
     def refresh(self, select: str | None = None, *, notify: bool = True) -> bool:
         """Read the saved libraries again and show them; ``select`` (or the remembered library)
         is chosen. Emits library_selected when the chosen library changes (not when ``notify`` is
-        False). Returns whether the chosen library changed."""
+        False). Returns whether the chosen library changed. When they cannot be read the reason is
+        shown and the list, the chosen library and the remembered one stay as they are."""
         before = self.current_library()
         try:
             self._libraries = list_libraries(self._data_dir) if (self._data_dir / DB_NAME).exists() else []
-            error = ""
-        except LibraryError as exc:
-            self._libraries, error = [], str(exc)
+        except (LibraryError, sqlite3.Error, OSError) as exc:
+            self._read_failed = True
+            self._show_error(self._problem(exc))
+            self._show_info()
+            self._sync_buttons()
+            return False
+        if self._read_failed:
+            self._read_failed = False
+            self._show_error("")
         self.combo.blockSignals(True)
         self.combo.clear()
         for info in self._libraries:
             self.combo.addItem(info.name, info.name)
         wanted = select or before or self._settings.last_library
-        index = self.combo.findData(wanted) if wanted else -1
+        index = self._row_of(wanted)
         if index < 0 and self.combo.count():
             index = 0
         self.combo.setCurrentIndex(index)
         self.combo.blockSignals(False)
-        if error:
-            self._show_error(error)
         self._show_info()
         self._sync_buttons()
         after = self.current_library()
         if after != before and notify:
             self.library_selected.emit(after or "")
         return after != before
+
+    def _row_of(self, name: str | None) -> int:
+        """The row of a library: the same spelling first, else one that differs only in case."""
+        if not name:
+            return -1
+        names = [info.name for info in self._libraries]
+        if name in names:
+            return names.index(name)
+        return next((i for i, other in enumerate(names) if _same_library(other, name)), -1)
+
+    def _problem(self, exc: Exception) -> str:
+        """What to show for a failed read or change. SQLite's own words do not name the file."""
+        if isinstance(exc, sqlite3.Error):
+            return f"The saved libraries in {self._data_dir / DB_NAME} could not be used: {exc}"
+        return str(exc)
 
     def _info(self) -> LibraryInfo | None:
         name = self.current_library()
@@ -183,6 +212,9 @@ class LibraryPanel(QFrame):
         info = self._info()
         self.sources.clear()
         self.hint.setVisible(False)
+        if info is None and self._read_failed:
+            self.info.setText("The saved libraries could not be read.")
+            return
         if info is None:
             self.info.setText("No library yet. Create one from a folder of reference images.")
             return
@@ -250,7 +282,7 @@ class LibraryPanel(QFrame):
         changed = self.refresh(select=name, notify=False)
         # One signal, so the window reads the references once and writes its settings once:
         # library_selected reloads and remembers the library; library_edited only reloads.
-        if changed or self.current_library() == name:
+        if changed or _same_library(self.current_library(), name):
             self.library_selected.emit(self.current_library() or "")
         else:
             self.library_edited.emit()
@@ -262,8 +294,8 @@ class LibraryPanel(QFrame):
         source = info.sources[self.sources.row(items[0])]
         try:
             remove_source(self._data_dir, info.name, source.path)
-        except (LibraryError, LockHeldError, OSError) as exc:
-            self._show_error(str(exc))
+        except (LibraryError, LockHeldError, OSError, sqlite3.Error) as exc:
+            self._show_error(self._problem(exc))
             return
         self._show_error("")
         self.refresh()
@@ -285,8 +317,8 @@ class LibraryPanel(QFrame):
     def _remove_library(self, name: str) -> None:
         try:
             remove_library(self._data_dir, name)
-        except (LibraryError, LockHeldError, OSError) as exc:
-            self._show_error(str(exc))
+        except (LibraryError, LockHeldError, OSError, sqlite3.Error) as exc:
+            self._show_error(self._problem(exc))
             return
         self.summary.setVisible(False)
         self._show_error("")
@@ -332,13 +364,32 @@ class LibraryPanel(QFrame):
         if summary.model_load_s is not None:
             text += f"; the model took {summary.model_load_s:.1f} s to load"
         text += "."
+        skipped = self._skipped(summary)
         if summary.to_do == 0 and not summary.stopped:
-            text = f"Everything was already analysed ({summary.already_valid} files)."
+            text = (f"Nothing new to analyse ({summary.already_valid} files already analysed)." if skipped
+                    else f"Everything was already analysed ({summary.already_valid} files).")
+        text = " ".join([text, *skipped])
         if summary.stopped:
             text += " Stopped early: press Analyse to continue where it left off."
         self.summary.setText(text)
         self.summary.setVisible(True)
         self.refresh()
+
+    @staticmethod
+    def _skipped(summary: IndexSummary) -> list[str]:
+        """Sentences about what the run could not look at (the command line warns about the same)."""
+        parts = [f"Not found: {path}. Its files were kept as they were." for path in summary.missing_sources]
+        parts += [f"Could not be listed completely: {path} ({problem}). Its files were kept as they were."
+                  for path, problem in summary.incomplete_sources]
+        if summary.not_listed:
+            n = summary.not_listed
+            parts.append(f"{n} {'file was' if n == 1 else 'files were'} skipped because {'it' if n == 1 else 'they'} could not be reached.")
+        if summary.unusable_names:
+            names = ", ".join(ascii(Path(p).name)[1:-1] for p in summary.unusable_names[:3])
+            more = len(summary.unusable_names) - 3
+            parts.append("Skipped, because the name has a character that cannot be saved: "
+                         + names + (f" and {more} more" if more > 0 else "") + ". Rename to use.")
+        return parts
 
     def show_error(self, error: HostError) -> None:
         """An index run failed. A held lock says another analysis is running."""
