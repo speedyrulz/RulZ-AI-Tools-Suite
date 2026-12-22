@@ -4,6 +4,7 @@ of its own): tests/test_audit_webui_pages.py runs it and judges what it writes.
 Scenarios (each on a fresh page):
 - race_ten: a config with ten racers loaded, then the Wizard's last page opened.
 - race_again: the Wizard's Extras page opened, then a race config loaded, then the Extras page opened again.
+- race_unread: a race row typed on the Train tab that cannot be read, then the Wizard's last page opened again.
 - datasets: a second dataset opened on the Dataset tab while the first one's (slow) listing still runs.
 - monitor: the Monitor's sections when another run takes the place of one that failed.
 
@@ -13,11 +14,12 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config_files as C  # noqa: E402
 
-SCENARIOS = ("race_ten", "race_again", "datasets", "monitor")
+SCENARIOS = ("race_ten", "race_again", "race_unread", "datasets", "monitor")
 
 
 class Run(C.Run):
@@ -38,6 +40,19 @@ class Run(C.Run):
         loaded = list(self.rec.form.w["race_configs"].value)
         await self.visit(wiz, page)
         return [{"loaded": loaded, "after": list(self.rec.form.w["race_configs"].value)}]
+
+    async def s_race_unread(self) -> list:
+        await self.s_race(3, "review", "review")
+        wiz, form = self.wizard(), self.rec.form
+        with self.rec.client:
+            form.w["race_configs"].rows[0][2].value = "learning_rate"
+        shown = []
+        for step in ("start", "review", "extras"):
+            wiz.review_box.clear()
+            with self.rec.client:
+                await wiz.on_step(SimpleNamespace(value=step))
+            shown.append([e.text for e in wiz.review_box.descendants() if hasattr(e, "text")])
+        return [{"review": shown[1]}]
 
     async def s_datasets(self) -> list:
         from nicegui import ui
@@ -115,6 +130,7 @@ class Run(C.Run):
         """(config_files' runner calls this one: each scenario asked for, in turn.)"""
         calls = {"race_ten": lambda: self.s_race(10, None, "review"),
                  "race_again": lambda: self.s_race(3, "extras", "extras"),
+                 "race_unread": self.s_race_unread,
                  "datasets": self.s_datasets, "monitor": self.s_monitor}
         return [{"name": n, "steps": await calls[n]()} for n in self.wanted]
 
