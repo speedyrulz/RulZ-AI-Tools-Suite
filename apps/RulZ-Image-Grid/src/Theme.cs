@@ -178,6 +178,29 @@ namespace RulZImageGrid
             w.Loaded += (s, e) => ScaleContent(w);
         }
 
+        /// <summary>
+        /// Makes a window that hasn't opened yet no bigger than its screen has room for beside the taskbar: Windows moves
+        /// a window that is too tall but never shrinks it, so its bottom buttons would be out of reach.
+        /// </summary>
+        /// <param name="owner">The window it opens over, whose screen is used; null for the screen the mouse is on, where WPF centres a window.</param>
+        public static void LimitToScreen(Window w, Window owner)
+        {
+            var room = SystemParameters.WorkArea.Size; // the primary screen's, if Windows can't say
+            var hwnd = owner == null ? IntPtr.Zero : new WindowInteropHelper(owner).Handle;
+            IntPtr monitor = hwnd != IntPtr.Zero ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                : GetCursorPos(out var mouse) ? MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST) : IntPtr.Zero;
+            var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            try
+            {
+                if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) && GetDpiForMonitor(monitor, 0, out uint dpiX, out uint dpiY) == 0)
+                    room = new Size((info.WorkRight - info.WorkLeft) * 96.0 / dpiX, (info.WorkBottom - info.WorkTop) * 96.0 / dpiY);
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            w.Width = Math.Max(w.MinWidth, Math.Min(w.Width, room.Width));
+            w.Height = Math.Max(w.MinHeight, Math.Min(w.Height, room.Height));
+        }
+
         /// <summary>Draws the window's content at the page size in the new look, and at 100% in the old one.</summary>
         public static void ScaleContent(Window w)
         {
@@ -219,6 +242,33 @@ namespace RulZImageGrid
 
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MonitorInfo
+        {
+            public int Size, Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom;
+            public uint Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MousePoint { public int X, Y; }
+
+        [DllImport("user32.dll")]
+        static extern bool GetCursorPos(out MousePoint p);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr MonitorFromPoint(MousePoint p, uint flags);
+
+        [DllImport("shcore.dll")]
+        static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+        [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+        static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
         // A dark or light title bar (Windows 10 20H1+ and 11). Redraws the frame so it also applies to an open window.
         static void UseDarkTitleBar(Window w, bool dark)

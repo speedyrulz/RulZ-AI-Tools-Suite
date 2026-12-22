@@ -62,6 +62,7 @@ namespace RulZImageGrid
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             ShowInTaskbar = false;
             Theme.Attach(this);
+            Theme.LimitToScreen(this, owner);
 
             var root = new DockPanel();
 
@@ -81,8 +82,8 @@ namespace RulZImageGrid
             scaleBox.TextChanged += (s, e) =>
             {
                 if (syncing) return;
-                if (double.TryParse(scaleBox.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var v) && v >= 1 && v <= 200)
-                    SetPercent(v, fromBox: true);
+                if (double.TryParse(scaleBox.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out var v) && !double.IsNaN(v))
+                    SetPercent(v, fromBox: true); // limited to 1-200%; the box is put right when it loses the focus
             };
             scaleBox.LostFocus += (s, e) => SyncBox();
             var pctLabel = new TextBlock { Text = " %", VerticalAlignment = VerticalAlignment.Center };
@@ -327,6 +328,7 @@ namespace RulZImageGrid
         async void Save()
         {
             if (busy || checking) return;
+            SyncBox(); // Enter saves with the focus still in the box: show the scale that is used
             // Say up front which images are gone, rather than failing partway through a long save. Checked off the UI
             // thread: on a slow or unavailable network drive each check can take a while.
             var paths = items.Select(i => i.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
