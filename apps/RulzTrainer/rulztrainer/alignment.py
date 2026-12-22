@@ -303,12 +303,15 @@ def token_positions(text: str, offsets: list, triggers: list[str], drop: int = 0
     """Indices (minus `drop` dropped leading tokens) of the tokens whose character span overlaps an occurrence of any
     trigger in `text` (offsets: the tokenizer's (start, end) per token)."""
     spans = []
-    low = text.lower()
+    def lower(s: str) -> str:  # of the same length (one letter can lower to two): the offsets are `text`'s
+        return "".join(c.lower() if len(c.lower()) == 1 else c for c in s)
+
+    low = lower(text)
     for trig in {t.strip() for t in triggers if t and t.strip()}:
-        start = low.find(trig.lower())
+        start = low.find(lower(trig))
         while start >= 0:
             spans.append((start, start + len(trig)))
-            start = low.find(trig.lower(), start + 1)
+            start = low.find(lower(trig), start + 1)
     out = []
     for i, (a, b) in enumerate(offsets):
         if b > a and any(a < e and b > s for s, e in spans) and i >= drop:
