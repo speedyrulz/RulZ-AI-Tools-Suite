@@ -4,6 +4,7 @@
 // pure helpers the phone uses (outline ids, tracked-state reading order, check quotes, voice notes), and the guided
 // writing contract (guided.ts, which imports novel.ts) with its templates (guidedTemplates.ts), the chapter guide's
 // pure logic (guidedPlan.ts) and the scene loop's formats and pure logic (guidedScene.ts, S3).
+// engineUpdate.ts, web.ts, python.ts, rag.ts (which imports tools.ts) and voice.ts are here for the types types.ts imports.
 // All of them are free of node: imports and heavy libraries.
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -16,7 +17,7 @@ if (!existsSync(from)) {
 }
 const to = join(import.meta.dirname, '..', 'src', 'shared')
 mkdirSync(to, { recursive: true })
-for (const file of ['phone.ts', 'adventure.ts', 'novel.ts', 'types.ts', 'remote.ts', 'novelText.ts', 'novelOutline.ts', 'novelState.ts', 'novelChecks.ts', 'novelVoice.ts', 'guided.ts', 'guidedTemplates.ts', 'guidedPlan.ts', 'guidedScene.ts', 'cloud.ts']) {
+for (const file of ['phone.ts', 'adventure.ts', 'novel.ts', 'types.ts', 'engineUpdate.ts', 'web.ts', 'python.ts', 'rag.ts', 'voice.ts', 'tools.ts', 'remote.ts', 'novelText.ts', 'novelOutline.ts', 'novelState.ts', 'novelChecks.ts', 'novelVoice.ts', 'guided.ts', 'guidedTemplates.ts', 'guidedPlan.ts', 'guidedScene.ts', 'cloud.ts']) {
   copyFileSync(join(from, file), join(to, file))
   console.log(`copied ${file}`)
 }

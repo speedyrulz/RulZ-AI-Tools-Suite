@@ -22,6 +22,7 @@ class OldFrame:
     def build(self):
         w = self.w
         w._side_after = ""  # a side panel the new look would open again: the old look has none
+        w._settings_draft = None  # and its edits that were not applied: they go, as with closing the panel
         w.takeCentralWidget()  # the new look's root, or nothing (the grid is set again below)
         w.setCentralWidget(w.grid)
         w.grid.show()

@@ -234,7 +234,7 @@ def test_setup_script_has_the_checked_values():
     assert f"-c 8192 --parallel 2 --host 127.0.0.1 --port {vast.PORT} --reasoning-budget 256 --split-mode layer" in s
     assert "-ngl 999" in s and "$(ev HF_TOKEN)" in s and "--config -" in s
     one = vast.setup_script(M9, 1, 4, 4096, DEFAULT_SETTINGS)
-    assert "--reasoning off>" in one and "split-mode" not in one
+    assert "--reasoning off >server.log" in one and "split-mode" not in one
 
 
 def test_payload_never_carries_the_vast_key_and_rejects_a_bad_token():
