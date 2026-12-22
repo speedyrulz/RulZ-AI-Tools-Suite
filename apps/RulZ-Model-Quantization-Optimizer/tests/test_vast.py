@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -332,6 +333,144 @@ class RunTests(VastBase):
         self.assertEqual(self.destroyed, [77])
         self.assertNotIn("reaper", self.kinds())
 
+    def test_interrupt_raised_out_of_the_create_call_still_finds_the_rental(self):
+        self.job["vast"]["label"] = "mqo-rmm-1"
+        there = []  # the machine exists only once the request went out
+        def create(*args):
+            there.extend([{"id": 78, "label": "mqo-rmm-1"}, {"id": 5, "label": "mqo-rmm-12"}])
+            raise KeyboardInterrupt()
+        api = Api(self.log)
+        api.instances = there
+        with patch.object(vast, "_create_instance", side_effect=create):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_job(api)
+        self.assertEqual(self.destroyed, [78])
+
+    def test_interrupts_right_after_the_create_call_destroy_the_rental(self):
+        for step in ("marker", "reaper"):
+            self.destroyed.clear()
+            if step == "reaper":
+                stop = patch.object(vast, "_start_reaper", side_effect=KeyboardInterrupt())
+            else:
+                real = Path.write_text
+                def write(path, text, *a, **k):
+                    if text == "active":
+                        raise KeyboardInterrupt()
+                    return real(path, text, *a, **k)
+                stop = patch.object(Path, "write_text", write)
+            with stop, self.assertRaises(KeyboardInterrupt):
+                self.run_job(Api(self.log), start_reaper=False)
+            self.assertEqual(self.destroyed, [42], step)
+
+    def test_an_answer_that_cannot_be_read_counts_as_maybe_rented(self):
+        def put():
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+        with self.assertRaisesRegex(RuntimeError, "unclear"):
+            self.run_job(Api(self.log, put=put, instances=[{"id": 80, "label": "LABEL"}]))
+        self.assertEqual(self.destroyed, [80])
+
+    def test_a_label_that_is_in_use_is_refused_before_renting(self):
+        self.job["vast"]["label"] = "mqo-rmm-1"
+        with self.assertRaisesRegex(ValueError, "in use"):
+            self.run_job(Api(self.log, instances=[{"id": 90, "label": "mqo-rmm-1"}]))
+        with patch.object(vast, "_find_by_label", return_value=None), self.assertRaisesRegex(RuntimeError, "nothing was rented"):
+            self.run_job(Api(self.log))
+        self.assertNotIn("PUT", self.kinds())
+        self.assertEqual(self.destroyed, [])
+
+    def test_a_stop_while_the_protection_is_set_up_leaves_no_signal_ignored(self):
+        before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+        real, seen = signal.signal, []
+        def interrupted(signum, handler):
+            seen.append(signum)
+            if len(seen) == 2:
+                raise KeyboardInterrupt()
+            return real(signum, handler)
+        with patch.object(vast.signal, "signal", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                with vast._no_interrupts():
+                    self.fail("the body must not run")
+        self.assertEqual({s: signal.getsignal(s) for s in before}, before)
+
+    def test_a_restarted_backup_keeps_the_deadline_when_the_clock_was_set_back(self):
+        self.job["vast"]["max_hours"] = 0.05
+        wall = [10_000.0]
+        deadlines = []
+        def start(instance, key, marker, deadline, log_path):
+            deadlines.append(deadline - wall[0])
+            wall[0] -= 7200  # set back two hours before the next start
+            return SimpleNamespace(poll=lambda: 1)
+        with patch.object(vast, "_start_reaper", side_effect=start), patch.object(vast.time, "time", side_effect=lambda: wall[0]):
+            self.run_job(Api(self.log, statuses=[{"actual_status": "loading"}]), start_reaper=False)
+        self.assertGreater(len(deadlines), 2)
+        self.assertEqual(deadlines, sorted(deadlines, reverse=True))
+
+    def test_a_rental_that_is_listed_late_after_an_interrupt_is_still_destroyed(self):
+        def put():
+            raise KeyboardInterrupt()
+        looks = []
+        def find(label, key):
+            looks.append(label)
+            return [79] if len(looks) > 8 else []
+        with patch.object(vast, "_find_by_label", side_effect=find):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_job(Api(self.log, put=put))
+        self.assertEqual(self.destroyed, [79])
+
+    def test_stop_signals_are_ignored_while_destroying(self):
+        stops = [getattr(signal, n) for n in ("SIGINT", "SIGBREAK", "SIGTERM") if hasattr(signal, n)]
+        before = [signal.getsignal(s) for s in stops]
+        calls = []
+        def destroy(instance, key, **kwargs):
+            for s in stops:
+                signal.raise_signal(s)  # a second Ctrl+C: must not cut the DELETE short
+            calls.append(instance)
+            return True
+        self.job["vast"]["max_hours"] = 0.01
+        self.run_job(Api(self.log, statuses=[{"actual_status": "loading"}]), destroy=destroy)
+        self.assertEqual(calls, [42])
+        self.assertEqual([signal.getsignal(s) for s in stops], before)
+
+    def test_a_backup_that_ended_is_started_again(self):
+        self.job["vast"]["max_hours"] = 0.05
+        popen = MagicMock()
+        popen.return_value.poll.side_effect = [None, 1] + [None] * 1000
+        with patch.object(vast.subprocess, "Popen", popen):
+            self.run_job(Api(self.log, statuses=[{"actual_status": "loading"}]), start_reaper=False)
+        self.assertEqual(popen.call_count, 2)
+        self.assertEqual(self.destroyed, [42])
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_backup_leaves_the_job_of_the_program_that_started_the_run(self):
+        self.job["vast"]["max_hours"] = 0.01
+        def start(refuse, **env):
+            popen = MagicMock()
+            popen.return_value.poll.return_value = None
+            popen.side_effect = lambda *a, **k: (_ for _ in ()).throw(PermissionError(5, "Access is denied")) if refuse and k["creationflags"] & vast.CREATE_BREAKAWAY_FROM_JOB else popen.return_value
+            with patch.object(vast.subprocess, "Popen", popen), patch.dict(os.environ, env):
+                self.run_job(Api(self.log, statuses=[{"actual_status": "loading"}]), start_reaper=False)
+            return [c.kwargs["creationflags"] for c in popen.call_args_list]
+        hidden = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        self.assertEqual(start(False), [hidden | subprocess.CREATE_BREAKAWAY_FROM_JOB])
+        self.assertEqual(start(True), [hidden | subprocess.CREATE_BREAKAWAY_FROM_JOB, hidden])
+        self.destroyed.clear()
+        with self.assertRaisesRegex(RuntimeError, "outlive"):
+            start(True, MQO_REAPER_MUST_OUTLIVE="1")
+        self.assertEqual(self.destroyed, [42])
+
+    def test_the_job_can_set_the_label(self):
+        self.job["vast"].update(max_hours=0.01, label="mqo-rmm-q-abc123-0f0f0f0f")
+        api = Api(self.log, statuses=[{"actual_status": "loading"}])
+        self.run_job(api)
+        self.assertEqual(api.payload["label"], "mqo-rmm-q-abc123-0f0f0f0f")
+
+    def test_a_bad_label_fails_before_renting(self):
+        for bad in ("", "rmm-1", "mqo-", "mqo-a b", "mqo-" + "x" * 81, 7, "mqo-a\n"):
+            self.job["vast"]["label"] = bad
+            with self.assertRaisesRegex(ValueError, "vast.label"):
+                self.run_job(Api(self.log))
+        self.assertEqual(self.log, [])
+
     def test_interrupt_inside_destroy_is_retried_then_reraised(self):
         calls = []
         def destroy(instance, key, **kwargs):
@@ -353,6 +492,7 @@ class RunTests(VastBase):
         self.job["vast"]["max_hours"] = 0.01
         api = Api(self.log, statuses=[{"actual_status": "loading"}])
         popen = MagicMock()
+        popen.return_value.poll.return_value = None  # it runs
         for p in (patch.object(vast.subprocess, "Popen", popen),):
             p.start()
             self.addCleanup(p.stop)
@@ -680,7 +820,17 @@ class PayloadTests(VastBase):
             command = call.args[0]
             self.assertIn("StrictHostKeyChecking=accept-new", command)
             self.assertIn('UserKnownHostsFile="/tmp/k h"', command)
+            self.assertNotIn("-i", command)
         self.assertEqual(run.call_args_list[1].kwargs["timeout"], 5)
+
+    def test_ssh_key_file(self):
+        with patch.object(vast.subprocess, "run") as run, patch.dict(os.environ, {"MQO_SSH_KEY": "C:/My Data/id key"}):
+            vast._ssh("h", 22, "true")
+            vast._scp("h", 22, "a", "b")
+        for call in run.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[command.index("-i") + 1], "C:/My Data/id key")
+            self.assertIn("IdentitiesOnly=yes", command)
 
 
 class CompareBase(VastBase):
@@ -1201,6 +1351,26 @@ class ReaperTests(unittest.TestCase):
             child.kill()
             child.wait()
         self.assertFalse(reaper.pid_alive(child.pid))
+
+    def test_runner_watch_follows_one_process(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            alive = reaper.runner_watch(child.pid)
+            self.assertTrue(alive(child.pid))
+        finally:
+            child.kill()
+            child.wait()
+        self.assertFalse(alive(child.pid))
+        self.assertFalse(reaper.runner_watch(child.pid)(child.pid))  # gone before the watch began
+
+    def test_a_clock_set_back_does_not_move_the_deadline(self):
+        ticks = [0.0]
+        destroyed = []
+        code = reaper.watch("42", "k", 1, self.marker, 1100.0, clock=lambda: 1000.0 - ticks[0], mono=lambda: ticks[0],
+                            sleep=lambda s: ticks.__setitem__(0, ticks[0] + s), alive=lambda pid: True,
+                            destroy=lambda i, k: destroyed.append(i) or True, log=lambda m: None)
+        self.assertEqual((code, destroyed), (0, ["42"]))
+        self.assertAlmostEqual(ticks[0], 100, delta=6)
 
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_pid_that_cannot_be_queried_counts_as_alive(self):

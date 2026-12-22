@@ -3,6 +3,13 @@
 Safety layers against a runaway rental: a detached local reaper (mqo.remote.reaper) that
 outlives this process, a guest-side watchdog started by bootstrap.sh, and this function's
 own destroy-first cleanup.
+
+Environment for a program that starts this one:
+
+* ``MQO_SSH_KEY``: the private key file ssh and scp use, and no other key (default: ssh's own choice).
+* ``MQO_REAPER_MUST_OUTLIVE=1``: destroy the rental and fail when Windows does not let the reaper leave the job object
+  this process runs in. Without it such a reaper is started all the same, with a warning: it may end together with
+  the program that started this one.
 """
 import base64
 import contextlib
@@ -29,11 +36,14 @@ from mqo.config import secret_sources
 from mqo.remote import reaper
 
 BASE = reaper.BASE
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 IMAGE = "pytorch/pytorch:2.9.1-cuda13.0-cudnn9-devel"
 REMOTE = "/root/mqo-work"
 ONSTART_LIMIT = 4000  # vast.ai limits onstart to 4048 characters
 PACKS_TOTAL_LIMIT = 800 * 1024 * 1024
 GRACE_S = 300
+LABEL = re.compile(r"mqo-[A-Za-z0-9._-]{1,80}")
+FIND_TRIES = 20  # after an interrupted rental request: about a minute of looking for the instance
 # Planning estimate for compare jobs (the step time is MiniMax H3 bf16 on an RTX PRO 6000, 832x480, 124 frames).
 COMPARE_SETUP_H = 0.6
 COMPARE_STEP_S = 3.0
@@ -212,8 +222,10 @@ def _sensitivity_hours(job) -> float:
 
 
 def _ssh_opts(known_hosts):
-    return ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"%s\"" % (known_hosts or os.devnull)]  # quoted: ssh splits the value on spaces
+    key = os.environ.get("MQO_SSH_KEY")
+    return ((["-i", key, "-o", "IdentitiesOnly=yes"] if key else [])
+            + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
+               "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=\"%s\"" % (known_hosts or os.devnull)])  # quoted: ssh splits the value on spaces
 
 
 # The instance writes UTF-8 (progress bars included). Windows would decode it as cp1252, fail on some characters and
@@ -234,6 +246,13 @@ def _scp(host, port, source, target, *, recursive=False, check=True, timeout=360
 
 
 def _label(job, run_id):
+    """The instance's label. ``vast.label`` in the job sets it exactly: a program that must find its rental again, also
+    after a crash, picks a label nobody else uses before it starts the run (one label per run, never used twice)."""
+    fixed = (job.get("vast") or {}).get("label")
+    if fixed is not None:
+        if not isinstance(fixed, str) or not LABEL.fullmatch(fixed):
+            raise ValueError("vast.label must be mqo- and 1 to 80 letters, digits, dots, dashes or underscores")
+        return fixed
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(job.get("name") or "job")).strip("-")[:40] or "job"
     return f"mqo-{name}-{run_id}"
 
@@ -470,9 +489,8 @@ def _create_instance(offer, payload, label, key):
     except VastError as exc:
         if exc.status is not None and 400 <= exc.status < 500:
             raise RuntimeError("Vast refused the rental request") from None
-    except BaseException:  # Ctrl+C or Stop while the request was out: the rental may exist with no id known yet
-        _destroy_interrupted_create(label, key)
-        raise
+    except Exception:  # an answer that could not be read: the rental may exist
+        pass
     else:
         if isinstance(data, dict) and data.get("success") is False:
             raise RuntimeError("Vast refused the rental request")
@@ -497,7 +515,7 @@ def _destroy_interrupted_create(label, key):
     """After an interrupted rental request: find the instance by its label and destroy it. Later interrupts are held
     back until this is done, as in _destroy."""
     print(f"Interrupted while renting; looking for instance labelled {label} to destroy it", flush=True)
-    for _ in range(5):
+    for _ in range(FIND_TRIES):
         try:
             found = _find_by_label(label, key)
             if found:
@@ -521,18 +539,47 @@ def _start_reaper(instance, key, marker, deadline, log_path):
                "--marker", str(marker), "--deadline", repr(float(deadline))]
     kwargs = dict(stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, env=env, cwd=str(root), close_fds=True,
                   start_new_session=True)
-    if os.name == "nt":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     with open(log_path, "ab") as log:
-        return subprocess.Popen(command, stdout=log, **kwargs)
+        if os.name != "nt":
+            return subprocess.Popen(command, stdout=log, **kwargs)
+        # A hidden console of its own (CREATE_NO_WINDOW, not DETACHED_PROCESS: a venv's python.exe is a launcher, and the
+        # interpreter it starts would then open a visible window), and outside the job object of whoever started this
+        # run: a job that ends its programs when it closes would take the reaper along.
+        hidden = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        try:
+            return subprocess.Popen(command, stdout=log, creationflags=hidden | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
+        except PermissionError:  # the job does not allow it
+            if os.environ.get("MQO_REAPER_MUST_OUTLIVE") == "1":
+                raise RuntimeError("Windows does not let the backup that destroys the rental outlive this program") from None
+            print("Warning: the backup that destroys the rental may end together with the program that started this run", flush=True)
+            return subprocess.Popen(command, stdout=log, creationflags=hidden, **kwargs)
+
+
+@contextlib.contextmanager
+def _no_interrupts():
+    """Ctrl+C, Ctrl+Break and SIGTERM do nothing inside: the DELETE and its confirmation must not be cut short."""
+    saved = {}
+    try:  # from the first change on: a signal while the others are still being set must not leave one ignored
+        for name in ("SIGINT", "SIGBREAK", "SIGTERM", "SIGHUP"):
+            if hasattr(signal, name):
+                with contextlib.suppress(ValueError, OSError):  # not the main thread
+                    signum = getattr(signal, name)
+                    saved[signum] = signal.getsignal(signum)
+                    signal.signal(signum, signal.SIG_IGN)
+        yield
+    finally:
+        for signum, old in saved.items():
+            with contextlib.suppress(Exception):
+                signal.signal(signum, old)
 
 
 def _destroy(instance, key, marker):
     """Destroy with retries; shields the DELETE from Ctrl+C. Raises if it could not be confirmed."""
     pending, ok = None, False
-    for _ in range(2):
+    for _ in range(5):
         try:
-            ok = reaper.destroy_with_retry(instance, key)
+            with _no_interrupts():
+                ok = reaper.destroy_with_retry(instance, key)
             break
         except BaseException as exc:  # includes KeyboardInterrupt and SystemExit
             pending = pending or exc
@@ -586,6 +633,8 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     if not math.isfinite(max_cost) or not math.isfinite(max_hours) or max_cost <= 0 or max_hours <= 0:
         raise ValueError("Positive finite max_total_usd and max_hours are required")
     remote_job, workflow, uploads = _plan_inputs(job_path, job)
+    run_id = uuid.uuid4().hex[:8]
+    label = _label(job, run_id)  # a bad vast.label fails here, before anything is rented
     sent = _rental_tokens(secrets, held) if _send_tokens(job) else {"HF_TOKEN": "", "CIVITAI_TOKEN": ""}
     if (job.get("build") or {}).get("upload") and _held_note("HF_TOKEN", sent, secrets):
         raise ValueError("build.upload needs HF_TOKEN on the rental" + _held_note("HF_TOKEN", sent, secrets))
@@ -600,8 +649,13 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     if rate * estimate > max_cost:
         raise ValueError("Estimated cost exceeds max_total_usd")
     _check_bucket(remote_job)
-    run_id = uuid.uuid4().hex[:8]
-    label = _label(job, run_id)
+    if v.get("label") is not None:
+        # The cleanup finds and destroys by label, so a label that is in use already could cost another run its machine.
+        taken = _find_by_label(label, key)
+        if taken is None:
+            raise RuntimeError("vast.ai did not say whether the label is free, so nothing was rented; try again")
+        if taken:
+            raise ValueError(f"vast.label {label} is in use by instance(s) {taken}; every run needs its own label")
     limit_s = min(max_hours, max_cost / rate) * 3600
     tokens = _send_tokens(job)  # false: the instance gets empty tokens (public models only)
     payload = {"image": v.get("image") or IMAGE, "disk": float(v.get("disk_gb", 150)), "runtype": "ssh", "label": label,
@@ -755,12 +809,36 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
             ok = fetch("models", model_dir) and ok
         return ok
 
+    backup, backed_up = None, False
+    latest = time.monotonic() + limit_s + GRACE_S
+
+    def keep_backup():
+        """Start the reaper, and start it again when it ended although the rental still runs (it was closed, say)."""
+        nonlocal backup, backed_up
+        if backed_up and (backup is None or backup.poll() is None):
+            return
+        if backed_up:
+            print("The backup that destroys the rental had ended; starting it again", flush=True)
+        # The reaper takes a clock time: worked out again for each start, so a changed clock does not move the moment.
+        deadline = time.time() + max(0.0, latest - time.monotonic())
+        backup = _start_reaper(instance, key, marker, deadline, out_dir / f".mqo-{run_id}.reaper.log")
+        backed_up = True
+
     with _signal_guard():
         try:
-            instance = _create_instance(offer, payload, label, key)
-            print(f"Vast instance {instance} created ({label})")
+            try:
+                instance = _create_instance(offer, payload, label, key)
+            except (KeyboardInterrupt, SystemExit):
+                # Stopped while the request was out, or before its answer was kept: the rental may exist with no id known.
+                for _ in range(5):
+                    with contextlib.suppress(KeyboardInterrupt, SystemExit):  # one more stop before they are ignored
+                        with _no_interrupts():
+                            _destroy_interrupted_create(label, key)
+                        break
+                raise
+            print(f"Vast instance {instance} created ({label})", flush=True)
             marker.write_text("active", encoding="utf-8")
-            _start_reaper(instance, key, marker, time.time() + limit_s + GRACE_S, out_dir / f".mqo-{run_id}.reaper.log")
+            keep_backup()
             failures = 0
             rate_known = False
             while True:
@@ -777,6 +855,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                     time.sleep(min(10, max(remaining(), 0)))
                     continue
                 failures = 0
+                keep_backup()
                 info = data.get("instances", data.get("instance", data)) if isinstance(data, dict) else {}
                 if isinstance(info, list):
                     info = info[0] if info else {}
@@ -839,6 +918,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                     while True:
                         if remaining() <= 0:
                             raise _CapReached()
+                        keep_backup()
                         try:
                             result = remote(f"cat {REMOTE}/status 2>/dev/null; tail -n 20 {REMOTE}/progress.log 2>/dev/null", check=False)
                         except RuntimeError:
