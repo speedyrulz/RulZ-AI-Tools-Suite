@@ -157,7 +157,9 @@ describe('the record of a rental', () => {
     ['it vanished after the offer', (r) => (r.p.out(OFFER), r.p.close(1)), false],
     ['asked, and the engine only says that it was refused', (r) => (asks(r.p), r.p.err('mqo: error: Vast refused the rental request\n'), r.p.close(2)), false],
     ['asked, then stopped', (r) => (asks(r.p), r.p.close(130)), false],
-    ['refused, the mark after an unfinished line', (r) => (r.p.out(OFFER), r.p.err('loading 40%RULZ_RENT_ASKED\nretry RULZ_RENT_REFUSED\n'), r.p.close(2)), true],
+    ['refused, the request mark after an unfinished line', (r) => (r.p.out(OFFER), r.p.err('loading 40%RULZ_RENT_ASKED\nRULZ_RENT_REFUSED\n'), r.p.close(2)), true],
+    // It closes the record, so other text in front of it makes it no mark (it could be anybody's words).
+    ['refused, but behind other text', (r) => (asks(r.p), r.p.err('retry RULZ_RENT_REFUSED\n'), r.p.close(2)), false],
     ['asked, the mark after an unfinished line', (r) => (r.p.err('loading 40%RULZ_RENT_ASKED\n'), r.p.close(130)), false],
     ['an answer without a request before it is none', (r) => (r.p.err('RULZ_RENT_REFUSED\nRULZ_RENT_ID 5\n'), r.p.close(1)), false],
     ['marks on stdout do not count', (r) => (asks(r.p), r.p.out('RULZ_RENT_REFUSED\n'), r.p.close(2)), false],

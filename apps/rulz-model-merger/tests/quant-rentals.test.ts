@@ -261,6 +261,28 @@ describe('the ledger files', () => {
     expect(await l.saveAgain()).toEqual([])
   })
 
+  it('saveAgain does not call a record saved when a change made meanwhile could not be written', async () => {
+    let mode: 'ok' | 'fail' | 'change' = 'ok'
+    let later: Promise<unknown> = Promise.resolve()
+    const l: RentalLedger = new RentalLedger(folder(), async () => {
+      if (mode === 'fail') throw new Error('disk full')
+      if (mode === 'change') {
+        // While the retry is being written, the record changes again and that write fails.
+        mode = 'fail'
+        later = l.update('q-1', { addInstances: [77] }).catch(() => undefined)
+      }
+    })
+    await l.create(entry())
+    mode = 'fail'
+    await expect(l.update('q-1', { addInstances: [9] })).rejects.toThrow('disk full')
+    mode = 'change'
+    expect(await l.saveAgain()).toEqual([])
+    await later
+    mode = 'ok'
+    expect(await l.saveAgain()).toEqual(['q-1'])
+    expect(l.get('q-1')!.instances).toEqual([555, 9, 77])
+  })
+
   it('checks every field that decides something', () => {
     for (const bad of [{ label: 'other-1' }, { state: 'closed' }, { instances: ['5'] }, { instances: null }, { version: 2 }]) {
       expect(() => parseEntry(JSON.stringify({ ...entry(), ...bad }), 'q-1'), JSON.stringify(bad)).toThrow()

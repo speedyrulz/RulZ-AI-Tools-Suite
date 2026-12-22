@@ -212,7 +212,8 @@ export class RentalLedger {
   async saveAgain(): Promise<string[]> {
     const done: string[] = []
     for (const id of [...this.unsaved]) {
-      if (await this.update(id, {}).then(() => true, () => false)) done.push(id)
+      // Still unsaved: another change came meanwhile and could not be written.
+      if ((await this.update(id, {}).then(() => true, () => false)) && !this.unsaved.has(id)) done.push(id)
     }
     return done
   }

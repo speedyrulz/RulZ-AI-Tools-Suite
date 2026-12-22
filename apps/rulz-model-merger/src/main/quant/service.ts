@@ -3942,7 +3942,9 @@ export class QuantService extends EventEmitter {
     let numbered = false
     const handle = (raw: string, stream: 'out' | 'err'): void => {
       const mark = stream === 'err' ? RENT_MARK.exec(raw) : null
-      if (mark) {
+      // "Refused" closes the record, so it must be a line of its own, as the launcher writes it: behind other text it could
+      // be anybody's. Missing it is safe (the rental then stays "not known").
+      if (mark && !(mark[2] === 'REFUSED' && mark[1] !== '')) {
         if (mark[1].trim()) handle(mark[1], stream)
         // For this service only: never logged. The number is kept at once, before the engine's own line about it. An
         // answer counts only after the request.

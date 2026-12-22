@@ -536,6 +536,15 @@ class RentalStopTest(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stderr.splitlines()),
                                  (0, ["loading 40%", "RULZ_RENT_ASKED", "loading 40%", answer]))
 
+    def test_a_stderr_that_breaks_after_the_request_keeps_the_number_for_the_engine(self):
+        create = '            print("called", file=__import__("sys").stderr, flush=True)\n'
+        breaks = ('            def broken(text):\n                raise RuntimeError("reentrant call")\n'
+                  '            __import__("sys").stderr.write = broken\n')
+        self.assertEqual(self.MARKS.count(create), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_code(self.MARKS.replace(create, breaks).replace("{case!r}", repr("id")), tmp)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "returned 5001"), r.stderr)
+
     def test_the_refusal_is_the_engines_own(self):
         """The text stands for "nothing was rented": only _create_instance raises it, before it looks for a machine."""
         import inspect

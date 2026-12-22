@@ -319,11 +319,11 @@ class RentalStop:
                 instance = create(*args, **kwargs)
             except RuntimeError as exc:
                 if str(exc) == REFUSED:
-                    with contextlib.suppress(OSError, ValueError):
+                    with contextlib.suppress(Exception):
                         _mark(RENT_REFUSED)
                 raise
-            # The machine exists: a stderr that is gone must not keep its number from the engine.
-            with contextlib.suppress(OSError, ValueError):
+            # The machine exists: whatever is wrong with stderr must not keep its number from the engine.
+            with contextlib.suppress(Exception):
                 _mark(f"{RENT_ID} {instance}")
             return instance
 
