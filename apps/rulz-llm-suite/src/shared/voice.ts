@@ -93,6 +93,8 @@ export function cleanTranscript(text: string): string {
     .trim()
 }
 
+const EMPHASIS = /[*~]{1,3}(?=\S)([^*~\n]*[^*~\s])[*~]{1,3}|(?<![\p{L}\p{N}_])_{1,3}(?=[^\s_])([^_\n]*[^_\s])_{1,3}(?![\p{L}\p{N}_])/gu
+
 /** The words to read aloud: no thinking, code, links, tables or Markdown marks. */
 export function speakableText(markdown: string): string {
   return markdown
@@ -106,14 +108,17 @@ export function speakableText(markdown: string): string {
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*>\s?/gm, '')
-    .replace(/[*_~]{1,3}([^*_~\n]+)[*_~]{1,3}/g, '$1')
+    // Marks that touch the text inside them, twice for nested ones: not "2 * 3 * 4", not my_var_name.
+    .replace(EMPHASIS, '$1$2')
+    .replace(EMPHASIS, '$1$2')
     .replace(/\s+/g, ' ')
     .trim()
 }
 
 /** Splits text into parts of at most `max` characters at sentence ends (OuteTTS handles short parts best). */
 export function speechParts(text: string, max = 280): string[] {
-  const sentences = text.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? []
+  // A sentence ends where white space follows its mark, so 3.14 and example.com stay whole.
+  const sentences = (text.match(/[\s\S]+?(?:[.!?…]+["')\]]*(?=\s|$)|$)/g) ?? []).filter((s) => /[^\s.!?…"')\]]/.test(s))
   const parts: string[] = []
   let cur = ''
   for (const s0 of sentences) {

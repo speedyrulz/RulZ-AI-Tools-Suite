@@ -3,6 +3,7 @@
 // after a few idle minutes.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { basename } from 'node:path'
+import { cutAt } from '@shared/tools'
 import { engineEnv, freePort, killTree } from '../engine/process'
 
 export const EMBED_BATCH = 16
@@ -37,6 +38,10 @@ export function normalize(v: number[]): Float32Array {
 export function embedServerArgs(model: string, port: number, gpuLayers: number): string[] {
   return ['-m', model, '--embedding', '--host', '127.0.0.1', '--port', String(port), '--n-gpu-layers', String(gpuLayers), '-c', '8192', '-b', '8192', '-ub', '8192', '--parallel', '1']
 }
+
+/** llama-server's refusal of a text longer than the model's context (512 tokens for many embedding models). */
+const TOO_LONG = /exceed_context_size|context size|too large to process/i
+class TooLongError extends Error {}
 
 export class ServerEmbedder implements Embedder {
   private proc: ChildProcess | null = null
@@ -114,22 +119,44 @@ export class ServerEmbedder implements Embedder {
     try {
       const base = await this.start(model)
       const f = this.deps.fetch ?? fetch
-      const out: Float32Array[] = []
-      for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+      const request = async (batch: string[]): Promise<Float32Array[]> => {
         signal?.throwIfAborted()
-        const batch = texts.slice(i, i + EMBED_BATCH)
         const res = await f(`${base}/v1/embeddings`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ input: batch, encoding_format: 'float' }),
           signal
         })
-        if (!res.ok) throw new Error(`The embedding server answered ${res.status}: ${(await res.text()).slice(0, 300)}`)
+        if (!res.ok) {
+          const body = await res.text()
+          throw new (TOO_LONG.test(body) ? TooLongError : Error)(`The embedding server answered ${res.status}: ${body.slice(0, 300)}`)
+        }
         const j = (await res.json()) as { data?: { index?: number; embedding?: number[] }[] }
         const data = [...(j.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
         if (data.length !== batch.length || data.some((d) => !Array.isArray(d.embedding))) throw new Error('The embedding server gave an unexpected answer. Is the chosen model an embedding model?')
-        for (const d of data) out.push(normalize(d.embedding!))
+        return data.map((d) => normalize(d.embedding!))
       }
+      // A batch with a text that is too long goes one text at a time, and that text in halves whose vectors are averaged.
+      const embedAll = async (batch: string[]): Promise<Float32Array[]> => {
+        try {
+          return await request(batch)
+        } catch (e) {
+          if (!(e instanceof TooLongError)) throw e
+          if (batch.length > 1) {
+            const each: Float32Array[] = []
+            for (const t of batch) each.push(...(await embedAll([t])))
+            return each
+          }
+          const [text] = batch
+          if (text.length < 40) throw e
+          const mid = cutAt(text, text.length >> 1)
+          const [a] = await embedAll([text.slice(0, mid)])
+          const [b] = await embedAll([text.slice(mid)])
+          return [normalize(Array.from(a, (x, i) => x + b[i]))]
+        }
+      }
+      const out: Float32Array[] = []
+      for (let i = 0; i < texts.length; i += EMBED_BATCH) out.push(...(await embedAll(texts.slice(i, i + EMBED_BATCH))))
       return out
     } finally {
       this.busy--

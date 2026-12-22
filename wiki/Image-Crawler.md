@@ -46,6 +46,7 @@ your own graphics card and keeps only the ones that match. Nothing is uploaded a
 
 | Version | What changed |
 | --- | --- |
+| 1.17.1 | **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the port that is not a web server no longer stops the tray icon with an error. |
 | 1.17.0 | **A workflow step without the window.** The workflows of the coming RulZ AI Studio can run a search in the background: on a website or in a folder, keeping only pictures that match your words (or all of them), up to the number you ask for. After a Stop, or when the PC was off, it carries on where it was and judges no picture twice. Picture types the next steps cannot read (GIF, AVIF, HEIC) are left out with a reason. It does not touch your searches, queue or history. Nothing changes in the app itself, and there is nothing new to use until the workflow screens come. |
 | 1.16.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to Image Preparer says so, and the Preparer adds the pictures without coming in front of your work. |
 | 1.16.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |

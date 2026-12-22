@@ -3,7 +3,7 @@
 import type {
   ConflictChoice, Drive, Entry, FileManagerApi, GitPullResult, OperationProgress, OperationResult, PasteCheck, Place, Problem, Result, SearchBatch, Settings
 } from '@shared/types'
-import { DEFAULT_SETTINGS } from '@shared/types'
+import { DEFAULT_SETTINGS, viewOf, type ViewMode } from '@shared/types'
 import { actionForKey, actionById, isEnabled, oneFolder, type ActionContext, type Commands, type KeyLike } from './actions'
 import { baseName, dirName, samePath } from './breadcrumbs'
 import { displayName, formatCount, splitName } from './format'
@@ -205,7 +205,7 @@ export class FileManagerStore {
       pinned: pinned ? true : there ? null : false,
       canPull: pull !== null && s.git?.folder === pull && s.git.repo && !s.pulling.includes(pull),
       selection, folder: s.folder, searching: s.search !== null, canBack: H.canBack(s.history),
-      canForward: H.canForward(s.history), canUp: s.parent !== null, view: s.settings.view, sortKey: s.settings.sortKey,
+      canForward: H.canForward(s.history), canUp: s.parent !== null, view: viewOf(s.settings, s.folder), sortKey: s.settings.sortKey,
       sortDescending: s.settings.sortDescending, commands: this.commands
     }
   }
@@ -216,14 +216,19 @@ export class FileManagerStore {
   async boot(): Promise<void> {
     // before the settings are asked for: another window may pin something meanwhile
     let pins: readonly string[] | null = null
+    let views: Settings['folderViews'] | null = null
     this.unsubscribers.push(
+      this.api.onFolderViews((folderViews) => {
+        views = folderViews
+        this.set({ settings: { ...this.state.settings, folderViews } })
+      }),
       this.api.onPins((pinned) => {
         pins = pinned
         this.set({ settings: { ...this.state.settings, pinned } })
       })
     )
     const [settings, start, places] = await Promise.all([this.api.getSettings(), this.api.startFolder(), this.api.places()])
-    this.set({ settings: { ...settings, pinned: pins ?? settings.pinned }, places, ready: true })
+    this.set({ settings: { ...settings, pinned: pins ?? settings.pinned, folderViews: views ?? settings.folderViews }, places, ready: true })
     void this.refreshDrives() // a network drive that does not answer must not hold up the window
     this.unsubscribers.push(
       this.api.onFolderChanged((p) => this.folderChanged(p)),
@@ -290,10 +295,23 @@ export class FileManagerStore {
     this.set({ focusRequest: { target, nonce: this.state.focusRequest.nonce + 1 } })
   }
 
+  /** The view of the open folder, remembered for it alone. */
+  async setView(view: ViewMode): Promise<void> {
+    const { folder, settings } = this.state
+    if (folder === null) return
+    this.set({ settings: { ...settings, folderViews: { ...settings.folderViews, [folder.toLowerCase()]: view } } })
+    const r = await this.api.setFolderView(folder, view)
+    if (!r.ok) this.toast(r.error, 'error')
+  }
+
+  private settingsTurn = 0
+
   async setSettings(change: Partial<Settings>): Promise<void> {
     this.set({ settings: { ...this.state.settings, ...change } })
+    const turn = ++this.settingsTurn
     const saved = await this.api.setSettings(change)
-    this.set({ settings: { ...saved, pinned: this.state.settings.pinned } }) // the pins have their own message
+    if (turn !== this.settingsTurn) return // changed again meanwhile (a slider being dragged): this answer is old
+    this.set({ settings: { ...saved, pinned: this.state.settings.pinned, folderViews: this.state.settings.folderViews } }) // these two have their own messages
   }
 
   // ---------- going to folders ----------
@@ -426,6 +444,18 @@ export class FileManagerStore {
     this.set({ sel: S.click(this.state.sel, this.state.keys, path, mods), menu: null })
   }
 
+  /** A drag starts on this item: the selection goes along when the item is part of it, else the item alone. */
+  async dragOut(path: string): Promise<void> {
+    const { sel, keys } = this.state
+    const others = sel.selected.has(path) ? keys.filter((k) => k !== path && sel.selected.has(k)) : []
+    const r = await this.api.dragOut([path, ...others])
+    if (!r.ok) this.toast(r.error, 'error')
+  }
+
+  dragCancel(): void {
+    void this.api.dragCancel()
+  }
+
   clearSelection(): void {
     if (this.state.sel.selected.size > 0 || this.state.sel.focus !== null) this.set({ sel: S.emptySelection })
   }
@@ -544,7 +574,7 @@ export class FileManagerStore {
       const s = this.state.settings
       void this.setSettings(s.sortKey === key ? { sortDescending: !s.sortDescending } : { sortKey: key, sortDescending: false })
     },
-    setView: (view) => void this.setSettings({ view })
+    setView: (view) => void this.setView(view)
   }
 
   async openSelected(): Promise<void> {

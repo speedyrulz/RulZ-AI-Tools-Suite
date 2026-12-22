@@ -11,6 +11,7 @@ import {
   addActItem,
   isActDraftEdited,
   moveItem,
+  newActDraft,
   patchItem,
   planActsRequest,
   PLAN_UPDATE_MESSAGE,
@@ -210,24 +211,27 @@ function ActsProposalCard({ proposal }: { proposal: GuidedActProposal }) {
   )
 }
 
-/** Edit the accepted guide: the same list editor, saved with the guide it started from as its basis. */
-function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide; onClose: () => void }) {
+/**
+ * Edit the accepted guide: the same list editor, saved with the guide it started from as its basis. `guide` null: it was
+ * removed on another screen (or the plan file is damaged) while the sheet was open, and the typed text must not go with it.
+ */
+function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide | null; onClose: () => void }) {
   const story = useGuided((s) => s.story)
   const save = useGuidedPlan((s) => s.saveActGuide)
+  const damaged = useGuidedPlan((s) => s.damaged)
   // `guide` is the guide as it is now; `basis` is the one the edits started from (it moves only when the author chooses).
   const [basis, setBasis] = useState(guide)
-  const [draft, setDraft] = useState<ActDraft>(() => actDraftOfGuide(guide))
+  const [draft, setDraft] = useState<ActDraft>(() => (guide ? actDraftOfGuide(guide) : { split: 'model', list: [] }))
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [conflict, setConflict] = useState(false)
   const built = actGuideOfDraft(draft)
-  const changed = isActDraftEdited(draft, actDraftOfGuide(basis))
+  const changed = basis !== null && isActDraftEdited(draft, actDraftOfGuide(basis))
 
-  const send = async (): Promise<void> => {
-    if ('problem' in built || !changed || conflict) return
+  const submit = async (from: GuidedActGuide | null, next: GuidedActGuide): Promise<void> => {
     setSaving(true)
     setMessage('')
-    const res = await save(basis, built.guide)
+    const res = await save(from, next)
     setSaving(false)
     if (res.ok) onClose()
     else {
@@ -235,13 +239,23 @@ function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide; onClose:
       setConflict(res.conflict === true)
     }
   }
+  const send = async (): Promise<void> => {
+    if ('problem' in built || !changed || conflict || !guide) return
+    await submit(basis, built.guide)
+  }
+  const saveAsNew = async (): Promise<void> => {
+    const fresh = actGuideOfDraft(newActDraft(draft))
+    if (!('problem' in fresh)) await submit(null, fresh.guide)
+  }
   const reload = (): void => {
+    if (!guide) return
     setBasis(guide)
     setDraft(actDraftOfGuide(guide))
     setConflict(false)
     setMessage('')
   }
   const keepMine = (): void => {
+    if (!guide || !basis) return
     setBasis(guide)
     setDraft((d) => rebaseActDraft(d, basis, guide))
     setConflict(false)
@@ -258,7 +272,7 @@ function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide; onClose:
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" disabled={saving || 'problem' in built || !changed || conflict} onClick={() => void send()}>
+          <Button variant="primary" disabled={saving || 'problem' in built || !changed || conflict || !guide} onClick={() => void send()}>
             {saving && <Spinner />} Save
           </Button>
         </>
@@ -270,7 +284,20 @@ function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide; onClose:
           <ActListEditor draft={draft} set={(fn) => setDraft((d) => fn(d))} storyChapters={planDefaults(story).chapters} />
         </fieldset>
         {message && <p className="text-[13.5px] text-danger">{message}</p>}
-        {conflict && (
+        {!guide && !saving && (
+          <div className="space-y-2">
+            <p className="text-[13.5px] text-warn">
+              {damaged ? 'The plan file is damaged. Your text is kept here; it can be saved when the file is fixed on the computer.' : 'The act guide was removed on another screen.'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button disabled={damaged !== null || 'problem' in built} onClick={() => void saveAsNew()}>
+                Save my acts as a new guide
+              </Button>
+              <Button onClick={onClose}>Discard</Button>
+            </div>
+          </div>
+        )}
+        {conflict && guide && (
           <div className="flex flex-wrap gap-2">
             <Button onClick={reload}>Load the latest guide</Button>
             <Button onClick={keepMine}>Use my edits on the latest guide</Button>
@@ -375,7 +402,7 @@ export function ActGuideScreen() {
         onSubmit={async (note) => !!folder && (await start(planActsRequest(folder, note))) !== null}
         onClose={() => setSuggest(false)}
       />
-      {editing && guide && <ActGuideEditSheet guide={guide}onClose={() => setEditing(false)} />}
+      {editing && <ActGuideEditSheet guide={guide} onClose={() => setEditing(false)} />}
       <Sheet
         open={removing}
         onOpenChange={setRemoving}

@@ -116,8 +116,8 @@ public class KeepAlivePlugin extends Plugin {
     /** { allowed, problem }: whether notifications can show at all, and if not, why. */
     @PluginMethod
     public void notificationStatus(PluginCall call) {
-        String problem = notificationProblem(ConnectionService.CHANNEL_WAITING);
-        if (problem == null) problem = notificationProblem(ConnectionService.CHANNEL_FINISHED);
+        // Only the category the app posts in: nothing is sent as "Waiting for you", so turning that one off loses nothing.
+        String problem = notificationProblem(ConnectionService.CHANNEL_FINISHED);
         JSObject result = new JSObject();
         result.put("allowed", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
         result.put("problem", problem);

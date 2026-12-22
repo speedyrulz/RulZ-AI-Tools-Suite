@@ -24,6 +24,8 @@ const MIN_SCRUB_LENGTH = 8
 export class SecretStore implements Secrets {
   /** Every secret value seen, so scrub() can remove it from log lines. */
   private readonly known = new Set<string>()
+  /** The last save; the next one waits for it, since each reads the file and writes it back. */
+  private saving: Promise<void> = Promise.resolve()
 
   constructor(private readonly deps: SecretsDeps) {}
 
@@ -92,7 +94,13 @@ export class SecretStore implements Secrets {
     return this.lookup('hf')
   }
 
-  private async save(kind: Kind, value: string): Promise<void> {
+  private save(kind: Kind, value: string): Promise<void> {
+    const run = this.saving.then(() => this.saveNow(kind, value))
+    this.saving = run.catch(() => undefined)
+    return run
+  }
+
+  private async saveNow(kind: Kind, value: string): Promise<void> {
     const v = value.trim()
     const file: Record<string, string> = {}
     // Keep the other secret's ciphertext as it is on disk.

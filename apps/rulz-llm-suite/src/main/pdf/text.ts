@@ -1,5 +1,6 @@
 // Pure text handling for PDF reading: page ranges, turning pdf.js text items into lines, searching, and the
 // layout of a tool result. Nothing here touches pdf.js or the disk, so it runs in tests as it is.
+import { cutAt } from '@shared/tools'
 
 /** The part of a pdf.js text item the line builder uses. */
 export interface TextItemLike {
@@ -315,7 +316,7 @@ export function attachmentText(info: PdfInfo, pages: PageText[], cap: number = M
     const sep = parts.length ? 2 : 0
     if (included > 0 && used + sep + section.length > cap) break
     if (included === 0 && section.length > cap) {
-      parts.push(section.slice(0, cap))
+      parts.push(section.slice(0, cutAt(section, cap)))
       cutInside = true
       included++
       break

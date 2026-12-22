@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -229,30 +230,49 @@ def cmd_info(p: dict) -> dict:
     }
 
 
+def shown(text: str) -> str:
+    """Text the app can show: a name that is not UTF-8 (an old zip) comes from Linux with broken characters in it, and
+    one of those would stop the app's whole page update."""
+    return text.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
+
+
+def is_utf8(name: str) -> bool:
+    try:
+        name.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def cmd_ls(p: dict) -> dict:
     path = expand(p.get('path') or ('/workspace' if os.path.isdir('/workspace') else '~'))
     if not os.path.isdir(path):
         return {'error': 'No folder %s on the instance.' % path, 'path': path, 'parent': os.path.dirname(path),
                 'exists': False, **disk(path)}
     dirs, files = [], []
+    unreadable = 0  # folders left out: the app could not send such a name back to open it
     try:
         with os.scandir(path) as it:
             for e in it:
                 try:
                     if e.is_dir():
+                        if not is_utf8(e.name):
+                            unreadable += 1
+                            continue
                         dirs.append({'name': e.name, 'mtime': e.stat().st_mtime})
                     elif e.is_file():
                         st = e.stat()
-                        files.append({'name': e.name, 'size': st.st_size, 'mtime': st.st_mtime})
+                        files.append({'name': shown(e.name), 'size': st.st_size, 'mtime': st.st_mtime})
                 except OSError:
                     continue
     except OSError as e:
-        return {'error': str(e), 'path': path, 'parent': os.path.dirname(path), 'exists': True}
+        return {'error': shown(str(e)), 'path': path, 'parent': os.path.dirname(path), 'exists': True}
     hidden = bool(p.get('hidden'))
     dirs = sorted((d for d in dirs if hidden or not d['name'].startswith('.')), key=lambda d: d['name'].lower())
     files = sorted((f for f in files if hidden or not f['name'].startswith('.')), key=lambda f: f['name'].lower())
     return {'path': path, 'parent': os.path.dirname(path) if path != '/' else None, 'exists': True,
-            'dirs': dirs[:3000], 'files': files[:3000], 'more': len(dirs) > 3000 or len(files) > 3000, **disk(path)}
+            'dirs': dirs[:3000], 'files': files[:3000], 'more': len(dirs) > 3000 or len(files) > 3000,
+            'unreadable': unreadable, **disk(path)}
 
 
 def cmd_mkdir(p: dict) -> dict:
@@ -291,7 +311,8 @@ def job_status(job_id: str) -> dict:
         started = st.get('spawned') or 0
         if time.time() - started > 20:  # give a fresh process time to write its first status
             st['state'] = 'stopped'
-            st.setdefault('error', 'The transfer process ended unexpectedly (instance restarted?). Retry resumes it.')
+            if not st.get('error'):  # the runner writes '' from its first status on
+                st['error'] = 'The transfer process ended unexpectedly (instance restarted?). Retry resumes it.'
     return st
 
 
@@ -485,6 +506,11 @@ def _pip(cmd):
 
 # ------------------------------------------------------------------------------------------------ the runner
 
+# huggingface_hub 2.x downloads to "<etag>.<8 random hex>.incomplete" and never goes on with one of those later: after a
+# Cancel or a killed runner it is only lost space. A plain "<etag>.incomplete" (an older one's) is resumed: not matched.
+DEAD_PART = re.compile(r'\.[0-9a-f]{8}\.incomplete$')
+
+
 class Runner:
     def __init__(self, folder: str) -> None:
         self.folder = folder
@@ -511,6 +537,7 @@ class Runner:
             self.replaced = int(replaced) if math.isfinite(replaced) and replaced > 0 else 0
         except (TypeError, ValueError, OverflowError):
             self.replaced = 0
+        self.stale: set = set()  # leftovers of an earlier run in the shared cache: not this run's progress
         self.disk_full = False
         self.finished = False
         self.failed: list = []
@@ -540,12 +567,40 @@ class Runner:
         total = 0
         for root, _dirs, files in (w for d in self.partial_dirs() if os.path.isdir(d) for w in os.walk(d)):
             for name in files:
+                if os.path.join(root, name) in self.stale:
+                    continue
                 if name.endswith('.incomplete') or (self.mode != 'cache' and '.cache' not in root):
                     try:
                         total += os.path.getsize(os.path.join(root, name))
                     except OSError:
                         pass
         return total
+
+    def set_leftovers_aside(self) -> None:
+        """Before the downloads start: temporary files an earlier run left. In this transfer's own staging folder they
+        are deleted (no other process uses it); in the shared cache one may belong to another program, so they are only
+        not counted."""
+        for root, _dirs, files in (w for d in self.partial_dirs() if os.path.isdir(d) for w in os.walk(d)):
+            for name in files:
+                path = os.path.join(root, name)
+                if self.mode == 'cache' and name.endswith('.incomplete'):
+                    self.stale.add(path)
+                elif self.mode != 'cache' and DEAD_PART.search(name):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        self.stale.add(path)
+
+    @staticmethod
+    def drop_open_parts() -> None:
+        """On Cancel: delete the temporary files this process is writing (it has them open, so they are its own)."""
+        for fd in os.listdir('/proc/self/fd'):
+            try:
+                path = os.readlink('/proc/self/fd/' + fd)
+                if DEAD_PART.search(path):
+                    os.remove(path)
+            except OSError:
+                pass
 
     def write(self, **kw) -> None:
         self._write(False, kw)
@@ -743,13 +798,18 @@ class Runner:
     def run(self) -> None:
         def terminated(*_):
             self.stop.set()
-            self.write(state='cancelled', message='Cancelled', finished=time.time())
+            try:
+                self.write(state='cancelled', message='Cancelled', finished=time.time())
+                self.drop_open_parts()
+            except Exception:  # noqa: BLE001  (no /proc, no space for the status: it ends all the same)
+                traceback.print_exc()
             os._exit(0)
         signal.signal(signal.SIGTERM, terminated)
         try:
             hf = self.hub()
             api = hf.HfApi()
             os.makedirs(self.dest, exist_ok=True)
+            self.set_leftovers_aside()
             self.write(state='running', message='Downloading')
             self.reporter_thread = threading.Thread(target=self.reporter, daemon=True)
             self.reporter_thread.start()

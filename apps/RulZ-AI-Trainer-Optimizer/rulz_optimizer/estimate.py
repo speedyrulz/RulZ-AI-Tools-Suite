@@ -109,6 +109,24 @@ def _is_vast(path: Path) -> bool:
     return False
 
 
+def training_sizes(config: dict) -> int | tuple[int, ...] | None:
+    """The sizes a run trains at, as square side lengths: `resolutions` (megapixels) when it lists any, else
+    `resolution`; a dataset with resolutions of its own trains at those (the trainer's training_sides). One size is a
+    plain int."""
+    def sides_of(values) -> set[int]:
+        numbers = [_num(v) for v in values if not isinstance(v, bool)] if isinstance(values, (list, tuple)) else []
+        return {int(round(math.sqrt(v * 1024 * 1024))) for v in numbers if v is not None and math.isfinite(v) and v > 0}
+    own = sides_of(config.get('resolutions'))
+    datasets = config.get('datasets')
+    datasets = datasets if isinstance(datasets, list) and datasets else [{}]
+    sides: set = set()
+    for dataset in datasets:
+        its = sides_of(dataset.get('resolutions')) if isinstance(dataset, dict) else set()
+        sides |= its or own or {_int_or_default(config, 'resolution')}
+    found = tuple(sorted(s for s in sides if s is not None))
+    return found[0] if len(found) == 1 else found or None
+
+
 def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:
     status = _read_json(status_path)
     if status.get('clock_racers'):
@@ -125,7 +143,7 @@ def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:
     run_id = status.get('run_id')
     # arch '' = the trainer picked the family itself (model_arch auto or none): resolved per call from arch_of, by the
     # run_id kept here (the cached part does not depend on the mapping)
-    return RunSpeed(folder, arch, speed, _int_or_default(config, 'resolution'), _int_or_default(config, 'batch_size'),
+    return RunSpeed(folder, arch, speed, training_sizes(config), _int_or_default(config, 'batch_size'),
                     False, str(run_id) if isinstance(run_id, (str, int)) and not isinstance(run_id, bool)
                     and str(run_id).strip() else None)
 
@@ -194,7 +212,7 @@ def _dollars(value: float) -> str:
     return f'${value:.2f}'
 
 
-def estimate(arch: str, steps: int, resolution: int | None, batch_size: int | None, target: str,
+def estimate(arch: str, steps: int, resolution: int | tuple[int, ...] | None, batch_size: int | None, target: str,
              speeds: list[RunSpeed], instances: list[dict] | None = None, model_name: str | None = None) -> Estimate:
     """The training time (and, on vast.ai, the cost range) of a run from the earlier runs of the same model."""
     vast_target = target == 'vast'

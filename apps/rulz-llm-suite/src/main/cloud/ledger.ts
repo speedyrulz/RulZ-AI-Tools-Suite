@@ -167,7 +167,8 @@ export class CloudLedger {
     const at = this.deps.now()
     const day = localDay(at)
     const limit = this.deps.limitMicro()
-    if (limit !== null) {
+    // A request that costs nothing (a free model) is never held back by the limit.
+    if (limit !== null && amount > 0) {
       const spent = this.days.get(day)?.spent ?? 0
       if (spent + amount > limit) {
         return {

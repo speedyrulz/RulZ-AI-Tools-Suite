@@ -102,7 +102,8 @@ export function CheckList() {
                     // The paragraph that holds the quote is marked in the text; a quote that is not found says so.
                     setPicking(true)
                     setSelection(found)
-                    if (found) document.getElementById(`para-${found.first}`)?.scrollIntoView({ block: 'center' })
+                    // After the render: the paragraphs can only be found (and have their final height) once picking is on.
+                    if (found) requestAnimationFrame(() => document.getElementById(`para-${found.first}`)?.scrollIntoView({ block: 'center' }))
                   }}
                   disabled={text === undefined}
                 >
@@ -121,7 +122,7 @@ export function CheckList() {
                       // The quote's paragraphs are selected; a quote not found leaves the author to pick them.
                       setPicking(true)
                       setSelection(found)
-                      if (!drafts[draftKey(folder, sceneId, 'fixNote', index)]) setDraft('fixNote', index, fixNote(f), { label: 'Your note for a fix' })
+                      if (!drafts[draftKey(folder, sceneId, 'fixNote', index)]) setDraft('fixNote', index, fixNote(f), { label: 'Your note for a fix', suggested: true })
                     }}
                   >
                     Fix

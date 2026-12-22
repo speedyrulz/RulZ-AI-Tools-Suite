@@ -237,6 +237,8 @@ function docxText(xml: string, out: Lines): void {
   /** Inside mc:Fallback, which repeats a text box for programs that cannot draw it. */
   let fallback = 0
   let inText = 0
+  /** Inside w:tabs, where w:tab defines a tab stop instead of typing a tab. */
+  let tabStops = 0
   const paras: string[] = []
   const rows: string[][] = []
   const cells: string[][] = []
@@ -248,7 +250,8 @@ function docxText(xml: string, out: Lines): void {
       if (fallback) return
       if (name === 'p') paras.push('')
       else if (name === 't') inText++
-      else if (name === 'tab' && paras.length) paras[paras.length - 1] += '\t'
+      else if (name === 'tabs') tabStops++
+      else if (name === 'tab' && !tabStops && paras.length) paras[paras.length - 1] += '\t'
       else if ((name === 'br' || name === 'cr') && paras.length) paras[paras.length - 1] += '\n'
       else if (name === 'tr') rows.push([])
       else if (name === 'tc') cells.push([])
@@ -262,6 +265,7 @@ function docxText(xml: string, out: Lines): void {
       }
       if (fallback) return
       if (name === 't') inText = Math.max(0, inText - 1)
+      else if (name === 'tabs') tabStops = Math.max(0, tabStops - 1)
       else if (name === 'p') {
         const text = paras.pop() ?? ''
         if (cells.length) cells[cells.length - 1].push(text)

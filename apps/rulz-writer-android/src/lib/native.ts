@@ -85,6 +85,23 @@ export async function openInBrowser(url: string): Promise<void> {
   else window.open(url, '_blank', 'noopener')
 }
 
+// Lasts for one start of the app: a reload of the page keeps it, a new start of the app does not.
+const LAUNCH_URL_HANDLED = 'launchUrlHandled'
+const launchUrlHandled = (): boolean => {
+  try {
+    return sessionStorage.getItem(LAUNCH_URL_HANDLED) !== null
+  } catch {
+    return false
+  }
+}
+const setLaunchUrlHandled = (): void => {
+  try {
+    sessionStorage.setItem(LAUNCH_URL_HANDLED, '1')
+  } catch {
+    // Then a reload opens the link again.
+  }
+}
+
 /** Calls `fn` with each link the phone opens the app with: pairing links (QR code) and tapped notifications. */
 export function onPairingLink(fn: (url: string) => void): void {
   if (!isNative) {
@@ -92,7 +109,14 @@ export function onPairingLink(fn: (url: string) => void): void {
     if (q) fn(q)
     return
   }
-  void App.getLaunchUrl().then((r) => r?.url && fn(r.url))
+  // The phone gives the same launch link for as long as the app runs, so after a reload it was handled already.
+  if (!launchUrlHandled()) {
+    void App.getLaunchUrl().then((r) => {
+      if (!r?.url) return
+      setLaunchUrlHandled()
+      fn(r.url)
+    })
+  }
   void App.addListener('appUrlOpen', (e) => fn(e.url))
 }
 

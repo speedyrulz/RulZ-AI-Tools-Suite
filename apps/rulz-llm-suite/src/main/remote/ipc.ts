@@ -1,12 +1,12 @@
 // The 'remote:*' channels the rental manager answers, with their input checked. No electron import: index.ts
-// registers this table, tests call it directly. 'remote:load', 'remote:estimate', 'remote:saveModel' and
-// 'remote:deleteModel' belong to other parts. None of these is registered for the phone or the API server.
+// registers this table, tests call it directly. 'remote:load', 'remote:estimate', 'remote:saveModel',
+// 'remote:deleteModel', 'remote:ninferQuality' and 'remote:forgetHostKey' belong to other parts. None of these is registered for the phone or the API server.
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { cleanAutoStop, type RentalManager } from './rentals'
 import { cleanOfferFilter } from './vastApi'
 import { addFavorite, addIgnored, machineKey, readMachines, removeFavorite, removeIgnored } from './ignoredMachines'
 
-type Handled = 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel' | 'remote:ninferQuality'
+type Handled = 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel' | 'remote:ninferQuality' | 'remote:forgetHostKey'
 export type RemoteChannel = Exclude<keyof RemoteIpcInvoke, Handled>
 
 /** The same functions as the contract, each possibly async. */
