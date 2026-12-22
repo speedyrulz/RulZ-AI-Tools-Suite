@@ -8,7 +8,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_size, kind_label, notify_error
+from .common import fmt_size, in_slot, kind_label, notify_error
 
 COUNT = 'text-xs rulz-muted tabular-nums text-right'
 
@@ -82,10 +82,12 @@ class SpaceTab:
         try:
             data = await run.io_bound(self.library.space)
         except ValueError as exc:
-            notify_error(str(exc))
+            with in_slot(self._box):
+                notify_error(str(exc))
             return
         except Exception as exc:
-            notify_error(f'Could not work out the space: {exc}')
+            with in_slot(self._box):
+                notify_error(f'Could not work out the space: {exc}')
             return
         if token != self._token:
             return  # a newer read is on its way

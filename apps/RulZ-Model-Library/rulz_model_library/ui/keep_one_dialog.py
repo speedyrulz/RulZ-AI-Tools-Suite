@@ -12,7 +12,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_size
+from .common import fmt_size, page_slot
 
 RULES: dict[str, str] = {
     'folder': 'Keep the copy in a folder',
@@ -76,7 +76,7 @@ class KeepOneDialog:
     def build(self) -> KeepOneDialog:
         roots = keep_roots(self.library)
         self.root_id = next(iter(roots), '')
-        with ui.dialog() as dlg, ui.card().classes('rulz-card w-[820px] max-w-full p-5 gap-3'):
+        with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card w-[820px] max-w-full p-5 gap-3'):
             ui.label('Keep one copy of each').classes('text-lg font-semibold')
             ui.label('Pick which copy of every duplicate stays. The others go to Holding, where they can be restored '
                      'one at a time. You see the exact list before anything moves.').classes('text-sm rulz-muted')
@@ -84,7 +84,7 @@ class KeepOneDialog:
                 ui.select(options=RULES, value=self.rule, label='Which copy to keep',
                           on_change=lambda e: self._on_rule(e.value)).props('dense outlined options-dense') \
                     .classes('min-w-[240px]')
-                self.folder_select = ui.select(options=roots, value=self.root_id, label='Folder',
+                self.folder_select = ui.select(options=roots, value=self.root_id or None, label='Folder',
                                                on_change=lambda e: self._on_folder(e.value)) \
                     .props('dense outlined options-dense').classes('min-w-[280px]')
                 self.folder_select.set_visibility(self.rule == 'folder')

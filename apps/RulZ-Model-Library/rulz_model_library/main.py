@@ -88,7 +88,8 @@ def _port_free(host: str, port: int) -> bool:
 
 def _already_running(port: int) -> bool:
     try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{port}{PING_PATH}', timeout=1.5) as r:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # this PC: never through a proxy
+        with opener.open(f'http://127.0.0.1:{port}{PING_PATH}', timeout=1.5) as r:
             return json.loads(r.read().decode()).get('app') == APP_NAME
     except Exception:
         return False

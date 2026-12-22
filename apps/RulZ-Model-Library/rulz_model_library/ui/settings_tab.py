@@ -7,7 +7,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_date, fmt_size, notify_error, notify_ok
+from .common import fmt_date, fmt_size, in_slot, notify_error, notify_ok, page_slot
 from .theme import PageLook
 
 
@@ -502,7 +502,7 @@ class SettingsTab:
             'index.sqlite.before-rebuild-<date>.',
             'It happens when you restart the app; until then nothing changes. Your files on disk are never touched.',
         ]
-        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+        with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
             ui.label('Rebuild the index when the app starts again?').classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')
@@ -1332,9 +1332,11 @@ class SettingsTab:
                 try:
                     await run.io_bound(self.library.set_inbox_target, wanted)
                 except ValueError as exc:
-                    notify_error(str(exc))
+                    with in_slot(self._inbox_input):
+                        notify_error(str(exc))
                 except Exception as exc:
-                    notify_error(f'Could not save: {exc}')
+                    with in_slot(self._inbox_input):
+                        notify_error(f'Could not save: {exc}')
         finally:
             self._target_saving = False
         self._sync_inbox()  # shows what is saved (a refused choice goes back)
@@ -1495,7 +1497,7 @@ class SettingsTab:
         text = (f'{count:,} picture{"" if count == 1 else "s"} ({fmt_size(size)}) from Civitai will be deleted '
                 "from the app's data folder. Your model files and the pictures next to them are not touched.")
         if self._remove_dialog is None:  # made once and reused: a new dialog on every click would pile up on the page
-            with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+            with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
                 ui.label('Remove the downloaded previews?').classes('rz-title')
                 self._remove_dialog_text = ui.label(text).classes('text-sm')
                 with ui.row().classes('w-full justify-end gap-2'):

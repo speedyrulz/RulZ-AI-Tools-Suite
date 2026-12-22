@@ -382,7 +382,8 @@ selected file; scans, hashing and file actions carry on.
   **Settings**. On a window under 1240 pixels wide the rail shows icons only; under 700 pixels the places move to a
   bar at the bottom.
 - **What runs now** (a scan, hashing, a re-check, a file action) shows in the rail on every page, with **Pause** and
-  **Cancel**, and under it the free space of each drive that holds a folder you scan.
+  **Cancel**, and under it the free space of each drive that holds a folder you scan. In a narrow window it is a ring:
+  click it for the text and the buttons.
 - **Search** is in the rail; **Ctrl+K** jumps to it.
 - The Library has **Rescan** and **Hash all** at the top, and **Check a workflow** and **Export CSV** in its **...**
   menu. The selected file's panel stays beside the table; on a narrower window it slides in from the right.
@@ -451,6 +452,14 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.2:** Fixes from an audit. **Keep one copy of each** could not be confirmed (its second window closed at once),
+  and open Rename, Move and Delete windows could close by themselves. Files you deleted stay in **Holding**, and are
+  removed after the set days, when you remove the last source on a drive and when a WSL source is a link to a Windows
+  drive. A file found changed on disk keeps that flag after a rename or a move. One damaged file no longer stops a whole
+  source from being listed. A model that a WSL link shares with Windows is no longer called a duplicate. LoRAs in
+  rgthree's Power Lora Loader count as used. In a narrow window you can search, pause and cancel. A copy
+  that is already running is found behind a proxy too. If an older version left deleted files out of the **Holding** tab, they are listed
+  again, and those older than the set days are removed at the next start.
 - **0.13.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about
   this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the
   port that is not a web server no longer stops the tray icon with an error.

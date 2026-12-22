@@ -23,7 +23,7 @@ from nicegui import app, background_tasks, run, ui
 
 from .. import previews
 from .actions import BUSY_TEXT, ActionDialogs
-from .common import fmt_date, fmt_size, notify_error
+from .common import fmt_date, fmt_size, in_slot, notify_error
 
 log = logging.getLogger(__name__)
 
@@ -143,6 +143,7 @@ class RunsTab:
         self._summary: Any = None
         self._buttons: dict[str, Any] = {}
         self._counts: dict[str, Any] = {}
+        self._tips: dict[str, Any] = {}  # run id -> the tooltip of its button
         self._sig: Any = None
         self._token = 0
 
@@ -176,7 +177,8 @@ class RunsTab:
         try:
             runs = await run.io_bound(self.library.runs_view)
         except Exception as exc:
-            notify_error(f'Could not read the runs: {exc}')
+            with in_slot(self._box):
+                notify_error(f'Could not read the runs: {exc}')
             return
         if token != self._token:
             return
@@ -249,6 +251,8 @@ class RunsTab:
                 self._buttons[rid] = ui.button('Move the others to Holding', icon='inventory', color=None,
                                                on_click=lambda _=None, run_id=rid: self._move_others(run_id)) \
                     .props('outline dense no-caps')
+                with self._buttons[rid]:
+                    self._tips[rid] = ui.tooltip('')
         self._update_run(rid)
 
     def _render_file(self, rid: str, f: dict[str, Any]) -> None:
@@ -330,7 +334,9 @@ class RunsTab:
                 btn.enable()
             else:
                 btn.disable()
-            btn.tooltip(BUSY_TEXT if self.busy else ('' if keeps_one else NO_RUN_FOLDER_FILE + '.'))
+            why = BUSY_TEXT if self.busy else ('' if keeps_one else NO_RUN_FOLDER_FILE + '.')
+            self._tips[rid].set_text(why)  # one tooltip, changed: Element.tooltip() would add another each time
+            self._tips[rid].set_visibility(bool(why))
 
     def _move_others(self, rid: str) -> None:
         if not self._kept_now(rid):  # the same rule as the button: at least one run-folder file stays

@@ -555,10 +555,12 @@ class Index:
     MOVABLE = ('key', 'side', 'path', 'name', 'folder', 'root_id', 'root_label', 'rel', 'real_path', 'is_link',
                'size', 'mtime', 'sha256', 'hash_state', 'hash_error', 'sha_size', 'sha_mtime')
 
-    def move_row(self, old_key: str, new_fields: dict, keep_old: bool = False) -> None:
+    def move_row(self, old_key: str, new_fields: dict, keep_old: bool = False, carry_verify: bool = True) -> None:
         """Store the row of old_key under new_fields['key'] with those fields changed; everything else (header
         data, hash, run) is carried over. keep_old: add the new row and keep the old one (a copy whose original
-        could not be moved to the holding folder). Raises KeyError when old_key has no row."""
+        could not be moved to the holding folder). carry_verify: the disk re-check's result goes along (the same file
+        under another name); False for a copy, whose bytes were just checked. Raises KeyError when old_key has no
+        row."""
         bad = [k for k in new_fields if k not in self.MOVABLE]
         if bad or 'key' not in new_fields:
             raise ValueError('move_row: bad fields %s' % bad)
@@ -575,11 +577,34 @@ class Index:
             cols = ', '.join(d)
             conn.execute('INSERT OR REPLACE INTO files(%s) VALUES (%s)' % (cols, ', '.join('?' for _ in d)),
                          list(d.values()))
+            old_real, new_real = (row['side'], row['real_path']), (d['side'], d['real_path'])
+            if old_real != new_real:
+                self._move_verify(conn, old_real, new_real, d, carry_verify and not keep_old)
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
         self._bump()
+
+    def _move_verify(self, conn: sqlite3.Connection, old: tuple, new: tuple, d: dict, carry: bool) -> None:
+        """(Inside move_row's transaction.) The re-check result is kept per real path: without this, renaming a file
+        found changed on disk would make it look healthy, and Keep one copy could keep it over the good copy."""
+        if not self._repair:
+            return
+        try:
+            v = conn.execute('SELECT * FROM verify WHERE side=? AND real_path=?', old).fetchone()
+            conn.execute('DELETE FROM verify WHERE side=? AND real_path=?', new)  # about a file that is gone
+            if v is None:
+                return
+            if carry and v['expected'] == d['sha256'] and same_stat(v['size'], v['mtime'], d['size'], d['mtime']):
+                nv = dict(v, side=new[0], real_path=new[1], size=d['size'], mtime=d['mtime'])
+                conn.execute('INSERT OR REPLACE INTO verify(%s) VALUES (%s)' % (', '.join(nv), ', '.join(
+                    '?' for _ in nv)), list(nv.values()))
+            if not self._count_real(conn, *old):
+                conn.execute('DELETE FROM verify WHERE side=? AND real_path=?', old)
+        except sqlite3.OperationalError as e:
+            if 'no such table' not in str(e).lower():
+                raise
 
     def set_kind(self, key: str, kind: str) -> None:
         """0.10.0: the kind of a row after a Downloads inbox move (it follows the new model-type folder)."""
@@ -920,7 +945,9 @@ class Index:
     def workflow_known(self, folder_id: str) -> dict[str, tuple]:
         """path -> (size, mtime) of the stored files of one folder (what a scan may skip when unchanged)."""
         try:
-            rows = self._conn().execute('SELECT path, size, mtime FROM workflows WHERE folder_id=?',
+            # a file that could not be opened (workflows.UNREADABLE) was not read: it is tried again
+            rows = self._conn().execute("SELECT path, size, mtime FROM workflows WHERE folder_id=? AND "
+                                        "IFNULL(error, '') NOT LIKE 'The file could not be read%'",
                                         (folder_id,)).fetchall()
         except sqlite3.OperationalError:
             return {}
@@ -946,6 +973,21 @@ class Index:
                 return
             raise
         self._bump()
+
+    def workflow_paths(self, folder_id: str) -> set[str]:
+        try:
+            return {r['path'] for r in self._conn().execute('SELECT path FROM workflows WHERE folder_id=?', (folder_id,))}
+        except sqlite3.OperationalError:
+            return set()
+
+    def reread_workflows(self, folder_id: str) -> None:
+        """The next scan reads every file of this folder again: its rows stay, with a time no file has."""
+        conn = self._conn()
+        try:
+            conn.execute('UPDATE workflows SET mtime=-1 WHERE folder_id=?', (folder_id,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
 
     def touch_workflows(self, folder_id: str, side: str, paths: list[str], scan_id: int) -> None:
         """The files a scan saw unchanged: they stay (their `seen` becomes this scan's)."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from datetime import datetime
 from urllib.parse import quote
@@ -140,6 +141,18 @@ def copy_text(text: str, done: str = 'Copied.') -> None:
 
 def notify_ok(message: str) -> None:
     ui.notify(message, type='positive')
+
+
+def page_slot() -> Any:
+    """Where a dialog is made: `with page_slot(), ui.dialog() as dlg`. NiceGUI deletes a dialog together with the
+    element it was made in, and the clicked button is often in a list, a panel or another dialog that is redrawn or
+    closed while the new dialog is open. The page's own layout lives as long as the page."""
+    return ui.context.client.layout
+
+
+def in_slot(element: Any) -> Any:
+    """`with in_slot(box): notify_error(...)` in a background task, which has no page of its own to show it on."""
+    return element if element is not None else contextlib.nullcontext()
 
 
 def notify_error(message: str) -> None:

@@ -14,7 +14,7 @@ from nicegui import app, run, ui
 from .. import previews
 from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
 from .batch_dialog import ref_name, result_lists, stopped_by_user
-from .common import APP_NAME, fmt_size, notify_error, notify_ok
+from .common import APP_NAME, fmt_size, notify_error, notify_ok, page_slot
 from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
 from .inbox_tab import InboxTab
@@ -747,7 +747,7 @@ class ModelLibraryPage:
                      *kept_lines,
                      'Then restart RulZ Model Library.']
             label = 'Start with default settings'
-        with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+        with page_slot(), ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
             ui.label(title).classes('rz-title')
             for line in lines:
                 ui.label(line).classes('text-sm')

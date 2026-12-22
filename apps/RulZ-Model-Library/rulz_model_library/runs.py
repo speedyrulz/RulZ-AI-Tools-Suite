@@ -97,7 +97,10 @@ def link(files: list[dict], runs: list[dict]) -> dict[str, dict | None]:
         jd = r.get('job_dir') or ''
         if not jd:
             continue
-        by_dir['win'].setdefault(_norm('win', jd), []).append(r)
+        # the Trainer writes the path as it sees it: run from WSL, C:\\x is /mnt/c/x (which stays /mnt/c/x for this app
+        # on Linux, where the 'win' side is that machine itself)
+        for d in {_norm('win', jd), _norm('win', wsl.mnt_to_win(jd) or jd)}:
+            by_dir['win'].setdefault(d, []).append(r)
         by_dir['wsl'].setdefault(_norm('wsl', wsl.to_wsl_path(jd)), []).append(r)
     result: dict[str, dict | None] = {f['key']: None for f in files}
     by_sha: dict[str, dict] = {}
