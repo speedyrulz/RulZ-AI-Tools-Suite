@@ -7,7 +7,34 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .timesteps import MODES
+
 SCHEDULERS = ("constant", "cosine", "linear")
+# LoopConfig's numeric settings
+FLOAT_SETTINGS = ("lr", "max_grad_norm", "timestep_mean", "timestep_std", "timestep_shift", "caption_dropout",
+                  "ema_decay")
+WHOLE_SETTINGS = ("steps", "warmup_steps", "batch_size", "grad_accum", "seed", "save_every")
+
+
+def _number(name: str, value: Any) -> float:
+    """`value` (a number, or text holding one) as a finite float; a ValueError names the setting."""
+    try:
+        number = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = math.nan
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a number, not {value!r}")
+    return number
+
+
+def _whole(name: str, value: Any) -> int:
+    """`value` as a whole number; a ValueError names the setting."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    number = _number(name, value)
+    if number != int(number):
+        raise ValueError(f"{name} must be a whole number, not {value!r}")
+    return int(number)
 
 
 @dataclass
@@ -30,6 +57,13 @@ class LoopConfig:
     ema_decay: float = 0.0  # weight average of the adapter (core.ema): 0 off, else the per-example decay (e.g. 0.98)
 
     def __post_init__(self) -> None:
+        # YAML reads 1e-4 (no dot) as text: numbers given as text are converted, anything else is refused here
+        for k in FLOAT_SETTINGS:
+            setattr(self, k, _number(k, getattr(self, k)))
+        for k in WHOLE_SETTINGS:
+            setattr(self, k, _whole(k, getattr(self, k)))
+        if self.timestep_mode not in MODES:
+            raise ValueError(f"timestep_mode must be one of {MODES}, not {self.timestep_mode!r}")
         if self.lr_scheduler not in SCHEDULERS:
             raise ValueError(f"lr_scheduler must be one of {SCHEDULERS}, not {self.lr_scheduler!r}")
         if self.steps < 0 or self.batch_size < 1 or self.grad_accum < 1:
@@ -41,11 +75,14 @@ class LoopConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "LoopConfig":
+        """The settings of a config's `train` section. A number left blank (`save_every:`) means its default."""
         known = {f.name for f in dataclasses.fields(cls)}
         unknown = sorted(set(data) - known)
         if unknown:
             raise ValueError(f"unknown loop settings: {', '.join(unknown)}")
-        return cls(**data)
+        blank = {k for k in FLOAT_SETTINGS + WHOLE_SETTINGS
+                 if k in data and (data[k] is None or (isinstance(data[k], str) and not data[k].strip()))}
+        return cls(**{k: v for k, v in data.items() if k not in blank})
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "LoopConfig":

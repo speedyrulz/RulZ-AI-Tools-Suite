@@ -26,6 +26,7 @@ PDF_HEIGHT = 20.0
 MARGIN = 0.7
 MAX_PICTURE_RUNS = 6
 MAX_PICTURE_ROWS = 12   # score-table rows in the picture; the PDF has every step
+MAX_PICTURE_HEIGHT = 200.0  # inches; the largest page a PDF may have
 EXPORT_SUFFIXES = (".safetensors", ".pt", ".ckpt", ".bin")
 SETTING_SECTIONS = ("model", "train", "samples", "probes")
 RUN_COLORS = ("accent", "body", "ok", "warn", "muted", "danger")
@@ -232,7 +233,12 @@ def _settings(config):
 
 
 def _diff_text(different):
-    return "   ".join(f"{k}: {_show(v)} (default {_show(d)})" for k, v, d in different)
+    """The changed settings as one text for the picture; a long value is shortened (the PDF's table has it in full)."""
+    def short(value):
+        text = _show(value)
+        return text if len(text) <= 120 else text[:120] + "…"
+
+    return "   ".join(f"{k}: {short(v)} (default {short(d)})" for k, v, d in different)
 
 
 # ---------------------------------------------------------------------------------------------------- run data
@@ -317,6 +323,8 @@ def _thumb_rows(info, which):
     wanted = [s for s in rows if s.get("probe") == "in_style" and s.get("seed") == 42] \
         or [s for s in rows if s.get("probe") in ("in_style", None)] or rows
     wanted.sort(key=lambda s: s["step"])
+    last = next(s for s in wanted if s["step"] == wanted[-1]["step"])  # both ends show the same probe and seed
+    wanted = [s for s in wanted if (s.get("probe"), s.get("seed")) == (last.get("probe"), last.get("seed"))]
     return [wanted[0]] if wanted[0]["step"] == wanted[-1]["step"] else [wanted[0], wanted[-1]]
 
 
@@ -354,7 +362,8 @@ def _plot_loss(ax, infos):
     for spine in ax.spines.values():
         spine.set_color(PALETTE["border"])
     if drawn:
-        ax.legend(fontsize=8, frameon=False, labelcolor=PALETTE["body"])
+        for label in ax.legend(fontsize=8, frameon=False, labelcolor=PALETTE["body"]).get_texts():
+            label.set_parse_math(False)
     else:
         ax.text(.5, .5, "No loss values were saved", ha="center", va="center", color=PALETTE["muted"],
                 transform=ax.transAxes)
@@ -362,6 +371,13 @@ def _plot_loss(ax, infos):
 
 
 _mel_cache = {}
+
+
+def _thumb_heading(rows, tail):
+    """The section title of the overview's pictures: the probe and the seed when all pictures share them."""
+    probes, seeds = {str(r.get("probe") or "") for r in rows}, {str(r.get("seed", "")) for r in rows}
+    parts = [*(probes if len(probes) == 1 else ()), *(f"seed {s}" for s in seeds if len(seeds) == 1 and s), tail]
+    return f"Spectrograms ({', '.join(p for p in parts if p)})"
 
 
 def _spectrogram(ax, folder, row, title=None):
@@ -380,7 +396,7 @@ def _spectrogram(ax, folder, row, title=None):
                                                   ref=np.max)
         ax.imshow(_mel_cache[key], origin="lower", aspect="auto", cmap="magma")
         ax.set_title(title or f"{row.get('probe', '')} · step {row.get('step', '')} · seed {row.get('seed', '')}",
-                     fontsize=8, color=PALETTE["muted"], loc="left")
+                     fontsize=8, color=PALETTE["muted"], loc="left", parse_math=False)
         for spine in ax.spines.values():
             spine.set_color(PALETTE["border"])
         return True
@@ -418,8 +434,9 @@ class _Doc:
             self.new_page()
 
     def text(self, x, y, s, fs, color="body", weight="normal", mono=False):
+        # parse_math=False: a caption or a log line with two "$" is plain text, not a formula
         self.ax.text(x, y, s, fontsize=fs, color=PALETTE[color], fontweight=weight, va="top", ha="left",
-                     family="DejaVu Sans Mono" if mono else None)
+                     family="DejaVu Sans Mono" if mono else None, parse_math=False)
 
     def gap(self, h=.2):
         self.y += h
@@ -462,6 +479,8 @@ class _Doc:
             acc += rel
         wrap = [max(6, _chars(width * rel / total - .16, fs)) for _, rel, _ in columns]
         step = fs / 72 * 1.5
+        # the row lines that fit under the page header and the table header; None: one sheet, as tall as needed
+        page_lines = max(1, int((self.H - 2 * MARGIN - .25 - step - .3) / step)) if self.pdf is not None else None
 
         def header():
             self.ensure(step + .3)
@@ -477,15 +496,17 @@ class _Doc:
             for cell, w in zip(row, wrap):
                 s, color = cell if isinstance(cell, tuple) else (cell, "text")
                 cells.append((textwrap.wrap(str(s), w, break_long_words=True) or [""], color))
-            lines = max(len(c[0]) for c in cells)
-            h = lines * step + .14
-            if self.pdf is not None and self.y + h > self.H - MARGIN:
-                self.new_page()
-                header()
-            for cx, (parts, color) in zip(xs, cells):
-                for i, part in enumerate(parts):
-                    self.text(cx, self.y + .07 + i * step, part, fs, color)
-            self.y += h
+            total_lines = max(len(c[0]) for c in cells)
+            for first in range(0, total_lines, page_lines or total_lines):  # a row taller than a page goes on
+                part_cells = [(p[first:first + page_lines] if page_lines else p, color) for p, color in cells]
+                h = max(len(p) for p, _ in part_cells) * step + .14
+                if self.pdf is not None and self.y + h > self.H - MARGIN:
+                    self.new_page()
+                    header()
+                for cx, (parts, color) in zip(xs, part_cells):
+                    for i, part in enumerate(parts):
+                        self.text(cx, self.y + .07 + i * step, part, fs, color)
+                self.y += h
             self.ax.plot([x, x + width], [self.y, self.y], color=PALETTE["border"], linewidth=.6)
         self.y += .15
 
@@ -590,9 +611,9 @@ def _overview(plt, height, folder, infos, race, sections=None):
     thumbs = [(i["folder"], r) for i in infos for r in (_thumb_rows(i, "ends")[-1:] if race else [])] \
         if race else [(infos[0]["folder"], r) for r in _thumb_rows(infos[0], "ends")]
     if thumbs:
-        doc.h2("Spectrograms (in_style, seed 42, log-mel)" if not race else "Spectrograms (in_style, seed 42, last scored step)", 2.6)
+        doc.h2(_thumb_heading([r for _, r in thumbs], "last scored step" if race else "log-mel"), 2.6)
         doc.thumbs(thumbs, columns=min(max(len(thumbs), 1), 3 if race else 2),
-                   spec_title=(lambda f, r: f"{f.name} · {r.get('probe', '')} · step {r.get('step', '')}") if race else None)
+                   spec_title=(lambda f, r: f"{f.name} · {r.get('probe', '')} · step {r.get('step', '')} · seed {r.get('seed', '')}") if race else None)
     for info in infos:
         if info["exports"] or info["rights"]:
             if race:
@@ -748,7 +769,7 @@ def make_report(folder, png=True, pdf=True, sections=None) -> dict:
     # Lay the page out once on a tall sheet to measure it, then again on a sheet of exactly that height.
     probe, end = _overview(plt, 80.0, folder, infos, race)
     plt.close(probe.fig)
-    height = min(max(end + MARGIN, 6.0), 40.0)
+    height = min(max(end + MARGIN, 6.0), MAX_PICTURE_HEIGHT)
     doc, _ = _overview(plt, height, folder, infos, race, sections=sections)
     fig = doc.finish()
     try:

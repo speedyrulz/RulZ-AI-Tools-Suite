@@ -820,10 +820,11 @@ class FineTuneController:
         steps = self._checked_slot_steps(df.progress, mine, problems)
         if problems:
             raise FineTuneError(f"{path} does not fit this fine-tune: " + "; ".join(problems))
-        new = {}  # everything prepared before the first change
+        new = {}  # everything prepared before the first change; copies, as the file's own tensors keep it mapped and
+        # Windows then refuses to replace it at the save
         for key, slot in self.slots.items():
             d = df.deltas.get((slot.root, slot.name))
-            new[key] = None if d is None or not bool(d.any()) else d.to("cpu", torch.bfloat16).contiguous()
+            new[key] = None if d is None or not bool(d.any()) else d.to("cpu", torch.bfloat16, copy=True).contiguous()
         n = 0
         with torch.no_grad():
             for key, slot in self.slots.items():

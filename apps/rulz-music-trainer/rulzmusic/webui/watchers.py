@@ -123,7 +123,8 @@ def _local():
     from . import state
     st = state.get()
     found = []
-    for name, label in (("jobs", "Training"), ("race", "A race"), ("encoder", "Encoding"), ("prep", "Dataset preparation")):
+    for name, label in (("jobs", "Training"), ("race", "A race"), ("encoder", "Encoding"),
+                        ("prep", "Dataset preparation"), ("tryit", "A Try it render")):
         job = getattr(st, name)
         # JobManager.record() hides damaged files; inspect them before trusting is_running().
         record = _read(job.record_path, {})
@@ -133,6 +134,10 @@ def _local():
         children = _race_children(record) if name == "race" and record else []
         if children or job.is_running():
             found.append(f"{label} is running on this PC")
+    # exports run in this process: without the page's module (or while it still loads) there is none
+    exports = getattr(sys.modules.get(f"{__package__}.compare_page"), "exports_running", None)
+    if exports is not None and exports() > 0:
+        found.append("A Compare export is running on this PC")
     return found
 
 
@@ -153,11 +158,16 @@ def _fleet():
     snaps = _read(home / "snapshots.json", {})
     if any(not isinstance(v, dict) for v in snaps.values()):
         raise ValueError("Invalid fleet snapshots")
+    instances = st.get("instances", {})
+    if not isinstance(instances, dict) or any(not isinstance(v, dict) for v in instances.values()):
+        raise ValueError("Invalid fleet instances")
+    # an instance that was stopped or destroyed keeps its last look for good: only one still there counts
+    looks = [s for iid, s in snaps.items() if iid in instances and not instances[iid].get("gone")]
     found = []
     if queue.get("waiting"):
         found.append("Fleet queue entries are waiting")
     if queue.get("active") or any(r.get("state") in ("running", "starting") for r in runs) or any(
-        s.get("job_running") for s in snaps.values()
+        s.get("job_running") for s in looks
     ):
         found.append("Fleet runs are training or starting")
     return found, st, runs

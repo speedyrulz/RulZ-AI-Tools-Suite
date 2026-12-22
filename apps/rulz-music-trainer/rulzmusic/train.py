@@ -57,7 +57,7 @@ import yaml
 
 from . import remoterender
 from .core.cache import CacheManifest, atomic_write_bytes, is_valid, read_manifest, write_manifest
-from .core.config import FINETUNE_LOOP_DEFAULTS, FinetuneConfig, LoopConfig
+from .core.config import FINETUNE_LOOP_DEFAULTS, FinetuneConfig, LoopConfig, no_resume
 from .core.loop import DELTA_FILE, FineTuneRun, eval_mode, train
 from .status import StatusWriter, by_step, rel_path, stop_requested
 
@@ -218,6 +218,14 @@ class RunConfig:
             ProbeSettings.from_dict(d["probes"])
             if d.get("samples") is None:
                 raise ValueError("probes need the samples section (they use its cadence, seconds, steps and guidance)")
+        d = dict(d)
+        for k in ("model", "train"):  # an empty section (every line commented out) means its defaults
+            if d.get(k) is None:
+                d[k] = {}
+            if not isinstance(d[k], dict):
+                raise ValueError(f"{k} must be a mapping of settings")
+        if no_resume(d.get("resume_from")):
+            d["resume_from"] = None
         cfg = cls(**d)
         check_finetune_config(cfg)  # refuse a fine-tune that cannot run now, not after the encoding
         return cfg
@@ -259,13 +267,21 @@ def check_finetune_config(cfg: "RunConfig", *, race: bool = False) -> FinetuneCo
     return ft
 
 
+def check_resume(cfg: "RunConfig") -> None:
+    """Raises ValueError when `resume_from` names no complete checkpoint folder. Asked when a run starts (and by
+    --check), not when a config is read: a finished run's config is read again after its checkpoint is gone."""
+    if cfg.resume_from is not None and not (Path(cfg.resume_from) / "state.json").is_file():
+        raise ValueError(f"resume_from is not a complete checkpoint folder (no state.json in it): {cfg.resume_from}")
+
+
 def loop_settings(cfg: "RunConfig", ft: FinetuneConfig | None) -> dict[str, Any]:
     """The dict `LoopConfig.from_dict` reads for a run: the family's official defaults, a fine-tune's own under the
-    run's `train` section (lr 1e-5 unless it sets one), and where the loop writes: `<output_dir>/checkpoints` for a
+    run's `train` section (lr 1e-5 unless it sets one; a blank setting is one it does not set), and where the loop writes: `<output_dir>/checkpoints` for a
     LoRA run, the run folder itself for a fine-tune (its delta file goes there; it writes no checkpoint folders)."""
     out = Path(cfg.output_dir) if ft is not None else Path(cfg.output_dir) / "checkpoints"
     return {**FAMILY_LOOP_DEFAULTS.get(cfg.family, {}), **(FINETUNE_LOOP_DEFAULTS if ft is not None else {}),
-            **cfg.train, "output_dir": str(out)}
+            **{k: v for k, v in cfg.train.items() if v is not None and not (isinstance(v, str) and not v.strip())},
+            "output_dir": str(out)}
 
 
 FILE_KEYS = ("dit_dir", "vae_dir", "text_encoder_dir", "hf_cache_dir")
@@ -312,7 +328,7 @@ def _cache_name(audio: Path, dataset: Path) -> str:
     the exact relative POSIX path, so "song.wav" / "song.mp3" and "a/b.wav" / "a__b.wav" never share an entry."""
     posix = audio.relative_to(dataset).as_posix()
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", posix)[-100:]
-    return f"{safe}-{hashlib.sha256(posix.encode('utf-8')).hexdigest()[:10]}.pt"
+    return f"{safe}-{hashlib.sha256(posix.encode('utf-8', 'surrogatepass')).hexdigest()[:10]}.pt"
 
 
 def _item_key(audio: Path, item: dict, settings: dict) -> str:
@@ -434,6 +450,7 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
         write_manifest(cache_dir, expected)
     settings_of = getattr(stage, "cache_settings", None)
     settings = settings_of() if callable(settings_of) else {}
+    entry_current = getattr(stage, "entry_current", None)  # False for the few songs an older version encoded wrongly
     items = []
     timed = 0
     if progress is not None:
@@ -464,7 +481,8 @@ def encode_dataset(cfg: RunConfig, family, stage, progress: Callable[[int, int],
                 entry = torch.load(target, map_location="cpu", weights_only=True)
             except Exception:  # a damaged entry is encoded again
                 entry = None
-            if isinstance(entry, dict) and entry.get("item_key") == key:
+            if isinstance(entry, dict) and entry.get("item_key") == key and (
+                    not callable(entry_current) or entry_current(entry, sidecars)):
                 items.append(entry)
                 if progress is not None:
                     progress(i, len(files))
@@ -554,8 +572,9 @@ def _probe_setup(cfg: RunConfig) -> tuple[Any, list[str], dict | None]:
     """The probe settings, the held-out list and (for a resumed run) the state of the run it continues.
 
     A resumed run keeps the held-out list, seeds, neutral caption and probes of the `probes_state.json` inside the
-    checkpoint it continues (a checkpoint without one has no baseline). It is refused
-    when the user named a held-out list (config or dataset file) that now leaves one of those songs in training."""
+    checkpoint it continues (a checkpoint without one has no baseline). Songs the user has named as held out since
+    then are held out too. It is refused when the user named a held-out list (config or dataset file) that now leaves
+    one of the earlier run's held-out songs in training."""
     from . import probes
 
     settings = probes.ProbeSettings.from_dict(cfg.probes)
@@ -574,6 +593,11 @@ def _probe_setup(cfg: RunConfig) -> tuple[Any, list[str], dict | None]:
             raise ValueError(f"cannot resume: held-out song(s) {', '.join(back)} would now be trained on; the run "
                              "being continued held them out (keep them in probes.held_out or the Dataset page's "
                              "Held out ticks)")
+        added = [h for h in resolved if h not in held]
+        if added:
+            log.warning("also holding out %s from now on (the run being continued may have trained on them)",
+                        ", ".join(added))
+            held = sorted([*held, *added])
     elif resolved != held:
         log.info("resuming with the held-out songs of the earlier run (%d), not the current automatic pick", len(held))
     if list(state["seeds"]) != list(settings.seeds) or state.get("neutral", settings.neutral) != settings.neutral:
@@ -687,6 +711,7 @@ def _plan_finetune(stage, nets: dict, ft: FinetuneConfig, model_cfg: dict) -> tu
 def _run(cfg: RunConfig, encode_only: bool, family_factory: Callable[[RunConfig], tuple[Any, Any]],
          status: StatusWriter | None) -> dict:
     ft = check_finetune_config(cfg)  # before anything is written: a refused fine-tune leaves no run folder
+    check_resume(cfg)
     atomic_write_bytes(Path(cfg.output_dir) / "run_config.json",
                        json.dumps(dataclasses.asdict(cfg), default=str, indent=2).encode("utf-8"))
     loop_cfg = LoopConfig.from_dict(loop_settings(cfg, ft))
@@ -1259,6 +1284,7 @@ def check_run_config(path: str | Path) -> dict[str, Any]:
         if not files:
             raise ValueError(f"no audio files ({', '.join(AUDIO_EXTS)}) in {cfg.dataset}")
         ft = check_finetune_config(cfg)
+        check_resume(cfg)
         loop = LoopConfig.from_dict(loop_settings(cfg, ft))
         check_loop_for_family(cfg.family, loop)
         if cfg.family == "stableaudio3" and (cfg.model or {}).get("license_accepted") is not True:
