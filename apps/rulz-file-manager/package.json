@@ -1,0 +1,36 @@
+{
+  "name": "rulz-file-manager",
+  "productName": "RulZ File Manager",
+  "version": "0.1.0",
+  "description": "Browse, search, copy, move and tidy the files on your PC, in the RulZ look.",
+  "main": "./out/main/index.js",
+  "author": "RulZ",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "dev": "electron-vite dev",
+    "start": "electron-vite preview",
+    "build": "electron-vite build",
+    "build:win": "npm run build && electron-builder --win --config electron-builder.yml",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "test": "vitest run"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "24.7.2",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.1",
+    "@vitejs/plugin-react": "5.0.4",
+    "electron": "44.9.3",
+    "electron-builder": "26.0.12",
+    "electron-vite": "5.0.0",
+    "lucide-react": "0.544.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "typescript": "5.9.3",
+    "vite": "7.1.9",
+    "vitest": "4.1.12"
+  }
+}

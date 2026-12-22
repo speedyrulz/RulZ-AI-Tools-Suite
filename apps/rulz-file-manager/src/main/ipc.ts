@@ -1,0 +1,205 @@
+// Everything behind window.files. The arguments come from the window, so each is checked here before it reaches a module.
+import type { ConflictChoice, Drive, PasteCheck, Place, Result, Settings } from '@shared/types'
+import { win32 } from 'node:path'
+import type { ClipboardFiles, FileClipboard } from './clipboard'
+import { Refused, toResult } from './errors'
+import type { FileSystem } from './fileSystem'
+import type { FolderReader } from './listing'
+import type { OperationQueue } from './operationQueue'
+import type { Engine } from './operations'
+import { fullPath, isShellSafe } from './paths'
+import type { Searches } from './search'
+import type { SettingsStore } from './settings'
+import type { Thumbnails } from './thumbnails'
+import type { FolderWatchers } from './watch'
+
+export interface IpcDeps {
+  fs: FileSystem
+  reader: FolderReader
+  engine: Engine
+  queue: OperationQueue
+  clipboard: FileClipboard
+  watchers: FolderWatchers
+  searches: Searches
+  thumbnails: Thumbnails
+  settings: SettingsStore
+  settingsChanged: (settings: Settings) => void
+  places: () => Place[]
+  drives: () => Promise<Drive[]>
+  /** The folder a window was opened with. */
+  startFolder: (windowId: number) => string
+  newWindow: (folder: string) => void
+  /** shell.openPath: an empty text when it worked. */
+  openPath: (path: string) => Promise<string>
+  /** What a .lnk file points to, or null. */
+  shortcutTarget: (path: string) => string | null
+  showInExplorer: (path: string) => void
+  writeText: (text: string) => void
+  openHelp: () => Promise<void>
+}
+
+export type Handler = (windowId: number, ...args: unknown[]) => unknown
+
+function oneText(v: unknown, max = 32_000): string {
+  if (typeof v !== 'string' || v.length > max) throw new Refused('This call is not valid.')
+  return v
+}
+
+function onePath(v: unknown): string {
+  const path = typeof v === 'string' ? fullPath(v) : null
+  if (!path) throw new Refused('This is not a full path.')
+  return path
+}
+
+function manyPaths(v: unknown): string[] {
+  if (!Array.isArray(v) || v.length === 0) throw new Refused('Nothing is selected.')
+  if (v.length > 100_000) throw new Refused('Too many things are selected.')
+  return v.map(onePath)
+}
+
+function shellPath(v: unknown): string {
+  const path = onePath(v)
+  if (!isShellSafe(path)) throw new Refused('Windows cannot open something whose name ends with a dot or a space, or has a name that Windows keeps for itself.')
+  return path
+}
+
+const CHOICES: readonly unknown[] = ['keep-both', 'skip', 'replace'] satisfies ConflictChoice[]
+
+interface Checked {
+  check: PasteCheck
+  clipboard: ClipboardFiles
+}
+
+export interface Handlers {
+  calls: Record<string, Handler>
+  /** The window is closed. */
+  forget: (windowId: number) => void
+}
+
+export function createHandlers(d: IpcDeps): Handlers {
+  /** What pasteCheck last answered to each window: a paste works from this, never from what the window sends. */
+  const checked = new Map<number, Checked>()
+
+  async function pasteCheck(windowId: number, given: unknown): Promise<PasteCheck | null> {
+    checked.delete(windowId)
+    const target = await d.reader.folder(onePath(given))
+    const clipboard = await d.clipboard.read()
+    if (!clipboard) return null
+    const sources = clipboard.paths.map((p) => fullPath(p)).filter((p): p is string => p !== null)
+    const check: PasteCheck = { mode: clipboard.mode, sources, target, conflicts: await d.engine.conflicts(sources, target) }
+    checked.set(windowId, { check, clipboard })
+    return structuredClone(check)
+  }
+
+  async function paste(windowId: number, given: unknown, choice: unknown): ReturnType<OperationQueue['run']> {
+    if (!CHOICES.includes(choice)) throw new Refused('This call is not valid.')
+    const known = checked.get(windowId)
+    checked.delete(windowId) // one paste per question
+    const g = given as Partial<PasteCheck> | null
+    const same =
+      known &&
+      g &&
+      g.mode === known.check.mode &&
+      g.target === known.check.target &&
+      Array.isArray(g.sources) &&
+      g.sources.length === known.check.sources.length &&
+      g.sources.every((s, i) => s === known.check.sources[i])
+    if (!known || !same) throw new Refused('The clipboard was looked at again meanwhile. Paste once more.')
+
+    const { mode, sources, target, conflicts } = known.check
+    const plan = { mode, sources, target, conflicts: conflicts.map((c) => c.name), choice: choice as ConflictChoice }
+    const result = await d.queue.run(windowId, mode, target, (report) => d.engine.transfer(plan, report))
+    const everything = !result.cancelled && result.problems.length === 0 && !(choice === 'skip' && conflicts.length > 0)
+    if (mode === 'move' && everything) {
+      void d.clipboard.clearIfSame(known.clipboard).catch((e) => console.error('RulZ File Manager: the clipboard could not be emptied:', e))
+    }
+    return result
+  }
+
+  async function open(given: unknown): Promise<{ folder: string | null }> {
+    const path = onePath(given)
+    if ((await d.fs.stat(path)).isDirectory()) return { folder: path }
+    shellPath(path)
+    if (win32.extname(path).toLowerCase() === '.lnk') {
+      const to = d.shortcutTarget(path)
+      if (to) {
+        try {
+          return { folder: await d.reader.folder(to) }
+        } catch {
+          /* a shortcut to a file, or to nothing: Windows opens it, or says what is wrong */
+        }
+      }
+    }
+    const failure = await d.openPath(path)
+    if (failure) throw new Refused('Windows could not open this file. There may be no program for this kind of file.')
+    return { folder: null }
+  }
+
+  const result =
+    <T>(work: (windowId: number, ...args: unknown[]) => Promise<T>) =>
+    (windowId: number, ...args: unknown[]): Promise<Result<T>> =>
+      toResult(() => work(windowId, ...args))
+
+  const calls: Record<string, Handler> = {
+    startFolder: (windowId) => d.startFolder(windowId),
+    getSettings: () => d.settings.get(),
+    setSettings: (_w, change) => {
+      const next = d.settings.set(change)
+      d.settingsChanged(next)
+      return next
+    },
+    places: () => d.places(),
+    drives: () => d.drives(),
+    list: result((_w, path) => d.reader.list(oneText(path))),
+    watch: (windowId, path) => d.watchers.set(windowId, path === null ? null : onePath(path)),
+    open: result((_w, path) => open(path)),
+    showInExplorer: (_w, path) => d.showInExplorer(shellPath(path)),
+    newWindow: async (_w, path) => d.newWindow(await d.reader.folder(onePath(path))),
+    thumbnail: (_w, path, size, modified) => {
+      if (typeof size !== 'number' || !Number.isFinite(size)) throw new Refused('This call is not valid.')
+      return d.thumbnails.get(onePath(path), size, typeof modified === 'number' ? modified : null)
+    },
+    newFolder: result((_w, parent) => d.engine.newFolder(onePath(parent))),
+    rename: result((_w, path, name) => d.engine.rename(onePath(path), oneText(name))),
+    clipboardSet: result(async (_w, mode, paths) => {
+      if (mode !== 'copy' && mode !== 'move') throw new Refused('This call is not valid.')
+      await d.clipboard.write({ mode, paths: manyPaths(paths) })
+      return null
+    }),
+    copyPathText: (_w, paths) => d.writeText(manyPaths(paths).join('\r\n')),
+    pasteCheck: result(pasteCheck),
+    paste: result(paste),
+    recycle: result((windowId, paths) => {
+      const list = manyPaths(paths)
+      return d.queue.run(windowId, 'recycle', null, (report) => d.engine.recycle(list, report))
+    }),
+    cancelOperation: (windowId, id) => d.queue.cancel(windowId, oneText(id, 100)),
+    searchStart: (windowId, id, folder, query) => d.searches.start(windowId, oneText(id, 100), onePath(folder), oneText(query, 1000)),
+    searchStop: (windowId) => d.searches.stop(windowId),
+    openHelp: () => d.openHelp()
+  }
+  return {
+    calls,
+    forget: (windowId) => {
+      checked.delete(windowId)
+      d.watchers.set(windowId, null)
+      d.searches.stop(windowId)
+    }
+  }
+}
+
+/** Minimal slice of Electron's ipcMain, so tests can pass a fake. */
+export interface IpcMainLike {
+  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void
+}
+
+/** `windowOf(event)` is the id of the window whose own page made the call, or null: then it is refused. */
+export function registerIpc(ipcMain: IpcMainLike, calls: Record<string, Handler>, windowOf: (event: unknown) => number | null): void {
+  for (const [name, fn] of Object.entries(calls)) {
+    ipcMain.handle(`files:${name}`, (event, ...args) => {
+      const windowId = windowOf(event)
+      if (windowId === null) throw new Error('This call did not come from the app window.')
+      return fn(windowId, ...args)
+    })
+  }
+}

@@ -8,8 +8,8 @@ const CATALOG_DIR = join(__dirname, '..', 'catalog')
 describe('categories', () => {
   const idsIn = (name: string): string[] => CATALOG.filter((a) => a.category === name).map((a) => a.id)
 
-  it('lists the seven categories in this order', () => {
-    expect(CATEGORIES.map((c) => c.name)).toEqual(['Training', 'Datasets', 'Models', 'Images', 'Video', 'LLM', 'ComfyUI'])
+  it('lists the eight categories in this order', () => {
+    expect(CATEGORIES.map((c) => c.name)).toEqual(['Training', 'Datasets', 'Models', 'Images', 'Video', 'LLM', 'ComfyUI', 'Files'])
   })
 
   it.each([
@@ -19,7 +19,8 @@ describe('categories', () => {
     ['Images', ['image-organizer', 'image-tournament', 'rulz-image-crawler', 'image-grid', 'pose-match']],
     ['Video', ['clip-extractor']],
     ['LLM', ['llm-suite', 'coding-agent']],
-    ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio', 'workflow-to-bucket']]
+    ['ComfyUI', ['comfyui-launcher', 'model-merger', 'rulz-studio', 'workflow-to-bucket']],
+    ['Files', ['file-manager']]
   ])('%s holds exactly these apps', (name, ids) => {
     expect(idsIn(name).sort()).toEqual([...ids].sort())
     expect(idsIn(name)).toHaveLength(ids.length)

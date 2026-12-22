@@ -132,9 +132,9 @@ describe('the field table: shape', () => {
     expect(SETTINGS_SPEC.length).toBe(Object.keys(APP_DIRS).length)
   })
 
-  it('has an app for every catalog app that keeps settings, and only workflow-to-bucket has none', () => {
+  it('has an app for every catalog app that keeps settings, and only workflow-to-bucket and file-manager (not yet) have none', () => {
     const left = CATALOG.map((a) => a.id).filter((id) => !SETTINGS_SPEC.some((a) => a.appId === id))
-    expect(left).toEqual(['workflow-to-bucket'])
+    expect(left).toEqual(['workflow-to-bucket', 'file-manager'])
   })
 
   it('gives each store a unique id, something to save, and a place that fits its format', () => {

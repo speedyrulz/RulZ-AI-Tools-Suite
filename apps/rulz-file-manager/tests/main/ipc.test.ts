@@ -1,0 +1,244 @@
+// Who may call, what a call may contain, the paste question, and one operation at a time.
+import * as fs from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { describe, expect, it, vi } from 'vitest'
+import type { OperationProgress, OperationResult, PasteCheck, Result } from '../../src/shared/types'
+import type { ClipboardFiles } from '../../src/main/clipboard'
+import { createHandlers, registerIpc, type IpcDeps } from '../../src/main/ipc'
+import { FolderReader } from '../../src/main/listing'
+import { OperationQueue } from '../../src/main/operationQueue'
+import { Searches } from '../../src/main/search'
+import { loadSettings } from '../../src/main/settings'
+import { Thumbnails } from '../../src/main/thumbnails'
+import { isTrustedSender, isTrustedUrl } from '../../src/main/trust'
+import { FolderWatchers } from '../../src/main/watch'
+import { World } from './helpers'
+
+const none = async (): Promise<Set<string>> => new Set()
+
+function app(w = new World(), change: Partial<IpcDeps> = {}) {
+  const clip = { now: null as ClipboardFiles | null, cleared: 0 }
+  const sent: [number, OperationProgress | null][] = []
+  const opened: string[] = []
+  const queue = new OperationQueue({ send: (id, p) => sent.push([id, p]) })
+  const watchers = new FolderWatchers({ watch: () => ({ close: () => undefined, on: () => undefined }), notify: () => undefined })
+  const handlers = createHandlers({
+    fs: w.real,
+    reader: new FolderReader(w.real, none),
+    engine: w.engine(),
+    queue,
+    clipboard: {
+      read: async () => clip.now,
+      write: async (f) => void (clip.now = f),
+      clearIfSame: async () => void clip.cleared++
+    },
+    watchers,
+    searches: new Searches({ fs: w.real, hiddenNames: none }, () => undefined),
+    thumbnails: new Thumbnails({ fs: w.real, make: async () => 'data:' }),
+    settings: loadSettings(join(w.root, 'settings.json')),
+    settingsChanged: () => undefined,
+    places: () => [],
+    drives: async () => [],
+    startFolder: () => w.c,
+    newWindow: (f) => opened.push(`window ${f}`),
+    openPath: async (p) => {
+      opened.push(p)
+      return p.endsWith('.odd') ? 'No application is associated' : ''
+    },
+    shortcutTarget: (p) => (p.endsWith('folder.lnk') ? w.d : p.endsWith('file.lnk') ? join(w.c, 'a.txt') : null),
+    showInExplorer: () => undefined,
+    writeText: (t) => opened.push(t),
+    openHelp: async () => undefined,
+    ...change
+  })
+  const call = <T>(name: string, ...args: unknown[]): Promise<T> => Promise.resolve(handlers.calls[name](1, ...args)) as Promise<T>
+  return { w, clip, sent, opened, queue, handlers, call }
+}
+
+describe('who may call', () => {
+  const index = 'C:\\app\\out\\renderer\\index.html'
+  const page = { indexHtml: index }
+  const url = pathToFileURL(index).href
+
+  it('only the top frame of the app page', () => {
+    const top = { url: `${url}?theme=dark`, parent: null }
+    expect(isTrustedSender({ senderFrame: top }, top, page)).toBe(true)
+    expect(isTrustedSender({ senderFrame: { ...top } }, top, page)).toBe(false)
+    expect(isTrustedSender({ senderFrame: null }, top, page)).toBe(false)
+    const child = { url, parent: top }
+    expect(isTrustedSender({ senderFrame: child }, child, page)).toBe(false)
+    const evil = { url: 'https://evil.example/', parent: null }
+    expect(isTrustedSender({ senderFrame: evil }, evil, page)).toBe(false)
+    expect(isTrustedUrl(url.replace('index', 'other'), page)).toBe(false)
+    expect(isTrustedUrl('http://localhost:5173/x', { ...page, devUrl: 'http://localhost:5173' })).toBe(true)
+    expect(isTrustedUrl('http://localhost:5173@evil.example/', { ...page, devUrl: 'http://localhost:5173' })).toBe(false)
+  })
+
+  it('every channel checks it', async () => {
+    const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+    const { handlers } = app()
+    registerIpc({ handle: (c, l) => void listeners.set(c, l) }, handlers.calls, (e) => (e === 'mine' ? 1 : null))
+    expect(listeners.size).toBe(22)
+    for (const listener of listeners.values()) expect(() => listener('other')).toThrow('did not come from the app window')
+    expect(listeners.get('files:places')!('mine')).toEqual([])
+  })
+
+  it('has a handler for every call in the preload', () => {
+    const preload = fs.readFileSync(join(__dirname, '../../src/preload/index.ts'), 'utf8')
+    const names = [...preload.matchAll(/call\('(\w+)'\)/g)].map((m) => m[1]).sort()
+    expect(names).toEqual(Object.keys(app().handlers.calls).sort())
+  })
+})
+
+describe('arguments', () => {
+  it('a wrong one is a sentence or an error, never an action', async () => {
+    const { w, call } = app()
+    const a = w.write(join(w.c, 'a.txt'))
+    const bad: [string, ...unknown[]][] = [
+      ['list', 5],
+      ['newFolder', 'relative'],
+      ['rename', a, { toString: () => 'b.txt' }],
+      ['rename', a, '..\\b.txt'],
+      ['recycle', a],
+      ['recycle', []],
+      ['recycle', [a, 'relative']],
+      ['clipboardSet', 'delete', [a]],
+      ['open', 'C:'],
+      ['pasteCheck', null],
+      ['paste', null, 'replace'],
+      ['paste', {}, 'overwrite']
+    ]
+    for (const args of bad) expect(await call(...args), args[0]).toEqual({ ok: false, error: expect.any(String) })
+    expect(w.trashed).toEqual([])
+    expect(w.names(w.c)).toEqual(['a.txt'])
+    await expect((async () => call('showInExplorer', 'x'))()).rejects.toThrow()
+    await expect((async () => call('searchStart', 1, w.c, 'x'))()).rejects.toThrow()
+  })
+
+  it('opens files with Windows, and folders and shortcuts to folders here', async () => {
+    const { w, call, opened } = app()
+    const a = w.write(join(w.c, 'a.txt'))
+    expect(await call('open', w.d)).toEqual({ ok: true, value: { folder: w.d } })
+    expect(await call('open', w.write(join(w.c, 'folder.lnk')))).toEqual({ ok: true, value: { folder: w.d } })
+    expect(opened).toEqual([])
+    expect(await call('open', a)).toEqual({ ok: true, value: { folder: null } })
+    expect(await call('open', w.write(join(w.c, 'file.lnk')))).toEqual({ ok: true, value: { folder: null } })
+    expect(opened).toEqual([a, join(w.c, 'file.lnk')])
+    expect(await call('open', w.write(join(w.c, 'x.odd')))).toMatchObject({ ok: false, error: expect.stringContaining('no program') })
+    expect(await call('open', join(w.c, 'none'))).toMatchObject({ ok: false, error: expect.stringContaining('could not be found') })
+  })
+})
+
+describe('paste', () => {
+  type Check = Result<PasteCheck>
+  type Done = Result<OperationResult>
+
+  it('works from what main itself read, not from what the window sends', async () => {
+    const { w, clip, call } = app()
+    const a = w.write(join(w.c, 'a.txt'), 'new')
+    const other = w.write(join(w.c, 'other.txt'))
+    w.write(join(w.d, 'a.txt'), 'old')
+    clip.now = { mode: 'copy', paths: [a] }
+    const check = await call<Check>('pasteCheck', w.d)
+    if (!check.ok) throw new Error(check.error)
+    expect(check.value).toEqual({ mode: 'copy', sources: [a], target: w.d, conflicts: [{ name: 'a.txt', isFolder: false }] })
+
+    for (const forged of [
+      { ...check.value, mode: 'move' },
+      { ...check.value, sources: [other] },
+      { ...check.value, target: w.root }
+    ]) {
+      await call('pasteCheck', w.d)
+      expect((await call<Done>('paste', forged, 'replace')).ok).toBe(false)
+    }
+    expect(w.names(w.c)).toEqual(['a.txt', 'other.txt'])
+
+    // an invented conflict does not count: the file came after the question
+    fs.unlinkSync(join(w.d, 'a.txt'))
+    const fresh = await call<Check>('pasteCheck', w.d)
+    w.write(join(w.d, 'a.txt'), 'someone else')
+    if (!fresh.ok) throw new Error(fresh.error)
+    const done = await call<Done>('paste', { ...fresh.value, conflicts: check.value.conflicts }, 'replace')
+    expect(done).toMatchObject({ ok: true, value: { created: [], problems: [{ path: a }] } })
+    expect(w.read(join(w.d, 'a.txt'))).toBe('someone else')
+    expect((await call<Done>('paste', fresh.value, 'replace')).ok).toBe(false) // one paste per question
+    expect(w.trashed).toEqual([])
+  })
+
+  it('empties the clipboard only after a move that was pasted completely', async () => {
+    const { w, clip, call } = app()
+    const a = w.write(join(w.c, 'a.txt'))
+    const run = async (mode: 'copy' | 'move', paths: string[], choice = 'skip'): Promise<number> => {
+      clip.now = { mode, paths }
+      const check = await call<Check>('pasteCheck', w.d)
+      if (check.ok) await call('paste', check.value, choice)
+      return clip.cleared
+    }
+    expect(await run('copy', [a])).toBe(0)
+    expect(await run('move', [a])).toBe(0) // skipped, as it is there already
+    expect(await run('move', [a, join(w.c, 'none')], 'keep-both')).toBe(0)
+    expect(await run('move', [w.write(join(w.c, 'b.txt'))])).toBe(1)
+  })
+
+  it('says null when there are no files, and passes on that the clipboard failed', async () => {
+    const { w, call } = app()
+    expect(await call('pasteCheck', w.d)).toEqual({ ok: true, value: null })
+    expect(await call('pasteCheck', join(w.d, 'none'))).toMatchObject({ ok: false })
+  })
+})
+
+describe('one operation at a time', () => {
+  it('others wait, and each window sees only its own', async () => {
+    const sent: string[] = []
+    const queue = new OperationQueue({ send: (id, p) => sent.push(`${id} ${p ? p.kind : null}`), now: () => 0 })
+    let finish: () => void = () => undefined
+    const ran: string[] = []
+    const done: OperationResult = { created: [], problems: [], cancelled: false }
+    const one = queue.run(1, 'copy', 'D:\\', async () => {
+      ran.push('one')
+      await new Promise<void>((r) => (finish = r))
+      return done
+    })
+    const two = queue.run(2, 'recycle', null, async () => (ran.push('two'), done))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(ran).toEqual(['one'])
+    expect(sent).toEqual(['1 copy', '2 recycle'])
+    expect(queue.busy).toBe(true)
+    finish()
+    await Promise.all([one, two])
+    await queue.idle()
+    expect(ran).toEqual(['one', 'two'])
+    expect(sent.slice(-2)).toEqual(['1 null', '2 null'])
+    expect(queue.busy).toBe(false)
+  })
+
+  it('a waiting one can be cancelled by its own window, and one that throws does not block the next', async () => {
+    const ids: string[] = []
+    const queue = new OperationQueue({ send: (_id, p) => p && ids.push(p.id) })
+    const first = queue.run(1, 'copy', null, async () => Promise.reject(new Error('boom')))
+    const work = vi.fn()
+    const second = queue.run(2, 'copy', null, work)
+    queue.cancel(1, ids[1])
+    queue.cancel(2, ids[1])
+    await expect(first).rejects.toThrow('boom')
+    expect(await second).toEqual({ created: [], problems: [], cancelled: true })
+    expect(work).not.toHaveBeenCalled()
+    queue.cancelAll()
+    await queue.idle()
+  })
+
+  it('cancelOperation reaches the running engine', async () => {
+    const w = new World()
+    Object.assign(w.deps, { largeFile: 1000, pieceSize: 100 })
+    const { clip, sent, call } = app(w)
+    clip.now = { mode: 'copy', paths: [w.write(join(w.c, 'big'), Buffer.alloc(3_000_000))] }
+    const check = await call<Result<PasteCheck>>('pasteCheck', w.d)
+    const paste = call<Result<OperationResult>>('paste', check.ok && check.value, 'skip')
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(1))
+    await call('cancelOperation', sent[0][1]!.id)
+    expect(await paste).toMatchObject({ ok: true, value: { cancelled: true } })
+    expect(w.names(w.d)).toEqual([])
+    expect(sent.at(-1)).toEqual([1, null])
+  })
+})

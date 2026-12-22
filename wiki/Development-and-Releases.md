@@ -74,7 +74,7 @@ git push origin image-organizer-v1.3.0
 The tag prefixes are `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`, `trainer-optimizer-v`, `training-captioner-v`,
 `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`, `image-tournament-v`,
 `rulz-image-crawler-v`, `image-grid-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`, `comfyui-launcher-v`,
-`model-merger-v`, `coding-agent-android-v` and `writer-android-v`. The launcher's own releases use plain `v1.2.3`
+`model-merger-v`, `file-manager-v`, `coding-agent-android-v` and `writer-android-v`. The launcher's own releases use plain `v1.2.3`
 tags and are the only ones marked *Latest*.
 
 - **Push app tags one at a time.** GitHub starts no workflow for any of them when more than three tags arrive in one
