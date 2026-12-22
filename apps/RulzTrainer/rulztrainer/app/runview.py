@@ -197,7 +197,12 @@ def _record_view(rec: dict | None) -> dict | None:
         return None
     keep = ("id", "job", "label", "arch", "started", "updated", "state", "step", "total", "identity", "probes",
             "probe_raw", "sweeps", "clock", "clock_racers", "clock_of", "config", "maps", "source")
-    return {k: rec[k] for k in keep if k in rec}
+    out = {k: rec[k] for k in keep if k in rec}
+    if "config" in out:
+        from .draft import json_safe
+
+        out["config"] = json_safe(out["config"])  # (a config file may hold .inf, which JSON has not)
+    return out
 
 
 def _record_with_clarity(record: dict | None, merged: list) -> dict | None:
@@ -791,8 +796,10 @@ def config_answer(run: Run) -> dict | None:
     """{"config", "missing", "changed"}; None when the run has no settings here."""
     from rulztrainer import history as H
 
+    from .draft import json_safe
+
     if getattr(run, "subrun", False):  # a race configuration: its own settings, never the parent's (subruns.py)
-        return run.settings_view()
+        return json_safe(run.settings_view())
     if run.kind == "fleet":
         from . import remoterun
 
@@ -811,7 +818,7 @@ def config_answer(run: Run) -> dict | None:
         cfg, missing = H.full_config(rec, keep_folder, keys)
     defaults = default_config()
     changed = sorted(k for k, v in cfg.items() if k in defaults and defaults[k] != v)
-    return {"config": cfg, "missing": missing, "changed": changed}
+    return {"config": json_safe(cfg), "missing": missing, "changed": changed}
 
 
 _defaults_cache: dict = {}
