@@ -379,6 +379,9 @@ describe('running a grid', () => {
     const svc = service()
     const seen: number[] = []
     svc.on('job', () => undefined)
+    // ComfyUI knows a prompt until it ends. Without this the service gives the prompt up when the read below takes longer
+    // than three looks at the queue (a busy PC), and the cell fails.
+    fake.client.queue = async () => ({ running: fake.client.queued.map((q) => q.id), pending: [] })
     fake.client.script = (n, id, h, f) => {
       void (async () => {
         const rec = JSON.parse(await readFile(join(gridsDir, 'g1', 'grid.json'), 'utf8')) as GridRecord

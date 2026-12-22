@@ -74,6 +74,8 @@ export class FakeComfy {
   dead = false
   /** Neither the delete nor the interrupt works, and the prompt stays in the queue. */
   stopFails = false
+  /** Its answers to a look at a prompt are lost, while it goes on rendering and still takes requests. */
+  lost = false
   /** Prompts that end in an error. */
   failWhen: (what: string) => boolean = () => false
   private handlers: ComfyEventHandlers | null = null
@@ -139,6 +141,7 @@ export class FakeComfy {
     },
     history: async (id: string) => {
       this.check()
+      if (this.lost) throw new Error('no answer')
       return this.histories.get(id) ?? null
     },
     queue: async () => {

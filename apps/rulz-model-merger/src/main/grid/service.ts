@@ -5,7 +5,7 @@
 // Only this app's own prompts are touched: cancelling deletes this grid's pending prompt by id and interrupts by id
 // (ComfyUI interrupts only when that id is the running one). The queue is never cleared and models are never freed.
 import { EventEmitter } from 'node:events'
-import { mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { ServerCapabilities } from '@shared/types'
 import {
@@ -44,7 +44,7 @@ import {
   type GridTwoGpuState
 } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
-import { PURE_A_NAME, type PureARender } from '@shared/scores'
+import { PURE_A_NAME, PURE_A_TEMP_NAME, type PureARender } from '@shared/scores'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
 import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
@@ -56,6 +56,7 @@ import type { MergeConnection } from '../merge/runner'
 import { BusyError, TargetError } from '../queue/busy'
 import { sourcePath } from '../merge/modelFiles'
 import { SECOND_STOPPING, type SecondServer } from '../server/secondServer'
+import { renameWithRetry, rmdirWithRetry, unlinkWithRetry } from '../win/retry'
 import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
 
 export type { GridClient }
@@ -224,6 +225,8 @@ function newLane(index: number, client: GridClient, own: boolean, pages: Readonl
 export class GridService extends EventEmitter {
   private jobs: Ctx[] = []
   private starting = false
+  /** The sweep whose folder is being written while it starts: not shown (its record would read as cut off) and not touched. */
+  private startingId: string | null = null
   private closing = false
   private infoCache = new Map<string, { at: number; data: Record<string, unknown> }>()
   /** Bumped by clearObjectInfoCache: a request that was already under way then does not refill the cache. */
@@ -231,6 +234,8 @@ export class GridService extends EventEmitter {
   private seq = 0
   /** Pending favourite writes of grids from earlier sessions, by grid id. */
   private oldGridWrites = new Map<string, Promise<void>>()
+  /** Cut-off sweeps of earlier sessions whose unfinished reference images were removed. */
+  private cleaned = new Set<string>()
   /** The start of a sweep on two cards that has not answered yet. */
   private pendingStart: PendingStart | null = null
   /** The second card, from the moment its server may be started until that server is known to be gone. */
@@ -538,6 +543,7 @@ export class GridService extends EventEmitter {
         // Every image is made: only Model A alone is lost, and that never fails a sweep.
         ctx.refError ??= reason
         for (const lane of ctx.lanes) lane.cancelled = true
+        for (const lane of ctx.lanes) this.dropPrompt(lane)
         void this.finish(ctx, 'done', null)
         for (const lane of ctx.lanes) wakeUp(lane)
       }
@@ -691,6 +697,7 @@ export class GridService extends EventEmitter {
       throw why ?? e
     } finally {
       this.starting = false
+      this.startingId = null
       this.pendingStart = null
       if (!this.releasing) this.setTwoState(null)
     }
@@ -801,24 +808,6 @@ export class GridService extends EventEmitter {
     const id = this.newId()
     if (!ID_PATTERN.test(id)) throw new Error('The grid id is not valid.')
     const dir = join(this.d.gridsDir, id)
-    await mkdir(dir, { recursive: true })
-    // The same text that was parsed and checked above.
-    await writeFile(join(dir, 'template.json'), templateText, 'utf8')
-    /** Two cards: a sweep that never ran leaves no folder behind. */
-    const undo = async (): Promise<void> => {
-      for (const name of ['template.json', 'grid.json', 'grid.json.tmp']) await quietly(() => unlink(join(dir, name)))
-      await quietly(() => rmdir(dir))
-    }
-    if (start) {
-      try {
-        this.checkpoint(start)
-      } catch (e) {
-        await undo()
-        throw e
-      }
-      // From here on it is a running sweep: a cancel goes through cancel(id), and a stopped first server ends it as one.
-      this.pendingStart = null
-    }
 
     // Row-major: row 0 first, with every page's Y rows in order (see gridRowParts).
     const cells: GridCell[] = []
@@ -857,17 +846,28 @@ export class GridService extends EventEmitter {
       refs: new Map(),
       refError: null
     }
-    this.jobs.push(ctx)
+    this.startingId = id
+    // undefined: the folder was there before, so it is not this start's to remove.
+    const made = await mkdir(dir, { recursive: true })
     try {
+      // The same text that was parsed and checked above.
+      await writeFile(join(dir, 'template.json'), templateText, 'utf8')
+      this.checkpoint(start)
       await this.persist(ctx)
+      this.checkpoint(start)
     } catch (e) {
-      // The second server must not stay up for a sweep that never ran.
-      if (two) {
-        this.jobs = this.jobs.filter((c) => c !== ctx)
-        await undo()
+      // A sweep that never ran leaves no folder behind.
+      if (made !== undefined) {
+        for (const name of ['template.json', 'grid.json', 'grid.json.tmp']) await quietly(() => unlinkWithRetry(join(dir, name)))
+        await quietly(() => rmdirWithRetry(dir))
       }
       throw e
     }
+    // Nothing is awaited from here on: now it is a running sweep, which a cancel reaches through cancel(id) and a stopped
+    // first server ends as one. Until now both ended the start.
+    this.pendingStart = null
+    this.startingId = null
+    this.jobs.push(ctx)
     this.emitJob(ctx)
     const snapshot = structuredClone(job)
     void this.run(ctx)
@@ -884,7 +884,8 @@ export class GridService extends EventEmitter {
     const tmp = `${file}.tmp`
     const next = ctx.writing.then(async () => {
       await writeFile(tmp, text, 'utf8')
-      await rename(tmp, file)
+      // A reader (a virus scanner, the indexer) can hold the old file for a moment.
+      await renameWithRetry(tmp, file)
     })
     ctx.writing = next.catch(() => undefined)
     return next
@@ -996,6 +997,8 @@ export class GridService extends EventEmitter {
     } catch (e) {
       if (lane.cancelled) return
       const message = (e as Error).message
+      // failSweep does this for both cards.
+      if (!job.lanes || lane.index !== 0) this.dropPrompt(lane)
       if (!job.lanes) await this.finish(ctx, 'error', message)
       // The app stops both servers when it closes: that is no loss.
       else if (this.closing) return
@@ -1005,6 +1008,15 @@ export class GridService extends EventEmitter {
       lane.ws?.close()
       lane.ws = null
     }
+  }
+
+  /**
+   * The lane ends without a cancel (its connection is lost, or the other server is gone), but its server may still be there and
+   * render: the prompt it was sent is taken back. Tried once in the background, with the timeouts of the client, so the end of
+   * the sweep neither waits for it nor depends on it. Only on the app's own servers.
+   */
+  private dropPrompt(lane: Lane): void {
+    if (lane.own) void stopPrompt(lane, true).catch(() => undefined)
   }
 
   // ---------------------------------------------------------------- two cards: the end of a lane
@@ -1028,6 +1040,7 @@ export class GridService extends EventEmitter {
   private async failSweep(ctx: Ctx, message: string): Promise<void> {
     if (ctx.finishPromise) return ctx.finishPromise
     for (const lane of ctx.lanes) lane.cancelled = true
+    for (const lane of ctx.lanes) this.dropPrompt(lane)
     const done = this.finish(ctx, 'error', message)
     for (const lane of ctx.lanes) wakeUp(lane)
     await done
@@ -1085,10 +1098,14 @@ export class GridService extends EventEmitter {
         if (r.status === 'cancelled') return
         if (r.status === 'error') throw new Error(r.message)
         const temp = referenceTempName(page, r.ext)
-        await writeFile(join(ctx.dir, temp), r.bytes)
-        if (lane.cancelled) {
-          await quietly(() => unlink(join(ctx.dir, temp)))
-          return
+        const failed = await writeFile(join(ctx.dir, temp), r.bytes).then(
+          () => null,
+          (e: Error) => e
+        )
+        if (failed || lane.cancelled) {
+          await quietly(() => unlinkWithRetry(join(ctx.dir, temp)))
+          if (lane.cancelled) return
+          throw failed as Error
         }
         ctx.refs.set(page, { temp, file: referenceName(page, r.ext), card: { ...state.card } })
       }
@@ -1199,17 +1216,22 @@ export class GridService extends EventEmitter {
       pollMs: this.d.pollMs,
       historyRetryMs: this.d.historyRetryMs
     })
-    if (rendered.status === 'cancelled') return
+    // A lane that was stopped meanwhile: the end of the sweep has recorded this cell already, so nothing about it may change.
+    if (rendered.status === 'cancelled' || lane.cancelled) return
     if (rendered.status === 'error') {
       fail(rendered.message)
       return
     }
     const bytes = rendered.bytes
     const file = `c${cell.col}-r${cell.row}.${rendered.ext}`
-    try {
-      await writeFile(join(ctx.dir, file), bytes)
-    } catch (e) {
-      fail(`The image could not be saved: ${(e as Error).message}`)
+    const failed = await writeFile(join(ctx.dir, file), bytes).then(
+      () => null,
+      (e: Error) => e
+    )
+    // Stopped while it was written, or written in part: no file stays that grid.json does not name.
+    if (failed || lane.cancelled) {
+      await quietly(() => unlinkWithRetry(join(ctx.dir, file)))
+      if (failed && !lane.cancelled) fail(`The image could not be saved: ${failed.message}`)
       return
     }
     cell.status = 'done'
@@ -1368,9 +1390,29 @@ export class GridService extends EventEmitter {
     return seen.size === cells.length
   }
 
+  /**
+   * Model A images a sweep on two cards had not recorded yet when the app was closed or crashed. Nothing names them, so they
+   * would stay for ever. Called only for a record that still says "running" and is no sweep of this session; the renderer of
+   * scores uses the same names, so a folder it works in is left for a later look.
+   */
+  private async removeCutOffReferences(id: string): Promise<void> {
+    if (this.cleaned.has(id)) return
+    const dir = join(this.d.gridsDir, id)
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      if (!PURE_A_TEMP_NAME.test(name)) continue
+      if (this.d.deleteBlocked?.(id)) return
+      await quietly(() => unlink(join(dir, name)))
+    }
+    this.cleaned.add(id)
+  }
+
   private async readRecord(folder: string): Promise<GridJob | null> {
     try {
       const raw = JSON.parse(await readFile(join(this.d.gridsDir, folder, 'grid.json'), 'utf8')) as unknown
+      // A sweep that started while the folder was read is not a cut-off one.
+      if (folder === this.startingId) return null
+      const live = this.jobs.find((c) => c.job.id === folder)
+      if (live) return structuredClone(live.job)
       // A grid written by a newer app (or with a version that is no number) is not shown: it may hold things this app cannot read.
       const version = recOf(raw).version
       if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION))) return null
@@ -1403,6 +1445,7 @@ export class GridService extends EventEmitter {
           l.progress = null
         }
         if (job.finishedAt === null) job.finishedAt = job.createdAt
+        if (job.lanes) await this.removeCutOffReferences(folder)
       }
       return job
     } catch {
@@ -1498,7 +1541,7 @@ export class GridService extends EventEmitter {
       const record = { ...raw, job }
       const tmp = `${file}.${++this.seq}.tmp`
       await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-      await rename(tmp, file)
+      await renameWithRetry(tmp, file)
       return job
     })
     const settled = run.then(

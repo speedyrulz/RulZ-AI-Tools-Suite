@@ -6,7 +6,7 @@
 // only ever uses that launch, never the current settings. Start, stop and dispose run one at a time; stop cancels a
 // start in flight.
 import { EventEmitter } from 'node:events'
-import type { OwnServerSettings, ServerState } from '@shared/types'
+import { STOP_UNCONFIRMED, type OwnServerSettings, type ServerState } from '@shared/types'
 import type { HostedExit, StopOptions, StopResult, WinhostInfo } from '../win/processHost'
 import type { ProcessQuery } from '../win/processInfo'
 import { buildServerArgs, baseDirOf, USER_COMFY_PORT, type ServerLaunch } from './launch'
@@ -72,6 +72,10 @@ interface Launch {
 const MAX_LOG_LINES = 2000
 const MAX_LOG_LINE_CHARS = 8192
 const EMPTY_STATE: ServerState = { status: 'stopped', port: null, url: null, pid: null, device: null, startedAt: null, error: null }
+
+/** The next start only finds a server that server.json names. */
+const unconfirmedMessage = (l: Launch): string =>
+  `ComfyUI (pid ${l.rec?.pid ?? 'unknown'}) ${STOP_UNCONFIRMED}, so you may still have a server running. Try Stop again, or end it in Task Manager${l.written ? '; the next start cleans it up' : ''}.`
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -271,10 +275,7 @@ export class OwnServer extends EventEmitter {
       }
       if (!r.exited) {
         this.unconfirmed = launch
-        return {
-          ok: false,
-          message: `ComfyUI (pid ${launch.rec?.pid ?? 'unknown'}) could not be confirmed stopped, so you may still have a server running. Try Stop again, or end it in Task Manager; the next start cleans it up.`
-        }
+        return { ok: false, message: unconfirmedMessage(launch) }
       }
       this.markExited(launch)
     }
@@ -330,30 +331,43 @@ export class OwnServer extends EventEmitter {
   }
 
   /**
-   * After stop(): whether the server is gone. One whose stop could not be confirmed is tried again through its server.json,
-   * by exactly the rules for a leftover. Resolves false while it may still run.
+   * After stop(): whether the server is gone. One whose stop could not be confirmed is tried again (endUnconfirmed).
+   * Resolves false while it may still run.
    */
   confirmStopped(): Promise<boolean> {
     return this.enqueue(async () => {
       if (this.launch) return false
       const l = this.unconfirmed
       if (!l) return true
-      if (!l.exited) {
-        if (!l.written) return false
-        try {
-          await this.cleanWith(l.settings, l.port)
-        } catch {
-          return false
-        }
-        // Left alone by the rules, or Windows could not be asked: not confirmed.
-        if (!l.exited && (await this.staleAlive(l.written))) return false
-      }
-      if (this.launch) return false
-      if (l.rec) await this.files.removeRecord(l.baseDir, l.rec.pid).catch(() => undefined)
-      this.unconfirmed = null
+      if (!(await this.endUnconfirmed(l)).ok) return false
       if (this.st.status === 'error') this.set(null, { ...EMPTY_STATE })
       return true
     })
+  }
+
+  /**
+   * Tries again to end a server whose stop could not be confirmed: through its server.json, by exactly the rules for a
+   * leftover, and when that does not settle it (server.json was never written, the rules leave it alone, Windows could not be
+   * asked) through the launch's own process host, which can only reach that process.
+   */
+  private async endUnconfirmed(l: Launch): Promise<{ ok: boolean; message: string }> {
+    if (!l.exited) {
+      const ticket = this.stopTicket
+      let gone = false
+      if (l.written) {
+        await this.cleanWith(l.settings, l.port).catch(() => undefined)
+        gone = l.exited || !(await this.staleAlive(l.written))
+        // A newer stop() (the app closes) ended the wait and tries by itself.
+        if (!gone && ticket !== this.stopTicket) return { ok: false, message: unconfirmedMessage(l) }
+      }
+      if (!gone) {
+        const r = await this.terminate(l)
+        if (!r.ok) return r
+      }
+    }
+    if (l.rec) await this.files.removeRecord(l.baseDir, l.rec.pid).catch(() => undefined)
+    if (this.unconfirmed === l) this.unconfirmed = null
+    return { ok: true, message: '' }
   }
 
   /** Take this before any await that precedes start(): a stop() or dispose() after it cancels that start. */
@@ -397,15 +411,20 @@ export class OwnServer extends EventEmitter {
 
   private async doStop(): Promise<ServerState> {
     const l = this.launch
-    if (!l) {
-      if (this.st.status !== 'stopped') this.set(null, { ...EMPTY_STATE })
-      return this.state()
+    let r = { ok: true, message: '' }
+    if (l) {
+      this.set(null, { status: 'stopping' })
+      r = await this.terminate(l)
+      this.launch = null
     }
-    this.set(null, { status: 'stopping' })
-    const r = await this.terminate(l)
-    this.launch = null
-    if (r.ok) this.set(null, { ...EMPTY_STATE })
-    else this.set(null, { ...EMPTY_STATE, status: 'error', error: r.message })
+    // A server whose earlier stop could not be confirmed may still run: "stopped" would hide it.
+    const left = this.unconfirmed
+    if (r.ok && left) {
+      if (!left.exited) this.set(null, { status: 'stopping', error: null })
+      r = await this.endUnconfirmed(left)
+    }
+    if (!r.ok) this.set(null, { ...EMPTY_STATE, status: 'error', error: r.message })
+    else if (this.st.status !== 'stopped') this.set(null, { ...EMPTY_STATE })
     return this.state()
   }
 

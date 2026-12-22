@@ -161,7 +161,7 @@ export async function renderPrompt(st: RenderState, prompt: Record<string, unkno
  * Tells the server to drop this state's prompt: only its prompt id, never the whole queue, never /free. Both calls: the
  * prompt may have started between a look at the queue and the delete; /interrupt with an id only stops that prompt when
  * it is the running one. On a server the app did not start, interrupt is never called (it is for the app's own server
- * only). Throws when nothing worked and the prompt may still be waiting.
+ * only). Throws when a call failed and the prompt may still be waiting, or (own server) still be running.
  */
 export async function stopPrompt(st: RenderState, own: boolean): Promise<void> {
   // A prompt that is still being submitted has no id yet: wait for the answer, then cancel that id.
@@ -169,30 +169,28 @@ export async function stopPrompt(st: RenderState, own: boolean): Promise<void> {
   const promptId = st.promptId
   if (promptId && !st.outcomes.has(promptId)) {
     const errors: Error[] = []
-    let deleteFailed = false
+    let interruptFailed = false
     try {
       await st.client.deletePending([promptId])
     } catch (e) {
-      deleteFailed = true
       errors.push(e as Error)
     }
     if (own) {
       try {
         await st.client.interrupt(promptId)
       } catch (e) {
+        interruptFailed = true
         errors.push(e as Error)
       }
     }
-    // A failed delete with a working interrupt (own server) also looks at the queue: interrupt with an id does
-    // nothing for a prompt that is still waiting, which would then run later untracked.
-    if (deleteFailed) {
-      // Nothing worked: fine when the prompt is no longer waiting (gone, or on a shared server already running),
-      // otherwise the caller hears about it.
+    // One of the two is not enough: the delete does nothing for a prompt that runs, and interrupt with an id nothing for
+    // one that still waits (it would run later, untracked). So after any failure the queue says whether the prompt is gone.
+    if (errors.length > 0) {
       let settled = false
       try {
         const q = await st.client.queue()
-        const allFailed = errors.length === (own ? 2 : 1)
-        settled = !q.pending.includes(promptId) && (allFailed && own ? !q.running.includes(promptId) : true)
+        // On a shared server a running prompt is left to end by itself.
+        settled = !q.pending.includes(promptId) && !(interruptFailed && q.running.includes(promptId))
       } catch {
         settled = false
       }

@@ -399,6 +399,45 @@ describe('a start that is stopped', () => {
     await idle()
     expect(r.proc2()?.exited).toBe(true)
   })
+
+  /** Runs `then` when grid.json of the new sweep is written, before the start goes on. */
+  const whenSaved = (then: () => Promise<void> | void): void => {
+    const g = r.grids as unknown as { persist: (...a: unknown[]) => Promise<void> }
+    const real = g.persist.bind(r.grids)
+    vi.spyOn(g, 'persist').mockImplementationOnce(async (...a) => {
+      await real(...a)
+      await then()
+    })
+  }
+
+  it('by Cancel in the last moment, while the new sweep is saved: no sweep, no folder, no prompt', async () => {
+    await r.startFirst()
+    whenSaved(async () => {
+      expect(await gridFolders()).toEqual(['g1'])
+      // Its record would read as a sweep that was cut off.
+      expect(await r.grids.list()).toEqual([])
+      expect(r.grids.cancelStart()).toBe(true)
+    })
+    await expect(r.grids.start(r.req())).rejects.toThrow(GRID_START_CANCELLED)
+    await idle()
+    expect(r.proc2()?.exited).toBe(true)
+    expect(await gridFolders()).toEqual([])
+    expect(r.jobs).toEqual([])
+    expect([r.comfy1.seen, r.comfy2.seen]).toEqual([[], []])
+    expect((await r.ended((await r.grids.start(r.req())).id)).status).toBe('done')
+  })
+
+  it('by stopping the first server in that moment', async () => {
+    await r.startFirst()
+    whenSaved(async () => {
+      await r.first.stop()
+    })
+    await expect(r.grids.start(r.req())).rejects.toBeInstanceOf(TargetError)
+    await idle()
+    expect(r.proc2()?.exited).toBe(true)
+    expect(await gridFolders()).toEqual([])
+    expect(r.jobs).toEqual([])
+  })
 })
 
 describe('Cancel while both cards render', () => {
@@ -521,6 +560,68 @@ describe('a server is lost', () => {
   })
 })
 
+describe('a prompt the server may still render when its part ends without a cancel', () => {
+  const both = async (): Promise<string> => {
+    r.comfy1.holdFrom = r.comfy2.holdFrom = 1
+    await r.startFirst()
+    const { id } = await r.grids.start(r.req())
+    await until(() => r.comfy1.holding === 1 && r.comfy2.holding === 1)
+    return id
+  }
+
+  it('is taken back on both cards when the first server is lost', async () => {
+    const id = await both()
+    r.comfy1.lost = true
+    expect((await r.ended(id)).status).toBe('error')
+    await until(() => r.comfy1.interrupted.length === 1 && r.comfy2.interrupted.length === 1, 'both prompts to be taken back')
+    expect([r.comfy1.interrupted, r.comfy2.interrupted]).toEqual([['card1-p1'], ['card2-p1']])
+  })
+
+  it('is taken back on both cards when the first server is stopped', async () => {
+    const id = await both()
+    await r.first.stop()
+    expect((await r.ended(id)).status).toBe('error')
+    await until(() => r.comfy1.interrupted.length === 1 && r.comfy2.interrupted.length === 1, 'both prompts to be taken back')
+  })
+
+  it('is taken back on the second card when only that one is lost', async () => {
+    const id = await both()
+    r.comfy2.lost = true
+    await until(() => r.comfy2.interrupted.length === 1, 'its prompt to be taken back')
+    expect(r.comfy1.interrupted).toEqual([])
+    r.comfy1.release()
+    expect((await r.ended(id)).status).toBe('done')
+  })
+
+  it('is taken back on one card too, and the sweep does not wait for the answer', async () => {
+    r.comfy1.holdFrom = 1
+    await r.startFirst()
+    const { id } = await r.grids.start(r.oneCard())
+    await until(() => r.comfy1.holding === 1)
+    const asked: string[][] = []
+    r.comfy1.client.deletePending = (ids) => {
+      asked.push(ids)
+      return new Promise(() => undefined)
+    }
+    r.comfy1.lost = true
+    const job = await r.ended(id)
+    expect(job.status).toBe('error')
+    expect(job.error).toMatch(/Lost the connection/)
+    expect(asked).toEqual([['card1-p1']])
+  })
+
+  it('is left alone on a server the app did not start', async () => {
+    r.live.mode = 'url'
+    r.comfy2.holdFrom = 1
+    const { id } = await r.grids.start(r.oneCard())
+    await until(() => r.comfy2.holding === 1)
+    r.comfy2.lost = true
+    expect((await r.ended(id)).status).toBe('error')
+    await new Promise((done) => setTimeout(done, 20))
+    expect([r.comfy2.deleted, r.comfy2.interrupted]).toEqual([[], []])
+  })
+})
+
 describe('Model A alone of a sweep on two cards', () => {
   const store = async (id: string): Promise<{ pureARender?: Record<string, unknown> }> => JSON.parse(await readFile(join(r.gridsDir, id, 'scores.json'), 'utf8'))
 
@@ -559,6 +660,39 @@ describe('Model A alone of a sweep on two cards', () => {
     const job = await r.ended(id)
     expect(job.status).toBe('done')
     expect(job.referencesError).toMatch(/was stopped/)
+    await until(() => r.comfy1.interrupted.includes('card1-p5'), 'the prompt of the first card to be taken back')
+  })
+
+  it('leaves no image behind when the app was closed or crashed meanwhile: they go when the sweep is next read', async () => {
+    r.comfy1.holdFrom = 6
+    await r.startFirst()
+    const { id } = await r.grids.start(r.req({}, { references: true }))
+    const temps = async (folder: string): Promise<string[]> => (await readdir(join(r.gridsDir, folder))).filter((n) => n.startsWith('ref-a-new')).sort()
+    await until(async () => (await temps(id)).length === 3, 'the references but one')
+    // What a crash leaves: the same folder, with a record that says "running", unknown to this session.
+    const cut = await record(id)
+    cut.job.id = 'cut'
+    expect(cut.job.status).toBe('running')
+    const dir = join(r.gridsDir, 'cut')
+    await mkdir(dir)
+    await writeFile(join(dir, 'grid.json'), JSON.stringify(cut))
+    for (const n of ['ref-a-new-p0.png', 'ref-a-new-p2.png', 'ref-a-p0.png', 'c0-r0.png', 'ref-a-new-p0.txt']) await writeFile(join(dir, n), 'x')
+
+    // The score renderer uses the same names: a folder it works in is left alone.
+    const d = (r.grids as unknown as { d: { deleteBlocked?: (id: string) => string | null } }).d
+    d.deleteBlocked = (x) => (x === 'cut' ? 'It is being scored.' : null)
+    expect((await r.grids.list()).find((j) => j.id === 'cut')?.status).toBe('cancelled')
+    expect(await temps('cut')).toHaveLength(3)
+    d.deleteBlocked = undefined
+    await r.grids.list()
+    expect((await readdir(dir)).sort()).toEqual(['c0-r0.png', 'grid.json', 'ref-a-new-p0.txt', 'ref-a-p0.png'])
+
+    // The running sweep keeps its own, also when its folder is read as if it were an earlier one.
+    const read = await (r.grids as unknown as { readRecord(id: string): Promise<GridJob | null> }).readRecord(id)
+    expect(read?.status).toBe('running')
+    expect(await temps(id)).toHaveLength(3)
+    r.comfy1.release()
+    expect((await r.ended(id)).referencesError).toBeNull()
   })
 
   it('is not rendered when it was not asked for', async () => {

@@ -469,6 +469,37 @@ describe('the sweep store with Use both cards', () => {
     expect(useGrid.getState().twoCheck?.pages.first).toEqual([0, 1])
   })
 
+  it('an answer about the server as it was before a change is asked again, never used', async () => {
+    const { useGrid } = await fresh()
+    const waiting: Array<(c: GridTwoGpuCheck) => void> = []
+    invokeMock.mockImplementation(async (ch: string) => {
+      if (ch !== 'grid:checkTwoGpus') throw new Error('no mock')
+      return new Promise<GridTwoGpuCheck>((resolve) => waiting.push(resolve))
+    })
+    const first = useGrid.getState().checkTwoNow()
+    useGrid.getState().scheduleTwoCheck(true)
+    waiting[0](check({ reason: 'old' }))
+    await vi.waitFor(() => expect(waiting).toHaveLength(2))
+    expect(useGrid.getState().twoCheckedKey).toBeNull()
+    waiting[1](check({ reason: 'new' }))
+    await first
+    expect(useGrid.getState().twoCheck?.reason).toBe('new')
+    expect(waiting).toHaveLength(2)
+  })
+
+  it('turning the option off while Start or Add to queue checks sends nothing: never quietly on one card', async () => {
+    const { useGrid } = await fresh()
+    for (const press of [() => useGrid.getState().start(), () => useGrid.getState().addToQueue()]) {
+      useGrid.setState({ twoGpus: true } as never)
+      const before = invokeMock.mock.calls.length
+      const done = press()
+      useGrid.getState().setTwoGpus(false)
+      await done
+      expect(invokeMock.mock.calls.slice(before).map((c) => c[0])).toEqual(['grid:checkTwoGpus'])
+      expect(toastError.mock.calls.at(-1)?.[0]).toMatch(/was turned off while the cards were checked/)
+    }
+  })
+
   it('an error of the check is kept as the answer for that form', async () => {
     const { useGrid } = await fresh()
     invokeMock.mockImplementation(async () => {

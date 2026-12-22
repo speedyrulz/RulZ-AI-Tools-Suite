@@ -539,6 +539,11 @@ export const useGrid = create<GridStore>((set, get) => ({
         toast.error(`The sweep did not start: ${why}`)
         return
       }
+      if (!get().twoGpus) {
+        // Turned off while the check ran: the user asked for two cards when they pressed Start, so it never starts on one.
+        toast.error(`The sweep did not start: ${TWO_TURNED_OFF}`)
+        return
+      }
       if (get().starting) return
     }
     const s = get()
@@ -561,6 +566,10 @@ export const useGrid = create<GridStore>((set, get) => ({
       const why = await freshTwoReason()
       if (why) {
         toast.error(`The sweep was not added: ${why}`)
+        return
+      }
+      if (!get().twoGpus) {
+        toast.error(`The sweep was not added: ${TWO_TURNED_OFF}`)
         return
       }
     }
@@ -632,7 +641,10 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   scheduleTwoCheck: (stale) => {
     // The old answer no longer counts as soon as the server or the card changed; the form's own changes are seen from the key.
-    if (stale) set({ twoCheckedKey: null })
+    if (stale) {
+      twoStale++
+      set({ twoCheckedKey: null })
+    }
     clearTimeout(twoTimer)
     twoTimer = setTimeout(() => void runTwoCheck(), TWO_CHECK_DELAY_MS)
   },
@@ -722,11 +734,15 @@ export const useGrid = create<GridStore>((set, get) => ({
 const TWO_CHECK_DELAY_MS = 400
 let twoTimer: ReturnType<typeof setTimeout> | undefined
 let twoSeq = 0
+/** Counts the changes of the server or its card: a check that was asked before the last one is asked again. */
+let twoStale = 0
+const TWO_TURNED_OFF = 'Use both cards was turned off while the cards were checked. Press the button again to use one card.'
 let twoLatest: Promise<void> = Promise.resolve()
 
 /** Asks the main process about the two cards for the form as it is now. The newest answer wins; an older one is dropped. */
 function runTwoCheck(): Promise<void> {
   const seq = ++twoSeq
+  const stale = twoStale
   const p = (async (): Promise<void> => {
     const s = useGrid.getState()
     const recipe = useMerge.getState().recipe
@@ -741,6 +757,11 @@ function runTwoCheck(): Promise<void> {
       error = errText(e)
     }
     if (seq !== twoSeq) return twoLatest
+    if (stale !== twoStale) {
+      // The server changed while this was asked: the answer is about the old one.
+      clearTimeout(twoTimer)
+      return runTwoCheck()
+    }
     const ticks = useGrid.getState().twoTicks
     // The ticks of a warning that is gone stay behind; a tick never carries over to another card or a changed message.
     useGrid.setState({ twoCheck: check, twoCheckedKey: key, twoCheckError: error, twoChecking: false, twoTicks: keepTwoTicks(ticks, check) })

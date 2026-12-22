@@ -294,10 +294,16 @@ export class HostedProcess extends EventEmitter {
     })
   }
 
-  /** Ctrl+C, then closing stdin, then ending winhost; each after a wait. Calls while a stop runs get the same result. */
+  /**
+   * Ctrl+C, then closing stdin, then ending winhost; each after a wait. Calls while a stop runs get the same result; a call
+   * after one that could not confirm the end takes the steps again (they only ever reach this process).
+   */
   stop(opts: StopOptions): Promise<StopResult> {
     if (this.exitValue) return Promise.resolve({ exited: true, step: 'already' })
-    this.stopping ??= this.runStop(opts)
+    this.stopping ??= this.runStop(opts).then((r) => {
+      if (!r.exited) this.stopping = null
+      return r
+    })
     return this.stopping
   }
 
