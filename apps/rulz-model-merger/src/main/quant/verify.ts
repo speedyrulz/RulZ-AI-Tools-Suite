@@ -93,7 +93,8 @@ export function parseSidecar(text: string): SidecarFacts | { error: string } {
   if (!kind) return { error: 'its recipe file is of an unknown kind.' }
   const fmt = r.recipe?.format
   const label = kind === 'mix-quantize' ? `mix: ${r.mix?.mixName || fmt || 'mix'}` : String(fmt ?? 'quantized')
-  return { record: r as QuantRecord, source: source.trim(), sourceSha256: sha.toLowerCase(), outputName: mq.output_name, label }
+  // Not trimmed: Windows allows a name that starts with a space.
+  return { record: r as QuantRecord, source, sourceSha256: sha.toLowerCase(), outputName: mq.output_name, label }
 }
 
 /** mqo's name for the all-<format> reference file: `<stem of the source file>_mqo_all_<format>.safetensors`. */

@@ -47,6 +47,9 @@ export default {
     hear(i) {
       this.heard = i;
       this.apply();
+      // a shorter clip that is over already: the same as reaching its end while it is heard
+      const a = this.players()[i];
+      if (this.playing && a && a.ended) this.onEnded(i);
     },
     onMeta() {
       const lengths = this.players().map((a) => (a && isFinite(a.duration) ? a.duration : 0));

@@ -117,15 +117,16 @@ def evaluate_picks(
             "picks": len(wanted),
             "in_top": hits,
             "needed": needed,
-            "passed": hits >= needed,
+            "passed": hits >= needed if wanted else None,  # no picks: nothing was checked
             "missed": missed,
         }
+    checked = [v["passed"] for v in per_input.values() if v["picks"]]
     return {
         "top": top,
         "inputs": per_input,
         "passed_inputs": sum(1 for v in per_input.values() if v["passed"]),
-        "total_inputs": len(per_input),
-        "passed": all(v["passed"] for v in per_input.values()),
+        "total_inputs": len(checked),  # those with picks
+        "passed": all(checked) if checked else None,
     }
 
 

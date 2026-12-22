@@ -197,15 +197,19 @@ class ImageView(QWidget):
         return (pos.x() - rect.left()) / scale, (pos.y() - rect.top()) / scale
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and self._people:
-            point = self.to_image_point(event.position())
-            if point is not None:
-                index = pick_person(self._people, *point)
-                if index is not None:
-                    self.person_clicked.emit(index)
-                    event.accept()
-                    return
+        if event.button() == Qt.MouseButton.LeftButton and self.pick_at(event.position()):
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def pick_at(self, pos: QPointF) -> bool:
+        """Report a click on the person at ``pos``. False when nobody is there."""
+        point = self.to_image_point(pos) if self._people else None
+        index = None if point is None else pick_person(self._people, *point)
+        if index is None:
+            return False
+        self.person_clicked.emit(index)
+        return True
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)

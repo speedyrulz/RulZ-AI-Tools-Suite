@@ -1,5 +1,8 @@
 import json
+import os
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -217,6 +220,96 @@ class TestPatchWorkflow(unittest.TestCase):
         out, info = C.patch_workflow(wf, prompt="p")
         self.assertEqual(out["1"]["inputs"]["text"], "p")
         self.assertTrue(info["notes"])
+
+    def _through_controlnet(self):
+        wf = json.loads(json.dumps(WORKFLOW))
+        wf["11"] = {"class_type": "ControlNetApplyAdvanced", "inputs": {
+            "positive": ["5", 0], "negative": ["4", 0], "strength": 1.0}}
+        wf["6"]["inputs"].update(positive=["11", 0], negative=["11", 1])
+        return wf
+
+    def test_negative_prompt_survives_a_node_with_both_prompts(self):
+        out, info = C.patch_workflow(self._through_controlnet(), prompt="a fox")
+        self.assertEqual(out["3"]["inputs"]["text"], "a fox")
+        self.assertEqual(out["4"]["inputs"]["text"], "blurry")
+        self.assertEqual(info["text_inputs"], [("3", "text")])
+
+    def test_encoders_with_one_text_per_model(self):
+        for keys in (("clip_l", "t5xxl"), ("clip_l", "clip_g", "t5xxl"), ("clip_l", "clip_g", "t5xxl", "llama"),
+                     ("clip_l", "qwen25_7b"), ("user_prompt",)):
+            wf = json.loads(json.dumps(WORKFLOW))
+            for nid in ("3", "4"):
+                wf[nid] = {"class_type": "Encoder", "inputs": {"clip": ["2", 0], **{k: "old " + nid for k in keys}}}
+            out, info = C.patch_workflow(wf, prompt="a fox")
+            self.assertEqual([out["3"]["inputs"][k] for k in keys], ["a fox"] * len(keys))
+            self.assertEqual([out["4"]["inputs"][k] for k in keys], ["old 4"] * len(keys))
+
+    def test_linked_text_beside_a_literal_one_is_patched_too(self):
+        wf = json.loads(json.dumps(WORKFLOW))
+        wf["3"] = {"class_type": "CLIPTextEncodeFlux", "inputs": {"clip": ["2", 0], "clip_l": ["12", 0], "t5xxl": "old"}}
+        wf["12"] = {"class_type": "TextBox", "inputs": {"text": "old"}}
+        out, _ = C.patch_workflow(wf, prompt="a fox")
+        self.assertEqual((out["3"]["inputs"]["t5xxl"], out["12"]["inputs"]["text"]), ("a fox", "a fox"))
+
+    def _filled(self, wf):
+        out, info = C.patch_workflow(wf, prompt="NEW")
+        self.assertEqual(info["notes"], [])
+        return [nid for nid, node in out.items() if "NEW" in node["inputs"].values()]
+
+    def test_text_of_a_detector_beside_the_prompt_is_left_alone(self):
+        for key in ("image", "mask"):
+            wf = self._through_controlnet()
+            wf["11"]["inputs"][key] = ["12", 0]
+            wf["12"] = {"class_type": "GroundingDinoSAMSegment", "inputs": {"prompt": "face"}}
+            self.assertEqual(self._filled(wf), ["3"])
+            wf["12"] = {"class_type": "SAM3_Detect", "inputs": {"conditioning": ["13", 0]}}
+            wf["13"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "face", "clip": ["2", 0]}}
+            self.assertEqual(self._filled(wf), ["3"])
+
+    def test_walk_passes_switches_and_falls_back_to_other_inputs(self):
+        wf = self._through_controlnet()
+        wf["11"]["inputs"]["positive"] = ["12", 0]
+        wf["12"] = {"class_type": "Switch", "inputs": {"condition": ["13", 0], "if_true": ["5", 0]}}
+        wf["13"] = {"class_type": "Compare", "inputs": {"a": 1}}
+        self.assertEqual(self._filled(wf), ["3"])
+        wf["3"] = {"class_type": "MyEncoder", "inputs": {"conditioning": ["14", 0], "caption": ["15", 0]}}
+        wf["14"] = {"class_type": "EmptyConditioning", "inputs": {}}
+        wf["15"] = {"class_type": "TextBox", "inputs": {"text": "old"}}
+        self.assertEqual(self._filled(wf), ["15"])
+
+    def test_text_computed_by_another_node_is_replaced(self):
+        wf = json.loads(json.dumps(WORKFLOW))
+        wf["3"]["inputs"]["text"] = ["12", 0]
+        wf["12"] = {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "old"}}
+        self.assertEqual(self._filled(wf), ["3"])
+        wf["12"] = {"class_type": "Describe", "inputs": {"prompt": "describe the image", "image": ["7", 0]}}
+        self.assertEqual(self._filled(wf), ["3"])
+        # a text box the negative encoder reads too must keep its text
+        wf["12"] = {"class_type": "TextBox", "inputs": {"text": "old"}}
+        wf["4"]["inputs"]["text"] = ["12", 0]
+        self.assertEqual(self._filled(wf), ["3"])
+
+    def test_only_the_sampler_decides_which_prompt_is_positive(self):
+        wf = self._through_controlnet()
+        wf["12"] = {"class_type": "ControlNetApplyAdvanced", "inputs": {"positive": ["13", 0], "negative": ["4", 0]}}
+        wf["13"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "other", "clip": ["2", 0]}}
+        wf["6"]["inputs"]["negative"] = ["12", 1]
+        self.assertEqual(self._filled(wf), ["3"])
+
+    def test_extra_positive_input_keeps_its_text(self):
+        # positive_pose of WanAnimate2ToVideo describes the motion, not the picture
+        wf = self._through_controlnet()
+        wf["11"]["class_type"] = "WanAnimate2ToVideo"
+        wf["11"]["inputs"] = {"positive_pose": ["12", 0], **wf["11"]["inputs"]}
+        wf["12"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "the person dances", "clip": ["2", 0]}}
+        self.assertEqual(self._filled(wf), ["3"])
+
+    def test_dual_cfg_guider(self):
+        wf = json.loads(json.dumps(WORKFLOW))
+        wf["6"] = {"class_type": "DualCFGGuider", "inputs": {"model": ["1", 0], "cond1": ["5", 0], "cond2": ["10", 0],
+                                                             "negative": ["4", 0]}}
+        wf["10"] = {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["2", 0]}}
+        self.assertEqual(self._filled(wf), ["3"])
 
     def test_missing_pieces_raise(self):
         with self.assertRaises(ValueError):
@@ -1059,6 +1152,117 @@ class TestRejectionMessage(unittest.TestCase):
         self.assertEqual(C.rejection_message({"type": "prompt_outputs_failed_validation"}, errors, False),
                          "workflow rejected by ComfyUI: node 1 (LoraLoaderModelOnly): lora_name 'real.safetensors' is not on this machine; node 1 (LoraLoaderModelOnly): strength: invalid value; node 2 (Other): steps: missing")
 
+
+def fake_folder_paths():
+    """ComfyUI's folder_paths rules that matter here: folders in order, the first one that has the name wins."""
+    fp = types.ModuleType("folder_paths")
+    fp.folders, fp.filename_list_cache = {}, {}
+    fp.map_legacy = lambda f: {"unet": "diffusion_models", "clip": "text_encoders"}.get(f, f)
+
+    def add(folder, path, is_default=False):
+        paths = fp.folders.setdefault(fp.map_legacy(folder), [])
+        if path in paths:
+            if is_default:
+                paths.remove(path)
+                paths.insert(0, path)
+        else:
+            paths.insert(0 if is_default else len(paths), path)
+
+    def get_full_path(folder, name):
+        for d in fp.folders.get(fp.map_legacy(folder), []):
+            if os.path.isfile(os.path.join(d, name)):
+                return os.path.join(d, name)
+        return None
+
+    fp.add_model_folder_path, fp.get_full_path = add, get_full_path
+    return fp
+
+
+class TestRegisterJobFiles(unittest.TestCase):
+    """The file ComfyUI loads for a bare name is the job's file, also when its folders hold another one."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.fp = fake_folder_paths()
+        p = mock.patch.dict(sys.modules, {"folder_paths": self.fp})
+        p.start()
+        self.addCleanup(p.stop)
+        for f in ("diffusion_models", "checkpoints", "text_encoders", "loras"):
+            self.fp.add_model_folder_path(f, str(self.root / f))
+
+    def file(self, rel):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(rel, encoding="utf-8")
+        return p
+
+    def loads(self, folder, name):
+        return Path(self.fp.get_full_path(folder, name)).read_text(encoding="utf-8")
+
+    def test_the_chosen_file_wins_over_one_in_the_standard_folder(self):
+        for rel in ("diffusion_models/m.safetensors", "text_encoders/t5.safetensors", "loras/d.safetensors"):
+            self.file(rel)
+        model = self.file("diffusion_models/sub/m.safetensors")
+        extras = [{"comfy_folder": "clip", "name": "t5.safetensors", "path": self.file("text_encoders/flux/t5.safetensors")},
+                  {"comfy_folder": "loras", "name": "d.safetensors", "path": self.file("loras/styles/d.safetensors")}]
+        C.register_job_files({"model": model, "extra_files": extras})
+        self.assertEqual(self.loads("diffusion_models", "m.safetensors"), "diffusion_models/sub/m.safetensors")
+        self.assertEqual(self.loads("text_encoders", "t5.safetensors"), "text_encoders/flux/t5.safetensors")
+        self.assertEqual(self.loads("loras", "d.safetensors"), "loras/styles/d.safetensors")
+
+    def test_original_reference_and_mix_take_turns(self):
+        original = self.file("diffusion_models/m.safetensors")
+        ref, mix = self.file("ref/m.safetensors"), self.file("run/m.safetensors")
+        for p in (original, ref, mix, original, mix):
+            C.register_job_files({"model": p, "extra_files": []})
+            self.assertEqual(self.loads("diffusion_models", "m.safetensors"), p.relative_to(self.root).as_posix())
+            self.assertEqual(self.loads("checkpoints", "m.safetensors"), p.relative_to(self.root).as_posix())
+
+    def test_folder_order_is_kept_when_nothing_is_hidden(self):
+        # a file the workflow names but the job does not list keeps coming from the standard folder
+        self.file("loras/unlisted.safetensors")
+        self.file("loras/styles/unlisted.safetensors")
+        extra = {"comfy_folder": "loras", "name": "d.safetensors", "path": self.file("loras/styles/d.safetensors")}
+        C.register_job_files({"model": self.file("diffusion_models/m.safetensors"), "extra_files": [extra]})
+        self.assertEqual(self.loads("loras", "d.safetensors"), "loras/styles/d.safetensors")
+        self.assertEqual(self.loads("loras", "unlisted.safetensors"), "loras/unlisted.safetensors")
+
+    def test_folders_that_hide_each_other_in_a_row_are_ordered(self):
+        self.file("loras/a.safetensors")
+        a, b = self.file("loras/1/a.safetensors"), self.file("loras/2/b.safetensors")
+        self.file("loras/b.safetensors")
+        self.file("loras/1/b.safetensors")  # so folder 2 must come before 1, and 1 before the standard one
+        extras = [{"comfy_folder": "loras", "name": p.name, "path": p} for p in (b, a)]
+        C.register_job_files({"model": self.file("diffusion_models/m.safetensors"), "extra_files": extras})
+        self.assertEqual(self.loads("loras", "a.safetensors"), "loras/1/a.safetensors")
+        self.assertEqual(self.loads("loras", "b.safetensors"), "loras/2/b.safetensors")
+
+    def test_no_possible_order_is_refused(self):
+        a, b = self.file("loras/1/a.safetensors"), self.file("loras/2/b.safetensors")
+        self.file("loras/1/b.safetensors")
+        self.file("loras/2/a.safetensors")
+        extras = [{"comfy_folder": "loras", "name": p.name, "path": p} for p in (a, b)]
+        with self.assertRaisesRegex(ValueError, "ComfyUI would load .* instead of"):
+            C.register_job_files({"model": self.file("diffusion_models/m.safetensors"), "extra_files": extras})
+
+    def test_same_name_in_sub_folders_named_with_their_folder_is_fine(self):
+        extras = [{"comfy_folder": "loras", "name": f"{d}/x.safetensors", "path": self.file(f"loras/{d}/x.safetensors")}
+                  for d in ("a", "b")]
+        C.register_job_files({"model": self.file("diffusion_models/m.safetensors"), "extra_files": extras})
+        self.assertEqual(self.loads("loras", "b/x.safetensors"), "loras/b/x.safetensors")
+
+    def test_a_set_keeps_finding_the_second_diffusion_model(self):
+        low = self.file("diffusion_models/wan/low.safetensors")
+        extras = [{"comfy_folder": "diffusion_models", "name": low.name, "path": low}]
+        self.file("diffusion_models/high.safetensors")
+        mix = self.file("run/high.safetensors")
+        self.file("run/low.safetensors")
+        self.file("diffusion_models/low.safetensors")
+        C.register_job_files({"model": mix, "extra_files": extras})
+        self.assertEqual(self.loads("diffusion_models", "high.safetensors"), "run/high.safetensors")
+        self.assertEqual(self.loads("diffusion_models", "low.safetensors"), "diffusion_models/wan/low.safetensors")
 
 if __name__ == "__main__":
     unittest.main()

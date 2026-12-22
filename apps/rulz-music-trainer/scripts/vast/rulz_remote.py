@@ -85,6 +85,8 @@ VASTAI_TIMEOUT = 120  # seconds for one vastai CLI call: a hung API request must
 UPLOAD_MARK = ".rulz_upload"  # in a dataset sent by rulz_fleet.py: dataset_digest() of what was sent
 # MT: a dataset's stems folder travels (its *.flac and *.stems.json only); every other hidden file or folder stays here
 STEMS_DIR = ".rulz_stems"  # rulzmusic.prep.stems.STEMS_DIR (music_plan.STEMS_DIR)
+PREP_DIR = ".rulz_prep"  # rulzmusic.prep.store.STORE_DIR: only the lyric timings in it travel (section crops read them)
+TIMING_SUFFIX = ".timing.json"  # rulzmusic.prep.timing.SUFFIX
 ENV_INSTANCE = "RULZMUSIC_VAST_INSTANCE"  # MT: RT's RULZ_VAST_INSTANCE / RULZ_VAST_DIR would aim at RT's instance
 ENV_DIR = "RULZMUSIC_VAST_DIR"
 ENV_KEY = music_identity.VAST_KEY_ENV  # MT: RULZMUSIC_VAST_KEY, the same variable rulz_market reads
@@ -98,13 +100,16 @@ def stems_file(name: str) -> bool:
 def travels(rel_parts, is_dir: bool = False) -> bool:
     """MT: whether a path below a sent dataset (its parts, the dataset's own name left out) goes with it: nothing hidden,
     except the dataset's own .rulz_stems folder (directly inside it), its subfolders, and the stems in them (*.flac,
-    *.stems.json). The same set as music_plan._inventory counts, and one rule for send(hidden=False) and
-    dataset_digest, so a digest never differs from what was sent. .rulz_cache, .rulz_prep and .rulz_dataset.json stay."""
+    *.stems.json), and the lyric timings (*.timing.json) directly in its .rulz_prep. The same set as music_plan._inventory counts, and one rule for send(hidden=False) and
+    dataset_digest, so a digest never differs from what was sent. .rulz_cache, the rest of .rulz_prep and .rulz_dataset.json
+    stay."""
     parts = [p for p in rel_parts if p not in ("", ".")]
     if not parts:
         return True
     if parts[0] == STEMS_DIR:
         return is_dir or (len(parts) >= 2 and stems_file(parts[-1]))
+    if parts[0] == PREP_DIR:
+        return len(parts) == 1 if is_dir else len(parts) == 2 and parts[1].endswith(TIMING_SUFFIX)
     return not any(p.startswith(".") for p in parts)
 
 

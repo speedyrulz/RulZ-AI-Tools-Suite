@@ -5,9 +5,9 @@
 //   d2 = |B - A|^2, a2 = |A|^2, b2 = |B|^2, ab = <A, B>   (float64 sums over float32 chunks)
 //   f2 = the expected |rounding noise|^2 of the pair, summed over both sides, or null when a side's format has no known
 //        step (nvfp4 and others). int8 with a scale per row or tensor: cols * scale^2 / 12 per row and side, and rows
-//        where both sides are int8 with scales within 2 % of each other share one grid (noise 0). Plain floats:
-//        |w|^2 * 4^-p / 28 per side, p = stored mantissa bits (bf16 7, fp16 10, fp8_e4m3 3, fp8_e5m2 2); the same float
-//        type on both sides, and fp32, count 0.
+//        where both sides are int8 with scales within 2 % of each other share one grid (noise 0). Floats: step^2 / 12
+//        per value and side, with the step of the stored type (bf16, fp16, fp8) at that value; the same float type and
+//        scale on both sides, and fp32, count 0; scaled fp8 with nearly the same scale counts in part.
 // Names are ComfyUI's own (relative to the diffusion model), so they match the block merge nodes' inputs by prefix.
 import type { MergeSourceKind, ModelFileInfo } from './merge'
 

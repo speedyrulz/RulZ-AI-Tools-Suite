@@ -36,6 +36,7 @@ from _train_queue import QueueLock  # noqa: E402  # MT: standard library only (c
 VERSION = 1
 SAMPLE_EVERY = 600.0  # a row at least this often while the WebUI watches
 MAX_GAP = 1200.0  # between two samples more than this: the WebUI was closed, nothing is integrated
+CLOCK_BACK = 60.0  # a read this much older than the last row: the PC clock was set back
 CACHE_SECONDS = 900.0  # billed charges are asked for again after 15 minutes
 FORCE_MIN_SECONDS = 60.0  # MT: even Refresh asks vast.ai at most once a minute
 _FETCH_LOCK = threading.Lock()  # MT: one billing fetch at a time (pages refreshing together share the answer)
@@ -106,13 +107,14 @@ def changed(old: dict | None, new: dict) -> bool:
 
 
 def read_rows(path: Path, since: float | None = None) -> list[dict]:
-    """The rows of a ledger file in time order. A broken line (a half-written one, a hand edit) is skipped."""
+    """The rows of a ledger file in time order. A broken line (a half-written one, a hand edit) is skipped.
+    `n` is the row's place in the file, the order the reads were really made in (credit_check)."""
     rows: list[dict] = []
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return rows
-    for line in text.splitlines():
+    for n, line in enumerate(text.splitlines()):
         line = line.strip()
         if not line:
             continue
@@ -125,6 +127,7 @@ def read_rows(path: Path, since: float | None = None) -> list[dict]:
             continue
         if since is not None and t < since:
             continue
+        row["n"] = n
         rows.append(row)
     rows.sort(key=lambda r: r["t"])
     return rows
@@ -137,9 +140,12 @@ def sample(account: dict, now: float, path: Path) -> bool:
     row = row_from_snapshot(account, now)
     with QueueLock(path.with_name(path.name + ".lock")):
         last = _last_row(path)
-        if last is not None and row["t"] - last["t"] < SAMPLE_EVERY and not changed(last, row):
+        since = None if last is None else row["t"] - last["t"]
+        if since is not None and since < -CLOCK_BACK:
+            since = None  # the PC clock was ahead and has been set back: a row at its real time (read_rows sorts)
+        if since is not None and since < SAMPLE_EVERY and not changed(last, row):
             return False
-        if last is not None and row["t"] <= last["t"]:
+        if since is not None and since <= 0:
             row["t"] = round(last["t"] + 0.001, 3)
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a+b") as raw:
@@ -306,11 +312,20 @@ def credit_check(rows: list[dict], start: float, end: float) -> dict:
     `topups` and not taken off the spend. An interval that crosses `start` or `end` counts by its share.
     Returns {spent, topups, spent_in_gaps, gaps[[from, to]], samples} (spent is None with fewer than two
     credit readings in range)."""
+    # in the order they were read: rows written while the PC clock was ahead sort between later ones, and their old
+    # credit would look like a top-up and a drop
+    rows = sorted(rows, key=lambda r: r.get("n", 0))
     pts = [(r["t"], _num(r.get("credit"))) for r in rows if _num(r.get("credit")) is not None]
     spent = topups = in_gaps = 0.0
     gaps: list[list[float]] = []
     used = 0
     for (t0, c0), (t1, c1) in zip(pts, pts[1:]):
+        if t1 < t0:  # the clock was set back in between: the change counts at the later read
+            if start <= t1 <= end:
+                used += 1
+                spent += max(0.0, c0 - c1)
+                topups += max(0.0, c1 - c0)
+            continue
         a, b = max(t0, start), min(t1, end)
         if b <= a or t1 <= t0:
             continue

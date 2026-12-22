@@ -30,20 +30,22 @@ def test_a_finished_run_writes_seen_json_gz_with_every_hash_it_read(tmp_path):
 
 def test_a_cancelled_run_has_a_seen_file_too(tmp_path):
     src = photos(tmp_path, red=RED, green=GREEN)
+    write_pic(src, "tiny", BLUE, size=(20, 20))  # skipped: finished with
     svc = PicFake()
     run = Run("t1", RunOptions(url="", folder=str(src), tags=[dict(TAG, threshold=0.7)]), settings(tmp_path), svc, browser=None)
 
     async def go():
         svc.gate = asyncio.Event()  # the model never answers
         run.start()
-        while run.stats["images_fetched"] < 2:
+        while run.stats["images_fetched"] < 3:
             await asyncio.sleep(0.02)
         run.cancel()
         await asyncio.wait_for(run.wait(), 30)
 
     asyncio.run(go())
     assert run.status == "cancelled"
-    assert sorted(_seen(run.storage.folder)["sha256"]) == sorted([sha_of(RED), sha_of(GREEN)])
+    # the two the model never answered for are not in it: "Run again, new images only" checks them
+    assert _seen(run.storage.folder)["sha256"] == [sha_of(BLUE, (20, 20))]
 
 
 def test_seen_set_is_bounded_and_keeps_only_web_addresses(tmp_path):
@@ -106,6 +108,7 @@ def test_run_again_keeps_the_duplicate_guard_and_refuses_a_recheck(tmp_path):
     name = first.storage.folder.name
     with make_client(tmp_path, svc) as c:
         svc.gate = asyncio.Event()
+        write_pic(src, "new", BLUE)  # one for the model to hold, or the first re-run may end before the second is asked for
         a = c.post(f"/api/history/{name}/rerun-new")
         assert a.status_code == 200
         b = c.post(f"/api/history/{name}/rerun-new")

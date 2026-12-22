@@ -23,6 +23,8 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
   how much space each has left.
 - **Drag to other apps.** Drag files and folders from the list into another app, a folder in File Explorer or the desktop.
   They are copied or used there; the originals always stay where they are.
+- **Drop files into the app.** Drag files and folders from File Explorer, another app or the app itself onto the open folder, a
+  folder in the list or one in the sidebar. They are copied; the originals always stay. When a name is taken, the app asks first.
 - **Pinned folders.** Right-click a folder, or the empty space of the folder you are in, and pick **Pin to sidebar**. It stays
   in the sidebar under **Pinned**. Right-click it there to open it in a new window or to unpin it; the folder itself stays.
 - **Back, forward, up and refresh**, and an address bar made of buttons for each folder. Click beside the buttons (or
@@ -93,7 +95,7 @@ Copying a file into its own folder makes "Name - Copy", then "Name - Copy (2)".
 ## What it cannot do yet
 
 - It does not replace File Explorer as the program Windows uses to open folders.
-- You can drag files out, but not into the app or between its folders. No tabs, no preview pane.
+- Dragging always copies: to move files, use Cut and Paste. No tabs, no preview pane.
 - No permanent delete (Shift+Delete) and no undo.
 - No zip files.
 - No functions for the other RulZ apps yet. Every command is one entry in `src/renderer/src/actions.ts`, which is where

@@ -92,7 +92,7 @@ def _rels(dataset: str | Path) -> list[str]:
 
 
 def _hash(rel: str) -> int:
-    return int(hashlib.sha256(rel.encode("utf-8")).hexdigest(), 16)
+    return int(hashlib.sha256(rel.encode("utf-8", "surrogatepass")).hexdigest(), 16)
 
 
 def _duplicate_songs(dataset: str | Path) -> set[str]:
@@ -190,8 +190,13 @@ def probe_prompts(dataset: str | Path, stage: Any, settings: ProbeSettings, trai
         item = read_sidecars(root / rel)
         prompts.append({"name": f"held_out_{n}", "id": f"held_out:{rel}", "caption": caption(item),
                         "lyrics": INSTRUMENTAL if instrumental else item.get("lyrics", ""), "own": rel})
+    used = {p["name"] for p in prompts}
     for p in custom or []:
-        name = f"custom_{p.get('name') or 'prompt'}"
+        base = name = f"custom_{p.get('name') or 'prompt'}"
+        n = 2
+        while name in used:  # two prompts of one name (or without one) are two probes, each with its own baseline
+            name, n = f"{base}_{n}", n + 1
+        used.add(name)
         prompts.append({"name": name, "id": name, "caption": p.get("caption", ""),
                         "lyrics": INSTRUMENTAL if not supports_lyrics else p.get("lyrics", ""), "own": None})
     if not supports_lyrics:
@@ -333,7 +338,7 @@ def write_state(path: str | Path, state: dict) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(_plain(state), ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps(_plain(state)), encoding="utf-8")
     os.replace(tmp, path)
 
 

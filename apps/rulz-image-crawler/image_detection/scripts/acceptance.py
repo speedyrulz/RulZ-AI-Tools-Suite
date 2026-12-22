@@ -99,7 +99,8 @@ def main() -> int:
     check("zero retries logged", retries == 0, f"(retries={retries})")
     print(f"       {dt / a.calls:.2f} s/image, synthetic-shape accuracy {agree}/{total}")
 
-    page = [{"id": f"p{i}", "data_b64": synthetic(seed0 + 1 + i)[0]} for i in range(5)]
+    # only pictures that were sent above
+    page = [{"id": f"p{i}", "data_b64": synthetic(seed0 + 1 + i)[0]} for i in range(min(5, a.calls))]
     calls0 = c.get("/health").json()["stats"]["model_calls"]
     r = c.post("/classify", json={"images": page, "tags": SHAPE_TAGS}).json()["results"]
     calls1 = c.get("/health").json()["stats"]["model_calls"]

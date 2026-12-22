@@ -12,7 +12,7 @@ from posematch.contract import ScoreWeights
 from posematch.engine.registry import create_engine, engine_names
 
 from .evaluate import InputFileError
-from .pipeline import load_labels, load_picks, run_bakeoff
+from .pipeline import file_safe, load_labels, load_picks, run_bakeoff
 from .rank import ScorerUnavailable
 
 
@@ -78,7 +78,7 @@ def _summary(results: dict[str, Any]) -> str:
                 for name, info in pb["picks"]["inputs"].items():
                     lines.append(
                         f"    {name}: {info['in_top']}/{info['picks']} picks in top "
-                        f"{pb['picks']['top']} ({'pass' if info['passed'] else 'FAIL'})"
+                        f"{pb['picks']['top']} ({_tri(info['passed']).replace('ok', 'pass')})"
                     )
             if pb["labels"]:
                 lb = pb["labels"]
@@ -92,6 +92,15 @@ def _summary(results: dict[str, Any]) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # Redirected output on Windows may be cp1252 with strict errors: a file name with other
+        # characters must not end the run after all the work is done.
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="backslashreplace")
+            except (ValueError, OSError):
+                pass
     args = build_parser().parse_args(argv)  # argparse exits with 2 on bad arguments
     for label, folder in (("--inputs", args.inputs), ("--refs", args.refs)):
         if not Path(folder).is_dir():
@@ -108,7 +117,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
-    names = [n for item in args.engines for n in item.split(",") if n]
+    names = [n for item in args.engines for n in map(str.strip, item.split(",")) if n]
+    if not names:
+        print("error: --engines names no engine", file=sys.stderr)
+        return 2
     own_devices: dict[str, str] = {}
     for item in args.engine_device:
         name, sep, dev = item.partition("=")
@@ -131,6 +143,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         labels = load_labels(args.labels) if args.labels else None
     except (ValueError, InputFileError) as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return 2
+    folders = [file_safe(e.engine_id) for e in engines]
+    if len(set(folders)) < len(folders):
+        print("error: --engines names the same engine more than once", file=sys.stderr)
         return 2
     weights = ScoreWeights(args.pose_weight, args.facing_weight, args.combine)
     try:

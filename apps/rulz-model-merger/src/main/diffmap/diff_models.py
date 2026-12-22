@@ -12,7 +12,9 @@ Per layer, in float64 sums over float32 chunks: d2 = |B-A|^2, a2 = |A|^2, b2 = |
 f2 is the expected |rounding noise|^2 of the pair, summed over both sides, or None when a side has no known step:
   int8 with a scale per row or per tensor: cols * scale^2 / 12 per row and side; rows where both sides are int8 with the
   same kind of grid and scales within 2 % of each other share one grid and count as 0;
-  plain floats: |w|^2 * 4^-p / 28 per side, p = stored mantissa bits (fp32 and wider: 0); two sides of the same float type count as 0.
+  floats: step^2 / 12 per value and side, step = 2^(max(exponent, smallest exponent) - mantissa bits) of the stored type
+  (fp32 and wider: 0); a value stored as 0 counts as what the other side holds there, at most half a step; two sides of
+  the same float type and scale count as 0, and with nearly equal scales a part of it counts (grid_share).
 """
 import os
 import sys
@@ -31,10 +33,11 @@ import extract_lora as x  # noqa: E402  (open_models replaces sys.path[0] with t
 
 CHUNK = 1 << 23
 SHARED_GRID = 0.02
-# Mantissa bits of the stored type; None: wide enough to hold any value of the other types, so no rounding noise.
-MANTISSA = {"BF16": 7, "F16": 10, "F8_E4M3": 3, "F8_E5M2": 2, "F32": None, "F64": None}
-TORCH_MANTISSA = {"bfloat16": 7, "float16": 10, "float8_e4m3fn": 3, "float8_e5m2": 2, "float32": None, "float64": None}
-NAME_PREFIXES = ("", "model.diffusion_model.", "diffusion_model.")
+# (mantissa bits, smallest exponent) of a stored type, by its safetensors and its torch name; None: wide enough to hold any
+# value of the other types, so no rounding noise.
+FLOATS = {"BF16": (7, -126), "F16": (10, -14), "F8_E4M3": (3, -6), "F8_E5M2": (2, -14), "F32": None, "F64": None}
+TORCH_NAMES = {"bfloat16": "BF16", "float16": "F16", "float8_e4m3fn": "F8_E4M3", "float8_e5m2": "F8_E5M2", "float32": "F32", "float64": "F64"}
+NAME_PREFIXES = ("", "model.diffusion_model.", "diffusion_model.", "net.", "model.model.", "model.")
 
 
 def header_dtypes(path):
@@ -57,8 +60,8 @@ def stored_dtype(dtypes, name):
 
 
 def grid_of(model, name, stored):
-    """What is known about the rounding of one weight: ("int8", per-row scales, convrot), ("float", type name, mantissa
-    bits) or None."""
+    """What is known about the rounding of one weight: ("int8", per-row scales, convrot), ("float", type name,
+    (mantissa bits, smallest exponent) or None, scale of the stored values) or None."""
     import torch
 
     w = model.weights[name]
@@ -77,16 +80,59 @@ def grid_of(model, name, stored):
             return ("int8", scale.abs(), int(getattr(p, "convrot_groupsize", 0)) if getattr(p, "convrot", False) else 0)
         qtype = str(w._qdata.dtype).replace("torch.", "")
         if qtype in ("float8_e4m3fn", "float8_e5m2") and layout.startswith("TensorCoreFP8"):
-            return ("float", qtype, TORCH_MANTISSA[qtype])
+            scale = getattr(p, "scale", None)
+            scale = 1.0 if scale is None else abs(float(scale)) if scale.numel() == 1 else 0.0
+            return ("float", qtype, FLOATS[TORCH_NAMES[qtype]], scale) if scale > 0 else None
         return None
-    if stored in MANTISSA:
-        return ("float", stored, MANTISSA[stored])
+    if stored in FLOATS:
+        return ("float", stored, FLOATS[stored], 1.0)
     dtype = str(w.dtype).replace("torch.", "")
-    return ("float", dtype, TORCH_MANTISSA[dtype]) if dtype in TORCH_MANTISSA else None
+    return ("float", dtype, FLOATS[TORCH_NAMES[dtype]], 1.0) if dtype in TORCH_NAMES else None
 
 
-def noise_of(ga, gb, shape, a2, b2):
-    """f2 of one pair, or None when the rounding of a side is not known."""
+def same_float(ga, gb):
+    """Both sides round to the same floats: one type and one scale."""
+    return ga[0] == "float" and gb[0] == "float" and ga[2] == gb[2] and ga[3] == gb[3]
+
+
+def grid_share(ga, gb):
+    """The rounding noise of two sides that are the same float type with another scale, as a part of the full noise.
+
+    With scales a fraction e apart, the two grids lie t = e * |w| / step apart at a value w (only the part of t after the
+    point counts), which gives t * (1 - t) * step^2 on average; the full noise is step^2 / 6. Between two powers of two t
+    runs from x to 2x, so this is 6 times the mean of t * (1 - t) there. It is 0 for equal scales and near 1 from x = 1."""
+    if ga[0] != "float" or gb[0] != "float" or ga[2] is None or ga[2] != gb[2]:
+        return 1.0
+    x = 2.0 ** ga[2][0] * abs(ga[3] - gb[3]) / min(ga[3], gb[3])
+    if x >= 64:
+        return 1.0
+
+    def area(u):
+        t = u - math.floor(u)
+        return math.floor(u) / 6.0 + t * t / 2.0 - t * t * t / 3.0
+
+    return 6.0 * (area(2.0 * x) - area(x)) / x if x > 0 else 0.0
+
+
+def float_noise(grid, w, other):
+    """Sum of the expected rounding error^2 of the float64 values `w`, stored in a float type; `other` is the other side."""
+    import torch
+
+    mantissa, smallest = grid[2]
+    scale = grid[3]
+    floor = 2.0**smallest
+    # The exponent bits alone: the power of two at or below each value, and 0 for 0.
+    power = ((w / scale).view(torch.int64) & 0x7FF0000000000000).view(torch.float64)
+    zero = other[power == 0]
+    power.clamp_(min=floor)
+    unit = (scale * 2.0**-mantissa) ** 2
+    # A stored 0 is not a rounding by an even spread: its error is the value the other side still has.
+    lost = torch.minimum(zero * zero, torch.full_like(zero, unit * floor * floor / 4.0))
+    return unit * (float(torch.dot(power, power)) - zero.numel() * floor * floor) / 12.0 + float(lost.sum())
+
+
+def noise_of(ga, gb, shape, na, nb):
+    """f2 of one pair, or None when the rounding of a side is not known. na, nb: float_noise of each side."""
     if ga is None or gb is None:
         return None
     rows = shape[0] if shape else 1
@@ -101,15 +147,15 @@ def noise_of(ga, gb, shape, a2, b2):
             shared = (sa - sb).abs() <= SHARED_GRID * torch_min(sa, sb)
             per_row = per_row.masked_fill(shared, 0.0)
         return float(per_row.sum())
-    if ga[0] == "float" and gb[0] == "float" and ga[1] == gb[1]:
+    if same_float(ga, gb):
         return 0.0
     total = 0.0
-    for g, w2 in ((ga, a2), (gb, b2)):
+    for g, noise in ((ga, na), (gb, nb)):
         if g[0] == "int8":
             total += float((cols * g[1] * g[1] / 12.0).sum())
         else:
-            total += 0.0 if g[2] is None else w2 * 4.0 ** -g[2] / 28.0
-    return total
+            total += noise
+    return total * grid_share(ga, gb)
 
 
 def torch_min(a, b):
@@ -118,12 +164,14 @@ def torch_min(a, b):
     return torch.minimum(a, b)
 
 
-def sums(xt, yt):
-    """(d2, a2, b2, ab) of two tensors of one shape, in float64 over chunks."""
+def sums(xt, yt, ga=None, gb=None):
+    """(d2, a2, b2, ab, na, nb) of two tensors of one shape, in float64 over chunks; na and nb are the float_noise of each side."""
     import torch
 
     xf, yf = xt.reshape(-1), yt.reshape(-1)
-    d2 = a2 = b2 = ab = 0.0
+    d2 = a2 = b2 = ab = na = nb = 0.0
+    known = ga is not None and gb is not None and not same_float(ga, gb)
+    float_a, float_b = (known and g[0] == "float" and g[2] is not None for g in (ga, gb))
     for i in range(0, xf.numel(), CHUNK):
         xa = xf[i : i + CHUNK].to(torch.float64)
         ya = yf[i : i + CHUNK].to(torch.float64)
@@ -132,7 +180,11 @@ def sums(xt, yt):
         a2 += float(torch.dot(xa, xa))
         b2 += float(torch.dot(ya, ya))
         ab += float(torch.dot(xa, ya))
-    return d2, a2, b2, ab
+        if float_a:
+            na += float_noise(ga, xa, ya)
+        if float_b:
+            nb += float_noise(gb, ya, xa)
+    return d2, a2, b2, ab, na, nb
 
 
 def compare(a, b, a_dtypes, b_dtypes, layer=lambda row: None, progress=lambda done, total: None):
@@ -154,22 +206,22 @@ def compare(a, b, a_dtypes, b_dtypes, layer=lambda row: None, progress=lambda do
         xt, yt = a.read(name), b.read(name)
         if tuple(xt.shape) != tuple(yt.shape):
             raise x.Stop("The layer {} has another shape in A ({}) than in B ({}).".format(name, list(xt.shape), list(yt.shape)))
-        d2, a2, b2, ab = sums(xt, yt)
+        ga = grid_of(a, name, stored_dtype(a_dtypes, name))
+        gb = grid_of(b, name, stored_dtype(b_dtypes, name))
+        d2, a2, b2, ab, na, nb = sums(xt, yt, ga, gb)
         if not all(math.isfinite(v) for v in (d2, a2, b2, ab)):
             who = [m.label for m, v in ((a, a2), (b, b2)) if not math.isfinite(v)]
             raise x.Stop("The layer {} of model {} holds values that are not numbers (NaN or infinity).".format(name, " and ".join(who) or "B"))
-        ga = grid_of(a, name, stored_dtype(a_dtypes, name))
-        gb = grid_of(b, name, stored_dtype(b_dtypes, name))
         if ga and gb and ga[0] == "int8" and gb[0] == "int8":
             both_int8 = True
-        f2 = noise_of(ga, gb, tuple(xt.shape), a2, b2)
+        f2 = noise_of(ga, gb, tuple(xt.shape), na, nb)
         layer({"n": name, "s": list(xt.shape), "d2": d2, "a2": a2, "b2": b2, "ab": ab, "f2": f2})
         count += 1
         if d2 == 0:
             unchanged += 1
         del xt, yt
         progress(i + 1, len(shared))
-    tables = sum(1 for k, v in a.tables.items() if k in b.tables and not (v.shape == b.tables[k].shape and torch.equal(v, b.tables[k])))
+    tables = sum(1 for k, v in a.tables.items() if k in b.tables and not x.same_table(v, b.tables[k]))
     one_sided = sorted((set(a.weights) | set(a.tables) | a.unused) ^ (set(b.weights) | set(b.tables) | b.unused))
     return {
         "layers": count,

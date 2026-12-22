@@ -216,6 +216,10 @@ try {
     if ($Hidden) { Write-Host "Quit it from its tray icon (right-click) to stop everything." }
     else { Write-Host "Close this window or press Ctrl+C to stop everything." }
     Wait-Process -Id $app.Id
+    # An error exit code (1, from this throw) makes the tray show its error box and the .bat keep its window open.
+    if ($null -ne $app.ExitCode -and $app.ExitCode -ne 0) {
+        throw "The app stopped with an error (exit code $($app.ExitCode)). See $appLog"
+    }
     Write-Host "The app stopped. See $appLog"
 }
 finally {

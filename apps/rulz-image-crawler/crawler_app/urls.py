@@ -372,6 +372,24 @@ _RESIZE_PARAMS = {
     "w", "h", "width", "height", "resize", "fit", "crop", "dpr", "q", "quality", "size",
     "maxwidth", "maxheight", "mw", "mh", "scale", "thumbnail", "imwidth",
 }
+# ... and only when the value reads as a size or a mode: `?q=<words>`, `?h=<hash>` and the like say which picture it is.
+_NUMBER_VALUE = re.compile(
+    r"\d{1,5}(?:\.\d+)?(?:px|%|x|p)?|auto(?::\w+)?|low|medium|high|best|max|both|down|up|canvas", re.IGNORECASE
+)
+_QUALITY_KEYS = {"q", "quality", "dpr"}  # never more than three digits
+_BOX_KEYS = {"size", "resize", "crop", "fit", "thumbnail"}
+_BOX_TOKEN = (
+    r"(?:[wh]?\d{1,5}(?:\.\d+)?(?:px|xw|xh|w|h|%)?"
+    r"|auto|true|false|yes|no|none|cover|contain|crop|max|min|clip|clamp|fill|fillmax|facearea|scale|down|pad|stretch"
+    r"|inside|outside|bounds|fit|fixed|exact|limit|width|height|faces?|edges|entropy|attention|smart|focalpoint|focal"
+    r"|point|top|bottom|left|right|cent(?:er|re)|middle|north|south|east|west"
+    r"|xx?s|s|m|l|x{1,3}l|tiny|mini|icon|pico|thumb|thumbnail|small|compact|medium|normal|large|grande|big|huge|full"
+    r"|original|master|square|portrait|landscape)"
+)
+# An "x" separates only in front of a digit: with one way to read each value, a long one can't make this slow.
+_BOX_VALUE = re.compile(
+    rf"(?:x(?=\d))?{_BOX_TOKEN}(?:(?:[,:;*|\s_-]+|x(?=\d)){_BOX_TOKEN})*x?[!<>^]?", re.IGNORECASE
+)
 _WIKIMEDIA_THUMB = re.compile(r"^https?://(?:upload|thumb)\.wikimedia\.org/(.+?)/thumb/(.+)/[^/]+$")
 _WP_SIZE = re.compile(r"-(?:\d{2,5}x\d{2,5}|scaled)(?=\.\w{3,4}$)", re.IGNORECASE)
 _SHOPIFY_SIZE = re.compile(
@@ -384,6 +402,22 @@ _GOOGLE_SIZE_TAIL = re.compile(r"=[swh]\d+[^/]*$")
 
 def looks_like_image_file(url: str) -> bool:
     return PurePosixPath(urlsplit(url).path.lower()).suffix in IMAGE_EXTS
+
+
+def _is_resize_param(part: str) -> bool:
+    """A query part (`w=400`) that only sets the size, crop or quality, not one that says which picture it is."""
+    key, _, value = part.partition("=")
+    key, value = key.lower(), unquote(value)
+    if key not in _RESIZE_PARAMS:
+        return False
+    if not value:
+        return True
+    if key in _BOX_KEYS:
+        value = re.sub(r"^\*[:x,]|[:x,]\*$", "", value)  # 640:* is a width with the height left free
+        return bool(_BOX_VALUE.fullmatch(value))
+    if key in _QUALITY_KEYS and re.match(r"\d{4}", value):
+        return False
+    return bool(_NUMBER_VALUE.fullmatch(value))
 
 
 def original_candidates(url: str) -> list[str]:
@@ -407,13 +441,13 @@ def original_candidates(url: str) -> list[str]:
         add(urlunsplit((p.scheme, p.netloc, path, p.query, "")))
     if "shopify" in host or "/cdn/shop/" in p.path:
         path = _SHOPIFY_SIZE.sub("", p.path)
-        query = "&".join(q for q in p.query.split("&") if q and q.split("=", 1)[0].lower() not in _RESIZE_PARAMS)
+        query = "&".join(q for q in p.query.split("&") if q and not _is_resize_param(q))
         add(urlunsplit((p.scheme, p.netloc, path, query, "")))
     if _WP_SIZE.search(p.path):
         add(urlunsplit((p.scheme, p.netloc, _WP_SIZE.sub("", p.path), p.query, "")))
     if p.query:
         parts = [q for q in p.query.split("&") if q]
-        kept = [q for q in parts if q.split("=", 1)[0].lower() not in _RESIZE_PARAMS]
+        kept = [q for q in parts if not _is_resize_param(q)]
         if len(kept) != len(parts):
             add(urlunsplit((p.scheme, p.netloc, p.path, "&".join(kept), "")))
     return out
@@ -467,14 +501,16 @@ def _is_svg(url: str) -> bool:
 
 def best_from_srcsets(srcsets: list[str]) -> str | None:
     """The largest candidate across several srcset strings (an <img> plus its <picture> sources). SVG
-    entries are passed over: they are never fetched, and a raster entry of the same picture may follow."""
-    best: tuple[str, float] | None = None
+    entries are passed over: they are never fetched, and a raster entry of the same picture may follow. A
+    data: entry (usually a lazy loader's placeholder) is taken only when there is no other."""
+    best: tuple[str, tuple[bool, float]] | None = None
     for s in srcsets:
         for url, score in parse_srcset(s):
             if _is_svg(url):
                 continue
-            if best is None or score > best[1]:
-                best = (url, score)
+            rank = (url[:5].lower() != "data:", score)
+            if best is None or rank > best[1]:
+                best = (url, rank)
     return best[0] if best else None
 
 

@@ -38,7 +38,7 @@ from pathlib import Path
 log = logging.getLogger("rulzmusic")
 
 CONNECT_TIMEOUT = 120.0  # seconds a worker process gets to start and connect back (a hung import never does)
-LOAD_TIMEOUT = 900.0  # seconds a worker gets to load its stage and scorer
+LOAD_TIMEOUT = 2700.0  # seconds a worker gets to load its stage and scoring models (the first time they are downloaded)
 POLL = 0.05  # seconds between looks at the workers
 CLOSE_WAIT = 5.0  # seconds a worker gets to leave after "stop", then it is killed
 HANG_FACTOR = 3.0  # a chunk may take this many times the seconds it is expected to

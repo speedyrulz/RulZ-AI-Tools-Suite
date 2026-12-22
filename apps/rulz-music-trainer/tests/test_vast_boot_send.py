@@ -1173,7 +1173,7 @@ def test_nothing_of_the_other_apps_timer_is_changed_but_its_contact(w, shared, h
 def test_a_timer_of_this_app_is_only_asked_for_with_a_rent_of_this_app(w, shared):
     """A start of an instance (ours from before, the other app's) changes no start command."""
     w.market.at_rest(2)
-    sid = w.create(job="a", instance=2, start=True)["id"]
+    sid = w.create(job="a", instance=2, start=True, install=True)["id"]  # (its install is there already)
     assert w.market.boot_minutes == [] and w.mgr._raw(sid)["timer"] is None
     w.boot(2)
     w.until(lambda: w.view(sid)["run"])

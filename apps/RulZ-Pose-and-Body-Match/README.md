@@ -18,7 +18,8 @@ by hand: double-click them in the app folder, in this order.
 1. **`install.bat`** creates a private `.venv` in the app folder and installs the packages: the
    CUDA build of PyTorch (a download of about 3 GB), then PySide6, OpenCV, ONNX Runtime and the
    rest. It stops with a clear message if anything fails; running it again repairs or updates
-   the install and keeps a PyTorch that is already there.
+   the install and keeps a PyTorch that is already there (a CUDA build of 2.9 to 2.15; 2.16 and
+   newer do not work with the NLF engine).
 2. **`Setup models.bat`** downloads the model files once into `models\` (about 1.01 GB in all).
    It lists each file with its source and size, shows the license notes, and asks before it
    downloads anything. Run it again later to fetch only what is missing.

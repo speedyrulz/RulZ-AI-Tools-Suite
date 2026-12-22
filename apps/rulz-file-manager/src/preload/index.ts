@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { FileManagerApi } from '@shared/types'
 
 const VERSION = '--rulz-version='
@@ -36,6 +36,8 @@ const api: FileManagerApi = {
   clipboardSet: call('clipboardSet'),
   copyPathText: call('copyPathText'),
   pasteCheck: call('pasteCheck'),
+  pathOf: (file) => webUtils.getPathForFile(file),
+  dropCheck: call('dropCheck'),
   paste: call('paste'),
   recycle: call('recycle'),
   cancelOperation: call('cancelOperation'),

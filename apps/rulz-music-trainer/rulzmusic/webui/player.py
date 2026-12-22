@@ -27,7 +27,12 @@ async def audio_player(folder: str | Path, file: str | Path) -> Player | ui.labe
         data = await run.io_bound(audio.compute_peaks, file)
     except (ValueError, OSError) as e:  # a missing or unreadable file: say so in the player's place
         return ui.label(str(e) or "Could not read the file").classes("rz-err text-sm")
-    return Player(audio.ROOTS.url(folder, file), data["peaks"], data["duration"], Path(file).name)
+    try:
+        url = audio.ROOTS.url(folder, file)
+    except ValueError:  # a symbolic link: the audio route serves only what lies inside the folder
+        return ui.label(f"{Path(file).name} is a link to a file outside this folder, so it cannot be played here.") \
+            .classes("rz-hint")
+    return Player(url, data["peaks"], data["duration"], Path(file).name)
 
 
 def register_routes() -> None:
