@@ -1,0 +1,816 @@
+// The window's state and everything it does with files, with no React in it. Components read `getState()` and call
+// the methods; the actions list (actions.ts) calls the same methods through `Commands`.
+import type {
+  ConflictChoice, Drive, Entry, FileManagerApi, OperationProgress, OperationResult, PasteCheck, Place, Problem, Result, SearchBatch, Settings
+} from '@shared/types'
+import { DEFAULT_SETTINGS } from '@shared/types'
+import { actionForKey, actionById, isEnabled, type ActionContext, type Commands, type KeyLike } from './actions'
+import { baseName, dirName, samePath } from './breadcrumbs'
+import { displayName, formatCount, splitName } from './format'
+import * as H from './history'
+import * as S from './selection'
+import { filterHidden, sortEntries } from './sort'
+
+export interface DialogButton {
+  id: string
+  label: string
+  kind: 'primary' | 'danger' | 'secondary' | 'ghost'
+  autofocus?: boolean
+}
+
+export interface DialogModel {
+  title: string
+  paragraphs?: string[]
+  list?: { primary: string; secondary?: string }[]
+  more?: string
+  buttons: DialogButton[]
+  /** The button that Escape and a click outside press. */
+  cancelId: string
+}
+
+export interface ToastModel {
+  id: number
+  text: string
+  tone: 'info' | 'error'
+}
+
+export interface MenuModel {
+  kind: 'item' | 'folder'
+  /** Window coordinates (client pixels). */
+  x: number
+  y: number
+}
+
+export interface SearchState {
+  id: string
+  folder: string
+  query: string
+  entries: Entry[]
+  finished: boolean
+  limited: boolean
+  skipped: number
+}
+
+export interface RenameState {
+  path: string
+  /** A save is under way: blur and Enter do nothing meanwhile. */
+  busy: boolean
+  error: string | null
+  /** Changes when the field must take the focus again. */
+  nonce: number
+}
+
+export type FocusTarget = 'list' | 'search' | 'address'
+
+export interface FMState {
+  ready: boolean
+  settings: Settings
+  places: Place[]
+  drives: Drive[]
+  folder: string | null
+  parent: string | null
+  /** The listing as the main process gave it. */
+  entries: Entry[]
+  /** What the list shows: the folder's or the search's entries, without hidden ones unless asked, sorted. */
+  rows: Entry[]
+  keys: string[]
+  loading: boolean
+  error: { path: string; message: string } | null
+  history: H.History
+  sel: S.Selection
+  search: SearchState | null
+  queryText: string
+  /** Paths that were cut: shown faded until pasted or replaced. */
+  cut: ReadonlySet<string>
+  renaming: RenameState | null
+  toasts: ToastModel[]
+  dialog: DialogModel | null
+  menu: MenuModel | null
+  settingsOpen: boolean
+  progress: OperationProgress | null
+  scrollRequest: { top: number; nonce: number }
+  focusRequest: { target: FocusTarget; nonce: number }
+  addressEditing: boolean
+  /** Text for the screen-reader live region. */
+  announce: string
+}
+
+export const LOADING_DELAY_MS = 200
+export const SEARCH_DELAY_MS = 300
+export const SEARCH_FLUSH_MS = 100
+export const OPEN_ASK_ABOVE = 10
+const INVALID_NAME = /[\\/:*?"<>|]/
+
+function plural(n: number, one: string, many: string): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`
+}
+
+export interface NavOptions {
+  mode?: 'push' | 'back' | 'forward' | 'replace'
+  select?: string[]
+}
+
+export class FileManagerStore {
+  private state: FMState
+  private listeners = new Set<() => void>()
+  private navToken = 0
+  private refreshSeq = 0
+  private liveScroll = 0
+  private loadingTimer: ReturnType<typeof setTimeout> | null = null
+  private changedTimer: ReturnType<typeof setTimeout> | null = null
+  private searchSeq = 0
+  private searchTimer: ReturnType<typeof setTimeout> | null = null
+  private flushTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingBatch: Entry[] = []
+  private pendingMeta: Pick<SearchState, 'finished' | 'limited' | 'skipped'> | null = null
+  private dialogQueue: { model: DialogModel; resolve: (id: string) => void }[] = []
+  private dialogResolve: ((id: string) => void) | null = null
+  private toastSeq = 0
+  private typeState: S.TypeAhead = { text: '', at: 0 }
+  private byPath = new Map<string, Entry>()
+  private unsubscribers: (() => void)[] = []
+
+  constructor(private readonly api: FileManagerApi, private readonly clock: () => number = () => Date.now()) {
+    this.state = {
+      ready: false, settings: { ...DEFAULT_SETTINGS }, places: [], drives: [], folder: null, parent: null, entries: [], rows: [], keys: [],
+      loading: false, error: null, history: H.startHistory(''), sel: S.emptySelection, search: null, queryText: '', cut: new Set(),
+      renaming: null, toasts: [], dialog: null, menu: null, settingsOpen: false, progress: null, scrollRequest: { top: 0, nonce: 0 },
+      focusRequest: { target: 'list', nonce: 0 }, addressEditing: false, announce: ''
+    }
+  }
+
+  // ---------- plumbing ----------
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  getState = (): FMState => this.state
+
+  private set(patch: Partial<FMState>): void {
+    const prev = this.state
+    let next: FMState = { ...prev, ...patch }
+    const rowsChanged =
+      patch.entries !== undefined || patch.search !== undefined || (patch.settings !== undefined && this.sortOrFilterChanged(prev.settings, next.settings))
+    if (rowsChanged) {
+      const source = next.search ? next.search.entries : next.entries
+      const rows = sortEntries(filterHidden(source, next.settings.showHidden), next.settings.sortKey, next.settings.sortDescending)
+      const keys = rows.map((r) => r.path)
+      this.byPath = new Map(rows.map((r) => [r.path, r]))
+      next = { ...next, rows, keys, sel: S.reconcile(next.sel, keys) }
+    } else if (patch.sel !== undefined) {
+      next = { ...next, sel: S.reconcile(next.sel, next.keys) }
+    }
+    this.state = next
+    for (const l of [...this.listeners]) l()
+  }
+
+  private sortOrFilterChanged(a: Settings, b: Settings): boolean {
+    return a.sortKey !== b.sortKey || a.sortDescending !== b.sortDescending || a.showHidden !== b.showHidden
+  }
+
+  /** What is selected, as entries. */
+  selectedEntries(): Entry[] {
+    const out: Entry[] = []
+    for (const p of this.state.sel.selected) {
+      const e = this.byPath.get(p)
+      if (e) out.push(e)
+    }
+    return out
+  }
+
+  actionContext(): ActionContext {
+    const s = this.state
+    return {
+      selection: this.selectedEntries(), folder: s.folder, searching: s.search !== null, canBack: H.canBack(s.history),
+      canForward: H.canForward(s.history), canUp: s.parent !== null, view: s.settings.view, sortKey: s.settings.sortKey,
+      sortDescending: s.settings.sortDescending, commands: this.commands
+    }
+  }
+
+  // ---------- start ----------
+
+  /** Loads what the window needs before its first paint, then opens the first folder. */
+  async boot(): Promise<void> {
+    const [settings, start, places, drives] = await Promise.all([this.api.getSettings(), this.api.startFolder(), this.api.places(), this.api.drives()])
+    this.set({ settings, places, drives, ready: true })
+    this.unsubscribers.push(
+      this.api.onFolderChanged((p) => this.folderChanged(p)),
+      this.api.onProgress((p) => this.set({ progress: p })),
+      this.api.onSearch((b) => this.searchBatch(b))
+    )
+    void this.navigate(start, { mode: 'replace' })
+  }
+
+  dispose(): void {
+    for (const u of this.unsubscribers) u()
+    this.unsubscribers = []
+  }
+
+  async refreshDrives(): Promise<void> {
+    const drives = await this.api.drives()
+    this.set({ drives })
+  }
+
+  // ---------- messages ----------
+
+  toast(text: string, tone: 'info' | 'error' = 'info'): void {
+    const id = ++this.toastSeq
+    this.set({ toasts: [...this.state.toasts.slice(-3), { id, text, tone }], announce: text })
+    setTimeout(() => this.dismissToast(id), tone === 'error' ? 9000 : 5000)
+  }
+
+  dismissToast(id: number): void {
+    if (this.state.toasts.some((t) => t.id === id)) this.set({ toasts: this.state.toasts.filter((t) => t.id !== id) })
+  }
+
+  /** Shows a box and answers with the id of the button pressed. Boxes wait for each other. */
+  ask(model: DialogModel): Promise<string> {
+    return new Promise((resolve) => {
+      this.dialogQueue.push({ model, resolve })
+      if (!this.state.dialog) this.nextDialog()
+    })
+  }
+
+  private nextDialog(): void {
+    const next = this.dialogQueue.shift()
+    this.dialogResolve = next?.resolve ?? null
+    this.set({ dialog: next?.model ?? null, menu: null })
+  }
+
+  answerDialog(id: string): void {
+    const resolve = this.dialogResolve
+    this.dialogResolve = null
+    resolve?.(id)
+    this.nextDialog()
+    this.requestFocus('list')
+  }
+
+  openSettings(open: boolean): void {
+    this.set({ settingsOpen: open, menu: null })
+    if (!open) this.requestFocus('list')
+  }
+
+  requestFocus(target: FocusTarget): void {
+    this.set({ focusRequest: { target, nonce: this.state.focusRequest.nonce + 1 } })
+  }
+
+  async setSettings(change: Partial<Settings>): Promise<void> {
+    this.set({ settings: { ...this.state.settings, ...change } })
+    const saved = await this.api.setSettings(change)
+    this.set({ settings: saved })
+  }
+
+  // ---------- going to folders ----------
+
+  async navigate(path: string, o: NavOptions = {}): Promise<void> {
+    const token = ++this.navToken
+    this.stopSearch(false)
+    if (this.loadingTimer) clearTimeout(this.loadingTimer)
+    this.loadingTimer = setTimeout(() => {
+      if (token === this.navToken) this.set({ loading: true })
+    }, LOADING_DELAY_MS)
+    const result = await this.api.list(path)
+    if (token !== this.navToken) return // an older answer: a newer navigation has begun
+    if (this.loadingTimer) clearTimeout(this.loadingTimer)
+    if (!result.ok) {
+      this.set({ loading: false, error: { path, message: result.error } })
+      return
+    }
+    const listing = result.value
+    const s = this.state
+    const mode = o.mode ?? 'push'
+    let history: H.History
+    let restore: H.HistoryEntry | null = null
+    if (s.folder === null || mode === 'replace') {
+      history = s.folder === null ? H.startHistory(listing.path) : H.rename(s.history, listing.path)
+    } else {
+      const remembered = H.remember(s.history, { scrollTop: this.liveScroll, selected: [...s.sel.selected], focus: s.sel.focus })
+      if (mode === 'back' || mode === 'forward') {
+        history = H.rename(mode === 'back' ? H.back(remembered) : H.forward(remembered), listing.path)
+        restore = H.currentEntry(history)
+      } else {
+        history = H.push(remembered, listing.path)
+      }
+    }
+    let sel = S.emptySelection
+    let top = 0
+    if (restore) {
+      sel = { selected: new Set(restore.selected), anchor: restore.selected[0] ?? null, focus: restore.focus }
+      top = restore.scrollTop
+    } else if (o.select && o.select.length > 0) {
+      sel = S.selectMany(o.select)
+    }
+    this.liveScroll = top
+    this.set({
+      folder: listing.path, parent: listing.parent, entries: listing.entries, error: null, loading: false, history, sel, queryText: '',
+      renaming: null, addressEditing: false, menu: null, scrollRequest: { top, nonce: s.scrollRequest.nonce + 1 }
+    })
+    const shown = this.state.rows.length
+    this.set({ announce: `${baseName(listing.path)}, ${formatCount(shown)}` })
+    void this.api.watch(listing.path)
+  }
+
+  back(): void {
+    const h = this.state.history
+    const t = h.entries[h.index - 1]
+    if (t) void this.navigate(t.path, { mode: 'back' })
+  }
+
+  forward(): void {
+    const h = this.state.history
+    const t = h.entries[h.index + 1]
+    if (t) void this.navigate(t.path, { mode: 'forward' })
+  }
+
+  up(): void {
+    const { parent, folder } = this.state
+    if (parent !== null && folder !== null) void this.navigate(parent, { select: [folder] })
+  }
+
+  /** The list reports where it is scrolled, so Back can return there. */
+  reportScroll(top: number): void {
+    this.liveScroll = top
+  }
+
+  dismissError(): void {
+    const s = this.state
+    if (s.folder !== null) {
+      this.set({ error: null, loading: false })
+      return
+    }
+    const home = s.places[0]?.path ?? 'C:\\'
+    this.set({ error: null })
+    void this.navigate(home)
+  }
+
+  retryError(): void {
+    const e = this.state.error
+    if (e) void this.navigate(e.path, { mode: this.state.folder === null ? 'replace' : 'push' })
+  }
+
+  setAddressEditing(on: boolean): void {
+    if (this.state.addressEditing !== on) this.set({ addressEditing: on })
+  }
+
+  /** Updates the listing without moving anything: selection and scroll stay. */
+  async refresh(o: { select?: string[]; rename?: string } = {}): Promise<void> {
+    const folder = this.state.folder
+    if (folder === null) return
+    const seq = ++this.refreshSeq
+    const nav = this.navToken
+    const result = await this.api.list(folder)
+    if (seq !== this.refreshSeq || nav !== this.navToken || !samePath(this.state.folder, folder)) return
+    if (!result.ok) {
+      this.set({ error: { path: folder, message: result.error } })
+      return
+    }
+    const patch: Partial<FMState> = { entries: result.value.entries, parent: result.value.parent, error: null }
+    if (o.select) patch.sel = S.selectMany(o.select.filter((p) => result.value.entries.some((e) => e.path === p)))
+    this.set(patch)
+    if (o.rename && this.byPath.has(o.rename)) this.set({ renaming: { path: o.rename, busy: false, error: null, nonce: 1 } })
+    this.set({ announce: formatCount(this.state.rows.length) })
+  }
+
+  private folderChanged(path: string): void {
+    if (!samePath(path, this.state.folder)) return
+    if (this.changedTimer) clearTimeout(this.changedTimer)
+    this.changedTimer = setTimeout(() => void this.refresh(), 200)
+  }
+
+  // ---------- selection ----------
+
+  clickItem(path: string, mods: S.Mods): void {
+    this.set({ sel: S.click(this.state.sel, this.state.keys, path, mods), menu: null })
+  }
+
+  clearSelection(): void {
+    if (this.state.sel.selected.size > 0 || this.state.sel.focus !== null) this.set({ sel: S.emptySelection })
+  }
+
+  moveFocus(key: S.NavKey, o: S.NavOptions): void {
+    this.set({ sel: S.navigate(this.state.sel, this.state.keys, key, o) })
+  }
+
+  toggleFocused(): void {
+    this.set({ sel: S.toggleFocus(this.state.sel) })
+  }
+
+  selectAll(): void {
+    this.set({ sel: S.selectAll(this.state.keys) })
+  }
+
+  typeAhead(ch: string): void {
+    const s = this.state
+    const names = s.rows.map((r) => displayName(r, s.settings.showExtensions))
+    const at = s.sel.focus !== null ? s.keys.indexOf(s.sel.focus) : -1
+    const r = S.typeAhead(this.typeState, ch, this.clock(), names, at)
+    this.typeState = r.state
+    const target = r.index >= 0 ? s.keys[r.index] : undefined
+    if (target !== undefined) this.set({ sel: S.only(target) })
+  }
+
+  // ---------- menus ----------
+
+  contextOnItem(path: string, x: number, y: number): void {
+    const s = this.state
+    const sel = s.sel.selected.has(path) ? { ...s.sel, focus: path } : S.only(path)
+    this.set({ sel, menu: { kind: 'item', x, y } })
+  }
+
+  contextOnEmpty(x: number, y: number): void {
+    this.set({ sel: S.emptySelection, menu: { kind: 'folder', x, y } })
+  }
+
+  /** Shift+F10 or the Menu key: the menu of what the keyboard is on, placed by the list. */
+  contextFromKeyboard(x: number, y: number): void {
+    if (this.state.sel.selected.size > 0) this.set({ menu: { kind: 'item', x, y } })
+    else this.set({ menu: { kind: 'folder', x, y } })
+  }
+
+  closeMenu(): void {
+    if (this.state.menu) this.set({ menu: null })
+  }
+
+  runAction(id: string): void {
+    const a = actionById(id)
+    const c = this.actionContext()
+    this.set({ menu: null })
+    if (a && isEnabled(a, c)) a.run(c)
+  }
+
+  /** A key press anywhere in the window. True when an action ran (the caller then prevents the default). */
+  handleKey(e: KeyLike): boolean {
+    const a = actionForKey(e, this.actionContext())
+    if (!a) return false
+    a.run(this.actionContext())
+    return true
+  }
+
+  /** Escape outside a field: ends a search. */
+  handleEscape(): boolean {
+    if (this.state.search || this.state.queryText !== '') {
+      this.endSearch(true)
+      return true
+    }
+    return false
+  }
+
+  // ---------- the commands ----------
+
+  readonly commands: Commands = {
+    back: () => this.back(),
+    forward: () => this.forward(),
+    up: () => this.up(),
+    refresh: () => void this.refresh(),
+    open: () => void this.openSelected(),
+    openContaining: () => this.openContaining(),
+    newFolder: () => void this.newFolder(),
+    cut: () => void this.clipboard('move'),
+    copy: () => void this.clipboard('copy'),
+    paste: () => void this.paste(),
+    rename: () => this.startRename(),
+    remove: () => void this.remove(),
+    selectAll: () => this.selectAll(),
+    copyPath: () => void this.copyPath(),
+    showInExplorer: () => void this.showInExplorer(),
+    newWindow: () => {
+      if (this.state.folder) void this.api.newWindow(this.state.folder)
+    },
+    focusSearch: () => this.requestFocus('search'),
+    focusAddress: () => this.set({ addressEditing: true }),
+    sortBy: (key) => {
+      const s = this.state.settings
+      void this.setSettings(s.sortKey === key ? { sortDescending: !s.sortDescending } : { sortKey: key, sortDescending: false })
+    },
+    setView: (view) => void this.setSettings({ view })
+  }
+
+  async openSelected(): Promise<void> {
+    const items = this.selectedEntries()
+    if (items.length === 0) return
+    if (items.length === 1 && items[0]?.isFolder) {
+      void this.navigate(items[0].path)
+      return
+    }
+    if (items.length > OPEN_ASK_ABOVE) {
+      const answer = await this.ask({
+        title: `Open ${items.length} items?`,
+        paragraphs: [`Each one opens in its own program, which can slow your PC down.`],
+        buttons: [{ id: 'cancel', label: 'Cancel', kind: 'secondary' }, { id: 'open', label: `Open ${items.length} items`, kind: 'primary', autofocus: true }],
+        cancelId: 'cancel'
+      })
+      if (answer !== 'open') return
+    }
+    for (const item of items) {
+      const r = await this.api.open(item.path)
+      if (!r.ok) {
+        this.toast(r.error, 'error')
+        return
+      }
+      if (r.value.folder) {
+        void this.navigate(r.value.folder)
+        return
+      }
+    }
+  }
+
+  openContaining(): void {
+    const item = this.selectedEntries()[0]
+    const dir = item ? dirName(item.path) : null
+    if (item && dir) void this.navigate(dir, { select: [item.path] })
+  }
+
+  private async clipboard(mode: 'copy' | 'move'): Promise<void> {
+    const paths = this.selectedEntries().map((e) => e.path)
+    if (paths.length === 0) return
+    const r = await this.api.clipboardSet(mode, paths)
+    if (!r.ok) {
+      this.toast(r.error, 'error')
+      return
+    }
+    this.set({ cut: mode === 'move' ? new Set(paths) : new Set() })
+    this.toast(mode === 'move' ? `${plural(paths.length, 'item', 'items')} ready to move. Open the folder and paste.` : `${plural(paths.length, 'item', 'items')} copied.`)
+  }
+
+  async newFolder(): Promise<void> {
+    const folder = this.state.folder
+    if (folder === null) return
+    if (this.state.search) this.stopSearch(true)
+    const r = await this.api.newFolder(folder)
+    if (!r.ok) {
+      this.toast(r.error, 'error')
+      return
+    }
+    await this.refresh({ select: [r.value], rename: r.value })
+  }
+
+  async paste(): Promise<void> {
+    const target = this.state.folder
+    if (target === null) return
+    const checked = await this.api.pasteCheck(target)
+    if (!checked.ok) {
+      this.toast(checked.error, 'error')
+      return
+    }
+    const check = checked.value
+    if (check === null || check.sources.length === 0) {
+      this.toast('There are no files to paste. Copy or cut something first.')
+      return
+    }
+    if (check.mode === 'move' && check.sources.every((p) => samePath(dirName(p), check.target))) {
+      this.toast('Those items are already in this folder.')
+      return
+    }
+    let choice: ConflictChoice = 'keep-both'
+    if (check.conflicts.length > 0) {
+      const picked = await this.askConflict(check)
+      if (picked === null) return
+      choice = picked
+    }
+    const result = await this.api.paste(check, choice)
+    const moved = check.mode === 'move' ? check.sources : []
+    await this.finish(result, { gone: moved, select: true, clearCut: check.mode === 'move' })
+  }
+
+  private async askConflict(check: PasteCheck): Promise<ConflictChoice | null> {
+    const names = check.conflicts.map((c) => c.name)
+    const shown = names.slice(0, 8)
+    const more = names.length - shown.length
+    const answer = await this.ask({
+      title: names.length === 1 ? 'This name is already taken' : `${names.length} names are already taken`,
+      paragraphs: [
+        `${check.target} already has ${names.length === 1 ? 'an item' : 'items'} with the same ${names.length === 1 ? 'name' : 'names'}.`,
+        'Replace puts the old files in the Recycle Bin, so you can get them back. Folders are never merged: with Replace, a folder is kept as a copy named “Name (2)”.'
+      ],
+      list: shown.map((n) => ({ primary: n })),
+      more: more > 0 ? `and ${more.toLocaleString()} more` : undefined,
+      buttons: [
+        { id: 'cancel', label: 'Cancel', kind: 'ghost' },
+        { id: 'skip', label: 'Skip', kind: 'secondary' },
+        { id: 'replace', label: 'Replace', kind: 'secondary' },
+        { id: 'keep-both', label: 'Keep both', kind: 'primary', autofocus: true }
+      ],
+      cancelId: 'cancel'
+    })
+    return answer === 'replace' || answer === 'skip' || answer === 'keep-both' ? answer : null
+  }
+
+  async remove(): Promise<void> {
+    // The paths are taken now: what is selected when the person confirms does not change what is deleted.
+    const paths = this.selectedEntries().map((e) => e.path)
+    if (paths.length === 0) return
+    const only = paths.length === 1 ? baseName(paths[0] as string) : null
+    const answer = await this.ask({
+      title: only ? `Delete “${only}”?` : `Delete ${paths.length.toLocaleString()} items?`,
+      paragraphs: [`${only ? 'It goes' : 'They go'} to the Recycle Bin. You can put ${only ? 'it' : 'them'} back from there.`],
+      buttons: [{ id: 'cancel', label: 'Cancel', kind: 'secondary' }, { id: 'delete', label: 'Delete', kind: 'danger', autofocus: true }],
+      cancelId: 'cancel'
+    })
+    if (answer !== 'delete') return
+    const result = await this.api.recycle(paths)
+    await this.finish(result, { gone: paths, select: false, clearCut: false })
+  }
+
+  /** After a copy, a move or a delete: refresh, select the result, list what failed. */
+  private async finish(result: Result<OperationResult>, o: { gone: string[]; select: boolean; clearCut: boolean }): Promise<void> {
+    if (!result.ok) {
+      this.toast(result.error, 'error')
+      return
+    }
+    const v = result.value
+    const failed = new Set(v.problems.map((p) => p.path.toLowerCase()))
+    const goneNow = o.gone.filter((p) => !failed.has(p.toLowerCase()))
+    if (this.state.search) this.removeFromSearch(goneNow)
+    if (o.clearCut && !v.cancelled) this.set({ cut: new Set() })
+    await this.refresh(o.select && v.created.length > 0 ? { select: v.created } : {})
+    void this.refreshDrives()
+    if (v.cancelled) this.toast('Cancelled. What was already done stays done.')
+    if (v.problems.length > 0) await this.showProblems(v.problems)
+  }
+
+  private removeFromSearch(paths: string[]): void {
+    const search = this.state.search
+    if (!search || paths.length === 0) return
+    const gone = new Set(paths.map((p) => p.toLowerCase()))
+    const goneFolders = paths.map((p) => `${p.toLowerCase()}\\`)
+    const entries = search.entries.filter((e) => {
+      const k = e.path.toLowerCase()
+      return !gone.has(k) && !goneFolders.some((f) => k.startsWith(f))
+    })
+    this.set({ search: { ...search, entries } })
+  }
+
+  async showProblems(problems: Problem[]): Promise<void> {
+    const shown = problems.slice(0, 100)
+    await this.ask({
+      title: problems.length === 1 ? 'One thing did not work' : `${problems.length.toLocaleString()} things did not work`,
+      paragraphs: ['Everything else went through. These stayed as they were:'],
+      list: shown.map((p) => ({ primary: p.path, secondary: p.reason })),
+      more: problems.length > shown.length ? `and ${(problems.length - shown.length).toLocaleString()} more` : undefined,
+      buttons: [{ id: 'ok', label: 'OK', kind: 'primary', autofocus: true }],
+      cancelId: 'ok'
+    })
+  }
+
+  cancelOperation(): void {
+    const p = this.state.progress
+    if (p) void this.api.cancelOperation(p.id)
+  }
+
+  async copyPath(): Promise<void> {
+    const items = this.selectedEntries()
+    const paths = items.length > 0 ? items.map((e) => e.path) : this.state.folder ? [this.state.folder] : []
+    if (paths.length === 0) return
+    await this.api.copyPathText(paths)
+    this.toast(paths.length === 1 ? 'Path copied.' : `${paths.length.toLocaleString()} paths copied.`)
+  }
+
+  async showInExplorer(): Promise<void> {
+    const first = this.selectedEntries()[0]
+    const path = first?.path ?? this.state.folder
+    if (path) await this.api.showInExplorer(path)
+  }
+
+  // ---------- renaming ----------
+
+  startRename(): void {
+    const items = this.selectedEntries()
+    if (items.length !== 1 || !items[0]) return
+    this.set({ renaming: { path: items[0].path, busy: false, error: null, nonce: 1 }, menu: null })
+  }
+
+  cancelRename(): void {
+    if (!this.state.renaming) return
+    this.set({ renaming: null })
+    this.requestFocus('list')
+  }
+
+  /** Saves the name typed in the field. Safe to call twice (Enter, then the blur that follows). */
+  async commitRename(newName: string): Promise<void> {
+    const r = this.state.renaming
+    if (!r || r.busy) return
+    const entry = this.byPath.get(r.path)
+    if (!entry) {
+      this.set({ renaming: null })
+      return
+    }
+    const name = newName.trim()
+    if (name === entry.name) {
+      this.cancelRename()
+      return
+    }
+    const fail = (error: string): void => this.set({ renaming: { ...r, busy: false, error, nonce: r.nonce + 1 } })
+    if (name === '') return fail('A name cannot be empty.')
+    if (INVALID_NAME.test(name)) return fail('A name cannot have any of these: \\ / : * ? " < > |')
+    if (/[. ]$/.test(name)) return fail('A name cannot end with a dot or a space.')
+    this.set({ renaming: { ...r, busy: true, error: null } })
+    const oldExt = splitName(entry.name, entry.isFolder).ext.toLowerCase()
+    const newExt = splitName(name, entry.isFolder).ext.toLowerCase()
+    if (!entry.isFolder && oldExt !== newExt) {
+      const answer = await this.ask({
+        title: 'Change the file name extension?',
+        paragraphs: ['If you change the extension, the file may stop opening in its program.'],
+        buttons: [{ id: 'keep', label: 'Keep editing', kind: 'secondary' }, { id: 'change', label: 'Change it', kind: 'primary', autofocus: true }],
+        cancelId: 'keep'
+      })
+      if (answer !== 'change') {
+        const cur = this.state.renaming
+        if (cur) this.set({ renaming: { ...cur, busy: false, nonce: cur.nonce + 1 } })
+        return
+      }
+    }
+    const result = await this.api.rename(r.path, name)
+    if (!result.ok) {
+      const cur = this.state.renaming
+      if (cur) this.set({ renaming: { ...cur, busy: false, error: result.error, nonce: cur.nonce + 1 } })
+      return
+    }
+    const search = this.state.search
+    if (search) {
+      const entries = search.entries.map((e) => (e.path === r.path ? { ...e, name, path: result.value } : e))
+      this.set({ search: { ...search, entries }, renaming: null, sel: S.only(result.value) })
+    } else {
+      this.set({ renaming: null })
+      await this.refresh({ select: [result.value] })
+    }
+    this.requestFocus('list')
+  }
+
+  // ---------- search ----------
+
+  setQueryText(text: string): void {
+    this.set({ queryText: text })
+    if (this.searchTimer) clearTimeout(this.searchTimer)
+    if (text.trim() === '') {
+      if (this.state.search) this.stopSearch(true)
+      return
+    }
+    this.searchTimer = setTimeout(() => this.startSearch(), SEARCH_DELAY_MS)
+  }
+
+  submitSearch(): void {
+    if (this.searchTimer) clearTimeout(this.searchTimer)
+    if (this.state.queryText.trim() !== '') this.startSearch()
+  }
+
+  private startSearch(): void {
+    const folder = this.state.folder
+    const query = this.state.queryText.trim()
+    if (folder === null || query === '') return
+    const id = `s${++this.searchSeq}`
+    this.pendingBatch = []
+    this.pendingMeta = null
+    this.set({ search: { id, folder, query, entries: [], finished: false, limited: false, skipped: 0 }, renaming: null, announce: `Searching for ${query}` })
+    void this.api.searchStart(id, folder, query)
+  }
+
+  private searchBatch(b: SearchBatch): void {
+    const search = this.state.search
+    if (!search || b.id !== search.id) return // another search's answer
+    this.pendingBatch.push(...b.entries)
+    this.pendingMeta = { finished: b.finished, limited: b.limited, skipped: b.skippedFolders }
+    if (b.finished) this.flushSearch()
+    else if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flushSearch(), SEARCH_FLUSH_MS)
+  }
+
+  private flushSearch(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer)
+    this.flushTimer = null
+    const search = this.state.search
+    if (!search) return
+    const meta = this.pendingMeta ?? { finished: search.finished, limited: search.limited, skipped: search.skipped }
+    const entries = this.pendingBatch.length > 0 ? search.entries.concat(this.pendingBatch) : search.entries
+    this.pendingBatch = []
+    this.pendingMeta = null
+    this.set({ search: { ...search, ...meta, entries } })
+    if (meta.finished) {
+      const n = this.state.rows.length
+      this.set({ announce: n === 0 ? 'No results' : `${n.toLocaleString()} ${n === 1 ? 'result' : 'results'}` })
+    }
+  }
+
+  /** Esc or the X in the field: back to the folder. */
+  endSearch(focusList: boolean): void {
+    this.stopSearch(true)
+    if (focusList) this.requestFocus('list')
+  }
+
+  private stopSearch(clearText: boolean): void {
+    if (this.searchTimer) clearTimeout(this.searchTimer)
+    if (this.flushTimer) clearTimeout(this.flushTimer)
+    this.searchTimer = null
+    this.flushTimer = null
+    this.pendingBatch = []
+    this.pendingMeta = null
+    const had = this.state.search !== null
+    if (had) void this.api.searchStop()
+    if (had || clearText) this.set({ search: null, queryText: clearText ? '' : this.state.queryText })
+  }
+
+  /** The path shown for a row in the Folder column. */
+  folderOf(entry: Entry): string {
+    return dirName(entry.path) ?? entry.path
+  }
+}

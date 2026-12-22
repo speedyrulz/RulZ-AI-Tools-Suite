@@ -1,0 +1,409 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Entry, FileManagerApi, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
+import { DEFAULT_SETTINGS } from '@shared/types'
+import { FileManagerStore, LOADING_DELAY_MS, SEARCH_DELAY_MS } from '@renderer/store'
+
+function ent(path: string, isFolder = false, extra: Partial<Entry> = {}): Entry {
+  const name = path.slice(path.lastIndexOf('\\') + 1)
+  return { name, path, isFolder, isLink: false, hidden: false, size: isFolder ? null : 10, modified: 1000, ...extra }
+}
+
+interface Fixture {
+  api: FileManagerApi
+  store: FileManagerStore
+  folders: Map<string, Entry[]>
+  gates: Map<string, () => void>
+  emitSearch(b: SearchBatch): void
+  fn: Record<string, ReturnType<typeof vi.fn>>
+}
+
+/** A stand-in for window.files whose folder answers can be held back and released. */
+function fixture(): Fixture {
+  const folders = new Map<string, Entry[]>([
+    ['C:\\', [ent('C:\\a', true), ent('C:\\b', true)]],
+    ['C:\\a', [ent('C:\\a\\one.txt'), ent('C:\\a\\two.png'), ent('C:\\a\\three.txt'), ent('C:\\a\\sub', true)]],
+    ['C:\\b', [ent('C:\\b\\x.txt')]]
+  ])
+  const hold = new Set<string>()
+  const gates = new Map<string, () => void>()
+  const search = new Set<(b: SearchBatch) => void>()
+  const fn: Record<string, ReturnType<typeof vi.fn>> = {}
+  const spy = <T extends (...a: never[]) => unknown>(name: string, impl: T): T => {
+    fn[name] = vi.fn(impl)
+    return fn[name] as unknown as T
+  }
+  const api = {
+    version: 't',
+    startFolder: async () => 'C:\\a',
+    getSettings: async () => ({ ...DEFAULT_SETTINGS }),
+    setSettings: async (c: object) => ({ ...DEFAULT_SETTINGS, ...c }),
+    places: async () => [],
+    drives: async () => [],
+    list: spy('list', async (path: string): Promise<Result<Listing>> => {
+      if (hold.has(path)) await new Promise<void>((r) => gates.set(path, r))
+      const entries = folders.get(path)
+      if (!entries) return { ok: false, error: 'That folder was not found.' }
+      const cut = path.slice(0, path.lastIndexOf('\\'))
+      const parent = path === 'C:\\' ? null : cut.endsWith(':') ? `${cut}\\` : cut
+      return { ok: true, value: { path, parent, entries } }
+    }),
+    watch: async () => undefined,
+    onFolderChanged: () => () => undefined,
+    open: spy('open', async () => ({ ok: true as const, value: { folder: null } })),
+    showInExplorer: async () => undefined,
+    newWindow: async () => undefined,
+    thumbnail: async () => null,
+    newFolder: spy('newFolder', async (parent: string) => {
+      const p = `${parent}\\New folder`
+      folders.set(parent, [...(folders.get(parent) ?? []), ent(p, true)])
+      return { ok: true as const, value: p }
+    }),
+    rename: spy('rename', async (path: string, name: string) => ({ ok: true as const, value: path.replace(/[^\\]+$/, name) })),
+    clipboardSet: spy('clipboardSet', async () => ({ ok: true as const, value: null })),
+    copyPathText: async () => undefined,
+    pasteCheck: spy('pasteCheck', async (): Promise<Result<PasteCheck | null>> => ({ ok: true, value: null })),
+    paste: spy('paste', async () => ({ ok: true as const, value: { created: [], problems: [], cancelled: false } })),
+    recycle: spy('recycle', async () => ({ ok: true as const, value: { created: [], problems: [], cancelled: false } })),
+    cancelOperation: async () => undefined,
+    onProgress: () => () => undefined,
+    searchStart: spy('searchStart', async () => undefined),
+    searchStop: spy('searchStop', async () => undefined),
+    onSearch: (l: (b: SearchBatch) => void) => {
+      search.add(l)
+      return () => search.delete(l)
+    },
+    openHelp: async () => undefined
+  } as unknown as FileManagerApi
+  const store = new FileManagerStore(api)
+  return {
+    api, store, folders, gates, fn,
+    emitSearch: (b) => search.forEach((l) => l(b)),
+    // holding is switched on through the exposed set
+    ...({ hold } as object)
+  } as Fixture & { hold: Set<string> }
+}
+
+async function boot(f: Fixture): Promise<void> {
+  await f.store.boot()
+  await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\a'))
+}
+
+beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
+afterEach(() => vi.useRealTimers())
+
+describe('opening folders', () => {
+  it('loads settings first, then lists the start folder (folders first)', async () => {
+    const f = fixture()
+    await boot(f)
+    const s = f.store.getState()
+    expect(s.ready).toBe(true)
+    expect(s.rows.map((r) => r.name)).toEqual(['sub', 'one.txt', 'three.txt', 'two.png'])
+  })
+
+  it('ignores the answer of an older navigation', async () => {
+    const f = fixture()
+    await boot(f)
+    const hold = (f as unknown as { hold: Set<string> }).hold
+    hold.add('C:\\b')
+    const slow = f.store.navigate('C:\\b')
+    await f.store.navigate('C:\\')
+    expect(f.store.getState().folder).toBe('C:\\')
+    f.gates.get('C:\\b')?.()
+    await slow
+    expect(f.store.getState().folder).toBe('C:\\')
+  })
+
+  it('shows loading only after 200 ms', async () => {
+    const f = fixture()
+    await boot(f)
+    const hold = (f as unknown as { hold: Set<string> }).hold
+    hold.add('C:\\b')
+    void f.store.navigate('C:\\b')
+    await vi.advanceTimersByTimeAsync(LOADING_DELAY_MS - 50)
+    expect(f.store.getState().loading).toBe(false)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.store.getState().loading).toBe(true)
+    f.gates.get('C:\\b')?.()
+    await vi.waitFor(() => expect(f.store.getState().loading).toBe(false))
+    expect(f.store.getState().folder).toBe('C:\\b')
+  })
+
+  it('an error stays on the page, the folder stays where it was', async () => {
+    const f = fixture()
+    await boot(f)
+    await f.store.navigate('C:\\missing')
+    const s = f.store.getState()
+    expect(s.error?.message).toBe('That folder was not found.')
+    expect(s.folder).toBe('C:\\a')
+    f.store.dismissError()
+    expect(f.store.getState().error).toBeNull()
+  })
+
+  it('going up selects the folder you came from', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.up()
+    await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\'))
+    expect([...f.store.getState().sel.selected]).toEqual(['C:\\a'])
+  })
+
+  it('Back brings back the selection and the scroll position', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\two.png', { ctrl: false, shift: false })
+    f.store.reportScroll(320)
+    await f.store.navigate('C:\\b')
+    f.store.back()
+    await vi.waitFor(() => expect(f.store.getState().folder).toBe('C:\\a'))
+    const s = f.store.getState()
+    expect([...s.sel.selected]).toEqual(['C:\\a\\two.png'])
+    expect(s.scrollRequest.top).toBe(320)
+  })
+
+  it('a refresh keeps the selection and does not ask for a new scroll position', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    const nonce = f.store.getState().scrollRequest.nonce
+    f.folders.set('C:\\a', [...(f.folders.get('C:\\a') as Entry[]), ent('C:\\a\\zzz.txt')])
+    await f.store.refresh()
+    const s = f.store.getState()
+    expect(s.rows.length).toBe(5)
+    expect([...s.sel.selected]).toEqual(['C:\\a\\one.txt'])
+    expect(s.scrollRequest.nonce).toBe(nonce)
+  })
+})
+
+describe('new folder and rename', () => {
+  it('a new folder is selected and goes straight into renaming', async () => {
+    const f = fixture()
+    await boot(f)
+    await f.store.newFolder()
+    const s = f.store.getState()
+    expect(s.renaming?.path).toBe('C:\\a\\New folder')
+    expect([...s.sel.selected]).toEqual(['C:\\a\\New folder'])
+  })
+
+  it('saves once even when Enter is followed by the blur', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    f.store.startRename()
+    const first = f.store.commitRename('uno.txt')
+    const second = f.store.commitRename('uno.txt')
+    await Promise.all([first, second])
+    expect(f.fn.rename).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks once when the extension changes, and keeps the field when the answer is no', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    f.store.startRename()
+    const saving = f.store.commitRename('one.md')
+    await vi.waitFor(() => expect(f.store.getState().dialog?.title).toMatch(/extension/))
+    f.store.commitRename('one.md') // the blur caused by the box
+    f.store.answerDialog('keep')
+    await saving
+    expect(f.fn.rename).not.toHaveBeenCalled()
+    expect(f.store.getState().renaming?.busy).toBe(false)
+  })
+
+  it('an error keeps the field open and says why', async () => {
+    const f = fixture()
+    await boot(f)
+    f.fn.rename?.mockResolvedValueOnce({ ok: false, error: 'There is already an item with that name.' })
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    f.store.startRename()
+    await f.store.commitRename('three.txt')
+    expect(f.store.getState().renaming?.error).toBe('There is already an item with that name.')
+    await f.store.commitRename('bad:name.txt')
+    expect(f.store.getState().renaming?.error).toMatch(/cannot have/)
+  })
+})
+
+describe('delete and paste', () => {
+  it('delete uses the paths that were selected when the box opened', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    const done = f.store.remove()
+    expect(f.store.getState().dialog?.buttons.find((b) => b.autofocus)?.id).toBe('delete')
+    f.store.clickItem('C:\\a\\two.png', { ctrl: false, shift: false }) // the selection changes meanwhile
+    f.store.answerDialog('delete')
+    await done
+    expect(f.fn.recycle).toHaveBeenCalledWith(['C:\\a\\one.txt'])
+  })
+
+  it('cancelling the box deletes nothing', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    const done = f.store.remove()
+    f.store.answerDialog('cancel')
+    await done
+    expect(f.fn.recycle).not.toHaveBeenCalled()
+  })
+
+  it('paste with nothing to paste says so', async () => {
+    const f = fixture()
+    await boot(f)
+    await f.store.paste()
+    expect(f.store.getState().toasts.at(-1)?.text).toMatch(/no files to paste/)
+  })
+
+  it('paste with conflicts asks, lists up to 8 names and then "and N more"', async () => {
+    const f = fixture()
+    await boot(f)
+    const names = Array.from({ length: 11 }, (_, i) => `f${i}.txt`)
+    f.fn.pasteCheck?.mockResolvedValueOnce({
+      ok: true, value: { mode: 'copy', sources: names.map((n) => `C:\\b\\${n}`), target: 'C:\\a', conflicts: names.map((name) => ({ name, isFolder: false })) }
+    })
+    const done = f.store.paste()
+    await vi.waitFor(() => expect(f.store.getState().dialog).not.toBeNull())
+    const d = f.store.getState().dialog
+    expect(d?.list?.length).toBe(8)
+    expect(d?.more).toBe('and 3 more')
+    expect(d?.paragraphs?.join(' ')).toMatch(/Recycle Bin/)
+    expect(d?.paragraphs?.join(' ')).toMatch(/never merged/)
+    f.store.answerDialog('replace')
+    await done
+    expect(f.fn.paste?.mock.calls[0]?.[1]).toBe('replace')
+  })
+
+  it('cancelling the conflict box pastes nothing', async () => {
+    const f = fixture()
+    await boot(f)
+    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { mode: 'copy', sources: ['C:\\b\\x.txt'], target: 'C:\\a', conflicts: [{ name: 'x.txt', isFolder: false }] } })
+    const done = f.store.paste()
+    await vi.waitFor(() => expect(f.store.getState().dialog).not.toBeNull())
+    f.store.answerDialog('cancel')
+    await done
+    expect(f.fn.paste).not.toHaveBeenCalled()
+  })
+
+  it('moving into the folder the items are already in says so', async () => {
+    const f = fixture()
+    await boot(f)
+    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { mode: 'move', sources: ['C:\\a\\one.txt'], target: 'C:\\a', conflicts: [] } })
+    await f.store.paste()
+    expect(f.fn.paste).not.toHaveBeenCalled()
+    expect(f.store.getState().toasts.at(-1)?.text).toMatch(/already in this folder/)
+  })
+
+  it('problems are listed in a box with the path and the reason; a cancel gives a toast', async () => {
+    const f = fixture()
+    await boot(f)
+    f.fn.recycle?.mockResolvedValueOnce({ ok: true, value: { created: [], problems: [{ path: 'C:\\a\\one.txt', reason: 'It is in use.' }], cancelled: true } })
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    const done = f.store.remove()
+    f.store.answerDialog('delete')
+    await vi.waitFor(() => expect(f.store.getState().dialog?.list?.[0]).toEqual({ primary: 'C:\\a\\one.txt', secondary: 'It is in use.' }))
+    expect(f.store.getState().toasts.some((t) => /Cancelled/.test(t.text))).toBe(true)
+    f.store.answerDialog('ok')
+    await done
+  })
+
+  it('cut paths look faded until the paste', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    f.store.commands.cut()
+    await vi.waitFor(() => expect(f.store.getState().cut.has('C:\\a\\one.txt')).toBe(true))
+    await f.store.navigate('C:\\b')
+    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { mode: 'move', sources: ['C:\\a\\one.txt'], target: 'C:\\b', conflicts: [] } })
+    await f.store.paste()
+    expect(f.store.getState().cut.size).toBe(0)
+  })
+})
+
+describe('open', () => {
+  it('a folder opens in the window; more than 10 files ask first', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\sub', { ctrl: false, shift: false })
+    f.folders.set('C:\\a\\sub', [])
+    await f.store.openSelected()
+    expect(f.store.getState().folder).toBe('C:\\a\\sub')
+
+    const many = Array.from({ length: 12 }, (_, i) => ent(`C:\\b\\f${i}.txt`))
+    f.folders.set('C:\\b', many)
+    await f.store.navigate('C:\\b')
+    f.store.selectAll()
+    const opening = f.store.openSelected()
+    await vi.waitFor(() => expect(f.store.getState().dialog?.title).toMatch(/Open 12 items/))
+    expect(f.fn.open).not.toHaveBeenCalled()
+    f.store.answerDialog('open')
+    await opening
+    expect(f.fn.open).toHaveBeenCalledTimes(12)
+  })
+})
+
+describe('search', () => {
+  it('starts after a pause, needs a character, ignores other searches and ends with Esc', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('tw')
+    expect(f.fn.searchStart).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS + 10)
+    expect(f.fn.searchStart).toHaveBeenCalledTimes(1)
+    const id = f.fn.searchStart?.mock.calls[0]?.[0] as string
+    f.emitSearch({ id: 'other', entries: [ent('C:\\a\\stale.txt')], finished: false, limited: false, skippedFolders: 0 })
+    f.emitSearch({ id, entries: [ent('C:\\a\\two.png')], finished: false, limited: false, skippedFolders: 0 })
+    await vi.advanceTimersByTimeAsync(200)
+    expect(f.store.getState().rows.map((r) => r.name)).toEqual(['two.png'])
+    f.emitSearch({ id, entries: [], finished: true, limited: true, skippedFolders: 2 })
+    expect(f.store.getState().search).toMatchObject({ finished: true, limited: true, skipped: 2 })
+    expect(f.store.handleEscape()).toBe(true)
+    expect(f.store.getState().search).toBeNull()
+    expect(f.store.getState().queryText).toBe('')
+    expect(f.fn.searchStop).toHaveBeenCalled()
+    expect(f.store.getState().rows.length).toBe(4)
+  })
+
+  it('Enter starts at once; an empty field does not search', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('  ')
+    f.store.submitSearch()
+    expect(f.fn.searchStart).not.toHaveBeenCalled()
+    f.store.setQueryText('x')
+    f.store.submitSearch()
+    expect(f.fn.searchStart).toHaveBeenCalledTimes(1)
+  })
+
+  it('results that are gone after an operation are removed', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('t')
+    f.store.submitSearch()
+    const id = f.fn.searchStart?.mock.calls[0]?.[0] as string
+    f.emitSearch({ id, entries: [ent('C:\\a\\one.txt'), ent('C:\\a\\two.png')], finished: true, limited: false, skippedFolders: 0 })
+    f.store.clickItem('C:\\a\\one.txt', { ctrl: false, shift: false })
+    const done = f.store.remove()
+    f.store.answerDialog('delete')
+    await done
+    expect(f.store.getState().rows.map((r) => r.name)).toEqual(['two.png'])
+  })
+
+  it('navigating ends the search', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.setQueryText('t')
+    f.store.submitSearch()
+    await f.store.navigate('C:\\b')
+    expect(f.store.getState().search).toBeNull()
+    expect(f.store.getState().queryText).toBe('')
+  })
+})
+
+describe('settings', () => {
+  it('hidden entries are left out unless asked', async () => {
+    const f = fixture()
+    f.folders.set('C:\\a', [ent('C:\\a\\.secret', false, { hidden: true }), ent('C:\\a\\open.txt')])
+    await boot(f)
+    expect(f.store.getState().rows.length).toBe(1)
+    await f.store.setSettings({ showHidden: true })
+    expect(f.store.getState().rows.length).toBe(2)
+  })
+})

@@ -1,0 +1,104 @@
+# RulZ File Manager
+
+A file manager for Windows 11. It looks and works like File Explorer, in the RulZ look, and it is the base for a file
+manager that later gets functions for the other RulZ apps. Part of the RulZ AI Tools family.
+
+Version 0.1.0 has the everyday things: browse folders and drives, open files, copy, cut, paste, rename, make folders,
+delete to the Recycle Bin, picture thumbnails and a search in the folder you are in. It does not replace File Explorer
+on your PC: Windows still opens folders with File Explorer unless you change that yourself.
+
+**[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Files**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/File-Manager)**
+
+## Install
+
+- **From the launcher:** open RulZ AI Tools Suite, pick **RulZ File Manager** under **Files** and press **Install**.
+  Updates come the same way.
+- **From the setup file:** download `RulZ-File-Manager-Setup-<version>.exe` from the
+  [releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) (look for the tag `file-manager-v<version>`)
+  and run it. You can choose the folder. It can be removed from Windows Settings.
+
+## What it does
+
+- **Sidebar** with Home, Desktop, Downloads, Documents, Pictures, Music and Videos, and **This PC** with your drives and
+  how much space each has left.
+- **Back, forward, up and refresh**, and an address bar made of buttons for each folder. Click beside the buttons (or
+  press Ctrl+L) to type a path.
+- **Details and Icons views.** Details has the columns Name, Date modified, Type and Size; click a column's head to sort
+  by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails.
+- **Search in folder.** Type in the search box to find files and folders in the folder you are in.
+- **File actions:** New folder, Cut, Copy, Paste, Rename and Delete in the toolbar and in the right-click menu.
+- **Works with File Explorer.** Copy and paste use the Windows clipboard, so you can copy in one and paste in the other.
+- **Dark and light theme.** Switch with the theme button in the rail at the left.
+
+## Keys
+
+| Key | What it does |
+| --- | --- |
+| Enter | Open the selected file or folder |
+| F2 | Rename |
+| Delete | Move the selection to the Recycle Bin |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+Shift+N | New folder |
+| Ctrl+N | New window |
+| Ctrl+A | Select everything |
+| Ctrl+L or Alt+D | Type a path in the address bar |
+| Ctrl+F | Search in this folder |
+| F5 | Refresh |
+| Alt+Left, Alt+Right, Alt+Up | Back, forward, up one folder |
+| Backspace | Back |
+| Arrows, Home, End, Page Up, Page Down | Move the selection |
+| Typing letters | Jump to the item that starts with them |
+| Shift+click, Ctrl+click | Select a range, or add one item |
+| Esc | Cancel what is open: the search, the address field, a question |
+| Mouse back and forward buttons | Back and forward |
+
+## How your files are kept safe
+
+- **Delete goes to the Recycle Bin**, so you can bring it back. If Windows cannot recycle something (a network drive or a
+  USB stick, for example), the file stays where it is and you are told. Nothing here deletes a file for good.
+- **Nothing is replaced without a question.** If a file with the same name is already there, you choose: replace it
+  or keep both (the new one gets a name like "Name (2)").
+- **A replaced file can be brought back.** The new file is copied completely first, then the old one goes to the Recycle
+  Bin, and only then does the new one take its name. If the old one cannot be recycled, the old one stays and the new
+  copy is removed.
+- **Folders are never merged or replaced.** If a folder's name is taken, both are kept ("Name (2)").
+- **Moving to another drive copies first.** The copy is checked (same size, and the original has not changed in the
+  meantime) before the original is removed. Folders are removed only when they are empty.
+- **Shortcuts to folders (links and junctions) are never followed** when copying, moving or searching, so a copy cannot
+  wander into places you did not choose. A copy leaves them out and tells you.
+- **A folder cannot be put inside itself.** Drive roots (such as `C:\`) cannot be renamed, moved or deleted.
+- **Cancel** stops between files, or inside a big file. A half-finished copy is removed; the files that were finished
+  stay.
+- **One problem does not stop the rest.** At the end you get a list of what did not work, with the file and a plain
+  reason.
+
+Copying a file into its own folder makes "Name - Copy", then "Name - Copy (2)".
+
+## What it cannot do yet
+
+- It does not replace File Explorer as the program Windows uses to open folders.
+- No drag and drop, no tabs, no preview pane.
+- No permanent delete (Shift+Delete) and no undo.
+- No zip files.
+- No functions for the other RulZ apps yet. Every command is one entry in `src/renderer/src/actions.ts`, which is where
+  they will go.
+
+## Run from source
+
+You need Node.js 22 or newer.
+
+```
+install.bat        installs what the app needs and builds it
+run.bat            starts the app
+run.bat dev        starts it with hot reload
+```
+
+Or with npm: `npm install`, `npm run dev`, `npm test`, `npm run typecheck`, `npm run build:win` (the Windows setup file).
+The design and the rules for files are in [docs/design.md](docs/design.md).
+
+## License
+
+Open source under the [MIT License](LICENSE).
+
+The RulZ name and logo are excluded from the MIT License; all rights reserved. If you fork or redistribute this
+project, remove or replace the RulZ branding. See [LOGO-NOTICE.md](LOGO-NOTICE.md).

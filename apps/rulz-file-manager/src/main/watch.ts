@@ -1,0 +1,123 @@
+// Tells a window that its folder changed. A watcher that is gone (folder removed, drive pulled) never ends the app.
+import { isAtOrInside } from './paths'
+
+export interface WatcherLike {
+  close(): void
+  on(event: 'error', listener: (e: Error) => void): unknown
+}
+
+export interface WatchDeps {
+  /** fs.watch of one folder, not of what is below it. */
+  watch: (folder: string, changed: () => void) => WatcherLike
+  /** Tells one window that this folder changed. */
+  notify: (owner: number, folder: string) => void
+}
+
+const QUIET_MS = 250
+/** With changes that never stop the window is told this often. */
+const AT_MOST_MS = 1000
+const RETRY_MS = 3000
+
+interface Watched {
+  folder: string
+  watcher: WatcherLike | null
+  /** How many operations asked to let go of it. */
+  held: number
+  quiet?: NodeJS.Timeout
+  firstChange?: number
+  retry?: NodeJS.Timeout
+}
+
+export class FolderWatchers {
+  private readonly windows = new Map<number, Watched>()
+
+  constructor(private readonly deps: WatchDeps) {}
+
+  /** One folder per window; null stops. */
+  set(owner: number, folder: string | null): void {
+    const old = this.windows.get(owner)
+    if (old) {
+      this.windows.delete(owner)
+      this.letGo(old)
+      clearTimeout(old.quiet)
+    }
+    if (folder === null) return
+    const w: Watched = { folder, watcher: null, held: 0 }
+    this.windows.set(owner, w)
+    this.take(owner, w)
+  }
+
+  /** Lets go of every watcher at or below a folder: Windows does not rename a folder in which something is open. */
+  release(folder: string): () => void {
+    const held = [...this.windows].filter(([, w]) => isAtOrInside(w.folder, folder))
+    for (const [, w] of held) {
+      w.held++
+      this.letGo(w)
+    }
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      for (const [owner, w] of held) {
+        w.held--
+        if (w.held > 0 || this.windows.get(owner) !== w) continue
+        this.take(owner, w)
+        this.changed(owner, w) // something may have happened meanwhile
+      }
+    }
+  }
+
+  private letGo(w: Watched): void {
+    clearTimeout(w.retry)
+    const watcher = w.watcher
+    w.watcher = null
+    try {
+      watcher?.close()
+    } catch {
+      /* it is gone already */
+    }
+  }
+
+  private take(owner: number, w: Watched): void {
+    if (w.held > 0 || w.watcher) return
+    try {
+      const watcher = this.deps.watch(w.folder, () => {
+        if (w.watcher === watcher) this.changed(owner, w)
+      })
+      w.watcher = watcher
+      watcher.on('error', () => {
+        if (w.watcher !== watcher) return
+        this.letGo(w)
+        this.changed(owner, w) // the window lists it again and says that it is gone
+        this.retry(owner, w)
+      })
+    } catch {
+      this.retry(owner, w)
+    }
+  }
+
+  private retry(owner: number, w: Watched): void {
+    clearTimeout(w.retry)
+    w.retry = setTimeout(() => {
+      if (this.windows.get(owner) !== w || w.held > 0) return
+      this.take(owner, w)
+      if (w.watcher) this.changed(owner, w) // it is back
+    }, RETRY_MS)
+    w.retry.unref?.()
+  }
+
+  private changed(owner: number, w: Watched): void {
+    if (this.windows.get(owner) !== w) return
+    const now = Date.now()
+    w.firstChange ??= now
+    clearTimeout(w.quiet)
+    w.quiet = setTimeout(
+      () => {
+        w.firstChange = undefined
+        if (this.windows.get(owner) === w) this.deps.notify(owner, w.folder)
+      },
+      Math.max(0, Math.min(QUIET_MS, w.firstChange + AT_MOST_MS - now))
+    )
+    w.quiet.unref?.()
+  }
+}
