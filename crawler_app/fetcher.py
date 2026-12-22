@@ -10,12 +10,13 @@ import dataclasses
 import email.utils
 import hashlib
 import io
+import re
 import time
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import AsyncIterator, Awaitable, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from PIL import Image, features
 
@@ -23,6 +24,7 @@ from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 
 from .crawler import ImageCandidate, RiskyAddress, RobotsBlocked, guarded_get
+from .neardup import MAX_DISTANCE, fingerprint, near
 from .urls import sniff_image
 
 try:
@@ -50,7 +52,12 @@ ACCEPT = ("image/avif," if AVIF_OK else "") + "image/webp,image/*,*/*;q=0.8"
 
 
 class FetchError(Exception):
-    """The image could not be fetched or is not a type the engine can read. Fails only that image."""
+    """The image could not be fetched or is not a type the engine can read. Fails only that image.
+    `temporary`: the network or the server failed, so the same address may work another time."""
+
+    def __init__(self, message: str = "", temporary: bool = False):
+        super().__init__(message)
+        self.temporary = temporary
 
 
 class FetchBlocked(FetchError):
@@ -59,7 +66,7 @@ class FetchBlocked(FetchError):
 
 class RateLimited(FetchError):
     def __init__(self, retry_after_s: float):
-        super().__init__(f"fetch failed: HTTP 429 (rate limited for {retry_after_s:.0f}s)")
+        super().__init__(f"fetch failed: HTTP 429 (rate limited for {retry_after_s:.0f}s)", temporary=True)
         self.retry_after_s = retry_after_s
 
 
@@ -150,8 +157,10 @@ def _decode_data_url(url: str) -> bytes:
     header, _, payload = url.partition(",")
     if ";base64" not in header.lower():
         raise FetchError("inline image is not base64")
+    # As a browser reads it: the payload may be percent-encoded and its closing "=" may be missing.
+    payload = re.sub(r"[^A-Za-z0-9+/]", "", unquote(payload))
     try:
-        return base64.b64decode(payload, validate=False)
+        return base64.b64decode(payload + "=" * (-len(payload) % 4), validate=False)
     except (binascii.Error, ValueError) as e:
         raise FetchError(f"invalid inline image: {e}") from e
 
@@ -185,38 +194,80 @@ def check_data_url(url: str, page: str, max_bytes: int) -> FetchedImage:
     return check_image_bytes(url, page, _decode_data_url(url), max_bytes)
 
 
+# Playwright errors that asking again won't change.
+_LASTING = re.compile(r"redirected to an |more than \d+ redirects|max redirect count|invalid url", re.IGNORECASE)
+
+
+def _failed(e: PlaywrightError) -> FetchError:
+    first = (str(e).splitlines() or [""])[0]
+    return FetchError(f"fetch failed: {first}", temporary=not _LASTING.search(first))
+
+
+def _same_picture(a: FetchedImage, b: FetchedImage) -> bool:
+    """One picture in two sizes (the strict near-duplicate rule). Decodes both: call it in a worker thread."""
+    fa, fb = fingerprint(a.data), fingerprint(b.data)
+    return fa is not None and fb is not None and near(fa, fb, MAX_DISTANCE["strict"])
+
+
+TINY_GUESS_EDGE = 32  # px: a guessed original with a shorter edge is a placeholder, not the full-size picture
+
+
 async def fetch_image(
     context: BrowserContext, cand: ImageCandidate, timeout_s: float, max_bytes: int, gate: HostGate | None = None,
     guard: Callable[[str], bool] | None = None, allowed: Callable[[str], Awaitable[bool]] | None = None,
+    repeated: Callable[[str, str], bool] | None = None,
 ) -> FetchedImage:
     """Tries each of cand.urls in turn; the error reported is the last one's. `guard` (a signed-in crawl): redirects
     are followed by guarded_get, and an address it refuses is never requested, straight or through a redirect.
     `allowed` (Respect robots.txt) is asked about each address a redirect leads to, before it is requested; the
-    caller has already checked cand.urls."""
+    caller has already checked cand.urls. Some sites answer an address they don't know with a "not available"
+    picture: a guess is put aside when `repeated(sha256, address)` says that these bytes already came from another
+    guessed address, or when it is tiny and the page has its own copy. It is returned only if the rest fails for good,
+    or turns out to be the same picture. The error raised is `temporary` when any address may work another time."""
     gate = gate or HostGate()
     err: FetchError | None = None
+    aside: FetchedImage | None = None
+    later = False  # an address failed for now, or was left out because its site asked us to slow down
     for n, url in enumerate(cand.urls):
         guess = n < cand.guesses
         host = urlsplit(url).hostname or ""
         if guess and gate.cooling(host):
+            later = True
             continue
         for attempt in (1, 2):
             try:
                 async with gate.slot_after_hold(host):
                     if guess and gate.cooling(host):  # a 429 arrived while this waited for a slot
+                        later = True
                         break
                     img = await _fetch_one(context, url, cand.page, timeout_s, max_bytes, guard, allowed)
             except RateLimited as e:
                 gate.limited(host, e.retry_after_s, hold=not guess)
                 err = e
                 if guess or attempt == 2:
+                    later = True
                     break
                 continue  # the page's own copy: wait out Retry-After, then one more try
             except FetchError as e:
                 err = e
+                later = later or e.temporary
                 break
-            return dataclasses.replace(img, is_original=True) if guess else img
-    raise err or FetchError("no address to fetch")
+            if not guess:
+                if aside is not None and await asyncio.to_thread(_same_picture, aside, img):
+                    return aside  # no placeholder: the same original at two addresses
+                return img
+            img = dataclasses.replace(img, is_original=True)
+            again = repeated is not None and repeated(img.sha256, url)
+            tiny = bool(img.width and img.height) and min(img.width, img.height) < TINY_GUESS_EDGE
+            if again or (tiny and len(cand.urls) > cand.guesses):
+                aside = aside or img
+                break
+            return img
+    if aside is not None and not later:
+        return aside
+    err = err or FetchError("no address to fetch")
+    err.temporary = err.temporary or later
+    raise err
 
 
 async def _fetch_one(
@@ -236,22 +287,28 @@ async def _fetch_one(
     except RobotsBlocked as e:
         raise FetchBlocked(f"blocked by robots.txt: {e}") from e
     except PlaywrightError as e:
-        raise FetchError(f"fetch failed: {str(e).splitlines()[0]}") from e
+        raise _failed(e) from e
     try:
         if resp.status == 429:
             raise RateLimited(_retry_after(resp.headers.get("retry-after")))
         if resp.status >= 400:
-            raise FetchError(f"fetch failed: HTTP {resp.status}")
+            raise FetchError(
+                f"fetch failed: HTTP {resp.status}", temporary=resp.status in (408, 425) or resp.status >= 500
+            )
         length = resp.headers.get("content-length")
         if length and length.isdigit() and int(length) > max_bytes:
             raise FetchError("image too large")
         ctype = resp.headers.get("content-type", "").lower()
-        if "svg" in ctype or "html" in ctype:
-            raise FetchError(f"unsupported image type ({ctype.split(';')[0]})")
+        unsupported = f"unsupported image type ({ctype.split(';')[0]})"
+        if "svg" in ctype:
+            raise FetchError(unsupported)
         try:
             data = await resp.body()
         except PlaywrightError as e:
-            raise FetchError(f"fetch failed: {str(e).splitlines()[0]}") from e
+            raise _failed(e) from e
+        # Image scripts often forget their type and send text/html: only the bytes tell them from a web page.
+        if "html" in ctype and sniff_image(data, HEIF_OK, AVIF_OK) is None:
+            raise FetchError(unsupported)
     finally:
         try:
             await resp.dispose()

@@ -1,10 +1,12 @@
-"""What a run has already looked at (1.12.0): <run>/seen.json.gz, gzip JSON
+"""What a run is finished with (1.12.0): <run>/seen.json.gz, gzip JSON
 
     {"version": 1, "urls": [picture addresses], "sha256": [content hashes]}
 
 Every run writes one (also when cancelled), so "Run again, new images only" can skip, before downloading,
-a picture address an earlier run considered and, before judging, a picture whose content hash an earlier run
-fetched or read. A folder scan has no addresses worth keeping (a path says little about a file), so it
+a picture address an earlier run finished with and, before judging, a picture whose content hash it finished with:
+skipped (too small, a copy), judged, saved, or impossible to download (not found, not a picture). A picture whose
+download failed for now (a timeout, a busy server), whose check or save failed, or that a Cancel cut off is in
+neither list, so the next run tries it. A folder scan has no addresses worth keeping (a path says little about a file), so it
 records and skips by content hash only. Older runs have no such file: loading one gives None.
 """
 
@@ -52,13 +54,6 @@ class SeenSet:
             for u in urls:
                 if u[:4].lower() == "http" and len(u) <= MAX_URL_LEN and u not in self.urls and len(self.urls) < MAX_ENTRIES:
                     self.urls.add(u)
-                    self._version += 1
-
-    def discard_urls(self, urls: Iterable[str]) -> None:
-        with self._lock:
-            for u in urls:
-                if u in self.urls:
-                    self.urls.remove(u)
                     self._version += 1
 
     def add_sha(self, sha256: str) -> None:
