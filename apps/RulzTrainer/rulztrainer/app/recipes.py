@@ -138,7 +138,7 @@ def read(slug: str) -> dict:
         data = yaml.safe_load(p.read_text(encoding="utf-8"))
     except FileNotFoundError as e:
         raise RecipeError("not_found", f"There is no recipe {slug}.") from e
-    except (OSError, yaml.YAMLError, UnicodeDecodeError) as e:
+    except (OSError, yaml.YAMLError, ValueError) as e:  # (ValueError: not UTF-8, or a date that does not exist)
         raise RecipeError("bad_request", f"The recipe {slug} could not be read: {e}") from e
     if not isinstance(data, dict) or data.get("version") != VERSION or not isinstance(data.get("settings"), dict) \
             or not isinstance(data.get("name"), str) or looks_like_token(data.get("name")):
