@@ -1,5 +1,7 @@
 """The thumbnail loader never keeps a photo from being moved or deleted (Windows refuses that for a file Qt opened)."""
 import os
+import subprocess
+import sys
 
 import pytest
 from PIL import Image
@@ -97,3 +99,48 @@ def test_a_file_that_only_qt_can_open_is_still_shown(qapp, photo, monkeypatch):
 
     monkeypatch.setattr(thumbs, "open_unlocked", fails)
     assert not thumbs._read(str(photo), None, 300).isNull()
+
+
+CLOSE_WHILE_READING = """
+import sys, time
+from PySide6.QtCore import QTimer
+from rulz import app
+from rulz.ui import thumbs
+
+open_window, decode, photos = app._open_window, thumbs._decode, sys.argv[1:]
+del sys.argv[1:]
+
+def slow(reader, max_side):
+    time.sleep(0.5)
+    return decode(reader, max_side)
+
+thumbs._decode = slow
+
+def opened():
+    win = open_window()
+    def go():
+        for p in photos:
+            thumbs.ThumbLoader.instance().get(p + ".missing", p)
+        QTimer.singleShot(100, win.close)
+    QTimer.singleShot(200, go)
+    return win
+
+app._open_window = opened
+code = app.main()
+print("closed", code, flush=True)
+sys.exit(code)
+"""
+
+
+def test_rulz_can_close_while_photos_are_drawn(tmp_path):
+    """PySide deletes the file object of a read that is still going on when Python ends, which crashed the app."""
+    photos = []
+    for i in range(12):
+        photos.append(str(tmp_path / f"{i}.jpg"))
+        Image.effect_noise((1600, 1200), 60).convert("RGB").save(photos[-1])
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "RULZ_DATA_DIR": str(tmp_path / "data"), "RULZ_THEME": "dark", "QT_QPA_PLATFORM": "offscreen",
+           "PYTHONPATH": root}
+    got = subprocess.run([sys.executable, "-c", CLOSE_WHILE_READING, *photos], env=env, capture_output=True, text=True,
+                         timeout=60)
+    assert got.returncode == 0 and "closed 0" in got.stdout, got.stderr[-2000:]

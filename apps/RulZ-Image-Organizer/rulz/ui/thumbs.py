@@ -93,6 +93,14 @@ class ThumbLoader(QObject):
             cls._instance = ThumbLoader()
         return cls._instance
 
+    @classmethod
+    def shutdown(cls) -> None:
+        """The app ends: drop what is queued and wait for the few pictures being read. When Python ends, PySide deletes
+        the file objects they are read from, and that would crash a read that is still going on."""
+        if cls._instance is not None:
+            cls._instance.pool.clear()
+            cls._instance.pool.waitForDone()
+
     def __init__(self, budget_mb: int = 384):
         super().__init__()
         # Bounded by memory, not count: a panorama thumbnail can weigh as much as ten square ones.
