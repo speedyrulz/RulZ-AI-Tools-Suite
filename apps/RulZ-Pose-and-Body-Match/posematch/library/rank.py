@@ -23,6 +23,7 @@ from .store import (
     MEMBERS_SQL,
     connect_readonly,
     person_from_row,
+    storable_mtime,
 )
 from .thumbs import thumb_name, thumbs_dir
 
@@ -107,13 +108,14 @@ def _stored_valid(a, stat_result: os.stat_result) -> bool:
     return (
         a["status"] != "engine_error"
         and a["size"] == stat_result.st_size
-        and a["mtime_ns"] == stat_result.st_mtime_ns
+        and a["mtime_ns"] == storable_mtime(stat_result.st_mtime_ns)
     )
 
 
 def require_library(data_dir: str | Path, library_name: str) -> None:
     """Open the store read-only and check that the library exists, so a command can fail
     before it loads a model. Raises NoLibraryData, LibraryVersionError or LibraryNotFound."""
+    library_name = library_name.strip()
     conn = connect_readonly(data_dir)
     try:
         if conn.execute("SELECT 1 FROM libraries WHERE name = ?", (library_name,)).fetchone() is None:
@@ -168,6 +170,7 @@ def load_reference_set(
     references' facing. Nothing depends on the query. Writes nothing.
     Raises LibraryError if there is no database and LibraryNotFound for an unknown name.
     """
+    library_name = library_name.strip()
     conn = connect_readonly(data_dir)
     try:
         # One read transaction (a WAL snapshot) for every query below, so a commit by `index` or
@@ -234,7 +237,7 @@ def load_reference_set(
             if _stored_valid(a, st):
                 other_engines.add(a["engine_id"])
         a = analyses.get(file_id)
-        if a is None or a["size"] != st.st_size or a["mtime_ns"] != st.st_mtime_ns:
+        if a is None or a["size"] != st.st_size or a["mtime_ns"] != storable_mtime(st.st_mtime_ns):
             groups["not_analysed"].append(GroupEntry(path, key))
         elif a["status"] == "engine_error":
             groups["engine_error"].append(GroupEntry(path, key, a["error"]))

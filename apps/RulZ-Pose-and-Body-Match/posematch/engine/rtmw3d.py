@@ -328,6 +328,9 @@ class Rtmw3dEngine:
 
     def _detect(self, img_rgb: np.ndarray) -> list[tuple[Box, float]]:
         height, width = img_rgb.shape[:2]
+        fit = min(DET_INPUT[0] / height, DET_INPUT[1] / width)
+        if int(width * fit) == 0 or int(height * fit) == 0:
+            return []  # so thin that nothing is left of it at the detector's size
         bgr = np.ascontiguousarray(img_rgb[:, :, ::-1])  # the detector takes BGR
         padded, ratio = self._det.preprocess(bgr)
         outputs = self._det.inference(padded)

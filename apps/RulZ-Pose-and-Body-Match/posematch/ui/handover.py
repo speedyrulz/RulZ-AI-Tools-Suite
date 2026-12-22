@@ -569,19 +569,20 @@ def add_actions(
         menu.addAction(text).triggered.connect(lambda _checked=False: slot())
 
     save_dir = settings.save_to_dir if settings.save_to_dir and os.path.isdir(settings.save_to_dir) else None
+    shown_dir = _folder_label(save_dir).replace("&", "&&") if save_dir else ""  # a single & marks a shortcut
 
     def original_group() -> None:
         add("Copy image", lambda: copy_image(path, flipped=False, done=report))
         add("Copy path", lambda: (copy_path(path), notify("muted", "Copied the path")))
         add("Open folder", open_it)
         if save_dir:
-            add(f"Save copy to {_folder_label(save_dir)}", lambda: save_to(save_dir, False))
+            add(f"Save copy to {shown_dir}", lambda: save_to(save_dir, False))
         add("Save copy to another folder…", lambda: choose_folder(False))
 
     def flipped_group() -> None:
         add("Copy flipped image", lambda: copy_image(path, flipped=True, done=report))
         if save_dir:
-            add(f"Save flipped copy to {_folder_label(save_dir)}", lambda: save_to(save_dir, True))
+            add(f"Save flipped copy to {shown_dir}", lambda: save_to(save_dir, True))
         add("Save flipped copy to another folder…", lambda: choose_folder(True))
 
     if not entry.mirrored:

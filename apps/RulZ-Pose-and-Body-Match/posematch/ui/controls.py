@@ -16,7 +16,7 @@ from posematch.contract import ScoreWeights
 
 from . import theme
 from .settings import Settings
-from .widgets import Label, SectionHeader, Stepper, Switch
+from .widgets import FlowLayout, Label, SectionHeader, Stepper, Switch
 
 SAVE_DELAY_MS = 500
 
@@ -56,23 +56,20 @@ class ControlsPanel(QFrame):
         grid.setColumnStretch(1, 1)
         col.addLayout(grid)
 
-        row = QHBoxLayout()
+        # Three groups that go on a second line when the panel is too narrow for them.
+        row = FlowLayout()
         row.setSpacing(int(theme.SPACE["space-4"]))
         self.mirror_switch = Switch("Match mirrored poses", settings.allow_mirror)
-        row.addWidget(self.mirror_switch)
-        row.addWidget(Label("Match mirrored poses", "ui", "text"))
-        row.addSpacing(int(theme.SPACE["space-4"]))
-        row.addWidget(Label("Minimum score", "ui", "text"))
+        row.addWidget(self._group(
+            self.mirror_switch, Label("Match mirrored poses", "ui", "text"), gap_after=int(theme.SPACE["space-4"])))
         self.min_score_spin = self._spin(0, 100, settings.min_score)
         self.min_score_spin.setAccessibleName("Minimum score")
         self.min_score_stepper = Stepper(self.min_score_spin, "Minimum score")
-        row.addWidget(self.min_score_stepper)
-        row.addWidget(Label("Show top", "ui", "text"))
+        row.addWidget(self._group(Label("Minimum score", "ui", "text"), self.min_score_stepper))
         self.top_n_spin = self._spin(1, 100000, settings.top_n)
         self.top_n_spin.setAccessibleName("Show top")
         self.top_n_stepper = Stepper(self.top_n_spin, "Show top")
-        row.addWidget(self.top_n_stepper)
-        row.addStretch(1)
+        row.addWidget(self._group(Label("Show top", "ui", "text"), self.top_n_stepper))
         col.addLayout(row)
         self.row = row
 
@@ -101,6 +98,17 @@ class ControlsPanel(QFrame):
         label = Label(str(int(value)), "ui", "muted")
         label.setMinimumWidth(28)
         return slider, label
+
+    @staticmethod
+    def _group(*widgets: QWidget, gap_after: int = 0) -> QWidget:
+        """Widgets that stay together on one line."""
+        group = QWidget()
+        box = QHBoxLayout(group)
+        box.setContentsMargins(0, 0, gap_after, 0)
+        box.setSpacing(int(theme.SPACE["space-4"]))
+        for widget in widgets:
+            box.addWidget(widget)
+        return group
 
     @staticmethod
     def _spin(low: int, high: int, value: int) -> QSpinBox:
