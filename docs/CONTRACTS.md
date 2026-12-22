@@ -45,7 +45,10 @@ Format names used everywhere: `"bf16"`, `"int8_convrot"`, `"nvfp4"`.
     "max_inet_per_gb": 0.01,                                         // traffic price limit; traffic is NOT in max_total_usd
     "disk_gb": 150, "image": null,                                   // null = engine default image
     "comfy_repo": "https://github.com/speedyrulz/ComfyUI", "comfy_ref": "master",
-    "max_hours": 4
+    "max_hours": 4,
+    "label": "mqo-my-run-3f9c21d0"                                   // optional: the instance's exact label (mqo- and 1 to 80
+                                                                     // letters, digits, . _ -); use each one once. Default:
+                                                                     // mqo-<job name>-<random>
   }
 }
 ```
