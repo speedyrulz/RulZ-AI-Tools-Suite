@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+import torch
 import yaml
 
 from rulztrainer import race
@@ -42,3 +43,18 @@ def test_an_older_configs_race_rows_are_upgraded_too():
     data = {"race_configs": [{"name": "a", "optimizer": "keel"}]}
     assert TrainConfig.upgrade(data) == {"race_configs": [{"name": "a", "optimizer": "keel5"}]}
     assert data["race_configs"][0]["optimizer"] == "keel"  # the caller's own data stays
+
+
+def test_a_race_rows_text_numbers_and_switches_are_read_as_the_configs_own():
+    v = raced("learning_rate: 1e-4, lora_rank: '32', dora: 'false', optimizer: adamw")
+    assert (v.learning_rate, v.lora_rank, v.dora) == (1e-4, 32, False)
+    build_optimizer(v, [torch.nn.Parameter(torch.zeros(2, 2))])
+
+
+def test_whole_floats_in_int_options_and_numbers_in_text_options():
+    cfg = read("steps: 2.0e+3\nlora_rank: 16.0\nlora_blocks: 5\njob_name: 2024\nhull_betas: [0.9, 9e-1]\n")
+    cfg.validate()
+    assert (cfg.steps, cfg.lora_rank, cfg.lora_blocks, cfg.job_name) == (2000, 16, "5", "2024")
+    assert type(cfg.steps) is int and cfg.hull_betas == [0.9, 0.9]
+    LoRALinear(torch.nn.Linear(4, 4), rank=cfg.lora_rank, alpha=1.0)
+    assert TrainConfig.numbers({"steps": 2.5, "batch_size": float("inf")}) == {"steps": 2.5, "batch_size": float("inf")}
