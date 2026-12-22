@@ -68,7 +68,8 @@ The app doesn't keep retrying the same settings after an error; move a slider or
 ## A card says "Can't read this file", or *Couldn't open: …*
 
 The file is damaged or empty (the message then says *the file is empty*, often from a download or copy that
-didn't finish), or isn't really the picture type its name says (for example a HEIC photo renamed to `.jpg`).
+didn't finish), or isn't really the picture type its name says (for example a HEIC photo renamed to `.jpg`). A few unusual kinds of TIFF can't be read either (see the file formats below):
+save them again as an ordinary 16-bit TIFF or a PNG.
 
 Files in formats the app doesn't read (for example HEIC, AVIF, GIF or RAW camera files) aren't added to the list
 at all. Convert them to JPG, PNG or TIFF first. See

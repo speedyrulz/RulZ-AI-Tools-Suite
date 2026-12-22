@@ -259,7 +259,7 @@ class EditorPage(QWidget):
         self.brush = QSlider(Qt.Horizontal, minimum=1, maximum=100)
         self.brush.setFixedWidth(150)
         self.brush.setToolTip("Brush size ([ and ] keys)")
-        self.brush.setValue(int(config.settings().value(BRUSH_KEY, 40)))
+        self.brush.setValue(config.stored_int(BRUSH_KEY, 40, 1, 100))
         self.brush.valueChanged.connect(self._brush_changed)
         self.view.set_brush(_brush_fraction(self.brush.value()))
         self.show_areas = QCheckBox("Show areas")
@@ -409,6 +409,7 @@ class EditorPage(QWidget):
     def _leave(self):
         """Forget the current picture's work: what's queued for it is dropped, and what's running is ignored
         when it ends (it can't be stopped halfway), so the next picture's work goes first."""
+        self.view.cancel_stroke()  # a stroke still being painted on it would land on the next picture
         self._gen += 1
         self._running = False
         self._full = self._cache = None
@@ -565,6 +566,10 @@ class EditorPage(QWidget):
 
     def _on_done(self, key, result):
         gen, wanted = key
+        if wanted[1] == BEST and self.mode != BEST:
+            # Best quality was left while this job still waited for the model: it loaded it again after the
+            # switch had let it go, and nothing else would hand the GPU memory back.
+            ai_jpeg.release()
         if gen != self._gen:
             return  # for a picture left since; this one's own work is already queued or running
         self._running = False
