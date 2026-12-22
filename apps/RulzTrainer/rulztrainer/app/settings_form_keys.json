@@ -148,6 +148,8 @@
   "automagic_max_lr": ["automagic_max_lr"],
   "automagic_lr_reset": ["automagic_lr_reset"],
   "automagic_lr_reset_to": ["automagic_lr_reset_to"],
+  "automagic_taper": ["automagic_taper"],
+  "automagic_taper_to": ["automagic_taper_to"],
   "automagic_polarity_history": ["automagic_polarity_history"],
   "automagic_clip_threshold": ["automagic_clip_threshold"],
   "automagic_groups": ["automagic_groups"],

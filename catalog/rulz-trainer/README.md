@@ -2749,7 +2749,8 @@ stage and fused backward. Source: prodigy-plus-schedule-free v2.0.1 (Apache-2.0)
 
 Both are ported from ai-toolkit (Ostris, MIT) and run unfused, so gradient clipping and accumulation still apply. The
 learning rate you set is only the start: the optimizer nudges it every step within `automagic_min_lr` /
-`automagic_max_lr`. The LR schedule, warm-up, LoRA+ and the per-image learning rate do not apply. `automagic_groups:
+`automagic_max_lr`. The LR schedule, warm-up, LoRA+ and the per-image learning rate do not apply (the late taper below
+lowers the rate at the end of the run instead). `automagic_groups:
 by_type` gives the text-side, attention, feed-forward and other layers their own rate (see the identity levers below).
 
 **Automagic 3**: every weight keeps the signs of its last `automagic_polarity_history` updates (1 bit each), and the
@@ -2811,6 +2812,22 @@ adapted rate (with Automagic 5, a vote pool's) reaches `automagic_max_lr`, it dr
 (or `learning_rate` when 0) and training continues, forming a saw-tooth. With `automagic_groups: by_type`, only the
 group that hit the ceiling resets. The reset value must be below `automagic_max_lr`; if it is below the floor
 (`automagic_min_lr`), the run warns once and the reset lands on the floor. Both keys can be raced; not measured yet.
+
+**Late taper** (`automagic_taper`, 0 = off, the default; `automagic_taper_to: 0` = Min lr; since 4.169.0): for Automagic
+3, Automagic 5 and every Keel variant (ignored with other optimizers, which have the LR schedules). Over the last
+`automagic_taper` share of the steps (`0.25` = the last quarter) the learning rate falls along a cosine to
+`automagic_taper_to`, so the weights settle. It matters mostly with a high floor: with `automagic_min_lr: 1e-4` the rate
+cannot settle under 1e-4 by itself. The curve starts at the rate the optimizer has when the taper begins, one curve per
+rate (a vote pool, a `by_type` group). The optimizer goes on adapting, but the taper caps it: it can go lower, not higher.
+The end rate must be below `automagic_max_lr` and may be below `automagic_min_lr`: the floor then comes down on the same
+curve, and only during the taper. The log says when it starts and where it ends, and the *Learning rate* chart shows it.
+A resume inside the taper goes on from the saved rate; a finished run resumed with more `steps` gets its floor back and
+adapts again until the new last share. A lookahead pull and the likeness controller still act on the rate, and it falls
+on from there. A run that stops early (likeness, held-out photos, the stop button) never reaches the end of it. **It
+takes learning away from the last steps, so give the run enough of them.** Not tried on a real model; in a small
+synthetic test (1000 steps, 3 seeds, `0.25`) it ended level to about 1% better where learning had levelled off, and with
+an error about 1.5 to 1.7 times as large where the run was still improving fast. Both keys can be raced, but with
+`race_drop_lowest: false`: a row dropped before the taper begins is judged without it.
 
 **With LoRA Isolation** (and its pull-back on, `dop_weight` above 0) an Automagic or Keel pick trains with AdamW instead (at the learning rate when it is between
 1e-6 and 1e-3, else 2e-4; after Fizgig 9.7.6): Isolation's pull-back step every `dop_every` steps flips each weight's
