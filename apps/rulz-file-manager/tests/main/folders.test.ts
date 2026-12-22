@@ -285,6 +285,8 @@ describe('settings and window place', () => {
     fs.writeFileSync(file, '{"theme":"light","iconSize":')
     expect(loadSettings(file).get()).toEqual(DEFAULT_SETTINGS)
     expect(s.set(null).theme).toBe('light')
+    expect(s.set({ pinned: ['C:\\a\\', 'c:\\A', 'relative', 5, 'D:\\'] }).pinned).toEqual(['C:\\a', 'D:\\'])
+    expect(s.set({ pinned: 'x' }).pinned).toHaveLength(2)
   })
 
   it('puts a window back only on a screen that exists', () => {

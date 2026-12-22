@@ -1,5 +1,5 @@
 // Everything behind window.files. The arguments come from the window, so each is checked here before it reaches a module.
-import type { ConflictChoice, Drive, PasteCheck, Place, Result, Settings } from '@shared/types'
+import { PIN_LIMIT, type ConflictChoice, type Drive, type PasteCheck, type Place, type Result, type Settings } from '@shared/types'
 import { win32 } from 'node:path'
 import type { ClipboardFiles, FileClipboard } from './clipboard'
 import { Refused, toResult } from './errors'
@@ -8,9 +8,9 @@ import type { Git } from './git'
 import type { FolderReader } from './listing'
 import type { OperationQueue } from './operationQueue'
 import type { Engine } from './operations'
-import { fullPath, isShellSafe } from './paths'
+import { fullPath, isShellSafe, sameText } from './paths'
 import type { Searches } from './search'
-import type { SettingsStore } from './settings'
+import { movePins, type SettingsStore } from './settings'
 import type { Thumbnails } from './thumbnails'
 import type { FolderWatchers } from './watch'
 
@@ -26,6 +26,8 @@ export interface IpcDeps {
   git: Git
   settings: SettingsStore
   settingsChanged: (settings: Settings) => void
+  /** Tells every window. */
+  pinsChanged: (pinned: readonly string[]) => void
   places: () => Place[]
   drives: () => Promise<Drive[]>
   /** The folder a window was opened with. */
@@ -137,6 +139,40 @@ export function createHandlers(d: IpcDeps): Handlers {
     return { folder: null }
   }
 
+  function setPins(pinned: readonly string[]): void {
+    d.pinsChanged(d.settings.set({ pinned }).pinned)
+  }
+
+  function mustBeSaved(): void {
+    if (!d.settings.saved()) throw new Refused('This works until you close the app, but it could not be saved.')
+  }
+
+  async function pin(given: unknown, on: unknown): Promise<null> {
+    const path = onePath(given)
+    const others = d.settings.get().pinned.filter((p) => !sameText(p, path))
+    if (on !== true) {
+      setPins(others)
+      mustBeSaved()
+      return null
+    }
+    const folder = await d.reader.folder(path)
+    const now = d.settings.get().pinned
+    if (now.some((p) => sameText(p, folder))) return null
+    if (now.length >= PIN_LIMIT) throw new Refused(`You can pin up to ${PIN_LIMIT} folders.`)
+    setPins([...now, folder])
+    mustBeSaved()
+    return null
+  }
+
+  async function rename(given: unknown, name: unknown): Promise<string> {
+    const path = onePath(given)
+    const to = await d.engine.rename(path, oneText(name))
+    const pinned = d.settings.get().pinned
+    const next = movePins(pinned, path, to)
+    if (next !== pinned) setPins(next)
+    return to
+  }
+
   const result =
     <T>(work: (windowId: number, ...args: unknown[]) => Promise<T>) =>
     (windowId: number, ...args: unknown[]): Promise<Result<T>> =>
@@ -162,7 +198,8 @@ export function createHandlers(d: IpcDeps): Handlers {
       return d.thumbnails.get(onePath(path), size, typeof modified === 'number' ? modified : null)
     },
     newFolder: result((_w, parent) => d.engine.newFolder(onePath(parent))),
-    rename: result((_w, path, name) => d.engine.rename(onePath(path), oneText(name))),
+    rename: result((_w, path, name) => rename(path, name)),
+    pin: result((_w, folder, on) => pin(folder, on)),
     clipboardSet: result(async (_w, mode, paths) => {
       if (mode !== 'copy' && mode !== 'move') throw new Refused('This call is not valid.')
       await d.clipboard.write({ mode, paths: manyPaths(paths) })

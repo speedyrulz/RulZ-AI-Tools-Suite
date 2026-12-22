@@ -4,7 +4,7 @@ import type {
   ConflictChoice, Drive, Entry, FileManagerApi, GitPullResult, OperationProgress, OperationResult, PasteCheck, Place, Problem, Result, SearchBatch, Settings
 } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
-import { actionForKey, actionById, isEnabled, pullFolder, type ActionContext, type Commands, type KeyLike } from './actions'
+import { actionForKey, actionById, isEnabled, oneFolder, type ActionContext, type Commands, type KeyLike } from './actions'
 import { baseName, dirName, samePath } from './breadcrumbs'
 import { displayName, formatCount, splitName } from './format'
 import * as H from './history'
@@ -198,8 +198,11 @@ export class FileManagerStore {
   actionContext(): ActionContext {
     const s = this.state
     const selection = this.selectedEntries()
-    const pull = pullFolder(selection, s.folder)
+    const pull = oneFolder(selection, s.folder)
+    const there = pull === null || s.places.some((p) => samePath(p.path, pull)) || s.drives.some((d) => samePath(d.path, pull))
+    const pinned = s.settings.pinned.some((p) => samePath(p, pull))
     return {
+      pinned: pinned ? true : there ? null : false,
       canPull: pull !== null && s.git?.folder === pull && s.git.repo && !s.pulling.includes(pull),
       selection, folder: s.folder, searching: s.search !== null, canBack: H.canBack(s.history),
       canForward: H.canForward(s.history), canUp: s.parent !== null, view: s.settings.view, sortKey: s.settings.sortKey,
@@ -211,8 +214,16 @@ export class FileManagerStore {
 
   /** Loads what the window needs before its first paint, then opens the first folder. */
   async boot(): Promise<void> {
+    // before the settings are asked for: another window may pin something meanwhile
+    let pins: readonly string[] | null = null
+    this.unsubscribers.push(
+      this.api.onPins((pinned) => {
+        pins = pinned
+        this.set({ settings: { ...this.state.settings, pinned } })
+      })
+    )
     const [settings, start, places] = await Promise.all([this.api.getSettings(), this.api.startFolder(), this.api.places()])
-    this.set({ settings, places, ready: true })
+    this.set({ settings: { ...settings, pinned: pins ?? settings.pinned }, places, ready: true })
     void this.refreshDrives() // a network drive that does not answer must not hold up the window
     this.unsubscribers.push(
       this.api.onFolderChanged((p) => this.folderChanged(p)),
@@ -282,7 +293,7 @@ export class FileManagerStore {
   async setSettings(change: Partial<Settings>): Promise<void> {
     this.set({ settings: { ...this.state.settings, ...change } })
     const saved = await this.api.setSettings(change)
-    this.set({ settings: saved })
+    this.set({ settings: { ...saved, pinned: this.state.settings.pinned } }) // the pins have their own message
   }
 
   // ---------- going to folders ----------
@@ -464,11 +475,11 @@ export class FileManagerStore {
 
   /** The menu opens at once; Git pull in it lights up when the answer says that the folder is in a repo. */
   private async lookForGit(): Promise<void> {
-    const folder = pullFolder(this.selectedEntries(), this.state.folder)
+    const folder = oneFolder(this.selectedEntries(), this.state.folder)
     if (folder === null) return
     this.set({ git: null }) // an earlier answer may be out of date
     const repo = await this.api.gitRepo(folder).catch(() => false)
-    if (pullFolder(this.selectedEntries(), this.state.folder) === folder) this.set({ git: { folder, repo } })
+    if (oneFolder(this.selectedEntries(), this.state.folder) === folder) this.set({ git: { folder, repo } })
   }
 
   closeMenu(): void {
@@ -523,6 +534,10 @@ export class FileManagerStore {
       if (this.state.folder) void this.api.newWindow(this.state.folder)
     },
     gitPull: () => void this.gitPull(),
+    pin: (on) => {
+      const folder = oneFolder(this.selectedEntries(), this.state.folder)
+      if (folder !== null) void this.pin(folder, on)
+    },
     focusSearch: () => this.requestFocus('search'),
     focusAddress: () => this.set({ addressEditing: true }),
     sortBy: (key) => {
@@ -724,10 +739,26 @@ export class FileManagerStore {
     if (path) await this.api.showInExplorer(path)
   }
 
+  // ---------- the sidebar's pinned folders ----------
+
+  async pin(folder: string, on: boolean): Promise<void> {
+    const r = await this.api.pin(folder, on)
+    if (!r.ok) this.toast(r.error, 'error')
+    if (!on) this.requestFocus('list') // the button that had the focus may be gone
+  }
+
+  async openWindow(folder: string): Promise<void> {
+    try {
+      await this.api.newWindow(folder)
+    } catch {
+      this.toast('That folder could not be opened. It may have been moved, renamed or deleted.', 'error')
+    }
+  }
+
   // ---------- Git ----------
 
   async gitPull(): Promise<void> {
-    const folder = pullFolder(this.selectedEntries(), this.state.folder)
+    const folder = oneFolder(this.selectedEntries(), this.state.folder)
     if (folder === null || this.state.pulling.includes(folder)) return
     this.set({ pulling: [...this.state.pulling, folder] })
     const r = await this.api.gitPull(folder).catch((): Result<GitPullResult> => ({ ok: false, error: 'Git could not pull.' }))

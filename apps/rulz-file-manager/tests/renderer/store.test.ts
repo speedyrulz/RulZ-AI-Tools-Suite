@@ -26,6 +26,7 @@ function fixture(): Fixture {
     ['C:\\b', [ent('C:\\b\\x.txt')]]
   ])
   const hold = new Set<string>()
+  const pinListeners = new Set<(p: string[]) => void>()
   const gates = new Map<string, () => void>()
   const search = new Set<(b: SearchBatch) => void>()
   const fn: Record<string, ReturnType<typeof vi.fn>> = {}
@@ -73,6 +74,11 @@ function fixture(): Fixture {
       search.add(l)
       return () => search.delete(l)
     },
+    pin: spy('pin', async () => ({ ok: true as const, value: null })),
+    onPins: (l: (p: string[]) => void) => {
+      pinListeners.add(l)
+      return () => pinListeners.delete(l)
+    },
     gitRepo: spy('gitRepo', async (p: string) => p === 'C:\\a\\sub'),
     gitPull: spy('gitPull', async (): Promise<Result<GitPullResult>> => ({ ok: true, value: { name: 'sub', commits: 2 } })),
     openHelp: async () => undefined
@@ -82,7 +88,7 @@ function fixture(): Fixture {
     api, store, folders, gates, fn,
     emitSearch: (b) => search.forEach((l) => l(b)),
     // holding is switched on through the exposed set
-    ...({ hold } as object)
+    ...({ hold, pinListeners } as object)
   } as Fixture & { hold: Set<string> }
 }
 
@@ -577,5 +583,39 @@ describe('Git pull', () => {
     expect(f.store.getState().dialog?.list).toEqual([{ primary: 'fatal: x' }])
     f.store.answerDialog('ok')
     await failed
+  })
+})
+
+describe('pinned folders', () => {
+  it('a pin made in another window while this one starts is not lost', async () => {
+    const f = fixture()
+    f.api.places = async () => {
+      ;(f as unknown as { pinListeners: Set<(p: string[]) => void> }).pinListeners.forEach((l) => l(['D:\\x']))
+      return []
+    }
+    await boot(f)
+    expect(f.store.getState().settings.pinned).toEqual(['D:\\x'])
+    await f.store.setSettings({ zoom: 100 })
+    expect(f.store.getState().settings.pinned).toEqual(['D:\\x'])
+  })
+
+  it('offers Pin or Unpin for one folder, and neither for a file or what the sidebar already has', async () => {
+    const f = fixture()
+    f.api.drives = async () => [{ path: 'C:\\', label: 'Disk', kind: 'fixed', total: null, free: null }]
+    await boot(f)
+    await vi.waitFor(() => expect(f.store.getState().drives).toHaveLength(1))
+    const offered = (): string[] => ['pin', 'unpin'].filter((id) => actionById(id)?.when(f.store.actionContext()))
+    f.store.contextOnItem('C:\\a\\sub', 0, 0)
+    expect(offered()).toEqual(['pin'])
+    f.store.runAction('pin')
+    expect(f.fn.pin).toHaveBeenLastCalledWith('C:\\a\\sub', true)
+    ;(f as unknown as { pinListeners: Set<(p: string[]) => void> }).pinListeners.forEach((l) => l(['C:\\A\\SUB']))
+    expect(offered()).toEqual(['unpin'])
+    f.store.contextOnItem('C:\\a\\one.txt', 0, 0)
+    expect(offered()).toEqual([])
+    f.store.contextOnEmpty(0, 0)
+    expect(offered()).toEqual(['pin'])
+    await f.store.navigate('C:\\')
+    expect(offered()).toEqual([])
   })
 })

@@ -8,6 +8,7 @@ yourself.
 
 ## Recent versions
 
+- **0.3.0**: pin folders to the sidebar (`RulZ-File-Manager-Setup-0.3.0.exe`).
 - **0.2.0**: **Git pull** in the right-click menu of a folder (`RulZ-File-Manager-Setup-0.2.0.exe`).
 - **0.1.0**: the first version. A sidebar with your folders and drives, back, forward, up and an address bar you can type
   into, Details and Icons views with sorting, picture thumbnails, and a search in a folder and its subfolders. You can open,
@@ -27,6 +28,8 @@ It needs Windows 11. It needs no Python or graphics card. Only Git pull needs Gi
 
 - **Sidebar:** Home, Desktop, Downloads, Documents, Pictures, Music and Videos, and **This PC** with your drives and how
   much space each has left.
+- **Pinned folders.** Right-click a folder, or the empty space of the folder you are in, and pick **Pin to sidebar**. It stays
+  in the sidebar under **Pinned**. Right-click it there to open it in a new window or to unpin it; the folder itself stays.
 - **Address bar:** a button for each folder in the path. Click beside the buttons, or press Ctrl+L, to type a path.
 - **Details and Icons:** Details has the columns Name, Date modified, Type and Size, and a click on a column's head sorts
   by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails.

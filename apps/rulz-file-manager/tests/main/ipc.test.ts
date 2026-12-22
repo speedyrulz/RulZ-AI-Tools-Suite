@@ -22,6 +22,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
   const clip = { now: null as ClipboardFiles | null, cleared: 0 }
   const sent: [number, OperationProgress | null][] = []
   const opened: string[] = []
+  const pins: string[][] = []
   const queue = new OperationQueue({ send: (id, p) => sent.push([id, p]) })
   const watchers = new FolderWatchers({ watch: () => ({ close: () => undefined, on: () => undefined }), notify: () => undefined })
   const handlers = createHandlers({
@@ -40,6 +41,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     git: new Git({ fs: w.real, run: async () => ({ code: 0, stdout: Buffer.alloc(0), timedOut: false }), env: {}, releaseFolder: () => () => undefined }),
     settings: loadSettings(join(w.root, 'settings.json')),
     settingsChanged: () => undefined,
+    pinsChanged: (p) => pins.push([...p]),
     places: () => [],
     drives: async () => [],
     startFolder: () => w.c,
@@ -55,7 +57,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     ...change
   })
   const call = <T>(name: string, ...args: unknown[]): Promise<T> => Promise.resolve(handlers.calls[name](1, ...args)) as Promise<T>
-  return { w, clip, sent, opened, queue, handlers, call }
+  return { w, clip, sent, pins, opened, queue, handlers, call }
 }
 
 describe('who may call', () => {
@@ -81,7 +83,7 @@ describe('who may call', () => {
     const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
     const { handlers } = app()
     registerIpc({ handle: (c, l) => void listeners.set(c, l) }, handlers.calls, (e) => (e === 'mine' ? 1 : null))
-    expect(listeners.size).toBe(24)
+    expect(listeners.size).toBe(25)
     for (const listener of listeners.values()) expect(() => listener('other')).toThrow('did not come from the app window')
     expect(listeners.get('files:places')!('mine')).toEqual([])
   })
@@ -242,5 +244,39 @@ describe('one operation at a time', () => {
     expect(await paste).toMatchObject({ ok: true, value: { cancelled: true } })
     expect(w.names(w.d)).toEqual([])
     expect(sent.at(-1)).toEqual([1, null])
+  })
+})
+
+describe('pinned folders', () => {
+  it('are added once, kept in the file, and unpinned even when the folder is gone', async () => {
+    const { w, call, pins } = app()
+    const a = join(w.c, 'a')
+    fs.mkdirSync(a)
+    expect(await call('pin', a, true)).toEqual({ ok: true, value: null })
+    await call('pin', a.toUpperCase(), true)
+    await call('pin', w.d, true)
+    expect(pins.at(-1)).toEqual([a, w.d])
+    expect(loadSettings(join(w.root, 'settings.json')).get().pinned).toEqual([a, w.d])
+    expect(await call('pin', w.write(join(w.c, 'f.txt')), true)).toMatchObject({ ok: false })
+    fs.rmdirSync(a)
+    await call('pin', a, false)
+    expect(pins.at(-1)).toEqual([w.d])
+  })
+
+  it('say so when they cannot be saved', async () => {
+    const w = new World()
+    const { call, pins } = app(w, { settings: loadSettings(join(w.root, 'not there', 'settings.json')) })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    expect(await call('pin', w.c, true)).toMatchObject({ ok: false, error: expect.stringMatching(/could not be saved/) })
+    expect(pins).toEqual([[w.c]])
+    error.mockRestore()
+  })
+
+  it('follow a folder that is renamed here, with what is pinned inside it, but not a neighbour', async () => {
+    const { w, call, pins } = app()
+    for (const n of ['a', 'a/in', 'ab']) fs.mkdirSync(join(w.c, n))
+    for (const n of ['a', 'a\\in', 'ab']) await call('pin', join(w.c, n), true)
+    await call('rename', join(w.c, 'a'), 'new')
+    expect(pins.at(-1)).toEqual(['new', 'new\\in', 'ab'].map((n) => join(w.c, n)))
   })
 })
