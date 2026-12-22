@@ -1198,13 +1198,21 @@ Limits for the self-tuning optimizers: the lowest and highest learning rate they
 
 For Automagic 3, Automagic 5 and every Keel variant, the Optimization section shows one row: **Min lr**, **Start lr**
 (the same value as **Learning rate**, step 1 starts there), **Max lr** and **Reset to**, with a **Reset lr at Max lr**
-switch. They are race keys; none has been measured on a real run yet. **Min lr** (`automagic_min_lr`) is 2e-5 and **Max lr**
+switch, and (since 4.169.0) **Late taper** and **Taper to**. They are race keys; none has been measured on a real run yet. **Min lr** (`automagic_min_lr`) is 2e-5 and **Max lr**
 (`automagic_max_lr`) 1e-3 unless you change them (Min lr must not be above Max lr); the reset and the Keel pull are off by default.
 
 - **Reset lr at Max lr** (`automagic_lr_reset`): each time the rate reaches Max lr it drops back to **Reset to**
   (`automagic_lr_reset_to`; 0 = the start rate) and training goes on, a saw-tooth. Any value below Max lr works, also
   below the start rate; below Min lr it lands on Min lr. With **Automagic lr groups** `by_type`, only the group that
   reached the ceiling drops (with Automagic 5, only the pool). The log notes each reset and the run's total.
+- **Late taper** (`automagic_taper`, since 4.169.0; 0 = off, the default): over the last share of the run (0.25 = the
+  last quarter of the steps) the rate falls smoothly from where it is to **Taper to** (`automagic_taper_to`; 0 = Min lr),
+  so the weights settle. These optimizers ignore the learning-rate schedule, and a high Min lr keeps their rate up to the
+  last step; this is the way down. **Taper to** may be below Min lr, which then comes down with the taper and only there.
+  The optimizer can still go lower than the curve, not above it. Give the run enough steps, because the taper takes
+  learning away from the last ones: in a small synthetic test it ended level or about 1% better once learning had
+  levelled off, and clearly behind while the run was still improving fast. Not tried on a real model. To race it, turn
+  **Drop the lowest after each round** (`race_drop_lowest`) off: a row dropped before the taper begins is judged without it.
 - **Pull to lr** (`keel_lookahead_lr_to`, Keel's lookahead): at each pull the rate is set to this value instead of
   multiplied by **Pull lr factor** (0 = multiply as before).
 - **Step up resolution at each pull** (`keel_lookahead_step_up`, since 4.126.0): with Resolution step-up and the
@@ -1389,6 +1397,7 @@ The optimizer choices (`optimizer`) are `adamw` (default), `adamw8bit`, `adafact
 | `automagic_groups` | `single` | `single` (one rate) or `by_type` (text, attention, feed-forward and other layers each adapt their own). |
 | `automagic_depth_rates` | on | Automagic 5 and Keel 5: a rate for the early and middle layers and one for the late ones. Off = one for every layer. |
 | `automagic_lr_reset`, `automagic_lr_reset_to` | off, 0 | The saw-tooth reset ([Controlling the self-tuned rate](#controlling-the-self-tuned-rate-4240)). |
+| `automagic_taper`, `automagic_taper_to` | 0, 0 | The late taper: the last share of the run over which the rate falls, and the rate it ends on (0 = Min lr). |
 
 **Keel** (all of them race keys):
 

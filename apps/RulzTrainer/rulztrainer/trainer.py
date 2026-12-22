@@ -37,6 +37,8 @@ from . import history
 from . import int8_attention
 from . import lora as lora_mod
 from . import lora_merge
+from . import lrtaper
+from .lrtaper import automagic_floor
 from . import profiling
 from . import psoft as psoft_mod
 from . import race as race_mod
@@ -922,27 +924,6 @@ def limit_step_mult(cfg: TrainConfig, mult: float) -> float:
     return min(mult, 1.0) if cfg.optimizer.lower() == "hull" else mult
 
 
-AUTOMAGIC_MIN_LR_DEFAULT = next(f.default for f in dataclasses.fields(TrainConfig) if f.name == "automagic_min_lr")
-
-
-def automagic_floor(cfg: TrainConfig) -> float:
-    """The adapted lr's floor for automagic3/5 and keel: automagic_min_lr, a hard floor. Only the default floor
-    (2e-5) gives way to a start lr at or under it: it drops to a fifth of the start, so a low start rate (1e-5, the
-    Ideogram 4 recipe) can still go down. A floor set to something else holds even at or above the start (the
-    optimizer then starts on the floor; 4.164.0: before, it dropped to a fifth of the start too)."""
-    floor = float(cfg.automagic_min_lr)
-    if floor >= cfg.learning_rate:
-        if floor == AUTOMAGIC_MIN_LR_DEFAULT:
-            floor = cfg.learning_rate * 0.2
-            log.info("automagic_min_lr %g (the default) is not below learning_rate %g: the adapted lr's floor is %g "
-                     "(set automagic_min_lr to hold a floor of your own)", cfg.automagic_min_lr, cfg.learning_rate,
-                     floor)
-        else:
-            log.info("automagic_min_lr %g is not below learning_rate %g: the adapted lr starts on the floor %g and "
-                     "never goes under it", cfg.automagic_min_lr, cfg.learning_rate, floor)
-    return floor
-
-
 LR_FLOOR_WARN_STEPS = 100  # steps the adapted lr sits on its floor before the run says so
 
 
@@ -962,9 +943,7 @@ def reset_lr_at_ceiling(optimizer, reset_lr: float, counter: torch.Tensor | None
     lr per vote pool) each pool. idle: id() of parameters that did not train this step (Wan 2.2 A14B's idle expert, in
     groups of its own): a group of them alone is left as it was. (Not read from .grad: these optimizers clear the
     gradients inside step().)"""
-    pools = getattr(optimizer, "_pools", None)
-    units = ([(g, ps) for g, ps, _, _ in pools] if pools else [(g, g["params"]) for g in optimizer.param_groups])
-    for group, params in units:
+    for group, params in lrtaper.rate_units(optimizer):
         max_lr = group.get("max_lr")
         if max_lr is None:
             continue
@@ -1131,8 +1110,14 @@ def build_scheduler(cfg: TrainConfig, optimizer, offset: int = 0):
     """offset: the run's step this optimizer starts at (a fine-tune rebuilds its optimizer every window)."""
     if effective_optimizer(cfg)[0] in AUTOMAGIC + SCHEDULE_FREE:  # self-tuning lr: no warmup/decay from outside
         if cfg.lr_scheduler != "constant" or cfg.lr_min_factor or cfg.warmup_fraction:
-            log.info("The learning-rate schedule is ignored with %s (it adapts its own rate)",
-                     effective_optimizer(cfg)[0])
+            log.info("The learning-rate schedule is ignored with %s (it adapts its own rate%s)",
+                     effective_optimizer(cfg)[0], "; automagic_taper lowers it at the end of the run"
+                     if effective_optimizer(cfg)[0] in AUTOMAGIC and not cfg.automagic_taper else "")
+        taper_from = lrtaper.start_step(cfg)
+        if taper_from is not None and not offset:  # (a fine-tune window's rebuild says nothing again)
+            floor, end = automagic_floor(cfg, say=False), lrtaper.end_rate(cfg)
+            log.info("Late taper: from step %d to the last step, %d, the adapted lr falls to %.3g%s", taper_from + 1,
+                     cfg.steps, end, f" (under Min lr {floor:.3g}, which comes down with it)" if end < floor else "")
         return torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0)
     if not offset:  # (a fine-tune window's rebuild says nothing again)
         if cfg.warmup_fraction > 0:
@@ -3248,6 +3233,8 @@ class Trainer(RaceParallelMixin):
             wn_stats = None  # weight_noise's norms, for the lines of this step that are logged
             saved_lrs = None
             scheduler_done = False
+            taper = lrtaper.before_step(cfg, optimizer, step,  # (None outside the late taper)
+                                        who=f"[{self.race.active.name}] " if self._race_running() else "")
             if bad:  # the step counts, but nothing of it reaches the LoRA (in the backward pass: the finite layers did)
                 if getattr(optimizer, "disarm", None) is not None:  # Keel: no step() to end its accumulation
                     optimizer.disarm()                              # (zero_grad arms it again)
@@ -3286,6 +3273,8 @@ class Trainer(RaceParallelMixin):
                         cfg, injected, step, (step + 1) % 5 == 0 or compute_done == 0,  # the idle expert's)
                         skip=(() if jobs_with_sound(per_rep) else tuple(getattr(self, "audio_gradless_names", ())))
                         + tuple(self._idle_names()))
+            if taper is not None:
+                lrtaper.after_step(cfg, optimizer, step, taper)
             scheduler.step()
             scheduler_done = True
             if retries0 is not None:
@@ -3334,14 +3323,14 @@ class Trainer(RaceParallelMixin):
             total_steps = self.race.estimate["total"] if self.race is not None else cfg.steps - start_step
             eta = elapsed / done_steps * max(0, total_steps - compute_done)
             racer = self.race.active.name if self.race is not None else ""
-            lr_now = lr_reader.read(optimizer, scheduler, compute_done, at=step, who=racer)  # (Automagic: a real read
-            #                                                                                   every 20 steps)
+            lr_now = lr_reader.read(optimizer, scheduler, compute_done, at=step, who=racer,  # (Automagic: a real read
+                                    force=step >= cfg.steps)                               # every 20 steps and at the end)
             reset_delta = 0
             if lr_reader.last_read == compute_done and effective_optimizer(cfg)[0] in AUTOMAGIC and cfg.automagic_lr_reset:
                 reset_delta = self._poll_lr_resets(cfg, optimizer,
                                                    who=f"[{self.race.active.name}] " if self._race_running() else "")
             if effective_optimizer(cfg)[0] in AUTOMAGIC and not self._lr_floor_warned:
-                if reset_delta > 0:  # a ceiling reset drops lr (possibly onto the floor): not a stall
+                if reset_delta > 0 or taper is not None:  # a ceiling reset or the late taper lowers the lr: no stall
                     self._lr_floor_steps = 0
                 else:
                     self._lr_floor_steps = self._lr_floor_steps + 1 if lr_at_floor(optimizer, lr_now) else 0
@@ -4357,6 +4346,8 @@ class Trainer(RaceParallelMixin):
                 raise ValueError(f"Training state was saved with optimizer {saved_opt} but the config says "
                                  f"{self.cfg.optimizer}; set optimizer: {saved_opt} to resume it (only Automagic 3, "
                                  f"5 and Keel states convert into each other)")
+        if lrtaper.due(self.cfg, int(st["step"])):  # resumed within the late taper: Min lr as it stood there, or the
+            lrtaper.set_floor(self.cfg, optimizer, int(st["step"]))  # load would lift the rate back to it
         optimizer.load_state_dict(st["optimizer"])
         scheduler.load_state_dict(st["scheduler"])
         if fresh_at is None:

@@ -96,6 +96,8 @@
    "automagic_max_lr": 0.001,
    "automagic_min_lr": 2e-05,
    "automagic_polarity_history": 8,
+   "automagic_taper": 0.0,
+   "automagic_taper_to": 0.0,
    "background_kept": "all",
    "background_loss_weight": 0.3,
    "batch_size": 1,

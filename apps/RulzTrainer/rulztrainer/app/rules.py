@@ -818,7 +818,8 @@ VISIBLE: dict[str, dict] = {
     "hull_regions": _IN("optimizer", "hull"),
     "hull_gain_body": _ALL(_IN("optimizer", "hull"), _IN("hull_regions", "parts")),
     "prodigyplus_args": _IN("optimizer", *SCHEDULE_FREE),
-    **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups")},
+    **{k: _AUTOMAGIC_ON for k in ("automagic_min_lr", "automagic_max_lr", "automagic_lr_reset", "automagic_groups",
+                                  "automagic_taper")},
     # Automagic 5's rates by depth, and its recent moves behind Keel 5's history gate (Automagic 3 has neither)
     "automagic_depth_rates": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *ON_A5)),
     "keel_history": _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL_ON_A5)),
@@ -826,6 +827,7 @@ VISIBLE: dict[str, dict] = {
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", "automagic3", *KEEL_ON_A3)) for k in (
         "automagic_polarity_history", "automagic_clip_threshold")},
     "automagic_lr_reset_to": _ALL(_AUTOMAGIC_ON, _T("automagic_lr_reset")),
+    "automagic_taper_to": _ALL(_AUTOMAGIC_ON, _T("automagic_taper")),
     **{k: _ALL(_AUTOMAGIC_ON, _IN("optimizer", *KEEL)) for k in (
         "keel_gauge", "keel_gauge_eps", "keel_cautious", "keel_pair_sigma", "keel_bands", "keel_band_weights",
         "keel_consensus", "keel_consensus_power", "keel_consensus_mode", "keel_lookahead", "keel_lookahead_pullback",
