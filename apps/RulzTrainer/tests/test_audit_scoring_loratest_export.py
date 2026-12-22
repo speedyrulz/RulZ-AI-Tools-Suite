@@ -32,3 +32,14 @@ def test_strength_zero_rendered_once_has_one_column(tmp_path):
     _edit(test / "spec.json", without_once=False)
     ws = load_workbook(LE.export_xlsx(test))["Columns"]
     assert ws.max_row == 7
+
+
+def test_texts_a_spreadsheet_cannot_take_as_they_are(tmp_path):
+    """A control character in a prompt (pasted from Word) stopped the export; a label with a leading = was a formula."""
+    test = _synthetic_test_dir(tmp_path)
+    spec = json.loads((test / "spec.json").read_text(encoding="utf-8"))
+    spec["contestants"][0]["label"] = "=best"
+    _edit(test / "spec.json", prompts=["a photo\x0bof elena", "b"], contestants=spec["contestants"])
+    wb = load_workbook(LE.export_xlsx(test))
+    assert wb["Columns"]["B2"].value == "=best" and wb["Columns"]["B2"].data_type == "s"
+    assert {r[0].value: r[1].value for r in wb["Test"].iter_rows(min_row=2)}["prompts"] == "a photoof elena | b"
