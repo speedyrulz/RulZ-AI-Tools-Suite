@@ -4,9 +4,11 @@
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FilesView } from './FilesView'
 import { SpendPanel } from './GpusMore'
 import { RentPanel } from './GpusRent'
 import { forgetChoices } from './kept'
+import type { StatusAnswer } from './runTypes'
 import { SettingsPage, forgetSettingsKeep } from './SettingsPage'
 import { forgetGpuRoutes } from './useGpus'
 
@@ -193,5 +195,22 @@ describe('the alerts of Spend', () => {
     await click(button("Read vast.ai's charges again"))
     expect(sent('GET', '/api/v1/vast/spend').length).toBeGreaterThan(1)
     expect(box().value).toBe('12')
+  })
+})
+
+describe('Keep newest in Files', () => {
+  it('a plan that comes after the number was changed is not shown: the button would move other files than it lists', async () => {
+    const run = { id: 'history:a', canonical: 'history:a', kind: 'run', state: 'finished', interrupted: false, where: 'pc', files: true, status: null, record: null, activity: null, notes: {} } as unknown as StatusAnswer
+    const late = held()
+    on('GET /api/v1/runs/history:a/saved', { groups: [], states: [], zips: { loras: null, all: null }, comfyui: null })
+    on('POST /api/v1/runs/history:a/trim', () => late.wait)
+    await mount(createElement(FilesView, { answer: run, isLive: false }))
+    await click(button('Show the plan'))
+    await typeIn(q<HTMLInputElement>('.fv-keep'), '1')
+    await late.go([200, { count: 2, summary: 'Would move 2 files.', files: ['a_1.safetensors', 'a_2.safetensors'], refused: null, keep: 3 }])
+    expect(text()).not.toContain('Would move 2 files.')
+    on('POST /api/v1/runs/history:a/trim', (c) => [200, { count: 4, summary: `Keeps ${String(c.body.keep)}.`, files: ['a_1.safetensors'], refused: null, keep: 1 }])
+    await click(button('Show the plan'))
+    expect(text()).toContain('Keeps 1.')
   })
 })
