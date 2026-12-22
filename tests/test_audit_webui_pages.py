@@ -32,3 +32,9 @@ def test_the_wizard_keeps_a_loaded_configs_racers(tmp_path, name, racers):
     s = scenario(tmp_path, name)[0]
     assert len(s["loaded"]) == racers
     assert s["after"] == s["loaded"]
+
+
+def test_a_dataset_opened_while_another_loads_shows_its_own_pictures(tmp_path):
+    s = scenario(tmp_path, "datasets")[0]
+    assert s["open"] == "quick"
+    assert s["images"] == ["quick0.png", "quick1.png"] and s["shown"] == ["quick0.png", "quick1.png"]
