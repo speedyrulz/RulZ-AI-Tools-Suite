@@ -922,6 +922,13 @@ class Automagic3(torch.optim.Optimizer):
                     )
                     st["hist_idx"] = 0
                     st["hist_fill"] = 0
+                # RulzTrainer: an Automagic 5 state keeps one row and one column statistic for a whole stack of
+                # blocks (OFT, BOFT), this one a pair per block: those start fresh.
+                if p.dim() >= 2:
+                    for key, shape in (("exp_avg_sq_row", p.shape[:-1]), ("exp_avg_sq_col", p.shape[:-2] + p.shape[-1:])):
+                        m = st.get(key)
+                        if not isinstance(m, torch.Tensor) or m.shape != shape:
+                            st[key] = torch.zeros(shape, dtype=p.dtype, device=p.device)
         # The parent rebuilt the group dicts; remap params to groups and
         # reset the vote accumulators.
         self._rebuild_group_index()
