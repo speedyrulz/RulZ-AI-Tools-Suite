@@ -35,6 +35,7 @@ class Settings:
     vast_conn: dict = field(default_factory=dict)  # the attached instance (see vast.Conn)
     vast_recent_dests: list[str] = field(default_factory=list)
     vast_layout: str = 'keep'
+    vast_cache_dest: str = ''  # the user's own folder for the cache layout, when the last one went there
 
     def effective_download_dir(self) -> Path:
         return Path(self.download_dir).expanduser() if self.download_dir else default_download_dir()
@@ -88,18 +89,20 @@ def _load() -> Settings:
     if not path.exists():
         return Settings()
     global _unread
-    text = None
+    raw = None
     for attempt in range(3):  # a virus scanner may hold the file for a moment
         try:
-            text = path.read_text(encoding='utf-8-sig')  # -sig: a file once saved by Notepad starts with a BOM
+            raw = path.read_bytes()
             break
         except OSError:
             time.sleep(0.2 * (attempt + 1))
-    if text is None:
+    if raw is None:
         _unread = True  # save() keeps this file aside before writing over it
         return Settings()
     try:
-        data = json.loads(text)
+        # Bytes: json finds out UTF-8 (with or without Notepad's BOM) and UTF-16 (PowerShell) itself. Any other
+        # encoding raises UnicodeDecodeError, a ValueError: a damaged file like any other.
+        data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError('not a JSON object')
     except ValueError:

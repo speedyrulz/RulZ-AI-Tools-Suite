@@ -53,6 +53,7 @@ def _scan(path: Path, folders_only: bool, show_hidden: bool) -> list[dict]:
             if not show_hidden and entry.name.startswith('.'):
                 continue
             try:
+                entry.path.encode('utf-8')  # an old non-UTF-8 name on Linux would stop the whole page update
                 is_dir = entry.is_dir()
                 if folders_only and not is_dir:
                     continue
@@ -68,7 +69,7 @@ def _scan(path: Path, folders_only: bool, show_hidden: bool) -> list[dict]:
                 if not is_dir:
                     row['size'] = st.st_size
                 rows.append(row)
-            except OSError:
+            except (OSError, UnicodeEncodeError):
                 continue
     rows.sort(key=lambda r: (not r['is_dir'], r['name'].lower()))
     return rows
@@ -83,7 +84,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
     folders_only = mode == 'folder'
     title = title or ('Choose a folder' if folders_only else 'Choose files and folders')
     places = await run.io_bound(quick_locations)
-    initial = Path(start) if start and await run.io_bound(Path(start).exists) else (_last_local_dir or Path.home())
+    # os.path.exists, not Path.exists: that one raises for a folder on a drive that is gone (WSL)
+    initial = Path(start) if start and await run.io_bound(os.path.exists, start) else (_last_local_dir or Path.home())
+    initial = Path(os.path.abspath(initial))
     state: dict = {'cwd': initial, 'hidden': False, 'all': []}
     latest = LatestOnly()
     filtering = LatestOnly()
@@ -227,7 +230,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
         global _last_local_dir
         ticket = latest.start()
         try:
-            path = path.expanduser()
+            # A relative name opens below the open folder, and an empty box is the open folder itself: never the
+            # app's own working folder. abspath: ".." is resolved, so the Up button goes to the real parent.
+            path = Path(os.path.abspath(state['cwd'] / path.expanduser()))
             rows = await run.io_bound(_scan, path, folders_only, state['hidden'])
         except Exception as e:  # noqa: BLE001
             if latest.is_current(ticket) and not dialog.is_deleted:  # not an older folder's late error, not after close

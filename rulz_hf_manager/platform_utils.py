@@ -109,7 +109,7 @@ def quick_locations() -> list[tuple[str, str, Path]]:
     base = win_home or home
     for name, icon in (('Desktop', 'desktop_windows'), ('Downloads', 'download'), ('Documents', 'description')):
         p = base / name
-        if p.exists():
+        if os.path.exists(p):  # not Path.exists: a drive that is gone (WSL: "No such device") raises there
             locations.append((name, icon, p))
     if win_home is not None:
         locations.append(('Windows home', 'window', win_home))
@@ -119,9 +119,13 @@ def quick_locations() -> list[tuple[str, str, Path]]:
     else:
         locations.append(('/', 'storage', Path('/')))
         mnt = Path('/mnt')
-        if is_wsl() and mnt.exists():
-            for p in sorted(mnt.iterdir()):
-                if len(p.name) == 1 and p.is_dir():
+        if is_wsl():
+            try:
+                mounts = sorted(mnt.iterdir())
+            except OSError:
+                mounts = []
+            for p in mounts:
+                if len(p.name) == 1 and os.path.isdir(p):
                     locations.append((f'{p.name.upper()}: drive', 'storage', p))
     return locations
 
