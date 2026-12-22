@@ -87,6 +87,7 @@ export function makeFakeFiles(): FileManagerApi {
   const roots = buildTree()
   const generated = new Map<string, Node[]>()
   let settings: Settings = { ...DEFAULT_SETTINGS }
+  const pinListeners = new Set<(pinned: string[]) => void>()
   let clip: { mode: 'copy' | 'move'; paths: string[] } | null = null
   let watching: string | null = null
   const changed = new Set<(p: string) => void>()
@@ -393,6 +394,22 @@ export function makeFakeFiles(): FileManagerApi {
     onSearch(l) {
       search.add(l)
       return () => search.delete(l)
+    },
+    async pin(folder, on) {
+      settings = { ...settings, pinned: [...settings.pinned.filter((p) => p !== folder), ...(on ? [folder] : [])] }
+      pinListeners.forEach((l) => l([...settings.pinned]))
+      return { ok: true, value: null }
+    },
+    onPins(listener) {
+      pinListeners.add(listener)
+      return () => pinListeners.delete(listener)
+    },
+    async gitRepo(folder) {
+      return /projects/i.test(folder)
+    },
+    async gitPull(folder) {
+      await new Promise((r) => setTimeout(r, 1500))
+      return { ok: true, value: { name: folder.slice(folder.lastIndexOf('\\') + 1), commits: 3 } }
     },
     async openHelp() {}
   }

@@ -8,12 +8,17 @@ export interface RunOptions {
   cwd?: string
   timeoutMs: number
   maxBytes?: number
+  /** At the time limit, also ends the programs that it started. */
+  wholeTree?: boolean
+  /** Instead of the app's own environment. */
+  env?: Record<string, string | undefined>
 }
 
 export interface RunResult {
   /** null when it did not end by itself (time limit, too much output) or could not start. */
   code: number | null
   stdout: Buffer
+  stderr?: Buffer
   timedOut: boolean
 }
 
@@ -40,6 +45,8 @@ export function cleanEnv(env: Env = process.env): Env {
 export const runProgram: RunProgram = (file, args, options) =>
   new Promise((done) => {
     const chunks: Buffer[] = []
+    const errors: Buffer[] = []
+    let errorBytes = 0
     let bytes = 0
     let ended = false
     let timedOut = false
@@ -47,15 +54,25 @@ export const runProgram: RunProgram = (file, args, options) =>
       if (ended) return
       ended = true
       clearTimeout(timer)
-      done({ code, stdout: Buffer.concat(chunks), timedOut })
+      done({ code, stdout: Buffer.concat(chunks), stderr: Buffer.concat(errors), timedOut })
     }
     let timer: NodeJS.Timeout | undefined
     try {
-      const child = spawn(file, args, { cwd: options.cwd, windowsHide: true, shell: false, env: cleanEnv(), stdio: ['pipe', 'pipe', 'ignore'] })
+      const child = spawn(file, args, { cwd: options.cwd, windowsHide: true, shell: false, env: cleanEnv(options.env), stdio: ['pipe', 'pipe', 'pipe'] })
       timer = setTimeout(() => {
         timedOut = true
-        child.kill()
-        finish(null)
+        if (!options.wholeTree || child.pid === undefined) {
+          child.kill()
+          finish(null)
+          return
+        }
+        const killer = spawn(win32.join(system32(), 'taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' })
+        const gone = (): void => {
+          child.kill()
+          finish(null)
+        }
+        killer.on('error', gone)
+        killer.on('close', gone)
       }, options.timeoutMs)
       child.on('error', () => finish(null))
       child.stdout.on('data', (chunk: Buffer) => {
@@ -66,6 +83,12 @@ export const runProgram: RunProgram = (file, args, options) =>
           child.kill()
           finish(null)
         }
+      })
+      child.stderr.on('data', (chunk: Buffer) => {
+        // read on, so that the program never waits for us, but keep only the end
+        errors.push(chunk)
+        errorBytes += chunk.length
+        while (errors.length > 1 && errorBytes - errors[0].length >= 64 * 1024) errorBytes -= errors.shift()!.length
       })
       child.stdin.on('error', () => undefined)
       child.stdin.end(options.stdin ?? '', 'utf8')
