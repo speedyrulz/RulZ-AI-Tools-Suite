@@ -929,7 +929,7 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     runs = list_runs(root)
     have = {r["job"] for r in runs}
     hidden = hidden_folders(root)
-    unsplit = {r["job"]: r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]}
+    unsplit = [r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]]
     incomplete: dict[str, list[dict]] = {}  # without probe images or raw scores; a job name can have several runs
     for r in runs:
         if ("probe_images" not in r or "probe_raw" not in r or "sweeps" not in r or "maps" not in r
@@ -949,8 +949,11 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
         job = cfg.get("job_name") or job_dir.name
         changed = False
         series = probe_series(status.get("probes") or [], race_names(status))
-        if job in unsplit and race_names(status):
-            rec = unsplit.pop(job)
+        split = [r for r in unsplit if r["job"] == job and race_names(status)
+                 and r["probes"].get("combined") == series.get("combined")]  # (the folder may hold a later run)
+        if split:
+            rec = split[0]
+            unsplit.remove(rec)
             rec["probes"] = series
             changed = True
         same = [r for r in incomplete.get(job, []) if series.get("combined")
