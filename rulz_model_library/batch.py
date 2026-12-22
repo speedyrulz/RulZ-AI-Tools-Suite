@@ -84,7 +84,7 @@ def _posix_norm(p: str) -> str:
     return posixpath.normpath(re.sub(r'/+', '/', p.replace('\\', '/')))
 
 
-def physical(side: str, path: str, distros=(), windows_host: bool | None = None) -> tuple:
+def physical(side: str, path: str, distros=(), windows_host: bool | None = None, long_names: bool = True) -> tuple:
     """(kind, path) that is the same for one physical file however it is spelled, from Windows or from WSL:
     - \\\\wsl.localhost\\<distro>\\x and \\\\wsl$\\<distro>\\x (also behind \\\\?\\UNC\\) become ('wsl', '/x') for the
       distro the WSL rows belong to (distros: the active one), and ('wsl:<distro lowercased>', '/x') for any other
@@ -93,7 +93,8 @@ def physical(side: str, path: str, distros=(), windows_host: bool | None = None)
     - WSL /mnt/<d>/x becomes ('win', '<d>:\\x');
     - Windows paths: \\\\?\\ and \\\\.\\ prefixes taken off, / and repeated separators as one \\, trailing dots and
       spaces of each segment dropped, an existing 8.3 short name made long, compared without case.
-    side 'win' on a Linux host is that machine's own file system (slashes collapsed, case kept)."""
+    side 'win' on a Linux host is that machine's own file system (slashes collapsed, case kept).
+    long_names False: no look at the disk for 8.3 names (for listings of every file)."""
     if windows_host is None:
         windows_host = fsops.IS_WINDOWS
     p = path or ''
@@ -108,16 +109,17 @@ def physical(side: str, path: str, distros=(), windows_host: bool | None = None)
             distro = m.group(1)
             q = _posix_norm('/' + (m.group(2) or '').replace('\\', '/').lstrip('/'))
             if distro.lower() in {d.lower() for d in distros if d} or _MNT.match(q):
-                return physical('wsl', q, distros, windows_host)
+                return physical('wsl', q, distros, windows_host, long_names)
             return ('wsl:' + distro.lower(), q)
         p = ntpath.normpath(_strip_segments(ntpath.normpath(p)))
-        p = _long_name(p)
+        if long_names:
+            p = _long_name(p)
         return ('win', ntpath.normcase(ntpath.normpath(_strip_segments(p))))
     q = _posix_norm(p)
     m = _MNT.match(q)
     if m:
         win = m.group(1).upper() + ':\\' + (m.group(2) or '').replace('/', '\\')
-        return physical('win', win, distros, True)
+        return physical('win', win, distros, True, long_names)
     return ('wsl', q)
 
 
@@ -650,8 +652,10 @@ def run_batch(lib, bid: str, entries: list) -> None:
                 message = '%s was not moved: %s' % (item['path'], getattr(err, 'message', None) or str(err))
                 break
             mf = _model_file(info)
+            # as in recheck_source: a file not hashed when planned may have got its first hash since
+            planned_hashed = item['keeper_key'] or (e['info']['row'].get('hash_state') == 'done' and sha)
             if mf.get('path') != item['path'] or int(mf.get('size') or 0) != item['size'] \
-                    or mf.get('ident') != item['model_ident'] or info['row'].get('sha256') != sha:
+                    or mf.get('ident') != item['model_ident'] or (planned_hashed and info['row'].get('sha256') != sha):
                 ok, code = False, 'changed'
                 message = '%s was not moved: it changed since you looked.' % item['path']
                 break

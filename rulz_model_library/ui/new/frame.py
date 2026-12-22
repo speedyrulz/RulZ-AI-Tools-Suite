@@ -128,10 +128,12 @@ class NewFrame:
         with ui.element('header').classes('rz-topbar'):
             self._mark()
             ui.label('Model Library').classes('rz-app')
-            ring = ui.circular_progress(value=0, show_value=False, size='28px', color='primary') \
-                .props('track-color=grey-8')
-            ring.bind_value_from(self.page._progress_bar, 'value')
-            ring.bind_visibility_from(self.page._progress_card, 'visible')
+            with ui.element('button').classes('rz-top-ring').props('type=button aria-label="What runs now"') as top_ring:
+                ring = ui.circular_progress(value=0, show_value=False, size='28px', color='primary') \
+                    .props('track-color=grey-8')
+                ring.bind_value_from(self.page._progress_bar, 'value')
+                self._run_menu()
+            top_ring.bind_visibility_from(self.page._progress_card, 'visible')
             self._icon_button('search', 'Search', self._open_search)
             self._icon_button('circle-help', 'Help', self.toggle_help)
             self._theme_button()
@@ -202,11 +204,25 @@ class NewFrame:
                 page._cancel_btn.tooltip('Stops a copy and removes the partial copy. Other steps finish first.')
                 page._cancel_btn.set_visibility(False)
         card.set_visibility(False)
-        with ui.element('div').classes('rz-run-ring') as ring_box:
+        with ui.element('button').classes('rz-run-ring').props('type=button aria-label="What runs now"') as ring_box:
             ring = ui.circular_progress(value=0, show_value=False, size='40px', color='primary')
             ring.bind_value_from(page._progress_bar, 'value')
             ui.tooltip('').bind_text_from(page._progress_label, 'text').classes('rz-rail-tip')
+            self._run_menu()
         ring_box.bind_visibility_from(card, 'visible')
+
+    def _run_menu(self) -> None:
+        """In a narrow window the running card is a ring: a click on it shows the card's text and its buttons."""
+        page = self.page
+        with ui.menu(), ui.column().classes('rz-run-menu gap-2'):
+            ui.label('').bind_text_from(page._progress_label, 'text').classes('font-semibold break-all')
+            ui.label('').bind_text_from(page._progress_sub, 'text').classes('text-sm rulz-muted')
+            with ui.row().classes('gap-2 no-wrap'):
+                pause = ui.button('Pause', on_click=page._on_hash_toggle, color=None).props('outline dense no-caps')
+                pause.bind_text_from(page._run_pause_btn, 'text')
+                pause.bind_visibility_from(page._run_pause_btn, 'visible')
+                ui.button('Cancel', on_click=page._on_cancel_action, color=None).props('outline dense no-caps') \
+                    .bind_visibility_from(page._cancel_btn, 'visible')
 
     def _build_search(self) -> None:
         page = self.page

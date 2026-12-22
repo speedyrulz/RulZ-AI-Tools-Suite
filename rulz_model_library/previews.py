@@ -54,6 +54,7 @@ Public API:
 from __future__ import annotations
 
 import contextlib
+import http.client
 import logging
 import os
 import re
@@ -340,7 +341,7 @@ def _fetch(url: str, opener) -> bytes:
             if e.code not in _REDIRECTS:
                 raise PreviewError('Civitai answered %s for the picture.' % e.code)
             resp = e
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             raise PreviewError('Could not reach Civitai for the picture: %s' % getattr(e, 'reason', e))
         try:
             code = getattr(resp, 'status', None) or resp.getcode()
@@ -379,6 +380,8 @@ def _read_limited(resp) -> bytes:
             if total > MAX_DOWNLOAD:
                 raise PreviewError('The picture is larger than %d MiB.' % (MAX_DOWNLOAD // (1024 * 1024)))
             chunks.append(chunk)
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise PreviewError('The picture download stopped: %s' % (getattr(e, 'reason', None) or e))
+    if 0 < total < size:  # http.client's read(n) gives no error when the connection closes early
+        raise PreviewError('The picture download stopped: %d of %d bytes arrived.' % (total, size))
     return b''.join(chunks)

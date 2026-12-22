@@ -544,7 +544,9 @@ class LibraryTab:
         reason = (action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')) if rec else ''
         pics = self._cached_pics(key) if rec else []
         hint = (self._lib('preview_hint', key, default={}) or {}) if rec else {}
-        notes = (self._lib('notes_status', default={}) or {}) if rec else {}
+        # only what the panel shows of it: the first note makes notes.json (state 'missing' -> 'ok'), and that alone must
+        # not redraw the panel under the user
+        notes = {'read_only': bool((self._lib('notes_status', default={}) or {}).get('read_only'))} if rec else {}
         return rec, reason, pics, hint, notes
 
     def _pics_token(self, key: str, rec: dict[str, Any]) -> Any:
