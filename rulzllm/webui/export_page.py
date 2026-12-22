@@ -44,6 +44,7 @@ def _sci(v: Any) -> str:
     except (TypeError, ValueError):
         return "-"
 
+
 EFFECT_TOO_SMALL = "Logits check not passed: the adapter changes the model too little to prove the conversion."
 
 

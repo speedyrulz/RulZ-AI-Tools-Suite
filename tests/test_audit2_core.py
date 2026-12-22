@@ -134,6 +134,26 @@ def test_a_checkpoint_folder_locked_for_a_while_is_waited_for(tmp_path, tiny_mod
     assert (job / "train.log").read_text(encoding="utf-8").count("waiting up to") == 1
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to rename a folder with an open file")
+def test_a_really_open_file_holds_the_rename_up(tmp_path):
+    """No simulation: a file of the folder is open in this process for 2 s (longer than the old 0.75 s of retries)."""
+    import threading
+
+    src, dst = tmp_path / ".tmp-step-1-1-aa", tmp_path / "step-1"
+    src.mkdir()
+    (src / "optimizer.pt").write_bytes(b"x")
+    f = open(src / "optimizer.pt", "rb")
+    with pytest.raises(PermissionError):
+        os.rename(src, dst)
+    t = threading.Timer(2.0, f.close)
+    t.start()
+    try:
+        ckptio._rename(src, dst)
+    finally:
+        t.join()
+    assert (dst / "optimizer.pt").read_bytes() == b"x" and not src.exists()
+
+
 def test_a_checkpoint_that_stays_locked_is_kept_and_resumed(tmp_path, tiny_model_dir, re_jsonl, monkeypatch):
     over = dict(train={"max_steps": 4, "eval_every": 0, "save_every": 2})
     whole = train.run(make_cfg(tmp_path / "whole", tiny_model_dir, re_jsonl, **over))
