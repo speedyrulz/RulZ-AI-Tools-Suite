@@ -290,9 +290,13 @@ export class FileManagerStore {
     this.set({ focusRequest: { target, nonce: this.state.focusRequest.nonce + 1 } })
   }
 
+  private settingsTurn = 0
+
   async setSettings(change: Partial<Settings>): Promise<void> {
     this.set({ settings: { ...this.state.settings, ...change } })
+    const turn = ++this.settingsTurn
     const saved = await this.api.setSettings(change)
+    if (turn !== this.settingsTurn) return // changed again meanwhile (a slider being dragged): this answer is old
     this.set({ settings: { ...saved, pinned: this.state.settings.pinned } }) // the pins have their own message
   }
 

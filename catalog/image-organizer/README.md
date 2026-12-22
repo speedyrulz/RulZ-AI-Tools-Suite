@@ -177,10 +177,20 @@ photos only to the AI server you choose, and asks before sending any to another 
   `a.png`, a raw file such as `a.cr2`, or a Live Photo's `a.mov`, would share `a.xmp`). **Copy to folder**
   leaves a moved photo's sidecar behind in the old folder, and gives the photo a different name if a sidecar
   with its name is already in the new one.
+- **Move to Recycle Bin…**: select photos on the Photos page or on a person's page (the bin button or **Delete…**
+  in the bar, or right-click). RulZ asks first, then removes them the careful way described under [Duplicates](#duplicates): what
+  can't go to the Recycle Bin (a network drive, a USB stick, a file that changed since the last scan) is skipped and
+  listed. Their names, favourites and albums go with them. Undo in RulZ doesn't cover it; restore the files from the
+  Recycle Bin and the next scan adds them again as new photos.
+- **Drag photos into other apps**: drag a photo from the Photos page, a person's page, an album, a place or the viewer
+  to Explorer, a chat or an editor. With several selected, dragging one of them takes them all. Other apps only get
+  a copy; the photo stays where it is.
 - **People**: automatic face groups. Click a group, then its name, to name it. Select several groups (hover → tick the
   circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging; you can undo a
   merge with Ctrl+Z). Naming a group with an existing name offers to merge them. Hide people you
   don't care about. **Ungroup** dissolves a wrong group.
+- **Select photos** on a person's **Photos** or **Timeline** tab, as on the Photos page: copy to a folder, favourite, add
+  to an album, or **Delete…** (to the Recycle Bin). Right-click for the rest.
 - **Often with** (on a person's page, once the person has a name): the people who share the most photos with
   them, with how many. Click one to search the photos with both. The **Timeline** tab shows their photos by
   year, and opening one from there marks their face in the viewer.
@@ -215,8 +225,8 @@ photos only to the AI server you choose, and asks before sending any to another 
 - The last 50 changes are kept with your library, so they can still be undone after RulZ restarts. There is no
   redo.
 - Scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, and
-  **Copy to folder**, **Duplicates**, exports and XMP sidecars are not undone. **Apply and regroup**, removing a
-  folder, removing duplicates and updating RulZ clear the list, since older changes can no longer be undone
+  **Copy to folder**, **Move to Recycle Bin**, **Duplicates**, exports and XMP sidecars are not undone. **Apply and regroup**, removing a
+  folder, moving photos to the Recycle Bin and updating RulZ clear the list, since older changes can no longer be undone
   safely after them; Undo waits while they run.
 - RulZ checks first that nothing changed since: if a scan re-analyzed those photos, a face was grouped into a
   person you made, or a photo was removed, it says so and undoes nothing. That change and the ones before it

@@ -75,6 +75,7 @@ Version 1.14.0 brings a preview of the new RulZ look. Click **Try the new UI** a
 
 | Version | Highlights |
 | --- | --- |
+| **1.14.1** | **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the port that is not a web server no longer stops the tray icon with an error. |
 | **1.14.0** | **Try the new UI.** A preview of the new RulZ look: a rail with My Hub, vast.ai and your pinned repos, an Activity card that shows what is running, a disk meter, the open box in the rail (Ctrl+K), type chips with counts, view tabs on the vast.ai page and a page size setting. **Try the new UI** at the top right switches; **Settings > Back to the old UI** goes back. See [The new look](#the-new-look-preview). |
 | **1.13.0** | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes. |
 | **1.12.1** | **Stop and Quit always close the tray icon.** If the icon's right-click menu was open while the app was stopping, the app ended but its tray icon stayed, the launcher kept saying it was still running, and every later Stop was ignored. The tray now closes its menu and then itself. |

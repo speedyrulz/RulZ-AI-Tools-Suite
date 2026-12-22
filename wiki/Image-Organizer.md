@@ -46,6 +46,7 @@ Everything runs on your own PC. Your photos and face data never leave your compu
 
 | Version | What changed |
 | --- | --- |
+| 2.3.0 | **Select photos on a person's page**: the Photos and Timeline tabs now let you pick several photos and copy them, favourite them, add them to an album or delete them. **Move to Recycle Bin...** is new there and on the Photos page. See [[People and Corrections|Image-Organizer-People-and-Corrections#select-photos-of-a-person]]. **Drag photos out**: drag one photo, or all selected ones, into Explorer, a chat or another app to copy them there. |
 | 2.2.0 | The **Filters** panel on the Photos page has a new **People** row. **No people** shows only photos without anyone in them. **Leave out person...** hides every photo of the people you pick, whatever else you search for. See [[Search and Filters|Image-Organizer-Search-and-Filters#people]]. |
 | 2.1.1 | Testing without interrupting you, for Send to as well: when a coding agent tests the app, Send to Image Preparer says so, and the Preparer adds the photos without coming in front of your work. |
 | 2.1.0 | Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the usual way, nothing changes. |

@@ -7,8 +7,8 @@ export type SortKey = 'name' | 'modified' | 'type' | 'size'
 export interface Settings {
   theme: ThemeName
   view: ViewMode
-  /** Edge of a picture tile in the icons view, in CSS px. */
-  iconSize: 96 | 144 | 208
+  /** The longest side of a picture in the icons view, in CSS px: one of ICON_SIZES. */
+  iconSize: number
   sortKey: SortKey
   sortDescending: boolean
   showHidden: boolean
@@ -18,6 +18,10 @@ export interface Settings {
   /** Folders pinned to the sidebar, in order. Changed with `pin`, so that two windows do not undo each other. */
   pinned: readonly string[]
 }
+
+/** What the size slider offers: 64 to 384 in steps of 16. */
+export const ICON_STEP = 16
+export const ICON_SIZES: readonly number[] = Array.from({ length: 21 }, (_, i) => 64 + i * ICON_STEP)
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',

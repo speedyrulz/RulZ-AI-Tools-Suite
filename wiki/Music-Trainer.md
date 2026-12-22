@@ -611,6 +611,9 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.23.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about
+  this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the
+  port that is not a web server no longer stops the tray icon with an error.
 - **0.23.0:** **A rented machine this PC never reaches stops itself.** Until now the safety stop on a vast.ai machine
   started only after this PC had connected and the app was installed there, so a PC that went off right after a rent left
   the machine billing. Machines rented with stop or destroy after the run now carry a timer from their own start-up (see
