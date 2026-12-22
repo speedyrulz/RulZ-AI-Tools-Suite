@@ -59,20 +59,25 @@ export async function filesToAttachments(files: File[]): Promise<{ attachments: 
   const errors: string[] = []
   for (const file of files) {
     const name = file.name || 'pasted-image.png'
-    if (file.type.startsWith('image/')) {
-      if (file.size > MAX_IMAGE_BYTES) {
-        errors.push(`${name} is larger than 20 MB`)
-        continue
+    try {
+      if (file.type.startsWith('image/')) {
+        if (file.size > MAX_IMAGE_BYTES) {
+          errors.push(`${name} is larger than 20 MB`)
+          continue
+        }
+        attachments.push({ id: uid(), kind: 'image', name, mime: file.type, sizeBytes: file.size, dataUrl: await readDataUrl(file) })
+      } else if (isTextFile(file)) {
+        if (file.size > MAX_TEXT_BYTES) {
+          errors.push(`${name} is larger than 2 MB`)
+          continue
+        }
+        attachments.push({ id: uid(), kind: 'text', name, mime: file.type || 'text/plain', sizeBytes: file.size, text: await file.text() })
+      } else {
+        errors.push(`${name}: only images, PDFs and text/code files can be attached`)
       }
-      attachments.push({ id: uid(), kind: 'image', name, mime: file.type, sizeBytes: file.size, dataUrl: await readDataUrl(file) })
-    } else if (isTextFile(file)) {
-      if (file.size > MAX_TEXT_BYTES) {
-        errors.push(`${name} is larger than 2 MB`)
-        continue
-      }
-      attachments.push({ id: uid(), kind: 'text', name, mime: file.type || 'text/plain', sizeBytes: file.size, text: await file.text() })
-    } else {
-      errors.push(`${name}: only images, PDFs and text/code files can be attached`)
+    } catch (e) {
+      // Deleted meanwhile, locked, or an online-only cloud file: the other files are still attached.
+      errors.push(`${name} could not be read: ${errorMessage(e)}`)
     }
   }
   return { attachments, errors }

@@ -75,8 +75,8 @@ function toBlocks(front: string[]): Block[] {
   return blocks
 }
 
-function parseScalar(raw: string): Scalar {
-  const s = raw.trim()
+/** The text inside quotes, or null when the value is not quoted. */
+function unquoted(s: string): string | null {
   if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
     try {
       return JSON.parse(s) as string
@@ -85,6 +85,19 @@ function parseScalar(raw: string): Scalar {
     }
   }
   if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'")
+  return null
+}
+
+/** A text value as written: 007, 1.10 and Yes stay text. */
+function parseText(raw: string): string {
+  const s = raw.trim()
+  return unquoted(s) ?? s
+}
+
+function parseScalar(raw: string): Scalar {
+  const s = raw.trim()
+  const text = unquoted(s)
+  if (text !== null) return text
   if (/^(true|yes)$/i.test(s)) return true
   if (/^(false|no)$/i.test(s)) return false
   if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s)
@@ -120,13 +133,13 @@ function listOf(b: Block, problems: string[]): string[] {
   if (v.startsWith('[')) {
     if (!v.endsWith(']')) {
       problems.push(`"${b.key}" has an opening [ without a closing ].`)
-      return splitList(v.slice(1)).map((x) => String(parseScalar(x)))
+      return splitList(v.slice(1)).map(parseText)
     }
-    return splitList(v.slice(1, -1)).map((x) => String(parseScalar(x)))
+    return splitList(v.slice(1, -1)).map(parseText)
   }
-  if (v === '') return b.items.map((x) => String(parseScalar(x))).filter((x) => x !== '')
+  if (v === '') return b.items.map(parseText).filter((x) => x !== '')
   // A single bare value: treat it as a one-item list.
-  return [String(parseScalar(v))]
+  return [parseText(v)]
 }
 
 /** Reads a bible entry file. Never throws; anything it could not use is listed in `problems`. */
@@ -146,7 +159,7 @@ export function parseEntry(id: string, fileText: string): BibleEntry {
     seen.add(b.key)
     switch (b.key) {
       case 'name': {
-        const v = String(parseScalar(b.value))
+        const v = parseText(b.value)
         if (v) entry.name = v
         else problems.push('"name" is empty; the file name is used.')
         break

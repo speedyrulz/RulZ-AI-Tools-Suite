@@ -26,6 +26,7 @@ import {
 } from '@shared/remote'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import type { ProbeResult, RentalDirectory, RentalInfo, RentalOps, Secrets, SshRoute, TransferProgress } from './contract'
+import { SshError } from './ssh'
 import { VastApiError, cleanOfferFilter, num, type VastApiClient, type VastInstanceDetail } from './vastApi'
 
 const HOUR = 3_600_000
@@ -767,6 +768,11 @@ export class RentalManager implements RentalDirectory {
       if (rec.error.startsWith('vast.ai reports') || rec.error.startsWith('It is still running')) rec.error = ''
     }
     if (next !== 'running' && prev === 'running') this.leftRunning(rec)
+    // The keepalive was dropped when it left running (or a stop was sent); uses that go on need it again.
+    if (next === 'running' && prev !== 'running') {
+      rec.counted = false
+      this.syncInUse(id, rec)
+    }
     // A stop the app sent is a real one: running again after it is never a status that flapped.
     if (isBilling(prev) && !isBilling(next)) rec.leftBillingAt = stopDone ? null : now
     if (isBilling(next) && !isBilling(prev) && rec.periodStart !== null && prev !== 'unknown') {
@@ -829,12 +835,16 @@ export class RentalManager implements RentalDirectory {
     // A bring-up arms by itself right after this.
     if (this.noteBoot(rec, p.boot) && !rec.bringingUp) this.rearm(rec)
     if (!rec.setup) {
-      rec.engine = { ...rec.engine, tag: this.tag(), state: p.engines.includes(this.tag()) ? 'ready' : 'none', stage: '' }
+      const tag = this.tag()
+      // A failed setup stays on the card with its reason until it is tried again or turns out to be there after all.
+      if (p.engines.includes(tag)) rec.engine = { state: 'ready', tag, stage: '' }
+      else if (rec.engine.state !== 'failed' || rec.engine.tag !== tag) rec.engine = { state: 'none', tag, stage: '' }
       const have = new Set(p.models)
-      rec.models = rec.models.filter((m) => m.state === 'working' || have.has(m.modelId))
+      const saved = new Set(this.deps.models.list().map((m) => m.id))
+      rec.models = rec.models.filter((m) => m.state === 'working' || have.has(m.modelId) || (m.state === 'failed' && saved.has(m.modelId)))
       for (const id of p.models) {
         const m = rec.models.find((x) => x.modelId === id)
-        if (m) m.state = 'ready'
+        if (m) Object.assign(m, { state: 'ready', error: undefined })
         else rec.models.push({ modelId: id, state: 'ready', bytesDone: 0, bytesTotal: 0, stage: '' })
       }
     }
@@ -1121,6 +1131,8 @@ export class RentalManager implements RentalDirectory {
     }
     const hit = list.find((i) => i.label === intent.label)
     if (!hit) return false
+    // Another search found it while this one waited: it is in use already and must not be replaced.
+    if (!this.intents.includes(intent) && this.recs.has(hit.id)) return true
     await this.adoptContract(intent, hit.id, hit)
     return true
   }
@@ -1161,6 +1173,8 @@ export class RentalManager implements RentalDirectory {
     const list = await this.deps.api.listInstances()
     const inst = list.find((i) => i.id === instanceId)
     if (!inst) throw new Error('That instance is not on your vast.ai account.')
+    // Taken into the list while this waited (a second click, or a lost rent that was found): keep that one.
+    if (this.recs.has(instanceId)) throw new Error('That instance is already in the list.')
     const rec = this.blankRec({ ...inst }, 'attached', { ...ATTACHED_AUTO_STOP })
     this.recs.set(instanceId, rec)
     this.applyInstance(rec, inst)
@@ -1311,6 +1325,8 @@ export class RentalManager implements RentalDirectory {
     // Idle time counts from when the idle stop was switched on, not from before anyone asked for it.
     if (next.enabled && !rec.autoStop.enabled) rec.lastUsedAt = this.now()
     rec.autoStop = next
+    // API and phone requests that run now may begin or stop to count.
+    this.syncInUse(rentalId, rec)
     if (capChanged) {
       // An attached instance may have been running for days: its limit counts from the moment it is switched on.
       const from = rec.origin === 'attached' ? this.now() : rec.periodStart
@@ -1418,6 +1434,17 @@ export class RentalManager implements RentalDirectory {
 
   // ---------- bring-up and setup ----------
 
+  private sshFailed(e: unknown): Rental['ssh'] {
+    return { state: 'failed', error: this.msg(e), ...(e instanceof SshError && e.kind === 'hostkey' ? { hostKeyChanged: true } : {}) }
+  }
+
+  /** Connects again now instead of at the next try (after its host key was forgotten). */
+  reconnect(rentalId: number): RemoteState {
+    const rec = this.rec(rentalId)
+    if (rec.rentalStatus === 'running' && rec.ssh.state === 'failed' && !rec.bringingUp) this.spawn(() => this.bringUp(rec))
+    return this.state()
+  }
+
   private async bringUp(rec: Rec): Promise<void> {
     const id = rec.inst.id
     rec.bringingUp = true
@@ -1427,7 +1454,7 @@ export class RentalManager implements RentalDirectory {
       try {
         this.applyProbe(rec, await this.deps.ops.probe(id))
       } catch (e) {
-        rec.ssh = { state: 'failed', error: this.msg(e) }
+        rec.ssh = this.sshFailed(e)
         rec.nextProbeAt = this.now() + PROBE_RETRY_MS
         this.emit()
         return
@@ -1546,12 +1573,12 @@ export class RentalManager implements RentalDirectory {
     } catch (e) {
       const text = abort.signal.aborted ? 'Cancelled.' : this.msg(e)
       this.note(id, `Setup stopped: ${text}`)
-      if (rec.engine.state === 'working') rec.engine = { ...rec.engine, state: 'failed', stage: '', error: text }
+      if (rec.engine.state === 'working' || (!def && rec.engine.state !== 'ready')) rec.engine = { tag, state: 'failed', stage: '', error: text }
       if (def && !entry) {
         entry = rec.models.find((m) => m.modelId === def.id) ?? null
         if (!entry) rec.models.push((entry = { modelId: def.id, state: 'working', bytesDone: 0, bytesTotal: 0, stage: '' }))
       }
-      if (entry && entry.state === 'working') Object.assign(entry, { state: 'failed', stage: '', error: text })
+      if (entry && entry.state !== 'ready') Object.assign(entry, { state: 'failed', stage: '', error: text })
       // A failed setup is not retried by itself after a restart: the user sees the failure and decides.
       rec.pendingModelId = ''
     } finally {
@@ -1630,7 +1657,7 @@ export class RentalManager implements RentalDirectory {
             try {
               this.applyProbe(rec, await this.deps.ops.probe(id))
             } catch (e) {
-              rec.ssh = { state: 'failed', error: this.msg(e) }
+              rec.ssh = this.sshFailed(e)
             }
             this.emit()
           })

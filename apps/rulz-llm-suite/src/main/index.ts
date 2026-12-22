@@ -1782,7 +1782,8 @@ async function main(): Promise<void> {
   void remote.load().catch((err) => console.error('Could not read the vast.ai state:', remote.scrub(err)))
   // The OpenRouter models are known once its files are read, maybe after the window asked for the list.
   void cloud.load().then(() => broadcast('models:changed', catalog.list())).catch((err) => console.error('Could not read the OpenRouter state:', cloud.scrub(err)))
-  void library.scan()
+  // Document folders are brought up to date once the embedding model is known.
+  void library.scan().then(() => rag.catchUp())
   void engine.getInfo().then((info) => { calibrationBuild = info.version })
   if (settings.get().apiServer.autoStart) apiServer.start().catch(() => undefined)
 

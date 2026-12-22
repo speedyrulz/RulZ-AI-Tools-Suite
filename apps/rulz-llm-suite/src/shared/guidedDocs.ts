@@ -10,8 +10,9 @@ export function frontMatterValue(fileText: string, key: string): string | null {
   return readFrontMatterKey(fileText, key)
 }
 
+/** Quoted unless it reads back as the same text (parseEntry reads bare numbers and yes/no as values). */
 function scalar(value: string): string {
-  return /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(value) && !/^(true|false|yes|no)$/i.test(value) ? value : JSON.stringify(value)
+  return /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(value) && !/^(true|false|yes|no|\d+(\.\d+)?)$/i.test(value) ? value : JSON.stringify(value)
 }
 
 /** Splits text into lines that keep their own line break. */

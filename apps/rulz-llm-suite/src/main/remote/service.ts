@@ -63,7 +63,7 @@ export interface RemoteServiceDeps {
   fetch?: typeof fetch
 }
 
-type Channel = keyof RemoteHandlers | 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel' | 'remote:ninferQuality'
+type Channel = keyof RemoteHandlers | 'remote:load' | 'remote:estimate' | 'remote:saveModel' | 'remote:deleteModel' | 'remote:ninferQuality' | 'remote:forgetHostKey'
 
 export interface RemoteService {
   rentals: RentalManager
@@ -180,10 +180,14 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     estimate
   })
 
+  /** Rentals where a quality check runs: no load starts there meanwhile, and no second check. */
+  const checking = new Set<number>()
+  // Every load on a rental asks this first (the window's and a batch run's).
   const host = (rentalId: number): RemoteHost => {
     const info = manager.info(rentalId)
     if (!info) throw new Error('That instance is not in your list on the vast.ai page.')
     if (!info.running) throw new Error(`${info.label || `Instance ${rentalId}`} is not running. Start it on the vast.ai page first.`)
+    if (checking.has(rentalId)) throw new Error('A quality check is running on this instance. Load the model when it is done.')
     return { kind: 'vast', rentalId, label: info.label || `Instance ${rentalId}` }
   }
   const remoteModel = (modelId: unknown): ModelEntry => {
@@ -191,8 +195,6 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
     if (!m) throw new Error('That remote model is not saved any more.')
     return m
   }
-  /** Rentals where a quality check runs: no load starts there meanwhile, and no second check. */
-  const checking = new Set<number>()
   const gpuOf = (rentalId: number): string => manager.state().rentals.find((x) => x.id === rentalId)?.gpuName?.trim() || 'unknown GPU'
 
   const changed = (): RemoteState => {
@@ -216,7 +218,6 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         const run = async (): Promise<LoadedInstance> => {
           const model = remoteModel(modelId)
           const where = host(rentalId)
-          if (checking.has(rentalId)) throw new Error('A quality check is running on this instance. Load the model when it is done.')
           // Loading takes minutes and no request runs meanwhile: without this the idle limit could fall into it.
           const release = manager.use(rentalId, 'loading a model', 'window')
           try {
@@ -245,11 +246,11 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
         if (typeof rentalId !== 'number' || !Number.isSafeInteger(rentalId) || rentalId <= 0) throw new Error('That instance is not valid.')
         const artifact = ninferArtifactOf(def.source)
         if (def.engine !== 'ninfer' || !artifact) throw new Error('The quality check is for NInfer models only.')
+        if (checking.has(rentalId)) throw new Error('A quality check is already running on this instance.')
         host(rentalId)
         const rental = manager.state().rentals.find((x) => x.id === rentalId)
         if (rental?.models.find((m) => m.modelId === def.id)?.state !== 'ready') throw new Error(`Set ${def.name} up on this instance first.`)
         if (deps.isLoadedOn?.(rentalId)) throw new Error('Eject the models loaded on this instance first: the check needs the whole GPU.')
-        if (checking.has(rentalId)) throw new Error('A quality check is already running on this instance.')
         checking.add(rentalId)
         // It runs for minutes with nothing else going on: without this the idle limit could stop the instance under it.
         const release = manager.use(rentalId, 'quality check', 'window')
@@ -271,6 +272,12 @@ export function createRemoteService(deps: RemoteServiceDeps): RemoteService {
           checking.delete(rentalId)
         }
         return changed()
+      },
+      'remote:forgetHostKey': (rentalId: number) => {
+        if (!manager.info(rentalId)) throw new Error('That instance is not in your list on the vast.ai page.')
+        ssh.forgetHostKey(rentalId)
+        manager.note(rentalId, 'Its ssh host key was forgotten; the key it shows next is accepted.')
+        return manager.reconnect(rentalId)
       },
       'remote:deleteModel': async (modelId: string) => {
         const model = remoteModel(modelId)

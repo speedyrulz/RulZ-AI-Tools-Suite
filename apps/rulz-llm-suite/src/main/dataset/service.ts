@@ -217,9 +217,10 @@ export class DatasetService {
         if (!item) break
         const taken = this.deps.gate.take(`dataset:${run.id}`)
         if (typeof taken === 'string') {
-          if (run.status !== 'waiting' || run.note !== taken) {
+          const note = `Waiting: ${taken}`
+          if (run.status !== 'waiting' || run.note !== note) {
             run.status = 'waiting'
-            run.note = `Waiting: ${taken}`
+            run.note = note
             this.changed(run)
           }
           await sleep(this.deps.gateRetryMs ?? 2000)

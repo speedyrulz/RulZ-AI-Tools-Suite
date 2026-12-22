@@ -200,6 +200,8 @@ export class ApiServer {
   private log: ApiRequestLog[] = []
   /** Instances the server loaded itself (and so may unload when idle) → when it last used them. */
   private jit = new Map<string, number>()
+  /** Server-loaded instances a reload is about to replace: tracked again when the reload fails and they still run. */
+  private replacing = new Set<string>()
   private idleTimer: NodeJS.Timeout | null = null
   private loading = new Map<string, Promise<LoadedInstance>>()
   /** Model id → until when a request with X-RulZ-Mode keeps its model leased. */
@@ -278,6 +280,7 @@ export class ApiServer {
 
   /** Called when the user ejects a model from the UI so it is no longer tracked as server-loaded. */
   forget(instanceId: string): void {
+    this.replacing.delete(instanceId)
     if (this.jit.delete(instanceId)) this.emit()
   }
 
@@ -1103,6 +1106,7 @@ export class ApiServer {
     if (!prev || prev.host || prev.cloud) return
     // Keep auto-unloading a model only if the server loaded it in the first place.
     const wasJit = this.jit.delete(prev.instanceId)
+    if (wasJit) this.replacing.add(prev.instanceId)
     // Through the model gate: a job that took it after the request was answered keeps its model (the reload is dropped).
     const load = () => this.deps.instances.load(modelId, null)
     const p = (this.deps.loadGate ? this.deps.loadGate.guard(load) : load())
@@ -1111,9 +1115,20 @@ export class ApiServer {
         this.emit()
         return inst
       })
-      .finally(() => this.loading.delete(modelId))
+      .finally(() => {
+        this.afterReload(prev.instanceId)
+        this.loading.delete(modelId)
+      })
     p.catch(() => undefined)
     this.loading.set(modelId, p)
+  }
+
+  /** After a reload, done or refused: an instance the server loaded that still runs stays one it may unload when idle. */
+  private afterReload(instanceId: string): void {
+    if (!this.replacing.delete(instanceId) || this.jit.has(instanceId)) return
+    if (!this.deps.instances.list().some((i) => i.instanceId === instanceId && i.status !== 'stopping')) return
+    this.jit.set(instanceId, this.deps.now?.() ?? Date.now())
+    this.emit()
   }
 
   /** Leaves (or extends) the lease of a model: until LEASE_MS after now. */
@@ -1155,12 +1170,14 @@ export class ApiServer {
     if (typeof gate === 'string') return { status: 'blocked', why: gate }
     // The gate stays taken until the load has ended or failed.
     const wasJit = this.jit.delete(inst.instanceId)
+    if (wasJit) this.replacing.add(inst.instanceId)
     let p: Promise<LoadedInstance>
     try {
       // Asked again when the load's turn comes: a load queued before it can leave time for a request to start.
       p = this.deps.instances.load(model.id, wanted, undefined, () => modes.reloadBlock?.(inst.instanceId, holder) ?? also?.() ?? null)
     } catch (err) {
       gate?.()
+      this.afterReload(inst.instanceId)
       return { status: 'blocked', why: err instanceof Error ? err.message : String(err) }
     }
     p = p
@@ -1171,6 +1188,7 @@ export class ApiServer {
       })
       .finally(() => {
         gate?.()
+        this.afterReload(inst.instanceId)
         this.loading.delete(model.id)
       })
     p.catch(() => undefined)
