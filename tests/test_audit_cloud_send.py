@@ -122,3 +122,15 @@ def test_a_dataset_that_is_the_instances_again_is_read_from_its_own_folder(tmp_p
     w.mgr.retry(send["id"])
     w.until(lambda: m.configs.get("t1"))
     assert m.configs["t1"]["dataset_dir"] == "datasets/anna"
+
+
+def test_destroy_keeps_the_training_state_coming_while_an_interruptible_run_goes(tmp_path):
+    for kind, mode in (("bid", "during"), ("ask", "end")):
+        w = World(tmp_path / kind, ids=())
+        w.machines["500"] = Machine(500)
+        send = w.create(instance=None, rent={"offer": offer()}, after="destroy")
+        (w.tmp / "rentals.json").write_text(json.dumps({"rentals": [{"id": 500, "type": kind}]}), encoding="utf-8")
+        w.market.rows[500].update(status="running", actual_status="running")
+        w.until(lambda: w.view(send["id"])["run"])
+        rec = w.fleet.load_run(w.view(send["id"])["run"])
+        assert w.fleet.states_mode(rec, w.fleet.read()["settings"]) == mode
