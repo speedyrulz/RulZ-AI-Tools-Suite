@@ -14786,14 +14786,13 @@ def history_series(runs: list[dict], part: str, metrics: list[str], mode: str = 
         # a race: each configuration's own lines in its own colour ("<run> lora16"), else the run's
         groups = [(f"{history_label(r)} {name}", d, name) for name, d in racers.items()] if racers else \
             [(history_label(r), data, None)]
+        first, n_color = n_color, n_color + len((r.get("probes") or {}).get("racers") or [None])  # (on every chart)
         if time and part == "identity" and r.get("clock_racers"):
             if any(data.get(m) for m in metrics):
                 _leave(left, "race_identity", history_label(r))
-            n_color += len(groups)
             continue
-        for label, d, group in groups:
-            color = HISTORY_COLORS[n_color % len(HISTORY_COLORS)]
-            n_color += 1
+        for i, (label, d, group) in enumerate(groups):
+            color = HISTORY_COLORS[(first + i) % len(HISTORY_COLORS)]
             clock = pick_clock(r, group) if time else None
             if time and group is None and r.get("clock_racers") and part == "probes":
                 # a race whose probes were never split by configuration (a Fleet run): which clock draws which probe?
@@ -21929,9 +21928,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             chart.options["legend"]["data"] = list(dict.fromkeys(sr["name"] for sr in series))
             charts.restyle(chart)
         loss_series = []
-        for i, r in enumerate(runs):
+        colors = history_run_colors(runs)  # (a run's colour on the charts above)
+        for r in runs:
             if len(r["loss"]) > 1:
-                color = HISTORY_COLORS[i % len(HISTORY_COLORS)]
+                color = colors[r["id"]]
                 points = trainclock.remap(r["loss"], pick_clock(r)) if mode == "time" else r["loss"]
                 if not points:
                     leave_no_clock(left, r, None, r["label"])
