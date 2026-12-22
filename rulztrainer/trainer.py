@@ -5687,6 +5687,10 @@ class Trainer(RaceParallelMixin):
             rr.schedule.drop(v.idx)
             log.info("Race: %s dropped by request at step %d (its own step count)", v.name, v.state.get("step", 0))
             self._race_drop(v)
+            if rr.schedule.awaiting is not None:  # race_pick: it was the last to be probed of a relay's last round
+                self._race_wait_pick()
+            for i in rr.schedule.just_dropped:  # that round over: the others have trained all their steps
+                self._race_drop(rr.variants[i])
             if was_active:
                 self._race_activate(rr.variants[rr.schedule.current])  # the dropped one is gone: nothing to park
                 switched = True
@@ -7356,9 +7360,9 @@ class Trainer(RaceParallelMixin):
         weights: dict[str, float] | None = dict(self.curriculum_w) if self.curriculum_w else None
         if (self.cfg.crop_augment or "none") != "none" and self.cfg.crop_augment_weight != 1.0:
             weights = weights or {}
-            for it in self.batcher.items:
-                if it.category not in ("image", "selftrain", "audio"):  # the crops (self-training has its own loss weight)
-                    weights[it.key] = weights.get(it.key, 1.0) * self.cfg.crop_augment_weight
+            # the crops (self-training has its own loss weight); an item per training resolution shares one key
+            for key in {it.key for it in self.batcher.items if it.category not in ("image", "selftrain", "audio")}:
+                weights[key] = weights.get(key, 1.0) * self.cfg.crop_augment_weight
         if self.loss_watch is not None:
             mask = self.loss_watch.sampling_mask()
             if any(v == 0.0 for v in mask.values()):

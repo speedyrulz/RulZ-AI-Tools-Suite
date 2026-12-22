@@ -1773,6 +1773,17 @@ def _queue_tick_locked() -> None:
         running = _running()
         pid = _job_pid()
         if running and pid is not None and JOB.job_dir is not None:
+            seen, last_dir = JOB.watched.get("pid"), JOB.watched.get("job_dir")
+            if (seen not in (None, pid) and last_dir is not None and Path(last_dir) != Path(JOB.job_dir)
+                    and _process_created(seen) is None):
+                # the watched run ended and another job was started since the last tick: its end is told too
+                try:
+                    ended_status = json.loads((Path(last_dir) / "status.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    ended_status = None
+                ended = rulz_notify.run_end_event(Path(last_dir).name, ended_status, seen in JOB.killed_pids)
+                ended_run = (last_dir, JOB.watched.get("created") if JOB.watched.get("created_pid") == seen else None,
+                             seen, ended_status)
             JOB.watched.update(pid=pid, job_dir=JOB.job_dir)
             if JOB.watched.get("created_pid") != pid:  # the process's start time: what makes this run this run
                 JOB.watched.update(created_pid=pid, created=_process_created(pid))
