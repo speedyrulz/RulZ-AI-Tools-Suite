@@ -1385,8 +1385,8 @@ export type GuidedSceneJobRequest =
    * Ask me more from the plan step (S3 contract, settled in engine phase 2; the 11.2 action `askMoreQuestions`) is
    * this same `more` request: submit = { roundId: the last round (submitted), its answers, extra, asNewRound: true }.
    * Answers and extra equal to that round's store no new round; different ones store a copy as Use my answers does.
-   * The plan stays stored and the step goes back to questions. A scene at the plan step with no round (Skip
-   * questions) sends `first` instead.
+   * The plan stays stored and the step goes back to questions. A last round left open by Skip questions is sent with
+   * answers [] and stays unanswered. A scene at the plan step with no round (Skip questions) sends `first` instead.
    */
   | (GuidedSceneRef & { kind: 'questions'; mode: 'more'; submit: GuidedSubmit })
   | (GuidedSceneRef & { kind: 'questions'; mode: 'retry' | 'redo'; roundId: string })
