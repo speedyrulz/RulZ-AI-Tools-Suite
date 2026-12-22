@@ -26,6 +26,8 @@ except ImportError:  # pragma: no cover - the agent
     import headers as _headers  # type: ignore
 
 MAX_BYTES = 32 * 1024 * 1024  # a larger file is not read
+PARSER_VERSION = 2  # raise it when parse() finds more: stored files are then read once more
+UNREADABLE = 'The file could not be read'  # the error of a file that could not be opened starts so: it is tried again
 MAX_REFS = 2000  # at most this many refs of one file
 MAX_FILES = 10000  # at most this many *.json files of one folder
 MODEL_EXTENSIONS = ('.safetensors', '.sft', '.gguf', '.ckpt', '.pt', '.pth', '.bin', '.onnx')
@@ -94,6 +96,21 @@ class _Refs:
         self.items.append(r)
 
 
+def _model_names(value):
+    """Every model name in a node's widget values (a list or a dict), in document order: its strings, and the string
+    values of the dicts in it at any depth (rgthree's Power Lora Loader stores {'on': true, 'lora': 'x.safetensors',
+    ...}). A plain list of strings inside it is a widget's list of choices, not a choice. No recursion."""
+    stack = [(value, True)]
+    while stack:
+        v, strings = stack.pop()
+        if isinstance(v, dict):
+            stack.extend((x, True) for x in reversed(list(v.values())))
+        elif isinstance(v, list):
+            stack.extend((x, v is value) for x in reversed(v))
+        elif strings and _is_model_name(v):
+            yield v
+
+
 def _ui_refs(obj: dict, refs: _Refs) -> None:
     groups = [obj.get('nodes')]
     defs = obj.get('definitions')
@@ -114,14 +131,11 @@ def _ui_refs(obj: dict, refs: _Refs) -> None:
             ntype = ntype if isinstance(ntype, str) else ''
             hint = NODE_DIRS.get(ntype, '')
             values = node.get('widgets_values')
-            if isinstance(values, dict):
-                values = list(values.values())
-            if isinstance(values, list):
-                for v in values:
+            if isinstance(values, (dict, list)):
+                for v in _model_names(values):
                     if refs.full:
                         return
-                    if _is_model_name(v):
-                        refs.add(v, ntype, hint, '')
+                    refs.add(v, ntype, hint, '')
             props = node.get('properties')
             models = props.get('models') if isinstance(props, dict) else None
             if isinstance(models, list):
@@ -147,11 +161,10 @@ def _api_refs(obj: dict, refs: _Refs) -> None:
         inputs = node.get('inputs')
         if not isinstance(inputs, dict):
             continue
-        for v in inputs.values():
+        for v in _model_names(inputs):
             if refs.full:
                 return
-            if _is_model_name(v):
-                refs.add(v, ctype, NODE_DIRS.get(ctype, ''), '')
+            refs.add(v, ctype, NODE_DIRS.get(ctype, ''), '')
 
 
 def _decode_text(raw: bytes) -> str:
@@ -341,14 +354,15 @@ def read_workflow(path: str, size: int) -> dict:
         with open(path, 'rb') as f:
             data = f.read(MAX_BYTES + 1)
     except OSError as e:
-        return {'kind': 'unknown', 'refs': [], 'error': 'The file could not be read (%s).' % str(e)[:120]}
+        return {'kind': 'unknown', 'refs': [], 'error': UNREADABLE + ' (%s).' % str(e)[:120]}
     return parse(data, os.path.basename(path))
 
 
 def scan_folder(folder: str, known, on_row, on_same, on_error, cancel=None) -> tuple:
     """Walk one folder. `known`: {path: (size, mtime)} of the files already stored. For each file: on_same(path, size,
     mtime) when its size and mtime are the stored ones, else on_row({'path', 'size', 'mtime', 'kind', 'refs',
-    'error'}) after parsing it. Returns (files seen, complete)."""
+    'error'}) after parsing it (the error starts with UNREADABLE when the file could not be opened). Returns (files seen,
+    complete)."""
     files, complete = _list_json(folder, on_error, cancel)
     count = 0
     for path, size, mtime in files:

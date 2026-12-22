@@ -1567,9 +1567,11 @@ def _candidate_holdings(roots) -> list:
     else:
         out.append(os.path.join(os.path.expanduser('~'), HOLDING_NAME))
         for r in roots or []:
-            m = re.match(r'/mnt/([A-Za-z])(/|\Z)', os.path.abspath(r))
-            if m:
-                out.append('/mnt/%s/%s' % (m.group(1), HOLDING_NAME))
+            # the real folder too, as default_holding does: ~/ComfyUI/models may be a link to /mnt/d/models
+            for p in (os.path.abspath(r), os.path.realpath(r)):
+                m = re.match(r'/mnt/([A-Za-z])(/|\Z)', p)
+                if m:
+                    out.append('/mnt/%s/%s' % (m.group(1), HOLDING_NAME))
     seen, uniq = set(), []
     for h in out:
         if _norm(h) not in seen:
@@ -2055,9 +2057,13 @@ def _win_delete_if_same(path: str, want: dict) -> None:
         if not _same_file(os.fstat(fd), want):
             raise OpError('changed', '%s in the holding entry changed: it and the rest were left alone.'
                           % os.path.basename(path))
-        flag = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile = TRUE
-        if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 4, ctypes.byref(flag), 1):  # FileDispositionInfo
-            raise ctypes.WinError(ctypes.get_last_error())
+        # FileDispositionInfoEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE. The plain form below refuses a
+        # read-only file; the new one is missing on old Windows versions and on some file systems (exFAT).
+        flags = ctypes.c_uint32(0x1 | 0x2 | 0x10)
+        if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 21, ctypes.byref(flags), 4):
+            flag = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile = TRUE
+            if not k32.SetFileInformationByHandle(ctypes.c_void_p(h), 4, ctypes.byref(flag), 1):  # FileDispositionInfo
+                raise ctypes.WinError(ctypes.get_last_error())
     finally:
         os.close(fd)  # closes the handle: the file goes now
 
@@ -2444,7 +2450,13 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
             if not holdings:
                 holdings = [req['holding']] if req.get('holding') else \
                     _candidate_holdings(_roots(req) + _roots(req, 'all_roots'))
-            return {'entries': held_list(holdings, side)}
+            seen = {_norm(h) for h in holdings if isinstance(h, str)}
+            also = []  # folders used before, whose drive may have no source any more; each folder once
+            for h in req.get('also') or []:
+                if isinstance(h, str) and _norm(h) not in seen:
+                    seen.add(_norm(h))
+                    also.append(h)
+            return {'entries': held_list(list(holdings) + also, side)}
         if op == 'restore':
             return restore(req['holding'], side, req.get('id'), req.get('new_name') or '', _roots(req), dry,
                            req.get('verify'))

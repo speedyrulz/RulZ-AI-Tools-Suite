@@ -106,7 +106,7 @@ dataclass.
 Flags:
 
 - `damaged?`: `header_ok` is False (the header could not be read, or the link is broken).
-- `duplicate`: the same SHA-256 on two or more different real files (`(side, real_path)`); a link and its target are
+- `duplicate`: the same SHA-256 on two or more different real files (`real_id`, see 0.13.2); a link and its target are
   one file, not a duplicate.
 - `hash mismatch`: an HF cache file whose SHA-256 differs from its `expected_sha256`.
 - `copies differ`: two hashed files that look like copies of one file but have different SHA-256. Candidates are grouped by
@@ -140,7 +140,8 @@ Safetensors: 8-byte little-endian header length, refuse lengths over 100 MB or p
 GGUF: magic `GGUF`, version 2 or 3, read KV pairs up to a 16 MB budget, skip arrays longer than 64 items.
 `classify` uses the ComfyUI model-type folder in `rel_path` first (`loras`, `checkpoints`, `diffusion_models`/`unet`,
 `vae`, `text_encoders`/`clip`, `clip_vision`, `controlnet`, `upscale_models`, `embeddings`, `LLM`), then tensor names
-(`lora_A`/`lora_down`/`lokr_`/`oft_` -> lora; `decoder.`/`encoder.` only -> vae), then GGUF -> llm.
+(`lora_A`/`lora_down`/`lokr_`/`oft_`/`_lora.down.` -> lora; `decoder.`/`encoder.` only -> vae, but not the layers of a
+transformer text encoder: `encoder.block.<n>.layer.`, `encoder.layer.<n>.attention.`), then GGUF -> llm.
 Base model from `ss_base_model_version`, `ss_base_model`, `modelspec.architecture`, GGUF `general.name` /
 `general.architecture`, else ''.
 
@@ -707,7 +708,8 @@ Rules:
   files only ever move with `rename_noreplace`.
 - **Holding folders listed by `held()`:** Windows `<drive>:\.rulz-model-trash` for the drive of every Windows root
   (or `RULZ_ML_HOLDING_WIN`); WSL `~/.rulz-model-trash` plus `/mnt/<x>/.rulz-model-trash` for every WSL root under
-  `/mnt/<x>` (or `RULZ_ML_HOLDING_WSL`). A mapped network drive on Windows has no holding folder either.
+  `/mnt/<x>`, by its path or by where a link leads (or `RULZ_ML_HOLDING_WSL`), and every folder in
+  `holding-folders.json` (0.13.2: the holding folders used before, whose drive may have no source now). A mapped network drive on Windows has no holding folder either.
 - **Side files with a case-variant sibling model** (`flux.safetensors` and `FLUX.safetensors` on Linux): the side
   files count as shared and stay.
 - **Case-only renames** work on Windows; on WSL's `/mnt/<x>` (drvfs, case-insensitive) they are refused as
@@ -1504,7 +1506,7 @@ writes. `Library.space()` returns:
 
 ```python
 {
-  'total': {'files': int, 'bytes': int},           # each real file once: (side, real_path), as totals() counts
+  'total': {'files': int, 'bytes': int},           # each real file once (`real_id`), as totals() counts
   'by_source': [{'root_id', 'label', 'side', 'files', 'bytes'}],   # biggest first
   'by_kind':   [{'kind', 'files', 'bytes'}],                       # biggest first
   'by_base':   [{'base_model', 'files', 'bytes'}],                 # '' is shown as "Unknown"; biggest first
@@ -1610,8 +1612,8 @@ CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, s
 ## As built (0.6.0 reviews and 0.6.1): where the code differs from the text above
 
 - **The automatic rescan is not held back by a re-check** (it can run for hours): while the worker is re-checking,
-  `_auto_rescan_busy` counts only queued hash jobs (`hash_status()['hash_queue']`, reported in verify mode) and an
-  index rebuild request. A hash job queued during a re-check still runs first at the next file.
+  `_auto_rescan_busy` counts only queued hash jobs (`hash_status()['hash_queue']`, reported in verify mode), an
+  index rebuild request and a paused re-check (0.13.2: the hashing after a scan would resume it). A hash job queued during a re-check still runs first at the next file.
 - **Accept the new contents checks the file on the disk first**: Windows `os.stat`, WSL a new agent command
   `stat <path>` (one line `{"type": "stat", "size", "mtime"}` or an error line; standard library only). It refuses
   ("The file changed since the re-check: use Hash again first.") unless size and mtime match the verify row by
@@ -1656,13 +1658,14 @@ network request for this feature (links are only shown).
 raises. A ref is `{'name': str, 'node': str, 'directory': str, 'url': str}`.
 
 - **UI format** (`nodes`, `links`, ...): every node in `nodes` and in `definitions.subgraphs[*].nodes`. From each node:
-  - every string in `widgets_values` (a list, or the values of a dict) that ends with a model extension (`.safetensors`,
+  - every string in `widgets_values` (a list, or the values of a dict, and the values of dicts inside it at any depth;
+    not the strings of a list inside it, which are a widget's choices) that ends with a model extension (`.safetensors`,
     `.sft`, `.gguf`, `.ckpt`, `.pt`, `.pth`, `.bin`, `.onnx`, case-insensitive): `name` = that string, `node` = the
     node's `type`, `directory` = '' unless known from the node type (table below);
   - every entry of `properties.models` (a list of dicts with `name`, `directory`, `url`): taken as a ref too, with its
     `directory` and `url`.
   Muted and bypassed nodes count like the others.
-- **API format** (a dict of `{id: {'class_type', 'inputs'}}`): every string input value with a model extension.
+- **API format** (a dict of `{id: {'class_type', 'inputs'}}`): every string input value with a model extension, also inside dict values.
 - **PNG** (ComfyUI output pictures): the `tEXt`, `iTXt` and `zTXt` chunks named `workflow` (UI format) or `prompt`
   (API format), read with `zlib`/`struct` only, stopping at `IEND`; `workflow` wins when both are there.
 - Limits: files over 32 MB are not read (`error`); JSON nested deeper than Python's limit gives `error`, not a crash;
@@ -2431,3 +2434,31 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - A move outside the inbox (the single Move) still carries the old row's kind until a scan reads the header again
   (the scan reuses a row's kind while its size and mtime are unchanged); only inbox moves set the kind from the new
   folder.
+
+# 0.13.2: fixes from an audit
+
+- **One id per real file.** Each record has `real_id` (`batch.physical` of its side and real path, without a look at the
+  disk): `D:\x` and a WSL link that leads to `/mnt/d/x` are one file. `totals()`, `duplicates()`, the `duplicate` flag and
+  `space()` count by it. Rename, Move and Delete warn about the rows of the other side with the same `real_id`.
+- **The re-check result follows a rename or a move** (`Index.move_row(carry_verify=True)`), so a file found changed on
+  disk keeps its flag. After a cross-drive copy it does not: those bytes were just checked.
+- **`holding-folders.json`** in the data folder (`{'win': [...], 'wsl': [...]}`) names the holding folders in use. It is
+  written when a file is held, when a listing finds entries, and before a source or the inbox folder leaves the settings
+  (only a folder that exists).
+  Only full paths that end in `.rulz-model-trash` are read from it. `held-list` takes them as `also`.
+- **Workflow files:** one that cannot be opened (`workflows.UNREADABLE`) is shown as an error of the scan and tried again
+  at the next one. What an earlier scan read from it stays, and while there is such a file no model counts as never used
+  because of that folder. `workflows.PARSER_VERSION` is stored per folder (meta `workflow_parser:<folder id>`): when it
+  is raised, every file is read once more (`Index.reread_workflows`).
+- **A damaged header costs one file:** a GGUF tensor count over 1,000,000 is refused, and text the index cannot store is
+  made storable.
+- `remove_root` refuses while a file action runs. `add_root` and `add_workflow_folder` refuse a Windows path that is not
+  a full path (`D:` means `D:\`).
+- A re-check run leaves out WSL rows while WSL is not available. A file action frees one file from a paused queue without
+  starting the next one. Files hashed during a Civitai run get a run of their own after it. The pickle check starts again
+  after the automatic emptying.
+- **Page:** a dialog is made in the page's own layout (`common.page_slot`), never in a list or panel that is redrawn; a
+  background task shows a message in its tab's slot (`common.in_slot`).
+- The tray and the start look for a running copy without the user's proxy.
+- **Known:** the kind of a file indexed before 0.13.2 stays until the file changes (the scan reuses it). A Pause pressed
+  while an automatic scan is already running is undone when that scan ends and starts hashing.

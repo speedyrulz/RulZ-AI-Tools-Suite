@@ -13,7 +13,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
-from .common import fmt_size, notify_error
+from .common import fmt_size, notify_error, page_slot
 
 POLL_SECONDS = 0.5
 CHANGED_TEXT = 'The files changed since this list was made'
@@ -110,7 +110,7 @@ class BatchDialog:
     # ---- building
 
     def build(self) -> BatchDialog:
-        with ui.dialog() as dlg, ui.card().classes('rulz-card w-[760px] max-w-full p-5 gap-3'):
+        with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card w-[760px] max-w-full p-5 gap-3'):
             ui.label(self.title).classes('text-lg font-semibold')
             for line in self.intro:
                 ui.label(line).classes('text-sm rulz-muted')

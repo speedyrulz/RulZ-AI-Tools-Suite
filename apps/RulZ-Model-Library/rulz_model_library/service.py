@@ -48,6 +48,7 @@ DISCOVERY_TIMEOUT = 30.0  # the whole distro search at start; after it no distro
 STARTUP_WAIT_MAX = 90.0  # no job waits for the startup longer than this
 DISTROS_MAX_AGE = 300.0  # seconds before the cached distro list is refreshed in the background
 ACTIONS_LOG = 'actions.log'
+HOLDINGS_FILE = 'holding-folders.json'  # the holding folders in use (see _known_holdings)
 ACTIONS_LOG_MAX = 5 * 1024 * 1024  # actions.log is rotated (to actions.log.1, one generation) when it passes this size
 # "Rebuild index" on the Settings tab writes this file in the data folder; the next start that holds the instance lock
 # removes it and makes a new, empty index (the old one is kept as index.sqlite.before-rebuild-<time>)
@@ -255,6 +256,7 @@ class Library:
         self._upd_thread: threading.Thread | None = None
         self._upd_next: float | None = None  # monotonic time the next daily check is due (None = not scheduled)
         self._upd_last: dict | None = None  # {'at', 'checked', 'errors', 'stopped'} of the latest run
+        self._civ_again = False  # files were hashed while a lookup run was going: another run follows it
         self._upd_again = False  # a lookup run ended while a check was going: check again once it ends (new matches)
         self._closed = False
         self._init_thread: threading.Thread | None = None
@@ -265,6 +267,7 @@ class Library:
                      'error': '', 'error_code': '', 'last': None}
         self._act_cancel = threading.Event()
         self._act_thread: threading.Thread | None = None
+        self._holdings_lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._log_rotate_floor = 0  # the size actions.log must pass before it is rotated again (see _rotate_actions_log)
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
@@ -554,6 +557,17 @@ class Library:
                 self._settings = new
             return added
 
+    @staticmethod
+    def _full_win_path(path: str) -> str:
+        """A Windows folder the user typed, normalised; 'D:' means the drive. A path that depends on the folder the app
+        was started in is refused."""
+        if fsops.IS_WINDOWS and re.match(r'[A-Za-z]:\Z', path):
+            path += '\\'
+        path = os.path.normpath(path)
+        if not os.path.isabs(path) or (fsops.IS_WINDOWS and not ntpath.splitdrive(path)[0]):
+            raise ValueError('Give the full path of the folder, like D:\\models.')
+        return path
+
     def add_workflow_folder(self, side: Side, path: str, label: str = '') -> WorkflowFolder:
         """Add a folder of workflow files the user named. The folder must exist and not overlap a listed one."""
         self._refuse_if_inert()
@@ -561,7 +575,7 @@ class Library:
         if side not in ('win', 'wsl') or not path:
             raise ValueError('Choose a folder.')
         if side == 'win':
-            path = os.path.normpath(path)
+            path = self._full_win_path(path)
             if not os.path.isdir(path):
                 raise ValueError('That folder does not exist: %s' % path)
         else:
@@ -790,7 +804,7 @@ class Library:
         if side not in ('win', 'wsl') or not path:
             raise ValueError('Choose a folder.')
         if side == 'win':
-            path = os.path.normpath(path)
+            path = self._full_win_path(path)
             if not os.path.isdir(path):
                 raise ValueError('That folder does not exist: %s' % path)
         else:
@@ -895,7 +909,12 @@ class Library:
         self._refuse_if_inert()
         if root_id == inbox.ROOT_ID:
             raise ValueError('The Downloads inbox is turned off in its own setting.')
+        self._remember_root_holdings([r for r in self._settings.roots if r.id == root_id])
         with self._lock:
+            # A rename or a move writes the file's row when it is done on disk: without the row it would be reported as
+            # failed although the file moved.
+            if self._act['running'] and self._act['op'] != 'auto-empty':
+                raise ValueError('A file action is running: remove the source when it has finished.')
             new = dataclasses.replace(self._settings, roots=[r for r in self._settings.roots if r.id != root_id])
             self._write_settings(new)
             self._settings = new
@@ -994,7 +1013,8 @@ class Library:
             return True
         hs = self._hash.status()
         if hs.get('mode') == 'verify':  # a re-check in progress (it can take hours) does not hold the rescan back
-            return bool(hs.get('hash_queue')) or self.index_rebuild_pending()  # but a queued hash job does
+            # but a queued hash job does, and so does a paused re-check: the hashing after a scan would resume it
+            return bool(hs.get('hash_queue') or hs.get('paused')) or self.index_rebuild_pending()
         return bool(hs.get('running') or hs.get('queue') or self.index_rebuild_pending())
 
     def _auto_rescan_tick(self, now: float | None = None) -> bool:
@@ -1175,7 +1195,14 @@ class Library:
         """One workflow folder: the files whose size and mtime did not change are kept as they are, the others are read
         again, files that are gone lose their rows. Rows are written in short transactions."""
         scan_id = int(time.time() * 1000)
+        parser_key, parser = 'workflow_parser:%s' % f.id, str(workflows.PARSER_VERSION)
+        if self._index.get_meta(parser_key) != parser:  # an older parser found less: every file is read once more
+            with self._write_lock:
+                self._index.reread_workflows(f.id)
+                self._index.set_meta(parser_key, parser)
         known = self._index.workflow_known(f.id)
+        stored = self._index.workflow_paths(f.id)
+        unread: list[str] = []
         batch: list[dict] = []
         touched: list[str] = []
         problems: list[str] = []
@@ -1196,14 +1223,21 @@ class Library:
                 batch.clear()
                 touched.clear()
 
-        def on_row(row: dict) -> None:
-            batch.append(row)
-            if len(batch) >= SCAN_BATCH:
-                flush()
-
         def on_same(path: str, size=None, mtime=None) -> None:
             touched.append(path)
             if len(touched) >= 500:
+                flush()
+
+        def on_row(row: dict) -> None:
+            if row['error'].startswith(workflows.UNREADABLE):  # in use by another program: the next scan tries again
+                unread.append(row['path'])
+                if len(errors) < scan.MAX_ERRORS:
+                    errors.append('%s: %s' % (row['path'], row['error']))
+                if row['path'] in stored:  # what an earlier scan read stays
+                    on_same(row['path'])
+                    return
+            batch.append(row)
+            if len(batch) >= SCAN_BATCH:
                 flush()
 
         if f.side == 'win':
@@ -1248,8 +1282,9 @@ class Library:
                 if done:
                     gone = self._index.finish_workflow_folder(f.id, scan_id)
                     log.info('read workflow folder %s: %d files no longer there', f.id, gone)
-                # "scanned" is a fact about the last read, not about having files: a folder with none is scanned too
-                self._index.set_workflow_scanned(f.id, f.side, done)
+                # "scanned" is a fact about the last read, not about having files: a folder with none is scanned too.
+                # With a file that could not be opened no model can be called "never used".
+                self._index.set_workflow_scanned(f.id, f.side, done and not unread)
 
     # ------------------------------------------------------------------ reading
 
@@ -1295,9 +1330,12 @@ class Library:
         used_by = workflows.used_by_map(wf_rows, rows) if wf_rows else {}
         done = [r for r in rows if r['sha256'] and r['hash_state'] == 'done']
 
+        # one id per real file: D:\\x and WSL's /mnt/d/x (a link in WSL to a file on a Windows drive) are the same file
+        real_ids = {r['key']: batch.physical(r['side'], r['real_path'] or r['path'], (sig[2],), long_names=False)
+                    for r in rows}
         by_sha: dict[str, set] = {}
         for r in done:
-            by_sha.setdefault(r['sha256'], set()).add((r['side'], r['real_path']))
+            by_sha.setdefault(r['sha256'], set()).add(real_ids[r['key']])
         dup_shas = {s for s, real in by_sha.items() if len(real) > 1}
 
         groups: dict[tuple, list[dict]] = {}
@@ -1349,7 +1387,7 @@ class Library:
                 'root_id': r['root_id'], 'root_label': r['root_label'], 'rel': r['rel'], 'size': r['size'],
                 'mtime': r['mtime'], 'format': r['format'], 'kind': r['kind'], 'base_model': r['base_model'] or '',
                 'meta': r['meta'], 'tensors': r['tensors'], 'header_ok': r['header_ok'], 'error': r['error'] or '',
-                'is_link': r['is_link'], 'real_path': r['real_path'], 'sha256': sha,
+                'is_link': r['is_link'], 'real_path': r['real_path'], 'real_id': real_ids[r['key']], 'sha256': sha,
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
                 'update': self._update_record(civ.get(sha) if is_done else None, upd_map) if sig[5] else None,
@@ -1465,7 +1503,7 @@ class Library:
         records, _ = self._assemble()
         seen, total = set(), 0
         for r in records:
-            real = (r['side'], r['real_path'])
+            real = r['real_id']
             if real not in seen:
                 seen.add(real)
                 total += int(r['size'] or 0)
@@ -1481,7 +1519,7 @@ class Library:
                 groups.setdefault(r['sha256'], []).append(r)
         out = []
         for sha, members in groups.items():
-            real = {(m['side'], m['real_path']) for m in members}
+            real = {m['real_id'] for m in members}
             if len(real) < 2:
                 continue
             size = int(members[0]['size'] or 0)
@@ -1596,6 +1634,8 @@ class Library:
         s = self._settings
         gb = s.verify_budget_gb if isinstance(s.verify_budget_gb, int) and s.verify_budget_gb > 0 else 200
         rows = self._index.all_files()
+        if not self._active:  # WSL is not available: its files would only use up the budget, run after run
+            rows = [r for r in rows if r['side'] != 'wsl']
         vmap = self._index.verify_map()
         # 0.10.0: not the Downloads inbox (files about to be sorted)
         due = verify.due_rows(rows, vmap, set(self._enabled_ids()) - {inbox.ROOT_ID}, gb * verify.GB)
@@ -1760,7 +1800,10 @@ class Library:
     def _after_hashing(self) -> None:
         self._relink()
         if self._settings.civitai_auto and not self._closed:
-            self.civitai_lookup_all()
+            with self._lock:  # a run that is going listed its files before these were hashed: another one follows it
+                again = self._civ_again = self._civ['running']
+            if not again:
+                self.civitai_lookup_all()
         self._start_pickle_check()
 
     def _trainer_outputs(self) -> list[str]:
@@ -2012,7 +2055,13 @@ class Library:
         finally:
             with self._lock:
                 self._civ['running'] = False
-            if not self._closed:  # 0.8.0: the update check follows a lookup run (only while its setting is on)
+                again, self._civ_again = self._civ_again and not self._civ['stopped'], False
+            if again and self._settings.civitai_auto and not self._closed:
+                try:
+                    self.civitai_lookup_all()  # files known by now are skipped; its end starts the update check
+                except Exception:
+                    log.exception('the civitai lookup could not start again')
+            elif not self._closed:  # 0.8.0: the update check follows a lookup run (only while its setting is on)
                 try:
                     with self._lock:  # a check that is going now read the model list before this lookup's matches
                         if self._upd['running']:
@@ -2077,7 +2126,8 @@ class Library:
     def _local_dir(self, path: str) -> str:
         """A folder written by the Trainer (a Windows or a WSL path) as a path this process can open."""
         if fsops.IS_WINDOWS:
-            return self._local_path('wsl', path) if path.startswith('/') else path
+            # /mnt/c/x (the Trainer ran in WSL) is C:\\x: no distro needed
+            return (wsl.mnt_to_win(path) or self._local_path('wsl', path)) if path.startswith('/') else path
         return wsl.to_wsl_path(path) if re.match(r'^[A-Za-z]:[\\/]', path) else path
 
     def _run_dir(self, run: dict) -> str:
@@ -2562,11 +2612,7 @@ class Library:
 
     @staticmethod
     def _mnt_to_win(path: str) -> str:
-        """/mnt/c/x/y -> C:\\x\\y ('' when the path is not under /mnt/<x>)."""
-        m = re.match(r'/mnt/([A-Za-z])(/.*)?\Z', path or '')
-        if not m:
-            return ''
-        return m.group(1).upper() + ':' + (m.group(2) or '/').replace('/', '\\')
+        return wsl.mnt_to_win(path)
 
     def _win_holding_problem(self, wsl_holding: str, create: bool) -> str:
         """WSL's /mnt/<x>/.rulz-model-trash is the Windows folder <X>:\\.rulz-model-trash: its privacy is made and
@@ -2671,6 +2717,17 @@ class Library:
         return 'These workflows use this file and will not find it after %s: %s%s.' % (
             what, ', '.join(names), ' (and %d more)' % more if more > 0 else '')
 
+    def _other_side_warning(self, op: str, row: dict) -> list[str]:
+        """The rows of the other side (Windows, WSL) that are this very file or links to it."""
+        real = batch.physical(row['side'], row['real_path'] or row['path'], (self._active,), long_names=False)
+        others = [r for r in self._assemble()[0] if r['side'] != row['side'] and r['real_id'] == real]
+        if not others:
+            return []
+        what = {'delete': 'will not find it any more', 'rename': 'will not find it under its old name'}.get(
+            op, 'will not find it at its old place')
+        return ['This file is also listed on the %s side, as the same file or a link to it, which %s: %s'
+                % ('WSL' if row['side'] == 'win' else 'Windows', what, ', '.join(r['path'] for r in others[:5]))]
+
     def _warnings(self, op: str, row: dict, root: Root | None, cross: bool) -> list[str]:
         out = []
         if not row.get('is_link'):
@@ -2680,6 +2737,7 @@ class Library:
                 out.append('%d other listed file%s link%s to this file and will point to a missing file: %s'
                            % (len(links), '' if len(links) == 1 else 's', 's' if len(links) == 1 else '',
                               ', '.join(r['path'] for r in links[:5])))
+            out.extend(self._other_side_warning(op, row))
         run = row.get('run') or {}
         if run.get('how') == 'folder':
             out.append('This file belongs to the RulZ AI Trainer run "%s" (found by its folder); after this the run '
@@ -3017,6 +3075,7 @@ class Library:
                 cur = self._inbox_root_obj
                 if norm and cur is not None and cur.path == norm and self._settings.inbox_path == norm:
                     return
+                self._remember_root_holdings([cur] if cur is not None else [])
                 new = dataclasses.replace(self._settings, inbox_path=norm)
                 self._write_settings(new)
                 self._settings = new
@@ -3218,6 +3277,7 @@ class Library:
             req['check_pending'] = True
         res = self._op(info['side'], req)
         info['held_answer'] = {'id': res.get('id'), 'holding': res.get('holding')}  # moved: the batch needs this
+        self._remember_holdings(info['side'], [res.get('holding')])
         self._index.delete_key(row['key'])
         result = {'id': res.get('id'), 'holding': res.get('holding')}
         msg = 'Moved to the holding folder (%s).' % res.get('holding')
@@ -3331,11 +3391,12 @@ class Library:
             hold_req = self._ready_holding(side, dict(info['hold_req'], sha256=expected, verify=verify),
                                            info.get('holding_planned'))
             held = self._op(side, hold_req)
+            self._remember_holdings(side, [held.get('holding')])
         except OpFailed as e:
             self._index.move_row(row['key'], fields, keep_old=True)
             raise OpFailed(e.code, 'Copied and verified, but the original could not be moved to the holding folder '
                                    '(%s). Both copies are there now.' % e.message)
-        self._index.move_row(row['key'], fields)
+        self._index.move_row(row['key'], fields, carry_verify=False)
         result = {'path': target, 'key': fields['key'], 'sha256': expected, 'held': held.get('id')}
         msg = 'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
         if held.get('warning'):
@@ -3523,6 +3584,59 @@ class Library:
                                 'error': 'No result came back for this entry: refresh the Holding tab.'})
         return out
 
+    # The holding folders used so far, per side, in the data folder (an index rebuild does not touch it): a drive whose
+    # last source was removed still has its deleted files, and they must stay listed and expire.
+
+    def _known_holdings(self, strict: bool = False) -> dict[str, list[str]]:
+        """strict: OSError when the file is there but cannot be read now (its content must not be written over)."""
+        try:
+            data = json.loads((self._dir / HOLDINGS_FILE).read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            if strict and isinstance(e, OSError):
+                raise
+            log.warning('%s could not be read: %s', HOLDINGS_FILE, e)
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {side: [h for h in data.get(side) or [] if self._is_holding(h)]
+                for side in ('win', 'wsl') if isinstance(data.get(side), list)}
+
+    @staticmethod
+    def _is_holding(path) -> bool:
+        return isinstance(path, str) and ntpath.basename(path) == fsops.HOLDING_NAME \
+            and (path.startswith('/') or ntpath.isabs(path))
+
+    def _remember_holdings(self, side: str, folders) -> None:
+        """Never raises: a list that cannot be written must not fail the action that just moved a file."""
+        if self._inert or self._holding_override(side):
+            return
+        try:
+            with self._holdings_lock:
+                known = self._known_holdings(strict=True)
+                have = known.setdefault(side, [])
+                same = ntpath.normcase if side == 'win' and fsops.IS_WINDOWS else str  # d:\x and D:\x are one folder
+                seen = {same(h) for h in have}
+                new = list({same(h): h for h in folders if self._is_holding(h) and same(h) not in seen}.values())
+                if new:
+                    have.extend(new)
+                    config._write_atomic(self._dir / HOLDINGS_FILE, (json.dumps(known, indent=2) + '\n').encode('utf-8'))
+        except Exception:
+            log.exception('the holding folders in use could not be written down')
+
+    def _remember_root_holdings(self, roots: list[Root]) -> None:
+        """Before these sources leave the settings: their drives' holding folders (files deleted before 0.13.2 too), when
+        they exist: a drive without one (a network drive has none) is not looked at any more."""
+        for r in roots:
+            if r.side == 'wsl':
+                m = re.match(r'/mnt/[A-Za-z](?=/|\Z)', r.path)
+                found = [m.group(0) + '/' + fsops.HOLDING_NAME] if m else []
+                self._remember_holdings('wsl', [h for h in found if os.path.isdir(self._local_dir(h))])
+            elif fsops.IS_WINDOWS:
+                self._remember_holdings('win', [h for h in fsops._candidate_holdings([r.path])
+                                                if not fsops.outside_test_root(h) and os.path.isdir(h)])
+
     def _list_held(self, side: str) -> list[dict]:
         override = self._holding_override(side)
         if side == 'win':
@@ -3531,7 +3645,10 @@ class Library:
             req = {'op': 'held-list', 'holdings': holdings}
         else:
             req = {'op': 'held-list', 'holding': override, 'roots': self._all_roots('wsl')}
+        if not override:
+            req['also'] = self._known_holdings().get(side) or []
         entries = self._op(side, req)['entries']
+        self._remember_holdings(side, [e['holding'] for e in entries])
         if side == 'wsl':  # /mnt/<x> holding folders: privacy is checked from the Windows side
             problems: dict[str, str] = {}
             for e in entries:
@@ -3642,6 +3759,7 @@ class Library:
         finally:
             with self._lock:
                 self._act.update(running=False, phase='')
+            self._start_pickle_check()  # it does not start a file while this ran
 
     # ---- the action log
 
