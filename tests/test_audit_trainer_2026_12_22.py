@@ -69,3 +69,23 @@ def test_failed_body_embedding_is_not_cached(tmp_path):
     R.analyze_bodies([it2], lambda p: looked.append(p), cache)  # a photo without a usable window stays cached
     R.analyze_bodies([it2], lambda p: looked.append(p), cache)
     assert len(looked) == 1
+
+
+def test_failed_person_mask_is_built_again(tmp_path):
+    """A map whose person mask failed was cached as one with masks, so no later run weighted the body."""
+    it, cfg = _item(tmp_path), TrainConfig()
+
+    def broken(img):
+        raise RuntimeError("CUDA out of memory")
+
+    def person(img):
+        mask = np.zeros((64, 64), bool)
+        mask[:, :32] = True
+        return mask
+
+    R.cache_region_maps([it], cfg, {}, broken)
+    assert not R.load_region_map(it.region_path).has_person
+    R.cache_region_maps([it], cfg, {}, person)
+    assert R.load_region_map(it.region_path).has_person
+    R.cache_region_maps([it], cfg, {}, broken)  # up to date: not built again
+    assert R.load_region_map(it.region_path).has_person
