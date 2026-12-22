@@ -103,6 +103,16 @@ def _key_files() -> list[Path]:
     return files
 
 
+def _read_key(path: Path) -> str:
+    """The key in a file ('' when it cannot be read). PowerShell's ``echo KEY > file`` writes UTF-16."""
+    try:
+        raw = path.read_bytes()
+        encoding = 'utf-16' if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else 'utf-8-sig'
+        return raw.decode(encoding).strip()
+    except (OSError, UnicodeError):
+        return ''
+
+
 def api_key() -> str | None:
     """The key from Settings, else VAST_API_KEY, else the one ``vastai set api-key`` saved."""
     if k := config.get().vast_api_key.strip():
@@ -110,11 +120,7 @@ def api_key() -> str | None:
     if k := os.environ.get('VAST_API_KEY', '').strip():
         return k
     for f in _key_files():
-        try:
-            k = f.read_text(encoding='utf-8').strip()
-        except OSError:
-            continue
-        if k:
+        if k := _read_key(f):
             return k
     return None
 
@@ -125,7 +131,7 @@ def key_source() -> str:
     if os.environ.get('VAST_API_KEY', '').strip():
         return 'VAST_API_KEY environment variable'
     for f in _key_files():
-        if f.is_file() and f.read_text(encoding='utf-8', errors='replace').strip():
+        if _read_key(f):
             return f'vastai CLI ({f})'
     return ''
 
@@ -355,9 +361,12 @@ def ssh_command(conn: Conn, batch: bool = True) -> list[str]:
     rentals with new host keys, and that must not read as an attack on the next one."""
     known = known_hosts_file(conn)
     known.parent.mkdir(parents=True, exist_ok=True)
+    known_text = known.as_posix()
+    if any(c.isspace() for c in known_text):  # the option is a list of files: ssh splits it at spaces
+        known_text = f'"{known_text}"'
     cmd = [ssh_exe(), '-p', str(conn.port), '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=20',
            '-o', 'ServerAliveCountMax=4', '-o', 'LogLevel=ERROR', '-o', 'StrictHostKeyChecking=accept-new',
-           '-o', f'UserKnownHostsFile={known.as_posix()}', '-T']
+           '-o', f'UserKnownHostsFile={known_text}', '-T']
     if batch:
         cmd += ['-o', 'BatchMode=yes']
     key = config.get().ssh_key.strip()
@@ -805,13 +814,14 @@ def split_output(buffer: str) -> tuple[list[tuple[str, str]], str]:
     """Cut terminal output into ('line', text) for finished lines and ('cr', text) for a line that a carriage return
     redraws (progress bars); returns the pieces and the unfinished rest."""
     out: list[tuple[str, str]] = []
-    buffer = buffer.replace('\r\n', '\n')
+    # \r+: a command that prints \r\n itself arrives as \r\r\n, because the terminal adds a \r to every \n
+    buffer = re.sub(r'\r+\n', '\n', buffer)
     while True:
         nl, cr = buffer.find('\n'), buffer.find('\r')
         if nl < 0 and cr < 0:
             return out, buffer
         if cr >= 0 and (nl < 0 or cr < nl):
-            if cr == len(buffer) - 1:  # might be the start of \r\n: wait for more
+            if not buffer[cr:].strip('\r'):  # might be the start of \r\n: wait for more
                 return out, buffer
             piece, buffer = buffer[:cr], buffer[cr + 1:]
             if piece:
@@ -860,7 +870,7 @@ class ShellRun:
         for _ in range(blank):
             yield 'line', ''
         if rest.strip() and not _MARK_RE.match(rest.strip()):
-            yield 'line', rest
+            yield 'line', rest.rstrip('\r')
         try:
             self.proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
@@ -928,7 +938,8 @@ def open_terminal(conn: Conn | None = None) -> str:
         return 'a console window'
     if is_wsl() and shutil.which('cmd.exe') and shutil.which('wsl.exe'):
         # A Windows terminal running this same ssh inside WSL (the WSL side has the keys and known hosts).
-        subprocess.Popen(['cmd.exe', '/c', 'start', 'vast.ai', 'wsl.exe', '-d',
+        # The title needs its space: only then is it passed in quotes, and without them `start` takes it for a program.
+        subprocess.Popen(['cmd.exe', '/c', 'start', 'vast.ai ssh', 'wsl.exe', '-d',
                           os.environ.get('WSL_DISTRO_NAME', ''), '--', *cmd], cwd='/mnt/c')
         return 'a Windows console running WSL'
     for term, args in (('x-terminal-emulator', ['-e']), ('gnome-terminal', ['--']), ('konsole', ['-e']),
@@ -938,6 +949,7 @@ def open_terminal(conn: Conn | None = None) -> str:
             return term
     if sys.platform == 'darwin':
         script = ' '.join("'" + c.replace("'", "'\\''") + "'" for c in cmd)
+        script = script.replace('\\', '\\\\').replace('"', '\\"')  # it goes into an AppleScript string
         subprocess.Popen(['osascript', '-e', f'tell app "Terminal" to do script "{script}"'])
         return 'Terminal'
     raise VastError('No terminal program found here. Copy the ssh command and run it in a terminal.')
@@ -984,26 +996,14 @@ def source_from_text(text: str) -> Source:
     revision = hub.parse_revision(text, kind)
     if not path:
         return Source(kind, repo_id, revision)
-    is_dir = '/tree/' in text or text.rstrip().endswith('/')
-    if kind == 'bucket' and not is_dir:
-        found = _bucket_path_is_folder(repo_id, path.strip('/'))
-        # The Hub could not be asked: guess from the name (a dot means a file), as before 1.8.3.
-        is_dir = found if found is not None else not posixpath.splitext(path)[1]
+    tree = hub.link_route(text) == 'tree'
+    is_dir = text.rstrip().endswith('/') or (tree and kind != 'bucket')
+    if kind == 'bucket' and not is_dir:  # /tree/ links name bucket files too
+        found = hub.bucket_path_is_folder(repo_id, path.strip('/'))
+        # The Hub could not be asked: a /tree/ link is most likely a folder, else guess from the name (a dot means a
+        # file), as before 1.8.3.
+        is_dir = found if found is not None else tree or not posixpath.splitext(path)[1]
     return Source(kind, repo_id, revision, [path.strip('/')], [path.strip('/')] if is_dir else [])
-
-
-def _bucket_path_is_folder(bucket_id: str, path: str) -> bool | None:
-    """Ask the Hub once whether a bucket path is a file: False for a file, True otherwise (a folder; a path that is not
-    there lists no files), None when the Hub could not be asked. A name says nothing: "v1.5" can be a folder and
-    "README" a file."""
-    try:
-        infos = list(hub.api().get_bucket_paths_info(bucket_id, [path]))
-    except Exception:  # noqa: BLE001
-        return None
-    for x in infos:
-        if str(getattr(x, 'path', '')).rstrip('/') == path:
-            return getattr(x, 'type', 'file') != 'file'
-    return True
 
 
 @dataclass
@@ -1033,12 +1033,15 @@ def _identity(i: PlanItem) -> tuple:
 class Plan:
     items: list[PlanItem]
     skipped_by_filter: int = 0
+    layout: str = 'keep'
 
     @property
     def total(self) -> int:
         return sum(i.size for i in self.items)
 
     def collisions(self) -> list[str]:
+        if self.layout == 'cache':  # the cache keeps a folder per repo and ignores ``dest``: nothing can clash
+            return []
         seen: dict[str, PlanItem] = {}
         clashes = []
         for i in self.items:
@@ -1178,7 +1181,7 @@ def build_plan(sources: list[Source], layout: str, include: list[str] | None = N
     unique: dict[tuple, PlanItem] = {}  # a repo and one of its folders in the basket list a file twice
     for i in items:
         unique.setdefault((*_identity(i), i.dest), i)
-    return Plan(list(unique.values()), filtered)
+    return Plan(list(unique.values()), filtered, layout)
 
 
 # --------------------------------------------------------------------------------------------------

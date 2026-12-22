@@ -412,6 +412,9 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
                         ui.label(_stamp(f.get('mtime'))).classes('text-xs rulz-muted').tooltip('Last modified')
             if len(files) > 300:
                 ui.label(f'... and {len(files) - 300} more files').classes('text-xs rulz-muted p-2')
+            if n := r.get('unreadable'):
+                ui.label(f'{n} folder(s) not shown: their names are not valid UTF-8.') \
+                    .classes('text-xs rulz-muted p-2')
 
     ui.timer(0.05, lambda: go(state['path']), once=True)
     return await await_dialog(dialog)
@@ -440,7 +443,11 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         return
 
     settings = config.get()
-    state: dict = {'listed': {}, 'plan': None, 'info': None}
+    client = ui.context.client  # the page: what start() shows must not hang on the dialog, which can be closed first
+    # dest_chosen: the folder box was set by the user, not only filled in when the dialog opened
+    # start_done: set when the last press of Send has ended, however it did
+    state: dict = {'listed': {}, 'plan': None, 'info': None, 'dest_chosen': False, 'info_done': False,
+                   'start_done': None}
 
     with ui.dialog() as dialog, ui.card().classes('rulz-card w-[760px] max-w-[96vw] gap-3'):
         with ui.row().classes('w-full items-center gap-2 no-wrap'):
@@ -522,8 +529,28 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
                 ui.chip(label, icon='history' if label == path else 'folder',
                         on_click=lambda p=path: set_dest(p)).props('clickable outline dense').classes('text-xs')
 
+    def use_hf_home() -> bool:
+        """Fill in the instance's HF_HOME, once it is known: that is what the cache layout promises."""
+        homes = (state['info'] or {}).get('hf_home')
+        if not homes:
+            return False
+        dest.value = homes[0]
+        state['dest_chosen'] = False
+        return True
+
+    def on_dest() -> None:
+        state['dest_chosen'] = True
+        update_warning()  # Send can be waiting for a folder (see waits_for_hf_home)
+
+    dest.on_value_change(on_dest)
+
+    def waits_for_hf_home() -> bool:
+        """The cache layout without a chosen folder: its folder is known once the instance has answered."""
+        return layout.value == 'cache' and not state['dest_chosen'] and not state['info_done']
+
     async def set_dest(path: str) -> None:
         dest.value = path
+        state['dest_chosen'] = True  # also when the box showed this folder already
         if posixpath.basename(path.rstrip('/')) in COMFY_DIRS and layout.value == 'keep':
             layout.value = 'flat'  # ComfyUI only looks in its model folders and their direct subfolders
         await check_space()
@@ -581,7 +608,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
         warn.set_visibility(bool(msgs))
         # Send waits for the token check too: until it is done, nobody knows whether the token should go.
         start_btn.set_enabled(bool(plan and plan.items) and not clashes and not state.get('starting', False)
-                              and 'send_token' in state)
+                              and 'send_token' in state and not waits_for_hf_home())
 
     def replan() -> None:
         if dialog.is_deleted or len(state['listed']) < len(sources):
@@ -608,9 +635,11 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
     def on_layout() -> None:
         settings.vast_layout = layout.value
         config.save()
-        if layout.value == 'cache' and state['info'] and state['info'].get('hf_home'):
-            dest.value = state['info']['hf_home'][0]
-            ui.timer(0.01, check_space, once=True)
+        if layout.value == 'cache':
+            if use_hf_home():
+                ui.timer(0.01, check_space, once=True)
+            else:  # not known yet: info() fills it in, unless a folder is chosen until then
+                state.update(dest_chosen=False, cache_picked=True)
         replan()
 
     layout.on_value_change(on_layout)
@@ -622,25 +651,42 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             return
         plan = state['plan']
         path = (dest.value or '').strip()
-        if not plan or not path or 'send_token' not in state:
+        if not plan or 'send_token' not in state or waits_for_hf_home():
+            return
+        if not path and layout.value == 'cache':  # the example line names HF_HOME for an empty box
+            path = ((state['info'] or {}).get('hf_home') or [''])[0]
+        if not path:
+            notify_error('Choose where the files should go on the instance.')
             return
         title = sources[0].label if len(sources) == 1 else f'{len(sources)} items'
         send_token = state['send_token'] is True
         mode = layout.value
         state['starting'] = True
+        done = state['start_done'] = asyncio.Event()
         start_btn.disable()
         try:
-            # To the instance this dialog shows (conn), never to whatever is attached by the time Send is pressed.
-            st = await run.io_bound(lambda: vast.start_transfer(plan, path, mode, title, conn, send_token))
-        except Exception as e:  # noqa: BLE001
-            notify_vast_error(e, prefix='Could not start: ')
-            state['starting'] = False
-            update_warning()
-            return
-        vast.remember_destination(path)
-        follow_job(st['id'], f'To vast.ai: {title}', conn)
-        state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
-        dialog.submit(True)
+            try:
+                # To the instance this dialog shows (conn), never to whatever is attached by the time Send is pressed.
+                st = await run.io_bound(lambda: vast.start_transfer(plan, path, mode, title, conn, send_token))
+            except Exception as e:  # noqa: BLE001
+                state['starting'] = False
+                update_warning()
+                if not client.is_deleted:
+                    with client:  # the dialog may have been closed while the call ran
+                        notify_vast_error(e, prefix='Could not start: ')
+                return
+            if mode == 'cache':
+                # Only a folder of the user's own is kept for the next time: the next instance has its own HF_HOME.
+                settings.vast_cache_dest = '' if path in ((state['info'] or {}).get('hf_home') or []) else path
+            vast.remember_destination(path)
+            state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
+            if not client.is_deleted:
+                with client:
+                    follow_job(st['id'], f'To vast.ai: {title}', conn)
+            if not dialog.is_deleted:
+                dialog.submit(True)
+        finally:
+            done.set()
 
     async def load() -> None:
         async def info() -> None:
@@ -650,11 +696,14 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             try:
                 state['info'] = await instance_info(force=True, conn=conn)
             except Exception as e:  # noqa: BLE001
+                state['info_done'] = True
+                update_warning()
                 if not dialog.is_deleted:
                     inst_note.text = f'(not reachable: {error_text(e, vast.attached())})'
                 return
             if dialog.is_deleted:
                 return
+            state['info_done'] = True
             i = state['info'] or {}
             ws = i.get('workspace') or i.get('home_disk') or {}
             bits = [', '.join(i.get('gpus', [])[:1])]
@@ -664,6 +713,12 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
                 bits.append(f'{i["running"]} transfer(s) running')
             inst_note.text = ' | '.join(b for b in bits if b)
             render_chips(i)
+            # The cache layout, picked before the instance answered or remembered from last time: its folder is
+            # HF_HOME, not the last folder of another layout. A cache folder used last time on purpose stays.
+            if layout.value == 'cache' and not state['dest_chosen'] and (
+                    state.get('cache_picked') or dest.value != settings.vast_cache_dest) and use_hf_home():
+                await check_space()  # replans too
+                return
             replan()  # the cache layout's example uses the instance's HF_HOME when the folder box is empty
 
         async def files() -> None:
@@ -703,6 +758,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
 
     ui.timer(0.05, load, once=True)
     await await_dialog(dialog)
+    if state['start_done'] is not None:  # closed while Send still ran: the transfer may start all the same
+        await state['start_done'].wait()
     if state.get('started') and on_started:
         on_started()  # not from start(): that runs inside the dialog, and what it creates (a timer) dies with it
 
@@ -786,7 +843,8 @@ async def vast_page() -> None:
     # state['shown']: the instance this page shows (its attached card). Only this tab's own attach, detach and Test,
     # and the page's start, change it; the transfer list and the command prompt belong to it. Another tab attaching a
     # different instance does not move them (they say so instead).
-    state: dict = {'instances': [], 'jobs': [], 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
+    # inst_error: what the instance list says instead of instances ('' = the listing worked, None = not listed yet)
+    state: dict = {'instances': [], 'inst_error': None, 'inst_ticket': 0, 'jobs': [], 'jobs_ticket': 0, 'search_ticket': 0, 'shown': None}
     once = OnceGuard()  # a double click on Connect, Test or Attach must connect (and ask) once
 
     with frame('vast') as look:
@@ -1047,6 +1105,10 @@ async def vast_page() -> None:
         await load_jobs()
 
     def detach() -> None:
+        now = vast.attached()
+        if now is not None and (note := switched_note(state['shown'], now, 'nothing was detached')):
+            notify_error(note)
+            return
         vast.save_attached(None)
         state['jobs_ticket'] += 1
         state['jobs'] = []
@@ -1055,9 +1117,13 @@ async def vast_page() -> None:
         render_instances()
         render_jobs()
 
-    def render_instances(error: str = '') -> None:
+    def render_instances() -> None:
         instances_box.clear()
+        error = state['inst_error']
         with instances_box:
+            if error is None:
+                ui.spinner().classes('self-center')
+                return
             if error:
                 with ui.row().classes('w-full items-center gap-2 rz-banner info no-wrap'):
                     ui.icon('info')
@@ -1090,21 +1156,25 @@ async def vast_page() -> None:
                         b.set_enabled(inst.running)
 
     async def load_instances() -> None:
+        state['inst_ticket'] += 1  # an older listing (another key, a double refresh) that ends late is dropped
+        ticket = state['inst_ticket']
         key_note.text = (f'Using the key from {vast.key_source()}.' if vast.key_source()
                          else 'No key yet: paste one, or run "vastai set api-key <key>" once.')
         if not vast.api_key():
             state['instances'] = []
-            render_instances('Add your vast.ai API key below to list your instances, or connect with an ssh '
-                             'command.')
+            state['inst_error'] = ('Add your vast.ai API key below to list your instances, or connect with an ssh '
+                                   'command.')
+            render_instances()
             return
-        instances_box.clear()
-        with instances_box:
-            ui.spinner().classes('self-center')
+        state['inst_error'] = None
+        render_instances()
         try:
-            state['instances'] = await run.io_bound(vast.list_instances)
+            found, error = await run.io_bound(vast.list_instances), ''
         except Exception as e:  # noqa: BLE001
-            render_instances(str(e))
+            found, error = [], str(e) or type(e).__name__
+        if ticket != state['inst_ticket']:
             return
+        state['instances'], state['inst_error'] = found, error
         render_instances()
 
     async def attach(inst: vast.Instance) -> None:
@@ -1184,7 +1254,9 @@ async def vast_page() -> None:
         if added:
             add_to_basket(added)
             render_basket()
-        paste.value = '\n'.join(b.split(': ', 1)[0] for b in bad)
+        # Only the lines that were added go: whatever was pasted during the lookup stays.
+        done = {x for x in lines if not any(b.startswith(x + ': ') for b in bad)}
+        paste.value = '\n'.join(x for x in (paste.value or '').splitlines() if x.strip() and x.strip() not in done)
         if bad:
             notify_error('Could not add:\n' + '\n'.join(bad[:5]))
 
@@ -1375,8 +1447,9 @@ async def vast_page() -> None:
 
     # ======================================================================== command prompt
     # shell['conn'] is the instance the prompt was last shown for: a typed command runs there or nowhere.
-    shell: dict = {'run': None, 'queue': queue.SimpleQueue(), 'hpos': len(SHELL['history']), 'draft': '',
-                   'conn': None}
+    shell: dict = {'run': None, 'queue': queue.SimpleQueue(), 'hpos': None, 'draft': '', 'conn': None}
+    # hpos: the place in the history while the arrow keys walk it, else None. The history is shared by all tabs, so a
+    # place kept as "the end" would be wrong once another tab ran a command.
 
     def shell_folder() -> str:
         conn = shell['conn']
@@ -1412,10 +1485,12 @@ async def vast_page() -> None:
         hist = SHELL['history']
         if not hist or shell['run'] is not None:
             return
-        if shell['hpos'] == len(hist):
+        if shell['hpos'] is None:
             shell['draft'] = shell_input.value or ''
-        shell['hpos'] = max(0, min(len(hist), shell['hpos'] + step))
-        shell_input.value = hist[shell['hpos']] if shell['hpos'] < len(hist) else shell['draft']
+        pos = len(hist) if shell['hpos'] is None else min(shell['hpos'], len(hist))
+        pos = max(0, min(len(hist), pos + step))
+        shell['hpos'] = pos if pos < len(hist) else None
+        shell_input.value = hist[pos] if pos < len(hist) else shell['draft']
 
     def run_shell(command: str) -> None:
         command = command.strip()
@@ -1441,7 +1516,7 @@ async def vast_page() -> None:
         if not hist or hist[-1] != command:
             hist.append(command)
             del hist[:-200]
-        shell['hpos'] = len(hist)
+        shell['hpos'] = None
         shell_input.value = ''
         shell_log.push(f'{shell_folder()} $ {command}')
         try:

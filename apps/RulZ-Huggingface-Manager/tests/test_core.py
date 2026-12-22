@@ -561,7 +561,7 @@ def test_settings_with_a_bom_load_and_unreadable_files_are_kept(monkeypatch, tmp
     monkeypatch.setattr(config, 'settings_path', lambda: path)
     path.write_bytes(b'\xef\xbb\xbf' + json.dumps({'token': 'hf_bom'}).encode())
     assert config._load().token == 'hf_bom' and path.exists()
-    monkeypatch.setattr(config.Path, 'read_text', lambda self, encoding=None: (_ for _ in ()).throw(OSError('locked')))
+    monkeypatch.setattr(config.Path, 'read_bytes', lambda self: (_ for _ in ()).throw(OSError('locked')))
     monkeypatch.setattr(config.time, 'sleep', lambda s: None)
     monkeypatch.setattr(config, '_settings', config._load())
     assert config._unread and path.exists()  # not renamed, not overwritten yet

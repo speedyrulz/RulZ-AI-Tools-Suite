@@ -222,6 +222,13 @@ def friendly_error(e: BaseException) -> str:
         return 'Bucket not found, or your token cannot access it.'
     if isinstance(e, hf_errors.RevisionNotFoundError):
         return 'Branch / revision not found.'
+    if isinstance(e, hf_errors.LocalEntryNotFoundError):
+        # A subclass of EntryNotFoundError, but it says the Hub could not be asked (offline, or an outage), not that
+        # the file is gone. Its cause holds the real problem.
+        cause = e.__cause__
+        if isinstance(cause, (hf_errors.HfHubHTTPError, *HTTP_TIMEOUTS)):
+            return friendly_error(cause)
+        return 'Could not reach the Hugging Face Hub. Check your connection and try again.'
     if isinstance(e, (hf_errors.EntryNotFoundError, hf_errors.RemoteEntryNotFoundError)):
         return 'File not found on the Hub.'
     if isinstance(e, hf_errors.LocalTokenNotFoundError):
@@ -281,9 +288,34 @@ _ID_RE = re.compile(r'^[\w.\-]+/[\w.\-]+$')
 _HF_HOSTS = {'huggingface.co', 'www.huggingface.co', 'hf.co'}
 
 
+# The special refs the Hub writes with plain slashes, also in its own web links (.../tree/refs/pr/3/folder).
+_SLASH_REF_RE = re.compile(r'(refs/(?:convert/[\w.\-]+|pr/\d+))(?:/|$)')
+_BUCKET_ROUTES = {'tree', 'blob', 'resolve'}
+FILE_ROUTES = {'blob', 'resolve', 'raw', 'blame'}  # links to one file ("tree" is a folder in a repo)
+
+
+def _split_revision(segments: list[str]) -> tuple[str, str]:
+    """(revision, path) from the parts of a link behind tree / blob / resolve or an "@"."""
+    joined = '/'.join(segments)
+    if m := _SLASH_REF_RE.match(joined):
+        return m.group(1), joined[m.end():]
+    return unquote(segments[0]), '/'.join(segments[1:])
+
+
 def _parse(text: str) -> tuple[str | None, str, str, str | None]:
     """(kind or None, repo_id, path, revision or None) from a URL / hf:// path / id typed by the user."""
+    return _parse_link(text)[:4]
+
+
+def link_route(text: str) -> str:
+    """The kind of page a link names right after the repo id ("tree", "blob", "resolve", "raw", "blame"), '' for none.
+    Never a folder or an owner that happens to be called "tree" or "blob"."""
+    return _parse_link(text)[4]
+
+
+def _parse_link(text: str) -> tuple[str | None, str, str, str | None, str]:
     text = text.strip().strip('"').strip("'")
+    route = ''
     if not text:
         raise ValueError('Nothing to open.')
     if text.startswith('hf://'):
@@ -299,24 +331,32 @@ def _parse(text: str) -> tuple[str | None, str, str, str | None]:
     else:
         if '://' not in text and text.split('/', 1)[0].lower() in _HF_HOSTS:
             text = 'https://' + text  # "huggingface.co/user/model" typed without https
-        parts = [p for p in (urlparse(text).path if '://' in text else text).split('/') if p]
+        is_url = '://' in text
+        parts = [p for p in (urlparse(text).path if is_url else text).split('/') if p]
         kind = _URL_PREFIX_TO_KIND[parts.pop(0)] if parts and parts[0] in _URL_PREFIX_TO_KIND else None
         if len(parts) < 2:
             raise ValueError('Expected something like "username/name" or a huggingface.co link.')
-        repo_id = f'{parts[0]}/{parts[1].split("@")[0]}'
-        rest, path, rev = parts[2:], '', None
+        name, _, at_rev = parts[1].partition('@')
+        repo_id = f'{parts[0]}/{name}'
+        # A browser's link is percent-encoded ("my%20file"); a typed path is taken as it is.
+        rest, path, rev = [unquote(p) if is_url else p for p in parts[2:]], '', None
         # Only right after the repo id: an owner or repo that happens to be called "tree" names no branch.
-        if rest and rest[0] in {'tree', 'blob', 'resolve'} and len(rest) >= 2:
-            rev, path = unquote(rest[1]), '/'.join(rest[2:])
-        elif kind == 'bucket' and rest:
+        if kind == 'bucket':
+            if rest and rest[0] in _BUCKET_ROUTES:  # a bucket has no branches: /tree/<path>, files too
+                route, rest = rest[0], rest[1:]
             path = '/'.join(rest)
-        if kind is None and '://' in text:
+        elif len(rest) >= 2 and rest[0] in {'tree', *FILE_ROUTES}:
+            route = rest[0]
+            rev, path = _split_revision(rest[1:])
+        elif at_rev:  # user/name@branch, as in hf:// paths
+            rev, path = _split_revision([at_rev, *rest])
+        if kind is None and is_url:
             kind = 'model'  # huggingface.co/<user>/<name> is a model
     if not _ID_RE.match(repo_id):
         raise ValueError(f'"{repo_id}" does not look like a valid repo id.')
     if kind == 'bucket' or rev in (None, '', 'main'):
         rev = None  # buckets have no revisions; main is the default anyway
-    return kind, repo_id, path, rev
+    return kind, repo_id, path, rev, route
 
 
 def parse_location(text: str) -> tuple[str | None, str, str]:
@@ -332,6 +372,20 @@ def parse_revision(text: str, kind: str | None = None) -> str | None:
     except ValueError:
         return None
     return None if kind == 'bucket' else rev
+
+
+def bucket_path_is_folder(bucket_id: str, path: str) -> bool | None:
+    """Ask the Hub once whether a bucket path is a file: False for a file, True otherwise (a folder; a path that is not
+    there lists no files), None when the Hub could not be asked. A name says nothing: "v1.5" can be a folder and
+    "README" a file."""
+    try:
+        infos = list(api().get_bucket_paths_info(bucket_id, [path]))
+    except Exception:  # noqa: BLE001
+        return None
+    for x in infos:
+        if str(getattr(x, 'path', '')).rstrip('/') == path:
+            return getattr(x, 'type', 'file') != 'file'
+    return True
 
 
 def detect_kind(repo_id: str) -> str:
@@ -567,6 +621,26 @@ def full_path(path: str | Path) -> str:
     return os.path.realpath(text)
 
 
+# Folders Windows and Linux keep on every drive and let nobody read: a whole drive can still be picked.
+_SYSTEM_DIRS = {'system volume information', '$recycle.bin', 'lost+found'}
+
+
+def _unreadable_folder(e: OSError) -> None:
+    """For os.walk(onerror=...), which otherwise leaves out a folder it cannot list without a word: a Mirror push then
+    deleted its files from the repo as "gone", and an upload reported success without them."""
+    path = str(e.filename or '')
+    if any(part.lower() in _SYSTEM_DIRS for part in Path(path).parts):
+        return
+    if isinstance(e, FileNotFoundError) and os.path.isdir(os.path.dirname(path)):
+        return  # deleted while the walk ran (a training run dropping an old checkpoint): really gone
+    try:  # a Windows junction ("Documents\\My Music") is a locked link to a folder that is elsewhere
+        if getattr(os.lstat(path), 'st_reparse_tag', 0) == 0xA0000003:  # IO_REPARSE_TAG_MOUNT_POINT
+            return
+    except (OSError, ValueError):
+        pass
+    raise RuntimeError(f'Cannot read the folder "{path}" ({e.strerror or e}). Nothing was uploaded.') from e
+
+
 def local_items_to_uploads(local_paths: list[str | Path], dest_folder: str) -> list[tuple[Path, str]]:
     """Expand local files/folders into (local file, remote path) pairs under dest_folder."""
     pairs: list[tuple[Path, str]] = []
@@ -577,7 +651,7 @@ def local_items_to_uploads(local_paths: list[str | Path], dest_folder: str) -> l
         elif p.is_dir():
             # A drive root (C:\, /) has no name of its own to keep: its contents go straight into dest_folder.
             base = p.parent if p.name else p
-            for root, dirs, files in os.walk(p):
+            for root, dirs, files in os.walk(p, onerror=_unreadable_folder):
                 # Skipped folders are pruned here, so os.walk never descends into them (a big
                 # .cache/huggingface download cache used to be walked file by file, then thrown away).
                 dirs[:] = [d for d in dirs if d not in _SKIP_DIRS
@@ -866,14 +940,14 @@ def push_file_summary(folder: Path) -> tuple[int, int]:
     return len(files), total
 
 
-def local_relative_files(folder: Path,ignore_patterns: list[str]) -> set[str]:
+def local_relative_files(folder: Path, ignore_patterns: list[str]) -> set[str]:
     """The files an upload_folder of ``folder`` sends, as paths relative to it (same filter as huggingface_hub)."""
     # Walked with pruning: a git checkout's .git tree and a download cache are ignored by DEFAULT_IGNORE_PATTERNS
     # anyway, and globbing through tens of thousands of their files took seconds. Anything else is listed like
     # folder.glob('**/*') with is_file() does it: a link to a file counts, a symbolic link to a folder is not walked,
     # a Windows junction is (os.walk does not follow symbolic links either, so only the junction needs care).
     rel: list[str] = []
-    for root, dirs, files in os.walk(folder):
+    for root, dirs, files in os.walk(folder, onerror=_unreadable_folder):
         dirs[:] = [d for d in dirs if d != '.git' and not (d == 'huggingface' and os.path.basename(root) == '.cache')]
         rel_root = Path(root).relative_to(folder).as_posix()
         rel += [f if rel_root == '.' else f'{rel_root}/{f}' for f in files if os.path.isfile(os.path.join(root, f))]
@@ -1029,9 +1103,19 @@ class RemoteFS:
             missing = [f.path for f in files if not f.xet_hash]
             if missing:  # same refusal as BucketFS._server_copy
                 raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
+            hashes = _bucket_hashes_now(self.api, self.repo_id, [f.path for f in files])
             pairs = [(f, join(dest_folder, _rel_to_selection(f, entries))) for f in files]
-            self.api.batch_bucket_files(dest_id, copy=[('bucket', self.repo_id, f.xet_hash, d) for f, d in pairs])
+            self.api.batch_bucket_files(dest_id, copy=[('bucket', self.repo_id, hashes[f.path], d)
+                                                         for f, d in pairs])
         elif dest_kind == 'bucket':
+            # git's own metadata, which copy_files never copies to a bucket: asked for alone it is an error.
+            entries = [e for e in entries if e.is_dir or e.name != '.gitattributes']
+            if not entries:
+                raise ValueError('Nothing to copy: .gitattributes is git metadata, which a bucket does not hold.')
+            if dest_folder and any(not e.is_dir for e in entries) \
+                    and bucket_path_is_folder(dest_id, dest_folder) is False:
+                # copy_files would take the file as the target and write every selected file over it.
+                raise ValueError(f'"{dest_folder}" is a file in {dest_id}, not a folder. Choose another folder.')
             for i, e in enumerate(entries):
                 if job:
                     job.set(progress=i / len(entries), message=e.path)
@@ -1041,7 +1125,13 @@ class RemoteFS:
                 # "<dest>/sel/sel/x.bin".
                 target = join(dest_folder, e.name) if e.is_dir else dest_folder
                 source = self.uri(e.path) + ('/' if e.is_dir else '')
-                self.api.copy_files(source, hf_uri('bucket', dest_id, target) + '/')
+                try:
+                    self.api.copy_files(source, hf_uri('bucket', dest_id, target) + '/')
+                except hf_errors.EntryNotFoundError:
+                    # Also raised for a folder that holds nothing but .gitattributes: that one is only skipped.
+                    held = self.list_files(e.path) if e.is_dir else []
+                    if not held or any(f.name != '.gitattributes' for f in held):
+                        raise
         elif self.kind == 'bucket':
             # The Hub cannot copy bucket -> repo server-side: download to a temp folder then commit.
             with tempfile.TemporaryDirectory(prefix='rulz-hf-', ignore_cleanup_errors=True) as tmp:
@@ -1083,7 +1173,7 @@ class RemoteFS:
             with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
                 for f in root.rglob('*'):
                     rel = f.relative_to(root).as_posix()
-                    if f.is_file() and not rel.startswith('.cache/'):
+                    if f.is_file() and not rel.startswith('.cache/huggingface/'):  # the download's notes
                         arc = rel[len(base) + 1:] if base and rel.startswith(base + '/') else rel
                         zf.write(f, arc, compress_type=zip_method(f))
             return zip_path, name
@@ -1115,6 +1205,18 @@ def sources_to_delete(plan: list[tuple[Entry, str]]) -> list[str]:
     ``x/x/a`` as well would delete the file that was just copied there."""
     dests = {d for _, d in plan}
     return [f.path for f, _ in plan if f.path not in dests]
+
+
+def _bucket_hashes_now(a: HfApi, bucket_id: str, paths: list[str], strict: bool = True) -> dict[str, str]:
+    """The content hash each of these bucket files has at this moment. A listing on screen can be older: a copy made
+    by its hash brings back the old version of a file that was overwritten since. ``strict``: a missing file raises."""
+    now = {x.path: x.xet_hash for x in a.get_bucket_paths_info(bucket_id, paths)
+           if getattr(x, 'type', 'file') == 'file' and getattr(x, 'xet_hash', None)} if paths else {}
+    missing = [p for p in paths if p not in now]
+    if strict and missing:
+        raise ValueError(f'"{missing[0]}" is no longer in the bucket ({len(missing)} of {len(paths)} file(s) missing). '
+                         'Refresh the list and try again.')
+    return now
 
 
 def _rel_to_selection(f: Entry, selection: list[Entry]) -> str:
@@ -1249,6 +1351,7 @@ class RepoFS(RemoteFS):
         local_dir = Path(full_path(local_dir))  # "card/images/.." -> "card": the helper files' folder name counts
         ignore = push_ignore_patterns(local_dir)
         dest_folder = dest_folder.strip('/')
+        local = local_relative_files(local_dir, ignore)  # refuses a folder that cannot be read, before any change
         doomed: list[str] = []
         planned: dict[str, tuple] = {}  # doomed path -> its checksums in the planning listing
         if mirror:
@@ -1260,7 +1363,6 @@ class RepoFS(RemoteFS):
             except (hf_errors.EntryNotFoundError, hf_errors.RemoteEntryNotFoundError):
                 remote_files = []  # the folder is new: nothing to mirror away
             remote = [f.path for f in remote_files]
-            local = local_relative_files(local_dir, ignore)
             prefix = dest_folder + '/' if dest_folder else ''
             doomed = [p for p in remote if p[len(prefix):] not in local and p != '.gitattributes']
             wanted = set(doomed)
@@ -1505,18 +1607,28 @@ class BucketFS(RemoteFS):
             self.api.batch_bucket_files(self.repo_id, delete=[f.path for f in files])
         return len(files)
 
-    def _server_copy(self, plan: list[tuple[Entry, str]]) -> None:
+    def _server_copy(self, plan: list[tuple[Entry, str]]) -> dict[str, str]:
+        """Copy inside the bucket; returns the content hash each source was copied at."""
         missing = [f.path for f, _ in plan if not f.xet_hash]
         if missing:
             raise ValueError(f'Missing content hash for {len(missing)} file(s); refresh and try again.')
-        self.api.batch_bucket_files(self.repo_id, copy=[('bucket', self.repo_id, f.xet_hash, d) for f, d in plan])
+        hashes = _bucket_hashes_now(self.api, self.repo_id, list(dict.fromkeys(f.path for f, _ in plan)))
+        self.api.batch_bucket_files(self.repo_id, copy=[('bucket', self.repo_id, hashes[f.path], d) for f, d in plan])
+        return hashes
 
     def move(self, plan, message='', create_pr=False):
         if not plan:
             return None
-        self._server_copy(plan)  # copy first; only delete the originals once every copy succeeded
-        if doomed := sources_to_delete(plan):
-            self.api.batch_bucket_files(self.repo_id, delete=doomed)
+        copied = self._server_copy(plan)  # copy first; only delete the originals once every copy succeeded
+        if sources := sources_to_delete(plan):
+            # A bucket has no history: an original written again while the copy ran holds content that exists nowhere
+            # else, so it stays.
+            now = _bucket_hashes_now(self.api, self.repo_id, sources, strict=False)
+            if doomed := [p for p in sources if now.get(p) == copied[p]]:
+                self.api.batch_bucket_files(self.repo_id, delete=doomed)
+            if kept := [p for p in sources if p in now and now[p] != copied[p]]:
+                raise RuntimeError(f'{len(kept)} file(s) changed in the bucket during the move (first: {kept[0]}). The '
+                                   'version from before was copied; the new one was kept at the old place.')
         return None
 
     def copy(self, plan, message='', create_pr=False):
@@ -1525,6 +1637,8 @@ class BucketFS(RemoteFS):
 
     def download(self, entries, local_dir, job=None):
         files = self.expand(entries)
+        if not files:
+            raise ValueError('Nothing to download: the selection holds no files. Refresh the list and try again.')
         local_dir.mkdir(parents=True, exist_ok=True)
         if job:
             job.set(message=f'{len(files)} file(s), {human_size(sum(f.size or 0 for f in files))}')
