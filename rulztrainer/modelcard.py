@@ -994,7 +994,7 @@ def _write_card(job_dir, opts: CardOptions, name: str | None = None, run_cfg: di
 def allowed_upload(rel: str) -> bool:
     """README.md, a .safetensors file at the card root, or images/sample_NN.png: the only files a card uploads."""
     return rel == "README.md" or bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors", rel)) \
-        or bool(re.fullmatch(r"images/sample_\d{2}\.png", rel))
+        or bool(re.fullmatch(r"images/sample_\d{2,}\.png", rel))
 
 
 def read_manifest(card_dir) -> dict:
