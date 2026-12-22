@@ -3815,10 +3815,26 @@ class TrainConfig:
         """`data` with the number options that arrived as text turned back into numbers. YAML reads `1e-4` and
         `1e-08` (an exponent without a decimal point) as text, in a hand-written file and in a config that was sent
         as JSON alike, and a text learning rate then fails in a comparison with a message that names no setting.
-        Text that is no number is left for validate to refuse."""
+        Text that is no number is left for validate to refuse. The other way round too: a whole number written as
+        2.0e+3 or 16.0 is an int option's int, and a bare number in a text option (lora_blocks: 5) is its text. The
+        numbers in a list and the settings of a race row are read the same way."""
         kinds = {f.name: str(f.type) for f in dataclasses.fields(cls)}
         out = dict(data)
         for key, value in data.items():
+            kind = kinds.get(key, "")
+            if key == "race_configs" and isinstance(value, list):
+                out[key] = [cls.numbers(r) if isinstance(r, dict) else r for r in value]
+                continue
+            if kind in ("list[float]", "list[int]") and isinstance(value, list):
+                item = kind[5:-1]
+                out[key] = [cls._number(v, item) if isinstance(v, (str, float)) else v for v in value]
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                if kind == "str":
+                    out[key] = str(value)
+                elif kind == "int":
+                    out[key] = cls._number(value, kind)
+                continue
             if isinstance(value, str) and kinds.get(key) == "bool":  # a quoted 'false' is a true value otherwise
                 word = value.strip().lower()
                 if word in ("true", "yes", "on", "1"):
@@ -3828,16 +3844,19 @@ class TrainConfig:
                 continue
             if not isinstance(value, str) or kinds.get(key) not in ("float", "int"):
                 continue
-            try:
-                number = float(value.strip())
-            except ValueError:
-                continue
-            if kinds[key] == "int":
-                if number != int(number):
-                    continue
-                number = int(number)
-            out[key] = number
+            out[key] = cls._number(value, kinds[key])
         return out
+
+    @staticmethod
+    def _number(value, kind: str):
+        """`value` (text or a number) as a "float" or "int" option holds it; unchanged when it is no such number."""
+        try:
+            number = float(value)
+            if kind == "int":
+                return int(number) if number == int(number) else value
+        except (ValueError, OverflowError):  # (int() of nan and inf)
+            return value
+        return number
 
     @staticmethod
     def upgrade(data: dict) -> dict:
