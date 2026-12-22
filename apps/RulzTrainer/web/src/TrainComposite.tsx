@@ -365,6 +365,13 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
     if (!spec) return
     editRow(i, { pairs: [...rows[i].pairs, { ...newPair(spec, ctx.draft.values[key]), id: ++nid.current }] }, false)
   }
+  /** The new row's name: c<n> for the n-th row, or the next number no row has (the server refuses a race with a name twice). */
+  const freeName = (): string => {
+    const taken = new Set(rows.map((r, i) => r.name.trim() || `c${i + 1}`))
+    let n = rows.length + 1
+    while (taken.has(`c${n}`)) n++
+    return `c${n}`
+  }
   /** "Fill a grid": the new racers hold the base values; the rows already made stay unless the person chose to replace them. */
   const fillGrid = (count: number, keys: string[], mode: GridMode) => {
     const kept = mode === 'add' ? rows : []
@@ -424,7 +431,7 @@ export function RaceBody({ enabled }: { enabled: boolean }) {
           </div>
         )
       })}
-      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" data-act="add" disabled={!enabled} onClick={() => commit([...rows, { id: ++nid.current, name: `c${rows.length + 1}`, pairs: [] }], false)}><I.Plus className="rz-icon" aria-hidden />Add configuration</button>
+      <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" data-act="add" disabled={!enabled} onClick={() => commit([...rows, { id: ++nid.current, name: freeName(), pairs: [] }], false)}><I.Plus className="rz-icon" aria-hidden />Add configuration</button>
       <RaceGrid enabled={enabled} offer={offer} specs={specs} existing={rows.length} onCreate={fillGrid} />
       <RaceLength body={lengthBody} />
     </div>
