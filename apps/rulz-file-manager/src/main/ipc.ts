@@ -39,8 +39,8 @@ export interface IpcDeps {
   /** What a .lnk file points to, or null. */
   shortcutTarget: (path: string) => string | null
   showInExplorer: (path: string) => void
-  /** Ends when the files were dropped or let go. */
-  startDrag: (windowId: number, paths: string[]) => Promise<void>
+  /** Ends when the files were dropped or let go. `wanted` is false once the mouse button is up. */
+  startDrag: (windowId: number, paths: string[], wanted: () => boolean) => Promise<void>
   writeText: (text: string) => void
   openHelp: () => Promise<void>
 }
@@ -191,14 +191,16 @@ export function createHandlers(d: IpcDeps): Handlers {
   }
 
   let dragging = false
+  let letGo = false
 
   async function dragOut(windowId: number, given: unknown): Promise<null> {
     const paths = manyPaths(given)
     if (!paths.every(isShellSafe)) throw new Refused('Other apps cannot take something whose name ends with a dot or a space, or has a name that Windows keeps for itself.')
     if (dragging) return null
     dragging = true
+    letGo = false
     try {
-      await d.startDrag(windowId, paths)
+      await d.startDrag(windowId, paths, () => !letGo)
     } finally {
       dragging = false
     }
@@ -233,6 +235,9 @@ export function createHandlers(d: IpcDeps): Handlers {
     rename: result((_w, path, name) => rename(path, name)),
     pin: result((_w, folder, on) => pin(folder, on)),
     dragOut: result(dragOut),
+    dragCancel: () => {
+      letGo = true
+    },
     setFolderView: result(async (_w, folder, view) => setFolderView(folder, view)),
     clipboardSet: result(async (_w, mode, paths) => {
       if (mode !== 'copy' && mode !== 'move') throw new Refused('This call is not valid.')

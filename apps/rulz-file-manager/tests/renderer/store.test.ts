@@ -76,6 +76,7 @@ function fixture(): Fixture {
     },
     pin: spy('pin', async () => ({ ok: true as const, value: null })),
     dragOut: spy('dragOut', async () => ({ ok: true as const, value: null })),
+    dragCancel: async () => undefined,
     setFolderView: spy('setFolderView', async () => ({ ok: true as const, value: null })),
     onFolderViews: () => () => undefined,
     onPins: (l: (p: string[]) => void) => {

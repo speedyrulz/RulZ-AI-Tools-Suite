@@ -100,7 +100,7 @@ function onScrollbar(e: MouseEvent): boolean {
  * selection, so it changes the selection only when the button is let go without one, as in File Explorer.
  */
 function useItemMouse(store: FileManagerStore): Pick<React.HTMLAttributes<HTMLDivElement>, 'onMouseDown' | 'onClick' | 'onDragStart'> {
-  const later = useRef<string | null>(null)
+  const later = useRef<{ path: string; mods: { ctrl: boolean; shift: boolean } } | null>(null)
   const pathOf = (e: MouseEvent): string | undefined => (e.target as HTMLElement).closest<HTMLElement>('[data-path]')?.dataset.path
   return {
     onMouseDown: (e) => {
@@ -109,19 +109,24 @@ function useItemMouse(store: FileManagerStore): Pick<React.HTMLAttributes<HTMLDi
       const path = pathOf(e)
       if (!path) {
         if ((e.target as HTMLElement).closest('.fm-head') === null) store.clearSelection()
-      } else if (!e.shiftKey && store.getState().sel.selected.has(path)) later.current = path
+      } else if (!e.shiftKey && store.getState().sel.selected.has(path)) later.current = { path, mods: modsOf(e) }
       else store.clickItem(path, modsOf(e))
     },
     onClick: (e) => {
-      const path = later.current
+      const press = later.current
       later.current = null
-      if (path !== null && path === pathOf(e)) store.clickItem(path, modsOf(e))
+      if (press && press.path === pathOf(e)) store.clickItem(press.path, press.mods)
     },
     onDragStart: (e) => {
       e.preventDefault() // the page's own drag carries no files: Windows gets one from the main process
       later.current = null
+      if (!(e.target instanceof Element) || e.target.closest('input')) return // selected text of the name field
       const path = pathOf(e)
-      if (path) void store.dragOut(path)
+      if (!path) return
+      // let go before Windows has taken over: no drag may start any more
+      const letGo = (): void => store.dragCancel()
+      window.addEventListener('mouseup', letGo, { once: true, capture: true })
+      void store.dragOut(path).finally(() => window.removeEventListener('mouseup', letGo, { capture: true }))
     }
   }
 }

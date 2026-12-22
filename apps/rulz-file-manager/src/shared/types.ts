@@ -204,6 +204,8 @@ export interface FileManagerApi {
 
   /** Hands these files to a drag of Windows, for other apps: they can copy or link them, never move them. The pressed one is first. */
   dragOut(paths: string[]): Promise<Result<null>>
+  /** The button was let go: a drag that has not started yet does not start. */
+  dragCancel(): Promise<void>
   /** Remembers the view of one folder. */
   setFolderView(folder: string, view: ViewMode): Promise<Result<null>>
   /** A folder's view changed, in this window or another: all of them. */

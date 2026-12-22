@@ -46,6 +46,7 @@ const api: FileManagerApi = {
   pin: call('pin'),
   onPins: (listener) => subscribe('pins', listener),
   dragOut: call('dragOut'),
+  dragCancel: call('dragCancel'),
   setFolderView: call('setFolderView'),
   onFolderViews: (listener) => subscribe('folder-views', listener),
   gitRepo: call('gitRepo'),

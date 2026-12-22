@@ -401,6 +401,7 @@ export function makeFakeFiles(): FileManagerApi {
     async dragOut() {
       return { ok: true, value: null }
     },
+    async dragCancel() {},
     async setFolderView(folder, view) {
       settings = { ...settings, folderViews: { ...settings.folderViews, [folder.toLowerCase()]: view } }
       return { ok: true, value: null }

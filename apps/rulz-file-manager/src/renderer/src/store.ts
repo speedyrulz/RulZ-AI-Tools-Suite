@@ -452,6 +452,10 @@ export class FileManagerStore {
     if (!r.ok) this.toast(r.error, 'error')
   }
 
+  dragCancel(): void {
+    void this.api.dragCancel()
+  }
+
   clearSelection(): void {
     if (this.state.sel.selected.size > 0 || this.state.sel.focus !== null) this.set({ sel: S.emptySelection })
   }
