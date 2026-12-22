@@ -15,6 +15,7 @@ from rulztrainer import trainer as T
 def test_crop_weight_counts_once_whatever_the_resolutions(resolutions):
     items = [SimpleNamespace(key="a.png#face_crop", category="face_crop") for _ in range(resolutions)]
     items += [SimpleNamespace(key="a.png", category="image")]
+    items += [SimpleNamespace(key=f"b.mp4#{c}", category=c) for c in ("clip", "audio", "selftrain")]  # no crops
     got = {}
     fake = SimpleNamespace(batcher=SimpleNamespace(items=items, set_weights=lambda w: got.update(w)), curriculum_w=None,
                            cfg=SimpleNamespace(crop_augment="face", crop_augment_weight=0.5), loss_watch=None)

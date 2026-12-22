@@ -7360,8 +7360,8 @@ class Trainer(RaceParallelMixin):
         weights: dict[str, float] | None = dict(self.curriculum_w) if self.curriculum_w else None
         if (self.cfg.crop_augment or "none") != "none" and self.cfg.crop_augment_weight != 1.0:
             weights = weights or {}
-            # the crops (self-training has its own loss weight); an item per training resolution shares one key
-            for key in {it.key for it in self.batcher.items if it.category not in ("image", "selftrain", "audio")}:
+            # the crops alone (not a clip, a recording or a self-training picture); an item per training resolution shares one key
+            for key in {it.key for it in self.batcher.items if it.category in ("face_crop", "bust_crop")}:
                 weights[key] = weights.get(key, 1.0) * self.cfg.crop_augment_weight
         if self.loss_watch is not None:
             mask = self.loss_watch.sampling_mask()
