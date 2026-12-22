@@ -28,8 +28,12 @@ permissions:
   contents: write
   actions: write   # gh workflow run
 
+# One queue per merge, not one for all: GitHub keeps a single waiting run in a queue and cancels it when another arrives,
+# so with one shared queue a third merge within seconds cancelled the second one's run and its release was never tagged
+# (image-grid-v1.6.1). Each run compares only its own merge, so runs of different merges can overlap. Two runs of the
+# same merge (one started by hand) still take turns, and the second finds the tag there.
 concurrency:
-  group: auto-tag
+  group: auto-tag-${{ inputs.after || github.sha }}
   cancel-in-progress: false
 
 jobs:
