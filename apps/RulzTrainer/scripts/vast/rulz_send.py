@@ -2229,7 +2229,10 @@ class SendManager:
         return job
 
     def _entry(self, s: dict, config: dict) -> dict:
-        modes = kinds_for(s["after"], self.fleet.read()["settings"]["download"])
+        rules = self.fleet.read()["settings"]["download"]
+        modes = kinds_for(s["after"], rules)
+        if modes and "states" not in rules and self.fleet.interruptible({"instance": s["instance"]}):
+            modes["states"] = "during"  # Automatic on an interruptible rental: "at the end" would be less than that
         if isinstance(config, dict) and "job_name" in config:  # (the send's name, which the check may have numbered)
             config = dict(config, job_name=s["job"])
         try:
