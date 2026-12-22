@@ -96,3 +96,29 @@ def test_a_retry_drops_the_stop_request_that_did_not_get_through(tmp_path):
     assert len(w.market.of("stop")) == stops
     w.fleet.queue_edit("resume")
     assert w.run_to_end(send["id"])["state"] == "done"
+
+
+def test_a_dataset_that_is_the_instances_again_is_read_from_its_own_folder(tmp_path):
+    """The first try went beside an older copy (anna_<digest>) and never got there; the folder is as that older copy
+    again when the send is retried: the run must read datasets/anna, not the folder that was never sent."""
+    w = World(tmp_path)
+    folder = w.dataset()
+    before = {p: (p.read_bytes(), p.stat().st_mtime) for p in folder.iterdir()}
+    m = w.machines["1"]
+    m.datasets, m.marks = ["anna"], {"anna": ts.rulz_remote.dataset_digest(folder)}
+    (folder / "0.txt").write_text("a new caption", encoding="utf-8")
+    real, broken = w.fleet.send, []
+
+    def drop(*a, **k):
+        broken.append(1)
+        raise SystemExit("tar on the instance ended with 255: the copy may be incomplete")
+    w.fleet.send = drop
+    send = w.create()
+    w.until(lambda: w.view(send["id"])["state"] == "failed")
+    assert broken and w.mgr._raw(send["id"])["renames"]
+    (folder / "0.txt").unlink()
+    assert {p: (p.read_bytes(), p.stat().st_mtime) for p in folder.iterdir()} == before
+    w.fleet.send = real
+    w.mgr.retry(send["id"])
+    w.until(lambda: m.configs.get("t1"))
+    assert m.configs["t1"]["dataset_dir"] == "datasets/anna"
