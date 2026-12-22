@@ -103,6 +103,16 @@ def test_unwritable_exclusions_do_not_end_the_run(tmp_path, caplog):
     assert json.loads(watch.excluded_file.read_text()) == {"a": {"caption_hash": "h", "epoch": 3}}
 
 
+def test_refused_region_watch_state_leaves_no_curves(tmp_path):
+    """A state from 2.49.0 is refused, so its sums must not be added to the new baseline."""
+    old = {"sums": [5.0] * RW.BUCKETS, "counts": [1.0] * RW.BUCKETS}
+    (tmp_path / RW.STATE_FILE).write_text(json.dumps({
+        "frozen": True, "loss_curves": {c: old for c in RW.COLUMNS}, "ratio_curves": {p: old for p in RW.PROTECTED}}))
+    watch = RW.RegionWatch([], tmp_path, resume=True)
+    assert watch.late and not watch.frozen
+    assert watch.loss_curves["face"].at(0.5) is None
+
+
 def test_stop_at_a_saved_state_lists_it_once(rig):  # noqa: F811
     cfg, _, _ = rig
     cfg.save_state, cfg.save_state_every = True, 2
