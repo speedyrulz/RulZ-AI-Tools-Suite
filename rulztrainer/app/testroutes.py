@@ -914,7 +914,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             if ":" not in part:
                 continue
             rid, _, step = part.rpartition(":")
-            if step.isdecimal():
+            if step.isdecimal() and len(step) <= 9:  # (int() refuses more than 4,300 digits)
                 out[rid] = int(step)
         return out
 
