@@ -349,6 +349,16 @@ def _same(a: str, b: str) -> bool | None:
 def _hold(path: str) -> BinaryIO:
     """Open a file so that nobody can write to it, under any of its names, until it is closed; it can still be renamed
     and deleted (so Windows can recycle it). Raises OSError when a program has it open for writing."""
+    return _open_sharing(path, 0x1 | 0x4)  # FILE_SHARE_READ | FILE_SHARE_DELETE
+
+
+def open_unlocked(path: str) -> BinaryIO:
+    """Open a file for reading without keeping anyone from writing to it, renaming it or deleting it meanwhile: a plain
+    open() would make Windows refuse to move the photo to the Recycle Bin."""
+    return _open_sharing(path, 0x1 | 0x2 | 0x4)  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+
+
+def _open_sharing(path: str, share: int) -> BinaryIO:
     if os.name != "nt":
         return open(path, "rb")
     import ctypes
@@ -359,8 +369,8 @@ def _hold(path: str) -> BinaryIO:
     create.restype = wintypes.HANDLE
     create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
                        wintypes.DWORD, wintypes.HANDLE]
-    # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, OPEN_EXISTING
-    handle = create(path, 0x80000000, 0x1 | 0x4, None, 3, 0, None)
+    # GENERIC_READ, OPEN_EXISTING
+    handle = create(path, 0x80000000, share, None, 3, 0, None)
     if handle is None or handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:

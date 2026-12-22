@@ -200,6 +200,7 @@ def main() -> int:
 
     from . import config
     from .ui import theme
+    from .ui.thumbs import ThumbLoader
 
     if sys.platform == "win32":
         try:  # own taskbar identity (icon/grouping) instead of python.exe's
@@ -239,6 +240,7 @@ def main() -> int:
         win.showMinimized() if config.background_mode() else win.show()
         return app.exec()
     finally:
+        ThumbLoader.shutdown()
         lock.unlock()
 
 
