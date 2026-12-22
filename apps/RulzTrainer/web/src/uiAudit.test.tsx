@@ -4,6 +4,7 @@
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ExperimentSection } from './CompareExperiment'
 import { ComparePage } from './ComparePage'
 import { FilesView } from './FilesView'
 import { SpendPanel } from './GpusMore'
@@ -269,5 +270,25 @@ describe('the step of Compare', () => {
     await mount(createElement(ComparePage))
     await late.go([200, status('history:b', 2000)])
     expect(slider().value).toBe('1500')
+  })
+})
+
+describe('the saved choices of an experiment', () => {
+  it('a choice waiting for one experiment is still saved when another experiment is changed meanwhile', async () => {
+    const choices = { metric: 'combined', start: 'half', how: 'mean', baseline_arm: '' }
+    const exp = (name: string, ids: string[]) => ({ name, runs: 1, arms: [{ arm: 'x', runs: 1, finished: 1, ids }], choices })
+    on('GET /api/v1/experiments', { experiments: [exp('one', ['history:a']), exp('two', ['history:b'])], choices_unreadable: false, metrics: ['combined', 'face'], hows: ['mean', 'best'] })
+    const first = held()
+    let n = 0
+    on('PUT /api/v1/experiments/choices', () => (++n === 1 ? first.wait : [200, { moved_aside: null }]))
+    await mount(createElement(ExperimentSection, { ids: ['history:a', 'history:b'] }))
+    await typeIn(q<HTMLSelectElement>('select[aria-label="Experiment"]'), 'one')
+    await typeIn(q<HTMLSelectElement>('select[aria-label="Metric"]'), 'face')
+    await typeIn(q<HTMLSelectElement>('select[aria-label="Score"]'), 'best') // waits
+    await typeIn(q<HTMLSelectElement>('select[aria-label="Experiment"]'), 'two')
+    await typeIn(q<HTMLSelectElement>('select[aria-label="Metric"]'), 'face')
+    await first.go([200, { moved_aside: null }])
+    const saved = sent('PUT', '/api/v1/experiments/choices').map((c) => `${String(c.body.name)} ${String(c.body.metric)} ${String(c.body.how)}`)
+    expect(saved).toEqual(['one face mean', 'one face best', 'two face mean'])
   })
 })
