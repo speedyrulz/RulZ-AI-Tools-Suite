@@ -220,9 +220,10 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
             ws.cell(r, 5, f'=IF({face}="","",{nrm(face, 3, 15, 6)})')
             ws.cell(r, 6, f'=IF({body}="","",{nrm(body, 7, 16, 10)})')
             for comb, a, b in ((4, "B", "C"), (7, "E", "F")):
-                ws.cell(r, comb, f'=IF(AND({a}{r}="",{b}{r}=""),"",(IF({a}{r}="",0,{a}{r}*{s(12)})'
-                                 f'+IF({b}{r}="",0,{b}{r}*{s(13)}))/(IF({a}{r}="",0,{s(12)})'
-                                 f'+IF({b}{r}="",0,{s(13)})))')
+                weights = f'(IF({a}{r}="",0,{s(12)})+IF({b}{r}="",0,{s(13)}))'
+                # empty too when the one score that is there weighs 0 (combine's None)
+                ws.cell(r, comb, f'=IF({weights}=0,"",(IF({a}{r}="",0,{a}{r}*{s(12)})'
+                                 f'+IF({b}{r}="",0,{b}{r}*{s(13)}))/{weights})')
             ws.cell(r, 11, f'=IF(\'{rname}\'!D{rr}="","",\'{rname}\'!D{rr})')
             ws.cell(r, 12, f'=IF(\'{rname}\'!E{rr}="","",\'{rname}\'!E{rr})')
             for j in range(1, 13):
