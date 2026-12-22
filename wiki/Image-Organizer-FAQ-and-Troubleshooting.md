@@ -76,7 +76,7 @@ Select the groups on the People page and click **Merge**, or move the slider tow
 Use **Tag a face** in the [[Photo Viewer|Image-Organizer-Photo-Viewer]] and drag a box around it.
 
 **Will "Apply and regroup" delete my names?**
-No. It only rebuilds unnamed groups. Names and manual corrections are kept.
+No. It only rebuilds unnamed groups that aren't hidden. Names, hidden groups and manual corrections are kept.
 
 ## Search
 

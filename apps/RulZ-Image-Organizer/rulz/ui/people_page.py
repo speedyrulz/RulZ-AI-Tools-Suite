@@ -115,6 +115,7 @@ class PeopleOverview(QWidget):
             sections.append(Section("Unnamed groups", [tile(p) for p in unnamed],
                                     "Click to name, or select duplicates and merge"))
         self.grid.set_sections(sections)
+        self._sel_changed()  # someone selected can have been hidden or shown again
         self.count.setText(plural(len(people), "person") if people else "")
         stats = db.stats()
         if stats["photos"] == 0:
@@ -503,6 +504,7 @@ class PersonPage(QWidget):
             self._update_suggest_tab(data)
         if self.stack.currentIndex() == self.TAB_TIMELINE:
             self._show_timeline(reset_scroll)
+        self._photos_sel()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
         self._update_companions(p)
         self._update_hint()
         return True
@@ -555,7 +557,8 @@ class PersonPage(QWidget):
 
     def _open_timeline(self, tile):
         ids = [t.key for t in self.timeline.flat]
-        self.ctx.open_viewer(ids, ids.index(tile.key), highlight_person=self.person_id)  # their face is marked
+        if tile.key in ids:  # a refresh can have taken it away while its menu was open
+            self.ctx.open_viewer(ids, ids.index(tile.key), highlight_person=self.person_id)  # their face is marked
 
     def _show_suggestions(self, reset_scroll: bool = False):
         """Suggestions compare against every unassigned face, so they're only worked out when looked at."""
@@ -568,6 +571,8 @@ class PersonPage(QWidget):
         if self._shown_sug != (self.person_id, data.version) or reset_scroll:
             reset_scroll = reset_scroll or self._shown_sug is None or self._shown_sug[0] != self.person_id
             self._shown_sug = (self.person_id, data.version)
+            if reset_scroll:
+                self.suggest.clear_selection()  # a face can be suggested for several people
             self.suggest.set_sections([Section(None, data.suggestion_tiles)], keep_scroll=not reset_scroll)
         self._update_suggest_tab(data)
 
@@ -634,7 +639,8 @@ class PersonPage(QWidget):
     # ---- photos / faces -------------------------------------------------------
     def _open_photo(self, tile):
         ids = [t.key for t in self.photos.flat]
-        self.ctx.open_viewer(ids, ids.index(tile.key))
+        if tile.key in ids:  # a refresh can have taken it away while its menu was open
+            self.ctx.open_viewer(ids, ids.index(tile.key))
 
     def _picked(self) -> list[Tile]:
         """The photos selected on the Photos or Timeline tab, whichever is shown."""

@@ -48,7 +48,7 @@ class Thumb(QWidget):
         path = QPainterPath()
         path.addRoundedRect(r, 6, 6)
         p.setClipPath(path)
-        pm = ThumbLoader.instance().get(self.image, self.fallback, 200)
+        pm = ThumbLoader.instance().get(self.image, self.fallback)  # the size the grids use: they share the cache
         if pm is None or pm.isNull():
             p.fillRect(r, QColor(theme.C["placeholder"]))
         else:

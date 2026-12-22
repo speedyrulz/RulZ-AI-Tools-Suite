@@ -20,7 +20,6 @@ import hashlib
 import os
 import sqlite3
 import stat as statmod
-import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -28,7 +27,7 @@ from itertools import groupby
 from typing import Callable
 from xml.sax.saxutils import escape, quoteattr
 
-from . import checks, config
+from . import checks, config, transfer
 from .db import Database
 
 Progress = Callable[[int, int, str], None]
@@ -197,7 +196,7 @@ def _hash_of_file(path: str) -> str | None:
 def _new_temp(folder: str, data: bytes) -> str:
     """``data`` in a new temporary file in ``folder``: an exclusive create under a random name, so no existing file
     or link is ever opened. Closed before it returns (Windows can't rename an open file)."""
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".rulz-", suffix=".xmp-part")
+    fd, tmp = transfer._open_temp(folder, ".rulz-", ".xmp-part")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
