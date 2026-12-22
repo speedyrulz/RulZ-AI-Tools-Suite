@@ -666,7 +666,8 @@ class RaceSchedule:
     def drop(self, idx: int) -> None:
         """Take a configuration out of the race at any time, probed this round or not (a manual drop). The race goes
         on without it: a round it was the last one of to be probed ends here, with this drop standing in for the
-        round's own (nobody else is dropped for that round); one left makes it the winner."""
+        round's own (nobody else is dropped for that round); one left makes it the winner. A relay's last round ends
+        the race as in record: just_dropped lists the others, who leave with it (with pick, after choose)."""
         if self.done or idx not in self.alive:
             raise ValueError(f"configuration {idx} is not in the race")
         self.alive.remove(idx)
@@ -676,6 +677,7 @@ class RaceSchedule:
         self.steps.pop(idx, None)
         self.dropped[idx] = self.round
         self.manual.add(idx)
+        self.just_dropped = []
         if self.done:
             self.pending = []
             return
@@ -686,15 +688,24 @@ class RaceSchedule:
                      "dropped": self.names[idx], "manual": True}
             if self.left:
                 entry["left"] = {self.names[i]: w for i, w in self.left.items()}
+            final = self.follow and bool(self.total_steps) and all((self.steps.get(i) or 0) >= self.total_steps
+                                                                   for i in self.alive)
             if self.follow:  # the round still names its leader (nobody continues from it: weights stay as they are)
                 self.leader = max(self.alive, key=lambda i: (-math.inf if self.scores.get(i) is None
                                                              else self.scores[i], -i))
                 entry["leader"] = self.names[self.leader]
+            if final:
+                entry["final"] = True
+                if self.pick:
+                    entry["suggested"] = self.names[self.leader]
+                    self.awaiting = self.leader
+                else:
+                    self._relay_final(self.round)
             self.close = 0  # this drop stood in for the round's own: nobody was too close to call
             self.history.append(entry)
             self.round += 1
             self.scores, self.steps, self.left, self.spared = {}, {}, {}, {}
-            self.pending = list(self.alive)
+            self.pending = [] if self.done else list(self.alive)
             self.members = list(self.alive)
 
     def state(self) -> dict:
