@@ -1095,7 +1095,7 @@ export class GridService extends EventEmitter {
           pollMs: this.d.pollMs,
           historyRetryMs: this.d.historyRetryMs
         })
-        if (r.status === 'cancelled') return
+        if (r.status === 'cancelled' || lane.cancelled) return
         if (r.status === 'error') throw new Error(r.message)
         const temp = referenceTempName(page, r.ext)
         const failed = await writeFile(join(ctx.dir, temp), r.bytes).then(
@@ -1564,6 +1564,7 @@ export class GridService extends EventEmitter {
   }
 
   async delete(id: string): Promise<void> {
+    if (id === this.startingId) throw new Error('This sweep is starting. Wait for it, or cancel it first.')
     const dir = await this.knownFolder(id)
     if (this.jobs.some((c) => c.job.id === id && c.job.status === 'running')) throw new Error('This grid is still running. Cancel it first.')
     const blocked = this.d.deleteBlocked?.(id) ?? null
