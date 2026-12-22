@@ -52,7 +52,9 @@ _PLAIN = {"output", "outputs", "jobs", "job", "runs", "run", "train", "training"
           "loras", "lora", "users", "user", "home", "desktop", "documents", "downloads", "coding", "ai", "temp", "tmp",
           "projects", "apps", "app", "work", "workspace", "src", "code", "rulztrainer", "rulz", "repos", "git",
           "appdata", "local", "claude", "worktrees", "images", "image", "dataset", "datasets", "photos", "pics",
-          "input", "inputs", "img", "imgs", "files", "samples", "probes", "card"}
+          "input", "inputs", "img", "imgs", "files", "samples", "probes", "card",
+          # names every card says itself (an install or output folder under ComfyUI's is common)
+          "comfyui", "civitai", "hugging face", "huggingface", "rulz ai trainer", "rulz-ai-trainer", "rulz_ai_trainer"}
 
 
 class CardError(Exception):
