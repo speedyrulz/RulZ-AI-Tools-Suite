@@ -160,7 +160,8 @@ README into `catalog/` and add 2–4 screenshots.
 6. List it in the suite's root `README.md`: a row in the app table as `[Name](apps/<folder>)` with a **Guide** link,
    and its backticked tag prefix (such as ``model-library-v``) in the tag-prefix line. A per-app test such as
    `tests/model-library.test.ts` checks both, and that the workflows and the tools above list the app.
-7. Give it a page in this wiki and a section in `_Sidebar.md`.
+7. Give it a page in this wiki and a section in `_Sidebar.md`. Edit pages in the
+   repository's `wiki/` folder: *Wiki sync* publishes them on merge, and overwrites changes made on the wiki itself.
 8. Run `npm test` before you push: the tests check the catalog, the README and the workflows.
 
 </details>
