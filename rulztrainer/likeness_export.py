@@ -2,7 +2,8 @@
 
     Updated scores   one row per probe: the smoothed face, body and combined score (what the Monitor and the best
                      checkpoint use) and each probe's own, as live formulas, with the best smoothed combined score
-    Raw probe scores the raw face (ArcFace) and body (DINOv2 / proportions) similarities from likeness.jsonl
+    Raw probe scores the raw face (ArcFace; AdaFace / FaceNet where that face judged the run) and body (DINOv2 /
+                     proportions) similarities from likeness.jsonl
     Scale            the floors (the step-0 probe) and the references' own levels from the run, the span / curve and
                      the weights from its config: editable, the scores follow
 
@@ -71,23 +72,23 @@ def _groups(probes: list[dict], names) -> list[tuple[str, list[dict]]]:
     return [(n or "winner", by[n]) for n in [*names, ""] if n in by]
 
 
-def _reference_levels(probes: list[dict], cfg) -> dict:
+def _reference_levels(probes: list[dict], cfg, face: str = "face") -> dict:
     """{kind: (floor, the references' own level)} in raw points: the run's logged scale with its stretch taken out
     (the record's span, else the stretch the curve came with before the span was logged), or the step-0 probe and
-    the default ceiling for a run without normalization."""
+    the default ceiling for a run without normalization. face="gold": the face's are the gold recognizer's."""
     scale = next((p["scale"] for p in probes if p.get("scale")), None)
     out = {}
-    for kind in ("face", "body"):
-        if scale and kind in scale:
-            lo, top = (float(x) for x in scale[kind])
+    for kind, key in (("face", face), ("body", "body")):
+        if scale and key in scale:
+            lo, top = (float(x) for x in scale[key])
             span = (scale.get("span") or {}).get(kind)
             if span is None:  # logged before the span was: face stretched with its curve (1.35), body linear
                 span = 1.35 if float((scale.get("curve") or {}).get(kind, 1.0)) > 1.0 else 1.0
             out[kind] = (lo, lo + (top - lo) / float(span))
         else:
-            first = next((p.get(kind) for p in probes if p.get(kind) is not None), None)
+            first = next((p.get(key) for p in probes if p.get(key) is not None), None)
             lo = float(first) if first is not None else 0.0
-            out[kind] = (lo, max(CEILING_DEFAULT[kind], lo + MIN_SPAN[kind]))
+            out[kind] = (lo, max(CEILING_DEFAULT[key], lo + MIN_SPAN[kind]))
     return out
 
 
@@ -149,7 +150,9 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
         col = get_column_letter(2 + g)
         sa.cell(2, 2 + g, label or "run").font = bold
         sa.column_dimensions[col].width = 13
-        levels = _reference_levels(rows, cfg)
+        # the face the run judged by: the gold recognizer's (face_gold_select) where the records keep it, else ArcFace's
+        face_key = "gold" if any(p.get("gold_select") and p.get("gold") is not None for p in rows) else "face"
+        levels = _reference_levels(rows, cfg, face_key)
         if anchored_body(cfg):  # the anchored body score's scale is fixed: 0 to the references' mean, linear
             levels["body"] = ANCHORED_BODY_SCALE
         values = [levels["face"][0], levels["face"][1], cfg.face_scale_span, cfg.face_scale_curve, levels["body"][0],
@@ -174,11 +177,12 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
         score_sheets.append(ws)
         raw_sheets.append(raw)
         rname = raw.title.replace("'", "''")
-        raw.append(["Step", "Face (raw %)", "Body (raw %)", "Clarity face (index)", "Clarity body (index)"])
+        gold_name = "AdaFace" if any(p.get("gold_name") == "adaface" for p in rows) else "FaceNet"
+        raw.append(["Step", f"{gold_name} face (raw %)" if face_key == "gold" else "Face (raw %)", "Body (raw %)", "Clarity face (index)", "Clarity body (index)"])
         for c in raw[1]:
             c.font, c.fill = head, head_fill
         for pr in rows:  # clarity (clarity.py): sharpness of the probe pictures, logged only; empty where not measured
-            raw.append([pr["step"], pr.get("face"), pr.get("body"), pr.get("face_clarity"), pr.get("body_clarity")])
+            raw.append([pr["step"], pr.get(face_key), pr.get("body"), pr.get("face_clarity"), pr.get("body_clarity")])
         for r in raw.iter_rows(min_row=2):
             r[0].font = plain
             for c in r[1:]:

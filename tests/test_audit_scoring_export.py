@@ -82,3 +82,23 @@ def test_score_folders_leaves_a_checkpoint_empty_when_its_only_score_weighs_noth
         assert wb["By step"].cell(row, 11).value in (None, "")
         own = next(r for r in range(5, 9) if wb["Summary"].cell(r, 1).value == "keel")
         assert wb["Summary"].cell(own, 9).value == pytest.approx(wb["By step"].cell(row + 1, 11).value)
+
+
+def test_the_spreadsheet_judges_by_the_face_the_run_judged_by(tmp_path):
+    """face_gold_select (the default): the best checkpoint is picked on the gold face, not ArcFace's."""
+    job, recs = _run(tmp_path, [(20.0, 50.0, 15.0), (60.0, 60.0, 30.0), (50.0, 60.0, 60.0), (40.0, 60.0, 45.0)])
+    assert recs[-1]["gold_select"] and recs[-1]["best_step"] == 200
+    out = X.export(job)
+    wb = X.build_workbook(job)
+    assert [wb["Raw probe scores"].cell(r, 2).value for r in range(2, 6)] == [15.0, 30.0, 60.0, 45.0]
+    assert (wb["Scale"]["B3"].value, wb["Scale"]["B4"].value) == pytest.approx((15.0, 70.0))
+    wb = _computed(out, tmp_path)
+    if wb is not None:
+        ws = wb.worksheets[0]
+        assert [ws.cell(5 + i, 4).value for i in range(4)] == pytest.approx([r["combined_ema"] for r in recs])
+        assert ws["D11"].value == 200
+
+
+def test_a_gold_face_that_is_only_logged_leaves_arcface_in_the_sheet(tmp_path):
+    job, _ = _run(tmp_path, [(20.0, 50.0, 15.0), (60.0, 60.0, 30.0)], face_gold_select=False)
+    assert [X.build_workbook(job)["Raw probe scores"].cell(r, 2).value for r in (2, 3)] == [20.0, 60.0]
