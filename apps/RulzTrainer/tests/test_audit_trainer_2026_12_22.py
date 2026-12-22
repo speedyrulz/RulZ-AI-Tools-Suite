@@ -157,3 +157,15 @@ def test_resume_from_another_job_keeps_this_folders_states(rig, own_state):  # n
     cfg.resume_state, cfg.steps, cfg.save_every = str(source), steps + 3, 1
     _go(cfg)
     assert [p.exists() for p in kept] == ([False, False] if own_state else [True, True])
+
+
+def test_an_adapter_that_cannot_train_is_refused():
+    """lora_alpha 0 scales every update to 0: the run trained to the end and saved an empty LoRA."""
+    for kind in ("lora", "loha", "glora"):
+        with pytest.raises(ValueError, match="lora_alpha"):
+            TrainConfig(network_type=kind, lora_alpha=0.0).validate()
+    for rank in (0, -1):
+        with pytest.raises(ValueError, match="lora_rank"):
+            TrainConfig(lora_rank=rank).validate()
+    TrainConfig(network_type="lokr", lora_alpha=0.0, lora_rank=0).validate()  # reads neither
+    TrainConfig(network_type="lora", lora_alpha=0.5).validate()
