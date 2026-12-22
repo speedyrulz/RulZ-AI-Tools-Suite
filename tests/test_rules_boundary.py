@@ -711,7 +711,7 @@ VISIBILITY_SITES = {
         ('prodigyplus_args',),
     "train tab | ui.column().bind_visibility_from(w['optimizer'], 'value', lambda x: x in AUTOMAGIC)":
         ('automagic_clip_threshold', 'automagic_depth_rates', 'automagic_groups', 'automagic_lr_reset', 'automagic_lr_reset_to',
-         'automagic_max_lr', 'automagic_min_lr', 'automagic_polarity_history', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
+         'automagic_max_lr', 'automagic_min_lr', 'automagic_polarity_history', 'automagic_taper', 'automagic_taper_to', 'keel_band_weights', 'keel_bands', 'keel_body_weight',
          'keel_cautious', 'keel_consensus', 'keel_consensus_mode', 'keel_consensus_power', 'keel_face_gain',
          'keel_face_gain_beta', 'keel_face_gain_max', 'keel_gauge', 'keel_gauge_eps', 'keel_history', 'keel_lookahead',
          'keel_lookahead_grace', 'keel_lookahead_lock', 'keel_lookahead_lr', 'keel_lookahead_lr_to',
@@ -720,6 +720,8 @@ VISIBILITY_SITES = {
          'keel_lookahead_switch1_lr', 'keel_lookahead_switch2', 'keel_lookahead_switch2_lr', 'keel_pair_sigma'),
     "train tab | w['automagic_lr_reset_to'].bind_visibility_from(w['automagic_lr_reset'], 'value')":
         ('automagic_lr_reset_to',),
+    "train tab | w['automagic_taper_to'].bind_visibility_from(w['automagic_taper'], 'value', lambda x: bool(x))":
+        ('automagic_taper_to',),
     "train tab | w['keel_lookahead_holdout_band'].bind_visibility_from(w['keel_lookahead_holdout'], 'value')":
         ('keel_lookahead_holdout_band',),
     "train tab.show_step_up_at_pull | w['keel_lookahead_step_up'].set_visibility(bool(w['keel_lookahead'].value and w['resolution_step_up'].value))":

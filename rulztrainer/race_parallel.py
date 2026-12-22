@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import torch
 
+from . import lrtaper
 from . import race as race_mod
 from .config import AUTOMAGIC, effective_optimizer
 from .h3.model import placeholder_seed, same_placeholder_noise
@@ -374,6 +375,7 @@ class RaceParallelMixin:
             st, cfg = v.state, v.cfg
             race_mod.collect_grads(v, [self.replicas[r][1] for r in reps])
             grad_norm = step_grad_norm(st["params"], cfg.clip_norm)
+            taper = lrtaper.before_step(cfg, st["optimizer"], st["step"], who=f"[{v.name}] ")
             if bad_gradients(st["params"], grad_norm):  # the step counts, but nothing of it reaches the LoRA
                 st["bad_steps"] = st.get("bad_steps", 0) + 1  # each configuration's own streak
                 self._skip_bad_step(st["step"] + 1, st["bad_steps"])
@@ -404,6 +406,8 @@ class RaceParallelMixin:
                     self._apply_weight_noise(cfg, st["injected"], st["step"], False,  # (not on the audio layers
                                              skip=() if v.idx in sounding  # of a step without sound)
                                              else getattr(self, "audio_gradless_names", ()))
+            if taper is not None:
+                lrtaper.after_step(cfg, st["optimizer"], st["step"], taper)
             st["optimizer"].zero_grad(set_to_none=True)
             st["scheduler"].step()
             for r in reps:
@@ -431,7 +435,7 @@ class RaceParallelMixin:
             losses = st["losses"]
             avg = sum(losses[-50:]) / len(losses[-50:])
             lr_now = current_lr(st["optimizer"], st["scheduler"])
-            if st["step"] % LR_READ_EVERY == 0 or v.name not in self.rp_rates.runs:
+            if st["step"] % LR_READ_EVERY == 0 or st["step"] >= v.cfg.steps or v.name not in self.rp_rates.runs:
                 self.rp_rates.note(st["optimizer"], st["step"], v.name)
             if st["step"] % LR_READ_EVERY == 0 and effective_optimizer(v.cfg)[0] in AUTOMAGIC and v.cfg.automagic_lr_reset:
                 self._poll_lr_resets(v.cfg, st["optimizer"], who=f"[{v.name}] ")

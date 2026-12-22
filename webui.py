@@ -4278,6 +4278,7 @@ class Form:
             automagic_min_lr=float(v("automagic_min_lr")), automagic_max_lr=float(v("automagic_max_lr")),
             automagic_lr_reset=bool(v("automagic_lr_reset")),
             automagic_lr_reset_to=num("automagic_lr_reset_to", float),
+            automagic_taper=num("automagic_taper", float), automagic_taper_to=num("automagic_taper_to", float),
             automagic_polarity_history=int(v("automagic_polarity_history")), automagic_groups=v("automagic_groups"),
             automagic_clip_threshold=float(v("automagic_clip_threshold")),
             automagic_depth_rates=bool(v("automagic_depth_rates")),
@@ -11737,6 +11738,7 @@ RACE_LABELS = {
     "adam_beta1": "Adam beta 1", "adam_beta2": "Adam beta 2", "adam_eps": "Adam epsilon",
     "automagic_min_lr": "Automagic min lr", "automagic_max_lr": "Automagic max lr",
     "automagic_lr_reset": "Automagic reset lr at max", "automagic_lr_reset_to": "Automagic reset to",
+    "automagic_taper": "Automagic late taper", "automagic_taper_to": "Automagic taper to",
     "automagic_polarity_history": "Automagic polarity history", "automagic_clip_threshold": "Automagic clip threshold",
     "automagic_groups": "Automagic lr groups", "automagic_depth_rates": "Automagic separate rates by depth",
     "hull_rho": "Hull step", "hull_betas": "Hull betas", "hull_state_dtype": "Hull momentum dtype",
@@ -23964,7 +23966,8 @@ def build_page(local: bool = True):
                         with ui.column().classes("w-full gap-2").bind_visibility_from(
                                 w["optimizer"], "value", lambda x: x in AUTOMAGIC):
                             hint("Automagic tunes its own learning rate: the learning rate above is its start, and the "
-                                 "schedule and warm-up are ignored. automagic5 is ostris's newest (experimental "
+                                 "schedule and warm-up are ignored (Late taper lowers the rate at the end instead). "
+                                 "automagic5 is ostris's newest (experimental "
                                  "upstream): a rotated Adafactor step and one rate per layer pool, steered by how "
                                  "well each gradient agrees with the recent moves; Polarity history and Clip "
                                  "threshold are automagic3's. Keel is Automagic plus a LoRA preconditioner, a "
@@ -23976,8 +23979,9 @@ def build_page(local: bool = True):
                             with fields():
                                 w["automagic_min_lr"] = ui.number("Min lr", value=d.automagic_min_lr, format="%.1e") \
                                     .classes("w-32") \
-                                    .tooltip("The floor of the self-tuned rate. When it is not below the learning "
-                                             "rate, a fifth of the learning rate is the floor.")
+                                    .tooltip("The floor of the self-tuned rate. A floor you set always holds; the "
+                                             "default 2e-5 drops to a fifth of the learning rate when it is not "
+                                             "below it. Only Late taper can end lower, when Taper to says so.")
                                 automagic_start_lr = ui.number("Start lr", value=d.learning_rate, format="%.2e",
                                                                step=1e-5).classes("w-32") \
                                     .tooltip("Step 1 starts here; same value as Learning rate above.")
@@ -23998,6 +24002,18 @@ def build_page(local: bool = True):
                                     .tooltip("Each time the self-tuned rate reaches Max lr it drops back to Reset to "
                                              "(or the start lr) and the run goes on; not measured yet.")
                                 w["automagic_lr_reset_to"].bind_visibility_from(w["automagic_lr_reset"], "value")
+                                w["automagic_taper"] = ui.number("Late taper", value=d.automagic_taper, min=0, max=1,
+                                                                 step=0.05, format="%.2f").classes("w-32") \
+                                    .tooltip("The last share of the run over which the rate falls smoothly to Taper "
+                                             "to, so the weights settle: 0.25 = the last quarter of the steps. 0 = "
+                                             "off (the default). It takes learning away from the last steps, so give "
+                                             "the run enough of them. Not measured on a real model yet: race it.")
+                                w["automagic_taper_to"] = ui.number("Taper to", value=d.automagic_taper_to,
+                                                                    format="%.1e", min=0).classes("w-32") \
+                                    .tooltip("The rate the late taper ends on; 0 = Min lr. A rate below Min lr is "
+                                             "allowed: Min lr then comes down with the taper. Must be below Max lr.")
+                                w["automagic_taper_to"].bind_visibility_from(w["automagic_taper"], "value",
+                                                                             lambda x: bool(x))
                             with fields():
                                 w["automagic_polarity_history"] = ui.number("Polarity history",
                                                                             value=d.automagic_polarity_history,

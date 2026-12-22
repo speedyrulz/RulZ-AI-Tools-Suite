@@ -68,9 +68,9 @@ def test_load_of_the_repos_example_appends_nothing(run):
     # step_up_holdout; 409 before 4.149.0's own unit for each interval (six new, the example names two, every_unit gone);
     # 416 before 4.159.0 removed Automagic 4's four settings; 413 before 4.158.0's ffn_chunk_rows,
     # audio_preservation_weight and audio_preservation_every; 412 before 4.168.0's keel_history and
-    # automagic_depth_rates
-    assert ". 414 newer options use their defaults: preset, experiment," in s["status"]
-    assert s["status"].endswith(" and 402 more")
+    # automagic_depth_rates; 414 before 4.169.0's automagic_taper and automagic_taper_to
+    assert ". 416 newer options use their defaults: preset, experiment," in s["status"]
+    assert s["status"].endswith(" and 404 more")
 
 
 def test_load_of_a_file_that_cannot_be_written_says_so(run):

@@ -12,6 +12,8 @@ settings:
 - automagic_max_lr
 - automagic_lr_reset
 - automagic_lr_reset_to
+- automagic_taper
+- automagic_taper_to
 - automagic_clip_threshold
 replaces:
 - Optimizers
@@ -24,7 +26,7 @@ summary: Automagic 3 and Automagic 5 tune the learning rate themselves. This pag
 
 ## What does not apply
 
-The learning-rate schedule, warm-up, LoRA+ and the per-image rate do not apply to the Automagic family.
+The learning-rate schedule, warm-up, LoRA+ and the per-image rate do not apply to the Automagic family. To lower the rate at the end of the run, use **Late taper** below.
 
 ## Automagic 5
 
@@ -53,6 +55,16 @@ Automagic 3's rate follows an extremes-only vote on each weight's recent update 
 **Min lr** (`automagic_min_lr`, default 2e-5) and **Max lr** (`automagic_max_lr`, default 1e-3) are the floor and ceiling of the self-tuned rate. The default floor, when it is not below the learning rate, drops to a fifth of the learning rate; a floor you set yourself always holds (the rate then starts on it). Before 3.24.0 the floor was 1e-8; the community saw the rate sink to 1e-5 and below and learning stop.
 
 **Reset lr at Max lr** (`automagic_lr_reset`, off) and **Reset to** (`automagic_lr_reset_to`, 0 = the start rate): each time the rate reaches Max lr it drops back and the run goes on (with Automagic 5, each pool on its own). Not measured yet.
+
+**Late taper** (`automagic_taper`, 0 = off, the default) and **Taper to** (`automagic_taper_to`, 0 = Min lr): over the last share of the run (0.25 = the last quarter of the steps) the rate falls smoothly from where it is to **Taper to**, so the weights settle. The optimizer can still go lower than the curve, not above it.
+
+- **When it helps**: mostly with a high Min lr. With a floor of 1e-4 the rate cannot settle under 1e-4 by itself.
+- **Below Min lr**: put a lower rate in **Taper to**, such as 1e-5. Min lr then comes down with the taper, and only there.
+- **Give the run enough steps.** The taper takes learning away from the last ones. In a small synthetic test it ended level or about 1% better once learning had levelled off, and clearly behind while the run was still improving fast. It has not been tried on a real model.
+- **Resume**: a run stopped inside the taper goes on from its rate. A finished run made longer adapts again until the new last share.
+- A run that stops early never reaches the end of the taper.
+
+It works with Keel too. To race it, turn **Drop the lowest after each round** off, so every configuration trains to its last step: one dropped before the taper begins is judged without it.
 
 **Clip threshold** (`automagic_clip_threshold`, default 1.0, Automagic 3 only): how large an update may be before it is trimmed (the update trust region).
 

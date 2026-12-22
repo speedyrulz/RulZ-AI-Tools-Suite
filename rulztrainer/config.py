@@ -1599,6 +1599,10 @@ class TrainConfig:
     #                                   learning_rate) each time a group reaches automagic_max_lr (a saw-tooth)
     automagic_lr_reset_to: float = 0.0  # automagic3/5 and keel: rate to reset to when automagic_lr_reset is on;
     #                                     0 = learning_rate (any non-negative value below automagic_max_lr is allowed)
+    automagic_taper: float = 0.0  # automagic3/5 and keel: the last share of the steps (0 = off .. 1) over which the
+    #                               adapted lr falls along a cosine to automagic_taper_to (lrtaper.py)
+    automagic_taper_to: float = 0.0  # where it ends; 0 = automagic_min_lr. Below automagic_min_lr the floor comes down
+    #                                  with it for the taper
     automagic_polarity_history: int = 8  # automagic3 and keel3: sign-history window (2-64)
     automagic_clip_threshold: float = 1.0  # automagic3 and keel3: update trust region
     automagic_groups: str = "single"  # automagic3/5 and keel: single (one adaptive lr) | by_type (text / attention / feed-forward
@@ -3017,6 +3021,13 @@ class TrainConfig:
             reset_lr = self.automagic_lr_reset_to if self.automagic_lr_reset_to > 0 else self.learning_rate
             if reset_lr >= self.automagic_max_lr:
                 raise ValueError("automagic_lr_reset_to must be below automagic_max_lr")
+        if not 0 <= self.automagic_taper <= 1:
+            raise ValueError("automagic_taper is a share of the steps, 0 (off) to 1")
+        if self.automagic_taper > 0 and effective_optimizer(self)[0] in AUTOMAGIC:
+            if self.automagic_taper_to < 0:
+                raise ValueError("automagic_taper_to must be 0 (Min lr) or above")
+            if self.automagic_taper_to >= self.automagic_max_lr:
+                raise ValueError("automagic_taper_to must be below automagic_max_lr")
         if not 2 <= self.automagic_polarity_history <= 64:
             raise ValueError("automagic_polarity_history must be between 2 and 64")
         if self.automagic_clip_threshold <= 0:
