@@ -5,7 +5,7 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.54.0**, which adds [RulZ File Manager](File-Manager) in a new **Files** category. 1.53.1 fixed the **Maintenance** check. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
+**Latest version: 1.54.0**, which adds [RulZ File Manager](File-Manager) in a new **Files** category. 1.53.2 brought fixes from a check of the whole launcher. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
 put them back on this PC or another one.
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 
@@ -146,7 +146,7 @@ Click an app's name for its guide. The sidebar on the right lists every page of 
 | [RulZ Simple Video Clip Extractor](Clip-Extractor) | Video | Cuts frame-accurate clips, losslessly or with NVENC, and repairs lens distortion |
 | [RulZ LLM Suite](LLM-Suite) | LLM | Runs local language models with llama.cpp: chat, tools, writing, reverse engineering, an API server and models on rented GPUs |
 | [RulZ Coding Agent](Coding-Agent) | LLM | Describe an app in plain English and a local model builds it |
-| [RulZ ComfyUI Launcher](ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL |
+| [RulZ ComfyUI Launcher](ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers in WSL or on Windows |
 | [RulZ Model Merger](Model-Merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids |
 | [RulZ Workflow to Bucket Helper](Workflow-to-Bucket) | ComfyUI | Turns a ComfyUI workflow into a Hugging Face bucket with its models, custom nodes and install script, for a cloud GPU pod |
 | [RulZ Render](RulZ-Render) | ComfyUI | Renders pictures and video clips with your own models and LoRAs, without building workflows |

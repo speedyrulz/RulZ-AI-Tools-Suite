@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react'
 import type { RunId, RunView } from '@shared/flow/window'
 import { useData, useItems, useRun, type SetDraft } from '../data'
 import { go } from '../nav'
-import { bestOf, bestScores, howItWent, saveLabel, savesCompared, scoreText, strengthLabel, testCells, testGrid, testSaves, triesCount } from '../model'
+import { bestOf, bestScores, howItWent, saveLabel, savesCompared, scoreText, strengthLabel, testCells, testGrid, testSaves, triesCount, unscoredNote } from '../model'
 import { Badge, PageHead, PanelCard, Seg, StatusLine, Stats } from '../ui/parts'
 import * as I from '../ui/icons'
 import { Loading } from './Loading'
@@ -37,7 +37,6 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
   const compared = savesCompared(cells)
   const scored = best !== null && compared.length > 0
   const sc = best ? bestScores(cells, best) : null
-  const note = [...view.log].find((l) => l.step === 'test' && l.level !== 'error')?.text
   const facts = howItWent(view, saves.length)
   const open = (what: Promise<string | null>): void => void what.then((no) => no && fail(no))
   const again = async (): Promise<void> => {
@@ -71,7 +70,7 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
             ) : (
               <>
                 <h2>The test pictures are ready</h2>
-                <p>{note ?? 'No reference photos were given, so the pictures are not scored and there is no best save.'}</p>
+                <p>{unscoredNote(view.workflow)}</p>
               </>
             )}
           </div>
@@ -83,7 +82,6 @@ function Finished({ view, items, onDraft }: { view: RunView; items: import('@sha
             ]} />
           )}
         </div>
-        {!scored && note && best === null && cells.length > 0 && <StatusLine tone="wait">{note}</StatusLine>}
       </PanelCard>
 
       {cells.length > 0 && (

@@ -45,6 +45,7 @@ export function Approve({ answers, facts, onClose }: { answers: Answers; facts: 
         setError(no)
         return
       }
+      onClose()
       go({ page: 'run', id })
     } catch {
       setError('The launcher did not answer. Try again.')
@@ -62,7 +63,7 @@ export function Approve({ answers, facts, onClose }: { answers: Answers; facts: 
       foot={
         <>
           {made ? (
-            <button type="button" className="rz-btn rz-btn--ghost" onClick={() => go({ page: 'run', id: made })}>Open the run</button>
+            <button type="button" className="rz-btn rz-btn--ghost" onClick={() => { onClose(); go({ page: 'run', id: made }) }}>Open the run</button>
           ) : (
             <button type="button" className="rz-btn rz-btn--ghost" onClick={onClose}>Cancel</button>
           )}

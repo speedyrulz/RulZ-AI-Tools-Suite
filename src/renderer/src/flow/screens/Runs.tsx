@@ -4,7 +4,7 @@ import { groupOf, type RunGroup } from '@shared/flow/view'
 import type { RunRow } from '@shared/flow/window'
 import { useData } from '../data'
 import { hrefOf } from '../route'
-import { runBadge, runProgressText, startedText, type Badge as BadgeModel } from '../model'
+import { rowBadge, runProgressText, startedText } from '../model'
 import { Badge, Chip, PageHead, Ring, StatusLine, whole } from '../ui/parts'
 import { badgeIcon } from '../badges'
 import * as I from '../ui/icons'
@@ -14,8 +14,6 @@ const GROUPS: { id: RunGroup; title: string }[] = [
   { id: 'waiting', title: 'Waiting for you' },
   { id: 'finished', title: 'Finished' }
 ]
-
-export const rowBadge = (r: RunRow): BadgeModel => runBadge(r.shown, r.startedAt === null && r.shown === 'interrupted', false)
 
 function Row({ r, now }: { r: RunRow; now: number }): React.JSX.Element {
   const b = rowBadge(r)

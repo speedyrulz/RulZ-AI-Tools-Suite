@@ -138,6 +138,9 @@ export function runBadge(shown: Shown, start: boolean, unsure: boolean): Badge {
   }
 }
 
+/** The badge of a run in a list: one that never started is `stopped` (or `interrupted`) with no start time. */
+export const rowBadge = (r: RunRow): Badge => runBadge(r.shown, r.startedAt === null && (r.shown === 'interrupted' || r.shown === 'stopped'), false)
+
 /** The badge of one step. */
 export function stepBadge(st: StepStateV): Badge {
   if (st.unsure) return { tone: 'warn', label: 'Not stopped for certain', icon: 'warn' }
@@ -300,10 +303,19 @@ export function searchEntries(runs: RunRow[], query: string): SearchEntry[] {
   const all: SearchEntry[] = [
     { key: 'place-workflows', title: 'Workflows', sub: 'Set up a new workflow', to: { page: 'setup' } },
     { key: 'place-runs', title: 'Runs', sub: 'Every workflow you started', to: { page: 'runs' } },
-    ...runs.map((r): SearchEntry => ({ key: `run-${r.id}`, title: r.name, sub: `Run · ${runBadge(r.shown, false, false).label}`, to: { page: 'run', id: r.id } }))
+    ...runs.map((r): SearchEntry => ({ key: `run-${r.id}`, title: r.name, sub: `Run · ${rowBadge(r).label}`, to: { page: 'run', id: r.id } }))
   ]
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   return all.filter((e) => words.every((w) => `${e.title} ${e.sub}`.toLowerCase().includes(w)))
+}
+
+/** Why a finished run has no scores. (Not taken from its log: the last lines there are the runner's own.) */
+export function unscoredNote(w: Workflow): string {
+  const test = w.steps.find((s) => s.id === 'test')
+  const refs = test?.type === 'job' ? test.settings.references : null
+  return Array.isArray(refs) && refs.length > 0
+    ? 'The pictures were not scored, so there is no best save. The run’s page may say why.'
+    : 'No reference photos were given, so the pictures are not scored and there is no best save.'
 }
 
 // ---------- reviews ----------

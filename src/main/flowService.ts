@@ -163,7 +163,7 @@ export class FlowService {
       const out = outOf(folder, s, step.id)
       results[step.id] = out && (await insideReal(out, folder)) ? stepResult(await this.results.get(out)) : null
       const gpu = step.where.gpu
-      if (typeof gpu === 'string') gpus[step.id] = cards?.find((c) => c.uuid.toLowerCase() === gpu.toLowerCase()) ?? null
+      if (typeof gpu === 'string') gpus[gpu] = cards?.find((c) => c.uuid.toLowerCase() === gpu.toLowerCase()) ?? null
     }
     return {
       ok: {

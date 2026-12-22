@@ -380,6 +380,14 @@ async function dropStagedIfCancelled(signal: AbortSignal, staged: string): Promi
   throwIfCancelled(signal)
 }
 
+/**
+ * Deletes a download that was used. An antivirus scan may hold it for a moment: that must not fail an install whose files
+ * are in place (a failed first install is deleted). What stays is deleted when the job ends, or by cleanDownloads.
+ */
+async function dropFile(file: string): Promise<void> {
+  await rm(file, { force: true }).catch(() => undefined)
+}
+
 /** Runs an NSIS setup or uninstaller silently, retrying the occasional startup crash. */
 async function runSetupProgram(run: string[], ctx: JobContext): Promise<number> {
   let code = 0
@@ -1444,6 +1452,10 @@ export class AppManager {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher.`)
       await this.assertNoWorkflow(appId)
+      // The setup steps run in the folder: without it they fail with "spawn cmd.exe ENOENT".
+      if (!existsSync(info.dir)) {
+        throw new Error(`${app.name}'s folder ${info.dir} is missing. If it is on another drive, connect that drive. If it is gone, uninstall ${app.name} here and install it again.`)
+      }
       await this.assertNotRunning(app, info, 'repair')
       this.unchanged(app, info)
       this.startJob(appId, 'repair', async (ctx) => {
@@ -1540,7 +1552,7 @@ export class AppManager {
       ctx.set({ phase: 'installing', label: 'Installing…', progress: null })
       await mkdir(dirname(dir), { recursive: true })
       await swapInto(staged, dir)
-      await rm(zip, { force: true })
+      await dropFile(zip)
       launchPath = join(dir, rel)
       method = 'zip'
     } else if (spec.kind === 'installer') {
@@ -1559,8 +1571,13 @@ export class AppManager {
       await waitUntil(() => existsSync(launchPath), 30_000, ctx.signal)
       if (!existsSync(launchPath)) throw new Error(`Setup finished, but ${launchPath} wasn't created.`)
       // The setup program makes its own shortcuts; the launcher's options decide which ones exist.
-      for (const name of setupShortcutNames(spec)) for (const lnk of foreignShortcutPaths(name)) await removeShortcut(lnk)
-      await rm(setup, { force: true })
+      for (const name of setupShortcutNames(spec)) {
+        for (const lnk of foreignShortcutPaths(name)) {
+          // The app is installed by now: a shortcut another program holds open isn't worth undoing that for.
+          await removeShortcut(lnk).catch((e) => ctx.log(`Warning: couldn't remove ${lnk}: ${errorText(e)}`))
+        }
+      }
+      await dropFile(setup)
       method = 'installer'
     } else {
       const fetched = picked ? await this.fetchSourceVersion(ctx, app, dir, prev, picked) : await this.fetchSource(ctx, app, dir, prev)
@@ -1646,6 +1663,15 @@ export class AppManager {
     if (opts.launchAfter) await this.launch(app.id, true).catch((e) => ctx.log(`Couldn't start it: ${errorText(e)}`))
   }
 
+  /**
+   * The install's files are the ones its .git folder says. Not after an update from the source archive (git was missing, or
+   * did not answer in time): that wrote newer files over the clone, which git takes for local changes and refuses to
+   * update. Such an install stays with archives.
+   */
+  private followsGit(info: InstalledInfo): boolean {
+    return info.method !== 'archive' && existsSync(join(info.dir, '.git'))
+  }
+
   /** Gets the repository: git clone/pull when git is available, otherwise the source archive. */
   private async fetchSource(
     ctx: JobContext,
@@ -1655,9 +1681,7 @@ export class AppManager {
   ): Promise<{ version: string; method: 'git' | 'archive' }> {
     if (!app.repo) throw new Error("This app isn't published on GitHub yet.")
     const hasGit = !!(await capture('git', ['--version']))
-    const gitDir = existsSync(join(dir, '.git'))
-
-    if (hasGit && (prev ? gitDir : true)) {
+    if (hasGit && (prev ? this.followsGit(prev) : true)) {
       const url = `https://github.com/${app.repo}.git`
       if (prev) {
         ctx.set({ phase: 'downloading', label: 'Pulling the latest changes…', progress: null })
@@ -1734,7 +1758,7 @@ export class AppManager {
     } finally {
       await rm(old, { recursive: true, force: true }).catch(() => undefined)
     }
-    await rm(zip, { force: true })
+    await dropFile(zip)
   }
 
   /** The commands of a git install, run in its folder with their output in the job's log. */
@@ -1744,7 +1768,8 @@ export class AppManager {
         ctx.log(`> ${step.join(' ')}`)
         return runCommand(step, { cwd: dir, signal: ctx.signal, onLine: ctx.log })
       },
-      capture: (args) => capture('git', ['-C', dir, ...args], 30_000),
+      // Only stdout: a warning on stderr (a config file git can't read) must not pass for "local changes".
+      capture: (args) => capture('git', ['-C', dir, ...args], 30_000, undefined, true),
       log: ctx.log
     }
   }
@@ -1762,7 +1787,7 @@ export class AppManager {
     picked: PickedVersion
   ): Promise<{ version: string; method: 'git' | 'archive' }> {
     if (!app.repo || !picked.srcTag || !picked.srcSha || !prev) throw new Error(`${picked.version} can't be installed: it has no source tag.`)
-    if ((await capture('git', ['--version'])) && existsSync(join(dir, '.git'))) {
+    if ((await capture('git', ['--version'])) && this.followsGit(prev)) {
       ctx.set({ phase: 'downloading', label: `Installing ${picked.version}…`, progress: null })
       await gitRollback(this.gitTools(ctx, dir), dir, `https://github.com/${app.repo}.git`, picked.srcTag, app.branch)
       const sha = await capture('git', ['-C', dir, 'rev-parse', 'HEAD'])
@@ -1784,7 +1809,7 @@ export class AppManager {
     }
     const zip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, picked.srcTag), `${app.id}-${picked.srcTag}.zip`, null, `Downloading ${picked.version}`)
     await this.unpackSource(ctx, dir, zip, prev, installedZip)
-    await rm(installedZip, { force: true })
+    await dropFile(installedZip)
     return { version: picked.srcSha, method: 'archive' }
   }
 
@@ -1810,7 +1835,7 @@ export class AppManager {
       // Extracting goes straight into the app's folder, so a Cancel that came before it must stop it from starting.
       throwIfCancelled(ctx.signal)
       await extractZip(zip, join(dir, c.dest), (f) => ctx.set({ progress: f }))
-      await rm(zip, { force: true })
+      await dropFile(zip)
     }
   }
 
