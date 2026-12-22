@@ -47,7 +47,8 @@ LICENSES = {  # the choices offered (HF licence ids); "" = not chosen
     "cc-by-nc-4.0": "CC BY-NC 4.0", "flux-1-dev-non-commercial-license": "FLUX.1 [dev] Non-Commercial License"}
 # base model names Civitai's form offers, where the mapping is certain (anything else is sent as "Other")
 CIVITAI_BASES = {"sdxl": "SDXL 1.0", "flux2_klein": "Flux.2 Klein 9B", "flux2_klein4b": "Flux.2 Klein 4B"}
-_VIDEO_ARCHS = ("wan22", "ltx")
+_VIDEO_ARCHS = ("wan22", "ltx")  # by prefix
+_VIDEO_NAMES = ("minimax_h3", "pan2")  # whole names: minimax_h3_image makes images
 _PLAIN = {"output", "outputs", "jobs", "job", "runs", "run", "train", "training", "trainer", "data", "models", "model",
           "loras", "lora", "users", "user", "home", "desktop", "documents", "downloads", "coding", "ai", "temp", "tmp",
           "projects", "apps", "app", "work", "workspace", "src", "code", "rulztrainer", "rulz", "repos", "git",
@@ -288,7 +289,8 @@ def _arch_info(header: dict, cfg: dict) -> dict:
 
 
 def _is_video(arch: dict) -> bool:
-    return any(str(arch.get("name") or "").startswith(p) for p in _VIDEO_ARCHS)
+    name = str(arch.get("name") or "")
+    return name in _VIDEO_NAMES or any(name.startswith(p) for p in _VIDEO_ARCHS)
 
 
 def _slug(text: str, fallback: str = "lora") -> str:
