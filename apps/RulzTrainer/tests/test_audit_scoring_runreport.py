@@ -51,3 +51,9 @@ def test_a_step_probed_again_after_a_resume_shows_the_later_scores(tmp_path):
     run = R.load(job)
     assert R.record_at(run, 40)["face_norm"] == 77.0
     assert R.person_record(run, 40, "ann")["face_norm"] == 66.0
+
+
+def test_the_render_scores_are_the_face_that_judges():
+    rec = {"gold_norm_seeds": [90.0, 10.0], "face_norm_seeds": [20.0, 60.0]}
+    assert R.seed_scores(rec, "face") == [20.0, 60.0]  # AdaFace / FaceNet only logged (face_gold_select off)
+    assert R.seed_scores({**rec, "gold_select": True}, "face") == [90.0, 10.0]

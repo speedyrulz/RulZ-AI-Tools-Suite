@@ -404,7 +404,8 @@ def record_at(run: Run, step: int, racer: str = "") -> dict:
 
 def seed_scores(rec: dict, kind: str) -> list:
     if kind == "face":
-        return list(rec.get("gold_norm_seeds") or rec.get("face_norm_seeds") or rec.get("face_seeds") or [])
+        gold = rec.get("gold_norm_seeds") if rec.get("gold_select") else None  # (only logged otherwise)
+        return list(gold or rec.get("face_norm_seeds") or rec.get("face_seeds") or [])
     if kind == "body":
         return list(rec.get("body_norm_seeds") or rec.get("body_seeds") or [])
     return []
