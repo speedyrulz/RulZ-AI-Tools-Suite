@@ -806,7 +806,10 @@ their tests no longer exist. A rental on this PC uses Windows' own OpenSSH, the 
   measuring, verifying and a model-file sweep once each on an RTX 5060 Ti with the same model.
 - Measuring on a rented vast.ai GPU ran against the real vast.ai service twice before 0.27.0, under WSL, with one model
   (Qwen-Image 2.1 Turbo on an RTX 5090).
-- Renting on Windows (0.30.0) has not been tried with a real rented machine yet.
+- Renting on Windows (0.30.0) was tried twice against the real vast.ai service with one model (FLUX.2 Klein 4B). On an
+  RTX 5070 Ti the whole measurement finished: 80 of 80 layers, with int8 and nvfp4 speed numbers, in about 6 minutes
+  for $0.02 plus traffic. On a very slow RTX 5060 Ti machine, **Cancel** during an upload destroyed it in 14 seconds.
+  Not tried with a real machine: uploading a large model, Verify, and Windows sleep, shutdown or sign-out during a rental.
 - Rentals on Windows (0.30.0) were tested with a fake vast.ai that costs nothing, with the real processes (the process
   host, the launcher, the engine and its backup): 34 cases of cancelling, crashing and failing answers, each checking
   that every machine the fake vast.ai rented out was destroyed, by whom and how fast. A fake is not vast.ai: how the
