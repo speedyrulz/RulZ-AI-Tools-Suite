@@ -2960,8 +2960,6 @@ class TrainConfig:
         self.validate_audio_preservation()
         if self.timestep_sampling == "logsnr" and self.logsnr_std <= 0:
             raise ValueError("logsnr_std must be above 0")
-        if self.timestep_shift <= 0:
-            raise ValueError("timestep_shift must be above 0 (1 = no shift); 0 trains every step at the lowest noise level")
         if self.timestep_sampling in ("content", "style") and self.content_power <= 0:
             raise ValueError("content_power must be above 0; 0 trains every step at one noise level")
         if self.timestep_buckets < 0 or self.timestep_buckets == 1:
