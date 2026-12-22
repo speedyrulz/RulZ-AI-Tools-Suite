@@ -25,7 +25,7 @@ On the **Photos** page, select photos (tick their circles, or Shift-click a rang
 - **Moves into a library folder** (or any folder inside one) keep the photo's names, faces and AI tags. A move done in Explorer between two library folders loses them, so use **Copy to folder...** for that.
 - **Moves to a folder outside your library** take the photo out of RulZ (the file itself is moved, not deleted).
 - **Moves to another drive** copy first and remove the original only once the copy reads back identical, byte for byte. If the original can't be removed (another program has it open), both files are kept and RulZ tells you.
-- A running scan pauses while photos are copied and carries on afterwards. **Pause** (on this page, while it runs) stops a copy after the photo it is working on; nothing is left half-copied.
+- A running scan pauses while photos are copied and carries on afterwards. Closing RulZ stops a copy after the photo it is working on; nothing is left half-copied.
 - Photos that were skipped (a missing file, a move into the folder it is already in, a move into a library folder of a photo that changed since the last scan, an error) are listed with the reason when it finishes.
 
 ## Move photos to the Recycle Bin
@@ -57,12 +57,12 @@ Each scan notices:
 | Edited photo (including a rating or tags another program writes into the file) | Finds its faces again. Your corrections move over to the same faces found in the same places: names, "not this person", "not a face" and profile photos. Faces you tagged by hand stay unless the picture was rotated, mirrored or cropped. |
 | Only the file date changed (a backup or copy tool, a clock change on a memory card) | Nothing: the picture is the same, so its faces and tags stay as they are. (BMP and TIFF files are analyzed again to be safe, keeping your corrections as for an edited photo.) |
 | Deleted photo | Removes it from the library |
-| Moved or renamed photo (inside the same library folder) | Recognizes it as the same photo and **keeps its face tags**, duplicate copies included. A photo moved in Explorer to a different library folder counts as deleted and new; one moved with **Copy to folder...** keeps its tags. |
+| Moved or renamed photo (inside the same library folder) | Recognizes it as the same photo and **keeps its face tags**, duplicate copies included, also when photos swap names or are renumbered. A photo moved in Explorer to a different library folder counts as deleted and new; one moved with **Copy to folder...** keeps its tags. |
 | Folder missing (drive unplugged) | Leaves everything as it is until the folder is back |
 | Folder or file that can't be read right now (access denied, network drop) | Keeps its photos and tags, and looks again on the next scan |
 | Photo that can't be opened while it is analyzed (the drive or share went away mid-scan) | Stays waiting and is tried again on the next scan; the scan's closing message says how many are waiting |
 
-Scanning runs in the background and you can **Pause** it (the button shows while a scan runs). A paused or interrupted scan continues where it left off next time.
+Scanning runs in the background and you can **Pause** it (the button shows while a scan runs). A paused or interrupted scan continues where it left off next time. An export or copy you already confirmed still runs.
 
 </details>
 
@@ -80,7 +80,7 @@ This slider sets how similar two faces must be to count as the same person. It g
 - Different people end up in one group: move towards **Stricter**.
 - One person is split into many groups: move towards **Looser**.
 
-The new setting is saved straight away and used whenever faces are grouped from then on, for example during the next scan. Click **Apply and regroup** to rebuild the **unnamed** groups with it now (it is greyed out while a scan runs). Named people and all of your manual corrections are kept. **Reset to default** puts the slider back to 0.40.
+The new setting is saved straight away and used whenever faces are grouped from then on, for example during the next scan. Click **Apply and regroup** to rebuild the **unnamed** groups with it now (it is greyed out while a scan runs). Named people, hidden groups and all of your manual corrections are kept. **Reset to default** puts the slider back to 0.40.
 
 ## Where your data lives
 `%LOCALAPPDATA%\RulZ Image Organizer` holds the library database (`library.db`), thumbnails, face crops, your preferences (`settings.ini`) and, if you use AI tagging, `ai_settings.json` and `ai.log` (see [[AI tagging and search|Image-Organizer-AI-Tagging-and-Search]]). The **About** box at the bottom of the Library page shows the app's version and this folder, with an **Open** button for it. To start completely fresh, close the app and delete that folder. Your photos are not affected.

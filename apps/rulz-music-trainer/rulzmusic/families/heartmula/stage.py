@@ -32,7 +32,8 @@ from torch import nn
 
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import custom_caption, load_audio_stereo, resolve_device, torch_dtype
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, load_audio_stereo, mono_entry_current, resolve_device,
+                               torch_dtype)
 
 log = logging.getLogger("rulzmusic")
 
@@ -79,6 +80,10 @@ class HeartMuLaSettings:
             raise ValueError("alpha, max_seconds and cache_max_seconds must be above 0")
         if float(self.max_seconds) > 600:
             raise ValueError("max_seconds must be at most 600 (the backbone holds 8192 positions)")
+        # a crop needs that much of the song in the cache; a shorter cut would also pass for the song's end
+        # (a setting that is long enough stays as written: 240 and 240.0 give the cached songs different keys)
+        if isinstance(self.cache_max_seconds, str) or float(self.cache_max_seconds) < float(self.max_seconds):
+            self.cache_max_seconds = max(float(self.cache_max_seconds), float(self.max_seconds))
         if not 0 < float(self.decoder_frames) <= 1:
             raise ValueError("decoder_frames must be above 0 and at most 1")
         unknown = sorted(set(self.targets) - set(TARGETS))
@@ -297,6 +302,10 @@ class HeartMuLaStage(Stage):
         fp = self.fingerprints()
         return [CacheField("codes", True, fp["codes"]), CacheField("prompt_ids", False, fp["prompt"])]
 
+    def entry_current(self, entry: dict, item: dict) -> bool:
+        """Whether build_cache would still give this cached entry."""
+        return mono_entry_current(entry, item)
+
     def sample_caption(self, item: dict) -> str:
         return custom_caption(item.get("caption", ""), item.get("custom_tag", ""),
                               item.get("tag_position", self.settings.tag_position))
@@ -318,7 +327,7 @@ class HeartMuLaStage(Stage):
             raise ValueError(f"{item.get('audio_path', 'the song')} gave no HeartCodec frames")
         ids = prompt_ids(self.tokenizer(), self.sample_caption(item), item.get("lyrics") or "")
         return {"codes": codes.to(torch.int32), "prompt_ids": torch.tensor(ids, dtype=torch.int32),
-                "song_length": int(codes.shape[1])}
+                "song_length": int(codes.shape[1]), "audio_rule": AUDIO_RULE}
 
     # ---- the model
     def _build_model(self) -> nn.Module:
@@ -457,9 +466,9 @@ class HeartMuLaStage(Stage):
                 wave = wave[None]
             base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
             name, n = base, 2
-            while name in used:
+            while name.lower() in used:  # two prompts never share a file, also on Windows
                 name, n = f"{base}_{n}", n + 1
-            used.add(name)
+            used.add(name.lower())
             path = folder / f"{name}.wav"
             sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
             yield {"step": int(step), "name": name, "path": str(path),

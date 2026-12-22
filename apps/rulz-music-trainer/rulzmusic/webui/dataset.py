@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -102,6 +103,16 @@ def _write_text_atomic(path: Path, text: str) -> None:
     atomic_write(path, normalize_text(text).encode("utf-8") + (b"\n" if normalize_text(text) else b""))
 
 
+def _song_inside(audio: str | Path, root: str | Path) -> tuple[Path, Path]:
+    """The song and its dataset folder as absolute paths; ValueError for a song outside the folder. A song that is a
+    symbolic link keeps its own place: its texts go next to the link, where the trainer reads them."""
+    song, folder = Path(os.path.abspath(audio)), Path(os.path.abspath(root))
+    if not song.is_relative_to(folder):  # the same folder written in two ways
+        song, folder = song.resolve(), folder.resolve()
+        song.relative_to(folder)
+    return song, folder
+
+
 def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str,
                   only: Iterable[str] | None = None) -> list[Path]:
     """Write the caption and lyrics files of one song, only the ones whose text changed, and only inside `root`.
@@ -111,9 +122,7 @@ def save_sidecars(audio: str | Path, root: str | Path, caption: str, lyrics: str
 
     Limit of the trainer's reader: an empty caption file is ignored and the JSON sidecar's caption is used instead,
     so clearing a caption that also sits in `<name>.json` does not stick. An empty lyrics file does win."""
-    audio = Path(audio).resolve()
-    root = Path(root).resolve()
-    audio.relative_to(root)  # ValueError for a file outside the dataset folder
+    audio, root = _song_inside(audio, root)
     if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
         raise FileNotFoundError(str(audio))
     written = []
@@ -256,9 +265,7 @@ def save_meta(audio: str | Path, root: str | Path, bpm: Any, keyscale: str,
     """Write BPM and key into `<name>.json`, keeping every other key; only keys whose value changed are touched. An
     empty value removes the key. A JSON file that is not an object is refused. Returns the keys written. `only` names
     the keys to touch (`"bpm"`, `"keyscale"`): the page passes the ones the user edited."""
-    audio = Path(audio).resolve()
-    root = Path(root).resolve()
-    audio.relative_to(root)
+    audio, root = _song_inside(audio, root)
     if audio.suffix.lower() not in AUDIO_EXTS or not audio.is_file():
         raise FileNotFoundError(str(audio))
     wanted = {"bpm": parse_bpm(bpm), "keyscale": (keyscale or "").strip() or None}

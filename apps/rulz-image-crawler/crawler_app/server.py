@@ -40,7 +40,7 @@ from .urls import normalize_page_url
 from . import rulz_sendto
 from .dataset_export import register_export_routes, select_items
 from .signin import LOCAL_ONLY_MESSAGE as SIGNIN_LOCAL_ONLY
-from .signin import register_signin_routes
+from .signin import has_scheme, register_signin_routes
 
 log = logging.getLogger("crawler_app.server")
 
@@ -152,7 +152,7 @@ class RunIn(BaseModel):
     def _note_guessed_scheme(cls, data: Any) -> Any:
         if isinstance(data, dict):
             raw = data.get("url")
-            data = {**data, "scheme_guessed": isinstance(raw, str) and bool(raw.strip()) and "://" not in raw}
+            data = {**data, "scheme_guessed": isinstance(raw, str) and bool(raw.strip()) and not has_scheme(raw)}
         return data
 
     @field_validator("url")
@@ -161,7 +161,7 @@ class RunIn(BaseModel):
         if v is None or not v.strip():
             return None
         v = v.strip()
-        if "://" not in v:
+        if not has_scheme(v):
             v = "https://" + v
         url = normalize_page_url(v)
         if not url:
@@ -372,7 +372,7 @@ class HistoryIndex:
                 self._runs.popitem(last=False)
         return st
 
-    def summaries(self, limit: int = 300) -> list[dict[str, Any]]:
+    def summaries(self) -> list[dict[str, Any]]:
         """One summary per run folder (those with a matches.json), newest first."""
         items: list[dict[str, Any]] = []
         found: set[str] = set()
@@ -382,6 +382,9 @@ class HistoryIndex:
                 try:
                     stamp = _stamp(manifest)
                 except OSError:
+                    continue
+                if not _FOLDER_RE.fullmatch(folder.name):  # no history route would open it (a very long name, say)
+                    log.warning("history: skipping %r: rename the folder to open it here", folder.name)
                     continue
                 found.add(folder.name)
                 with self._lock:
@@ -407,7 +410,7 @@ class HistoryIndex:
             for gone in set(self._summaries) - found:
                 del self._summaries[gone]
         items.sort(key=lambda i: (i["started"] or "", i["id"]), reverse=True)
-        return items[:limit]
+        return items
 
 
 def _host_name(host_header: str) -> str:
@@ -470,8 +473,12 @@ def create_app(
             relaunch = launch_chromium
             b = await relaunch()
         app.state.manager = RunManager(settings, svc, b, relaunch=relaunch)
+
+        async def model_up() -> bool:
+            return (await app.state.manager.svc.health())["server"] == "up"
+
         runner = QueueRunner(
-            queue_store, start_queue_item, lambda: app.state.manager.runs, tick_s=settings.queue_tick_s
+            queue_store, start_queue_item, lambda: app.state.manager.runs, tick_s=settings.queue_tick_s, ready=model_up
         )
         app.state.queue_runner = runner
         runner.start_task()

@@ -456,6 +456,8 @@ function buildFileList(def: RemoteModelDef, deps: FileListDeps, configs: (LoadCo
   const files: RemoteFile[] = []
   const uniqueName = (raw: string, role: RemoteFile['role']): string => {
     let name = cleanName(raw)
+    // Nothing was left of the name before the part number: llama.cpp only loads split files that have one.
+    if (/^\d{5}-of-\d{5}\.gguf$/i.test(name)) name = `model-${name}`
     if (used.has(name)) name = cleanName(`${role}-${name}`)
     for (let n = 2; used.has(name); n++) name = cleanName(`${role}-${n}-${raw}`)
     if (!FILE_NAME_RE.test(name)) throw new Error(`Cannot name ${raw} on the instance.`)

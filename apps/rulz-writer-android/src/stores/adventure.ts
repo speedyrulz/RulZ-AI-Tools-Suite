@@ -1,6 +1,6 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
-import { applyChange, type Adventure, type AdventureChange, type AdventureEdit, type AdventureJob, type AdventureMeta, type AdventureSetup, type PlayRequest, type RetryRequest } from '@shared/adventure'
+import { applyChange, pathTo, type Adventure, type AdventureChange, type AdventureEdit, type AdventureJob, type AdventureMeta, type AdventureSetup, type PlayRequest, type RetryRequest } from '@shared/adventure'
 import { errorMessage } from '../lib/format'
 import { link } from '../lib/remote'
 import { useUi } from './ui'
@@ -27,6 +27,8 @@ interface AdventureStore {
   followedJobs: string[]
   otherNode: string | null
   starting: boolean
+  /** A typed action whose job ended without a passage: the play page puts it back in the box. */
+  failedAction: string | null
   load: () => Promise<void>
   open: (id: string) => Promise<boolean>
   close: () => void
@@ -45,6 +47,8 @@ export const useAdventure = create<AdventureStore>((set, get) => {
   let openBuffer: { id: string, events: ({ change: AdventureChange } | { job: AdventureJob })[] } | null = null
   let pendingPosition: string | null = null
   const reported = new Set<string>()
+  /** Results already followed, offered or on screen. Kept outside `jobs`, which a refresh fills again. */
+  const seenResults = new Set<string>()
   let jobVersion = 0
   const jobVersions = new Map<string, number>()
   const report = (e: unknown): void => { toast.error(adventureError(e)) }
@@ -61,7 +65,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
     finally { set({ starting: false }) }
   }
   return {
-    list: [], error: '', adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, starting: false,
+    list: [], error: '', adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, starting: false, failedAction: null,
     load: async () => {
       try { set({ list: await link.invoke('adventure:list'), error: '' }) }
       catch (e) { set({ error: adventureError(e) }) }
@@ -75,7 +79,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
         if (seq !== openSeq) return false
         openBuffer = null
         pendingPosition = null
-        set({ adventure, position: fixPosition(adventure, null), jobs: {}, ownJobs: [], followedJobs: [], otherNode: null })
+        set({ adventure, position: fixPosition(adventure, null), jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, failedAction: null })
         for (const job of jobs) get().job(job)
         for (const event of buffer.events) {
           if ('change' in event) get().change(event.change)
@@ -91,7 +95,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       openSeq++
       openBuffer = null
       pendingPosition = null
-      set({ adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null })
+      set({ adventure: null, position: null, jobs: {}, ownJobs: [], followedJobs: [], otherNode: null, failedAction: null })
     },
     refresh: async () => {
       const id = get().adventure?.id
@@ -156,16 +160,22 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       jobVersions.set(job.id, ++jobVersion)
       set({ jobs: { ...s.jobs, [job.id]: job } })
       if (job.resultNodeId && job.kind !== 'retryChoices') {
+        const result = `${job.id}:${job.resultNodeId}`
+        const seen = seenResults.has(result)
+        seenResults.add(result)
         if (s.ownJobs.includes(job.id) && !s.followedJobs.includes(job.id)) {
           pendingPosition = s.adventure.nodes[job.resultNodeId] ? null : job.resultNodeId
           set({ position: pendingPosition ? s.position : job.resultNodeId, otherNode: null, followedJobs: [...s.followedJobs, job.id] })
         }
-        else if (!s.ownJobs.includes(job.id) && job.resultNodeId !== s.position && s.jobs[job.id]?.resultNodeId !== job.resultNodeId) set({ otherNode: job.resultNodeId })
+        else if (!s.ownJobs.includes(job.id) && !seen && !pathTo(s.adventure, s.position).some((n) => n.id === job.resultNodeId)) set({ otherNode: job.resultNodeId })
       }
       if (s.ownJobs.includes(job.id) && !running(job) && !reported.has(job.id)) {
         reported.add(job.id)
         if (job.status === 'error') toast.error(job.error || 'The adventure job failed.')
         if (job.status === 'stopped') toast.info(job.resultNodeId ? 'Stopped. The passage was kept.' : 'Stopped.')
+        if (job.status !== 'done' && !job.resultNodeId && job.kind === 'play' && job.input?.kind === 'action') {
+          set({ failedAction: job.input.text })
+        }
         for (const warning of new Set(job.warnings)) toast.warning(warning)
         void link.invoke('adventure:dismiss', job.id).catch(() => undefined)
       }

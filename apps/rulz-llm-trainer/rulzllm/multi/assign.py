@@ -162,14 +162,16 @@ def split_layers(layer_bytes: list[float], budgets: list[float], *, plan: str = 
     if k < 1 or n < k:
         raise SplitError(f"{n} layers cannot go on {k} cards: every card needs at least one layer")
     assignment = plan_assignment(plan, n, k, devices) if plan.strip() else balanced_cut(layer_bytes, budgets)
-    over = check_budgets(layer_bytes, budgets, assignment)
+    over = check_budgets(layer_bytes, budgets, assignment, devices)
     if over:
         raise SplitError(over)
     return assignment
 
 
-def check_budgets(layer_bytes: list[float], budgets: list[float], assignment: list[int]) -> str:
-    """"" when every card's layers fit its budget, else a sentence with the numbers."""
+def check_budgets(layer_bytes: list[float], budgets: list[float], assignment: list[int],
+                  devices: list[int] | None = None) -> str:
+    """"" when every card's layers fit its budget, else a sentence with the numbers. A card is named by its nvidia-smi
+    index when `devices` is given ("GPU 1", as in the log and on the pages), else by its position ("card 0")."""
     k = len(budgets)
     used = [0.0] * k
     for b, p in zip(layer_bytes, assignment):
@@ -178,7 +180,7 @@ def check_budgets(layer_bytes: list[float], budgets: list[float], assignment: li
     if not bad:
         return ""
     total, avail = sum(layer_bytes), sum(max(float(b), 0.0) for b in budgets)
-    rows = "; ".join(f"card {p} needs {_gib(used[p])} for its layers {format_ranges(assignment, k)[p] or '-'} and has "
-                     f"{_gib(float(budgets[p]))}" for p in bad)
+    rows = "; ".join(f"{f'GPU {devices[p]}' if devices else f'card {p}'} needs {_gib(used[p])} for its layers "
+                     f"{format_ranges(assignment, k)[p] or '-'} and has {_gib(float(budgets[p]))}" for p in bad)
     return (f"the layers do not fit: {rows} (all {len(layer_bytes)} layers {_gib(total)}, the cards give "
             f"{_gib(avail)} together)")

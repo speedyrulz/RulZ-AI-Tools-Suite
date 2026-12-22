@@ -220,11 +220,11 @@ def _cluster_pass(db: Database, t_assign: float, candidates: str, known_where: s
 def regroup(db: Database, threshold: float | None = None) -> dict:
     """Undo automatic grouping for unnamed groups and run grouping again.
 
-    Named people and every user correction are kept.
+    Named people, hidden groups (hiding is a decision of the user's too) and every user correction are kept.
     """
     with db.transaction():
         db.x("UPDATE faces SET person_id=NULL, assigned_by=NULL WHERE assigned_by='auto' AND person_id IN "
-             "(SELECT id FROM people WHERE name IS NULL)")
+             "(SELECT id FROM people WHERE name IS NULL AND hidden=0)")
         db.cleanup_people()
     return cluster(db, threshold)
 

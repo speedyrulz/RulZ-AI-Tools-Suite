@@ -1,5 +1,5 @@
 // The Windows helpers in src/main/win: environment, paths, retry on lock, free space, folder walk, process facts.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -193,6 +193,17 @@ describe('process facts', () => {
     expect(await queryProcess(5, async () => ({ code: 1, stdout: '', stderr: 'boom' }))).toEqual({ status: 'unknown', error: 'boom' })
     expect(await queryProcess(5, async () => ({ code: null, stdout: '', stderr: '' }))).toMatchObject({ status: 'unknown' })
   })
+  it.runIf(isWin)('reads a command line with accents from the real PowerShell', async () => {
+    const folder = 'C:\\Users\\Jörg Müller é\\comfy'
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', folder], { windowsHide: true, stdio: 'ignore' })
+    try {
+      const q = await queryProcess(child.pid!)
+      expect(q.status).toBe('found')
+      if (q.status === 'found') expect(splitCommandLine(q.info.commandLine ?? '')).toContain(folder)
+    } finally {
+      child.kill()
+    }
+  }, 40_000)
   it('splits a command line the way Windows programs do', () => {
     expect(splitCommandLine('"C:\\Program Files\\py.exe" main.py --base-directory "C:\\b\\comfy" --port 8288')).toEqual([
       'C:\\Program Files\\py.exe',

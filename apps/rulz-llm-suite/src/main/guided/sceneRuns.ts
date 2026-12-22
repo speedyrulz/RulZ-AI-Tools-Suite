@@ -777,6 +777,12 @@ export class GuidedSceneRuns {
     if (!lastMeta || lastMeta.id !== submit.roundId) return { kind: 'stale' }
     const last = c.disk.rounds.find((r) => r.id === lastMeta.id)
     if (!last) return { kind: 'damaged', message: 'The last round could not be read.' }
+    // The round was open when Skip questions was pressed: it has no answers to send, so a new round is asked beside it.
+    if (fromPlan && !lastMeta.submitted && submit.answers.length === 0) {
+      await c.tx.writeIndex({ ...ix, step: 'questions' })
+      ready({ kind: 'questions', mode: 'more', replaceRoundId: null })
+      return { kind: 'ok', warnings: [] }
+    }
     if (submit.answers.length !== last.questions.length) return { kind: 'error', error: 'There must be one answer per question.' }
     const now = c.tx.now()
     if (fromPlan || submit.asNewRound) {

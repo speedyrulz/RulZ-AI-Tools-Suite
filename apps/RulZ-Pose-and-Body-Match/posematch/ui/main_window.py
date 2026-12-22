@@ -28,6 +28,7 @@ from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu, QWidget
 
+from posematch import gpu
 from posematch.library import LibraryError, LockHeldError, clear_analyses
 from posematch.library.rank import RankedEntry
 
@@ -36,7 +37,15 @@ from . import settings as settings_module
 from . import theme
 from .compare import CompareContext, CompareWindow
 from .controls import ControlsPanel
-from .dialogs import ConfirmDialog, MessageDialog, SettingsDialog, VramDialog, device_for, engine_cpu_only
+from .dialogs import (
+    CARD_ENGINES,
+    ConfirmDialog,
+    MessageDialog,
+    SettingsDialog,
+    VramDialog,
+    device_for,
+    engine_cpu_only,
+)
 from .engine_host import EngineHost
 from .errors import HostError
 from .input_panel import InputPanel
@@ -54,6 +63,9 @@ CLEAR_BUSY_NOTE = "An analysis is running, so nothing was cleared. Try again whe
 CLEARING_NOTE = "Clearing saved results ..."
 CLEARING_BUSY_NOTE = "Saved results are being cleared. Try again when that ends."
 COMPARE_CLEARED = "The input, the library or the engine changed. Open a result again to compare it."
+ANALYSING_INPUT = "Analysing the input image…"
+NO_PERSON = "No person found in the input image, so there is nothing to match."
+INPUT_FAILED = "The input image could not be analysed."
 FLIP_NOT_READY = "The flipped copy is still being made. Drag again in a moment."
 
 _BUSY = ("starting", "loading", "analysing")
@@ -88,6 +100,8 @@ class MainWindow(QMainWindow):
                 self.warnings.append(
                     f"--device {device!r} ignored: {self.engine} runs on the CPU only, so it uses 'cpu'")
             self.device = "cpu"
+        if not device:
+            self._leave_cpu()
         self.save_error: str | None = None
         self._card_lister = card_lister
         self._tokens = itertools.count(1)
@@ -105,6 +119,8 @@ class MainWindow(QMainWindow):
         except ValueError:  # an engine name this version does not know (a newer app's settings)
             self.warnings.append(f"unknown engine {self.engine!r}; using {Settings().engine!r}")
             self.engine = Settings().engine
+            if not device:
+                self._leave_cpu()
             self.host = EngineHost(self.data_dir, self.engine, self.device, self.idle_minutes,
                                    factory=runner_factory, parent=self)
 
@@ -115,6 +131,7 @@ class MainWindow(QMainWindow):
         self._refset = None
         self._refs_pending = False
         self._searching = False
+        self._input_failed = False  # the last search of the input ended in an error
         # The token each kind of reply must carry to be shown. The host only drops a reply that
         # a newer request of the same kind replaced; a change of context (new input, library or
         # engine) can leave the old reply the newest of its kind, so the window keeps its own.
@@ -180,18 +197,27 @@ class MainWindow(QMainWindow):
         self.ui.index_changed(*self._index_state)
         self.ui.header_changed()
 
+    def _leave_cpu(self) -> None:
+        """A saved "cpu" (an older version wrote it when RTMW3D-x was chosen) with an engine that
+        needs a card: use the automatic card, or every search would fail."""
+        if self.engine in CARD_ENGINES and self.device.lower() == "cpu":
+            self.device = gpu.AUTO_DEVICE
+
     def switch_look(self, new: bool, *, save: bool = True) -> None:
         """Switch between the old and the new look, live: the panels, the input, the library, the
         results, a running analysis and the loaded engine all stay. ``save`` remembers the choice."""
         if save:
             self.settings.ui = "new" if new else "old"
-            self._save_settings()
         if new == theme.NEW_LOOK and self.ui is not None and self.ui.new_look == new:
+            if save:
+                self._save_settings()
             return
         theme.set_look(new, self.settings.page_size)
         theme.apply(QApplication.instance(), self.mode)
         self._install_layout(new)
         self._restyle_all()
+        if save:
+            self._save_settings()  # last: a failed save is noted in the frame just built
 
     def set_page_size(self, percent: int) -> None:
         """The new look's page size (75% to 110% in 5% steps). Saved only when it is not 90%."""
@@ -450,6 +476,7 @@ class MainWindow(QMainWindow):
 
     def _reset_query(self) -> None:
         self._analysis, self._person = None, None
+        self._input_failed = False
         self.input_panel.clear_people()
 
     def _start_search(self, path: str) -> None:
@@ -461,7 +488,7 @@ class MainWindow(QMainWindow):
         self._reset_query()
         self._searching = True
         self.input_panel.set_status("Analysing…")
-        self.results.clear("Analysing the input image…")
+        self.results.clear(ANALYSING_INPUT)
         self.ui.header_changed()
         self.host.search(self._next("input"), self._input_path)
         self._request_references(message=False)
@@ -485,7 +512,7 @@ class MainWindow(QMainWindow):
             self._person = None
             self.input_panel.show_people([], None)
             self.input_panel.set_status("No person found in this image")
-            self.results.clear("No person found in the input image, so there is nothing to match.")
+            self.results.clear(NO_PERSON)
             return
         self._person = 0  # the most prominent
         self.input_panel.show_people(people, 0, (analysis.width, analysis.height))
@@ -503,7 +530,8 @@ class MainWindow(QMainWindow):
             self.input_panel.set_status(
                 "The engine was unloaded before the search finished. Choose the image again to search.")
             return
-        self.results.clear("The input image could not be analysed.")
+        self._input_failed = True
+        self.results.clear(INPUT_FAILED)
         self.input_panel.set_status(f"{error.title}. {error.message}", "error")
         if error.kind == "not_enough_vram":
             self._show_vram(error)
@@ -557,9 +585,19 @@ class MainWindow(QMainWindow):
         """The library was chosen, edited, removed or analysed: whatever was asked about the old
         one is dropped, the saved results are read again, then scored again."""
         self._invalidate()
-        self.results.clear()
+        self.results.clear(self._no_match_reason())
         self.ui.header_changed()
         self._request_score()
+
+    def _no_match_reason(self) -> str | None:
+        """What the empty results say when it is not the library that is missing."""
+        if self._searching:
+            return ANALYSING_INPUT
+        if self._analysis is not None and not self._analysis.people:
+            return NO_PERSON
+        if self._input_failed:
+            return INPUT_FAILED
+        return None
 
     def _on_library_selected(self, name: str) -> None:
         self.settings.last_library = name or None
@@ -569,6 +607,8 @@ class MainWindow(QMainWindow):
     # -- indexing -------------------------------------------------------------------------
     def _set_running(self, running: bool, library: str = "") -> None:
         self.library_panel.set_running(running)
+        if self.settings_dialog is not None:
+            self.settings_dialog.set_clear_enabled(not running)
         self._index_state = (running, 0, 0, library)
         self.ui.index_changed(*self._index_state)
 
@@ -598,6 +638,7 @@ class MainWindow(QMainWindow):
             return
         self._set_running(False)
         self.library_panel.show_error(error)
+        self._reload_and_rescore()  # images saved before the failure count, as after Stop
         if error.kind == "not_enough_vram":
             self._show_vram(error, retry_library=self.library_panel.current_library())
         elif error.kind in ("load_failed", "engine_error", "other"):
@@ -616,8 +657,10 @@ class MainWindow(QMainWindow):
         self._reset_query()
         self.results.clear()
         self._set_running(False)
-        self.library_panel.set_engine(self.host.engine_id, engine)
+        library_changed = self.library_panel.set_engine(self.host.engine_id, engine)
         self._update_badge()
+        if library_changed:
+            self._on_library_selected(self.library_panel.current_library() or "")
         if self._input_path:
             self._start_search(self._input_path)
 
@@ -731,6 +774,8 @@ class MainWindow(QMainWindow):
         s = self.settings
         for key in ("engine", "device", "idle_minutes", "theme"):
             if key in changed:
+                if key == "device" and engine_cpu_only(changed.get("engine", self.engine)):
+                    continue  # "cpu" comes with the engine; the chosen card stays remembered
                 setattr(s, key, changed[key])
         if "theme" in changed and changed["theme"] != self.mode:
             self.set_theme(changed["theme"], save=False)

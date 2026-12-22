@@ -528,6 +528,7 @@ class UndoMixin:
         return UndoResult("done", label, faces=faces)
 
     def _repair_covers(self, people: set[int]) -> None:
+        """Pick the profile photo of these people again where it is missing or no longer one of their faces."""
         for chunk in _chunks(sorted(people), 500):
             marks = ",".join("?" * len(chunk))
             self.x(f"UPDATE people SET cover_face_id=NULL WHERE id IN ({marks}) AND cover_face_id IS NOT NULL AND "

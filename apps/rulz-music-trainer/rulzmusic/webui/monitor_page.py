@@ -759,6 +759,12 @@ def build() -> None:
             held_out_line.set_visibility(False)
             files_box.clear()
             log_label.set_text("")
+            error_box.set_visibility(False)
+            error_label.set_text("")
+            step_label.set_text("")
+            bar.set_value(0)
+            for metric in metrics.values():
+                metric.set_text("-")
             chart.options["series"][0]["data"] = []
             chart.update()
             drift_chart.options.update(drift_chart_options([], look.palette))
@@ -1103,14 +1109,17 @@ def build() -> None:
             except Exception:  # noqa: BLE001 - the client may be gone
                 pass
 
-        def sync_runs() -> None:
+        def sync_runs(active: tuple[Path | None, bool]) -> None:
+            """The Earlier runs list; `active` is current_active_run()'s answer (that run is not interrupted)."""
             if not view["runs_busy"] and time.monotonic() - view["runs_at"] >= RUNS_SCAN_SECONDS:
                 view["runs_busy"] = True
                 background_tasks.create(scan_runs(st.output_root()), name="monitor-runs")
             runs = view["runs"]
             if runs is None:  # the first scan has not come back yet
                 return
-            key = tuple((r["name"], r["state"], r["step"], remote_tag(r.get("remote"))) for r in runs) + (str(view["dir"]),)
+            training = Path(active[0]) if active[0] is not None and active[1] else None
+            key = tuple((r["name"], r["state"], r["step"], remote_tag(r.get("remote"))) for r in runs) \
+                + (str(view["dir"]), str(training))
             if key == view["runs_key"]:
                 return
             view["runs_key"] = key
@@ -1121,7 +1130,8 @@ def build() -> None:
                 for r in runs:
                     rem = r.get("remote")
                     rem_live = rem is not None and is_remote_running(Path(r["path"]), rem, {"state": r["state"]})
-                    r_badge = r["state"] if (rem_live and r["state"] in ACTIVE_STATES) else (
+                    r_live = rem_live or (rem is None and Path(r["path"]) == training)
+                    r_badge = r["state"] if (r_live and r["state"] in ACTIVE_STATES) else (
                         "interrupted" if r["state"] in ACTIVE_STATES else r["state"] or "none"
                     )
                     with ui.row().classes("w-full items-center gap-3 no-wrap"):
@@ -1153,6 +1163,9 @@ def build() -> None:
                         notify_error(vastui.sentence(e))
                         return
                     notify_ok("Stop requested: the trainer saves a checkpoint and exports first.")
+                    return
+                if not is_current(job_dir):  # it ended while the dialog was open
+                    notify_error("The run has already ended: nothing was stopped.")
                     return
                 try:
                     request_stop(job_dir)
@@ -1251,16 +1264,16 @@ def build() -> None:
             rr_folder, rr_info = remote_race_for(job_dir, st.output_root())
             if rr_info is not None and rr_folder is not None and Path(job_dir) == rr_folder:
                 return stop_remote_race_view()  # a remote race is never a local race: no RaceJob action on it
+            remote = read_remote(job_dir)
+            if remote is not None and (st.monitor_job or remote_stoppable(remote)):  # never a local race's Stop
+                return _confirm_stop_run(job_dir) if remote_stoppable(remote) else None
             race_mgr = getattr(st, "race", None)
             _, race_info = current_race(job_dir)
             race_running = bool(race_mgr is not None and callable(getattr(race_mgr, "is_running", None))
                                 and race_mgr.is_running())
             if race_mgr is not None and (race_running or (race_info is not None and is_current(job_dir))):
                 return _confirm_stop_local_race(race_mgr, race_running)
-            if job_dir is None:
-                return None
-            remote = read_remote(job_dir)
-            if not (remote_stoppable(remote) if remote is not None else is_current(job_dir)):
+            if remote is not None or not is_current(job_dir):
                 return None
             return _confirm_stop_run(job_dir)
 
@@ -1331,7 +1344,7 @@ def build() -> None:
                 remote_label.set_visibility(True)
                 badge.set(remote_race_state(rr_info))
                 stop_btn.set_visibility(remote_race_stoppable(rr_info))
-                sync_runs()
+                sync_runs(snap["active"])
                 return
             has = job_dir is not None or race_info is not None
             empty.set_visibility(not has)
@@ -1376,7 +1389,7 @@ def build() -> None:
             else:
                 remote_label.set_visibility(False)
                 stop_btn.set_visibility(race_running and not st.monitor_job)
-            sync_runs()
+            sync_runs(snap["active"])
 
         async def run_samples(job_dir: Path, status: dict) -> None:
             try:

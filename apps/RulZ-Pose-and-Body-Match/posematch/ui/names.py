@@ -11,4 +11,6 @@ def engine_label(engine: str) -> str:
 def device_label(device: str) -> str:
     if device.lower() == "cpu":
         return "CPU"
+    if device.lower().startswith("gpu-"):  # a UUID, saved when two cards have the same name
+        return f"Card {device[:12]}"
     return "Automatic card" if device.lower() == "auto" else device

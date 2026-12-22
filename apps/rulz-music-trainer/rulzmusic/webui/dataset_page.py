@@ -486,13 +486,18 @@ def build() -> None:
         async def render_duplicates() -> None:
             """The pairs of the duplicate report that are not dismissed, each song with its own player."""
             path, gen = root(), data["gen"]
+            data["dup_draw"] = draw = data.get("dup_draw", 0) + 1
+
+            def replaced() -> bool:  # another folder was loaded, or the list was drawn again (a pair dismissed)
+                return gen != data["gen"] or draw != data["dup_draw"]
+
             dup_box.clear()
             if not path:
                 dup_info.set_text("")
                 return
             checked, pairs = await run.io_bound(prep.duplicate_pairs, path)
             unchecked = await run.io_bound(prep.duplicates_unchecked, path) if checked else []
-            if gen != data["gen"]:  # another folder was loaded meanwhile
+            if replaced():
                 return
             gap = (f" {len(unchecked)} song{'s' if len(unchecked) != 1 else ''} could not be compared (see the song's "
                    "notes); run Find duplicates again.") if unchecked else ""
@@ -506,8 +511,6 @@ def build() -> None:
                               + (f", {len(shown)} shown" if len(shown) < len(pairs) else "") + "." + gap)
             with dup_box:
                 for pair in shown:
-                    if gen != data["gen"]:  # another folder was loaded while the players were being made
-                        return
                     with ui.column().classes("rz-suggest gap-2 w-full").mark("duplicate-pair"):
                         with ui.row().classes("w-full items-center gap-3"):
                             ui.label(f"Similarity {float(pair.get('score') or 0.0):.3f}").classes("text-sm rz-num rz-warn")
@@ -518,6 +521,8 @@ def build() -> None:
                                 with ui.column().classes("flex-1 gap-1 min-w-0"):
                                     ui.label(pair[key]).classes("rulz-mono text-sm")
                                     await audio_player(path, Path(path) / pair[key])
+                                    if replaced():
+                                        return
                 if len(shown) < len(pairs):
                     async def more() -> None:
                         data["dup_limit"] += DUPLICATES_SHOWN

@@ -280,21 +280,24 @@ export function makeFakeFiles(): FileManagerApi {
       if ((path.length + (modified ?? 0)) % 11 === 0 || typeof document === 'undefined') return null
       const edge = Math.max(32, Math.round(size / 2))
       const canvas = document.createElement('canvas')
-      canvas.width = edge
-      canvas.height = edge
+      const tall = [1, 0.56, 1.5, 0.75][path.length % 4] as number // height for a width of 1
+      const width = Math.round(edge / Math.max(1, tall))
+      const height = Math.round(width * tall)
+      canvas.width = width
+      canvas.height = height
       const g = canvas.getContext('2d')
       if (!g) return null
       const css = getComputedStyle(document.documentElement)
       let h = 0
       for (const ch of path) h = (h * 31 + ch.charCodeAt(0)) >>> 0
       g.fillStyle = css.getPropertyValue(`--chart-${(h % 6) + 1}`).trim() || css.getPropertyValue('--muted')
-      g.fillRect(0, 0, edge, edge)
+      g.fillRect(0, 0, width, height)
       g.fillStyle = css.getPropertyValue('--media-bg').trim()
       g.globalAlpha = 0.35
       g.beginPath()
-      g.arc(edge * ((h % 7) / 10 + 0.3), edge * 0.45, edge * 0.28, 0, Math.PI * 2)
+      g.arc(width * ((h % 7) / 10 + 0.3), height * 0.45, Math.min(width, height) * 0.28, 0, Math.PI * 2)
       g.fill()
-      g.fillRect(0, edge * 0.75, edge, edge * 0.25)
+      g.fillRect(0, height * 0.75, width, height * 0.25)
       return canvas.toDataURL('image/png')
     },
     async newFolder(parent): Promise<Result<string>> {
@@ -333,7 +336,7 @@ export function makeFakeFiles(): FileManagerApi {
         .map((p) => resolve(p))
         .filter((n): n is Node => n !== null && node.kids?.has(n.name.toLowerCase()) === true)
         .map((n) => ({ name: n.name, isFolder: n.folder }))
-      return { ok: true, value: { mode: clip.mode, sources: clip.paths, target: canonical(target), conflicts } }
+      return { ok: true, value: { id: 1, mode: clip.mode, sources: clip.paths, target: canonical(target), conflicts } }
     },
     paste: doPaste,
     async recycle(paths): Promise<Result<OperationResult>> {
@@ -395,6 +398,19 @@ export function makeFakeFiles(): FileManagerApi {
       search.add(l)
       return () => search.delete(l)
     },
+    async dragOut() {
+      return { ok: true, value: null }
+    },
+    async dragCancel() {},
+    pathOf: () => '',
+    async dropCheck(paths, target) {
+      return { ok: true, value: { id: 1, mode: 'copy', sources: paths, target, conflicts: [] } }
+    },
+    async setFolderView(folder, view) {
+      settings = { ...settings, folderViews: { ...settings.folderViews, [folder.toLowerCase()]: view } }
+      return { ok: true, value: null }
+    },
+    onFolderViews: () => () => undefined,
     async pin(folder, on) {
       settings = { ...settings, pinned: [...settings.pinned.filter((p) => p !== folder), ...(on ? [folder] : [])] }
       pinListeners.forEach((l) => l([...settings.pinned]))

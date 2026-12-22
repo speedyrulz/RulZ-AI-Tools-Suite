@@ -20,8 +20,10 @@ from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
 
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
-# A run folder's name, as the history routes and re-checks take it: plain characters only, never a path.
-RUN_FOLDER_RE = re.compile(r"^[\w.-]{1,200}$")
+# A run folder's name, as the history routes and re-checks take it: any plain folder name (also one the user renamed,
+# "red hair (best)"), never a path. A leading space and a trailing dot or space (Windows drops those, so the name would
+# mean another folder), and with them "." and "..", are refused.
+RUN_FOLDER_RE = re.compile(r'^(?! )[^\\/:*?"<>|\x00-\x1f\x7f-\x9f]{1,200}(?<![. ])$')
 
 
 def contained(path: Path | str, root: Path | str) -> Path | None:

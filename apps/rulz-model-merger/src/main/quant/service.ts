@@ -136,6 +136,7 @@ import {
   parseNodePacks,
   parseSourceCheck,
   safeModelName,
+  shadowedFiles,
   validateMeasureRequest,
   workflowFiles,
   workflowInputFiles,
@@ -1374,6 +1375,11 @@ export class QuantService extends EventEmitter {
         for (const name of found.unknown) {
           add('info', 'unknown-loader', `The workflow uses ${name}, which this app does not know. The model files it loads are not checked or copied.`)
         }
+        for (const name of found.pairedVaes) {
+          // Made from files whose names this app cannot know, so they cannot be sent to a rental: it would fail there after it was paid for.
+          if (remoteSources) add('block', 'vae-approx', `The workflow's VAE ${name} is made from two files in models\\vae_approx, which are not copied to a rented machine. Choose a VAE file instead.`)
+          else add('info', 'vae-approx', `The workflow's VAE ${name} is made from two files in models\\vae_approx. This app does not check that they are there.`)
+        }
         const badName = found.files.find((f) => !safeModelName(f.name))
         const clashes = nameClashes(found.files)
         if (badName) add('block', 'file-name', `The workflow names a model file ("${badName.name}") that is not inside the models folder.`)
@@ -1389,6 +1395,12 @@ export class QuantService extends EventEmitter {
             else if (at) resolved.push({ comfy_folder: f.comfyFolder, name: baseName(f.name), source: at })
             else add('block', 'file-missing', `The workflow loads ${f.name} (${f.comfyFolder}), which was not found in the models folder.`)
           })
+          // A rental gets its files in one folder per kind, so only this PC's folders can hide a chosen file.
+          if (!remoteSources) {
+            for (const h of await shadowedFiles(resolved, async (p) => !!(await stat(p).catch(() => null))?.isFile())) {
+              add('block', 'file-shadowed', `The workflow loads ${h.name}, but ComfyUI would take another file with that name (${h.other}), because the workflow also uses a file from that folder. Rename one of the two.`)
+            }
+          }
           workflow = flattenLoaderNames(pruned, found.files)
           const inputs = workflowInputFiles(pruned as never)
           const badInput = inputs.find((f) => !safeModelName(f.relativePath) || /[\x00-\x1f]/.test(f.relativePath))
@@ -3465,7 +3477,13 @@ export class QuantService extends EventEmitter {
       // Nobody is left to press Cancel again: once let go, winhost keeps trying to deliver it by itself.
       this.addLog(a, 'The stop could not be delivered to the engine yet. The process host goes on trying without the app.')
       host.letGo()
-    } else this.addLog(a, 'The stop could not be delivered to the engine. Press Cancel again.')
+    } else {
+      this.addLog(a, 'The stop could not be delivered to the engine. Press Cancel again.')
+      // Tells the page to make its Cancel button usable again.
+      const rental = (a.job as QuantMeasureJob).rental
+      if (rental) rental.stopFailed = (rental.stopFailed ?? 0) + 1
+      this.emitJob(a)
+    }
   }
 
   private async terminate(a: Active): Promise<void> {

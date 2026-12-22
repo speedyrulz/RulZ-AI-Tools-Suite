@@ -412,6 +412,7 @@ export interface RentalActions {
   stopUsing: boolean
   forget: boolean
   setupEngine: boolean
+  forgetHostKey: boolean
   keepRunning: boolean
   extendCap: boolean
   autoStopSettings: boolean
@@ -428,6 +429,7 @@ export function rentalActions(r: Rental): RentalActions {
     stopUsing: r.origin === 'attached' && !gone,
     forget: gone,
     setupEngine: r.rentalStatus === 'running' && r.ssh.state === 'ok' && r.engine.state !== 'ready' && r.engine.state !== 'working',
+    forgetHostKey: r.rentalStatus === 'running' && r.ssh.state === 'failed' && r.ssh.hostKeyChanged === true,
     keepRunning: r.countdown !== null,
     extendCap: !gone && r.capAt !== null,
     autoStopSettings: !gone

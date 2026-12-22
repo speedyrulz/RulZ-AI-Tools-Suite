@@ -22,6 +22,8 @@ export function processQueryScript(pid: number): string {
   if (!Number.isInteger(n) || n <= 0) throw new Error(`Invalid process number ${pid}`)
   return [
     "$ErrorActionPreference = 'Stop'",
+    // Windows PowerShell writes to a pipe in the console's code page; the answer is read as UTF-8 (a path can hold an accent).
+    'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }',
     `$p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${n}'`,
     'if ($p) {',
     "  [pscustomobject]@{ pid = [int]$p.ProcessId; created = $p.CreationDate.ToUniversalTime().ToString('o'); cmd = $p.CommandLine } | ConvertTo-Json -Compress",

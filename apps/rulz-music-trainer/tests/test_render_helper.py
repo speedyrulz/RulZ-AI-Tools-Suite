@@ -1445,7 +1445,7 @@ def test_the_workers_connection_dropping_mid_round_is_reported_and_recovers(worl
     w.renderer.render = render
     drive(h, lambda: h.status.data["state"] == "connecting" and not h._busy())
     assert h.wb is None and h.rounds_done == 0
-    assert (w.base / "claimed/000001_probe_100").exists()  # left to the instance's stale-heartbeat take-back
+    assert (w.base / "claimed/000001_probe_100").exists()  # until the next look finds it (test_audit2_render.py)
     assert not (w.base / "done/000001_probe_100").exists()
 
 

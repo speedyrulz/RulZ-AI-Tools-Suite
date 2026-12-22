@@ -251,7 +251,9 @@ def test_without_a_helper_nothing_changes_and_the_folder_goes(songs, fake_models
 def test_remote_render_off_or_a_windows_host_publishes_nothing(songs, fake_models, monkeypatch):
     created = []
     monkeypatch.setattr(rr.RemoteRenderer, "start_run", lambda self, *a: created.append(1))
-    _probe_run(songs, WavStage(), steps=2)  # this PC is Windows: supported_host() is false
+    monkeypatch.setattr(rr, "supported_host", lambda: False)  # as on the user's own Windows PC
+    _probe_run(songs, WavStage(), steps=2)
+    assert not created and not (songs / "job" / "remote_render").exists()
     monkeypatch.setattr(rr, "supported_host", lambda: True)
     job = songs / "job2"
     (job / "remote_render").mkdir(parents=True)

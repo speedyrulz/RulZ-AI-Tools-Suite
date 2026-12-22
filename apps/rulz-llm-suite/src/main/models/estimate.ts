@@ -184,6 +184,8 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     // A model that fits whole gets no cache; otherwise its experts stay in RAM and the free VRAM becomes the cache.
     const whole = estimateMemory(model, { ...plain, cpuMoe: 'off' }, free, adapterBytes)
     if (whole.verdict !== 'partial' && whole.verdict !== 'tight') return whole
+    // Tight only because of the layers a set number leaves in RAM: the GPUs hold their part, as without the cache.
+    if (whole.cpuLayerBytes && (fitsPerGpu(whole) ?? (whole.freeVramBytes !== null && whole.gpuBytes <= whole.freeVramBytes * 0.95))) return whole
     return { ...estimateMemory(model, { ...plain, cpuMoe: 'all' }, free, adapterBytes), moeCache: true }
   }
   const mmprojBytes = cfg.useMmproj && model.mmproj ? model.mmproj.sizeBytes : 0
@@ -301,13 +303,14 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   const gpuBytes = perGpu.length ? perGpu.reduce((sum, g) => sum + g.bytes, 0) : splitBytes + PER_GPU_BYTES + mmprojGpuBytes + scratchWhole
   const scratchTotal = perGpu.length ? used.reduce((sum, u) => sum + scratchOn(gpus.indexOf(u.g), ubatch), 0) : scratchWhole
   const totalBytes = weightsBytes + adapterBytes + (kvBytes ?? 0) + overheadBytes + scratchTotal
+  const cpuLayerBytes = (model.sizeBytes - ramHeldBytes + adapterBytes + (kvBytes ?? 0)) * (1 - fraction)
   const freeVramBytes = perGpu.length ? perGpu.reduce((sum, g) => sum + g.freeBytes, 0) : free.vramBytes
 
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (freeVramBytes !== null) {
     const fits = perGpu.length ? perGpu.every((g) => g.bytes <= g.freeBytes * 0.95) : gpuBytes <= freeVramBytes * 0.95
-    // CPU-held experts, override tensors and a PLE table must fit in RAM too (mmap can page them from disk, but slowly).
-    const ramOk = ramHeldBytes + pleBytes <= free.ramBytes * 0.8
+    // CPU-held experts, override tensors, a PLE table and the layers left on the CPU must fit in RAM too (mmap can page them from disk, but slowly).
+    const ramOk = ramHeldBytes + pleBytes + cpuLayerBytes <= free.ramBytes * 0.8
     if (!ramOk) verdict = 'tight'
     else if (fits) verdict = 'fits'
     else if (cfg.gpuLayers === 'auto' && totalBytes <= freeVramBytes + free.ramBytes * 0.8) verdict = 'partial'
@@ -344,6 +347,8 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     cpuExpertBytes: expertCpuBytes,
     cpuOverrideBytes: overrideCpu,
     ...(override.table ? { cpuTableBytes: Math.min(override.table, overrideCpu) } : {}),
+    ...(cpuLayerBytes > 0 ? { cpuLayerBytes } : {}),
+    ...(pleBytes ? { pleFileBytes: pleBytes } : {}),
     adapterBytes,
     ...(scratch ? { scratch } : {}),
     ...(plan ? { loopSplit: { passed: plan.split, percents: plan.percents } } : {})
@@ -622,15 +627,16 @@ function estimateFill(model: ModelEntry, cfg: LoadConfig, free: FreeMemory, adap
   const gpuBytes = weighed.reduce((a, b) => a + b, 0)
   const perGpu = est.perGpu.map((g, i) => ({ ...g, bytes: weighed[i], share: gpuBytes > 0 ? weighed[i] / gpuBytes : g.share }))
   const totalBytes = est.totalBytes + gpuBytes - est.gpuBytes
+  const cpuLayerBytes = costs.cpuBytes(plan.cpuLayers)
   let verdict: MemoryEstimate['verdict'] = 'unknown'
   if (est.freeVramBytes !== null) {
     const fits = perGpu.every((g) => g.bytes <= g.freeBytes * FIT_MARGIN)
-    // What stays in RAM: the experts and override tensors, and the layers the CPU runs.
-    const ramOk = est.cpuExpertBytes + (est.cpuOverrideBytes ?? 0) + costs.cpuBytes(plan.cpuLayers) <= est.freeRamBytes * 0.8
+    // What stays in RAM: the experts and override tensors, a PLE table, and the layers the CPU runs.
+    const ramOk = est.cpuExpertBytes + (est.cpuOverrideBytes ?? 0) + (est.pleFileBytes ?? 0) + cpuLayerBytes <= est.freeRamBytes * 0.8
     if (!ramOk || !fits) verdict = 'tight'
     else verdict = plan.spill === 'none' ? 'fits' : 'partial'
   }
-  return { ...est, perGpu, gpuBytes, totalBytes, verdict, fill, ...marked }
+  return { ...est, perGpu, gpuBytes, totalBytes, cpuLayerBytes, verdict, fill, ...marked }
 }
 
 // ---------- VRAM-aware auto-unload (pure helpers) ----------

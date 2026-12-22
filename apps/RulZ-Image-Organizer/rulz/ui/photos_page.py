@@ -42,14 +42,17 @@ class _TermCompleter(QCompleter):
     """Completes the comma-separated term being typed ("Mom smiling, Da" offers names for "Da") and keeps the
     terms before it when a name is chosen."""
 
+    # The terms before the one being typed. Kept from the typing: when a name is chosen, Qt puts it in the box and
+    # asks for it again, and the box can't tell a comma in that name from one between two terms.
+    _head = ""
+
     def splitPath(self, path: str) -> list[str]:
+        self._head = path.rpartition(",")[0].strip()
         return [path.rsplit(",", 1)[-1].strip()]
 
     def pathFromIndex(self, index) -> str:
         name = super().pathFromIndex(index)
-        box = self.widget()
-        head = box.text().rpartition(",")[0].strip() if box is not None and hasattr(box, "text") else ""
-        return f"{head}, {name}" if head else name
+        return f"{self._head}, {name}" if self._head else name
 
 
 class PhotosPage(QWidget):
@@ -350,6 +353,7 @@ class PhotosPage(QWidget):
         else:
             sections = month_sections(photos, tiles)
         self.grid.set_sections(sections, keep_scroll=wanted is None or same)
+        self._sel_changed()  # the same photos can be selected, but no longer be favourites (undo, the viewer)
         self.count.setText(media_count(len(photos), sum(1 for p in photos if p.is_video)) if photos else "")
         if not photos:
             if result.problem:
@@ -494,7 +498,8 @@ class PhotosPage(QWidget):
 
     def _open(self, tile):
         ids = self._photo_ids()
-        self.ctx.open_viewer(ids, ids.index(tile.key))
+        if tile.key in ids:  # a refresh can have taken it away while its menu was open
+            self.ctx.open_viewer(ids, ids.index(tile.key))
 
     def _menu(self, tile, pos):
         m = QMenu(self)
@@ -589,5 +594,8 @@ class PhotosPage(QWidget):
 
 
 def _album_term(name: str) -> str:
-    """The search words for an album: album:Wedding, or album:"Grandma's 90th" when the name needs quotes."""
-    return f'album:"{name}"' if any(c in name for c in " ,;&+\"") else f"album:{name}"
+    """The search words for an album: album:Wedding, or album:"Grandma's 90th" when the name needs quotes.
+    A name with a quote in it goes in the other kind of quotes."""
+    if '"' in name:
+        return f"album:\u201c{name}\u201d"
+    return f'album:"{name}"' if any(c in name for c in " ,;&+\u201c\u201d") else f"album:{name}"

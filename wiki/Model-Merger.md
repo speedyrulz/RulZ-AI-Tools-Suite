@@ -664,6 +664,14 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.31.0:** Fixes from an audit. A merge ends as failed when its ComfyUI stops, instead of blocking every later merge.
+  Anima Base files (`net.` names) and LoRAs with diffusers block names (SD 1.5) can be merged and baked, and so can two
+  models that both mix int8 and nvfp4. **Reopen** of a per-block merge keeps untouched blocks on the share of A. Sweeps
+  write the prompt into the positive node when ControlNet or inpaint nodes sit in between, work with model files in
+  sub-folders, and no longer give up on a server that is only busy. Measure and Verify load exactly the file you chose
+  when another one has the same name, use your seeds and steps when the workflow links them, and work with Flux and SD3
+  text nodes. Quantize refuses files with diffusers layer names, which came out broken before. Compare models no longer
+  shows plain bf16 or fp8 rounding as a change. The engine is now Model Quantization Optimizer 0.4.3.
 - **0.30.0:** Measuring on a GPU rented on vast.ai works again, now on Windows (OpenSSH of Windows, the app's own SSH
   key). A record is written before anything is rented, and a new **Rented machines** card on the Quantize page, a badge
   in the side bar and checks after each run, at app start and when Windows wakes up show any machine that is not known

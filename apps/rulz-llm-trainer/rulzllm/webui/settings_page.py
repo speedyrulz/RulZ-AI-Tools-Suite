@@ -1,6 +1,8 @@
 """Settings: look, the output folder, the llama.cpp folder (and what was found there), LLM Suite's models folder."""
 from __future__ import annotations
 
+import dataclasses
+
 from nicegui import run, ui
 
 from . import settings as settings_mod
@@ -43,8 +45,9 @@ def build() -> None:
             report = ui.label("").classes("rz-well w-full rulz-mono text-sm").style("white-space: pre-wrap")
 
             async def check() -> None:
-                typed = (llama.value or "").strip()
-                configured = typed or st.settings.effective_llama_cpp_dir()
+                # what the runs would be told with the field as it is now: an empty one, or a path with ~, included
+                typed = dataclasses.replace(st.settings, llama_cpp_dir=(llama.value or "").strip())
+                configured = typed.effective_llama_cpp_dir()
                 report.set_text(await run.io_bound(llama_report, configured))
 
             button("Check this folder", icon="search", on_click=check)

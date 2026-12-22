@@ -22,12 +22,14 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
+from safetensors import SafetensorError
 from torch import nn
 
 from . import prepared
@@ -130,6 +132,25 @@ def from_pretrained_checked(src: Source, dtype: torch.dtype, *, log=None) -> nn.
         log.info("Ignored %d checkpoint tensors the text model does not use (e.g. %s)", len(unexpected),
                  ", ".join(unexpected[:3]))
     return model
+
+
+def restore_generation_config(model: nn.Module, src: Source, *, log=None) -> None:
+    """Give a model built from the prepared base the generation config from_pretrained gives it: the source's
+    generation_config.json, else the one of its config.json. The prepared base holds only the model's own (text)
+    config, and Gemma 4 names its end of turn token in neither that nor the tokenizer: probe answers would run past
+    it."""
+    from transformers import GenerationConfig
+
+    try:
+        try:
+            gen = GenerationConfig.from_pretrained(src.path)
+        except OSError:  # missing or not JSON: what from_pretrained falls back to
+            gen = GenerationConfig.from_model_config(
+                json.loads((src.path / "config.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        (log or _log).warning("Could not read the generation config of %s (%s); using the model config's", src.path, e)
+        return
+    model.generation_config = gen
 
 
 # ------------------------------------------------------------------------------------------------------ placement
@@ -296,13 +317,16 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
     model, prepared_path, folder = None, None, None
     if fmt != "none":
         folder = Path(cfg_model.prepared_dir) if cfg_model.prepared_dir else prepared.default_dir(src, base_format)
+        prepared.remove_leftovers(folder, log=log)
         manifest = prepared.read_manifest(folder)
         want = prepared.wanted(src, base_format=base_format, dtype=dtype, min_dim=min_dim)
         why = "none there" if manifest is None else prepared.mismatch(manifest, want)
         if why is None:
             model = prepared.load(folder, manifest, dtype, log=log)  # refuses a shard that fails its sha256
+            restore_generation_config(model, src, log=log)
             prepared_path = str(folder)
         else:
+            prepared.check_replaceable(folder, src.path)  # before the long part
             log.info("No usable prepared base at %s (%s): quantizing on the CPU", folder, why)
 
     if model is None:
@@ -320,7 +344,9 @@ def load(cfg_model, cfg_memory, device: torch.device, *, log=None, dtype: torch.
             try:
                 prepared.save(model, folder, header, log=log)
                 prepared_path = str(folder)
-            except OSError as e:  # a cache: training goes on without it, quantizing again next time
+            # a cache: training goes on without it, quantizing again next time (safetensors reports a full disk as
+            # its own SafetensorError, which is not an OSError)
+            except (OSError, SafetensorError) as e:
                 log.warning("Could not save the prepared base to %s (%s); it will be quantized again next time",
                             folder, e)
 

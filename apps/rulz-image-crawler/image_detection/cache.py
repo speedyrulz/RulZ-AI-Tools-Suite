@@ -9,10 +9,12 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Callable, Iterable
 
 
 log = logging.getLogger("image_detection.cache")
+
+LOCKED_REST_S = 60.0  # after "database is locked" (a wait of 5 s) the cache is left alone this long
 
 
 def rubric_hash(rubric: str) -> str:
@@ -39,6 +41,8 @@ class ResultCache:
         if str(path) != ":memory:":
             path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._rest_until = {"read": 0.0, "write": 0.0}
+        self._warned: set[tuple[str, str]] = set()  # each problem is logged once, not for every picture
         try:
             self._db = self._open(path)
         except sqlite3.DatabaseError as e:
@@ -136,57 +140,73 @@ class ResultCache:
             except Exception as e:  # noqa: BLE001
                 log.warning("cache: could not prune %s: %s: %s", table, type(e).__name__, e)
 
+    def _try(self, kind: str, work: Callable[[], Any]) -> Any:
+        """work()'s result, or None when the cache cannot be read or written (a full disk, a lock, damage): a cache
+        that fails is a miss and never costs the model's answer."""
+        with self._lock:
+            if time.monotonic() < self._rest_until[kind]:
+                return None
+            try:
+                return work()
+            except sqlite3.Error as e:
+                try:
+                    self._db.rollback()  # a failed commit leaves the transaction open
+                except sqlite3.Error:
+                    pass
+                if "locked" in str(e).lower():
+                    self._rest_until[kind] = time.monotonic() + LOCKED_REST_S
+                if (kind, str(e)) not in self._warned:
+                    self._warned.add((kind, str(e)))
+                    log.warning("cache: %s failed, going on without it: %s: %s", kind, type(e).__name__, e)
+                return None
+
+    def _write(self, sql: str, rows: list[tuple]) -> None:
+        def work() -> None:
+            self._db.executemany(sql, rows)
+            self._db.commit()
+
+        self._try("write", work)
+
     def get_many(self, image_hash: str, rubric_hashes: Iterable[str], model_id: str) -> dict[str, TagResult]:
         hashes = list(dict.fromkeys(rubric_hashes))
         if not hashes:
             return {}
         placeholders = ",".join("?" * len(hashes))
-        with self._lock:
-            rows = self._db.execute(
-                f"SELECT rubric_hash, match, confidence, evidence FROM results "
-                f"WHERE image_hash=? AND model_id=? AND rubric_hash IN ({placeholders})",
-                [image_hash, model_id, *hashes],
-            ).fetchall()
-        return {r[0]: TagResult(bool(r[1]), float(r[2]), r[3]) for r in rows}
+        rows = self._try("read", lambda: self._db.execute(
+            f"SELECT rubric_hash, match, confidence, evidence FROM results "
+            f"WHERE image_hash=? AND model_id=? AND rubric_hash IN ({placeholders})",
+            [image_hash, model_id, *hashes],
+        ).fetchall())
+        return {r[0]: TagResult(bool(r[1]), float(r[2]), r[3]) for r in rows or ()}
 
     def put_many(self, image_hash: str, model_id: str, items: dict[str, TagResult]) -> None:
         if not items:
             return
         now = time.time()
-        with self._lock:
-            self._db.executemany(
-                "INSERT OR REPLACE INTO results VALUES (?,?,?,?,?,?,?)",
-                [(image_hash, rh, model_id, int(r.match), r.confidence, r.evidence, now) for rh, r in items.items()],
-            )
-            self._db.commit()
+        self._write(
+            "INSERT OR REPLACE INTO results VALUES (?,?,?,?,?,?,?)",
+            [(image_hash, rh, model_id, int(r.match), r.confidence, r.evidence, now) for rh, r in items.items()],
+        )
 
     def get_prepared(self, raw_hash: str, prep_key: str) -> str | None:
-        with self._lock:
-            row = self._db.execute(
-                "SELECT prepared_hash FROM prepared WHERE raw_hash=? AND prep_key=?", (raw_hash, prep_key)
-            ).fetchone()
+        row = self._try("read", lambda: self._db.execute(
+            "SELECT prepared_hash FROM prepared WHERE raw_hash=? AND prep_key=?", (raw_hash, prep_key)
+        ).fetchone())
         return row[0] if row else None
 
     def put_prepared(self, raw_hash: str, prep_key: str, prepared_hash: str) -> None:
-        with self._lock:
-            self._db.execute(
-                "INSERT OR REPLACE INTO prepared VALUES (?,?,?,?)", (raw_hash, prep_key, prepared_hash, time.time())
-            )
-            self._db.commit()
+        self._write("INSERT OR REPLACE INTO prepared VALUES (?,?,?,?)", [(raw_hash, prep_key, prepared_hash, time.time())])
 
     def get_expansion(self, tag_text: str, model_id: str) -> tuple[str, str] | None:
-        with self._lock:
-            row = self._db.execute(
-                "SELECT tag_id, rubric FROM expansions WHERE tag_text=? AND model_id=?", (tag_text, model_id)
-            ).fetchone()
+        row = self._try("read", lambda: self._db.execute(
+            "SELECT tag_id, rubric FROM expansions WHERE tag_text=? AND model_id=?", (tag_text, model_id)
+        ).fetchone())
         return (row[0], row[1]) if row else None
 
     def put_expansion(self, tag_text: str, model_id: str, tag_id: str, rubric: str) -> None:
-        with self._lock:
-            self._db.execute(
-                "INSERT OR REPLACE INTO expansions VALUES (?,?,?,?,?)", (tag_text, model_id, tag_id, rubric, time.time())
-            )
-            self._db.commit()
+        self._write(
+            "INSERT OR REPLACE INTO expansions VALUES (?,?,?,?,?)", [(tag_text, model_id, tag_id, rubric, time.time())]
+        )
 
     def close(self) -> None:
         with self._lock:

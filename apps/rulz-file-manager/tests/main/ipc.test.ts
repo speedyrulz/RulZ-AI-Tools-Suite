@@ -23,6 +23,8 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
   const sent: [number, OperationProgress | null][] = []
   const opened: string[] = []
   const pins: string[][] = []
+  const views: object[] = []
+  const drags: string[][] = []
   const queue = new OperationQueue({ send: (id, p) => sent.push([id, p]) })
   const watchers = new FolderWatchers({ watch: () => ({ close: () => undefined, on: () => undefined }), notify: () => undefined })
   const handlers = createHandlers({
@@ -42,6 +44,8 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     settings: loadSettings(join(w.root, 'settings.json')),
     settingsChanged: () => undefined,
     pinsChanged: (p) => pins.push([...p]),
+    viewsChanged: (v) => views.push(v),
+    startDrag: async (_id, paths) => void drags.push(paths),
     places: () => [],
     drives: async () => [],
     startFolder: () => w.c,
@@ -57,7 +61,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     ...change
   })
   const call = <T>(name: string, ...args: unknown[]): Promise<T> => Promise.resolve(handlers.calls[name](1, ...args)) as Promise<T>
-  return { w, clip, sent, pins, opened, queue, handlers, call }
+  return { w, clip, sent, pins, views, drags, opened, queue, handlers, call }
 }
 
 describe('who may call', () => {
@@ -83,7 +87,7 @@ describe('who may call', () => {
     const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
     const { handlers } = app()
     registerIpc({ handle: (c, l) => void listeners.set(c, l) }, handlers.calls, (e) => (e === 'mine' ? 1 : null))
-    expect(listeners.size).toBe(25)
+    expect(listeners.size).toBe(29)
     for (const listener of listeners.values()) expect(() => listener('other')).toThrow('did not come from the app window')
     expect(listeners.get('files:places')!('mine')).toEqual([])
   })
@@ -146,7 +150,7 @@ describe('paste', () => {
     clip.now = { mode: 'copy', paths: [a] }
     const check = await call<Check>('pasteCheck', w.d)
     if (!check.ok) throw new Error(check.error)
-    expect(check.value).toEqual({ mode: 'copy', sources: [a], target: w.d, conflicts: [{ name: 'a.txt', isFolder: false }] })
+    expect(check.value).toEqual({ id: expect.any(Number), mode: 'copy', sources: [a], target: w.d, conflicts: [{ name: 'a.txt', isFolder: false }] })
 
     for (const forged of [
       { ...check.value, mode: 'move' },
@@ -189,6 +193,51 @@ describe('paste', () => {
     const { w, call } = app()
     expect(await call('pasteCheck', w.d)).toEqual({ ok: true, value: null })
     expect(await call('pasteCheck', join(w.d, 'none'))).toMatchObject({ ok: false })
+  })
+})
+
+describe('files dropped into the app', () => {
+  it('an answer counts only for the names it was asked about, also with another question open', async () => {
+    const { w, call } = app()
+    const a = w.write(join(w.c, 'a.txt'), 'new')
+    const b = w.write(join(w.c, 'b.txt'), 'new')
+    const one = await call<Result<PasteCheck>>('dropCheck', [a], w.d)
+    w.write(join(w.d, 'a.txt'), 'came later')
+    const two = await call<Result<PasteCheck>>('dropCheck', [a], w.d)
+    const three = await call<Result<PasteCheck>>('dropCheck', [b], w.d)
+    if (!one.ok || !two.ok || !three.ok) throw new Error('no answer')
+    expect(await call('paste', one.value, 'replace')).toMatchObject({ ok: true, value: { created: [], problems: [{ path: a }] } })
+    expect(w.read(join(w.d, 'a.txt'))).toBe('came later')
+    expect(await call('paste', three.value, 'keep-both')).toMatchObject({ ok: true, value: { problems: [] } })
+    expect(await call('paste', three.value, 'keep-both')).toMatchObject({ ok: false })
+  })
+
+  it('knows the folder they are in by another name too', async () => {
+    const { w, call } = app()
+    const a = w.write(join(w.c, 'a.txt'))
+    fs.symlinkSync(w.c, join(w.d, 'way'), 'junction')
+    expect(await call('dropCheck', [join(w.d, 'way', 'a.txt')], w.c)).toMatchObject({ ok: true, value: { sources: [] } })
+    expect(await call('dropCheck', [a], join(w.d, 'way'))).toMatchObject({ ok: true, value: { sources: [] } })
+  })
+
+  it('are copied, with the question for a name that is taken; what is there already is left out', async () => {
+    const { w, clip, call } = app()
+    const a = w.write(join(w.c, 'a.txt'), 'new')
+    const b = w.write(join(w.d, 'b.txt'))
+    w.write(join(w.d, 'a.txt'), 'old')
+    clip.now = { mode: 'move', paths: [b] } // what is on the clipboard has no say
+    const check = await call<Result<PasteCheck>>('dropCheck', [a, b, w.d], w.d)
+    if (!check.ok) throw new Error(check.error)
+    expect(check.value).toEqual({ id: expect.any(Number), mode: 'copy', sources: [a], target: w.d, conflicts: [{ name: 'a.txt', isFolder: false }] })
+    expect(await call('paste', { ...check.value, mode: 'move' }, 'replace')).toMatchObject({ ok: false })
+    const again = await call<Result<PasteCheck>>('dropCheck', [a], w.d)
+    if (!again.ok) throw new Error(again.error)
+    expect(await call('paste', again.value, 'keep-both')).toMatchObject({ ok: true, value: { problems: [] } })
+    expect(w.read(a)).toBe('new')
+    expect(w.read(join(w.d, 'a.txt'))).toBe('old')
+    expect(w.names(w.d)).toHaveLength(3)
+    expect(clip.cleared).toBe(0)
+    for (const bad of [[[], w.d], [['a.txt'], w.d], [[a], a], [[a], 'x']]) expect(await call('dropCheck', ...bad)).toMatchObject({ ok: false })
   })
 })
 
@@ -244,6 +293,52 @@ describe('one operation at a time', () => {
     expect(await paste).toMatchObject({ ok: true, value: { cancelled: true } })
     expect(w.names(w.d)).toEqual([])
     expect(sent.at(-1)).toEqual([1, null])
+  })
+})
+
+describe('dragging files to other apps', () => {
+  it('hands over full paths, one drag at a time, and no name that Windows would take for another file', async () => {
+    let end: () => void = () => undefined
+    const { w, call, drags } = app()
+    const [a, b] = [join(w.c, 'a.txt'), join(w.c, 'b')]
+    expect(await call('dragOut', [a, b])).toEqual({ ok: true, value: null })
+    expect(drags).toEqual([[a, b]])
+    for (const bad of [[], ['a.txt'], [a, `${b}.`], 'x']) expect(await call('dragOut', bad)).toMatchObject({ ok: false })
+    expect(drags).toHaveLength(1)
+    const started: string[][] = []
+    let wanted: () => boolean = () => false
+    const slow = app(new World(), { startDrag: (_id, p, w2) => ((wanted = w2), started.push(p), new Promise<void>((r) => (end = r))) })
+    const first = slow.call('dragOut', [a])
+    await slow.call('dragOut', [b])
+    expect(started).toEqual([[a]])
+    expect(wanted()).toBe(true)
+    await slow.call('dragCancel')
+    expect(wanted()).toBe(false)
+    end()
+    await first
+    void slow.call('dragOut', [b])
+    expect(started).toEqual([[a], [b]])
+    expect(wanted()).toBe(true)
+    end()
+  })
+})
+
+describe('the view of each folder', () => {
+  it('is kept in the file, tells every window, and follows a rename made here', async () => {
+    const { w, call, views } = app()
+    for (const n of ['a', 'a/in', 'ab']) fs.mkdirSync(join(w.c, n))
+    const at = (n: string): string => join(w.c, n).toLowerCase()
+    await call('setFolderView', join(w.c, 'a\\in'), 'icons')
+    await call('setFolderView', join(w.c, 'ab'), 'icons')
+    await call('setFolderView', join(w.c, 'A'), 'icons')
+    expect(await call('setFolderView', join(w.c, 'a'), 'details')).toEqual({ ok: true, value: null })
+    expect(views.at(-1)).toEqual({ [at('a\\in')]: 'icons', [at('ab')]: 'icons', [at('a')]: 'details' })
+    await call('rename', join(w.c, 'a'), 'New')
+    const after = { [at('ab')]: 'icons', [at('new\\in')]: 'icons', [at('new')]: 'details' }
+    expect(views.at(-1)).toEqual(after)
+    expect(loadSettings(join(w.root, 'settings.json')).get().folderViews).toEqual(after)
+    expect(await call('setFolderView', w.c, 'x')).toMatchObject({ ok: false })
+    expect(await call('setFolderView', 'nowhere', 'icons')).toMatchObject({ ok: false })
   })
 })
 

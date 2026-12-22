@@ -46,7 +46,8 @@ from .status import StatusWriter, stop_requested
 from .prep import DEFAULT_LYRICS_FROM
 from .prep.omni import has_words
 from .prep.store import (ANALYSIS_FIELDS, CAPTION_FIELDS, LYRICS_FIELDS, STORE_DIR, atomic_write as _atomic_write,
-                         dataset_lock, fields_to_prepare, record_is_current, temp_name, wanted_fields)
+                         dataset_lock, fields_to_prepare, json_bytes, record_is_current, song_in_dataset, temp_name,
+                         wanted_fields)
 from .train import AUDIO_EXTS, _cache_name, _read_text, scan_dataset
 
 log = logging.getLogger("rulzmusic")
@@ -210,7 +211,7 @@ def _normalize_text(text: str) -> str:
 
 
 def _paths(dataset: str | Path, audio: str | Path) -> tuple[Path, Path]:
-    return Path(dataset).resolve(), Path(audio).resolve()
+    return song_in_dataset(dataset, audio)
 
 
 def prep_path(dataset: str | Path, audio: str | Path) -> Path:
@@ -318,7 +319,7 @@ def write_value(audio: Path, field: str, value: Any, *, only_if_missing: bool = 
     if only_if_missing and field in data:
         return False
     data[field] = value
-    _atomic_write(json_sidecar(audio), (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    _atomic_write(json_sidecar(audio), json_bytes(data, indent=2) + b"\n")
     return True
 
 
@@ -354,7 +355,7 @@ def save_prep(dataset: str | Path, audio: str | Path, record: dict) -> Path:
     path = prep_path(dataset, audio)
     with dataset_lock(root):
         record["prepared"] = time.time()
-        _atomic_write(path, json.dumps(record, indent=2, ensure_ascii=False).encode("utf-8"))
+        _atomic_write(path, json_bytes(record, indent=2))
     return path
 
 
@@ -374,11 +375,35 @@ def _set_note(record: dict, key: str, text: str | None) -> None:
         record["notes"].append(f"{key}: {text}")
 
 
+def _is_made(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("status") != "failed"
+
+
+def _unread_entries(record: dict | None) -> dict[str, dict]:
+    """The entries of text a model wrote into the sidecars and nobody has read yet. A field that was not made again since
+    (the audio changed, or it failed) has its entry under the record's `previous` key."""
+    fields = (record or {}).get("fields") or {}
+    previous = (record or {}).get("previous")
+    entries = {**(previous if isinstance(previous, dict) else {}), **{k: e for k, e in fields.items() if _is_made(e)}}
+    return {k: e for k, e in entries.items()
+            if isinstance(e, dict) and e.get("status") == "written" and e.get("flag") and not e.get("reviewed")}
+
+
+def _keep_unread(record: dict, unread: dict[str, dict]) -> None:
+    """Carry the `unread` entries of the record this one replaces along, for the fields it has not made itself."""
+    record.pop("previous", None)
+    waiting = {k: e for k, e in unread.items() if not _is_made(record["fields"].get(k))}
+    if waiting:
+        record["previous"] = waiting
+
+
 def apply_value(dataset: Path, audio: Path, record: dict, field: str, value: Any, source: str, flag: bool) -> str:
     """Store a generated value under the never-overwrite rule and return its status: `written` (nothing was there),
-    `kept` (the user's value equals it) or `suggested` (the user has another value). The check and the write happen
-    inside the dataset lock and the write creates the file only if it is still missing, so a sidecar that appeared in
-    between is never replaced: the value becomes a suggestion."""
+    `kept` (the user's value equals it) or `suggested` (the user has another value). Text that an earlier run wrote and
+    nobody has read yet (see `_unread_entries`) is not the user's: when it comes out the same it stays `written`, with
+    its flag. The check and the write happen inside the dataset lock and the write creates the
+    file only if it is still missing, so a sidecar that appeared in between is never replaced: the value becomes a
+    suggestion."""
     with dataset_lock(dataset):
         exists, mine, writable = existing_value(audio, field)
         status = ""
@@ -389,6 +414,10 @@ def apply_value(dataset: Path, audio: Path, record: dict, field: str, value: Any
                 exists, mine, writable = existing_value(audio, field)
         if not status:
             status = "kept" if writable and _equal(field, value, mine) else "suggested"
+            if status == "kept" and flag:
+                old = _unread_entries(load_prep(dataset, audio)).get(field)
+                if old and _equal(field, old.get("value"), mine):
+                    status = "written"
     record["fields"][field] = {"value": value, "source": source,
                                "flag": bool(flag) and status != "kept", "status": status}
     return status
@@ -422,14 +451,18 @@ def resolve_field(dataset: str | Path, audio: str | Path, field: str, action: st
 
 
 def mark_reviewed(dataset: str | Path, audio: str | Path, field: str) -> dict | None:
-    """The user has read (or saved) a field: its review flag is cleared. None when there is no such field."""
+    """The user has read (or saved) a field: its review flag is cleared. None when the record
+    has no entry for it (text of an earlier run that is still to be made again is marked as read all the same)."""
     root, song = _paths(dataset, audio)
     with dataset_lock(root):
         record = load_prep(root, song)
         entry = (record or {}).get("fields", {}).get(field)
-        if not record or not isinstance(entry, dict):
+        waiting = (record or {}).get("previous")
+        read = isinstance(waiting, dict) and waiting.pop(field, None) is not None  # its text is on disk, not made again
+        if not record or not (read or isinstance(entry, dict)):
             return None
-        entry.update(reviewed=True, flag=False)
+        if isinstance(entry, dict):
+            entry.update(reviewed=True, flag=False)
         save_prep(root, song, record)
     return entry
 
@@ -465,8 +498,9 @@ class PrepOptions:
 
 
 def select_songs(dataset: Path, only: tuple[str, ...]) -> list[Path]:
-    """The songs of the dataset (resolved paths), narrowed to `only` (relative paths) when given."""
-    songs = [p.resolve() for p in scan_dataset(dataset)]
+    """The songs of the dataset (a resolved folder; a song that is a link keeps its own path), narrowed to `only`
+    (relative paths) when given."""
+    songs = scan_dataset(dataset)
     if not only:
         return songs
     wanted = {Path(o.replace("\\", "/")).as_posix() for o in only}
@@ -492,6 +526,7 @@ class PrepJob:
         self.planned: dict[Path, dict[str, Any]] = {}  # each song's field entries as the plan saw them
         self.touched: dict[Path, set[str]] = {}  # the fields (and note keys) this job produced since the last save
         self.load_errors: list[str] = []
+        self.save_errors: dict[Path, str] = {}  # songs whose record could not be written yet
         self.stopped = False
         self.durations: dict[Path, float] = {}
         self.stem_counts = {"written": 0, "failed": 0}
@@ -539,7 +574,9 @@ class PrepJob:
         touched = self.touched.pop(song, set())
         with dataset_lock(self.dataset):
             disk = load_prep(self.dataset, song)
+            unread = _unread_entries(disk)
             if disk is None or not _is_current(disk, song):
+                _keep_unread(memory, unread)
                 save_prep(self.dataset, song, memory)  # no record yet, or one of other audio: this one replaces it
                 return
             planned = self.planned.setdefault(song, {})
@@ -555,6 +592,7 @@ class PrepJob:
             for key in touched | ({"lrclib"} if "lyrics" in touched else set()):
                 notes = [n for n in memory.get("notes", []) if n.startswith(key + ":")]
                 disk["notes"] = [n for n in disk.get("notes", []) if not n.startswith(key + ":")] + notes
+            _keep_unread(disk, unread)
             save_prep(self.dataset, song, disk)
             self.records[song] = disk
             for key in touched:  # what the plan knows is what this job last wrote; the user's answers stay "new"
@@ -562,6 +600,26 @@ class PrepJob:
                     planned[key] = copy.deepcopy(disk["fields"][key])
                 else:
                     planned.pop(key, None)
+
+    def _save_song(self, song: Path) -> bool:
+        """`_save`, but a record that cannot be written now (the dataset is busy, the disk is full) does not end the job:
+        what this song still has to save waits for its next stage, or for the end of the job."""
+        touched = set(self.touched.get(song, ()))
+        try:
+            self._save(song)
+        except OSError as e:
+            self._touch(song, *touched)
+            self.save_errors[song] = f"could not save the record of {song.name}: {e}"
+            log.warning("%s", self.save_errors[song])
+            return False
+        self.save_errors.pop(song, None)
+        return True
+
+    def _save_leftovers(self) -> None:
+        """Try the records that could not be saved once more; those that still cannot are the job's errors."""
+        for song in list(self.save_errors):
+            if not self._save_song(song):
+                self.load_errors.append(self.save_errors[song])
 
     def _touch(self, song: Path, *fields: str) -> None:
         self.touched.setdefault(song, set()).update(fields)
@@ -578,7 +636,11 @@ class PrepJob:
     def _store(self, song: Path, field: str, value: Any, source: str, flag: bool) -> None:
         record = self.records[song]
         self._touch(song, field)
-        status = apply_value(self.dataset, song, record, field, value, source, flag)
+        try:
+            status = apply_value(self.dataset, song, record, field, value, source, flag)
+        except (OSError, ValueError) as e:  # its sidecar cannot be written: the other songs still can
+            self._fail(song, {field}, source, e)
+            return
         _set_note(record, field, None)
         log.info("%s: %s %s", song.name, field, status)
 
@@ -586,6 +648,9 @@ class PrepJob:
     def run(self, songs: list[Path]) -> dict[str, Any]:
         self.plan(songs)
         self._state("starting")
+        if any(self.need.values()):
+            with dataset_lock(self.dataset):  # a folder that cannot be written is an error now, not after the models ran
+                pass
         if any(self.need[s] & set(ANALYSIS_FIELDS) for s in songs):
             self._analyse(songs)
         if not self._stop():
@@ -598,6 +663,7 @@ class PrepJob:
             self._caption(songs)
         if not self._stop() and self.options.duplicates:
             self._find_duplicates()
+        self._save_leftovers()
         return self.summary()
 
     def summary(self) -> dict[str, Any]:
@@ -643,7 +709,7 @@ class PrepJob:
                     if "keyscale" in need:
                         self._detect(song, "keyscale", lambda: analysis.keyscale(wave, sr), str,
                                      lambda: getattr(analysis, "KEY_SOURCE", "chroma"))
-            self._save(song)
+            self._save_song(song)
             self._progress(i)
 
     def _detect(self, song: Path, field: str, run, convert, source) -> None:
@@ -755,7 +821,7 @@ class PrepJob:
             for song in todo:
                 self.stem_counts["failed"] += 1
                 self._note(song, "stems", self.load_errors[-1])
-                self._save(song)
+                self._save_song(song)
             return
         try:
             self._state("separating", len(todo))
@@ -774,7 +840,7 @@ class PrepJob:
                     self.stem_counts["written"] += 1
                     self._note(song, "stems", None)
                     log.info("%s: stems written", song.name)
-                self._save(song)
+                self._save_song(song)
                 self._progress(i)
         finally:
             self._release(model)
@@ -806,7 +872,7 @@ class PrepJob:
                 return
             for song in todo:
                 self._fail(song, self.need[song] & set(LYRICS_FIELDS), kind, self.load_errors[-1])
-                self._save(song)
+                self._save_song(song)
             return
         stems = None
         if self.options.lyrics_from == "vocals":
@@ -827,7 +893,7 @@ class PrepJob:
                     self._fail(song, need, kind, e)
                 else:
                     self._apply_transcript(song, need, kind, result)
-                self._save(song)
+                self._save_song(song)
                 self._progress(i)
         finally:
             self._release(model)
@@ -843,7 +909,7 @@ class PrepJob:
         for song in songs:
             try:
                 lyrics = read_sidecars(song).get("lyrics") or ""
-            except ValueError as e:
+            except (OSError, ValueError) as e:
                 log.warning("timing: %s", e)
                 continue
             if timing.needs_timing(self.dataset, song, lyrics, self.options.redo):
@@ -867,12 +933,14 @@ class PrepJob:
                 if self._stop():
                     return
                 try:
+                    stat = song.stat()  # before reading: timings belong to the file they were made from
                     source = song
                     if stems is not None and stems.stems_current(self.dataset, song):
                         source = Path(stems.stem_path(self.dataset, song, "vocals"))
                     wave, sr = load_audio(source)
                     lines = timing.align(lyrics, model.chunks(wave, sr))
-                    timing.write_timing(self.dataset, song, lyrics, lines, "whisper")
+                    timing.write_timing(self.dataset, song, lyrics, lines, "whisper",
+                                        source_stat=(stat.st_size, stat.st_mtime_ns))
                     self.timing_counts["timed" if lines else "unmatched"] += 1
                     if not lines:
                         log.info("timing: the transcript of %s does not match its lyrics well enough", song.name)
@@ -939,7 +1007,7 @@ class PrepJob:
                 return
             for song in todo:
                 self._fail(song, {"caption"}, "acestep-captioner", self.load_errors[-1])
-                self._save(song)
+                self._save_song(song)
             return
         try:
             self._state("captioning", len(todo))
@@ -955,7 +1023,7 @@ class PrepJob:
                     self._fail(song, {"caption"}, "acestep-captioner", e)
                 else:
                     self._store(song, "caption", text, "acestep-captioner", True)
-                self._save(song)
+                self._save_song(song)
                 self._progress(i)
         finally:
             self._release(model)
@@ -965,7 +1033,7 @@ class PrepJob:
         songs), then write the report of the pairs at the measured threshold. Nothing is deleted."""
         try:
             dup = get_duplicates()
-            everything = [p.resolve() for p in scan_dataset(self.dataset)]
+            everything = scan_dataset(self.dataset)
             todo = [s for s in everything if dup.cached_embedding(self.dataset, s) is None]
         except Exception as e:
             log.error("duplicates are not available: %s", e)
@@ -993,7 +1061,7 @@ class PrepJob:
                         failure = None
                     if song in self.records:  # only the selected songs have a record to write the note into
                         self._note(song, "duplicates", failure)
-                        self._save(song)
+                        self._save_song(song)
                     self._progress(i)
             finally:
                 self._release(model)
@@ -1002,7 +1070,10 @@ class PrepJob:
         embeddings, songs, unchecked = {}, {}, []
         for song in everything:
             rel = song.relative_to(self.dataset).as_posix()
-            stat = song.stat()  # before the cache read: a song changed after it is compared again next time
+            try:
+                stat = song.stat()  # before the cache read: a song changed after it is compared again next time
+            except OSError:
+                continue  # deleted while the others were compared: no longer part of the dataset
             vector = dup.cached_embedding(self.dataset, song)
             if vector is None:
                 unchecked.append(rel)  # could not be compared: the report says it is incomplete

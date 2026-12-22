@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, CircleHelp, Disc, FileText, Film, Folder, FolderOpen, PinOff, SquareArrowOutUpRight, HardDrive, House, Image as ImageIcon, Monitor, Moon, Music, Network, Search, Settings as SettingsIcon, Sun, Download, X, Usb, ArrowUpDown } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { Drive, PlaceId } from '@shared/types'
+import { ICON_SIZES, ICON_STEP, viewOf, type Drive, type PlaceId } from '@shared/types'
 import { actionsFor, isEnabled, keyText, type Action, type ActionContext, type Surface } from './actions'
 import { baseName, breadcrumbs, samePath } from './breadcrumbs'
 import { formatCount, formatPercent, formatSize } from './format'
@@ -231,6 +231,22 @@ export function Toolbar(props: { s: FMState; store: FileManagerStore; ctx: Actio
           {main.map((a) => <ActionButton key={a.id} a={a} c={ctx} label={a.id === 'new-folder'} />)}
         </div>
         <span className="fm-grow" />
+        {viewOf(s.settings, s.folder) === 'icons' && (
+          <label className="fm-size" title="Picture size">
+            <ImageIcon className="rz-icon fm-size__s" aria-hidden />
+            <input
+              type="range"
+              min={ICON_SIZES[0]}
+              max={ICON_SIZES[ICON_SIZES.length - 1]}
+              step={ICON_STEP}
+              value={s.settings.iconSize}
+              aria-label="Picture size"
+              aria-valuetext={`${s.settings.iconSize} pixels`}
+              onChange={(e) => void store.setSettings({ iconSize: Number(e.target.value) })}
+            />
+            <ImageIcon className="rz-icon" aria-hidden />
+          </label>
+        )}
         <button
           type="button"
           ref={sortBtn}
@@ -281,7 +297,7 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
           const Icon = PLACE_ICONS[p.id] ?? FolderOpen
           return (
             <li key={p.id}>
-              <button type="button" className="rz-tab fm-nav" aria-current={placeMatch === p ? 'page' : undefined} title={p.path} onClick={() => void store.navigate(p.path)}>
+              <button type="button" data-drop={p.path} className={`rz-tab fm-nav${s.dropOn === p.path ? ' is-drop' : ''}`} aria-current={placeMatch === p ? 'page' : undefined} title={p.path} onClick={() => void store.navigate(p.path)}>
                 <Icon className="rz-icon" aria-hidden />
                 <span className="rz-tab__label">{p.label}</span>
               </button>
@@ -297,7 +313,8 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
               <li key={path}>
                 <button
                   type="button"
-                  className="rz-tab fm-nav"
+                  data-drop={path}
+                  className={`rz-tab fm-nav${s.dropOn === path ? ' is-drop' : ''}`}
                   aria-current={pinMatch === path ? 'page' : undefined}
                   title={path}
                   onClick={() => void store.navigate(path)}
@@ -339,7 +356,7 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
           const current = !placeMatch && !pinMatch && samePath(d.path, s.folder)
           return (
             <li key={d.path}>
-              <button type="button" className="rz-tab fm-nav fm-drive" aria-current={current ? 'page' : undefined} title={d.path} onClick={() => void store.navigate(d.path)}>
+              <button type="button" data-drop={d.path} className={`rz-tab fm-nav fm-drive${s.dropOn === d.path ? ' is-drop' : ''}`} aria-current={current ? 'page' : undefined} title={d.path} onClick={() => void store.navigate(d.path)}>
                 <span className="fm-drive__top">
                   <Icon className="rz-icon" aria-hidden />
                   <span className="rz-tab__label">{d.label} ({d.path.replace(/\\$/, '')})</span>

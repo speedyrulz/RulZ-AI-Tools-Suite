@@ -10,16 +10,20 @@ are never the export format (rsLoRA folding is export-only: rulzllm.model.peft_i
                          losses and held-out history, versions; written LAST, so its presence marks a complete folder
 
 A checkpoint is written into `checkpoints/.tmp-step-N-<pid>-<hex>/` and renamed to `step-N` only when every file is
-there, so a crash or a full disk during a save leaves the previous checkpoints and never a torn one. Every file loads
+there and on the disk, so a crash or a full disk during a save leaves the previous checkpoints and never a torn one. A
+complete one whose rename was refused to the end (another program kept a file in it open) stays under its temporary
+name: `candidates` finds it and `adopt` moves it into place on the next resume. Every file loads
 with `torch.load(weights_only=True)` or as JSON / safetensors: nothing in a checkpoint runs code when it is read.
 
     path = save(job_dir, step, lora_set=..., info=..., optimizer=..., scheduler=..., state={...}, keep=3)
     ckpt = latest(job_dir)                      # newest complete step-N folder, or None
+    verify(ckpt)                                # every file can be read (DamagedCheckpoint)
     restore(ckpt, lora_set=..., optimizer=..., scheduler=...); restore_rng(ckpt)
     lora_set, info = lora_from_checkpoint(ckpt) # for the export: no model weights needed
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import logging
@@ -32,6 +36,7 @@ import uuid
 from pathlib import Path
 
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
 log = logging.getLogger("rulzllm")
@@ -46,11 +51,19 @@ STATE_FILE = "trainer_state.json"
 FILES = (LORA_FILE, LORA_CONFIG_FILE, OPTIMIZER_FILE, RNG_FILE, STATE_FILE)
 STEP_RE = re.compile(r"step-(\d+)")
 TMP_PREFIX = ".tmp-step-"
-RENAME_TRIES = 6  # on Windows a reader (the WebUI's poll, a virus scan) can briefly lock a folder
+TMP_RE = re.compile(r"\.tmp-step-(\d+)-\d+-[0-9a-f]+")
+DAMAGED_PREFIX = "damaged-"  # damaged-step-N: a checkpoint that could not be read, moved aside by a resume
+# on Windows a folder cannot be renamed while any file in it is open: a virus scan or a backup of a fresh optimizer.pt
+# (hundreds of MB) can take a while
+RENAME_SECONDS = 60.0
 
 
 class CheckpointError(RuntimeError):
     """A checkpoint that is missing, incomplete or does not match what it is restored into."""
+
+
+class DamagedCheckpoint(CheckpointError):
+    """A checkpoint whose files are there but do not hold what was written (a power loss, a broken copy)."""
 
 
 # ------------------------------------------------------------------------------------------------ finding them
@@ -86,6 +99,24 @@ def latest(job_dir) -> Path | None:
     """The newest complete checkpoint folder, or None."""
     steps = list_steps(job_dir)
     return step_dir(job_dir, steps[-1]) if steps else None
+
+
+def kept_tmp(job_dir) -> list[tuple[int, Path]]:
+    """(step, folder) of the complete checkpoints still under their temporary name: the rename into place failed (or
+    the process ended just before it)."""
+    out = []
+    for p in checkpoints_dir(job_dir).glob(TMP_PREFIX + "*"):
+        m = TMP_RE.fullmatch(p.name)
+        if m and is_complete(p):
+            out.append((int(m.group(1)), p))
+    return sorted(out)
+
+
+def candidates(job_dir) -> list[tuple[int, Path]]:
+    """(step, folder) of every complete checkpoint a resume can use, the newest step first; of one step the folder in
+    place comes before a kept temporary one."""
+    out = [(s, step_dir(job_dir, s)) for s in list_steps(job_dir)] + kept_tmp(job_dir)
+    return sorted(out, key=lambda x: -x[0])  # (a stable sort)
 
 
 # ------------------------------------------------------------------------------------------------ rng
@@ -134,7 +165,9 @@ def set_rng_state(state: dict) -> None:
 
 
 def restore_rng(ckpt) -> None:
-    set_rng_state(torch.load(Path(ckpt) / RNG_FILE, weights_only=True, map_location="cpu"))
+    with _reading(ckpt, RNG_FILE):
+        state = torch.load(Path(ckpt) / RNG_FILE, weights_only=True, map_location="cpu")
+    set_rng_state(state)
 
 
 # ------------------------------------------------------------------------------------------------ saving
@@ -153,25 +186,96 @@ def _write_json(path: Path, data) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, default=str)
         f.write("\n")
+    _sync(path)
+
+
+def _sync(path: Path) -> None:
+    """Make sure a file is on the disk: without it a power loss after the rename can leave the folder in place with
+    empty files in it. A file system that cannot do that is not a reason to fail a save."""
+    with contextlib.suppress(OSError):
+        with open(path, "r+b") as f:
+            os.fsync(f.fileno())
+
+
+def _sync_dir(path: Path) -> None:
+    """The same for a folder's entries (Windows has no such call)."""
+    if os.name == "nt":
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def _rename(src: Path, dst: Path) -> None:
-    for attempt in range(RENAME_TRIES):
+    """Rename a checkpoint folder, waiting up to RENAME_SECONDS for another program to close the files in it."""
+    deadline, wait, said = time.monotonic() + RENAME_SECONDS, 0.05, False
+    while True:
         try:
             os.rename(src, dst)
             return
-        except PermissionError:
-            if attempt == RENAME_TRIES - 1:
+        except PermissionError as e:
+            if time.monotonic() >= deadline:
                 raise
-            time.sleep(0.05 * (attempt + 1))
+            if wait > 0.5 and not said:
+                log.warning("Another program has a file in %s open: waiting up to %.0f s to rename it (%s)", src,
+                            RENAME_SECONDS, e)
+                said = True
+            time.sleep(wait)
+            wait = min(wait * 1.5, 2.0)
 
 
 def _sweep_tmp(root: Path) -> None:
-    """Remove temporary checkpoint folders of earlier processes (a save that was killed half way)."""
+    """Remove temporary checkpoint folders of earlier processes (a save that was killed half way). A complete one is a
+    checkpoint whose rename failed: it stays for a resume until a newer one is in place (_drop_superseded)."""
     mine = f"-{os.getpid()}-"
     for p in root.glob(TMP_PREFIX + "*"):
-        if p.is_dir() and mine not in p.name:
+        if p.is_dir() and mine not in p.name and not is_complete(p):
             shutil.rmtree(p, ignore_errors=True)
+
+
+def _drop_superseded(job_dir, step: int) -> None:
+    """Remove the kept temporary checkpoints of `step` and before: step-<step> is in place."""
+    for s, p in kept_tmp(job_dir):
+        if s <= step:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def adopt(job_dir, step: int, path) -> Path:
+    """A checkpoint kept under its temporary name (candidates) moved into place; one in place is returned as it is.
+    CheckpointError when another program still has a file in it open."""
+    path, final = Path(path), step_dir(job_dir, step)
+    if path == final:
+        return final
+    try:
+        if final.exists():  # an incomplete leftover (a damaged one was moved aside before)
+            shutil.rmtree(final)
+        _rename(path, final)
+    except OSError as e:
+        raise CheckpointError(f"checkpoint {path} is complete but cannot be moved to {final.name} ({e}): close the "
+                              f"program that has a file in it open and resume again") from e
+    log.info("Checkpoint step-%d, which could not be moved into place when it was saved, is in place now", step)
+    return final
+
+
+def set_aside(path) -> Path | None:
+    """Move a damaged checkpoint out of the way (`damaged-step-N`), or the next save of its step would find it there
+    and keep it. A temporary one is deleted (None)."""
+    path = Path(path)
+    if TMP_RE.fullmatch(path.name):
+        shutil.rmtree(path, ignore_errors=True)
+        return None
+    dst = path.with_name(DAMAGED_PREFIX + path.name)
+    if dst.exists():
+        dst = path.with_name(f"{DAMAGED_PREFIX}{path.name}-{uuid.uuid4().hex[:8]}")
+    try:
+        _rename(path, dst)
+    except OSError as e:
+        raise CheckpointError(f"the damaged checkpoint {path} cannot be moved aside ({e}): delete the folder and "
+                              f"resume again") from e
+    return dst
 
 
 def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dict, keep: int | None = None,
@@ -192,18 +296,31 @@ def save(job_dir, step: int, *, lora_set, info, optimizer, scheduler, state: dic
     _sweep_tmp(root)
     tmp = root / f"{TMP_PREFIX}{int(step)}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     tmp.mkdir()
+    written = False
     try:
         save_file(lora_set.raw_state(), str(tmp / LORA_FILE), metadata={"format": FORMAT})
         _write_json(tmp / LORA_CONFIG_FILE, _lora_config(lora_set, info))
         torch.save({"optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict()}, tmp / OPTIMIZER_FILE)
         torch.save(rng if rng is not None else rng_state(), tmp / RNG_FILE)
+        for name in (LORA_FILE, OPTIMIZER_FILE, RNG_FILE):  # (the JSON files are synced as they are written)
+            _sync(tmp / name)
         _write_json(tmp / STATE_FILE, {"format": FORMAT, **state, "step": int(step), "saved": time.time()})
-        if final.exists():  # an incomplete leftover of the same step (a copy cut short): replaced
-            shutil.rmtree(final)
-        _rename(tmp, final)
+        _sync_dir(tmp)
+        written = True  # from here the folder is a whole checkpoint: whatever fails, it is not deleted
+        try:
+            if final.exists():  # an incomplete leftover of the same step (a copy cut short): replaced
+                shutil.rmtree(final)
+            _rename(tmp, final)
+        except OSError as e:
+            raise CheckpointError(
+                f"checkpoint step-{int(step)} is saved but could not be moved into place ({type(e).__name__}: {e}): "
+                f"another program (a virus scan, a backup) may have a file in it open. It is complete and kept as "
+                f"{tmp}; a resume (--resume) continues from it") from e
+        _sync_dir(root)
     finally:
-        if tmp.exists():
+        if not written and tmp.exists():
             shutil.rmtree(tmp, ignore_errors=True)
+    _drop_superseded(job_dir, int(step))
     if keep:
         prune(job_dir, keep)
     return final
@@ -229,14 +346,49 @@ def prune(job_dir, keep: int) -> list[Path]:
 
 
 # ------------------------------------------------------------------------------------------------ reading
+@contextlib.contextmanager
+def _reading(ckpt, name: str):
+    """What fails while a checkpoint file is read, as an error that names the checkpoint and the file:
+    DamagedCheckpoint when the content is not what a save writes, CheckpointError when the file could not be read at
+    all (locked, no access, too little memory), which says nothing about the content."""
+    try:
+        yield
+    except CheckpointError:
+        raise
+    except Exception as e:  # noqa: BLE001  (JSON, safetensors, pickle and zip errors share no base class)
+        first = (str(e).strip().splitlines() or ["no message"])[0][:200]
+        text = f"checkpoint {Path(ckpt)}: {name} cannot be read ({type(e).__name__}: {first})"
+        unread = isinstance(e, (OSError, MemoryError)) or "memory" in first.lower()
+        raise (CheckpointError if unread else DamagedCheckpoint)(text) from e
+
+
+def _load_factors(ckpt: Path) -> dict:
+    with _reading(ckpt, LORA_FILE):
+        return load_file(str(ckpt / LORA_FILE))
+
+
+def verify(ckpt) -> dict:
+    """Read every file of a checkpoint, as a resume will, and return trainer_state.json. DamagedCheckpoint names the
+    folder and the file that is not whole; anything else wrong with it is a plain CheckpointError."""
+    ckpt = Path(ckpt)
+    state = read_state(ckpt)
+    read_lora_config(ckpt)
+    with _reading(ckpt, LORA_FILE):  # the header and the length it asks for; closed again (Windows: a later rename)
+        with safe_open(str(ckpt / LORA_FILE), framework="pt") as f:
+            f.keys()
+    for name in (OPTIMIZER_FILE, RNG_FILE):
+        with _reading(ckpt, name):
+            torch.load(ckpt / name, weights_only=True, map_location="cpu")
+    return state
+
+
 def read_state(ckpt) -> dict:
     """trainer_state.json of a checkpoint folder (refuses an incomplete folder or another format)."""
     ckpt = Path(ckpt)
     if not is_complete(ckpt):
         missing = [f for f in FILES if not (ckpt / f).is_file()]
         raise CheckpointError(f"checkpoint {ckpt} is incomplete (missing {', '.join(missing)})")
-    with open(ckpt / STATE_FILE, encoding="utf-8") as f:
-        state = json.load(f)
+    state = _read_json(ckpt, STATE_FILE)
     if state.get("format") != FORMAT:
         raise CheckpointError(f"checkpoint {ckpt} has format {state.get('format')!r}, this trainer reads {FORMAT}")
     return state
@@ -255,9 +407,17 @@ def update_state(ckpt, **fields) -> dict:
     return state
 
 
+def _read_json(ckpt, name: str) -> dict:
+    with _reading(ckpt, name):
+        with open(Path(ckpt) / name, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+    return data
+
+
 def read_lora_config(ckpt) -> dict:
-    with open(Path(ckpt) / LORA_CONFIG_FILE, encoding="utf-8") as f:
-        return json.load(f)
+    return _read_json(ckpt, LORA_CONFIG_FILE)
 
 
 def restore(ckpt, *, lora_set, optimizer, scheduler) -> dict:
@@ -272,9 +432,10 @@ def restore(ckpt, *, lora_set, optimizer, scheduler) -> dict:
     for key in ("rank", "alpha", "rslora", "modules", "rank_per_module", "alpha_per_module"):
         if saved.get(key) != own.get(key):
             raise CheckpointError(f"checkpoint {ckpt}: LoRA {key} differs from the adapters built for this run")
-    lora_set.load_raw(load_file(str(ckpt / LORA_FILE)))
+    lora_set.load_raw(_load_factors(ckpt))
     # onto the CPU first: load_state_dict moves the state to its parameters' device (a resume may use another card)
-    opt = torch.load(ckpt / OPTIMIZER_FILE, weights_only=True, map_location="cpu")
+    with _reading(ckpt, OPTIMIZER_FILE):
+        opt = torch.load(ckpt / OPTIMIZER_FILE, weights_only=True, map_location="cpu")
     optimizer.load_state_dict(opt["optimizer"])
     scheduler.load_state_dict(opt["scheduler"])
     return state
@@ -294,7 +455,7 @@ def lora_from_checkpoint(ckpt):
         missing = [f for f in FILES if not (ckpt / f).is_file()]
         raise CheckpointError(f"checkpoint {ckpt} is incomplete (missing {', '.join(missing)})")
     cfg = read_lora_config(ckpt)
-    raw = load_file(str(ckpt / LORA_FILE))
+    raw = _load_factors(ckpt)
     cpu = torch.device("cpu")
     ranks, alphas, kinds = cfg.get("rank_per_module") or {}, cfg.get("alpha_per_module") or {}, cfg.get("kinds") or {}
     layers = {}

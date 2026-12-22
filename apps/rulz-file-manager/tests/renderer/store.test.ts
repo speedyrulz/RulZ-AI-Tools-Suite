@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Entry, FileManagerApi, GitPullResult, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
+import { dropTarget } from '@renderer/drop'
 import { actionById } from '@renderer/actions'
 import { FileManagerStore, LOADING_DELAY_MS, SEARCH_DELAY_MS } from '@renderer/store'
 
@@ -75,6 +76,12 @@ function fixture(): Fixture {
       return () => search.delete(l)
     },
     pin: spy('pin', async () => ({ ok: true as const, value: null })),
+    dragOut: spy('dragOut', async () => ({ ok: true as const, value: null })),
+    dragCancel: async () => undefined,
+    pathOf: (file: File) => (file as unknown as { path: string }).path,
+    dropCheck: spy('dropCheck', async (sources: string[], target: string): Promise<Result<PasteCheck>> => ({ ok: true, value: { id: 1, mode: 'copy', sources, target, conflicts: [] } })),
+    setFolderView: spy('setFolderView', async () => ({ ok: true as const, value: null })),
+    onFolderViews: () => () => undefined,
     onPins: (l: (p: string[]) => void) => {
       pinListeners.add(l)
       return () => pinListeners.delete(l)
@@ -266,7 +273,7 @@ describe('delete and paste', () => {
     await boot(f)
     const names = Array.from({ length: 11 }, (_, i) => `f${i}.txt`)
     f.fn.pasteCheck?.mockResolvedValueOnce({
-      ok: true, value: { mode: 'copy', sources: names.map((n) => `C:\\b\\${n}`), target: 'C:\\a', conflicts: names.map((name) => ({ name, isFolder: false })) }
+      ok: true, value: { id: 1, mode: 'copy', sources: names.map((n) => `C:\\b\\${n}`), target: 'C:\\a', conflicts: names.map((name) => ({ name, isFolder: false })) }
     })
     const done = f.store.paste()
     await vi.waitFor(() => expect(f.store.getState().dialog).not.toBeNull())
@@ -283,7 +290,7 @@ describe('delete and paste', () => {
   it('cancelling the conflict box pastes nothing', async () => {
     const f = fixture()
     await boot(f)
-    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { mode: 'copy', sources: ['C:\\b\\x.txt'], target: 'C:\\a', conflicts: [{ name: 'x.txt', isFolder: false }] } })
+    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { id: 1, mode: 'copy', sources: ['C:\\b\\x.txt'], target: 'C:\\a', conflicts: [{ name: 'x.txt', isFolder: false }] } })
     const done = f.store.paste()
     await vi.waitFor(() => expect(f.store.getState().dialog).not.toBeNull())
     f.store.answerDialog('cancel')
@@ -294,7 +301,7 @@ describe('delete and paste', () => {
   it('moving into the folder the items are already in says so', async () => {
     const f = fixture()
     await boot(f)
-    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { mode: 'move', sources: ['C:\\a\\one.txt'], target: 'C:\\a', conflicts: [] } })
+    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { id: 1, mode: 'move', sources: ['C:\\a\\one.txt'], target: 'C:\\a', conflicts: [] } })
     await f.store.paste()
     expect(f.fn.paste).not.toHaveBeenCalled()
     expect(f.store.getState().toasts.at(-1)?.text).toMatch(/already in this folder/)
@@ -337,7 +344,7 @@ describe('delete and paste', () => {
     f.emitSearch({ id, entries: [ent('C:\\a\\sub\\x.txt'), ent('C:\\a\\sub\\xx.txt')], finished: true, limited: false, skippedFolders: 0 })
     f.fn.pasteCheck?.mockResolvedValueOnce({
       ok: true,
-      value: { mode: 'move', sources: ['C:\\a\\sub\\x.txt', 'C:\\a\\sub\\xx.txt'], target: 'C:\\a', conflicts: [{ name: 'x.txt', isFolder: false }] }
+      value: { id: 1, mode: 'move', sources: ['C:\\a\\sub\\x.txt', 'C:\\a\\sub\\xx.txt'], target: 'C:\\a', conflicts: [{ name: 'x.txt', isFolder: false }] }
     })
     const done = f.store.paste()
     await vi.waitFor(() => expect(f.store.getState().dialog).not.toBeNull())
@@ -353,7 +360,7 @@ describe('delete and paste', () => {
     f.store.commands.cut()
     await vi.waitFor(() => expect(f.store.getState().cut.has('C:\\a\\one.txt')).toBe(true))
     await f.store.navigate('C:\\b')
-    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { mode: 'move', sources: ['C:\\a\\one.txt'], target: 'C:\\b', conflicts: [] } })
+    f.fn.pasteCheck?.mockResolvedValueOnce({ ok: true, value: { id: 1, mode: 'move', sources: ['C:\\a\\one.txt'], target: 'C:\\b', conflicts: [] } })
     await f.store.paste()
     expect(f.store.getState().cut.size).toBe(0)
   })
@@ -583,6 +590,83 @@ describe('Git pull', () => {
     expect(f.store.getState().dialog?.list).toEqual([{ primary: 'fatal: x' }])
     f.store.answerDialog('ok')
     await failed
+  })
+})
+
+describe('settings', () => {
+  it('each folder keeps its own view; the others use the one from Settings', async () => {
+    const f = fixture()
+    f.folders.set('C:\\a\\sub', [])
+    await boot(f)
+    const view = (): string => f.store.actionContext().view
+    f.store.runAction('view-icons')
+    expect(f.fn.setFolderView).toHaveBeenLastCalledWith('C:\\a', 'icons')
+    expect(view()).toBe('icons')
+    await f.store.navigate('C:\\a\\sub')
+    expect(view()).toBe('details')
+    await f.store.setSettings({ zoom: 100 })
+    await f.store.navigate('C:\\a')
+    expect(view()).toBe('icons')
+  })
+
+  it('an older answer does not undo a newer change, as while the size slider is dragged', async () => {
+    const f = fixture()
+    await boot(f)
+    const answers: (() => void)[] = []
+    f.api.setSettings = (c) => new Promise((r) => answers.push(() => r({ ...DEFAULT_SETTINGS, ...c })))
+    const both = [f.store.setSettings({ iconSize: 160 }), f.store.setSettings({ iconSize: 176 })]
+    answers[0]?.()
+    await both[0]
+    expect(f.store.getState().settings.iconSize).toBe(176)
+    answers[1]?.()
+    await both[1]
+    expect(f.store.getState().settings.iconSize).toBe(176)
+  })
+})
+
+describe('files dropped into the window', () => {
+  const file = (path: string): File => ({ path }) as unknown as File
+  it('are copied to the folder; without a path, or already there, nothing happens', async () => {
+    const f = fixture()
+    await boot(f)
+    await f.store.drop([file('D:\\x.txt'), file('')], 'C:\\a')
+    expect(f.fn.dropCheck).toHaveBeenLastCalledWith(['D:\\x.txt'], 'C:\\a')
+    expect(f.fn.paste).toHaveBeenLastCalledWith({ id: 1, mode: 'copy', sources: ['D:\\x.txt'], target: 'C:\\a', conflicts: [] }, 'keep-both')
+    await f.store.drop([file('')], 'C:\\a')
+    f.api.dropCheck = async (_s, target) => ({ ok: true, value: { id: 1, mode: 'copy', sources: [], target, conflicts: [] } })
+    await f.store.drop([file('C:\\a\\one.txt')], 'C:\\a')
+    expect(f.fn.paste).toHaveBeenCalledTimes(1)
+  })
+
+  it('go to the folder under the pointer, else the open one, and nowhere while a box is open', async () => {
+    const f = fixture()
+    await boot(f)
+    const s = f.store.getState()
+    const el = (o: { drop?: string; path?: string; list?: boolean }): Pick<Element, 'closest'> => ({
+      closest: ((q: string) => (q === '[data-drop]' && o.drop ? { dataset: { drop: o.drop } } : q === '[data-path]' && o.path ? { dataset: { path: o.path } } : q === '#fm-list' && o.list ? {} : null)) as Element['closest']
+    })
+    expect(dropTarget(el({ drop: 'D:\\' }), s)).toBe('D:\\')
+    expect(dropTarget(el({ path: 'C:\\a\\sub', list: true }), s)).toBe('C:\\a\\sub')
+    expect(dropTarget(el({ path: 'C:\\a\\one.txt', list: true }), s)).toBe('C:\\a')
+    expect(dropTarget(el({ list: true }), s)).toBe('C:\\a')
+    expect(dropTarget(el({ list: true }), { ...s, settingsOpen: true })).toBeNull()
+    expect(dropTarget(el({ list: true }), { ...s, loading: true })).toBeNull()
+    expect(dropTarget(el({}), s)).toBeNull()
+  })
+})
+
+describe('dragging out', () => {
+  it('takes the selection along, the pressed item first, or only an item outside it', async () => {
+    const f = fixture()
+    await boot(f)
+    const keys = f.store.getState().keys
+    const [first, second, third] = keys as [string, string, string]
+    f.store.clickItem(first, { ctrl: false, shift: false })
+    f.store.clickItem(second, { ctrl: true, shift: false })
+    await f.store.dragOut(second)
+    expect(f.fn.dragOut).toHaveBeenLastCalledWith([second, first])
+    await f.store.dragOut(third)
+    expect(f.fn.dragOut).toHaveBeenLastCalledWith([third])
   })
 })
 

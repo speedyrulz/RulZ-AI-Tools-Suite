@@ -4,6 +4,7 @@
 // killed at the time limit.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { dirname } from 'node:path'
+import { cutAt } from '@shared/tools'
 
 export const PYTHON_TOOL_DEF = {
   name: 'run_python',
@@ -116,7 +117,7 @@ export function formatRun(r: PythonRunResult): string {
   if (r.result !== null && r.result !== '') parts.push(`[last value] ${r.result}`)
   if (r.stderr.trim()) parts.push(`[stderr]\n${r.stderr.replace(/\n$/, '')}`)
   const text = parts.join('\n') || '(no output)'
-  return text.length > MAX_TOOL_TEXT ? `${text.slice(0, MAX_TOOL_TEXT)}\n…[output cut at ${MAX_TOOL_TEXT.toLocaleString('en-US')} characters]` : text
+  return text.length > MAX_TOOL_TEXT ? `${text.slice(0, cutAt(text, MAX_TOOL_TEXT))}\n…[output cut at ${MAX_TOOL_TEXT.toLocaleString('en-US')} characters]` : text
 }
 
 /** The run_python tool, or null when `name` is another tool. */

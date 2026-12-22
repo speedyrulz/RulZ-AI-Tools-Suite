@@ -24,8 +24,16 @@ export function SettingsSheet() {
   if (!story) return null
 
   const base = settingsOfStory(story)
-  const now: SettingsDraft = (draftText !== undefined ? draftOfSettings(draftText) : null) ?? { ...base, count: String(base.questionsPerRound) }
-  const change = (over: Partial<SettingsDraft>): void => setDraft(JSON.stringify({ ...now, ...over }))
+  // The draft holds only what the author touched here; the rest follows the story, so another screen's change is not put back.
+  const touched = (draftText !== undefined ? draftOfSettings(draftText) : null) ?? {}
+  const saved: SettingsDraft = { ...base, count: String(base.questionsPerRound) }
+  const now: SettingsDraft = { ...saved, ...touched }
+  const change = (over: Partial<SettingsDraft>): void => {
+    // A setting put back to what is saved is not a change any more.
+    const next = Object.entries({ ...touched, ...over }).filter(([k, v]) => v !== saved[k as keyof SettingsDraft])
+    if (next.length > 0) setDraft(JSON.stringify(Object.fromEntries(next)))
+    else clearDraft()
+  }
   const n = Number(now.count)
   const countOk = now.count.trim() !== '' && validQuestionsCount(n)
   const patch = settingsPatch(base, { ...now, questionsPerRound: countOk ? n : base.questionsPerRound }, s4)
@@ -60,7 +68,7 @@ export function SettingsSheet() {
           className="w-full"
           disabled={saving || Object.keys(patch).length === 0 || (s4 && !countOk)}
           onClick={() => {
-            const sent = JSON.stringify(now)
+            const sent = draftText
             const sentFor = folder
             void save(patch).then((ok) => {
               // What was sent goes, from the project it was sent for; anything typed meanwhile stays, and the sheet stays open over it.

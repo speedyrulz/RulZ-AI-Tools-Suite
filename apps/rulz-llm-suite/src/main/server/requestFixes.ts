@@ -67,7 +67,8 @@ export class ToolOrders {
 
   /**
    * The order to use for tools with these names: the closest remembered order that shares at least half of them
-   * decides (its names keep its order, new names follow as sent). Names with a duplicate, or fewer than two, are left alone.
+   * decides (its names keep its order, new names follow as sent); of those that share as many, the one with the fewest
+   * other names, so a list seen before keeps its own order. Names with a duplicate, or fewer than two, are left alone.
    */
   order(names: string[]): string[] {
     if (names.length < 2) return names
@@ -79,7 +80,7 @@ export class ToolOrders {
     for (const order of [...this.orders.values()].reverse()) {
       let n = 0
       for (const name of order) if (have.has(name)) n++
-      if (n > shared) {
+      if (n > shared || (best && n === shared && order.length < best.length)) {
         best = order
         shared = n
       }

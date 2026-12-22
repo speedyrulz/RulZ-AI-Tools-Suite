@@ -49,7 +49,12 @@ button { font: inherit; color: inherit; }
 .fm-tool--danger:hover:not(:disabled) { color: var(--danger-text); }
 .fm-seg .rz-seg__b { padding: 0 var(--space-4); }
 .fm-seg .rz-seg__b[aria-pressed="true"] { color: var(--bg); background: var(--text); }
+/* the picture size slider: drawn as in RulZ AI Trainer, the guide has none */
+.fm-size { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--control-md); color: var(--muted); }
+.fm-size input { width: 140px; height: 100%; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.fm-size__s { width: var(--icon-sm); height: var(--icon-sm); }
 @container (max-width: 780px) {
+  .fm-size input { width: 96px; }
   .fm-tool--label .fm-tool__text, .fm-seg__text { display: none; }
   .fm-tool--label { padding: 0 var(--space-3); }
 }
@@ -134,9 +139,14 @@ button { font: inherit; color: inherit; }
 .fm-tile:hover { background: var(--hover); }
 .fm-tile.is-selected { background: var(--accent-soft); border-color: var(--accent); }
 .fm-scroll:focus-visible .fm-tile.is-focus { outline: var(--rz-ring) solid var(--accent); outline-offset: -2px; }
-.fm-tile__pic { flex: none; display: grid; place-items: center; overflow: hidden; border-radius: var(--radius-md); }
-.fm-tile__pic.has-image { background: var(--media-bg); }
-.fm-tile__pic img { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* where dragged files would go */
+.fm-row.is-drop, .fm-tile.is-drop, .fm-nav.is-drop { background: var(--accent-soft); outline: var(--rz-ring) solid var(--accent); outline-offset: -2px; }
+.fm-listarea.is-drop::after { content: ''; position: absolute; inset: 0; z-index: 7; pointer-events: none; border: 2px solid var(--accent); }
+
+/* a picture keeps its own shape, with no bars around it, and stands on its name */
+.fm-tile__pic { flex: none; display: grid; place-items: center; }
+.fm-tile__pic.has-image { place-items: end center; }
+.fm-tile__pic img { max-width: 100%; max-height: 100%; display: block; border-radius: var(--radius-sm); }
 .fm-tile__name { margin-top: var(--space-2); width: 100%; text-align: center; font: var(--text-caption); color: var(--text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .fm-tile__name .fm-name { white-space: normal; display: inline; }
 

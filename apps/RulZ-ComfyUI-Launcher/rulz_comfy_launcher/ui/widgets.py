@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QPainter, QPen, QPolygonF, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
                            QTextDocument)
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QRadioButton, QSizePolicy, QSpinBox,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
@@ -463,6 +463,7 @@ class GpuSelector(QWidget):
         super().__init__(parent)
         self._profile: Profile | None = None
         self._gpus: list[GpuInfo] = []
+        self._names: dict[str, str] = {}   # uuid -> name of every card seen, for one that is not detected
         self._rows: dict[str, dict] = {}
         self._loading = False
 
@@ -542,6 +543,7 @@ class GpuSelector(QWidget):
 
         profile = self._profile
         chosen = [g.uuid for g in profile.gpus] if profile else []
+        self._names.update((g.uuid, g.name) for g in (profile.gpus if profile else []) if g.name)
         for row, (uuid, label, _info) in enumerate(self._entries()):
             check = QCheckBox(label)
             check.setChecked(uuid in chosen)
@@ -623,7 +625,7 @@ class GpuSelector(QWidget):
             for ref in self._profile.gpus:
                 if ref.uuid == uuid:
                     return ref.name
-        return ""
+        return self._names.get(uuid, "")
 
     def _on_mode(self, mode: str, checked: bool):
         if self._loading or not checked or not self._profile:
@@ -723,6 +725,12 @@ class EnvTable(QWidget):
             if name or value.strip():
                 result.append([name, value])
         return result
+
+    def commit_edit(self) -> None:
+        """Take over a cell that is still being edited (the window closes with its editor open)."""
+        editor = QApplication.focusWidget()
+        if editor is not None and editor is not self.table and self.table.isAncestorOf(editor):
+            editor.clearFocus()   # the table commits an editor that loses the focus
 
     def _append(self, name: str, value: str):
         row = self.table.rowCount()

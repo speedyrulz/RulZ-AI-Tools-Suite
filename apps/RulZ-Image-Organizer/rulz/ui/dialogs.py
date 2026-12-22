@@ -557,6 +557,7 @@ class PersonPicker(_Base):
         row = QHBoxLayout()
         row.addStretch(1)
         cancel = button("Cancel")
+        cancel.setAutoDefault(False)  # Enter with nothing to choose must not press it
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         self.lay.addLayout(row)
@@ -710,7 +711,7 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
         return None
     t = db.person(target)
     a, b = (p.display_name if p else "this person"), (t.display_name if t else "this person")
-    keep = (p.name if p and p.name else None) or (t.name if t else None)  # the name the merged person keeps
+    keep = (t.name if t else None) or (p.name if p else None)  # the name the merged person keeps, see below
     if not confirm(parent, "Merge people",
                    f"Merge “{a}” and “{b}”? The two become one person"
                    + (f" named “{keep}”." if keep else ".")
@@ -755,6 +756,7 @@ class AlbumPicker(_Base):
         row = QHBoxLayout()
         row.addStretch(1)
         cancel = button("Cancel")
+        cancel.setAutoDefault(False)  # Enter with nothing to choose must not press it
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
         self.lay.addLayout(row)

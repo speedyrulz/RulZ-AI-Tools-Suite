@@ -20,7 +20,10 @@ export function StoryFinishedSection() {
   const loadBook = useGuidedScene((s) => s.loadBook)
   const discard = useGuidedScene((s) => s.discardBookDrafts)
   const folder = useGuidedScene((s) => s.folder) ?? ''
-  const typed = useGuidedScene((s) => [s.drafts[bookDraftKey(folder, 'bookAuthor')], s.drafts[bookDraftKey(folder, 'bookLanguage')]].filter(Boolean))
+  // One selector for each draft: a selector that builds a new array on every call renders without end.
+  const authorTyped = useGuidedScene((s) => s.drafts[bookDraftKey(folder, 'bookAuthor')])
+  const languageTyped = useGuidedScene((s) => s.drafts[bookDraftKey(folder, 'bookLanguage')])
+  const typed = [authorTyped, languageTyped].filter(Boolean)
   if (!story) return null
   return (
     <Card>
@@ -113,7 +116,7 @@ function BookSheet() {
         {error && (
           <div className="space-y-2">
             <Line tone="danger">{error}</Line>
-            {error !== GUIDED_PHONE_UPDATE_MESSAGE && <Button onClick={() => void loadBook()}>Try again</Button>}
+            {error !== GUIDED_PHONE_UPDATE_MESSAGE && <Button disabled={busy} onClick={() => void loadBook()}>Try again</Button>}
           </div>
         )}
         {book && (

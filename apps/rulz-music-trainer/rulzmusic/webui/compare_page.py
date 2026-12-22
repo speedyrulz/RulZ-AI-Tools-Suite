@@ -516,7 +516,13 @@ async def build() -> None:
                     ui.label("A render file is missing for this probe and seed.").classes("rz-err text-sm") \
                         .mark("missing-render")
                 return
-            lufs = await run.io_bound(lambda: (file_lufs(wavs["a"]), file_lufs(wavs["b"])))
+            try:
+                lufs = await run.io_bound(lambda: (file_lufs(wavs["a"]), file_lufs(wavs["b"])))
+            except Exception as e:  # noqa: BLE001  (a damaged or empty file)
+                if shown == view["shown"]:
+                    with area:
+                        ui.label(f"A render cannot be read: {e}").classes("rz-err text-sm").mark("unreadable-render")
+                return
             if shown != view["shown"]:
                 return
             gains = dict(zip("ab", level_gains(*lufs)))

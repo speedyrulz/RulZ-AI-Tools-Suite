@@ -31,7 +31,7 @@ import type { MergeConnection } from '../merge/runner'
 import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
 import { pythonOf } from '../server/launch'
 import { renameWithRetry } from '../win/retry'
-import { openOutcomeSocket, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
+import { ConnectionLost, openOutcomeSocket, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
 import { buildScoreSpec, parseScoreLine, type ScoreSummary } from './scoreScripts'
 import pythonScript from './score_images.py?raw'
 import { NEWER_TEXT, ScoreStore } from './scoreStore'
@@ -453,6 +453,8 @@ export class ScoreService extends EventEmitter {
       this.progress(run, 'rendering', pages, pages, true)
       return render
     } catch (e) {
+      // The server may only be silent: its prompt should not go on unseen. Nobody waits for this.
+      if (e instanceof ConnectionLost) void stopPrompt(st, run.own).catch(() => undefined)
       await cleanTemps()
       throw e
     } finally {
@@ -575,6 +577,7 @@ export class ScoreService extends EventEmitter {
             await stopPrompt(st, run.own)
           } catch (e) {
             st.cancelRequested = false
+            st.cancelFailed = true
             throw new Error(`The cancel did not reach ComfyUI, so the render goes on: ${(e as Error).message}`)
           }
           st.cancelled = true

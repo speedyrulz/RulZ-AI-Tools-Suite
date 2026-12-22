@@ -2,7 +2,7 @@
 
 A file manager for Windows 11 that should grow into a replacement for Windows File Explorer and later get functions for
 the other RulZ apps. The first version is the base: Explorer's layout in the RulZ look, the everyday file actions, picture
-thumbnails and search in a folder. Not in it: tabs, a preview pane, drag and drop, permanent delete, undo, zip files,
+thumbnails and search in a folder. Not in it: tabs, a preview pane, permanent delete, undo, zip files,
 RulZ functions.
 
 Electron, React and plain CSS with the design guide's files (`src/renderer/src/guide/`), so that it can become a module of
@@ -67,7 +67,14 @@ wait. Closing the last window during an operation asks first.
   directory (no path in the command) and gives the names. Skipped for network paths, where cmd cannot work.
 - **Drives:** `System.IO.DriveInfo` through PowerShell, with a time limit.
 - **Thumbnails:** `nativeImage.createThumbnailFromPath`, the thumbnails Windows makes itself. At most 4 at a time, only for
-  tiles in view, kept in memory (limited).
+  tiles in view, kept in memory (limited). Asked for in three sizes (128, 256, 512), whatever the size slider says, so that moving
+  it needs few new ones. They come in the picture's own shape, and are drawn so.
+- **Dragging out:** `webContents.startDrag` from the main process. Electron offers copy and link only, so another app can never
+  move the files. It does nothing without a picture, so the app's icon stands in. In background mode the drag is only logged: a
+  real one would follow the user's own mouse.
+- **Dropping in** (`drop.ts`): always a copy, through the same checked call as Paste (`dropCheck`, then `paste`). The window answers
+  "copy" to Windows, never "move": the app the files come from would then delete them itself. What is dropped on the folder it is
+  in already is left alone, so a slip of the mouse makes no second copies.
 - **Git pull** (`git.ts`): `git.exe` by its full path from the PATH, never by its bare name (Windows could run one that lies in the
   repo). `pull --no-rebase --ff-only`: no merge, no rebase, no conflicts, whatever the person's settings say. Whether a folder is in
   a repo is only a look for `.git` in it and above it; no program is started to open a menu.
@@ -85,6 +92,7 @@ A 72px rail (mark, help, theme, settings: the guide's rail for an app with one s
 - **Left:** Home, Desktop, Downloads, Documents, Pictures, Music, Videos; then **Pinned** (when there are any), and
   **This PC** with the drives and their free space. Pins are in `settings.json` and change only through `pin` in the main process,
   so that two windows do not undo each other. They follow a rename made in the app.
+  The view of each folder (`folderViews`, at most 2,000 folders) works the same way, through `setFolderView`.
 - **Middle:** the list. Details has Name, Date modified, Type and Size columns, 40px rows; a click on a column head sorts.
   Folders come first. Names sort as in Explorer (2 before 10). Only visible rows are drawn, so 20,000 files stay quick.
 - **Bottom:** the number of items, what is selected and its size; the progress of a copy with Cancel.

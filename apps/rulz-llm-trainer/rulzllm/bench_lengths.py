@@ -306,14 +306,20 @@ def measure_lengths(trainer, lengths: list[int], steps: int, warmup: int) -> lis
     return points
 
 
-def analyse_data(cfg, fit: dict, *, src=None) -> dict:
-    """The data side: the training samples' lengths (tokenizer only) and what packing would do, from `fit`."""
+def build_for_analysis(cfg, *, src=None):
+    """The config's data (tokenizer only). bench() builds it before the model loads: a wrong path or data with nothing
+    to train is an error at once, not after the lengths were timed."""
+    build = T.build_data(cfg, None, write=False, src=src)
+    if not build.train:
+        raise T.TrainError("no training samples: every sample was refused or held out, nothing to analyse")
+    return build
+
+
+def analyse_data(cfg, fit: dict, build) -> dict:
+    """The data side: the training samples' lengths and what packing would do, from `fit`."""
     from rulzllm.data.report import histogram, length_stats
 
-    build = T.build_data(cfg, None, write=False, src=src)
     lengths = [len(s.input_ids) for s in build.train]
-    if not lengths:
-        raise T.TrainError("no training samples: every sample was refused or held out, nothing to analyse")
     row = int(cfg.data.max_tokens)
     out = packing_gain(lengths, fit, row)
     out.update(lengths=length_stats(lengths), histogram=histogram(lengths, row),
@@ -347,6 +353,7 @@ def bench(cfg, lengths=DEFAULT_LENGTHS, *, steps: int = 3, warmup: int = 1, with
     trainer = None
     try:
         model_cfg, src = T.resolve_model(cfg.model)
+        data = build_for_analysis(cfg, src=src) if with_data else None
         trainer = T.Trainer(cfg, Path(cfg.output_dir or "."), status=T._QuietStatus(), devices=[dev], dtype=dtype,
                             min_dim=min_dim, base={"skipped": "bench"}, model_cfg=model_cfg, source=src)
         trainer.total = 1  # (no data plan: only the schedule's length, never stepped)
@@ -377,8 +384,8 @@ def bench(cfg, lengths=DEFAULT_LENGTHS, *, steps: int = 3, warmup: int = 1, with
             if p["status"] == "ok":
                 p["overhead_share"] = overhead_share(fit, p["length"])
                 out["overhead"][str(p["length"])] = p["overhead_share"]
-        if with_data:
-            out["data"] = analyse_data(cfg, fit, src=src)
+        if data is not None:
+            out["data"] = analyse_data(cfg, fit, data)
             out["recommendation"] = recommendation(out["data"]["gain_percent_varlen"],
                                                       out["data"]["gain_percent_dense"])
             if out["data"]["outside_measured"]:
@@ -453,6 +460,8 @@ def main(argv: list[str] | None = None) -> int:
             pass
         return 1
     T._write_json(a.out, res)
+    if hasattr(sys.stdout, "reconfigure"):  # redirected on Windows it is the code page, which a model path may not fit
+        sys.stdout.reconfigure(errors="backslashreplace")
     print(json.dumps(res))
     print(table(res))
     return 0

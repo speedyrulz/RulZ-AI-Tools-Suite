@@ -410,7 +410,8 @@ def iter_export_zip(spec: dict[str, Any], files: list[tuple[str, Path]]) -> Iter
     import zipfile
 
     out = _ZipStream()
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
+    # strict_timestamps: a folder scan's originals keep their own dates, and zip cannot hold one before 1980
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED, strict_timestamps=False) as zf:
         zf.writestr("labels.json", json_bytes(spec, indent=2))
         yield out.take()
         for name, path in files:

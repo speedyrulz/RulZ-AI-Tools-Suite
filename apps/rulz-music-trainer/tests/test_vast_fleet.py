@@ -1706,7 +1706,8 @@ def test_cli_queue_add_checks_on_an_instance_then_queues(cli, tmp_path):
     assert code == 0 and data["queued"][0]["job"] == "t1" and data["checks"][0]["checked"] == 1
     assert data["checks"][0]["ok"] and data["checks"][0]["arch"] == "acestep15"  # MT: the family stands for the arch
     entry = world.fleet.read()["queue"]["waiting"][0]
-    assert entry["config"] == {"steps": 100, "family": "acestep15"} and entry["set"] == ["steps=300"]
+    assert entry["config"] == {"steps": 300, "family": "acestep15", "name": "t1", "output_dir": "output/t1"}  # MT: --set
+    assert entry["set"] == ["steps=300"]
     assert entry["download"] == {"exports": "end"}
     world.machines["1"].refuse = world.machines["2"].refuse = "A setting is invalid: steps must be positive"
     code, _, err = call("queue", "add", "--job", "t2", "--config", str(path))
@@ -1734,9 +1735,11 @@ def test_cli_from_takes_an_earlier_runs_settings(cli):
     world.machines["1"].run("base")
     world.tick()
     code, data, _ = call("queue", "add", "--job", "again", "--from", "base", "--no-check")
-    assert code == 0 and world.fleet.read()["queue"]["waiting"][0]["config"] == {"family": "acestep15", "steps": 100}
+    assert code == 0 and world.fleet.read()["queue"]["waiting"][0]["config"] == {
+        "family": "acestep15", "steps": 100, "name": "again", "output_dir": "output/again"}  # MT: the new run's own name
     code, data, _ = call("queue", "add", "--job", "again2", "--from", "base@2", "--no-check")
-    assert world.fleet.read()["queue"]["waiting"][1]["config"] == {"steps": 50, "family": "stableaudio3"}
+    assert world.fleet.read()["queue"]["waiting"][1]["config"] == {
+        "steps": 50, "family": "stableaudio3", "name": "again2", "output_dir": "output/again2"}
     assert call("queue", "add", "--job", "x", "--from", "unknown", "--no-check")[0] == 1
 
 
