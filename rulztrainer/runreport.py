@@ -672,7 +672,8 @@ def _mpl():
     except ImportError as e:
         raise ReportError("The run report needs matplotlib: pip install matplotlib") from e
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "text.color": INK, "axes.labelcolor": MUTED,
-                         "xtick.color": MUTED, "ytick.color": MUTED, "axes.edgecolor": GRID})
+                         "xtick.color": MUTED, "ytick.color": MUTED, "axes.edgecolor": GRID,
+                         "text.parse_math": False})  # a $ in a caption, a name or a log line is a $
     return plt
 
 
