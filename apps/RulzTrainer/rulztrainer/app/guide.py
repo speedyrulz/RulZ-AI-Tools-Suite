@@ -1189,6 +1189,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     # these are step counts: where the user counts that interval in epochs, no suggestion is made
     if cfg.save_every_unit == "epochs":
         r.pop("save_every", None)
+        r.pop("keep_checkpoints", None)  # (its count of checkpoints reads the interval as steps)
     if cfg.sample_every_unit == "epochs":
         r.pop("sample_every", None)
     fam = cfg.arch_name()

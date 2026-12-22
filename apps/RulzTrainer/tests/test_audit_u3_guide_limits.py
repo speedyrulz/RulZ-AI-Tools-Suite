@@ -1,0 +1,37 @@
+"""Bugs found reading the Guide's recommendations and the Train tab's number boxes: what the set-up puts in the form and
+what 0 in a box does."""
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+webui = pytest.importorskip("webui")
+from rulztrainer.app import guide as G  # noqa: E402
+from rulztrainer.config import TrainConfig  # noqa: E402
+
+RAW = "krea/Krea-2-Raw"
+
+
+def _set_up(goal: str, vram_mb: int = 24000, **values):
+    """A form after the Guide's set-up for `goal` on one card."""
+    form = webui.headless_form()
+    for key, value in values.items():
+        form.w[key].value = value
+    g = G.Guide(form.w, form)
+    g.recommend = lambda cfg: G.wizard_recommendations(cfg, g.goal, g.smi, g.data, g.focus)
+    g.smi, g.data, g.goal = [{"total": vram_mb}], {"images": 100}, goal
+    g.set_up_identity(True)
+    return form, g
+
+
+def test_an_interval_in_epochs_is_not_counted_as_steps_for_the_checkpoints_kept():
+    cfg = TrainConfig(model_path=RAW, steps=2000, save_every=2, save_every_unit="epochs")
+    for model in (RAW, "ideogram-ai/ideogram-4"):
+        cfg.model_path = model
+        assert "keep_checkpoints" not in G.wizard_recommendations(cfg, "character", [], {"images": 100})
+    form, _ = _set_up("character", model_preset="Krea-2-Raw", save_every_unit="epochs", save_every=2,
+                      keep_checkpoints=0)
+    assert form.w["keep_checkpoints"].value == 0  # it was set to 8: the older checkpoints were deleted
