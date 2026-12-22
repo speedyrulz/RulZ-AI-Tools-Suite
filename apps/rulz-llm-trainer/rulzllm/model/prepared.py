@@ -15,7 +15,9 @@ Layout of a prepared folder (default `<model folder or its HF cache folder>/.rul
 
 Every load checks every shard's sha256 against the manifest and refuses with the shard's name on a mismatch: this PC
 once had RAM that silently corrupted large files (fixed 2026-12-01). A folder is written under a temporary name and
-renamed into place whole, so a crash never leaves a half-written prepared base under the real name.
+renamed into place whole, so a crash never leaves a half-written prepared base under the real name; the temporary
+folder a crash leaves is removed by a later load (remove_leftovers). Only a folder that is empty or holds nothing but
+a prepared base is ever replaced (not_replaceable): model.prepared_dir may name any folder of the user's.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import re
 import shutil
 import uuid
 from dataclasses import dataclass
@@ -36,7 +39,9 @@ from torch import nn
 from rulzllm.common import quant
 
 FORMAT = "rulz-llm-prepared-base/1"
+FORMAT_PREFIX = FORMAT.partition("/")[0] + "/"  # of every version
 MANIFEST = "manifest.json"
+_OWN_FILE = re.compile(r"config\.json|manifest\.json|model-\d{5}-of-\d{5}\.safetensors")  # all that save writes
 SHARD_BYTES = 2 * 1000 ** 3  # "up to 2 GB" per shard
 HASH_CHUNK = 16 * 1024 * 1024
 _COMMON = Path(quant.__file__).resolve().parent
@@ -89,7 +94,8 @@ def quant_identity() -> dict:
 
 
 def source_shards(src: Source) -> list[Path]:
-    return sorted(src.path.glob("*.safetensors"))
+    """The weight files: the safetensors shards, or the pytorch_model*.bin ones from_pretrained reads without any."""
+    return sorted(src.path.glob("*.safetensors")) or sorted(src.path.glob("pytorch_model*.bin"))
 
 
 def source_identity(src: Source, *, with_sha256: bool) -> dict:
@@ -149,9 +155,52 @@ def read_manifest(folder: Path) -> dict | None:
     if not p.is_file():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        manifest = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def not_replaceable(folder: Path, source: Path | None = None) -> str | None:
+    """Why `folder` must not be replaced by a prepared base (None when it may be): only a folder that does not exist,
+    is empty, or holds a prepared base's files and nothing else is ours to delete. A manifest that cannot be read
+    (a damaged prepared base) counts as ours when only a prepared base's file names are there. `source`: the folder
+    of the original weights, which is never replaced, nor a folder it is in."""
+    folder = Path(folder)
+    if source is not None and Path(source).resolve().is_relative_to(folder.resolve()):
+        return "it is the source model's folder, or contains it"
+    if not folder.exists():
+        return None
+    if not folder.is_dir():
+        return "it is a file"
+    try:
+        entries = sorted(folder.iterdir())
+        other = [p.name for p in entries if not (_OWN_FILE.fullmatch(p.name) and p.is_file())]
+    except OSError as e:
+        return f"it cannot be listed ({e})"
+    if not entries:
+        return None
+    if other:
+        return f"it holds other files ({', '.join(other[:5])}{' ...' if len(other) > 5 else ''})"
+    if folder / MANIFEST not in entries:
+        return f"it has no {MANIFEST} of a prepared base"
+    try:
+        manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict) or not str(manifest.get("format")).startswith(FORMAT_PREFIX):
+        return f"its {MANIFEST} is not a prepared base's"
+    return None
+
+
+def check_replaceable(folder: Path, source: Path | None = None) -> None:
+    """PreparedBaseError (not an OSError, which load() takes for a failed write) when `folder` is not ours to
+    replace."""
+    why = not_replaceable(folder, source)
+    if why is not None:
+        raise PreparedBaseError(f"the prepared base cannot be written to {folder}: {why}. Writing it would delete "
+                                f"what is there. Set model.prepared_dir to a new or empty folder, or move the other "
+                                f"files out of this one.")
 
 
 def _dtype_name(dtype: torch.dtype) -> str:
@@ -245,15 +294,52 @@ def save(model: nn.Module, folder: Path, header: dict, *, log=None, shard_bytes:
 
 
 def _swap_into_place(tmp: Path, folder: Path) -> None:
-    """Rename the finished temporary folder to `folder`; an older folder there is moved aside first and deleted
-    after (Windows cannot rename a folder onto an existing one)."""
+    """Rename the finished temporary folder to `folder`; an older prepared base there is moved aside first and
+    deleted after (Windows cannot rename a folder onto an existing one)."""
+    check_replaceable(folder)  # again: quantizing took minutes, and nothing else may be deleted
     old = None
     if folder.exists():
         old = folder.parent / f".{folder.name}.old-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         os.replace(folder, old)
     os.replace(tmp, folder)
     if old is not None:
-        shutil.rmtree(old, ignore_errors=True)
+        _delete_base(old)
+
+
+def _delete_base(folder: Path) -> None:
+    """Delete a folder not_replaceable() let through: its files (it has no subfolders), the manifest last, so that
+    what an interruption or a locked file leaves is still recognised as ours by remove_leftovers."""
+    try:
+        for p in sorted(folder.iterdir(), key=lambda p: p.name == MANIFEST):
+            p.unlink()
+        folder.rmdir()
+    except OSError:
+        pass
+
+
+def remove_leftovers(folder: Path, *, log=None) -> None:
+    """Delete the .<name>.tmp-<pid>-<hex> and .<name>.old-<pid>-<hex> folders that a killed save of `folder` left
+    beside it (several GB each). One whose process still runs is in use. An .old- folder goes only when it holds a
+    prepared base alone: earlier versions moved whatever was at model.prepared_dir there."""
+    try:
+        import psutil
+    except ImportError:
+        return
+    folder = Path(folder)
+    name = re.compile(re.escape(f".{folder.name}.") + r"(tmp|old)-(\d{1,9})-[0-9a-f]{8}", re.ASCII)
+    try:
+        found = [(p, m) for p in folder.parent.iterdir() if (m := name.fullmatch(p.name))]
+    except OSError:
+        return
+    for p, m in found:
+        if p.is_symlink() or not p.is_dir() or psutil.pid_exists(int(m[2])):
+            continue
+        if m[1] == "tmp":
+            shutil.rmtree(p, ignore_errors=True)
+        elif not_replaceable(p) is None:
+            _delete_base(p)
+        if log is not None and not p.exists():
+            log.info("Removed %s, left by an interrupted save of the prepared base", p)
 
 
 # ------------------------------------------------------------------------------------------------------- loading

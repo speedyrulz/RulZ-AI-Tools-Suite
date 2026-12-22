@@ -16,6 +16,7 @@ from typing import Any
 
 from nicegui import run, ui
 
+from rulzllm.taskscores import MAX_ATTEMPTS, MAX_MINUTES, MAX_PER_FAMILY, clear_stop, stop_marker
 from .export_page import gguf_options
 from .frame import notify_error, notify_ok
 from .jobs import JobError, read_json, tail_lines
@@ -24,6 +25,7 @@ from .widgets import card
 
 NEW_SET = "__new__"
 LOG_LINES = 20
+BUSY_POLL = 5.0  # seconds between looks at a run that was going on in LLM Suite when the page asked
 PHASE_TEXT = {"starting": "Starting", "generating_set": "Generating the task set in LLM Suite",
               "base": "Running the base model", "adapter": "Running the base model with the adapter", "done": "Done"}
 EXIT_TEXT = {  # python -m rulzllm.taskscores exit codes
@@ -424,7 +426,7 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
             .props("outlined dense").classes("w-full").mark("ts-set")
         with ui.row().classes("w-full gap-3 items-start") as new_set_row:
             with ui.column().classes("w-48"):
-                per_family_in = ui.number("Tasks per family", value=3, min=1, precision=0) \
+                per_family_in = ui.number("Tasks per family", value=3, min=1, max=MAX_PER_FAMILY, precision=0) \
                     .props("outlined dense").classes("w-full rz-num").mark("ts-per-family")
             with ui.column().classes("w-48"):
                 seed_in = ui.number("Seed (optional)", value=None, precision=0) \
@@ -432,10 +434,10 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         new_set_row.bind_visibility_from(set_sel, "value", backward=lambda v: v == NEW_SET)
         with ui.row().classes("w-full gap-3 items-start"):
             with ui.column().classes("w-48"):
-                tries_in = ui.number("Tries per task", value=2, min=1, precision=0) \
+                tries_in = ui.number("Tries per task", value=2, min=1, max=MAX_ATTEMPTS, precision=0) \
                     .props("outlined dense").classes("w-full rz-num").mark("ts-tries")
             with ui.column().classes("w-48"):
-                minutes_in = ui.number("Minutes per task", value=30, min=0.5) \
+                minutes_in = ui.number("Minutes per task", value=30, min=0.5, max=MAX_MINUTES) \
                     .props("outlined dense step=any").classes("w-full rz-num").mark("ts-minutes")
         with ui.row().classes("items-center gap-3"):
             start_btn = button("Start task scores", icon="play_arrow", kind="primary").mark("ts-start")
@@ -456,6 +458,26 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
             suite_status_row.classes(remove=t)
         suite_status_row.classes(add="ok" if ok else "danger")
 
+    def show_connected() -> None:
+        _set_suite_status(True, f"LLM Suite connected ({len(ts_state['models'])} models, {len(ts_state['sets'])} sets)"
+                          + (f"; run {ts_state['busy']} is going on in it" if ts_state["busy"] else ""))
+
+    async def poll_busy() -> None:
+        """While a run was going on in LLM Suite, look whether it still is, so Start comes back when it ends. Only that:
+        the model and set lists stay as they are."""
+        was = ts_state["busy"]
+        if not was:
+            return
+        try:
+            now = await run.io_bound(lambda: get_suite_client().active_batch() or None)
+        except Exception:  # noqa: BLE001  (not knowing changes nothing)
+            return
+        if ts_state["busy"] != was or now == was:  # a refresh answered meanwhile, or the run goes on
+            return
+        ts_state["busy"] = now
+        show_connected()
+        tick()
+
     async def refresh_suite() -> None:
         info = await run.io_bound(probe_suite)
         ts_state["suite_ok"] = info["ok"]
@@ -464,8 +486,7 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         ts_state["sets"] = info["sets"]
         ts_state["busy"] = info.get("busy")
         if info["ok"]:
-            _set_suite_status(True, f"LLM Suite connected ({len(info['models'])} models, {len(info['sets'])} sets)"
-                              + (f"; run {info['busy']} is going on in it" if info.get("busy") else ""))
+            show_connected()
             model_opts = {str(m.get("id") or m.get("name")): str(m.get("name") or m.get("id"))
                           for m in info["models"] if m.get("id") or m.get("name")}
             model_sel.set_options(model_opts, value=model_sel.value if model_sel.value in model_opts
@@ -562,15 +583,20 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         tries under way finish first, which ends the CLI with `stopped`. Which run: the one this WebUI's own job writes
         into its own file (whatever run is selected); only when no job of this WebUI is live (the CLI outlived a
         restart) the newest starting or running file of the selected run. LLM Suite is asked what it is running first,
-        and nothing is stopped unless that is the file's run: a stale file never stops someone else's batch."""
+        and nothing is stopped unless that is the file's run: a stale file never stops someone else's batch. The marker
+        beside the file tells the CLI too: a run stopped in its last try ends as `done`."""
         if st.taskscores.is_running():
             work = st.taskscores.current_job_dir()
-            batch_id = batch_in_file(score_file_of_job(work)) if work is not None else None
+            file = score_file_of_job(work) if work is not None else None
+            batch_id = batch_in_file(file) if file is not None else None
             if not batch_id:
                 notify_error("No LLM Suite run is under way yet (the task set may still be generated). Try again in a moment.")
                 return
         else:
-            batch_id = active_batch_id(get_run_dir())
+            run_dir = get_run_dir()
+            items = list_taskscores(run_dir)[:1] if run_dir else []
+            file = items[0]["_file"] if items else None
+            batch_id = active_batch_id(run_dir, items)
             if not batch_id:
                 notify_error("No task scores job is running.")
                 return
@@ -582,7 +608,15 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
                 notify_error(f"LLM Suite is not running the comparison's batch {batch_id} ({what}); the file is out of "
                              "date. Nothing was stopped.")
                 return
-            await run.io_bound(cli.stop_batch, batch_id, "after")
+            try:
+                stop_marker(file).touch()
+            except OSError:  # LLM Suite's own answer still tells the CLI, unless the run ends within one poll
+                pass
+            try:
+                await run.io_bound(cli.stop_batch, batch_id, "after")
+            except Exception:
+                clear_stop(file)
+                raise
         except Exception as e:  # noqa: BLE001
             notify_error(f"LLM Suite did not stop run {batch_id}: {e}")
             return
@@ -628,4 +662,5 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
     refresh_run()
     ui.timer(0.1, refresh_suite, once=True)
     ui.timer(2.0, tick)
+    ui.timer(BUSY_POLL, poll_busy)
     return refresh_run

@@ -10,6 +10,11 @@ and adding data never moves an existing group to the other side. As in RulZ Musi
 the automatic pick never takes every group (the largest-hash one stays for training). `ids` then adds groups by
 sample id, task id or document name (as the report lists it); a sample id holds out its whole task or document.
 `every: 0` turns the automatic pick off.
+
+Rows without a task that have the same tokens are one group, named after the first of them (`same`): a row that is in
+the data twice is not trained and held out at once, and 1 in `every` texts is held out however often each is repeated.
+Data without repeated rows has the split it always had. `copies` finds what is left: rows without a task that repeat a
+held-out sample of a task.
 """
 from __future__ import annotations
 
@@ -44,15 +49,34 @@ def auto_pick(groups: list[str], every: int) -> set[str]:
     return set(picked)
 
 
+def copies(samples: list, held: set[int], documents: list[str | None]) -> set[int]:
+    """Indices of the training samples to hold out as well because a held-out conversation has the same tokens. Only
+    samples without a task or document move (those stay whole on their side), whatever the held-out one has. Nothing
+    moves when that would leave no training sample: rows that are all alike cannot be split."""
+    texts = {samples[i].input_ids for i in held if not documents[i]}
+    moved = {i for i, s in enumerate(samples)
+             if i not in held and not s.task_id and not documents[i] and s.input_ids in texts}
+    return moved if len(held) + len(moved) < len(samples) else set()
+
+
 def _triple(key: tuple) -> tuple[str, str | None, str | None]:
     return (key[0], key[1], key[2]) if len(key) > 2 else (key[0], key[1], None)
 
 
-def split(keys: list[tuple], *, every: int, ids: list[str] | tuple[str, ...] = ()) -> tuple[set[int], dict]:
+def first_ids(samples: list, documents: list[str | None]) -> list[str]:
+    """Per sample the id of the first one without a task or document that has the same tokens (else its own id)."""
+    first: dict = {}
+    return [s.sample_id if s.task_id or doc else first.setdefault(s.input_ids, s.sample_id)
+            for s, doc in zip(samples, documents)]
+
+
+def split(keys: list[tuple], *, every: int, ids: list[str] | tuple[str, ...] = (),
+          same: list[str] | None = None) -> tuple[set[int], dict]:
     """(indices of held-out samples, info for the report). `keys` holds (sample_id, task_id, document) per sample;
-    document is the text document's name for a plain-text window, else None (a 2-tuple means no document)."""
+    document is the text document's name for a plain-text window, else None (a 2-tuple means no document). `same`:
+    the sample id each sample is grouped under (first_ids), default its own."""
     keys = [_triple(k) for k in keys]
-    groups = [group_key(sid, task, doc) for sid, task, doc in keys]
+    groups = [group_key(g, task, doc) for g, (_, task, doc) in zip(same or [k[0] for k in keys], keys)]
     held_groups = auto_pick(groups, int(every))
     auto = len(held_groups)
     wanted = {str(x) for x in ids or ()}

@@ -204,10 +204,15 @@ class StatusWriter:
         self.data["encode"] = {"done": int(done), "total": int(total)}
         self.write(force=done >= total)
 
-    def step(self, step: int, loss: float, lr: float) -> None:
-        """One optimizer step finished (1-based). Updates loss, average, ETA and the thinned history; throttled."""
+    def step(self, step: int, loss: float, lr: float, seconds: float | None = None) -> None:
+        """One optimizer step finished (1-based). Updates loss, average, ETA and the thinned history; throttled.
+        `seconds` is the step's own measured time; without it the time since the step before counts, which a pause
+        in between (held-out loss, probes) breaks: with one after every step there would never be an ETA."""
         now = self._clock()
-        if self._last_step_time is not None:
+        if seconds is not None:
+            if seconds > 0:
+                self._dts.append(float(seconds))
+        elif self._last_step_time is not None:
             self._dts.append(max(0.0, now - self._last_step_time))
         self._last_step_time = now
         self._recent.append(float(loss))
@@ -223,6 +228,17 @@ class StatusWriter:
                 self._committed = self._committed[::2]
                 self._stride *= 2
         self.write()
+
+    def set_history(self, losses: list, lr: float) -> None:
+        """Replace the loss history with `losses` ([step, loss] rows), as a resume continues it. The replayed steps
+        took no time: they must not count into the ETA."""
+        self._committed, self._stride, self._last_loss = [], 1, None
+        self._recent.clear()
+        for s, loss in losses:
+            self.step(int(s), float(loss), float(lr))
+        self._dts.clear()
+        self._last_step_time = None
+        self.data["eta_seconds"] = None
 
     def _losses_out(self) -> list[list[float]]:
         last = self._last_loss

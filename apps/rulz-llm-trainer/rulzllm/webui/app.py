@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import logging
 import os
 import socket
@@ -141,15 +142,23 @@ def favicon() -> Path | None:
     return icon if icon.is_file() else None
 
 
-def _port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if sys.platform != "win32":
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind((host, port))
-            return True
-        except OSError:
-            return False
+def _port_error(host: str, port: int) -> str | None:
+    """Why the server cannot listen on `host`:`port`, or None when it can. A name with an IPv4 address (localhost) is
+    tried on that one; an IPv6 address such as ::1 on an IPv6 socket."""
+    try:
+        found = socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE)
+        family, _type, _proto, _name, address = min(found, key=lambda f: f[0] != socket.AF_INET)
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            if sys.platform != "win32":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)  # as asyncio's server binds "::"
+            s.bind(address)
+        return None
+    except OSError as e:
+        if isinstance(e, socket.gaierror) or e.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+            return f"Cannot listen on {host}: it is not an address of this computer ({e})."
+        return f"Port {port} on {host} is busy. Pick another with --port."
 
 
 def background_mode(environ=None) -> bool:
@@ -169,8 +178,9 @@ def main(argv: list[str] | None = None) -> None:
     for noisy in ("httpx", "httpcore", "watchfiles"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    if not _port_free(args.host, args.port):
-        print(f"Port {args.port} on {args.host} is busy. Pick another with --port.", file=sys.stderr)
+    error = _port_error(args.host, args.port)
+    if error:
+        print(error, file=sys.stderr)
         raise SystemExit(1)
 
     from nicegui import app, ui
@@ -186,7 +196,9 @@ def main(argv: list[str] | None = None) -> None:
     if is_loopback_bind(args.host) and (extra := extra_hosts_from_env()) is not None:
         app.add_middleware(LocalHostOnly, extra=extra)
 
-    url = f"http://localhost:{args.port}"
+    # localhost can mean 127.0.0.1 only, where a server on an IPv6 address does not answer
+    name = f"[{'::1' if args.host == '::' else args.host}]" if ":" in args.host else "localhost"
+    url = f"http://{name}:{args.port}"
     print(f"\n  {APP_NAME} WebUI {WEBUI_VERSION}\n  Open {url} in your browser  (Ctrl+C to stop)\n")
     if not is_loopback_bind(args.host):
         print("  WARNING: listening on the network. Anyone who can reach this port can start training runs on this "
