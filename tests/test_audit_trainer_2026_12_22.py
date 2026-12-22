@@ -89,3 +89,15 @@ def test_failed_person_mask_is_built_again(tmp_path):
     assert R.load_region_map(it.region_path).has_person
     R.cache_region_maps([it], cfg, {}, broken)  # up to date: not built again
     assert R.load_region_map(it.region_path).has_person
+
+
+def test_unwritable_exclusions_do_not_end_the_run(tmp_path, caplog):
+    watch = LossWatch.__new__(LossWatch)
+    watch.excluded_file = tmp_path / "file" / "excluded.json"
+    (tmp_path / "file").write_text("not a folder")
+    watch.epoch, watch.stats = 3, {"a": SimpleNamespace(caption_hash="h", excluded=True)}
+    watch._save_exclusions()
+    assert "could not save the excluded images" in caplog.text
+    watch.excluded_file = tmp_path / "excluded.json"
+    watch._save_exclusions()
+    assert json.loads(watch.excluded_file.read_text()) == {"a": {"caption_hash": "h", "epoch": 3}}
