@@ -394,6 +394,13 @@ export function makeFakeFiles(): FileManagerApi {
       search.add(l)
       return () => search.delete(l)
     },
+    async gitRepo(folder) {
+      return /projects/i.test(folder)
+    },
+    async gitPull(folder) {
+      await new Promise((r) => setTimeout(r, 1500))
+      return { ok: true, value: { name: folder.slice(folder.lastIndexOf('\\') + 1), commits: 3 } }
+    },
     async openHelp() {}
   }
   void watching

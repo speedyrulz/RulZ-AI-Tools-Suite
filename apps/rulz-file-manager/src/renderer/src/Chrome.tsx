@@ -32,8 +32,8 @@ export function menuItems(surface: Surface, c: ActionContext): MenuItem[] {
   return out
 }
 
-const ITEM_ORDER = ['open', 'open-containing', '|', 'cut', 'copy', '|', 'rename', 'delete', '|', 'copy-path', 'show-in-explorer']
-const FOLDER_ORDER = ['new-folder', 'paste', '|', 'refresh', '@sort', '|', 'show-in-explorer', 'copy-path']
+const ITEM_ORDER = ['open', 'open-containing', '|', 'cut', 'copy', '|', 'rename', 'delete', '|', 'git-pull', '|', 'copy-path', 'show-in-explorer']
+const FOLDER_ORDER = ['new-folder', 'paste', '|', 'refresh', '@sort', '|', 'git-pull', '|', 'show-in-explorer', 'copy-path']
 
 /** The right-click menu: the actions that name this menu, in a fixed order; "@sort" is the Sort by submenu. */
 export function contextItems(kind: 'item' | 'folder', c: ActionContext): MenuItem[] {
@@ -335,6 +335,7 @@ export function StatusBar(props: { s: FMState; store: FileManagerStore; selected
       <span className="fm-status__text">{left}</span>
       {sel && <span className="fm-status__text">{sel}</span>}
       {notes.map((n) => <span key={n} className="fm-status__text fm-status__note">{n}</span>)}
+      {s.pulling.length > 0 && <span className="fm-status__text" role="status">Git pull: {s.pulling.map((f) => baseName(f) || f).join(', ')}…</span>}
       <span className="fm-grow" />
       {p && (
         <div className="fm-job" role="group" aria-label="Progress">

@@ -28,7 +28,7 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
   const ctx = useMemo(
     () => store.actionContext(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [store, s.sel, s.rows, s.history, s.folder, s.parent, s.search, settings.view, settings.sortKey, settings.sortDescending]
+    [store, s.sel, s.rows, s.history, s.folder, s.parent, s.search, s.git, s.pulling, settings.view, settings.sortKey, settings.sortDescending]
   )
 
   const selectedBytes = useMemo(() => {

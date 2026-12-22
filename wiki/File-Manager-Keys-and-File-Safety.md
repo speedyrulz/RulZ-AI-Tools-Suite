@@ -51,6 +51,10 @@ These rules come before speed and before convenience.
   or deleted.
 - **Cancel** stops between files, or inside a big file. A half-finished copy is removed; the files that were finished
   stay.
+- **Git pull never merges.** It pulls the whole repo the folder is in, and only when your branch can simply move forward. If you
+  and the server both have new commits, or a file you changed would be overwritten, it stops and changes none of your files.
+  As in a terminal, a repo's own settings and hooks can start programs during a pull: do not pull in a repo folder that you
+  got from someone you do not trust, such as one from a zip file.
 - **One problem does not stop the rest.** At the end you get a list of what did not work, with the file and a plain
   reason.
 - **The place is checked again when the work starts**, not only when you were asked.

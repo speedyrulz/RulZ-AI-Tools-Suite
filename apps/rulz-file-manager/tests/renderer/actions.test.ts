@@ -11,7 +11,7 @@ function ctx(over: Partial<ActionContext> = {}): { c: ActionContext; calls: Reco
   const calls: Record<string, ReturnType<typeof vi.fn>> = {}
   const commands = new Proxy({}, { get: (_t, name: string) => (calls[name] ??= vi.fn()) }) as unknown as Commands
   const c: ActionContext = {
-    selection: [], folder: 'C:\\x', searching: false, canBack: true, canForward: false, canUp: true, view: 'details', sortKey: 'name', sortDescending: false, commands, ...over
+    selection: [], folder: 'C:\\x', searching: false, canBack: true, canForward: false, canUp: true, view: 'details', sortKey: 'name', sortDescending: false, canPull: false, commands, ...over
   }
   return { c, calls }
 }

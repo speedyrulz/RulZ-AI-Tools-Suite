@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Entry, FileManagerApi, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
+import type { Entry, FileManagerApi, GitPullResult, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
+import { actionById } from '@renderer/actions'
 import { FileManagerStore, LOADING_DELAY_MS, SEARCH_DELAY_MS } from '@renderer/store'
 
 function ent(path: string, isFolder = false, extra: Partial<Entry> = {}): Entry {
@@ -72,6 +73,8 @@ function fixture(): Fixture {
       search.add(l)
       return () => search.delete(l)
     },
+    gitRepo: spy('gitRepo', async (p: string) => p === 'C:\\a\\sub'),
+    gitPull: spy('gitPull', async (): Promise<Result<GitPullResult>> => ({ ok: true, value: { name: 'sub', commits: 2 } })),
     openHelp: async () => undefined
   } as unknown as FileManagerApi
   const store = new FileManagerStore(api)
@@ -539,5 +542,40 @@ describe('found in review', () => {
     f.store.answerDialog('ok')
     expect(f.store.getState().dialog).not.toBeNull()
     expect(f.store.getState().dialogNonce).not.toBe(n)
+  })
+})
+
+describe('Git pull', () => {
+  it('lights up in the menu of a folder in a repo, and is not there for a file', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.contextOnItem('C:\\a\\sub', 0, 0)
+    expect(f.store.actionContext().canPull).toBe(false)
+    await vi.waitFor(() => expect(f.store.actionContext().canPull).toBe(true))
+    expect(actionById('git-pull')?.when(f.store.actionContext())).toBe(true)
+    f.store.contextOnItem('C:\\a\\one.txt', 0, 0)
+    expect(actionById('git-pull')?.when(f.store.actionContext())).toBe(false)
+    f.store.contextOnEmpty(0, 0)
+    await vi.waitFor(() => expect(f.fn.gitRepo).toHaveBeenLastCalledWith('C:\\a'))
+    expect(f.store.actionContext().canPull).toBe(false)
+  })
+
+  it('says how many commits came in, and shows what Git said when it fails', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\sub', { ctrl: false, shift: false })
+    const run = f.store.gitPull()
+    expect(f.store.getState().pulling).toEqual(['C:\\a\\sub'])
+    await f.store.gitPull()
+    await run
+    expect(f.fn.gitPull).toHaveBeenCalledTimes(1)
+    expect(f.store.getState().pulling).toEqual([])
+    expect(f.store.getState().toasts.at(-1)?.text).toBe('sub: pulled 2 new commits.')
+    f.fn.gitPull?.mockResolvedValueOnce({ ok: false, error: 'Reason.\nfatal: x' })
+    const failed = f.store.gitPull()
+    await vi.waitFor(() => expect(f.store.getState().dialog?.paragraphs).toEqual(['Reason.', 'Git said:']))
+    expect(f.store.getState().dialog?.list).toEqual([{ primary: 'fatal: x' }])
+    f.store.answerDialog('ok')
+    await failed
   })
 })

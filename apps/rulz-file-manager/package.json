@@ -1,7 +1,7 @@
 {
   "name": "rulz-file-manager",
   "productName": "RulZ File Manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Browse, search, copy, move and tidy the files on your PC, in the RulZ look.",
   "main": "./out/main/index.js",
   "author": "RulZ",

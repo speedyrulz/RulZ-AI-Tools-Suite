@@ -16,8 +16,9 @@ import { folderArgument } from './paths'
 import { createRecycleLimits } from './recycleLimits'
 import { Searches } from './search'
 import { loadSettings, writeAtomic } from './settings'
-import { createPowerShell } from './systemPrograms'
+import { createPowerShell, runProgram } from './systemPrograms'
 import { Thumbnails } from './thumbnails'
+import { Git } from './git'
 import { HELP_URL, indexHtmlPath, isTrustedSender, isTrustedUrl, type SenderEventLike, type TrustedPage } from './trust'
 import { FolderWatchers } from './watch'
 import { MIN_HEIGHT, MIN_WIDTH, restoreBounds } from './windowBounds'
@@ -85,7 +86,7 @@ function saveBounds(win: BrowserWindow): void {
   }
 }
 
-function openWindow(startFolder: string, theme: ThemeName, background: boolean, handlers: Handlers, queue: OperationQueue): void {
+function openWindow(startFolder: string, theme: ThemeName, background: boolean, handlers: Handlers, queue: OperationQueue, git: Git): void {
   const bounds = restoreBounds(
     savedBounds(),
     screen.getAllDisplays().map((d) => d.workArea)
@@ -130,12 +131,16 @@ function openWindow(startFolder: string, theme: ThemeName, background: boolean, 
   })
   win.on('close', (e) => {
     saveBounds(win)
-    if (me.mayClose || sessionEnding || windows.size > 1 || !queue.busy) return
+    if (me.mayClose || sessionEnding || windows.size > 1 || (!queue.busy && !git.running)) return
     e.preventDefault()
     if (me.asking) return
     me.asking = true
-    void askToClose(me, queue)
-      .then((close) => {
+    void (queue.busy ? askToClose(me, queue) : Promise.resolve(true))
+      .then(async (close) => {
+        if (close && git.running && !win.isDestroyed()) {
+          win.hide() // a Git pull ends by itself, mostly in seconds: it is finished, not cut off
+          await git.idle()
+        }
         if (!close || win.isDestroyed()) return
         me.mayClose = true
         win.close()
@@ -260,6 +265,7 @@ async function main(): Promise<void> {
     releaseFolder: (folder) => watchers.release(folder)
   })
 
+  const git = new Git({ fs, run: runProgram, releaseFolder: (folder) => watchers.release(folder) })
   const handlers = createHandlers({
     fs,
     reader,
@@ -275,6 +281,7 @@ async function main(): Promise<void> {
         return image.isEmpty() ? null : image.toDataURL()
       }
     }),
+    git,
     settings,
     settingsChanged: (next: Settings) => {
       nativeTheme.themeSource = next.theme
@@ -283,7 +290,7 @@ async function main(): Promise<void> {
     places,
     drives: createDrives(powershell),
     startFolder: (id) => windows.get(id)?.startFolder ?? app.getPath('home'),
-    newWindow: (folder) => openWindow(folder, settings.get().theme, isBackgroundMode() && onlyBackground, handlers, queue),
+    newWindow: (folder) => openWindow(folder, settings.get().theme, isBackgroundMode() && onlyBackground, handlers, queue, git),
     openPath: (path) => shell.openPath(path),
     shortcutTarget: (path) => {
       try {
@@ -314,7 +321,7 @@ async function main(): Promise<void> {
         /* not there, or a file: the home folder */
       }
     }
-    openWindow(folder, settings.get().theme, background, handlers, queue)
+    openWindow(folder, settings.get().theme, background, handlers, queue, git)
   })
 }
 
