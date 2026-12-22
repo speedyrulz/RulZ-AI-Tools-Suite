@@ -101,3 +101,28 @@ def test_unwritable_exclusions_do_not_end_the_run(tmp_path, caplog):
     watch.excluded_file = tmp_path / "excluded.json"
     watch._save_exclusions()
     assert json.loads(watch.excluded_file.read_text()) == {"a": {"caption_hash": "h", "epoch": 3}}
+
+
+@pytest.mark.parametrize("own_state", [False, True])
+def test_resume_from_another_job_keeps_this_folders_states(rig, own_state):  # noqa: F811
+    """keep_states counts the run a resume carries on; a state of another job's folder does not make an unrelated
+    earlier run's states and checkpoints in this folder that run."""
+    import shutil
+
+    cfg, _, _ = rig
+    cfg.save_state, cfg.keep_states, cfg.keep_checkpoints = True, 1, 1
+    steps = cfg.steps
+    _go(cfg)
+    first = _job(cfg)
+    source = first / f"state_{steps:06d}"
+    if not own_state:  # the earlier run was another job's; this folder holds an unrelated run's files
+        moved = first.parent / "other_job"
+        moved.mkdir()
+        source = shutil.move(str(source), str(moved / source.name))
+    kept = [first / "state_000001", first / f"{cfg.job_name}_000001.safetensors"]
+    kept[0].mkdir(exist_ok=True)
+    (kept[0] / "train_state.pt").write_bytes(b"x")
+    kept[1].write_bytes(b"x")
+    cfg.resume_state, cfg.steps, cfg.save_every = str(source), steps + 3, 1
+    _go(cfg)
+    assert [p.exists() for p in kept] == ([False, False] if own_state else [True, True])
