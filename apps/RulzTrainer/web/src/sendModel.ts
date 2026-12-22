@@ -374,6 +374,9 @@ export const POLL_MS = 2000
 
 export const isActiveSend = (s: Send): boolean => ACTIVE_STATES.includes(s.state)
 
+/** How long a failed read waits before the next one, while the last answer held an active send. */
+export const POLL_RETRY_MS = 5000
+
 /** Poll every 2 s while a send is active and the page is shown; null: stop (nothing active, or the page is hidden). */
 export function pollDelay(sends: Send[] | null, hidden: boolean): number | null {
   if (hidden || !sends) return null

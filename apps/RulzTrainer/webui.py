@@ -556,7 +556,11 @@ def load_form_state() -> dict | None:
         state = json.loads(FORM_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return state if isinstance(state, dict) else None
+    if not isinstance(state, dict):
+        return None
+    if isinstance(state.get("form"), dict):  # (saved by an older version: its keys in this one's, as the new UI's draft)
+        state["form"] = TrainConfig.upgrade(state["form"])
+    return state
 
 
 def save_form_state(text: str) -> bool:
@@ -1769,6 +1773,17 @@ def _queue_tick_locked() -> None:
         running = _running()
         pid = _job_pid()
         if running and pid is not None and JOB.job_dir is not None:
+            seen, last_dir = JOB.watched.get("pid"), JOB.watched.get("job_dir")
+            if (seen not in (None, pid) and last_dir is not None and Path(last_dir) != Path(JOB.job_dir)
+                    and _process_created(seen) is None):
+                # the watched run ended and another job was started since the last tick: its end is told too
+                try:
+                    ended_status = json.loads((Path(last_dir) / "status.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    ended_status = None
+                ended = rulz_notify.run_end_event(Path(last_dir).name, ended_status, seen in JOB.killed_pids)
+                ended_run = (last_dir, JOB.watched.get("created") if JOB.watched.get("created_pid") == seen else None,
+                             seen, ended_status)
             JOB.watched.update(pid=pid, job_dir=JOB.job_dir)
             if JOB.watched.get("created_pid") != pid:  # the process's start time: what makes this run this run
                 JOB.watched.update(created_pid=pid, created=_process_created(pid))
@@ -3536,7 +3551,8 @@ def gpu_stats() -> list[dict]:
         if len(parts) < 5:
             continue
         try:
-            stats.append({"index": int(parts[0]), "name": parts[1], "util": int(float(parts[2])),
+            util = parts[2] if parts[2][:1].isdigit() else 0  # ("[N/A]" on a card in MIG mode, for one)
+            stats.append({"index": int(parts[0]), "name": parts[1], "util": int(float(util)),
                           "used": float(parts[3]), "total": float(parts[4])})
         except ValueError:
             continue
@@ -7347,7 +7363,9 @@ def record_config(rec: dict, runs: list[dict]) -> tuple[dict, list[str]]:
 
 def config_from_dict(data: dict) -> tuple[TrainConfig, list[str]]:
     """A TrainConfig from a recorded config the way Load builds one (TrainConfig.parse_report): options this version
-    no longer has are dropped (and named in the second value), options it added take their defaults."""
+    no longer has are dropped (and named in the second value), options it added take their defaults, and the keys of an
+    older version are put into this one's (TrainConfig.upgrade: every_unit, a removed optimizer)."""
+    data = TrainConfig.upgrade(data)
     known = set(train_config_keys())
     unknown = sorted(k for k in data if k not in known)
     return TrainConfig(**TrainConfig.numbers({k: v for k, v in data.items() if k in known})), unknown
@@ -7928,7 +7946,7 @@ def unique_arm(arm: str, config: dict, used: dict) -> str:
     name, n = arm, 1
     while name in used and used[name] != key:
         n += 1
-        name = f"{arm} ({n})"
+        name = f"{arm[:80 - len(f' ({n})')]} ({n})"  # (TrainConfig.validate takes 80 characters)
     used[name] = key
     return name
 
@@ -8591,7 +8609,10 @@ def make_thumbs(images: list[Path], root: Path) -> list[Path]:
     from PIL import Image, ImageOps
 
     tdir = root / ".rulz_cache" / "thumbs"
-    tdir.mkdir(parents=True, exist_ok=True)
+    try:
+        tdir.mkdir(parents=True, exist_ok=True)
+    except OSError:  # a folder that cannot be written to (read-only): the pictures themselves
+        return list(images)
     out = []
     for img in images:
         try:
@@ -10396,7 +10417,8 @@ def build_dataset_tab(f: Form):
     add images and captions (upload from this computer, or copy a folder on the machine running RulZ AI Trainer), edit
     its captions and pick references."""
     picker: DatasetPicker = f.w["datasets"]
-    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False}
+    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False,
+             "opened": 0}  # opened: how many times a dataset was opened (refresh)
     class LookState:
         """The look filter's state per kind (face, body); item access reads and writes the kind being shown."""
 
@@ -11108,34 +11130,41 @@ def build_dataset_tab(f: Form):
             return
         state["busy"] = True
         try:
-            cdir = ""
-            state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
-            missing = sum(1 for p in state["images"] if not _captioned(p))
-            sounds = len(await run.io_bound(list_dataset_images, state["open"], cdir, set(AUDIO_EXTS)))
-            heard = f", {recordings_text(sounds)}" if sounds else ""
-            if state["images"]:
-                info.text = f"{images_text(len(state['images']))}, {missing} without caption{heard}"
-            else:
-                info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
-                    else "No images yet: upload some, or copy a folder."
-            pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
-            pline, ptip = edit_pairs_text(pairs)
-            pline = pline or unset_control_hint(state["open"])
-            edit_pairs_label.text = pline
-            edit_pairs_label.visible = bool(pline)
-            edit_pairs_tip.text = ptip
-            edit_pairs_tip.visible = bool(ptip)
-            if pairs and (pairs["missing"] or pairs["duplicates"]):
-                edit_pairs_label.classes(add="rz-warn")
-            else:
-                edit_pairs_label.classes(remove="rz-warn")
-            await render()
-            await look_render()
-            if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
-                chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
-            await chk_render()
+            opened = None
+            while state["open"] is not None and opened != state["opened"]:
+                opened = state["opened"]  # (a dataset opened while this one loaded skipped its own refresh: again)
+                await draw_open()
         finally:
             state["busy"] = False
+
+    async def draw_open():
+        """The open dataset's pictures, counts, look scores and check (refresh runs it, one at a time)."""
+        cdir = ""
+        state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
+        missing = sum(1 for p in state["images"] if not _captioned(p))
+        sounds = len(await run.io_bound(list_dataset_images, state["open"], cdir, set(AUDIO_EXTS)))
+        heard = f", {recordings_text(sounds)}" if sounds else ""
+        if state["images"]:
+            info.text = f"{images_text(len(state['images']))}, {missing} without caption{heard}"
+        else:
+            info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
+                else "No images yet: upload some, or copy a folder."
+        pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
+        pline, ptip = edit_pairs_text(pairs)
+        pline = pline or unset_control_hint(state["open"])
+        edit_pairs_label.text = pline
+        edit_pairs_label.visible = bool(pline)
+        edit_pairs_tip.text = ptip
+        edit_pairs_tip.visible = bool(ptip)
+        if pairs and (pairs["missing"] or pairs["duplicates"]):
+            edit_pairs_label.classes(add="rz-warn")
+        else:
+            edit_pairs_label.classes(remove="rz-warn")
+        await render()
+        await look_render()
+        if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
+            chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
+        await chk_render()
 
     async def page(delta: int):
         state["page"] = max(0, state["page"] + delta)
@@ -11205,7 +11234,7 @@ def build_dataset_tab(f: Form):
                     c.on("click", lambda _, p=d["path"]: open_dataset(p))
 
     async def open_dataset(path: str):
-        state.update(open=path, page=0, images=[])
+        state.update(open=path, page=0, images=[], opened=state["opened"] + 1)
         ed_title.text = Path(path).name or path
         ed_path.text = path
         state["sync"] = True
@@ -13107,6 +13136,8 @@ class Wizard(Guide):
         self.race_keys: list[str] = ["learning_rate"]
         self.racer_vals: list[dict] = []
         self.racers_loaded = False  # the Train tab's race rows were read in once
+        self.racers_written = None  # the race rows as last read or written here: others came from a load or the Train tab
+        self.max_racers = 8  # the Racers box's limit (more when the rows read in are more)
         self.review_task = None  # the pending (debounced) re-render of the review on the last page
         # what the form's rules call after a change the review follows (an extra's control: wire("review", key))
         f.rules.review = lambda: background_tasks.create(self.render_review(), name="wizard review")
@@ -14451,11 +14482,16 @@ class Wizard(Guide):
             self.w[key].on_value_change(lambda _: self.estimate_race())
 
     def load_racers(self):
-        """Read the Train tab's race rows in once (a loaded config, or rows typed there)."""
-        if self.racers_loaded:
+        """Read the Train tab's race rows in (a loaded config, or rows typed there): once, and again when they are no
+        longer the ones written here."""
+        try:
+            rows = self.w["race_configs"].value or []
+        except ValueError:  # (a row that cannot be read: the review says so, and the next visit reads them)
+            return
+        if self.racers_loaded and rows == self.racers_written:
             return
         self.racers_loaded = True
-        rows = self.w["race_configs"].value or []
+        self.racers_written = rows
         if len(rows) < 2:
             return
         from rulztrainer import race
@@ -14468,12 +14504,13 @@ class Wizard(Guide):
         self.racer_vals = [{"name": str(r.get("name") or f"r{i + 1}"),
                             **{k: v for k, v in race.row_overrides(r).items() if k in race.ALLOWED}}
                            for i, r in enumerate(rows)]
+        self.max_racers = self.racer_count.max = max(8, self.n_racers)  # (a loaded race keeps all its racers)
         self.racer_count.value = self.n_racers
         self.race_picker.value = list(self.race_keys)
 
     def set_racer_count(self, n):
         try:
-            self.n_racers = max(2, min(8, int(n or 2)))
+            self.n_racers = max(2, min(self.max_racers, int(n or 2)))
         except (TypeError, ValueError):
             return
         self.rebuild_racers()
@@ -14539,6 +14576,7 @@ class Wizard(Guide):
             over = {k: vals[k] for k in self.race_keys if k in vals and not _same(vals[k], getattr(base, k))}
             rows.append({"name": vals.get("name") or f"r{i + 1}", **over})
         self.w["race_configs"].value = rows
+        self.racers_written = self.w["race_configs"].value or []
         self.check_race()
 
     def check_race(self):
@@ -14609,8 +14647,11 @@ class Wizard(Guide):
         if not ok:
             ui.notify(why, type="warning")
             return
-        if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
-            ui.notify(f"Saved {path}", type="positive")
+        try:
+            if await save_config_file(cfg, path):  # a file already there is replaced only after a yes
+                ui.notify(f"Saved {path}", type="positive")
+        except OSError as e:  # (a read-only folder, a file where the folder should be)
+            ui.notify(f"Could not save {path}: {e}", type="negative")
 
     async def render_review(self):
         if not hasattr(self, "review_box"):
@@ -14763,14 +14804,13 @@ def history_series(runs: list[dict], part: str, metrics: list[str], mode: str = 
         # a race: each configuration's own lines in its own colour ("<run> lora16"), else the run's
         groups = [(f"{history_label(r)} {name}", d, name) for name, d in racers.items()] if racers else \
             [(history_label(r), data, None)]
+        first, n_color = n_color, n_color + len((r.get("probes") or {}).get("racers") or [None])  # (on every chart)
         if time and part == "identity" and r.get("clock_racers"):
             if any(data.get(m) for m in metrics):
                 _leave(left, "race_identity", history_label(r))
-            n_color += len(groups)
             continue
-        for label, d, group in groups:
-            color = HISTORY_COLORS[n_color % len(HISTORY_COLORS)]
-            n_color += 1
+        for i, (label, d, group) in enumerate(groups):
+            color = HISTORY_COLORS[(first + i) % len(HISTORY_COLORS)]
             clock = pick_clock(r, group) if time else None
             if time and group is None and r.get("clock_racers") and part == "probes":
                 # a race whose probes were never split by configuration (a Fleet run): which clock draws which probe?
@@ -21906,9 +21946,10 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
             chart.options["legend"]["data"] = list(dict.fromkeys(sr["name"] for sr in series))
             charts.restyle(chart)
         loss_series = []
-        for i, r in enumerate(runs):
+        colors = history_run_colors(runs)  # (a run's colour on the charts above)
+        for r in runs:
             if len(r["loss"]) > 1:
-                color = HISTORY_COLORS[i % len(HISTORY_COLORS)]
+                color = colors[r["id"]]
                 points = trainclock.remap(r["loss"], pick_clock(r)) if mode == "time" else r["loss"]
                 if not points:
                     leave_no_clock(left, r, None, r["label"])
@@ -22444,7 +22485,12 @@ def build_page(local: bool = True):
                                 status_msg.text = done["message"]
 
                             async def on_save():
-                                cfg = f.to_config()
+                                try:
+                                    cfg = f.to_config()
+                                except (TypeError, ValueError) as e:
+                                    status_msg.text = f"A setting is invalid: {e}"
+                                    ui.notify(status_msg.text, type="negative")
+                                    return
                                 path = cfg_path.value.strip() or f"configs/{cfg.job_name}.yaml"
                                 if _is_repo_example(path):
                                     status_msg.text = "configs/example.yaml ships with RulZ AI Trainer; save under another name."
@@ -22453,8 +22499,12 @@ def build_page(local: bool = True):
                                 if not ok:
                                     status_msg.text = why
                                     return
-                                if await save_config_file(cfg, path):  # a file already there: only after a yes
-                                    status_msg.text = f"Saved {path}"
+                                try:
+                                    if await save_config_file(cfg, path):  # a file already there: only after a yes
+                                        status_msg.text = f"Saved {path}"
+                                except OSError as e:  # (a read-only folder, a file where the folder should be)
+                                    status_msg.text = f"Could not save {path}: {e}"
+                                    ui.notify(status_msg.text, type="negative")
 
                             async def browse_cfg():
                                 start = cfg_path.value.strip()
@@ -27161,9 +27211,29 @@ def build_page(local: bool = True):
                     if note is not None:
                         note.visible = not any(m.visible for m in members)
 
+            shown_run = {"dir": JOB.job_dir}
+
+            def forget_run() -> None:
+                """Another run is on the Monitor: what the one before it had (its error, charts, tables) goes, as the
+                sections below only appear or redraw with numbers of their own."""
+                for part in (error_box, race_exp, probe_exp, probe_img_exp, face_exp, grad_card, lr_card, lw_exp,
+                             rw_exp, race_held_exp, near_dup_label):
+                    part.visible = False
+                show("loss", "-")
+                for line in loss_chart.options["series"]:
+                    line["data"] = []
+                loss_chart.options["yAxis"][1]["show"] = False
+                loss_chart.options["legend"]["data"] = ["raw", "smoothed"]
+                loss_chart.update()
+                lw_state["sig"] = rw_state["sig"] = None
+                sample_gallery.set({})
+
             def poll():
                 update_gpus()
                 update_machine()
+                if JOB.job_dir != shown_run["dir"]:
+                    shown_run["dir"] = JOB.job_dir
+                    forget_run()
                 view_notes()
                 st = read_status()
                 running = _running()

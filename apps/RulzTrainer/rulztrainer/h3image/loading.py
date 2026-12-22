@@ -194,8 +194,8 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
         return p.resolve()
     local = Path(models_dir) / path.replace("/", "__")
     if component_ready(local / "transformer") and (local / PDD_FILE).is_file() \
-            and component_ready(local / "text_encoder"):  # (an interrupted download: resumed)
-        return local.resolve()
+            and component_ready(local / "vae") and HL.text_encoder_ready(local / "text_encoder"):
+        return local.resolve()  # (an interrupted download: resumed)
     from huggingface_hub import snapshot_download
 
     log.info("Downloading %s (about 66 GB of transformer, 54 GB of text encoder shards, 2.3 GB of VAE) to %s", path,

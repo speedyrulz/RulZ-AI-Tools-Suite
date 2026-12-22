@@ -61,13 +61,14 @@ def mask(url: str) -> str:
     """A URL for the screen: scheme and host, then an ellipsis for the rest (the path and token are the secret)."""
     try:
         parts = urlsplit(str(url or "").strip())
+        port = parts.port  # (raises for a port that is no number)
     except ValueError:
         return "…" if url else ""
     if not parts.scheme or not parts.netloc:
         return "…" if url else ""
     host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
+    if port:
+        host += f":{port}"
     rest = parts.path.strip("/") or parts.query
     return f"{parts.scheme}://{host}" + ("/…" if rest else "")
 
@@ -272,7 +273,11 @@ def send(channel: dict, title: str, text: str, picture=None, opener: Callable = 
     url = str(channel.get("url") or "").strip()
     if not url:
         return False, "This channel has no URL."
-    if urlsplit(url).scheme not in ("http", "https"):
+    try:
+        scheme = urlsplit(url).scheme
+    except ValueError:  # (http://[half: no address)
+        return False, "This is not a URL that can be read."
+    if scheme not in ("http", "https"):
         return False, "The URL must start with http:// or https://."
     channel = {**channel, "url": url, "kind": channel.get("kind") if channel.get("kind") in CHANNEL_KINDS else "ntfy"}
     last = ""

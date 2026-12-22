@@ -449,19 +449,34 @@ def grad_vae(vae):
 # ---------------------------------------------------------------- text encoder (Qwen3-VL-32B, layers 0-49)
 
 
-def _te_reader(te_dir: Path) -> dict:
-    """The language model's first 50 layers and the embedding from an HF text_encoder/ folder: only the shards that
-    hold them are opened and only their keys read."""
-    from safetensors import safe_open
-
+def _te_shards(te_dir: Path) -> dict[str, list[str]]:
+    """{shard: its keys} of the language model's first 50 layers and the embedding in an HF text_encoder/ folder."""
     index = json.loads((te_dir / "model.safetensors.index.json").read_text())["weight_map"]
     keep = {}
     for k, f in index.items():
         m = re.search(r"language_model\.layers\.(\d+)\.", k)
         if (m and int(m.group(1)) < hsf.TE_LAYERS) or k.endswith("language_model.embed_tokens.weight"):
             keep.setdefault(f, []).append(k)
+    return keep
+
+
+def text_encoder_ready(te_dir: Path) -> bool:
+    """text_encoder/ is wholly downloaded: its config and the shards _te_reader opens (component_ready would wait for
+    the last 3 shards too, which are never fetched)."""
+    try:
+        shards = _te_shards(te_dir)
+    except (OSError, ValueError, KeyError):
+        return False
+    return (te_dir / "config.json").is_file() and bool(shards) and all((te_dir / f).is_file() for f in shards)
+
+
+def _te_reader(te_dir: Path) -> dict:
+    """The language model's first 50 layers and the embedding from an HF text_encoder/ folder: only the shards that
+    hold them are opened and only their keys read."""
+    from safetensors import safe_open
+
     state = {}
-    for f, keys in sorted(keep.items()):
+    for f, keys in sorted(_te_shards(te_dir).items()):
         with safe_open(str(te_dir / f), "pt") as h:
             for k in keys:
                 state[k] = h.get_tensor(k).to(torch.bfloat16)
@@ -562,7 +577,8 @@ def resolve_model_dir(model_path: str, models_dir: str = "models") -> Path:
         return p.resolve()
     local = Path(models_dir) / path.replace("/", "__")
     tdir = local / ("transformer_ref" if ref else "transformer")
-    if component_ready(tdir) and component_ready(local / "text_encoder"):  # (an interrupted download: resumed)
+    if text_encoder_ready(local / "text_encoder") and all(  # (an interrupted download: resumed)
+            component_ready(d) for d in (tdir, local / "vae", local / "audio_vae")):
         return local.resolve()
     from huggingface_hub import snapshot_download
 

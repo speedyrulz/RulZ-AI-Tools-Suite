@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import demo_runs  # noqa: E402
 
+from rulztrainer import atomic  # noqa: E402
 from rulztrainer.app import actions, api, live, runs, runview, security  # noqa: E402
 
 BASE = "http://127.0.0.1:7870"
@@ -846,7 +847,8 @@ def test_live_run_status_is_full_then_diffs_and_the_log_appends(world):
         raw = json.loads((folder / "status.json").read_text(encoding="utf-8"))
         raw["step"] = 201
         raw["losses"] = raw["losses"][1:] + [0.5] if len(raw["losses"]) >= 2000 else raw["losses"] + [0.5]
-        (folder / "status.json").write_text(json.dumps(raw), encoding="utf-8")
+        with atomic.writing(folder / "status.json") as tmp:  # in one move, as the trainer does: the live reader polls
+            tmp.write_text(json.dumps(raw), encoding="utf-8")
         with open(folder / "train.log", "a", encoding="utf-8") as f:
             f.write("[stopped-run] one more line\n")
         got = collect(ws, {"run.status", "run.log"})

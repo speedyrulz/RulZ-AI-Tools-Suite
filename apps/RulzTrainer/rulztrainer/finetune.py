@@ -391,6 +391,9 @@ class FineTuner:
                 merged = self.base_weight(slot) + slot.delta.to(self.device, torch.float32)
                 _set_module(self.model, name, self._frozen_module(slot, merged, getattr(inner, "bias", None)))
                 n += 1
+        if n == 0:  # (the run would fine-tune from the base model, saying only "0 layers' deltas")
+            raise ValueError(f"finetune_resume: {Path(str(path)).name} holds no delta of this run's {len(self.slots)} "
+                             "layers (the deltas of another model, or a LoRA file?)")
         if str(self.device).startswith("cuda"):
             torch.cuda.empty_cache()
         return n

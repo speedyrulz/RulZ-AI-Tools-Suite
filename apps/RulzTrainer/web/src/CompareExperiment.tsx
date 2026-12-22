@@ -38,11 +38,11 @@ export function ExperimentSection({ ids }: { ids: string[] }) {
   const report = useJson<ExpReport>(name && choices ? reportUrl(name, choices) : null)
   const r = report.data
 
-  // saves go one at a time: while one is on its way, a newer choice waits (and replaces an older waiting one); only the
+  // saves go one at a time: while one is on its way, a newer choice waits (and replaces an older waiting one of the same experiment); only the
   // newest answer is shown
   const mineRef = useRef<Record<string, ExpChoices>>({})
   const saving = useRef(false)
-  const pending = useRef<{ name: string; next: ExpChoices } | null>(null)
+  const pending = useRef(new Map<string, ExpChoices>())
   const put = async (name: string, next: ExpChoices): Promise<SaveNote> => {
     try {
       const a = await sendJson<{ moved_aside: string | null }>('PUT', '/api/v1/experiments/choices', choicesBody(name, next))
@@ -55,15 +55,15 @@ export function ExperimentSection({ ids }: { ids: string[] }) {
   const save = async (name: string, next: ExpChoices) => {
     mineRef.current = { ...mineRef.current, [name]: next }
     setMine(mineRef.current)
-    if (saving.current) { pending.current = { name, next }; return }
+    if (saving.current) { pending.current.set(name, next); return }
     saving.current = true
     let cur: { name: string; next: ExpChoices } | null = { name, next }
     while (cur) {
       const n = await put(cur.name, cur.next)
-      const more: { name: string; next: ExpChoices } | null = pending.current
-      pending.current = null
+      const more: [string, ExpChoices] | undefined = pending.current.entries().next().value
       if (!more) setNote(n)
-      cur = more
+      else pending.current.delete(more[0])
+      cur = more ? { name: more[0], next: more[1] } : null
     }
     saving.current = false
   }

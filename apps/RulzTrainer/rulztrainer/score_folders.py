@@ -228,7 +228,7 @@ def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | Non
             p.step = None
     names = []
     for name, folder in runs:
-        if name in names or name == BASELINE:
+        if name.lower() in {n.lower() for n in (*names, BASELINE)}:  # (a spreadsheet's formulas ignore the case)
             raise ValueError(f"Two runs are named {name!r}: give each its own name (name=folder)")
         names.append(name)
         pics += collect(name, folder, pattern, racers.get(name))
@@ -278,12 +278,17 @@ def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | Non
             bs = None
     total = (len(bodies) if bs else 0) + (len(faces) if fs else 0)
     done = 0
+    unreadable = (OSError, SyntaxError, ValueError)  # what Pillow raises on a broken picture: it alone goes unscored
     if bs is not None:
         embs = {}
         for p in bodies:  # each body window once; the baseline's are the strangers too
             done += 1
             say(f"Body windows: {p.run}: {p.rel}", done / total)
-            win = bs.window(p.path)
+            try:
+                win = bs.window(p.path)
+            except unreadable as e:
+                log.warning("No body score for %s: %s cannot be read (%s)", p.run, p.rel, e)
+                win = None
             p.cover = None if win is None else round(float(win[1]), 3)
             if win is not None and win[1] >= WINDOW_MIN_SCORE_COVER:
                 embs[p.path] = bs.embed(win[0])
@@ -298,7 +303,11 @@ def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | Non
     for p in faces if fs is not None else []:
         done += 1
         say(f"Faces: {p.run}: {p.rel}", done / total)
-        sc = fs.score(p.path, gold=True, qc=True)  # with the probes' subject check
+        try:
+            sc = fs.score(p.path, gold=True, qc=True)  # with the probes' subject check
+        except unreadable as e:
+            log.warning("No face score for %s: %s cannot be read (%s)", p.run, p.rel, e)
+            continue
         p.face, p.gold, p.faces = sc.percent, sc.gold_percent, sc.faces
     return {"pictures": [asdict(p) for p in pics], "refs": refs, "runs": names,
             "baseline": bool(baseline), "steps_from": step_pattern or "file names"}
@@ -515,8 +524,8 @@ def build_workbook(result: dict, face_weight: float = 0.7, title: str = "Likenes
                 f'^Scale!$F${srow}))')
 
     def combined(f, b):
-        return (f'IF(AND({f}="",{b}=""),"",(IF({f}="",0,{f}*Scale!$B$10)+IF({b}="",0,{b}*Scale!$B$11))'
-                f'/(IF({f}="",0,Scale!$B$10)+IF({b}="",0,Scale!$B$11)))')
+        weights = f'(IF({f}="",0,Scale!$B$10)+IF({b}="",0,Scale!$B$11))'  # 0: nothing here, or only what weighs 0
+        return f'IF({weights}=0,"",(IF({f}="",0,{f}*Scale!$B$10)+IF({b}="",0,{b}*Scale!$B$11))/{weights})'
 
     # -------------------------------------------------------- By step: each checkpoint (formulas on Pictures)
     s0, s1 = 5, 4 + max(1, len(steps_rows))

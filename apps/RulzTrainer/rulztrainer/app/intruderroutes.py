@@ -225,7 +225,10 @@ def register(api, ui, *, json_body, send_file=None, no_store: dict) -> None:
         for k in ("lambdas", "top_k", "threshold"):
             v = b.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool):
-                v = f"{v:g}"
+                try:
+                    v = f"{v:g}"
+                except OverflowError:  # (a whole number no float holds: longer than the field's text)
+                    v = str(v)
             if not isinstance(v, str) or len(v) > NUM_TEXT_MAX:
                 raise ApiError(400, "bad_request", f"{k}: the field's text.")
             texts[k] = v

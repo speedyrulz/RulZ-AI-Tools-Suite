@@ -182,7 +182,7 @@ def make_soup(paths: list, out, rank: int = 32, weights=None, strength: float = 
         from .lora import file_format
 
         formats = [file_format(p) for p in paths]
-        fmt = next((f for f in ("peft", "folded", "comfy_ab") if f in formats), "comfy")
+        fmt = next((f for f in ("peft", "folded", "comfy_ab", "kohya") if f in formats), "comfy")
     stubs, report = cook(ingredients, weights, rank, strength, device)
     report["out"] = str(save(stubs, out, paths, report, fmt, meta))
     return report

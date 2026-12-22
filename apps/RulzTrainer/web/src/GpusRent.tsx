@@ -60,7 +60,8 @@ export function IntentsBar({ intents, onChanged }: { intents: Intent[]; onChange
 function NumBox({ value, onChange, def, label }: { value: unknown; onChange: (n: number | null) => void; def: FilterDef; label: string }) {
   const text = typeof value === 'number' ? String(value) : ''
   const [t, setT] = useState(text)
-  useEffect(() => setT(text), [text])
+  // text typed that already means this number stays as typed: "0." on the way to "0.6" is not made "0"
+  useEffect(() => setT((cur) => (parseBound(cur) === parseBound(text) ? cur : text)), [text])
   return (
     <input className="rz-input gp-num" inputMode="decimal" aria-label={label} placeholder={def.lo != null && label.startsWith('Lowest') ? String(def.lo) : def.hi != null && label.startsWith('Highest') ? String(def.hi) : ''} value={t}
       onChange={(e) => { setT(e.target.value); onChange(parseBound(e.target.value)) }} />
@@ -212,14 +213,18 @@ export function RentPanel({ local, intents, onChanged, onRented }: { local: bool
   const [sheet, setSheet] = useState(false)
   const [rentFor, setRentFor] = useState<Offer | null>(null)
   const seq = useRef(0)
+  /** The filters of the search on the page: Show more goes on with these, whatever was changed since. */
+  const searched = useRef<FilterValues | null>(null)
   const lock = useRentLock()
   const sdata = schema.data
   useEffect(() => {
     if (sdata && !values) setValues({ ...sdata.defaults, ...(sdata.saved ?? {}) })
   }, [sdata, values])
 
-  const run = useCallback((m: 'fit' | 'all', vals: FilterValues | null, more = false) => {
+  const run = useCallback((m: 'fit' | 'all', now: FilterValues | null, more = false) => {
     const n = ++seq.current
+    const vals = more ? searched.current : now
+    searched.current = vals
     const offset = more ? res.ans?.offers.length ?? 0 : 0
     setRes((r) => ({ ans: more ? r.ans : null, error: null, loading: true }))
     searchOffers({ mode: m, ...(m === 'all' && vals ? { filters: vals } : {}), offset, limit: PAGE }).then(

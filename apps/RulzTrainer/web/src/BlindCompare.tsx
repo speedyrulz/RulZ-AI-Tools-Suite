@@ -51,6 +51,20 @@ function SideRow({ tag, side, runs, options, onChange }: { tag: 'X' | 'Y'; side:
   )
 }
 
+/** Whether the dialog that asked is gone (cancelled) when its blind session has started: the session is ended, not opened. */
+export function useCancelledStart(): (sessionPath: string) => boolean {
+  const gone = useRef(false)
+  // set again on each setup: StrictMode runs setup, cleanup, setup
+  useEffect(() => {
+    gone.current = false
+    return () => { gone.current = true }
+  }, [])
+  return (sessionPath) => {
+    if (gone.current) endQuietly(sessionPath)
+    return gone.current
+  }
+}
+
 export function BlindChooser({ runs, step, onStart, onClose }: { runs: BlindRun[]; step: number; onStart: (a: Started) => void; onClose: () => void }) {
   const [options, setOptions] = useState<Record<string, BlindOption | undefined> | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -75,13 +89,14 @@ export function BlindChooser({ runs, step, onStart, onClose }: { runs: BlindRun[
   }, [ids.join('\n')])
 
   const problem = options && sides ? sidesProblem(sides[0], sides[1], options) : null
+  const cancelled = useCancelledStart()
   const start = async () => {
     if (!sides || busy || problem) return
     setBusy(true)
     setError(null)
     try {
       const a = await sendJson<Started>('POST', '/api/v1/compare/blind', { x: { run: sides[0].run, step: sides[0].step }, y: { run: sides[1].run, step: sides[1].step } })
-      onStart(a)
+      if (!cancelled(`/api/v1/compare/blind/${encodeURIComponent(a.session)}`)) onStart(a)
     } catch (e) {
       setError(msg(e))
       setBusy(false)

@@ -797,7 +797,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         elif subject and krea and cfg.network_type == "oft":
             r["isolation"] = (False, "with OFT on Krea 2 it added no likeness and went over the copy limit (one seed); "
                                      "turn it on if other people in your pictures pick up the subject's face")
-        else:
+        elif not cfg.finetune and "isolation" not in capabilities.rules_for(cfg.arch_name()):  # (validate refuses it)
             r["isolation"] = (bool(subject), "keeps the subject's face off other people (Fizgig: strangers reading as "
                                              "the subject 48 of 50 -> 0 of 50); about 1.5-2x the training time, and "
                                              "watch for memorised photos" if subject else
@@ -1189,6 +1189,7 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
     # these are step counts: where the user counts that interval in epochs, no suggestion is made
     if cfg.save_every_unit == "epochs":
         r.pop("save_every", None)
+        r.pop("keep_checkpoints", None)  # (its count of checkpoints reads the interval as steps)
     if cfg.sample_every_unit == "epochs":
         r.pop("sample_every", None)
     fam = cfg.arch_name()
@@ -2240,6 +2241,7 @@ class Guide:
         self.follow_model_auto()
         # the family's values may change what the previews take (Ideogram 4: no turbo LoRA): once more
         self.apply([k for k in ("sample_steps", "sample_cfg", "probe_steps", "probe_cfg") if k in self.recs])
+        self.apply(["block_swap"])  # counted again for the rank, type and optimizer that came in after it
         self.notify("Set up for " + {"style": "a style", "object": "an object"}.get(self.goal, "a character / person")
                     + " LoRA with the recommended settings", "info")
 

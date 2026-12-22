@@ -126,9 +126,11 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
 
 export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: Loaded<Pictures>; state: string; sampleEvery: number | null; id?: string }) {
   const [size, setSize] = useState(() => readSize())
-  const [at, setAt] = useState<number | null>(null)
+  // the open file by its address: newer files come first in the list, so its place moves while the viewer is open
+  const [atUrl, setAtUrl] = useState<string | null>(null)
   const d = pictures.data
   const newest = d?.newest ?? []
+  const at = newest.findIndex((n) => n.url === atUrl)
   const items = useMemo<ViewerItem[]>(() => newest.map((n) => ({ url: n.url, media: n.media === 'video' || n.media === 'clip' ? n.media : 'image', caption: n.name, score: n.score != null ? `${n.score.toFixed(1)}%` : undefined })), [newest])
   if (state === 'queued') return <div className="rp-empty rp-empty--page"><I.Clock className="rz-icon" aria-hidden /><span>Pictures appear when the run starts.</span></div>
   if (!pictures.loaded) return <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Loading the pictures.</span></div>
@@ -158,9 +160,9 @@ export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: L
       {newest.length > 0 && (
         <FoldCard fold="pictures:newest-files" title="Newest sample files" className="pv-gal" head={<span className="rz-muted rp-small">{newest.length} newest, newest first</span>}>
           <div className="pv-grid" style={{ ['--pv-size' as string]: `${size}px` }}>
-            {newest.map((n, i) => (
+            {newest.map((n) => (
               <figure key={n.url} className="pv-fig">
-                <button type="button" className="rp-pic" aria-label={n.name} onClick={() => setAt(i)}>
+                <button type="button" className="rp-pic" aria-label={n.name} onClick={() => setAtUrl(n.url)}>
                   <RemoteImg url={n.poster ?? n.url} />
                   {(n.media === 'video' || n.media === 'clip') && <span className="rp-pic__cap">{n.media}</span>}
                 </button>
@@ -168,7 +170,7 @@ export function PicturesView({ pictures, state, sampleEvery, id }: { pictures: L
               </figure>
             ))}
           </div>
-          {at != null && <Viewer items={items} index={at} onIndex={setAt} onClose={() => setAt(null)} />}
+          {at >= 0 && <Viewer items={items} index={at} onIndex={(i) => setAtUrl(newest[i].url)} onClose={() => setAtUrl(null)} />}
         </FoldCard>
       )}
     </div>

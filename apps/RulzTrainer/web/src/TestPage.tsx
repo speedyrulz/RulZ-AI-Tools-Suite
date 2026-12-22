@@ -4,7 +4,7 @@
 import { CSSProperties, useMemo, useState } from 'react'
 import { ApiError, sendJson } from './api'
 import { useKept } from './kept'
-import { BlindView, Started } from './BlindCompare'
+import { BlindView, Started, useCancelledStart } from './BlindCompare'
 import { YourVotes } from './YourVotes'
 import { parseRuns } from './compareModel'
 import * as I from './icons'
@@ -87,12 +87,14 @@ function BlindColumns({ where, id, columns, onClose, onStart }: { where: string;
       </select>
     </label>
   )
+  const cancelled = useCancelledStart()
   const go = async () => {
     if (!x || !y || problem || busy) return
     setBusy(true)
     setError(null)
     try {
-      onStart(await sendJson<Started>('POST', blindPath(where, id), { x, y }))
+      const a = await sendJson<Started>('POST', blindPath(where, id), { x, y })
+      if (!cancelled(`/api/v1/compare/blind/${encodeURIComponent(a.session)}`)) onStart(a)
     } catch (e) {
       setError(msg(e))
       setBusy(false)

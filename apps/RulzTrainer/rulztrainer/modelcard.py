@@ -47,12 +47,15 @@ LICENSES = {  # the choices offered (HF licence ids); "" = not chosen
     "cc-by-nc-4.0": "CC BY-NC 4.0", "flux-1-dev-non-commercial-license": "FLUX.1 [dev] Non-Commercial License"}
 # base model names Civitai's form offers, where the mapping is certain (anything else is sent as "Other")
 CIVITAI_BASES = {"sdxl": "SDXL 1.0", "flux2_klein": "Flux.2 Klein 9B", "flux2_klein4b": "Flux.2 Klein 4B"}
-_VIDEO_ARCHS = ("wan22", "ltx")
+_VIDEO_ARCHS = ("wan22", "ltx")  # by prefix
+_VIDEO_NAMES = ("minimax_h3", "pan2")  # whole names: minimax_h3_image makes images
 _PLAIN = {"output", "outputs", "jobs", "job", "runs", "run", "train", "training", "trainer", "data", "models", "model",
           "loras", "lora", "users", "user", "home", "desktop", "documents", "downloads", "coding", "ai", "temp", "tmp",
           "projects", "apps", "app", "work", "workspace", "src", "code", "rulztrainer", "rulz", "repos", "git",
           "appdata", "local", "claude", "worktrees", "images", "image", "dataset", "datasets", "photos", "pics",
-          "input", "inputs", "img", "imgs", "files", "samples", "probes", "card"}
+          "input", "inputs", "img", "imgs", "files", "samples", "probes", "card",
+          # names every card says itself (an install or output folder under ComfyUI's is common)
+          "comfyui", "civitai", "hugging face", "huggingface", "rulz ai trainer", "rulz-ai-trainer", "rulz_ai_trainer"}
 
 
 class CardError(Exception):
@@ -286,7 +289,8 @@ def _arch_info(header: dict, cfg: dict) -> dict:
 
 
 def _is_video(arch: dict) -> bool:
-    return any(str(arch.get("name") or "").startswith(p) for p in _VIDEO_ARCHS)
+    name = str(arch.get("name") or "")
+    return name in _VIDEO_NAMES or any(name.startswith(p) for p in _VIDEO_ARCHS)
 
 
 def _slug(text: str, fallback: str = "lora") -> str:
@@ -990,7 +994,7 @@ def _write_card(job_dir, opts: CardOptions, name: str | None = None, run_cfg: di
 def allowed_upload(rel: str) -> bool:
     """README.md, a .safetensors file at the card root, or images/sample_NN.png: the only files a card uploads."""
     return rel == "README.md" or bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.safetensors", rel)) \
-        or bool(re.fullmatch(r"images/sample_\d{2}\.png", rel))
+        or bool(re.fullmatch(r"images/sample_\d{2,}\.png", rel))
 
 
 def read_manifest(card_dir) -> dict:

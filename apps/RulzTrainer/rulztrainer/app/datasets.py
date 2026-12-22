@@ -796,6 +796,7 @@ class Datasets:
         cdir = self.control_dir(e, side)
         wins = self.json_wins(side)
         changes, json_skipped, no_caption, unreadable = [], 0, 0, 0
+        seen: set[str] = set()  # (a.png and a.jpg read one a.txt: one change)
         for img in api.images(folder, cdir):
             cap, is_json = api.caption_target(img, wins)
             if is_json:
@@ -812,6 +813,9 @@ class Datasets:
             if raw is None:
                 no_caption += 1
                 continue
+            if os.path.normcase(cap) in seen:  # (Windows: a.png and A.jpg share one caption as well)
+                continue
+            seen.add(os.path.normcase(cap))
             before = caption_text.decode_caption(raw)
             if caption_text.encode_like(before, raw) != raw:
                 unreadable += 1

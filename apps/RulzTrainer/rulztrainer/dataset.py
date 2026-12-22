@@ -1717,6 +1717,9 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
     i2v = wants_condition(arch)
     feats = wants_features(arch, cfg)
     empty = dropout_text_path(cfg)
+    # datasets with a trigger of their own: another subject than the run's trigger word, which a dropped caption trains
+    others = {str(Path(s.path)) for s in cfg.dataset_specs() if s.trigger and s.trigger != cfg.trigger_word} \
+        if cfg.caption_dropout > 0 and cfg.caption_dropout_keep_trigger and cfg.trigger_word else set()
     # (a family whose latent cell is not the region maps' 16 px gets none: LTX-2.3, whose features on them are refused)
     want_regions = (cfg.wants_regions() and not any(it.frames > 1 for it in batch)
                     and getattr(arch, "region_maps", True))
@@ -1770,8 +1773,9 @@ def load_batch(batch: list[Item], cfg: TrainConfig, rng: random.Random, small: b
                 raise ValueError(f"The cached latents of {it.image} hold no audio: recache (recache: true)")
             audio.append(stored["audio"])
         # a regularisation picture keeps its caption: a dropped one trains on the trigger word alone
-        # (caption_dropout_keep_trigger), which would teach the trigger that picture
-        drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout
+        # (caption_dropout_keep_trigger), which would teach the trigger that picture; so does one of another subject
+        drop = cfg.caption_dropout > 0 and not it.reg and rng.random() < cfg.caption_dropout \
+            and it.dataset not in others
         tp = empty if drop else it.text_path
         alts = getattr(it, "alt_text_paths", None)
         if alts and not drop:  # caption_lines: one of the picture's lines, drawn from the run's generator

@@ -468,7 +468,7 @@ class RaceParallelMixin:
                          summary["counts"], summary["median"] or 0.0, summary["active"], summary["total"])
                 self.status.update(loss_watch=summary)
                 self._refresh_batcher_weights()
-        if step % cfg.save_every == 0 and step < cfg.steps:
+        if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:  # 0: the final save only
             with self._rp_bound(v):
                 self.save(self._rp_view(v), step)
         if cfg.sample_prompts and cfg.sample_every > 0 and step % cfg.sample_every == 0 and step < cfg.steps:

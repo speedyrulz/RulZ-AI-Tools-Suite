@@ -127,7 +127,10 @@ def _id(value, pattern=None) -> str | None:
 def _num(value) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    f = float(value)
+    try:
+        f = float(value)
+    except OverflowError:  # (a whole number no float holds)
+        return None
     return f if math.isfinite(f) else None
 
 
@@ -151,7 +154,7 @@ def _read(path: Path, max_bytes: int = JSON_MAX):
 
 def step_of(label) -> int | None:
     """A LoRA file's step from its short label (a step save "000500" or "500"); None for final, best and others."""
-    return int(label) if isinstance(label, str) and label.isdigit() else None
+    return int(label) if isinstance(label, str) and label.isdecimal() else None  # ("²".isdigit() is True)
 
 
 def default_file(files: list[dict], want: int | None, final_step: int | None) -> str | None:
@@ -911,7 +914,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             if ":" not in part:
                 continue
             rid, _, step = part.rpartition(":")
-            if step.isdigit():
+            if step.isdecimal() and len(step) <= 9:  # (int() refuses more than 4,300 digits)
                 out[rid] = int(step)
         return out
 
@@ -1265,7 +1268,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                         for rec in T.records():
                             src = rec.get("source") or {}
                             if src.get("kind") == "vast" and str(src.get("instance")) == iid and rec.get("job"):
-                                run_ids[rec["job"]] = rec["id"]
+                                run_ids.setdefault(rec["job"], rec["id"])  # (newest first: the job folder holds it)
                     except Exception:  # noqa: BLE001
                         run_ids = {}
                 rid = run_ids.get(job)
