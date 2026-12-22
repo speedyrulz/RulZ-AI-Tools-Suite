@@ -190,7 +190,8 @@ def format_overrides(overrides: dict) -> str:
         if isinstance(v, bool):
             return "true" if v else "false"
         if isinstance(v, float):
-            return f"{v:g}"
+            short = f"{v:g}"  # six digits: the editor reads the text back, so a longer number is written in full
+            return short if float(short) == v else repr(v)
         return f'"{v}"' if isinstance(v, str) and re.search(r"[,\[\]\s]", v) else str(v)
 
     return ", ".join(f"{k}={fmt(v)}" for k, v in overrides.items())
