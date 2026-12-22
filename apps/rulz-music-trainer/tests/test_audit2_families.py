@@ -2,6 +2,7 @@
 prompt, fine-tune renders. Tiny models on the CPU, no downloads."""
 from __future__ import annotations
 
+import gc
 import dataclasses
 import json
 import types
@@ -278,6 +279,10 @@ def test_a_loaded_delta_does_not_hold_its_file(tmp_path, monkeypatch):
     for slot in second.slots.values():
         mapped = read[0].deltas[(slot.root, slot.name)]
         assert torch.equal(slot.delta, mapped) and slot.delta.data_ptr() != mapped.data_ptr()
+    del mapped
+    read.clear()
+    gc.collect()
+    assert second.save_delta(path) == path and F.load_delta_file(path).deltas  # over the file it was read from
 
 
 @pytest.mark.parametrize("kind", ["lora", "lokr"])

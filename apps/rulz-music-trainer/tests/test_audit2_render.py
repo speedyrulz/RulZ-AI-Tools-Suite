@@ -137,12 +137,42 @@ def test_install_sh_reinstalls_torch_only_when_given_an_index_url(tmp_path):
 
 
 def test_install_bat_reinstalls_torch_when_given_an_index_url():
-    """Read only: it needs Windows and a real download to run."""
+    """The text only; the next test runs it on Windows."""
     lines = (APP / "install.bat").read_text(encoding="utf-8").splitlines()
     at = lines.index(":install_torch")
     flag = lines.index('if not "%~1"=="" set "FORCE=--force-reinstall"')
     [pip] = [i for i, line in enumerate(lines) if "torchaudio --index-url" in line]
     assert at < lines.index('set "FORCE="') < flag < pip and "%FORCE%" in lines[pip]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="install.bat runs on Windows only")
+def test_install_bat_runs_and_asks_pip_for_the_given_index(tmp_path):
+    import os
+    import subprocess
+    import venv
+
+    shutil.copy(APP / "install.bat", tmp_path / "install.bat")
+    venv.create(tmp_path / "venv", with_pip=False)
+    stubs = tmp_path / "stubs"  # a CUDA PyTorch that is installed, and a pip that writes down what it is asked for
+    for name, text in {
+        "pip/__init__.py": "", "pip/__main__.py": "import sys; open('pip.log', 'a').write(' '.join(sys.argv[1:]) + '\\n')",
+        "torchaudio.py": "",
+        "torch.py": "from types import SimpleNamespace as N\n__version__ = '2.9.1+cu130'\nversion = N(cuda='13.0')\n"
+                    "cuda = N(is_available=lambda: True, device_count=lambda: 1)\n"}.items():
+        (stubs / name).parent.mkdir(parents=True, exist_ok=True)
+        (stubs / name).write_text(text, encoding="utf-8")
+
+    def asked(*args):
+        (tmp_path / "pip.log").unlink(missing_ok=True)
+        done = subprocess.run(["cmd", "/c", "install.bat", *args], cwd=tmp_path, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120, env={**os.environ, "PYTHONPATH": str(stubs)})
+        assert done.returncode == 0, done.stdout + done.stderr
+        return (tmp_path / "pip.log").read_text(encoding="utf-8").splitlines()
+
+    assert not [line for line in asked() if "torchaudio" in line]  # the installed build is kept
+    [line] = [line for line in asked("https://example.invalid/whl/cu126") if "torchaudio" in line]
+    assert line == ("install --upgrade --force-reinstall torch>=2.9 torchaudio "
+                    "--index-url https://example.invalid/whl/cu126")
 
 
 # ---------------------------------------------------------------- the tray behind a proxy
