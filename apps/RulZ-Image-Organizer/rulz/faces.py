@@ -153,10 +153,13 @@ class FaceEngine:
             if min(crop.shape[:2]) < 160:  # upscale tiny crops so the detector can see the face
                 scale = 160 / min(crop.shape[:2])
                 crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-            rows = self._detect_raw(crop, score_threshold=0.5)
-            if len(rows):
-                # Pick the detection that best overlaps the drawn box.
-                cx, cy = (x + w / 2 - x0) * scale, (y + h / 2 - y0) * scale
+            # Pick the detection nearest the middle of the drawn box. Only one whose own middle is in the box, or that
+            # holds the box's middle (a box around the eyes): the margin can show the face of someone next to it.
+            cx, cy = (x + w / 2 - x0) * scale, (y + h / 2 - y0) * scale
+            rows = [r for r in self._detect_raw(crop, score_threshold=0.5)
+                    if (abs(r[0] + r[2] / 2 - cx) <= w * scale / 2 and abs(r[1] + r[3] / 2 - cy) <= h * scale / 2)
+                    or (abs(r[0] + r[2] / 2 - cx) <= r[2] / 2 and abs(r[1] + r[3] / 2 - cy) <= r[3] / 2)]
+            if rows:
                 best = min(rows, key=lambda r: (r[0] + r[2] / 2 - cx) ** 2 + (r[1] + r[3] / 2 - cy) ** 2)
                 emb, attrs = self.analyze_row(crop, best)
                 return DetectedFace(tuple(box_norm), float(best[14]), emb, attrs)

@@ -6,10 +6,12 @@ at its final name is always complete. The library is only touched after a file o
 """
 from __future__ import annotations
 
+import errno
 import filecmp
 import os
+import secrets
 import shutil
-import tempfile
+import sqlite3
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -128,20 +130,53 @@ def _claim(src: str, final: str) -> None:
         os.unlink(src)
 
 
+NAME_MAX = 255  # the longest file name: Windows counts UTF-16 units, Linux and macOS count bytes
+
+
+def _name_length(name: str) -> int:
+    """How much of ``NAME_MAX`` the name takes. A lone surrogate counts too (they exist in Windows file names)."""
+    if os.name == "nt":
+        return len(name.encode("utf-16-le", "surrogatepass")) // 2
+    return len(name.encode("utf-8", "surrogatepass"))
+
+
+def _fit_name(base: str, end: str) -> str:
+    """``base + end``; a name longer than a file name can be loses the end of ``base``."""
+    if _name_length(base + end) <= NAME_MAX:
+        return base + end
+    while base and _name_length(base + end) > NAME_MAX:
+        base = base[:-1]
+    return base.rstrip(" .") + end
+
+
 def _candidates(name: str):
     yield name
     base, ext = os.path.splitext(name)
     n = 2
     while True:
-        yield f"{base} ({n}){ext}"
+        yield _fit_name(base, f" ({n}){ext}")
         n += 1
+
+
+def _open_temp(folder: str, prefix: str, suffix: str) -> tuple[int, str]:
+    """(open descriptor, path) of a new, empty file in ``folder``: an exclusive create under a random name. Not
+    ``tempfile.mkstemp``: in a folder that can't be written, Python 3.12 and older on Windows takes the "permission
+    denied" for a name that is taken, and tries two billion names."""
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    for _ in range(20):
+        path = os.path.join(folder, prefix + secrets.token_urlsafe(6) + suffix)
+        try:
+            return os.open(path, flags, 0o600), path
+        except FileExistsError:
+            continue
+    raise OSError("no free name for a temporary file")
 
 
 def _new_temp(dest: str, name: str) -> str:
     """A new, empty temporary file in ``dest`` for this call alone: created exclusively under a random name (no
     existing file or link is ever opened), closed (Windows can't rename an open file). The leading dot keeps the
     scan away from it. Only the call that made it ever removes it."""
-    fd, tmp = tempfile.mkstemp(dir=dest, prefix=f".{name[:60]}.", suffix=".rulz-part")
+    fd, tmp = _open_temp(dest, f".{name[:60]}.", ".rulz-part")
     os.close(fd)
     return tmp
 
@@ -327,12 +362,28 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
     if progress is not None and not res.stopped:
         progress(len(ids), len(ids), f"{verb} {what}… {len(ids):,} of {len(ids):,}")
     if res.deleted_photos:
-        db.cleanup_people()
+        try:
+            db.cleanup_people()
+        except sqlite3.Error:
+            pass  # a busy library; every scan tidies up too, and what was moved must be told
     return res
 
 
 def _why(e: BaseException) -> str:
     return (getattr(e, "strerror", None) or str(e) or type(e).__name__).rstrip(".")
+
+
+def _rename_in(src: str, dest: str, name: str, taken: set[str], sidecars: set[str]) -> str | None:
+    """Move ``src`` into ``dest`` with a rename; returns the final path. None, with nothing changed, when ``dest`` is
+    on another volume after all (a junction, or a disk mounted in a folder, has the same drive letter)."""
+    if os.path.islink(src) and not os.path.isabs(os.readlink(src)):
+        raise OSError("it is a link that would stop working in another folder; move the file it points to")
+    try:
+        return _take_name(src, dest, name, taken, sidecars)
+    except OSError as e:
+        if e.errno == errno.EXDEV or getattr(e, "winerror", None) == 17:  # ERROR_NOT_SAME_DEVICE
+            return None
+        raise
 
 
 def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: str, keep: bool,
@@ -344,8 +395,8 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
     # A move into a library folder must update the photo's row: the scan only recognizes a move inside one
     # library folder, so a row left on the old path would be dropped with its names. So the file and the
     # row change together, and when the row can't be updated the file goes back (or the copy is removed).
-    if _same_drive(src, dest_dir):
-        final = _take_name(src, dest_dir, name, taken, sidecars)
+    final = _rename_in(src, dest_dir, name, taken, sidecars) if _same_drive(src, dest_dir) else None
+    if final is not None:
         if target is not None:
             try:
                 _point_row(db, row, target, final)

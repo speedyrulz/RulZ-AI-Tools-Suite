@@ -399,7 +399,8 @@ export interface RentalModel {
 export interface Rental extends VastInstance {
   origin: 'app' | 'attached'
   rentalStatus: RentalStatus
-  ssh: { state: 'unknown' | 'connecting' | 'ok' | 'failed'; error?: string }
+  /** `hostKeyChanged`: refused because the instance shows another ssh host key than before. */
+  ssh: { state: 'unknown' | 'connecting' | 'ok' | 'failed'; error?: string; hostKeyChanged?: boolean }
   engine: { state: SetupState; tag: string; stage: string; error?: string }
   models: RentalModel[]
   gpus: RemoteGpu[]
@@ -570,6 +571,8 @@ export interface RemoteIpcInvoke {
    * model is loaded, and keeps the result on the model (ninferQuality). Takes a few minutes; the window waits for it.
    */
   'remote:ninferQuality': (rentalId: number, modelId: string) => RemoteState
+  /** Drops the remembered ssh host key of a rental that came back with another one, and connects again. */
+  'remote:forgetHostKey': (rentalId: number) => RemoteState
   /** The rental's setup and connection log, newest last. */
   'remote:log': (rentalId: number) => string[]
 

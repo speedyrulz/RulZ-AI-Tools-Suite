@@ -7,6 +7,38 @@ import { sanitizeOutputName } from '../merge/graph'
 
 export const ALREADY_QUANTIZED_PROBLEM = 'This file is already quantized. Quantize its bf16 or fp16 original instead.'
 
+/**
+ * Layer names of a diffusers-format file that ComfyUI renames, and mostly joins (to_q, to_k and to_v become qkv), while
+ * it loads the model (comfy/model_detection.py convert_diffusers_mmdit, comfy/utils.py unet_to_diffusers). It carries
+ * only the weight and bias over, so the marks of a quantized layer are lost and the model gives noise. Each row lists
+ * names that must all be there, and names that must not. Models that use transformer_blocks as they are (Qwen-Image,
+ * LTX, PAN 2 ...) have none of these sets.
+ */
+const CONVERTED_BY_COMFY: Array<{ all: RegExp[]; none?: RegExp }> = [
+  // Flux
+  { all: [/^x_embedder$/, /^single_transformer_blocks\.0\.attn\.(?:to_q|to_qkv_mlp_proj)$/] },
+  // SD3 (its pos_embed.proj is no 2D layer, so it is not in the list)
+  { all: [/^transformer_blocks\.0\.attn\.add_q_proj$/, /^time_text_embed\.text_embedder\.linear_1$/] },
+  // AuraFlow
+  { all: [/^joint_transformer_blocks\.0\.attn\.add_k_proj$/] },
+  // PixArt; LTX shares these names and also has patchify_proj
+  { all: [/^adaln_single\.emb\.timestep_embedder\.linear_1$/, /^caption_projection\.linear_1$/, /^transformer_blocks\.0\.attn1\.to_q$/], none: /^(?:audio_)?patchify_proj$/ },
+  // Z-Image
+  { all: [/^noise_refiner\.0\.attention\.to_k$/] },
+  // SD and SDXL UNets
+  { all: [/^down_blocks\.\d+\.attentions\.\d+\.transformer_blocks\.0\.attn2\.to_k$/] }
+]
+
+export const DIFFUSERS_PROBLEM =
+  'This file names its layers the diffusers way. ComfyUI renames and joins such layers while loading and drops what marks them as quantized, so a quantized copy would only give noise. Use the ComfyUI version of this model instead.'
+
+/** True when ComfyUI converts the layer names of this file while loading it. */
+export function isConvertedDiffusers(layerNames: string[]): boolean {
+  // The prefixes ComfyUI strips first (unet_prefix_from_state_dict).
+  const names = layerNames.map((n) => n.replace(/^(?:model\.diffusion_model\.|model\.model\.|net\.|model\.)/, ''))
+  return CONVERTED_BY_COMFY.some((c) => c.all.every((r) => names.some((n) => r.test(n))) && !names.some((n) => c.none?.test(n)))
+}
+
 /** The output stem: ".safetensors" removed, then the same rule as merges. */
 export function outputStem(outputName: string): string {
   return sanitizeOutputName((outputName ?? '').trim().replace(/\.safetensors$/i, ''))
@@ -64,6 +96,7 @@ export function analyzeSource(name: string, sizeBytes: number | null, insp: Quan
   const quantizable = quantizableLayers(insp).length
   const estimates = { int8_convrot: estimateBytes(insp, 'int8_convrot'), nvfp4: estimateBytes(insp, 'nvfp4') } as Record<QuickQuantFormat, number>
   if (insp.already_quantized) problems.push(ALREADY_QUANTIZED_PROBLEM)
+  else if (isConvertedDiffusers(insp.layers.map((l) => l.name))) problems.push(DIFFUSERS_PROBLEM)
   else if (quantizable === 0) problems.push('This file has no layers that can be quantized.')
   if (/fp8|float8/i.test(insp.orig_dtype)) {
     warnings.push(`The file is stored as ${insp.orig_dtype}. Quantizing a model that was already reduced to 8 bits loses more quality than quantizing its bf16 or fp16 original.`)

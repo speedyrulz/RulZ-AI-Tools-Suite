@@ -499,7 +499,8 @@ class LoRALinear(nn.Module):
             if self.face_sink is not None and u.requires_grad and self.lora_up.weight.requires_grad:
                 self._tap_face(h, u)
             return u * self.scale if self.scale != 1.0 else u
-        u = lokr_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype))
+        h = self.dropout(x)
+        u = lokr_update(h, self.lokr_w1.to(h.dtype), self.lokr_w2.to(h.dtype))
         return u * self.scale if self.scale != 1.0 else u
 
     def _tap_face(self, h: torch.Tensor, u: torch.Tensor) -> None:

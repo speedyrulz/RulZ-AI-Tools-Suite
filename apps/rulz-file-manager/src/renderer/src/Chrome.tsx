@@ -297,7 +297,7 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
           const Icon = PLACE_ICONS[p.id] ?? FolderOpen
           return (
             <li key={p.id}>
-              <button type="button" className="rz-tab fm-nav" aria-current={placeMatch === p ? 'page' : undefined} title={p.path} onClick={() => void store.navigate(p.path)}>
+              <button type="button" data-drop={p.path} className={`rz-tab fm-nav${s.dropOn === p.path ? ' is-drop' : ''}`} aria-current={placeMatch === p ? 'page' : undefined} title={p.path} onClick={() => void store.navigate(p.path)}>
                 <Icon className="rz-icon" aria-hidden />
                 <span className="rz-tab__label">{p.label}</span>
               </button>
@@ -313,7 +313,8 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
               <li key={path}>
                 <button
                   type="button"
-                  className="rz-tab fm-nav"
+                  data-drop={path}
+                  className={`rz-tab fm-nav${s.dropOn === path ? ' is-drop' : ''}`}
                   aria-current={pinMatch === path ? 'page' : undefined}
                   title={path}
                   onClick={() => void store.navigate(path)}
@@ -355,7 +356,7 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
           const current = !placeMatch && !pinMatch && samePath(d.path, s.folder)
           return (
             <li key={d.path}>
-              <button type="button" className="rz-tab fm-nav fm-drive" aria-current={current ? 'page' : undefined} title={d.path} onClick={() => void store.navigate(d.path)}>
+              <button type="button" data-drop={d.path} className={`rz-tab fm-nav fm-drive${s.dropOn === d.path ? ' is-drop' : ''}`} aria-current={current ? 'page' : undefined} title={d.path} onClick={() => void store.navigate(d.path)}>
                 <span className="fm-drive__top">
                   <Icon className="rz-icon" aria-hidden />
                   <span className="rz-tab__label">{d.label} ({d.path.replace(/\\$/, '')})</span>

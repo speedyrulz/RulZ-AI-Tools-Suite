@@ -271,15 +271,20 @@ def test_gate_only_ever_removes_its_own_temporary_file(db, tmp_path, monkeypatch
 
 def test_gate_uses_a_random_exclusive_temporary_name(db, tmp_path, monkeypatch):
     made = []
-    real = xmp.tempfile.mkstemp
+    real = os.open
 
-    def spy(**kw):
-        made.append(kw)
-        return real(**kw)
+    def spy(path, flags, *a, **kw):
+        if str(path).endswith(".xmp-part"):
+            made.append((str(path), flags))
+        return real(path, flags, *a, **kw)
 
-    monkeypatch.setattr(xmp.tempfile, "mkstemp", spy)
+    monkeypatch.setattr(os, "open", spy)
     xmp.write_sidecar(db, str(tmp_path / "a.xmp"), b"x")
-    assert made and made[0]["dir"] == str(tmp_path) and made[0]["prefix"].startswith(".rulz-")
+    xmp.write_sidecar(db, str(tmp_path / "b.xmp"), b"x")
+    assert len(made) == 2 and made[0][0] != made[1][0]
+    for path, flags in made:
+        assert os.path.dirname(path) == str(tmp_path) and os.path.basename(path).startswith(".rulz-")
+        assert flags & os.O_CREAT and flags & os.O_EXCL
 
 
 def test_links_are_recognised_even_without_the_privilege_to_make_one():

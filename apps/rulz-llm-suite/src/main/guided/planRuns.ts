@@ -354,13 +354,13 @@ function cut(text: string, max: number, what: string, warn: (t: string) => void)
   return t.slice(0, max).trimEnd()
 }
 
-const base = (ctx: PlanCtx, s: Session, note: string) => ({
+const base = (ctx: PlanCtx, s: Session, note: string, warnings: string[] = ctx.job.warnings) => ({
   id: newProposalId(),
   jobId: ctx.job.id,
   at: new Date(ctx.now()).toISOString(),
   modelId: s.modelId,
   note,
-  warnings: [...ctx.job.warnings]
+  warnings: [...warnings]
 })
 
 async function session(ctx: PlanCtx, folder: string): Promise<{ st: NovelProjectState; s: Session }> {
@@ -403,7 +403,7 @@ export async function runPlanJob(ctx: PlanCtx, start: PlanStart): Promise<PlanOu
       return redoChapter(ctx, folder, req.chapterId, req.note, start.story)
     case 'planScenes': {
       const { s } = await session(ctx, folder)
-      const r = await planScenes(ctx, s, folder, req.chapterId, rangeFor(start, req.chapterId), req.note, start.story)
+      const r = await planScenes(ctx, s, folder, req.chapterId, rangeFor(start, req.chapterId), req.note, start.story, ctx.job.warnings)
       return r.ok ? { status: 'done' } : { status: 'error', error: r.error, text: r.raw }
     }
     case 'planAll':
@@ -632,8 +632,17 @@ async function storySoFar(ctx: PlanCtx, folder: string, st: NovelProjectState, c
  * 0.58.0 (13): `range` min = max plans exactly as before (prompt, schema, budget, the cut at 12); min < max asks for
  * "between min and max" with a per-request schema, keeps the first max scenes of a longer reply and keeps a shorter
  * one, each with a warning. The proposal records the range so Try again repeats it.
+ * `common`: the job's warnings that hold for every list; the proposal gets these and its own, not another chapter's.
  */
-async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: string, range: GuidedSceneRange, note: string, story: GuidedStory): Promise<Asked> {
+async function planScenes(job: PlanCtx, s: Session, folder: string, chapterId: string, range: GuidedSceneRange, note: string, story: GuidedStory, common: string[]): Promise<Asked> {
+  const warnings = [...common]
+  const ctx: PlanCtx = {
+    ...job,
+    warn: (t) => {
+      if (!warnings.includes(t)) warnings.push(t)
+      job.warn(t)
+    }
+  }
   const st = await ctx.store.projectState(folder)
   ctx.checkStop()
   if (st.blocked) throw new Error(`The project is read-only: ${st.blocked}`)
@@ -702,7 +711,7 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
   // S3: a scene with guided work (answers, a version or an approval) is never offered for replacing.
   const replaced = chapter.scenes.filter((x) => !work.started.has(x.id) && !isBlankScene(x, sceneWords(st.words, x)) && sceneWords(st.words, x) === 0)
   const proposal: GuidedScenesProposal = {
-    ...base(ctx, s, note),
+    ...base(ctx, s, note, warnings),
     kind: 'scenes',
     chapterId,
     basis: { sceneIds: chapter.scenes.map((x) => x.id), chapterKey: chapterKey(chapter) },
@@ -739,6 +748,7 @@ async function planScenes(ctx: PlanCtx, s: Session, folder: string, chapterId: s
 
 async function planAll(ctx: PlanCtx, folder: string, start: PlanStart, note: string): Promise<PlanOutcome> {
   const { s } = await session(ctx, folder)
+  const common = [...ctx.job.warnings]
   const targets = start.targets
   ctx.job.progress = { done: 0, of: targets.length, chapterId: targets[0] ?? null }
   ctx.touch()
@@ -755,7 +765,7 @@ async function planAll(ctx: PlanCtx, folder: string, start: PlanStart, note: str
     if (!planAllTargets(now, pr.plan, (await workOf(folder, now)).drafted).includes(chapterId)) continue
     let r: Asked
     try {
-      r = await planScenes(ctx, s, folder, chapterId, rangeFor(start, chapterId), note, start.story)
+      r = await planScenes(ctx, s, folder, chapterId, rangeFor(start, chapterId), note, start.story, common)
     } catch (e) {
       if (e instanceof JobStopped) throw e
       r = { ok: false, error: errText(e), raw: '' }

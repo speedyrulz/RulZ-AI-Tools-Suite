@@ -178,6 +178,8 @@ class AlbumPage(QWidget):
         key = (a.id, self.ctx.data_version)
         if self._shown != key or reset_scroll:
             self._shown = key
+            if reset_scroll:
+                self.grid.clear_selection()  # picked in another album
             self.grid.set_sections(month_sections(self.ctx.db.album_photos(a.id)), keep_scroll=not reset_scroll)
             self._sel_changed()
         self.grid.set_empty("This album is empty",
@@ -247,7 +249,8 @@ class AlbumPage(QWidget):
 
     def _open(self, tile):
         ids = [t.key for t in self.grid.flat]
-        self.ctx.open_viewer(ids, ids.index(tile.key))
+        if tile.key in ids:  # a refresh can have taken it away while its menu was open
+            self.ctx.open_viewer(ids, ids.index(tile.key))
 
     def _menu(self, tile, pos):
         picked = self.grid.selected_tiles() if tile.key in self.grid.selected else [tile]

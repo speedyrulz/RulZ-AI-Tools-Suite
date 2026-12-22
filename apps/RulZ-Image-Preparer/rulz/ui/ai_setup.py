@@ -275,7 +275,16 @@ class _SetupDialog(QDialog):
             lambda: self.log.appendPlainText(bytes(self._proc.readAllStandardOutput()).decode(errors="replace").rstrip())
         )
         self._proc.finished.connect(self._install_done)
+        self._proc.errorOccurred.connect(self._install_error)
         self._proc.start(_python_exe(), ["-m", "pip", "install", "--progress-bar", "off", *self._pip.pop(0)])
+
+    def _install_error(self, error):
+        """Python itself could not be started (blocked, or gone): `finished` never comes then, and the window said
+        "Installing…" for good. After any other error it does come."""
+        if error != QProcess.FailedToStart or self._stopped or self._proc is None:
+            return
+        reason, self._proc = self._proc.errorString(), None
+        self._fail(f"Installing {self.packages_label} failed: Python could not be started ({reason}).")
 
     def _install_done(self, code, _status):
         self._proc = None

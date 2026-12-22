@@ -124,7 +124,8 @@ def real(tmp_path_factory, tiny_model_dir):
         out["scores"][name] = folder / f"{name}.json"
     gguf = out["run_one"] / "export"
     gguf.mkdir(exist_ok=True)
-    (gguf / f"{ADAPTER}.gguf").write_bytes(b"GGUF" + b"\0" * 32)  # a stand-in for the Export page's file: only its name is used
+    # a stand-in for the Export page's file: its name and its size are those of the fake LLM Suite's adapter (5 bytes)
+    (gguf / f"{ADAPTER}.gguf").write_bytes(b"GGUF\0")
     yield out
     fake.close()
 

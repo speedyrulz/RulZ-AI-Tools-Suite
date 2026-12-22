@@ -81,6 +81,7 @@ def _nvidia_smi_csv() -> str:
 def list_cards() -> list[Card]:
     """The NVIDIA cards in nvidia-smi order. Raises GpuError when they cannot be listed."""
     cards: list[Card] = []
+    unusable: GpuError | None = None
     for line in _nvidia_smi_csv().splitlines():
         if not line.strip():
             continue
@@ -92,7 +93,13 @@ def list_cards() -> list[Card]:
                 Card(int(parts[0]), parts[1], parts[2], int(parts[3]), int(parts[4]))
             )
         except ValueError as exc:
-            raise GpuError(f"cannot read the nvidia-smi line {line!r}: {exc}") from exc
+            error = GpuError(f"cannot read the nvidia-smi line {line!r}: {exc}")
+            if len(parts) != 5 or not any(p.startswith("[") for p in parts[3:]):
+                raise error from exc
+            # "[N/A]" or "[Unknown Error]" for its memory: that card cannot be used, the others can
+            unusable = unusable or error
+    if not cards and unusable is not None:
+        raise unusable
     return cards
 
 
@@ -115,7 +122,8 @@ def default_card(cards: Sequence[Card]) -> Card:
 
 
 def find_card(device: str, cards: Sequence[Card] | None = None) -> Card:
-    """The one card that `device` names: a full name, part of a name, or a `GPU-...` UUID."""
+    """The one card that `device` names: a full name, part of a name, or a `GPU-...` UUID.
+    Of several cards with that same full name it is the first; a UUID names any one of them."""
     value = device.strip()
     if value.lower() == "cpu" or value in ("", "-1"):
         raise GpuError(f"device {device!r} is not an NVIDIA card")
@@ -137,7 +145,7 @@ def find_card(device: str, cards: Sequence[Card] | None = None) -> Card:
             raise GpuError(f"no card has the UUID {value!r}; cards: {_names(cards)}")
         return found[0]
     low = value.lower()
-    found = [c for c in cards if c.name.lower() == low]
+    found = [c for c in cards if c.name.lower() == low][:1]
     if not found:
         found = [c for c in cards if low in c.name.lower()]
     if len(found) != 1:

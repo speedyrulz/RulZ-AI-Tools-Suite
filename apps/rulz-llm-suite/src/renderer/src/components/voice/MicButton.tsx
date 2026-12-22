@@ -13,11 +13,14 @@ export function MicButton({ onText, disabled, hotkey = false }: { onText: (text:
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [seconds, setSeconds] = useState(0)
   const rec = useRef<Recording | null>(null)
+  // The microphone takes a moment to open: further clicks and key presses must not open it again.
+  const starting = useRef(false)
+  const mounted = useRef(true)
   const latest = useRef({ state, onText })
   latest.current = { state, onText }
 
   const toggle = async (): Promise<void> => {
-    if (latest.current.state === 'transcribing') return
+    if (starting.current || latest.current.state === 'transcribing') return
     if (latest.current.state === 'recording') {
       const r = rec.current
       rec.current = null
@@ -37,12 +40,17 @@ export function MicButton({ onText, disabled, hotkey = false }: { onText: (text:
       }
       return
     }
+    starting.current = true
     try {
-      rec.current = await startRecording()
+      const r = await startRecording()
+      if (!mounted.current) return r.cancel()
+      rec.current = r
       setSeconds(0)
       setState('recording')
     } catch (e) {
       toast.error(`The microphone could not be used: ${errorMessage(e)}`)
+    } finally {
+      starting.current = false
     }
   }
 
@@ -51,13 +59,19 @@ export function MicButton({ onText, disabled, hotkey = false }: { onText: (text:
     const t = setInterval(() => setSeconds(Math.floor(rec.current?.seconds() ?? 0)), 250)
     return () => clearInterval(t)
   }, [state])
-  useEffect(() => () => rec.current?.cancel(), [])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      rec.current?.cancel()
+    }
+  }, [])
   useEffect(() => {
     if (!hotkey || disabled) return
     const onKey = (e: KeyboardEvent): void => {
       if (!isHotkey(e)) return
       e.preventDefault()
-      void toggle()
+      if (!e.repeat) void toggle()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

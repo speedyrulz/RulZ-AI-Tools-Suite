@@ -161,6 +161,8 @@ export class OwnServer extends EventEmitter {
     if (this.launch === launch && this.st.status === 'running') {
       this.set(launch, { status: 'error', pid: null, error: `The ComfyUI server stopped unexpectedly.\n${this.lastLogLines()}`.trim() })
     }
+    // The process is certainly gone (the state 'error' or 'stopped' alone does not say that).
+    this.emit('exited', launch.url)
   }
 
   /** True while the recorded leftover still runs as that same process; also true when Windows cannot be asked. */
@@ -258,7 +260,7 @@ export class OwnServer extends EventEmitter {
       if (!r.exited) {
         return {
           ok: false,
-          message: `ComfyUI (pid ${launch.rec?.pid ?? 'unknown'}) could not be confirmed stopped, so you may still have a server running. Try Stop again, or end it in Task Manager; the next start cleans it up.`
+          message: `ComfyUI (pid ${launch.rec?.pid ?? 'unknown'}) could not be confirmed stopped, so you may still have a server running. End it in Task Manager, or start the server again: the start stops the old one first.`
         }
       }
       this.markExited(launch)
@@ -342,6 +344,9 @@ export class OwnServer extends EventEmitter {
       cancelled: false
     }
     this.launch = launch
+    // A new start is a new log: an error must not quote the run before it.
+    this.lines = []
+    this.partial = ''
     this.set(launch, { status: 'starting', port, url, pid: null, device: s.device, startedAt: null, error: null })
 
     const cancelled = (): { state: ServerState; cancelled: boolean } => ({ state: this.state(), cancelled: true })

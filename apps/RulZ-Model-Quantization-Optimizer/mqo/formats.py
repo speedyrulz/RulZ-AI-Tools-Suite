@@ -42,6 +42,7 @@ Numerics of the two linear implementations here:
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -397,11 +398,14 @@ def real_linear(x: torch.Tensor, qw: QWeight, wq=None, act_amax=None) -> torch.T
 
 
 def error_metrics(ref: torch.Tensor, out: torch.Tensor) -> dict:
-    """``rel_mse`` (mean((out-ref)^2) / mean(ref^2)) and ``cosine`` over all elements, in float64."""
+    """``rel_mse`` (mean((out-ref)^2) / mean(ref^2)) and ``cosine`` over all elements, in float64.
+    Both are NaN when an input has a NaN or infinite value (min / max would turn that cosine into a perfect 1)."""
     r = ref.detach().double().reshape(-1)
     o = out.detach().double().reshape(-1)
     denom = (r * r).mean().clamp(min=1e-30)
     rel = float(((o - r) ** 2).mean() / denom)
     cos = float((o * r).sum() / (o.norm() * r.norm()).clamp(min=1e-30))
+    if not (math.isfinite(rel) and math.isfinite(cos)):
+        return {"rel_mse": math.nan, "cosine": math.nan}
     cos = max(-1.0, min(1.0, cos))
     return {"rel_mse": rel, "cosine": cos}

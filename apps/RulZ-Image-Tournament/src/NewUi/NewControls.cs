@@ -596,7 +596,15 @@ namespace RulZ.ImageTournament
             }
         }
 
-        protected override void OnClick(EventArgs e) { base.OnClick(e); Focus(); Fire(); }
+        // A plain control's Click also comes for the right and middle buttons.
+        protected override void OnClick(EventArgs e)
+        {
+            var mouse = e as MouseEventArgs;
+            if (mouse != null && mouse.Button != MouseButtons.Left) return;
+            base.OnClick(e);
+            Focus();
+            Fire();
+        }
 
         void Fire()
         {
@@ -924,6 +932,15 @@ namespace RulZ.ImageTournament
             if (!_dragging) return;
             _dragging = false;
             Capture = false;
+            Commit();
+        }
+
+        // Losing the mouse mid-drag (Alt+Tab, a window popping up) sends no MouseUp: the drag ends where it is.
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!_dragging || Capture) return;
+            _dragging = false;
             Commit();
         }
 

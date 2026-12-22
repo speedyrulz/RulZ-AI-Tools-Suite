@@ -1,0 +1,655 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using RulZ.ImageTournament;
+using Timer = System.Windows.Forms.Timer;
+
+// Runs the real window (build.ps1 -Test compiles this with every source file) on its own data folder in %TEMP%, and the
+// .bat files. The window opens in the new UI, whose questions are ordinary forms, so a timer can answer them.
+static class AppTests
+{
+    const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    static int _failures;
+    static string _temp;
+    static readonly List<string> _errors = new List<string>();
+
+    static void Check(bool ok, string what)
+    {
+        if (!ok) _failures++;
+        Console.WriteLine((ok ? "ok:   " : "FAIL: ") + what);
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        // Copied as bin\RulZ Image Tournament.exe, this program stands in for the app: it writes down its arguments.
+        string record = Environment.GetEnvironmentVariable("RULZ_TEST_RECORD");
+        if (!string.IsNullOrEmpty(record)) { File.WriteAllLines(record, args); return 0; }
+
+        _temp = Path.Combine(Path.GetTempPath(), "rulz-app-tests-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        Directory.CreateDirectory(_temp);
+        Environment.SetEnvironmentVariable("RULZ_TOURNAMENT_DATA", _temp);
+        Environment.SetEnvironmentVariable("RULZ_SEND_DIR", " ");
+        Environment.SetEnvironmentVariable("RULZ_BACKGROUND", null);
+        AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+        try { return Run(); }
+        finally { try { Directory.Delete(_temp, true); } catch (Exception) { } }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int Run()
+    {
+        Application.EnableVisualStyles();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (s, e) => _errors.Add(e.Exception.GetType().Name + ": " + e.Exception.Message);
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
+            MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
+            NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
+        {
+            _errors.Clear();
+            try { test(); }
+            catch (Exception ex)
+            {
+                if (ex is TargetInvocationException) ex = ex.InnerException;
+                Check(false, test.Method.Name + " threw " + ex.GetType().Name + ": " + ex.Message);
+            }
+            if (_errors.Count > 0) Check(false, test.Method.Name + ": error in the window: " + string.Join(" / ", _errors.Distinct()));
+        }
+        Console.WriteLine(_failures == 0 ? "All app tests passed." : _failures + " app test failure(s).");
+        return _failures == 0 ? 0 : 1;
+    }
+
+    // ---------- helpers ----------
+
+    static object Get(object o, string field)
+    {
+        for (var t = o.GetType(); t != null; t = t.BaseType)
+        {
+            var f = t.GetField(field, Any);
+            if (f != null) return f.GetValue(o);
+        }
+        throw new MissingFieldException(o.GetType().Name, field);
+    }
+
+    static void Set(object o, string field, object value) { o.GetType().GetField(field, Any).SetValue(o, value); }
+
+    static object Call(object o, string method, params object[] args)
+    {
+        var m = o.GetType().GetMethod(method, Any);
+        if (m == null) throw new MissingMethodException(o.GetType().Name, method);
+        return m.Invoke(o, args);
+    }
+
+    static void Pump(int ms)
+    {
+        var clock = Stopwatch.StartNew();
+        do { Application.DoEvents(); Thread.Sleep(5); } while (clock.ElapsedMilliseconds < ms);
+    }
+
+    static bool WaitFor(Func<bool> done)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!done()) { if (clock.ElapsedMilliseconds > 10000) return false; Pump(20); }
+        return true;
+    }
+
+    static string Folder(params string[] parts)
+    {
+        string f = Path.Combine(new[] { _temp }.Concat(parts).ToArray());
+        Directory.CreateDirectory(f);
+        return f;
+    }
+
+    static string Picture(string folder, string name)
+    {
+        string path = Path.Combine(folder, name);
+        using (var b = new Bitmap(64, 48))
+        using (var f = new FileStream(path, FileMode.Create)) b.Save(f, System.Drawing.Imaging.ImageFormat.Png);
+        return path;
+    }
+
+    static string DataFile(string name) { return Path.Combine(_temp, "RulZ Image Tournament", name); }
+
+    static MainForm Open(params string[] settings) { return Open(null, settings); }
+
+    static MainForm Open(Action<MainForm> beforeShow, string[] settings)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(DataFile("x")));
+        foreach (var f in new[] { "tournament.txt", "picks.txt", "launches.txt" }) File.Delete(DataFile(f));
+        File.WriteAllLines(DataFile("settings.ini"), new[] { "theme=dark", "ui=new" }.Concat(settings));
+        var form = new MainForm(new string[0]);
+        if (beforeShow != null) beforeShow(form);
+        form.Show();
+        Pump(50);
+        return form;
+    }
+
+    static void Close(MainForm form) { form.Close(); Pump(20); if (!form.IsDisposed) form.Dispose(); }
+
+    static Tournament T(MainForm form) { return (Tournament)Get(form, "_t"); }
+
+    static void Add(MainForm form, params string[] paths)
+    {
+        form.AddFromAnotherLaunch(paths, true);
+        Check(WaitFor(() => !(bool)Get(form, "_collecting")), "the scan ends");
+        WaitFor(() => (bool)Get(form, "_ready") || !T(form).HasMatch);
+    }
+
+    static void Pick(MainForm form, bool left)
+    {
+        Pump(300); // the double-click guard
+        int played = T(form).MatchesPlayed;
+        Call(form, "Choose", left);
+        Check(WaitFor(() => T(form).MatchesPlayed == played + 1 && !(bool)Get(form, "_busy")), "the pick is recorded");
+        WaitFor(() => (bool)Get(form, "_ready") || !T(form).HasMatch);
+        Pump(20);
+    }
+
+    // Runs open (which shows a question) and lets answer deal with the dialog.
+    static void WithDialog(Action open, Action<Form> answer)
+    {
+        bool seen = false;
+        using (var timer = new Timer { Interval = 50 })
+        {
+            timer.Tick += delegate
+            {
+                var d = Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.GetType().Name == "NewDialog" && f.Visible);
+                if (d == null || seen) return;
+                seen = true;
+                try { answer(d); } finally { if (d.DialogResult == DialogResult.None) d.Close(); }
+            };
+            timer.Start();
+            open();
+            WaitFor(() => seen);
+        }
+        Check(seen, "the question was shown");
+    }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    static void Mouse(Control c, int msg, int buttons, int x, int y) { SendMessage(c.Handle, msg, (IntPtr)buttons, (IntPtr)(y << 16 | x & 0xFFFF)); }
+
+    [DllImport("user32.dll")]
+    static extern bool GetKeyboardState(byte[] state);
+
+    [DllImport("user32.dll")]
+    static extern bool SetKeyboardState(byte[] state);
+
+    // What Control.MouseButtons says on this thread (WinForms asks for the button's state, not the message's).
+    static void LeftButton(bool down)
+    {
+        var state = new byte[256];
+        GetKeyboardState(state);
+        state[1] = (byte)(down ? 0x80 : 0);
+        SetKeyboardState(state);
+    }
+
+    static List<string> Scan(string losers, params string[] paths)
+    {
+        var m = typeof(MainForm).GetMethod("CollectImages", Any);
+        return (List<string>)m.Invoke(null, new object[] { paths, true, losers });
+    }
+
+    static string Names(IEnumerable<string> paths, string root) { return string.Join(" ", paths.Select(p => p.Substring(root.Length + 1))); }
+
+    // ---------- the window ----------
+
+    static void NestedLosers()
+    {
+        string p = Folder("scan");
+        Picture(p, "0.png");
+        Picture(Folder("scan", "Z"), "1.png");
+        Picture(Folder("scan", "A", "Losers"), "2.png");
+        Picture(Folder("scan", "A", "Losers", "Round1"), "3.png");
+        Picture(Folder("scan", "Rejects"), "4.png");
+        Picture(Folder("scan", "Rejects", "Deep"), "5.png");
+        Func<string, string> scan = losers => Names(Scan(losers, p), p);
+        Check(scan(@"..\Rejects") == @"0.png A\Losers\2.png A\Losers\Round1\3.png Z\1.png", @"..\Rejects is skipped: " + scan(@"..\Rejects"));
+        Check(scan(@"Losers\Round1") == @"0.png A\Losers\2.png Rejects\4.png Rejects\Deep\5.png Z\1.png", @"Losers\Round1 is skipped: " + scan(@"Losers\Round1"));
+        Check(scan("") == @"0.png Rejects\4.png Rejects\Deep\5.png Z\1.png", "Losers is still skipped: " + scan(""));
+        Check(scan(Path.Combine(p, "Rejects")) == @"0.png A\Losers\2.png A\Losers\Round1\3.png Z\1.png", "a full path is still skipped");
+        foreach (var here in new[] { ".", "..", @"..\.." }) Check(Scan(here, p).Count == 6, "with losers among the images (" + here + ") nothing is left out");
+        string rejects = Path.Combine(p, "Rejects");
+        Check(Names(Scan(@"..\Rejects", rejects), p) == @"Rejects\4.png Rejects\Deep\5.png", "the Losers folder itself can be added by name");
+        Check(Scan(@"..\Rejects", p, rejects).Count == 6 && Scan(@"..\Rejects", rejects, p).Count == 6, "also along with its parent, in either order");
+        Check(Scan(@"..\Rejects", p + "\\").Count == 4, "a trailing backslash changes nothing");
+    }
+
+    static void LosersSetting()
+    {
+        Check(MainForm.LosersFolderFor(@"C:\pics\a.jpg", "D:") == @"D:\", "D: is the root of D");
+        Check(MainForm.LosersFolderFor(@"C:\pics\a.jpg", "C:Rejects") == @"C:\Rejects", "C:Rejects is C:\\Rejects, not in the app's current folder");
+        Check(MainForm.LosersFolderFor(@"C:\pics\a.jpg", "\"D:\\Rejects\\\"") == @"D:\Rejects", "a quoted full path still works");
+        Check(MainForm.LosersFolderFor(@"C:\pics\a.jpg", @"\Rejects") == @"C:\Rejects" && MainForm.LosersFolderFor(@"C:\pics\a.jpg", "") == @"C:\pics\Losers", "the other forms still work");
+        var start = typeof(MainForm).GetMethod("BrowseStart", Any);
+        Check(start != null && (string)start.Invoke(null, new object[] { "\"D:\\Rejects\"", "last" }) == @"D:\Rejects"
+            && (string)start.Invoke(null, new object[] { "a|b<", "last" }) == "last", "Browse opens with a quoted or impossible path in the box");
+    }
+
+    static void LostDuringScan()
+    {
+        string p = Folder("lost");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open();
+        Add(form, files);
+        Set(form, "_collecting", true); // a scan that has already listed 2.png is running
+        Pick(form, true);
+        string fresh = Picture(p, "7.png");
+        Call(form, "AddFound", new List<string> { files[1], fresh });
+        Set(form, "_collecting", false);
+        Check(!File.Exists(files[1]) && !T(form).Contains(files[1]), "an image that lost during a scan doesn't come back");
+        Check(T(form).Contains(fresh), "the new one is added");
+        Close(form);
+    }
+
+    // The scan ends while "Abandon the current tournament?" is open, so what it found is looked at again afterwards.
+    static void LostBeforeTheQuestion()
+    {
+        string p = Folder("lostquestion");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        foreach (bool yes in new[] { true, false })
+        {
+            var form = Open("loserAction=3");
+            Add(form, files);
+            Pick(form, true);
+            Check(File.Exists(files[1]) && !T(form).Contains(files[1]), "the loser is left in place");
+            string fresh = Picture(p, yes ? "7.png" : "8.png");
+            form.AddFromAnotherLaunch(files.Concat(new[] { fresh }).ToArray(), true);
+            Check((bool)Get(form, "_collecting"), "a scan is running");
+            ((Dictionary<string, bool>)Get(form, "_lostInScan"))[files[1]] = false; // as if the pick came during this scan
+            WithDialog(() => form.NewTournament(true), d =>
+            {
+                WaitFor(() => !(bool)Get(form, "_collecting"));
+                d.DialogResult = yes ? DialogResult.Yes : DialogResult.No;
+            });
+            WaitFor(() => !(bool)Get(form, "_collecting") && T(form).Contains(fresh));
+            Check(T(form).Contains(fresh) && T(form).Contains(files[1]) == yes,
+                "a loser left in place " + (yes ? "joins the new tournament" : "stays out when playing goes on"));
+            Close(form);
+        }
+    }
+
+    static int InkWidth(CompareView view, string name)
+    {
+        using (var bmp = new Bitmap(1600, 300))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Black);
+            var area = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            Call(view, "DrawImage", g, LoadedImage.NotLoaded(name), area, area);
+            int min = bmp.Width, max = 0;
+            for (int x = 0; x < bmp.Width; x++)
+                for (int y = 0; y < bmp.Height; y++)
+                    if (bmp.GetPixel(x, y).ToArgb() != Color.Black.ToArgb()) { min = Math.Min(min, x); max = Math.Max(max, x); break; }
+            return max - min;
+        }
+    }
+
+    static void AmpersandInName()
+    {
+        var form = Open();
+        var view = (CompareView)Get(form, "_view");
+        int with = InkWidth(view, string.Concat(Enumerable.Repeat("W&", 40)) + ".png"), without = InkWidth(view, new string('W', 40) + ".png");
+        Check(without > 100 && with > without * 1.3, "an & in the name of an image that can't be opened is shown: " + with + " against " + without);
+        Close(form);
+    }
+
+    static void UndoAfterAddingTheLoser()
+    {
+        string p = Folder("undo");
+        var files = Enumerable.Range(1, 4).Select(i => Picture(p, i + ".png")).ToArray();
+        var form = Open();
+        Add(form, files);
+        Pick(form, true);
+        string moved = Path.Combine(p, "Losers", "2.png");
+        Add(form, moved);
+        Check(T(form).Contains(moved) && T(form).Remaining == 4, "a loser can be added again from the Losers folder");
+        form.Undo();
+        Check(WaitFor(() => T(form).MatchesPlayed == 0), "undone");
+        Check(File.Exists(files[1]) && !T(form).Contains(moved) && T(form).Remaining == 4, "undo leaves no entry for the file it moved back");
+        Check(T(form).Left == files[0] && T(form).Right == files[1], "undo restores the match");
+        Close(form);
+    }
+
+    static void AbandonWhileAdding()
+    {
+        string p = Folder("abandon");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        foreach (bool yes in new[] { true, false })
+        {
+            var form = Open();
+            Add(form, files.Take(3).ToArray());
+            WithDialog(() => form.NewTournament(true), d =>
+            {
+                form.AddFromAnotherLaunch(files.Skip(3).ToArray(), true);
+                Pump(500);
+                d.DialogResult = yes ? DialogResult.Yes : DialogResult.No;
+            });
+            WaitFor(() => !(bool)Get(form, "_collecting") && T(form).Contains(files[5]));
+            Check(T(form).Contains(files[5]) && T(form).Contains(files[0]) == !yes && T(form).Remaining == (yes ? 3 : 6),
+                "images sent during the Abandon question are kept, answer " + (yes ? "Yes" : "No"));
+            Close(form);
+        }
+    }
+
+    static void MaximizedWhileMinimized()
+    {
+        foreach (bool max in new[] { true, false })
+        {
+            var form = Open();
+            if (max) form.WindowState = FormWindowState.Maximized;
+            Pump(100);
+            form.WindowState = FormWindowState.Minimized;
+            Pump(100);
+            Close(form);
+            Check(File.ReadAllLines(DataFile("settings.ini")).Contains("maximized=" + max), "closed while minimized: maximized=" + max + " is saved");
+        }
+    }
+
+    static void ChampionZoom()
+    {
+        string p = Folder("champion");
+        var form = Open();
+        Add(form, Picture(p, "1.png"), Picture(p, "2.png"));
+        Pick(form, true);
+        Pump(100);
+        var view = (CompareView)Get(form, "_view");
+        Check((float)Get(view, "_zoom") == 1f, "the champion opens fitted");
+        view.ZoomBy(2f);
+        form.RebuildLayout();
+        Pump(100);
+        Check((float)Get(view, "_zoom") == 2f, "the champion keeps its zoom when the UI is switched");
+        Close(form);
+    }
+
+    // The scaling WinForms does once at startup on a 150% screen: it scales every control by 1.5. It has been done by then
+    // (by 1, on this screen), and a control is scaled only once, so each is marked as not scaled yet.
+    static void StartupScaling()
+    {
+        Action<Control> notScaled = null;
+        notScaled = c =>
+        {
+            typeof(Control).GetProperty("RequiredScaling", Any).SetValue(c, BoundsSpecified.All, null);
+            foreach (Control child in c.Controls) notScaled(child);
+        };
+        Func<MainForm, Size> sizes = f => new Size(((Control)Get(f.CurrentLayout, "_rail")).Width, ((Control)Get(f.CurrentLayout, "_pickBar")).Height);
+        Size scaled = Size.Empty;
+        var form = Open(f =>
+        {
+            notScaled(f);
+            f.AutoScaleDimensions = new SizeF(64f, 64f);
+            f.PerformAutoScale();
+            scaled = sizes(f);
+        }, new string[0]);
+        var want = new Size(NM.Px(72), NM.Px(90));
+        Check(scaled.Width > want.Width && scaled.Height > want.Height, "the form's own scaling makes them too big: " + scaled);
+        Check(sizes(form) == want, "the rail and pick bar aren't scaled twice: " + sizes(form) + ", want " + want);
+        Close(form);
+    }
+
+    static NSlider OpenSettings(MainForm form)
+    {
+        var layout = form.CurrentLayout;
+        Call(layout, "TogglePanel", Get(layout, "_settingsPanel"), Get(layout, "_settingsButton"));
+        Pump(50);
+        return (NSlider)Get(layout, "_pageSlider");
+    }
+
+    static void SliderThenEscape()
+    {
+        var form = Open();
+        form.Activate();
+        var slider = OpenSettings(form);
+        slider.Focus();
+        Check(slider.Focused, "the slider has the focus");
+        SendMessage(slider.Handle, 0x100, (IntPtr)(int)Keys.Right, IntPtr.Zero);
+        form.CurrentLayout.HandleEscape();
+        Pump(900);
+        Check(form.AppSettings.Get("pageSize", "") == "95" && Math.Abs(NM.Page - 0.95f) < 0.001f, "the page size changed with a key is kept");
+        Check(Get(form.CurrentLayout, "_openPanel") == null, "the settings stay closed after Esc");
+
+        // Left open, the panel comes back with the new size, and going back to the old size works.
+        slider = OpenSettings(form);
+        slider.Focus();
+        SendMessage(slider.Handle, 0x100, (IntPtr)(int)Keys.Left, IntPtr.Zero);
+        Pump(900);
+        Check(Math.Abs(NM.Page - 0.9f) < 0.001f && Get(form.CurrentLayout, "_openPanel") != null, "an open panel stays open");
+
+        // Pressing another button commits the size; the window isn't rebuilt under the mouse before the button is let go.
+        slider = (NSlider)Get(form.CurrentLayout, "_pageSlider");
+        slider.Focus();
+        SendMessage(slider.Handle, 0x100, (IntPtr)(int)Keys.Right, IntPtr.Zero);
+        var layout = form.CurrentLayout;
+        LeftButton(true);
+        ((Control)Get(layout, "_settingsButton")).Focus();
+        Pump(200);
+        Check(form.CurrentLayout == layout, "no rebuild while a mouse button is down");
+        LeftButton(false);
+        Pump(200);
+        Check(form.CurrentLayout != layout && Math.Abs(NM.Page - 0.95f) < 0.001f, "the rebuild follows once it is up");
+        Close(form);
+    }
+
+    static void SliderLosesTheMouse()
+    {
+        var form = Open();
+        var slider = OpenSettings(form);
+        Mouse(slider, 0x201, 1, slider.Width / 3, slider.Height / 2);
+        Mouse(slider, 0x200, 1, 0, slider.Height / 2);
+        slider.Capture = false; // Alt+Tab
+        Check(!(bool)Get(slider, "_dragging"), "losing the mouse ends the drag");
+        Pump(300);
+        Check(form.AppSettings.Get("pageSize", "") == "75", "the page size it was dragged to is applied");
+        Close(form);
+    }
+
+    static void RightClickOnChoice()
+    {
+        var form = Open();
+        OpenSettings(form);
+        var recycle = ((List<NChoice>)Get(form.CurrentLayout, "_choices"))[MainForm.RecycleAction];
+        Mouse(recycle, 0x204, 2, 20, 20);
+        Mouse(recycle, 0x205, 0, 20, 20);
+        Check(form.LoserActionIndex == MainForm.MoveAction, "a right-click chooses nothing");
+        Mouse(recycle, 0x201, 1, 20, 20);
+        Mouse(recycle, 0x202, 0, 20, 20);
+        Check(form.LoserActionIndex == MainForm.RecycleAction, "a click does");
+        Close(form);
+    }
+
+    static void LoserLine()
+    {
+        var form = Open(@"losersFolder=%SystemDrive%\Rejects");
+        var line = (Control)Get(form.CurrentLayout, "_loserLine");
+        string want = "moves to " + Environment.GetEnvironmentVariable("SystemDrive") + @"\Rejects.";
+        Check(line.Text.EndsWith(want), "the header names the real folder: " + line.Text);
+        form.LosersFolder = "//server/share/Rejects";
+        Call(form.CurrentLayout, "ShowLoserLine");
+        Check(line.Text.EndsWith("moves to //server/share/Rejects."), "also a network one: " + line.Text);
+        Close(form);
+    }
+
+    static void NothingFoundHint()
+    {
+        foreach (bool sub in new[] { true, false })
+        {
+            var form = Open("subfolders=" + sub);
+            string body = null;
+            WithDialog(() => form.AddFromAnotherLaunch(new[] { Folder("empty") }, true), d => body = ((TextBox)Get(d, "_body")).Text);
+            Check(body.Contains("turn on Include subfolders") == !sub, "Include subfolders " + (sub ? "on" : "off") + ": " + body);
+            Close(form);
+        }
+    }
+
+    static void DragDialogByTitle()
+    {
+        var form = Open();
+        WithDialog(() => form.AddFromAnotherLaunch(new[] { Folder("empty") }, true), d =>
+        {
+            var title = (Control)Get(d, "_title");
+            Point before = d.Location;
+            LeftButton(true);
+            Mouse(title, 0x201, 1, 10, 10);
+            Mouse(title, 0x200, 1, 40, 25);
+            LeftButton(false);
+            Check(d.Location == new Point(before.X + 30, before.Y + 15), "a dialog can be dragged by its title");
+            Mouse(title, 0x202, 0, 10, 10);
+        });
+        Close(form);
+    }
+
+    static void HugeImage()
+    {
+        string path = Path.Combine(Folder("huge"), "huge.png");
+        using (var b = new Bitmap(24000, 24000, System.Drawing.Imaging.PixelFormat.Format1bppIndexed)) b.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        using (var image = LoadedImage.Load(path)) Check(image.Error == "The image is too large to open.", "an image over 2 GB: " + image.Error);
+    }
+
+    // Half an emoji in a file name, which NTFS allows and UTF-8 can't hold.
+    static void HalfAnEmoji()
+    {
+        string p = Folder("half \uD83D folder");
+        var files = new[] { Picture(p, "a \uD83D.png"), Picture(p, "b \uDE00\uD83D\uDE00.png"), Picture(p, "c.png") };
+        var form = Open("losersFolder=x");
+        form.AppSettings.Set("lastFolder", p);
+        form.SaveOptions();
+        Add(form, files);
+        Check(T(form).Remaining == 3, "added");
+        string first = T(form).Left;
+        Pick(form, true);
+        Check(WaitFor(() => File.Exists(DataFile("tournament.txt")) && !(bool)Get(form, "_stateDue")), "saved");
+        form.Close();
+        Pump(50);
+        Check(form.IsDisposed, "the window closes");
+        if (!form.IsDisposed) form.Dispose();
+        Tournament saved = null;
+        if (File.Exists(DataFile("tournament.txt")))
+            using (var r = new StreamReader(DataFile("tournament.txt"))) saved = Tournament.Load(r);
+        Check(saved != null && saved.Contains(first) && saved.Remaining == 2 && saved.AliveImages().All(File.Exists), "the saved tournament finds its files");
+        Check(Settings.Load().Get("lastFolder", "") == p, "so do the settings");
+
+        string journal = Path.Combine(_temp, "half-picks.txt"), launches = Path.Combine(_temp, "half-launches.txt");
+        PickJournal.Append(journal, new PickEntry { Tournament = 1, Played = 0, KeepLeft = true, Left = files[0], Right = files[1] });
+        var read = PickJournal.Read(journal);
+        Check(read.Count == 1 && read[0].Left == files[0] && read[0].Right == files[1], "so does the picks journal");
+        QueuedLaunches.Append(launches, files);
+        Check(QueuedLaunches.Read(launches).SequenceEqual(files), "so do queued launches");
+        Check(File.ReadAllText(launches).Contains("\uD83D\uDE00.png") && File.ReadAllLines(launches)[2] == files[2].Replace("half \uD83D", "half |uD83D|"),
+            "a whole emoji is written as it is");
+    }
+
+    static void SettingsHeldOpen()
+    {
+        File.WriteAllLines(DataFile("settings.ini"), new[] { "theme=light", "loserAction=3" });
+        var held = new FileStream(DataFile("settings.ini"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(500); held.Dispose(); });
+        var s = Settings.Load();
+        Check(s.GetInt("loserAction", 0) == 3, "settings another program holds for a moment are still read");
+        held.Dispose();
+    }
+
+    // ---------- the .bat files and build.ps1 ----------
+
+    static string Source { get { return Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(Application.ExecutablePath))); } }
+
+    static string RunCmd(string arguments, params string[] env)
+    {
+        var info = new ProcessStartInfo("cmd.exe", arguments)
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = _temp,
+        };
+        for (int i = 0; i < env.Length; i += 2) info.EnvironmentVariables[env[i]] = env[i + 1];
+        using (var p = Process.Start(info))
+        {
+            var err = p.StandardError.ReadToEndAsync();
+            var output = p.StandardOutput.ReadToEndAsync();
+            p.StandardInput.WriteLine("y");
+            for (int i = 0; i < 3; i++) p.StandardInput.WriteLine();
+            p.StandardInput.Close();
+            if (!p.WaitForExit(180000)) { p.Kill(); return "timed out"; }
+            // A started app can keep the pipes open: don't wait for their end.
+            return (output.Wait(3000) ? output.Result : "") + (err.Wait(3000) ? err.Result : "");
+        }
+    }
+
+    static void LaunchBat()
+    {
+        string dir = Folder("launch (x) & y"), bin = Folder("launch (x) & y", "bin"), record = Path.Combine(_temp, "args.txt");
+        string bat = Path.Combine(dir, "launch.bat");
+        File.Copy(Path.Combine(Source, "launch.bat"), bat);
+        File.Copy(Application.ExecutablePath, Path.Combine(bin, "RulZ Image Tournament.exe"));
+        Func<string, string> run = arguments =>
+        {
+            File.Delete(record);
+            string text = RunCmd(arguments, "RULZ_TEST_RECORD", record);
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 5000)
+            {
+                try { return string.Join(" + ", File.ReadAllLines(record)) + (text.Contains("not recognized") ? " " + text : ""); }
+                catch (IOException) { Thread.Sleep(50); }
+            }
+            return "not started: " + text;
+        };
+        // As Explorer starts it: quotes only around paths with spaces.
+        string got = run("/c \"\"" + bat + "\" C:\\p\\cats&dogs!.jpg \"C:\\p q\\a & b.jpg\" C:\\p\\c^d.jpg\"");
+        Check(got == @"C:\p\cats&dogs!.jpg + C:\p q\a & b.jpg + C:\p\c^d.jpg", "launch.bat passes dropped names with &: " + got);
+        got = run("/c \"\"" + bat + "\" \"");
+        Check(got == "", "launch.bat without files: " + got);
+        got = run("/c call \"" + bat + "\" \"C:\\p q\\a.jpg\" C:\\p\\b.jpg");
+        Check(got == @"C:\p q\a.jpg + C:\p\b.jpg", "launch.bat called from a script: " + got);
+    }
+
+    static void UninstallBat()
+    {
+        string data = Folder("un", "data"), empty = Folder("un", "none");
+        foreach (var f in new[] { "settings.ini", "tournament.txt", "picks.txt", "launches.txt", "tournament.txt.unreadable-20260102-030405" })
+            File.WriteAllText(Path.Combine(data, f), "x");
+        RunCmd("/c \"\"" + Path.Combine(Source, "uninstall.bat") + "\"\"", "RULZ_INSTALL_DIR", empty, "RULZ_START_MENU", empty,
+            "RULZ_DESKTOP", empty, "RULZ_SENDTO", empty, "RULZ_DATA_DIR", data);
+        Check(!Directory.Exists(data), "uninstall.bat deletes all the saved data when asked to: "
+            + (Directory.Exists(data) ? string.Join(", ", Directory.GetFiles(data).Select(Path.GetFileName)) : "gone"));
+    }
+
+    static void CopySource(string to)
+    {
+        foreach (var f in Directory.GetFiles(Source, "*", SearchOption.AllDirectories))
+        {
+            string rel = f.Substring(Source.Length + 1);
+            if (rel.StartsWith("bin\\") || rel.StartsWith("docs\\")) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(to, rel)));
+            File.Copy(f, Path.Combine(to, rel));
+        }
+    }
+
+    static void InstallBat()
+    {
+        string src = Folder("inst", "src");
+        CopySource(src);
+        string start = Folder("inst", "start"), desktop = Folder("inst", "OneDrive - Contoso (UK)", "Desktop"), send = Folder("inst", "send");
+        string text = RunCmd("/c \"\"" + Path.Combine(src, "install.bat") + "\"\"", "RULZ_INSTALL_DIR", Path.Combine(_temp, "inst", "app"),
+            "RULZ_START_MENU", start, "RULZ_DESKTOP", desktop, "RULZ_SENDTO", send);
+        bool all = new[] { start, desktop, send }.All(d => File.Exists(Path.Combine(d, "RulZ Image Tournament.lnk")));
+        Check(all && text.Contains("Installed."), "install.bat with a bracket in the Desktop's path" + (all && text.Contains("Installed.") ? "" : ": " + text));
+    }
+
+    static void BuildInBrackets()
+    {
+        string src = Folder("Tools [AI]", "src");
+        CopySource(src);
+        string text = RunCmd("/c powershell -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(src, "build.ps1") + "\"");
+        bool built = File.Exists(Path.Combine(src, "bin", "RulZ Image Tournament.exe"));
+        Check(built, "build.ps1 in a folder with [ ] in its name" + (built ? "" : ": " + text));
+    }
+}

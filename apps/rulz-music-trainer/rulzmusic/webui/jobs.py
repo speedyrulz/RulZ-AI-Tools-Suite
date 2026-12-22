@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -68,7 +69,7 @@ def job_name_error(name: str) -> str | None:
 def job_taken(output_root: str | Path, name: str) -> bool:
     """Whether `<output root>/<name>` is already in use: anything in it (a finished run, or what a crashed one left:
     config, log, checkpoints, exports) or a file of that name. An empty or missing folder is free."""
-    path = Path(output_root) / name
+    path = Path(os.path.expanduser(output_root)) / name
     if path.is_dir():
         try:
             return any(path.iterdir())
@@ -78,14 +79,19 @@ def job_taken(output_root: str | Path, name: str) -> bool:
 
 
 def suggest_free_name(output_root: str | Path, name: str) -> str:
-    """`name` itself if it is free, else `name-2`, `name-3`, ..."""
+    """`name` itself if it is free, else `name-2`, `name-3`, ... (a long name is cut so the result stays a valid one)"""
     if not job_taken(output_root, name):
         return name
     base = re.sub(r"-\d+$", "", name)
+
+    def numbered(n: int) -> str:
+        end = f"-{n}"
+        return (base if len(base) + len(end) <= 64 else base[:64 - len(end)].rstrip(".-_")) + end
+
     n = 2
-    while job_taken(output_root, f"{base}-{n}"):
+    while job_taken(output_root, numbered(n)):
         n += 1
-    return f"{base}-{n}"
+    return numbered(n)
 
 
 def read_status(job_dir: str | Path) -> dict | None:
@@ -555,13 +561,21 @@ class EncodeJob:
             self.proc = _popen(self.command(config), self.cwd, log, self.env)
         self._write_record(config, self.proc)
 
+    def _recorded(self) -> dict | None:
+        """The record while its process lives: an encode of an earlier WebUI (or of another one) still counts."""
+        try:
+            rec = json.loads(self.record_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        alive = isinstance(rec, dict) and process_alive(rec.get("pid"), rec.get("create_time"))
+        return rec if alive else None
+
     def is_running(self) -> bool:
-        if self.proc is None:
-            return False
-        if self.proc.poll() is None:
-            return True
-        self._clear_record(self.proc.pid)  # ended: its record goes
-        return False
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                return True
+            self._clear_record(self.proc.pid)  # ended: its record goes
+        return self._recorded() is not None
 
     @property
     def returncode(self) -> int | None:
@@ -571,8 +585,19 @@ class EncodeJob:
         return tail_lines(self.log_path, lines) if self.log_path else ""
 
     def cancel(self) -> None:
-        if self.is_running():
-            self.proc.terminate()  # type: ignore[union-attr]
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            return
+        rec = self._recorded()
+        if rec is None:
+            return
+        if psutil is None:  # pragma: no cover - psutil is a requirement
+            os.kill(rec["pid"], signal.SIGTERM)
+            return
+        try:
+            psutil.Process(rec["pid"]).terminate()
+        except psutil.Error:  # it ended meanwhile
+            pass
 
 
 # ----------------------------------------------------------------------------------------------------------------

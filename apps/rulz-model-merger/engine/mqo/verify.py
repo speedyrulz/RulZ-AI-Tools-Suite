@@ -138,11 +138,12 @@ def _seed_items(seeds, prompts, tag: str, offset: int = 0) -> list[tuple]:
     return items
 
 
-def _render_set(runner, workflow, job, model_path: Path, tag: str, items, steps, out_dir: Path):
+def _render_set(runner, workflow, job, model_path: Path, tag: str, items, steps, out_dir: Path, extra_files=()):
     """Render ``items`` = ``[(seed, prompt, output file name)]`` with one loaded model; PNGs go to ``out_dir/verify/``.
+    ``extra_files``: the job's other files, which must still be found next to this set's model.
 
     Returns ``(images, step_ms, peak_vram, sampling_vram)``; ``images[i] = (prompt, path)`` for the i-th item."""
-    calibrate.register_job_files({"model": model_path, "extra_files": []})
+    calibrate.register_job_files({"model": model_path, "extra_files": extra_files})
     col = calibrate.Collector([], timestep_samples=1, steps=steps)
     col.capture = []
     col.track_vram = True
@@ -218,18 +219,21 @@ def run_verify(job: dict, job_dir, files: dict, recipe: dict, mixed_path, out_di
     workflow = read_json(Path(job_dir) / job["workflow"])
     comfy_env.ensure(init_nodes=True)
     calibrate.register_job_files(files)
+    extras = files.get("extra_files") or []
     runner = calibrate.WorkflowRunner(out_dir / "comfy_tmp_verify")
     notes: list[str] = []
 
     base_items = _seed_items(seeds, prompts, "bf16")
     if floor:  # the original's own set also renders the floor images (same loaded model)
         base_items += _seed_items(seeds, prompts, "floor", floor["offset"])
-    base_imgs, base_ms, base_peak, base_vram = _render_set(runner, workflow, job, Path(files["model"]), "bf16", base_items, steps, out_dir)
+    base_imgs, base_ms, base_peak, base_vram = _render_set(runner, workflow, job, Path(files["model"]), "bf16", base_items, steps, out_dir,
+                                                        extra_files=extras)
     ref_runs = []
     for ref in references:
         ref_runs.append((ref, _render_set(runner, workflow, job, Path(ref["path"]), ref["format"],
-                                          _seed_items(seeds, prompts, ref["format"]), steps, out_dir)))
-    mix_imgs, mix_ms, mix_peak, mix_vram = _render_set(runner, workflow, job, mixed_path, "mix", _seed_items(seeds, prompts, "mix"), steps, out_dir)
+                                          _seed_items(seeds, prompts, ref["format"]), steps, out_dir, extra_files=extras)))
+    mix_imgs, mix_ms, mix_peak, mix_vram = _render_set(runner, workflow, job, mixed_path, "mix", _seed_items(seeds, prompts, "mix"), steps, out_dir,
+                                                    extra_files=extras)
 
     lp, why = make_lpips() if ver.get("lpips", True) else (None, "lpips disabled in the job")
     if lp is None:

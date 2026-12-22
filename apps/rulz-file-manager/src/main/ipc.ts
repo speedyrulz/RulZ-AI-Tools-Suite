@@ -13,6 +13,7 @@ import type { Searches } from './search'
 import { movePins, moveViews, withView, type SettingsStore } from './settings'
 import type { Thumbnails } from './thumbnails'
 import type { FolderWatchers } from './watch'
+import { isSameFolder } from './sameFile'
 
 export interface IpcDeps {
   fs: FileSystem
@@ -39,6 +40,8 @@ export interface IpcDeps {
   /** What a .lnk file points to, or null. */
   shortcutTarget: (path: string) => string | null
   showInExplorer: (path: string) => void
+  /** Ends when the files were dropped or let go. `wanted` is false once the mouse button is up. */
+  startDrag: (windowId: number, paths: string[], wanted: () => boolean) => Promise<void>
   writeText: (text: string) => void
   openHelp: () => Promise<void>
 }
@@ -72,7 +75,8 @@ const CHOICES: readonly unknown[] = ['keep-both', 'skip', 'replace'] satisfies C
 
 interface Checked {
   check: PasteCheck
-  clipboard: ClipboardFiles
+  /** null for a drop. */
+  clipboard: ClipboardFiles | null
 }
 
 export interface Handlers {
@@ -82,25 +86,45 @@ export interface Handlers {
 }
 
 export function createHandlers(d: IpcDeps): Handlers {
-  /** What pasteCheck last answered to each window: a paste works from this, never from what the window sends. */
-  const checked = new Map<number, Checked>()
+  /** What pasteCheck or dropCheck last answered to each window: a paste works from this, never from what the window sends. */
+  const checked = new Map<number, Checked[]>()
+  let lastCheck = 0
+
+  /** A paste and a drop can be asked about at the same time: neither takes the other's place. */
+  function remember(windowId: number, one: Checked): PasteCheck {
+    checked.set(windowId, [...(checked.get(windowId) ?? []), one].slice(-10))
+    return structuredClone(one.check)
+  }
 
   async function pasteCheck(windowId: number, given: unknown): Promise<PasteCheck | null> {
-    checked.delete(windowId)
     const target = await d.reader.folder(onePath(given))
     const clipboard = await d.clipboard.read()
     if (!clipboard) return null
     const sources = clipboard.paths.map((p) => fullPath(p)).filter((p): p is string => p !== null)
-    const check: PasteCheck = { mode: clipboard.mode, sources, target, conflicts: await d.engine.conflicts(sources, target) }
-    checked.set(windowId, { check, clipboard })
-    return structuredClone(check)
+    const check: PasteCheck = { id: ++lastCheck, mode: clipboard.mode, sources, target, conflicts: await d.engine.conflicts(sources, target) }
+    return remember(windowId, { check, clipboard })
+  }
+
+  async function dropCheck(windowId: number, given: unknown, folder: unknown): Promise<PasteCheck> {
+    const dropped = manyPaths(given)
+    const target = await d.reader.folder(onePath(folder))
+    // let go over the folder they came from, as after a slip of the mouse: no second copies
+    const there = new Map<string, boolean>()
+    for (const folder of new Set(dropped.map((p) => win32.dirname(p)))) {
+      // also by another name of the same folder, such as a mapped drive
+      there.set(folder, sameText(folder, target) || (await isSameFolder(d.fs, folder, target).catch(() => false)))
+    }
+    const sources = dropped.filter((p) => !sameText(p, target) && !there.get(win32.dirname(p)))
+    const check: PasteCheck = { id: ++lastCheck, mode: 'copy', sources, target, conflicts: await d.engine.conflicts(sources, target) }
+    return remember(windowId, { check, clipboard: null })
   }
 
   async function paste(windowId: number, given: unknown, choice: unknown): ReturnType<OperationQueue['run']> {
     if (!CHOICES.includes(choice)) throw new Refused('This call is not valid.')
-    const known = checked.get(windowId)
-    checked.delete(windowId) // one paste per question
     const g = given as Partial<PasteCheck> | null
+    const all = checked.get(windowId) ?? []
+    const known = all.find((c) => c.check.id === g?.id)
+    checked.set(windowId, all.filter((c) => c !== known)) // one paste per question
     const same =
       known &&
       g &&
@@ -109,13 +133,13 @@ export function createHandlers(d: IpcDeps): Handlers {
       Array.isArray(g.sources) &&
       g.sources.length === known.check.sources.length &&
       g.sources.every((s, i) => s === known.check.sources[i])
-    if (!known || !same) throw new Refused('The clipboard was looked at again meanwhile. Paste once more.')
+    if (!known || !same) throw new Refused('This question is no longer open. Please paste or drop once more.')
 
     const { mode, sources, target, conflicts } = known.check
     const plan = { mode, sources, target, conflicts: conflicts.map((c) => c.name), choice: choice as ConflictChoice }
     const result = await d.queue.run(windowId, mode, target, (report) => d.engine.transfer(plan, report))
     const everything = !result.cancelled && result.problems.length === 0 && !(choice === 'skip' && conflicts.length > 0)
-    if (mode === 'move' && everything) {
+    if (mode === 'move' && everything && known.clipboard) {
       void d.clipboard.clearIfSame(known.clipboard).catch((e) => console.error('RulZ File Manager: the clipboard could not be emptied:', e))
     }
     return result
@@ -188,6 +212,23 @@ export function createHandlers(d: IpcDeps): Handlers {
     return to
   }
 
+  let dragging = false
+  let letGo = false
+
+  async function dragOut(windowId: number, given: unknown): Promise<null> {
+    const paths = manyPaths(given)
+    if (!paths.every(isShellSafe)) throw new Refused('Other apps cannot take something whose name ends with a dot or a space, or has a name that Windows keeps for itself.')
+    if (dragging) return null
+    dragging = true
+    letGo = false
+    try {
+      await d.startDrag(windowId, paths, () => !letGo)
+    } finally {
+      dragging = false
+    }
+    return null
+  }
+
   const result =
     <T>(work: (windowId: number, ...args: unknown[]) => Promise<T>) =>
     (windowId: number, ...args: unknown[]): Promise<Result<T>> =>
@@ -215,6 +256,10 @@ export function createHandlers(d: IpcDeps): Handlers {
     newFolder: result((_w, parent) => d.engine.newFolder(onePath(parent))),
     rename: result((_w, path, name) => rename(path, name)),
     pin: result((_w, folder, on) => pin(folder, on)),
+    dragOut: result(dragOut),
+    dragCancel: () => {
+      letGo = true
+    },
     setFolderView: result(async (_w, folder, view) => setFolderView(folder, view)),
     clipboardSet: result(async (_w, mode, paths) => {
       if (mode !== 'copy' && mode !== 'move') throw new Refused('This call is not valid.')
@@ -223,6 +268,7 @@ export function createHandlers(d: IpcDeps): Handlers {
     }),
     copyPathText: (_w, paths) => d.writeText(manyPaths(paths).join('\r\n')),
     pasteCheck: result(pasteCheck),
+    dropCheck: result(dropCheck),
     paste: result(paste),
     recycle: result((windowId, paths) => {
       const list = manyPaths(paths)

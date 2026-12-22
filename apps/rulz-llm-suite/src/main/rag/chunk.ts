@@ -1,6 +1,7 @@
 // Document folders (0.80.0): splits a file's text into chunks of about CHUNK_CHARS characters at natural breaks
 // (headings, blank lines), keeps the lines each came from, and repeats a little of the previous chunk so a passage cut at a
 // boundary is still found. Markdown chunks start with the headings they sit under.
+import { cutAt } from '@shared/tools'
 
 export const CHUNK_CHARS = 1200
 export const CHUNK_MAX = 1800
@@ -67,7 +68,7 @@ function cutLine(line: string, max: number): string[] {
   let rest = line
   while (rest.length > max) {
     let at = rest.lastIndexOf(' ', max)
-    if (at < max / 2) at = max
+    if (at < max / 2) at = cutAt(rest, max)
     out.push(rest.slice(0, at))
     rest = rest.slice(at).replace(/^ /, '')
   }
@@ -113,6 +114,7 @@ export function chunkText(text: string, ext: string): TextChunk[] {
       const prev = buf
       flush()
       if (!b.hard && blockSize <= CHUNK_CHARS) carry(prev)
+      heading = b.heading
     }
     if (!buf.length) heading = b.heading
     else if (size) {

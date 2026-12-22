@@ -18,3 +18,12 @@ export class TargetError extends Error {
     this.name = 'TargetError'
   }
 }
+
+/** The job was sent, but whether the server took it is not known. The queue ends the job instead of keeping it waiting:
+ *  a second start could run it twice. */
+export class MaybeStartedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'MaybeStartedError'
+  }
+}

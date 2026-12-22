@@ -83,14 +83,14 @@ class FindAll(QThread):
         self.finished_all.emit()
 
 
-# Searches still finishing after their screen closed (AutoCropDialog.done doesn't wait for them); kept here so
-# they aren't freed while running, and waited for when the app closes.
-_finishing: list[FindAll] = []
+# Searches and cancelled crops still finishing after their screen closed (AutoCropDialog.done doesn't wait for
+# them); kept here so they aren't freed while running, and waited for when the app closes.
+_finishing: list[QThread] = []
 _open_screens = 0  # Auto crop screens open now
 
 
 def finish_searches() -> None:
-    """Stop and wait for the searches left running by closed Auto crop screens (the app is closing)."""
+    """Stop and wait for the searches and crops left running by closed Auto crop screens (the app is closing)."""
     for t in _finishing:
         t.cancel()
         t.wait()
@@ -122,6 +122,7 @@ class CropAll(QThread):
         self.jobs = jobs  # (item, destination, clean-up settings or None, mask already found or None)
         self.find, self.crop, self.mode = find, crop, mode
         self._cancel = False
+        self.release_after = False  # as in FindAll
 
     def cancel(self):
         self._cancel = True
@@ -144,6 +145,10 @@ class CropAll(QThread):
                 break
             except Exception as e:  # noqa: BLE001
                 errors.append((it.path.name, str(e)))
+        if self.release_after:
+            ai_jpeg.release()
+            if _open_screens == 0:
+                ai_mask.release()
         self.progress.emit(len(self.jobs), "")
         self.finished_all.emit(saved, empty, errors)
 
@@ -230,7 +235,7 @@ def _stored_number(value, default: float) -> float:
     """A number from the saved settings; the default when it is damaged (text, a list, nan...)."""
     try:
         v = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # a whole number of hundreds of digits overflows
         return default
     return v if math.isfinite(v) else default
 
@@ -475,7 +480,7 @@ class AutoCropDialog(QDialog):
             w.setValue(getattr(c, f"padding_{e}"))
         self.reference.setCurrentIndex(max(0, self.reference.findData(c.padding_reference)))
         self.aspect.setCurrentIndex(max(0, self.aspect.findData(c.aspect_limit)))
-        self.divisible.setValue(c.divisible_by)
+        self.divisible.setValue(max(1, min(1024, c.divisible_by)))  # a huge damaged one overflows the box
         self.cleanup.setChecked(bool(d.get("cleanup", False)))
         for w in widgets:
             w.blockSignals(False)
@@ -525,7 +530,9 @@ class AutoCropDialog(QDialog):
         busy = self._finder is not None
         has_prompt = bool(self.prompt.text().strip())
         self.preview_btn.setEnabled(has_prompt and not busy)
-        self.crop_btn.setEnabled(has_prompt and not busy)
+        # also not while a cancelled crop finishes its last picture: a second one took the place of the running
+        # thread, and Qt ended the whole app
+        self.crop_btn.setEnabled(has_prompt and not busy and self._cropper is None)
 
     def _current(self) -> ImageItem | None:
         row = self.strip.currentRow()
@@ -592,7 +599,7 @@ class AutoCropDialog(QDialog):
         if empty:
             parts.append(f"nothing found in {empty}")
         if failed:
-            parts.append(f"{failed} couldn't be read")
+            parts.append(f"{failed} couldn't be checked")
         self.info.setText(" · ".join(parts) + ".")
 
     # ---- preview -------------------------------------------------------------------
@@ -608,6 +615,8 @@ class AutoCropDialog(QDialog):
         self._save_settings()
         if self._found_for != f:
             self._found, self._found_for = {}, f
+        # Ones that failed are tried again: the graphics card may have room now, or the file is back.
+        self._found = {k: r for k, r in self._found.items() if isinstance(r, Found)}
         todo = [it for it in self.items if id(it) not in self._found]
         cur = self._current()
         if cur in todo:  # the one on screen first
@@ -655,7 +664,9 @@ class AutoCropDialog(QDialog):
             self._update_info()
 
     def _finder_done(self):
-        self._finder = None
+        finder, self._finder = self._finder, None
+        if finder is not None:
+            finder.wait()  # its last signal came from inside run(): freed before it has ended, Qt ends the app
         self._update_buttons()
         self._show_current()
         if self._preview_wanted:
@@ -666,7 +677,7 @@ class AutoCropDialog(QDialog):
     # ---- crop -----------------------------------------------------------------------
     def _crop(self):
         f = self.find_settings()
-        if not f.prompt:
+        if not f.prompt or self._cropper is not None:
             return
         cleanup = self.cleanup.isChecked()
         if cleanup and self.mode == BEST and any(it.value("jpeg", self.globals) for it in self.items) \
@@ -700,8 +711,16 @@ class AutoCropDialog(QDialog):
         worker = CropAll(jobs, f, self.crop_settings(), self.mode)
         worker.progress.connect(lambda i, name: (dlg.setValue(i), dlg.setLabelText(f"Cropping {name}…") if name else None))
         dlg.canceled.connect(worker.cancel)
+        # Cancel closes the progress window at once, while the picture it's on is still being worked on
+        dlg.canceled.connect(lambda: self.info.setText("Stopping…"))
 
         def finished(saved, empty, errors):
+            worker.wait()  # see _finder_done
+            if not self._open:  # the screen was closed meanwhile
+                return
+            self._cropper = None
+            self._update_buttons()
+            self._update_info()
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if the clean-up used it
             msg = f"Saved {saved} of {len(jobs)} cropped picture(s) to\n{out_dir}"
@@ -723,10 +742,10 @@ class AutoCropDialog(QDialog):
                 from PySide6.QtGui import QDesktopServices
 
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
-            self._cropper = None
 
         worker.finished_all.connect(finished)
         self._cropper = worker
+        self._update_buttons()
         worker.start()
 
     def done(self, r):
@@ -737,21 +756,23 @@ class AutoCropDialog(QDialog):
         self._icon_timer.stop()
         self._preview_wanted = False
         finder, self._finder = self._finder, None
-        if finder is not None and finder.isRunning():
+        cropper, self._cropper = self._cropper, None  # one still ending after its Cancel
+        for t in (finder, cropper):
+            if t is None or not t.isRunning():
+                continue
             # Not waited for: SAM may still be loading (up to half a minute), and the window hung meanwhile.
             # It stops after the picture it's on, tells this screen nothing, and lets SAM go when it ends.
-            finder.release_after = True  # before cancel(), so a search that sees the cancel sees this too
-            finder.cancel()
-            for sig in (finder.found, finder.finished_all):
+            t.release_after = True  # before cancel(), so a search that sees the cancel sees this too
+            t.cancel()
+            for sig in (t.found if t is finder else t.progress, t.finished_all):
                 try:
                     sig.disconnect()
                 except (RuntimeError, TypeError):
                     pass
-            _finishing[:] = [t for t in _finishing if t.isRunning()]
-            _finishing.append(finder)
-        if self._cropper is not None and self._cropper.isRunning():  # behind its own modal progress window
-            self._cropper.cancel()
-            self._cropper.wait()
+            _finishing[:] = [x for x in _finishing if x.isRunning()]
+            _finishing.append(t)
+        if cropper is not None:
+            ai_jpeg.release()  # what its finished() does otherwise
         self._pool.clear()
         self._pool.waitForDone()
         self._pix.clear()

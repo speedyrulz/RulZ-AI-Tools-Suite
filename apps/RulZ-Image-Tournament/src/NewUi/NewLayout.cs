@@ -16,6 +16,7 @@ namespace RulZ.ImageTournament
     {
         readonly ToolTip _tips = new ToolTip();
         readonly Timer _flashTimer = new Timer { Interval = 160 };
+        readonly Timer _rebuildTimer = new Timer { Interval = 15 }; // see SetPageSize
 
         RailPanel _rail;
         Surface _header, _pickBar;
@@ -108,6 +109,7 @@ namespace RulZ.ImageTournament
             Form.WireDragDrop(_header);
             Form.WireDragDrop(_rail);
             Form.Resize += OnFormResize;
+            _rebuildTimer.Tick += delegate { ApplyPageSize(); };
             _flashTimer.Tick += delegate
             {
                 _flashTimer.Stop();
@@ -121,6 +123,7 @@ namespace RulZ.ImageTournament
             Form.Resize -= OnFormResize;
             _flashTimer.Stop();
             _flashTimer.Dispose();
+            _rebuildTimer.Dispose();
             foreach (Control c in new Control[] { _settingsPanel, _helpPanel, _pickBar, _header, _rail })
             {
                 Form.Controls.Remove(c);
@@ -128,6 +131,17 @@ namespace RulZ.ImageTournament
             }
             _tips.Dispose();
             if (_markImage != null) _markImage.Dispose();
+        }
+
+        // The rail and the pick bar are docked with a size in device pixels, which the form's scaling at startup scaled a
+        // second time (too wide and too high above 100% display scaling). The header sets its own height.
+        public override void FormScaled()
+        {
+            _rail.Width = NM.Px(72);
+            _pickBar.Height = NM.Px(58 + 2 * 16);
+            _rail.PerformLayout();
+            _header.PerformLayout();
+            _pickBar.PerformLayout();
         }
 
         void BuildRail()
@@ -425,8 +439,9 @@ namespace RulZ.ImageTournament
         void ClosePanel()
         {
             if (_openPanel == null) return;
-            _openPanel.Visible = false;
-            _openPanel = null;
+            var panel = _openPanel;
+            _openPanel = null; // before hiding it: the slider in it can lose the focus then, and commits a page size
+            panel.Visible = false;
             if (_panelOpener != null && _panelOpener.CanFocus) _panelOpener.Focus();
             else Form.FocusView();
             _panelOpener = null;
@@ -450,23 +465,29 @@ namespace RulZ.ImageTournament
         void SetPageSize(int percent)
         {
             percent = CleanPageSize(percent);
-            if (percent == PagePercent) return;
+            if (percent == CleanPageSize(Form.AppSettings.GetInt("pageSize", PageDefault))) return;
             if (percent == PageDefault) Form.AppSettings.Remove("pageSize");
             else Form.AppSettings.Set("pageSize", percent);
             Form.SaveSettings();
+            _rebuildTimer.Stop();
+            _rebuildTimer.Start();
+        }
+
+        // Every size changes: builds the layout again at the new size, then brings the panel back with the slider in view
+        // (and focused again, if it was). Not while a mouse button is down: the slider also commits when another button is
+        // clicked, and a rebuild between its press and release would swallow that click.
+        void ApplyPageSize()
+        {
+            if (Control.MouseButtons != MouseButtons.None) return; // the timer tries again
+            _rebuildTimer.Stop();
             bool settingsOpen = _openPanel == _settingsPanel;
             bool sliderFocused = _pageSlider.Focused;
-            // Every size changes: build the layout again at the new size, then bring the panel back with the
-            // slider in view (and focused again, if it was).
-            Form.BeginInvoke(new Action(() =>
-            {
-                Form.RebuildLayout();
-                var layout = Form.CurrentLayout as NewLayout;
-                if (!settingsOpen || layout == null) return;
-                layout.TogglePanel(layout._settingsPanel, layout._settingsButton);
-                layout._settingsPanel.Body.ScrollControlIntoView(layout._pageHint);
-                if (sliderFocused) layout._pageSlider.Focus();
-            }));
+            Form.RebuildLayout();
+            var layout = Form.CurrentLayout as NewLayout;
+            if (!settingsOpen || layout == null) return;
+            layout.TogglePanel(layout._settingsPanel, layout._settingsButton);
+            layout._settingsPanel.Body.ScrollControlIntoView(layout._pageHint);
+            if (sliderFocused) layout._pageSlider.Focus();
         }
 
         // ---------- Showing state ----------
@@ -523,7 +544,7 @@ namespace RulZ.ImageTournament
         // Says plainly, under the title, what happens to the image you don't keep.
         void ShowLoserLine()
         {
-            string folder = Form.LosersFolder.Trim().Trim('"');
+            string folder = MainForm.ExpandLosersSetting(Form.LosersFolder); // what LosersFolderFor goes by
             string text;
             bool danger = false;
             switch (Form.LoserActionIndex)
@@ -540,7 +561,7 @@ namespace RulZ.ImageTournament
                     break;
                 default:
                     if (folder.Length == 0) text = "The image you don't keep moves to a \"Losers\" folder beside it.";
-                    else if (folder.StartsWith("\\\\") || (folder.Length > 1 && folder[1] == ':')) text = "The image you don't keep moves to " + folder + ".";
+                    else if (folder.StartsWith("\\\\") || folder.StartsWith("//") || (folder.Length > 1 && folder[1] == ':')) text = "The image you don't keep moves to " + folder + ".";
                     else if (folder[0] == '\\' || folder[0] == '/') text = "The image you don't keep moves to " + folder + " on its own drive.";
                     else text = "The image you don't keep moves to a \"" + folder + "\" folder beside it.";
                     break;

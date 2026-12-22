@@ -307,6 +307,23 @@ The **Settings** page holds:
 
 ## Recent versions
 
+- **0.9.2:** Fixes from an audit of the whole app.
+  - **Data:** plain chats, Alpaca and ShareGPT rows and preference pairs work with Gemma 4 and Qwen3.6 (every row was
+    refused before), and Gemma 4 tool sessions train every turn. Messages given as a list of text parts are read (Qwen3
+    trained them as empty); rows with pictures or sound are refused. Repeated rows are never both trained and held out.
+    One broken row no longer ends the run.
+  - **Runs:** a damaged newest checkpoint is moved aside (`checkpoints/damaged-step-N`) and the resume uses the one
+    before it. A checkpoint folder another program keeps open is waited for and never thrown away. A second trainer in
+    the same run folder is refused, and the Monitor shows a run started from the command line as running.
+  - **Prepared base:** `model.prepared_dir` never replaces a folder that holds other files. A full disk no longer ends
+    the run, and probe answers stop at the end of the turn in every run.
+  - **Two cards:** in Two copies a card that was slow for a moment gets samples again. The Fit planner says why a split
+    plan is refused, and suggests one card when that fits.
+  - **Export and Task scores:** the newest adapter is chosen first, an old logits check is not shown for a new adapter,
+    an old adapter of the same name is not scored by mistake, and Stop works during the last try of the base run.
+  - **Resuming older runs:** a run is refused when these fixes change its data: repeated rows that were on both sides,
+    text parts, a `developer` message, same-named text files that share their beginning, mixed row formats in one
+    `chat` file, and Gemma 4 or Qwen3.6 data with turns that were left out. Start a new run for those.
 - **0.9.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about this
   PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the port
   that is not a web server no longer stops the tray icon with an error.

@@ -201,7 +201,7 @@ def test_a_model_that_is_down_leaves_the_item_waiting_with_a_note(tmp_path):
         r = c.post("/api/queue", json=_body(a))
         # the page checks the model before it queues: a down model is refused or the item waits
         if r.status_code == 200:
-            # it is tried again at every look, so it flickers between waiting and running: say so, then pause
+            # the model is looked at before an item is taken: it stays waiting, and the note says why
             wait_until(lambda: "model" in c.get("/api/queue").json()["note"].lower(), what="the note")
             c.post("/api/queue/pause")
             wait_until(lambda: _states(c) == ["waiting"], what="waiting again")

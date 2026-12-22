@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import ai_mask, imageio
+from . import ai_jpeg, ai_mask, imageio
 from .crop import CropSettings, crop_box
 from .filters import ADJUSTMENTS, is_gray, process, process_crop
 from .shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
@@ -98,10 +98,14 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
              cancel=None) -> bool:
     """Crop one picture to what `find` finds in it (or to `found`, when that was done already) and write it to
     `dst`, cleaned up first when `cleanup` is given (what Crop all does for each). False when nothing was found:
-    nothing is written then. Errors and ai_jpeg.Cancelled are raised as in save_one."""
+    nothing is written then. Errors and ai_jpeg.Cancelled are raised as in save_one; here `cancel` also counts after
+    the search and before writing, as a cancelled crop can outlive its screen: its picture must not come later and
+    replace one saved there since."""
     img = imageio.decode(data, name)
     mask = found.mask if found is not None else ai_mask.find(
         img, find.prompt, find.confidence, find.mask_threshold, find.best_only)[0]
+    if cancel is not None and cancel():
+        raise ai_jpeg.Cancelled()
     box = crop_box(mask, crop, *img.shape[:2])
     if box is None:
         return False
@@ -111,5 +115,7 @@ def crop_one(data: np.ndarray, name: str, dst: Path, find: FindSettings, crop: C
         x0, y0, x1, y1 = box
         out = np.ascontiguousarray(img[y0:y1, x0:x1])
     del img
+    if cancel is not None and cancel():
+        raise ai_jpeg.Cancelled()
     imageio.save(dst, out, imageio.icc_profile(data), imageio.camera_exif(data))
     return True

@@ -158,6 +158,16 @@ class ImageCanvas(QWidget):
         r = self.image_rect()
         return QRectF(r.left() + f.x * r.width(), r.top() + f.y * r.height(), f.w * r.width(), f.h * r.height())
 
+    def reset_pointer(self) -> None:
+        """No face is under the mouse any more, or tagging was switched on or off: the cursor and tooltip follow."""
+        self.hover = None
+        self.setToolTip("")
+        if self.add_mode:
+            self.setCursor(Qt.CrossCursor)
+        else:
+            self.unsetCursor()  # not an arrow: the viewer's busy cursor shows here while a photo loads
+            self._drag_start = self._drag_now = None  # a box being drawn when tagging ends is dropped
+
     def _face_at(self, pos: QPointF) -> int | None:
         if not self.show_faces:
             return None
@@ -264,7 +274,7 @@ class ImageCanvas(QWidget):
                                   r.width() / ir.width(), r.height() / ir.height()))
 
     def leaveEvent(self, e):
-        self.hover = None
+        self.reset_pointer()
         self.update()
 
 
@@ -549,6 +559,7 @@ class ViewerPage(QWidget):
         self._faces: list[Face] = []
         self._ai_mode = "off"
         self._hl_person: int | None = None  # whose face to mark in every photo (a person's timeline)
+        self._hl_merged: list[int] = []      # who was marked before being merged into someone here (undo)
         # A video: what plays it (made on the first video, by a factory the tests replace) and where it is.
         self.player_factory = player_module.create_player
         self._player = None
@@ -740,6 +751,7 @@ class ViewerPage(QWidget):
         self.notice_text.setWordWrap(True)
         nl.addWidget(self.notice_text, 1)
         self.notice_btn = button("Open with default app", "photos", primary=True)
+        self.notice_btn.setFocusPolicy(Qt.TabFocus)  # a click must leave the arrow keys with the viewer
         self.notice_btn.clicked.connect(self._open_default)
         nl.addWidget(self.notice_btn)
         note.hide()
@@ -753,9 +765,11 @@ class ViewerPage(QWidget):
         self.index = max(0, min(index, len(self.ids) - 1))
         self.changed = False
         self._hl_person = highlight_person
+        self._hl_merged.clear()
         self.canvas.highlight = highlight_face
         self.add_btn.setChecked(False)
         self.canvas.add_mode = False
+        self.canvas.reset_pointer()
         self._ai_mode = ai_settings.load()["mode"]  # read once here, not on every photo step
         self._load()
         self.setFocus()
@@ -799,6 +813,7 @@ class ViewerPage(QWidget):
             self.unsetCursor()
             self.canvas.message = "This photo is no longer in your library."
             self.canvas.faces = []
+            self.canvas.reset_pointer()
             self._faces = []
             self.canvas.set_image(QPixmap())
             # nothing of the previous photo may stay in the info panel
@@ -880,8 +895,8 @@ class ViewerPage(QWidget):
         c.highlight_person = self._hl_person
         c.message = ""
         c.faces = []
-        c.hover = None
         c.add_mode = False
+        c.reset_pointer()
         c.set_image(QPixmap())
         self.add_btn.setChecked(False)
         self.add_btn.setEnabled(False)
@@ -893,6 +908,7 @@ class ViewerPage(QWidget):
         self.seek.set_state(self._duration, 0)
         face = self.ctx.db.face(c.highlight) if c.highlight else None
         start = face.frame_ms if face is not None and face.photo_id == ph.id else None
+        self._poster_ms = start or 0  # not the time of a jump in the video before
         self._load_faces()
         self._set_details(ph)
         self.refresh_ai()
@@ -903,6 +919,8 @@ class ViewerPage(QWidget):
             c.set_image(thumb)
         if self._loading:
             self.setCursor(Qt.BusyCursor)
+        else:
+            self.unsetCursor()  # a photo stepped past while it was loading had set it
         if not os.path.exists(ph.path):
             if self._loading:  # no picture is on its way either
                 self._loading = False
@@ -979,6 +997,7 @@ class ViewerPage(QWidget):
     def _cannot_play(self, why: str) -> None:
         """This video can't be played here: say why, offer the default app, and keep whatever picture there is."""
         self._unplayable = True
+        self._shown_by_player = self._playing = False  # frames read with OpenCV are shown from now on
         self.controls.hide()
         self.notice_text.setText(f"RulZ can't play this video here. {why}".strip()
                                  + " You can open it with the app Windows uses for videos instead.")
@@ -1006,7 +1025,7 @@ class ViewerPage(QWidget):
         self._update_boxes()
 
     def _player_frame(self, gen: int, img, ms: int) -> None:
-        if gen != self._gen or self._video is None:
+        if gen != self._gen or self._video is None or self._unplayable:  # (a late frame of a player that failed)
             return
         self._shown_by_player = True
         self._frame_ms = ms
@@ -1041,11 +1060,12 @@ class ViewerPage(QWidget):
         self._update_boxes()
 
     def _player_failed(self, gen: int, why: str) -> None:
-        if gen != self._gen or self._video is None:
+        if gen != self._gen or self._video is None or self._unplayable:  # the first reason stands
             return
-        ph = self._video
+        ph, shown = self._video, self._shown_by_player
         self._cannot_play(f"({why})" if why else "")
-        if self.canvas.image.isNull():
+        # A thumbnail is not the frame of the face the video was opened at; a frame the player got to show stays.
+        if self.canvas.image.isNull() or (self._poster_ms and not shown):
             self._start_poster(ph, self._poster_ms)
 
     def _show_play_state(self) -> None:
@@ -1117,7 +1137,8 @@ class ViewerPage(QWidget):
         shown = [] if self._playing or self._frame_ms is None else [
             f for f in self._faces if f.frame_ms is not None and abs(f.frame_ms - self._frame_ms) <= FRAME_TOLERANCE_MS]
         self.canvas.faces = shown
-        self.canvas.hover = None
+        if self.canvas.hover is not None:  # this runs for every frame
+            self.canvas.reset_pointer()
         self.canvas.update()
 
     def _marks(self) -> list[tuple[int, int]]:
@@ -1201,8 +1222,10 @@ class ViewerPage(QWidget):
         self.details.setText(
             f"<b>{taken}</b><br>"
             f"<span style='color:{theme.C['muted']}'>{facts}</span><br>{where}<br>"
-            f"{os.path.basename(ph.path)}<br>"
-            f"<span style='color:{theme.C['muted']}'>{os.path.dirname(ph.path)}</span>")
+            # as they are on disk: "&amp;" in a name is no "&", and two spaces stay two
+            f"<span style='white-space:pre-wrap'>{html.escape(os.path.basename(ph.path))}</span><br>"
+            f"<span style='color:{theme.C['muted']}; white-space:pre-wrap'>"
+            f"{html.escape(os.path.dirname(ph.path))}</span>")
 
     def _place_html(self, ph) -> str:
         """Where the photo was taken, as a link to that place on the Places page ("" when it has no position, or the
@@ -1312,7 +1335,7 @@ class ViewerPage(QWidget):
             mine = [f for f in faces if f.person_id == self._hl_person]
             self.canvas.highlight = max(mine, key=lambda f: f.w * f.h).id if mine else None
         self.canvas.faces = [] if self._loading else faces  # boxes only over the photo they belong to
-        self.canvas.hover = None
+        self.canvas.reset_pointer()
         self.canvas.update()
         self._clear_rows()
         for f in faces:
@@ -1346,7 +1369,9 @@ class ViewerPage(QWidget):
     def _face_menu(self, face: Face, pos: QPoint):
         db = self.ctx.db
         m = QMenu(self)
-        title = m.addAction(face.person_name or ("Unnamed person" if face.person_id else "Unknown face"))
+        # "&" would make the next letter a shortcut: "Tom & Anna" must show as it is.
+        shown = (face.person_name or "this person").replace("&", "&&")
+        title = m.addAction(shown if face.person_name else ("Unnamed person" if face.person_id else "Unknown face"))
         title.setEnabled(False)
         m.addSeparator()
         m.addAction(theme.icon("person"), "This is someone else…" if face.person_id else "Who is this?…",
@@ -1356,12 +1381,12 @@ class ViewerPage(QWidget):
         who = face.person_name or "this person"
         if face.person_id:
             if face.assigned_by != "user":
-                m.addAction(theme.icon("check"), f"Confirm it's {who}",
+                m.addAction(theme.icon("check"), f"Confirm it's {shown}",
                             lambda: self._apply(lambda: db.assign_faces([face.id], face.person_id),
                                                 f"Confirm a face is {who}"))
-            m.addAction(theme.icon("block"), f"Not {who}",
+            m.addAction(theme.icon("block"), f"Not {shown}",
                         lambda: self._apply(lambda: db.unassign_faces([face.id]), f"Take a face away from {who}"))
-            m.addAction(theme.icon("people"), f"Go to {face.person_name or 'this person'}",
+            m.addAction(theme.icon("people"), f"Go to {shown}",
                         lambda: self.ctx.open_person(face.person_id))
         m.addSeparator()
         if face.manual:
@@ -1381,6 +1406,10 @@ class ViewerPage(QWidget):
             self._load()  # says the photo is gone
             return
         self._show_favorite(ph.favorite)
+        if self._hl_merged and self.ctx.db.person(self._hl_merged[-1]) is not None:  # their merge was undone
+            self._hl_person = self._hl_merged.pop()
+            if self._video is not None:
+                self.canvas.highlight_person = self._hl_person
         self._load_faces()
 
     def _apply(self, fn, label: str | None = None):
@@ -1401,12 +1430,19 @@ class ViewerPage(QWidget):
                 self._apply(lambda: db.assign_faces([face.id], pid))
 
     def _name(self, face: Face):
-        if dialogs.rename_person(self, self.ctx.db, face.person_id) is not None:
+        pid = dialogs.rename_person(self, self.ctx.db, face.person_id)
+        if pid is not None:
+            if self._hl_person == face.person_id != pid:  # merged into someone: that is who is marked from now on
+                self._hl_merged.append(face.person_id)
+                self._hl_person = pid
+                if self._video is not None:
+                    self.canvas.highlight_person = pid
             self._apply(lambda: None)
 
     def _add_face(self, box: QRectF):
         self.add_btn.setChecked(False)
         self.canvas.add_mode = False
+        self.canvas.reset_pointer()
         self.canvas.update()
         ph = self._photo()
         if ph is None or self.pil is None or ph.is_video:
@@ -1505,7 +1541,7 @@ class ViewerPage(QWidget):
 
     def _toggle_add(self):
         self.canvas.add_mode = self.add_btn.isChecked()
-        self.canvas.setCursor(Qt.CrossCursor if self.canvas.add_mode else Qt.ArrowCursor)
+        self.canvas.reset_pointer()
         self.canvas.update()
 
     def _toggle_info(self):

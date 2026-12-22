@@ -99,7 +99,9 @@ Options:
 - **Crop to a square around the subject**: the model finds the subject's box; a centre crop when it gives none.
 - The caption prompt, saved for next time, with **Reset to default**.
 
-A picture that needs no change is copied byte for byte; others stay JPEG (quality 95) or become PNG. Nothing in the
+A picture that needs no change is copied byte for byte, except GIF and HEIC pictures: RulZ AI Trainer does not read
+those, so they always become PNG (the first frame of an animated GIF). Others stay JPEG (quality 95) or become PNG.
+When the disk of the dataset folder is full, the export stops and says so. Nothing in the
 folder is ever overwritten, and the original pictures are never changed. The export runs in the background with
 progress and **Cancel**. Expect about 3 seconds per picture on the GPU (about 3.5 seconds with crop). Exports can
 only be started on this PC itself.
@@ -109,7 +111,11 @@ only be started on this PC itself.
 Every search from 1.12.0 on remembers which pictures it looked at. **Run again, new images only** on a past search
 starts a new search with the same site or folder, settings and checklists, and skips every picture that search
 already saw: on a website before downloading it, in a folder by its content. Progress shows **seen before,
-skipped**. Chains work: running again from the re-run also skips what the first search saw.
+skipped**. Chains work: running again from the re-run also skips what the first search saw. Pictures seen before do
+not count toward **Max images**.
+
+Pictures that could not be downloaded or checked at that moment, or that were still waiting when you cancelled, are
+tried again (searches made with 1.17.2 or newer).
 
 A search made before 1.12.0 has no such list: its pictures are downloaded again, but ones the model already checked
 with the same checklist are instant. The list shows a note on those searches.

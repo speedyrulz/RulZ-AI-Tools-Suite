@@ -261,9 +261,9 @@ namespace RulZ.ImageTournament
             w.WriteLine("pos=" + _pos);
             w.WriteLine("id=" + Id);
             w.WriteLine("[round]");
-            foreach (var p in _round) w.WriteLine(p);
+            foreach (var p in _round) w.WriteLine(PathText.Escape(p));
             w.WriteLine("[winners]");
-            foreach (var p in _winners) w.WriteLine(p);
+            foreach (var p in _winners) w.WriteLine(PathText.Escape(p));
         }
 
         public static Tournament Load(TextReader r)
@@ -280,7 +280,7 @@ namespace RulZ.ImageTournament
                 if (line.Length == 0) continue;
                 if (line == "[round]") { section = t._round; continue; }
                 if (line == "[winners]") { section = t._winners; continue; }
-                if (section != null) { section.Add(line); continue; }
+                if (section != null) { section.Add(PathText.Unescape(line)); continue; }
                 int eq = line.IndexOf('=');
                 if (eq < 0) return null;
                 int value;

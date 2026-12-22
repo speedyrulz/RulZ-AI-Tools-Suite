@@ -60,7 +60,7 @@ Select the right faces and click **Yes, it's {name}** (**Yes, same person** for 
 - A face you say is *not* someone is never auto-assigned to them again, even if you say so while a scan is grouping faces.
 - Dissolving a group does not make the same group re-form.
 - Editing a photo in another program (or rating it in Explorer) keeps your corrections on its faces; see [Library and Scanning](Image-Organizer-Library-and-Scanning).
-- Changing the grouping sensitivity or regrouping only rebuilds **unnamed** groups.
+- Changing the grouping sensitivity or regrouping only rebuilds **unnamed** groups that aren't hidden.
 
 ## Tips
 - Name the biggest groups first; later photos of the same person then join them automatically.

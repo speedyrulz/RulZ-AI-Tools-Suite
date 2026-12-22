@@ -4,6 +4,7 @@ import type { GridTemplateInfo } from '@shared/grid'
 import { MEASURE_MAX_PROMPTS, type QuantMeasureCheck, type QuantMeasureJob, type QuantMeasureRequest, type QuantRentalState, type QuantVastOffer } from '@shared/quant'
 import type { GpuInfo } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
+import { snapshotChanged, snapshotOf } from '../lib/history'
 import { engineBlockReason, quantJobIsActive, sourceBlockReason } from '../lib/quant'
 import {
   buildMeasureRequest,
@@ -404,10 +405,19 @@ export const useMeasure = create<MeasureStore>((set, get) => ({
   },
 
   rerun: async (req) => {
-    await get().replaceRequest(req)
+    // The check itself fills in the extra files, so those are left out.
+    const held = (): unknown => ({ source: useQuant.getState().source, form: { ...get().form, extraFiles: null } })
+    const reopening = get().replaceRequest(req)
+    // The form is filled at once; an edit made during the waits below must not start another run.
+    const snap = snapshotOf(held())
+    await reopening
     await useQuant.getState().ensureReady()
     get().scheduleCheck(0)
     await waitForCheck()
+    if (snapshotChanged(snap, held())) {
+      toast.error('Re-run stopped: the form was changed.')
+      return
+    }
     // A rented run always needs a new price check and a new cap tick. Re-run never starts one by itself.
     if ((req.target ?? 'local') === 'vast' || get().form.target === 'vast') {
       toast.error('Re-run did not start a rental. Check the price and confirm the spend cap.')
@@ -451,7 +461,10 @@ function applyWorkflow(info: GridTemplateInfo, prefill = true): void {
   const blank = form.prompts.every((p) => p.trim() === '')
   const prompts = prefill && blank && info.defaultPrompt ? [info.defaultPrompt] : form.prompts
   const changed = form.workflowPath !== info.path
-  useMeasure.setState({ workflow: info, ...(changed ? { extraFiles: [], confirmedCapUsd: null, confirmedFor: null } : {}), form: { ...form, workflowPath: info.path, prompts, ...(changed ? { extraFiles: [], extraMode: {}, extraRemote: {} } : {}) } })
+  // The same path can hold a corrected file: the old check, and the price and the tick made for it, no longer count.
+  checkedKey = ''
+  offerSeq++
+  useMeasure.setState({ workflow: info, offer: null, offerKey: null, offerBusy: false, offerError: null, confirmedCapUsd: null, confirmedFor: null, ...(changed ? { extraFiles: [] } : {}), form: { ...form, workflowPath: info.path, prompts, ...(changed ? { extraFiles: [], extraMode: {}, extraRemote: {} } : {}) } })
   useMeasure.getState().scheduleCheck()
 }
 

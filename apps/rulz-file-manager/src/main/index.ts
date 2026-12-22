@@ -86,6 +86,10 @@ function saveBounds(win: BrowserWindow): void {
   }
 }
 
+function appIcon(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.png')
+}
+
 function openWindow(startFolder: string, theme: ThemeName, background: boolean, handlers: Handlers, queue: OperationQueue, git: Git): void {
   const bounds = restoreBounds(
     savedBounds(),
@@ -108,7 +112,7 @@ function openWindow(startFolder: string, theme: ThemeName, background: boolean, 
     title: NAME,
     backgroundColor: BACKGROUND[theme],
     autoHideMenuBar: true,
-    icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.png'),
+    icon: appIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -286,6 +290,22 @@ async function main(): Promise<void> {
     settingsChanged: (next: Settings) => {
       nativeTheme.themeSource = next.theme
       for (const { win } of windows.values()) win.setBackgroundColor(BACKGROUND[next.theme])
+    },
+    startDrag: async (id, paths, wanted) => {
+      const win = windows.get(id)?.win
+      if (!win || win.isDestroyed()) return
+      // the drag must start while the button is still down: no long wait for a picture
+      const own = app.getFileIcon(paths[0], { size: 'normal' }).catch(() => null)
+      const found = await Promise.race([own, new Promise<null>((r) => setTimeout(() => r(null), 100))])
+      // Electron does nothing at all without a picture
+      const icon = found && !found.isEmpty() ? found : nativeImage.createFromPath(appIcon()).resize({ width: 32 })
+      if (win.isDestroyed() || !wanted()) return
+      if (isBackgroundMode()) {
+        // a real drag follows the user's own mouse, and would drop the files where it happens to be
+        console.log(`drag not started in background mode: ${JSON.stringify(paths)}`)
+        return
+      }
+      win.webContents.startDrag({ file: paths[0], files: paths, icon })
     },
     viewsChanged: (views) => {
       for (const id of windows.keys()) send(id, 'folder-views', views)

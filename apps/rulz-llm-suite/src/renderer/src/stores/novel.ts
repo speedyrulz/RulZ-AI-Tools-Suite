@@ -265,7 +265,8 @@ interface NovelState {
   setPanelTab: (tab: PanelTab) => void
   setSelection: (sel: { from: number; to: number }) => void
   refreshProjects: () => Promise<void>
-  createProject: (title: string) => Promise<void>
+  /** false: nothing was created (the open project could not be closed, or the call failed). */
+  createProject: (title: string) => Promise<boolean>
   openProject: (folder: string) => Promise<void>
   /** False (project kept open, after a toast) when some unsaved text could be neither saved nor journalled. */
   closeProject: () => Promise<boolean>
@@ -835,9 +836,18 @@ export const useNovel = create<NovelState>((set, get) => {
     }))
   }
 
+  /** The scene left the outline. A project that cannot be read says nothing about its scenes. */
+  const sceneGone = (state: NovelProjectState | null, sceneId: string): boolean => !!state && !state.blocked && !sceneOf(state, sceneId)
+
   const applyState = (next: NovelProjectState): void => {
     const prev = get().state
     set((s) => ({ state: next, hashes: s.hashes }))
+    // A change waiting for an answer in a scene that is gone can't be answered any more.
+    const pending = get().pending
+    if (pending && sceneGone(next, pending.sceneId)) {
+      abandonRun(next.folder, pending.recId)
+      set({ pending: null, pendingRefused: false })
+    }
     // A scene that left the outline can't stay the open one.
     const t = get().target
     if (t?.kind === 'scene' && !sceneOf(next, t.id)) {
@@ -855,6 +865,11 @@ export const useNovel = create<NovelState>((set, get) => {
       const keep = new Set(next.outline.chapters.flatMap((c) => c.scenes.map(scenePath)))
       set((s) => ({ hashes: Object.fromEntries(Object.entries(s.hashes).filter(([p]) => keep.has(p))) }))
     }
+  }
+
+  /** The answer of a call for `folder`: dropped when another project is open by now. */
+  const applyIfOpen = (folder: string, next: NovelProjectState): void => {
+    if (get().folder === folder) applyState(next)
   }
 
   const onChanged = (e: NovelChange): void => {
@@ -990,6 +1005,8 @@ export const useNovel = create<NovelState>((set, get) => {
     // A card still on screen is replaced: it is abandoned.
     abandonRun(get().folder, get().proposal?.recId)
     const proposal: Proposal = { id: uid(), kind, targetId: meta.targetId, title: meta.title, status: 'running', raw: '', error: null, summaryOf: meta.summaryOf, again: meta.again, recId: recordId() }
+    // Another kind of card ends a running Summarize all.
+    if (kind !== 'summaryScene') set({ summarizeQueue: [] })
     set({ proposal, gen: { path: null, action, label: ACTION_LABELS[action], phase: 'preparing', alt: 1, of: 1, progress: null, text: '' }, panelOpen: true, panelTab: 'scene' })
     stopRequested = false
     // The project open now: a result that arrives after it was closed is dropped.
@@ -1066,6 +1083,19 @@ export const useNovel = create<NovelState>((set, get) => {
       done({ status: 'invalid', error: errorMessage(e) })
     }
   }
+
+  /** Summarizes the first scene and keeps the rest for after its Accept; without a card for it the queue ends. */
+  const summarizeNext = async (sceneIds: string[]): Promise<void> => {
+    const epoch0 = epoch
+    set({ summarizeQueue: sceneIds.slice(1) })
+    await get().summarizeScene(sceneIds[0])
+    if (epoch !== epoch0) return
+    const p = get().proposal
+    if (p?.kind !== 'summaryScene' || p.targetId !== sceneIds[0]) set({ summarizeQueue: [] })
+  }
+
+  /** The card whose Accept is being saved: a second click must not add its plan twice. */
+  let accepting: string | null = null
 
   // ---- stage 3 helpers -------------------------------------------------------------------
 
@@ -1291,12 +1321,14 @@ export const useNovel = create<NovelState>((set, get) => {
 
     createProject: async (title) => {
       try {
-        if (!(await get().closeProject())) return
+        if (!(await get().closeProject())) return false
         const st = await invoke('novel:createProject', title)
         await enterProject(st)
         void get().refreshProjects()
+        return true
       } catch (e) {
         toast.error(`Could not create the project: ${errorMessage(e)}`)
+        return false
       }
     },
 
@@ -1522,13 +1554,14 @@ export const useNovel = create<NovelState>((set, get) => {
       const folder = get().folder
       if (!folder || get().state?.blocked) return 'error'
       try {
-        applyState(await (expect && expect.length > 0 ? invoke('novel:outlinePatch', folder, ops, expect) : invoke('novel:outlinePatch', folder, ops)))
+        const st = await (expect && expect.length > 0 ? invoke('novel:outlinePatch', folder, ops, expect) : invoke('novel:outlinePatch', folder, ops))
+        applyIfOpen(folder, st)
         return 'ok'
       } catch (e) {
         const message = errorMessage(e)
         if (expect && expect.length > 0 && isOutlineConflict(message)) {
           // Nothing was written. Show what the other screen did; the field keeps the author's text and offers Use mine.
-          await get().reloadState()
+          if (get().folder === folder) await get().reloadState()
           return 'conflict'
         }
         toast.error(message)
@@ -1549,10 +1582,11 @@ export const useNovel = create<NovelState>((set, get) => {
       set((s) => (s.state ? { state: { ...s.state, project: { ...s.state.project, ...patch } as NovelProject } } : s))
       try {
         const project = await invoke('novel:projectPatch', folder, patch)
+        if (get().folder !== folder) return
         set((s) => (s.state ? { state: { ...s.state, project } } : s))
       } catch (e) {
         toast.error(errorMessage(e))
-        await get().reloadState()
+        if (get().folder === folder) await get().reloadState()
       }
     },
 
@@ -1561,6 +1595,7 @@ export const useNovel = create<NovelState>((set, get) => {
       if (!folder) return
       try {
         const entry: BibleEntry = await invoke('novel:createEntry', folder, name, kind)
+        if (get().folder !== folder) return
         set((s) => (s.state ? { state: { ...s.state, bible: [...s.state.bible.filter((e) => e.id !== entry.id), entry] } } : s))
         await get().selectEntry(entry.id)
       } catch (e) {
@@ -1576,12 +1611,14 @@ export const useNovel = create<NovelState>((set, get) => {
       try {
         await get().save(path)
         const st = await invoke('novel:deleteScene', folder, sceneId)
-        set((s) => {
-          const rest = { ...s.buffers }
-          delete rest[path]
-          return { buffers: rest }
-        })
-        applyState(st)
+        if (get().folder === folder) {
+          set((s) => {
+            const rest = { ...s.buffers }
+            delete rest[path]
+            return { buffers: rest }
+          })
+          applyState(st)
+        }
         toast.success('Moved to the project trash.')
       } catch (e) {
         toast.error(`Nothing was deleted: ${errorMessage(e)}`)
@@ -1595,12 +1632,14 @@ export const useNovel = create<NovelState>((set, get) => {
       try {
         for (const sc of chapter.scenes) await get().save(scenePath(sc))
         const st = await invoke('novel:deleteChapter', folder, chapterId)
-        set((s) => {
-          const rest = { ...s.buffers }
-          for (const sc of chapter.scenes) delete rest[scenePath(sc)]
-          return { buffers: rest }
-        })
-        applyState(st)
+        if (get().folder === folder) {
+          set((s) => {
+            const rest = { ...s.buffers }
+            for (const sc of chapter.scenes) delete rest[scenePath(sc)]
+            return { buffers: rest }
+          })
+          applyState(st)
+        }
         toast.success('Moved to the project trash.')
       } catch (e) {
         toast.error(`Nothing was deleted: ${errorMessage(e)}`)
@@ -1613,12 +1652,14 @@ export const useNovel = create<NovelState>((set, get) => {
       try {
         await get().save(entryPath(entryId))
         const st = await invoke('novel:deleteEntry', folder, entryId)
-        set((s) => {
-          const rest = { ...s.buffers }
-          delete rest[entryPath(entryId)]
-          return { buffers: rest, target: s.target?.kind === 'entry' && s.target.id === entryId ? null : s.target }
-        })
-        applyState(st)
+        if (get().folder === folder) {
+          set((s) => {
+            const rest = { ...s.buffers }
+            delete rest[entryPath(entryId)]
+            return { buffers: rest, target: s.target?.kind === 'entry' && s.target.id === entryId ? null : s.target }
+          })
+          applyState(st)
+        }
         toast.success('Moved to the project trash.')
       } catch (e) {
         toast.error(`Nothing was deleted: ${errorMessage(e)}`)
@@ -1629,7 +1670,7 @@ export const useNovel = create<NovelState>((set, get) => {
       const folder = get().folder
       if (!folder) return
       try {
-        applyState(await invoke('novel:restoreTrash', folder, id))
+        applyIfOpen(folder, await invoke('novel:restoreTrash', folder, id))
         toast.success('Restored.')
       } catch (e) {
         toast.error(`Could not restore: ${errorMessage(e)}`)
@@ -1693,7 +1734,7 @@ export const useNovel = create<NovelState>((set, get) => {
       // The run's identity: this project open, this file. Every await below re-checks it.
       const epoch0 = epoch
       const folder0 = s.folder
-      const stale = (): boolean => epoch !== epoch0 || get().folder !== folder0 || !get().buffers[path]
+      const stale = (): boolean => epoch !== epoch0 || get().folder !== folder0 || !get().buffers[path] || sceneGone(get().state, t.id)
       stopRequested = false
       // A new action on the scene ends the tracking of the last accepted change in it.
       void endTracker(path, 'action')
@@ -1930,8 +1971,7 @@ export const useNovel = create<NovelState>((set, get) => {
       const h = summaryHealth(s.state.outline, get().hashes, s.state.words)
       const queue = [...h.missing, ...h.stale]
       if (!queue.length) return void toast.message('Every written scene has a current summary.')
-      set({ summarizeQueue: queue.slice(1) })
-      await get().summarizeScene(queue[0])
+      await summarizeNext(queue)
     },
 
     planChapters: async (count, note) => {
@@ -1946,7 +1986,7 @@ export const useNovel = create<NovelState>((set, get) => {
 
     acceptProposal: async (edited) => {
       const p = edited ?? get().proposal
-      if (!p || p.status !== 'ready') return
+      if (!p || p.status !== 'ready' || accepting === p.id) return
       const ops: OutlineOp[] = []
       if (p.kind === 'summaryScene' && p.targetId && p.summary) {
         ops.push({ op: 'setScene', sceneId: p.targetId, field: 'summary', value: p.summary.summary.trim() })
@@ -1973,18 +2013,19 @@ export const useNovel = create<NovelState>((set, get) => {
         }
       }
       if (!ops.length) return void set({ proposal: null })
-      const ok = await get().patch(ops)
-      if (!ok) return
+      const epoch0 = epoch
+      accepting = p.id
+      const ok = await get().patch(ops).finally(() => {
+        accepting = null
+      })
+      if (!ok || epoch !== epoch0) return
       // Resolved: accepted as written, or edited (the edited text is recorded).
       const original = get().proposal
       if (edited && original && cardText(edited) !== cardText(original)) recordCardOutcome(original.recId, 'edited', cardText(edited))
       else recordCardOutcome((original ?? p).recId, 'accepted')
       set({ proposal: null })
       const queue = get().summarizeQueue
-      if (queue.length) {
-        set({ summarizeQueue: queue.slice(1) })
-        await get().summarizeScene(queue[0])
-      }
+      if (queue.length) await summarizeNext(queue)
     },
 
     rejectProposal: () => {
@@ -1997,7 +2038,7 @@ export const useNovel = create<NovelState>((set, get) => {
       if (!p) return
       abandonRun(get().folder, p.recId)
       set({ proposal: null })
-      if (p.kind === 'summaryScene' && p.targetId) await get().summarizeScene(p.targetId)
+      if (p.kind === 'summaryScene' && p.targetId) await summarizeNext([p.targetId, ...get().summarizeQueue])
       else if (p.kind === 'summaryChapter' && p.targetId) await get().summarizeChapter(p.targetId)
       else if (p.kind === 'chapters') await get().planChapters(p.again.count, p.again.note)
       else if (p.kind === 'scenes' && p.targetId) await get().planScenes(p.targetId, p.again.count, p.again.note)
@@ -2452,6 +2493,19 @@ export async function flushAll(): Promise<FlushResult> {
   const failed = Object.values(buffers)
     .filter((b) => b.dirty && !b.readOnly && safe.get(b.path) !== b.text)
     .map((b) => b.path)
+  // The timers are gone; when the project stays open, what is not on disk yet is still tried again.
+  for (const b of Object.values(buffers)) {
+    if (!b.dirty || b.readOnly || b.conflict) continue
+    clearTimer(retryTimers, b.path)
+    retryTimers.set(
+      b.path,
+      setTimeout(() => {
+        retryTimers.delete(b.path)
+        const cur = useNovel.getState().buffers[b.path]
+        if (cur?.dirty && !cur.conflict) void useNovel.getState().save(b.path)
+      }, RETRY_MS)
+    )
+  }
   return { ok: failed.length === 0, failed }
 }
 

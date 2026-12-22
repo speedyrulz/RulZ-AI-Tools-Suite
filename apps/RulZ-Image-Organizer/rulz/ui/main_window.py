@@ -507,6 +507,8 @@ class MainWindow(QMainWindow):
         self.root.setCurrentIndex(0)
         page = self.pages.currentWidget()
         if page.dirty:
+            if not self.scanner.running:  # the sidebar shows the scan's progress then
+                self._refresh_status()  # corrections made in the viewer can change the number of people
             page.refresh()
 
     def open_person(self, person_id: int):

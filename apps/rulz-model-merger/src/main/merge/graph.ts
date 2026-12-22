@@ -115,7 +115,8 @@ export function buildMergeModelSubgraph(recipe: MergeRecipe, idPrefix: string): 
 
 function buildSubgraph(
   recipe: MergeRecipe,
-  idPrefix: string
+  idPrefix: string,
+  loraExtra: Record<string, unknown> = {}
 ): { graph: MergeSubgraph; add: (c: string, i: Record<string, unknown>) => string } {
   const prompt: Record<string, unknown> = {}
   let next = 1
@@ -154,12 +155,13 @@ function buildSubgraph(
           clip: curC,
           lora_name: l.name,
           strength_model: strength,
-          strength_clip: r4(clamp(l.clipStrength, -10, 10))
+          strength_clip: r4(clamp(l.clipStrength, -10, 10)),
+          ...loraExtra
         })
         curM = [id, 0]
         curC = [id, 1]
       } else {
-        curM = [add('LoraLoaderModelOnly', { model: curM, lora_name: l.name, strength_model: strength }), 0]
+        curM = [add('LoraLoaderModelOnly', { model: curM, lora_name: l.name, strength_model: strength, ...loraExtra }), 0]
       }
     }
     return { model: curM, clip: curC }
@@ -173,7 +175,11 @@ function buildSubgraph(
     merged = [add('ModelMergeAdd', { model1: model(a), model2: [diff, 0] }), 0]
   } else if (recipe.mode === 'blocks') {
     const inputs: Record<string, unknown> = { model1: model(a), model2: model(b) }
-    for (const [k, v] of Object.entries(recipe.blocks)) inputs[k] = r4(clamp(v, 0, 1))
+    // The node gives its first block value to every weight that no input covers: a block at the share of A goes first.
+    const values = Object.entries(recipe.blocks).map(([k, v]) => [k, r4(clamp(v, 0, 1))] as const)
+    const first = values.find(([, v]) => v === ratio)
+    if (first) inputs[first[0]] = first[1]
+    for (const [k, v] of values) inputs[k] = v
     merged = [add(recipe.blockNode ?? 'ModelMergeBlocks', inputs), 0]
   } else {
     merged = [add('ModelMergeSimple', { model1: model(a), model2: model(b), ratio }), 0]
@@ -201,11 +207,12 @@ function buildSubgraph(
 /**
  * `jobId` goes into the save node as an extra input. ComfyUI's cache key covers every key of a node's inputs (and
  * ignores keys the node does not declare), but not extra_pnginfo: without it a repeat of the same recipe is served from
- * the cache, the save node does not run and no file is written.
+ * the cache, the save node does not run and no file is written. The LoRA loaders get it too: ComfyUI logs the weights it
+ * skips only while a loader runs, and the runner counts them from that log.
  */
 export function buildMergeGraph(recipe: MergeRecipe, opts: { jobId?: string } = {}): BuiltGraph {
   const unique: Record<string, unknown> = opts.jobId ? { rulz_job_id: opts.jobId } : {}
-  const { graph, add } = buildSubgraph(recipe, '')
+  const { graph, add } = buildSubgraph(recipe, '', unique)
   const name = sanitizeOutputName(recipe.outputName)
   if (recipe.kind !== 'checkpoint') {
     const subfolder = 'diffusion_models'

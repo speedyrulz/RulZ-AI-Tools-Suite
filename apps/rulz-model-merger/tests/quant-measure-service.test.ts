@@ -281,6 +281,38 @@ describe('checkMeasure', () => {
     expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['block:source'])
   })
 
+  it('blocks files whose folders hide each other, and needs no file for pixel_space', async () => {
+    const f = setup()
+    const wf = workflow() as Record<string, { class_type: string; inputs: Record<string, unknown> }>
+    wf['21'] = { class_type: 'LoraLoaderModelOnly', inputs: { model: ['1', 0], lora_name: 'a/x.safetensors', strength_model: 1 } }
+    wf['22'] = { class_type: 'LoraLoaderModelOnly', inputs: { model: ['21', 0], lora_name: 'b/y.safetensors', strength_model: 1 } }
+    wf['6'].inputs.model = ['22', 0]
+    wf['3'].inputs.vae_name = 'pixel_space'
+    f.files[WF_PATH] = JSON.stringify(wf)
+    for (const n of ['a/x', 'b/y']) {
+      mkdirSync(win32.dirname(modelFile(f, `loras/${n}.safetensors`)), { recursive: true })
+      writeFileSync(modelFile(f, `loras/${n}.safetensors`), '')
+    }
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
+    // One copy too many is fine: the engine searches folder a first.
+    writeFileSync(modelFile(f, 'loras/b/x.safetensors'), '')
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual([])
+    writeFileSync(modelFile(f, 'loras/a/y.safetensors'), '')
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['block:file-shadowed', 'block:file-shadowed'])
+    wf['3'].inputs.vae_name = 'taesd'
+    f.files[WF_PATH] = JSON.stringify(wf)
+    expect(codes(await f.svc.checkMeasure(mreq()))).toEqual(['info:vae-approx', 'block:file-shadowed', 'block:file-shadowed'])
+  })
+
+  it('blocks a source whose layer names ComfyUI converts', async () => {
+    const f = setup()
+    const layer = inspectData().layers[0]
+    f.inspectJson = JSON.stringify(inspectData({ layers: ['x_embedder', 'single_transformer_blocks.0.attn.to_q'].map((name) => ({ ...layer, name })) }))
+    const c = await f.svc.checkMeasure(mreq())
+    expect(codes(c)).toEqual(['block:source'])
+    expect(c.issues[0].message).toContain('diffusers')
+  })
+
   it('finds a text encoder in the older clip folder', async () => {
     const f = setup()
     rmSync(modelFile(f, 'text_encoders/enc.safetensors'))

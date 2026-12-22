@@ -34,6 +34,7 @@ const SETTLE_MS = 1500
 const SAMPLE_INTERVAL_MS = 500
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 const TOKENIZE_TIMEOUT_MS = 60 * 1000
+const STOP_POLL_MS = 200
 const WARMUP_TOKENS = 8
 
 export interface BenchInstances {
@@ -315,8 +316,15 @@ export class BenchmarkRunner {
     if (!this.current) return
     this.stopping = true
     this.ctrl?.abort()
-    await this.deps.instances.unloadAllLocal().catch(() => undefined)
-    await this.loopDone
+    let over = false
+    const done = this.loopDone.then(() => void (over = true))
+    // Repeated: a load still being prepared is not listed yet, and its server would otherwise be waited for until it is up.
+    while (!over) {
+      await this.deps.instances.unloadAllLocal().catch(() => undefined)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([done, new Promise<void>((r) => (timer = setTimeout(r, STOP_POLL_MS)))])
+      clearTimeout(timer)
+    }
   }
 
   private async emit(run: BenchmarkRun): Promise<void> {
@@ -439,7 +447,8 @@ export class BenchmarkRunner {
       this.checkStop()
 
       const { promptTokens, genTokens, repeats } = run.prompt
-      const perSlot = instance.contextLength !== null ? Math.floor(instance.contextLength / Math.max(1, cfg.parallel)) : null
+      // What /props reports is already one slot's share of the context.
+      const perSlot = instance.contextLength
       if (perSlot !== null && perSlot < promptTokens + genTokens + 16)
         throw new Error(
           `The context is too small: ${perSlot} tokens per slot, but the prompt needs ${promptTokens + genTokens + 16}. Raise the context or lower the prompt length.`

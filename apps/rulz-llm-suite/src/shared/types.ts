@@ -820,6 +820,10 @@ export interface MemoryEstimate {
   cpuOverrideBytes?: number
   /** The part of cpuOverrideBytes that is a per-layer embedding table no rule mentions: llama.cpp keeps it in RAM by itself. */
   cpuTableBytes?: number
+  /** Layers a set number of GPU layers leaves on the CPU, with their KV cache (0 when all are on the GPU). */
+  cpuLayerBytes?: number
+  /** A per-layer embedding table in a file of its own, which stays in system RAM. */
+  pleFileBytes?: number
   /** LoRA adapter weights included in the totals (0 when none). */
   adapterBytes: number
   /** Inkling models: the prompt scratch buffer (relative-position bias) that is part of the GPU numbers. */

@@ -28,15 +28,18 @@ function playNext(): void {
   }
   if (url) URL.revokeObjectURL(url)
   url = URL.createObjectURL(new Blob([new Uint8Array(next)], { type: 'audio/wav' }))
-  audio = new Audio(url)
+  const el = new Audio(url)
+  audio = el
   useVoice.setState({ preparing: false })
+  // Audio that cannot be played fires the error event and rejects play(): the part ends once.
   const done = (): void => {
+    if (audio !== el) return
     audio = null
     playNext()
   }
-  audio.onended = done
-  audio.onerror = done
-  void audio.play().catch(done)
+  el.onended = done
+  el.onerror = done
+  void el.play().catch(done)
 }
 
 function reset(): void {

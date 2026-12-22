@@ -196,7 +196,8 @@ the lines sung in it:
 
 1. Tick **Time lyric lines** on the Prepare card. Whisper transcribes each song with timestamps and the song's own
    lyrics are matched to it line by line (the lyrics are not changed). A song whose transcript matches fewer than half
-   of its lines gets no timings.
+   of its lines gets no timings. They are made again when the lyrics or the song change, and a run on vast.ai takes
+   them along.
 2. Turn on **Section crops** on the Train page. Each crop then starts at a section (`[Verse]`, `[Chorus]` and so on)
    with that section's lyrics. Songs without timings, and songs no longer than one crop, train as before.
 
@@ -573,7 +574,7 @@ channel**, **Send a test**, **Remove** and **Update channels**. A new channel st
 logged. Messages carry run names, steps and instance numbers, never folder paths.
 
 **When all work is done** (Monitor, only from a browser on this computer) puts this PC to sleep, hibernates it, shuts
-it down or runs your command once nothing is left: no run, race, encode or preparation here, no vast.ai run training
+it down or runs your command once nothing is left: no run, race, encode, preparation, Try it render or Compare export here, no vast.ai run training
 or waiting in the Fleet queue, no send or instance stop or destroy in progress, no download running or due, and Render
 on this PC idle. Anything it cannot read counts as not done. Arm it while work runs; when all is done it checks that it
 stays done for 90 seconds, then counts down 60 seconds with **Cancel**. New work pauses it (it stays armed); a sleep of
@@ -611,6 +612,18 @@ files are the same runs as full fine-tunes.
 
 ## Recent versions
 
+- **0.24.0:** Fixes from an audit of the whole app (about 120 bugs). Among them:
+  - **Training:** Try it works for Stable Audio 3 again, and shows the lyrics for YuE2 and HeartMuLa. Samples render
+    during a Stable Audio 3 full fine-tune. **Keep this one** never uses the weight average of an earlier run in the
+    same folder. A resumed run also leaves out songs held out since. An interrupted race started again trains the cut
+    run again. Mono songs are encoded at full level (only those are encoded again).
+  - **Preparing:** one song that cannot be read or written no longer ends the whole job, lrclib lyrics work for
+    languages in other scripts, and timings are made again when the song itself changes.
+  - **vast.ai:** Retry takes back a stop that was still waiting and starts a failed install again, runs and races are no
+    longer marked lost while they train, the settings and name you choose in the Fleet tab are the ones that run, and
+    section crops work on rented GPUs. An instance cannot be removed from the fleet while a run goes there.
+  - **When all work is done** also waits for Try it renders and Compare exports.
+  - **Publish to Hugging Face** accepts LoRAs whose rights were set on the Dataset page.
 - **0.23.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about
   this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the
   port that is not a web server no longer stops the tray icon with an error.

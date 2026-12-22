@@ -277,8 +277,9 @@ export function chapterGuideText(
     if (isBlankChapter(c, words) && c.id !== opts.mark?.chapterId) return
     let block = chapterLine(c, i + 1, opts.mark?.chapterId === c.id ? opts.mark.text : undefined)
     if (opts.beats) {
-      const scenes = c.scenes.filter((s) => s.beats.trim() || s.summary.trim())
-      if (scenes.length) block += '\n' + scenes.map((s, j) => `  Scene ${j + 1}: ${s.title.trim()}: ${(s.summary.trim() || s.beats.trim()).replace(/\s*\n\s*/g, ' ')}`).join('\n')
+      // Numbered by place in the chapter, as resolveCheckTarget counts them; the empty ones are left out after that.
+      const scenes = c.scenes.map((s, j) => ({ s, n: j + 1 })).filter(({ s }) => s.beats.trim() || s.summary.trim())
+      if (scenes.length) block += '\n' + scenes.map(({ s, n }) => `  Scene ${n}: ${s.title.trim()}: ${(s.summary.trim() || s.beats.trim()).replace(/\s*\n\s*/g, ' ')}`).join('\n')
     }
     lines.push(block)
   })

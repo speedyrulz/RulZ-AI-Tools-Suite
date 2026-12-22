@@ -45,7 +45,8 @@ from torch import nn
 
 from ...core.stage import CacheField, Stage
 from ...core.window import Window
-from ..acestep15.stage import custom_caption, fingerprint, load_audio_stereo, resolve_device, torch_dtype, weight_files
+from ..acestep15.stage import (AUDIO_RULE, custom_caption, fingerprint, load_audio_stereo, mono_entry_current,
+                               resolve_device, torch_dtype, weight_files)
 from .vendor.models.conditioners import Conditioner
 
 log = logging.getLogger("rulzmusic")
@@ -346,6 +347,11 @@ class StableAudio3Stage(Stage):
             CacheField("prompt_mask", False, fp["text"]),
         ]
 
+    def entry_current(self, entry: dict, item: dict) -> bool:
+        """Whether build_cache would still give this cached entry (with a loudness target a mono file's level was
+        set anyway)."""
+        return self.settings.loudness_lufs is not None or mono_entry_current(entry, item)
+
     def text_prompt(self, item: dict) -> str:
         return prompt_text(item)
 
@@ -387,6 +393,7 @@ class StableAudio3Stage(Stage):
             "song_length": int(latents.shape[0]),
             "song_samples": samples,
             "seconds_total": int(math.ceil(samples / SAMPLE_RATE)),
+            "audio_rule": AUDIO_RULE,
         }
 
     def get_codec(self):
@@ -559,6 +566,13 @@ class StableAudio3Stage(Stage):
         return {"prompt": conditioners["prompt"](list(zip(prompt_hidden, prompt_mask)), device),
                 "seconds_total": conditioners["seconds_total"]([float(x) for x in seconds], device)}
 
+    def _finetune_amp(self, device: torch.device):
+        """A fine-tune leaves the frozen layers (the two Conv1d among them) in the model dtype, while the layers of the
+        active window have float32 weights: run the DiT in the model dtype so a float32 input meets bf16."""
+        dt = torch_dtype(self.trained_settings.model_dtype) if self.trained_settings is not None else torch.float32
+        return (torch.autocast(device_type=device.type, dtype=dt)
+                if getattr(self, "_finetune_mode", False) and dt != torch.float32 else contextlib.nullcontext())
+
     def predict(self, nets: dict[str, nn.Module], batch: dict[str, Any], x_t: torch.Tensor,
                 t: torch.Tensor) -> torch.Tensor:
         """The official DiT call of training_step (rectified flow): x_t [B, T, 256] in, the predicted velocity
@@ -577,12 +591,7 @@ class StableAudio3Stage(Stage):
             keep = ~drop.to(device).bool().view(-1, 1, 1)
             inputs["cross_attn_cond"] = torch.where(keep, inputs["cross_attn_cond"],
                                                     torch.zeros_like(inputs["cross_attn_cond"]))
-        # A fine-tune leaves the frozen layers (the two Conv1d among them) in the model dtype, while a LoRA's
-        # parametrizations hand them float32 weights: run the forward in that dtype so a float32 input meets bf16.
-        dt = torch_dtype(self.trained_settings.model_dtype) if self.trained_settings is not None else torch.float32
-        amp = (torch.autocast(device_type=device.type, dtype=dt)
-               if getattr(self, "_finetune_mode", False) and dt != torch.float32 else contextlib.nullcontext())
-        with amp:
+        with self._finetune_amp(device):
             out = model.model(x_t.transpose(1, 2), t, **inputs, cfg_dropout_prob=0.0, padding_mask=None)
         return out.float().transpose(1, 2)
 
@@ -681,13 +690,14 @@ class StableAudio3Stage(Stage):
         tensors["inpaint_mask"] = [torch.zeros(1, 1, length, device=device)]
         tensors["inpaint_masked_input"] = [torch.zeros(1, model.io_channels, length, device=device)]
         inputs = {k: v.type(dtype) if v is not None else v for k, v in model.get_conditioning_inputs(tensors).items()}
-        latents = sample_diffusion(
-            model=model.model, noise=noise.type(dtype), cond_inputs=inputs, diffusion_objective="rectified_flow",
-            steps=int(steps), cfg_scale=float(guidance), conditioning=conditioning, sample_rate=SAMPLE_RATE,
-            pretransform=SimpleNamespace(downsampling_ratio=DOWNSAMPLING), mask_padding_attention=True,
-            use_effective_length_for_schedule=True, headroom_seconds=DURATION_PADDING_SECONDS,
-            dist_shift=model.sampling_dist_shift, batch_cfg=True, rescale_cfg=True, apg_scale=1.0,
-            disable_tqdm=True, decode=False)
+        with self._finetune_amp(device):
+            latents = sample_diffusion(
+                model=model.model, noise=noise.type(dtype), cond_inputs=inputs, diffusion_objective="rectified_flow",
+                steps=int(steps), cfg_scale=float(guidance), conditioning=conditioning, sample_rate=SAMPLE_RATE,
+                pretransform=SimpleNamespace(downsampling_ratio=DOWNSAMPLING), mask_padding_attention=True,
+                use_effective_length_for_schedule=True, headroom_seconds=DURATION_PADDING_SECONDS,
+                dist_shift=model.sampling_dist_shift, batch_cfg=True, rescale_cfg=True, apg_scale=1.0,
+                disable_tqdm=True, decode=False)
         wave = self.get_codec().decode(latents.float().transpose(1, 2))[0]
         return wave[:, : int(float(seconds) * SAMPLE_RATE)]
 
@@ -723,9 +733,9 @@ class StableAudio3Stage(Stage):
                                              guidance, device)
                     base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
                     name, n = base, 2
-                    while name in used:
+                    while name.lower() in used:  # two prompts never share a file, also on Windows
                         name, n = f"{base}_{n}", n + 1
-                    used.add(name)
+                    used.add(name.lower())
                     path = folder / f"{name}.wav"
                     sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
                     yield {"step": int(step), "name": name, "path": str(path),

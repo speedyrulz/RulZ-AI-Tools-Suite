@@ -133,7 +133,7 @@ would train badly, on the CPU, without changing anything:
 
 | Severity | What it finds |
 | --- | --- |
-| Problem | A file that does not decode, a song under 5 s, a song that is silent all through, a JSON sidecar that does not parse |
+| Problem | A file that does not decode or holds samples that are not numbers, a song under 5 s, a song that is silent all through, a JSON sidecar that does not parse |
 | Check | Clipping (over 0.1% of samples at full scale, in runs), silence of 3 s or more at the start or end or 5 s in the middle, a very quiet file (peak below -20 dBFS), a sample rate below 32 kHz, no caption, half or more of the songs sharing one caption, the same lyrics in several songs |
 | Note | Mono or fake stereo, a song longer than ACE-Step 1.5 encodes (240 s: the rest is not used), no lyrics (trains as an instrumental) |
 
@@ -166,7 +166,8 @@ says what the last check found, or that the folder was never checked.
 - **Train on:** **Full songs**, or **Instrumental stems** for an instrumental LoRA (run Prepare with Stems first; the
   lyrics are then `[Instrumental]`). A caption that describes vocals is worth editing for an instrumental LoRA.
 - **Loudness target (LUFS):** empty (off) leaves the songs as they are. A value such as -14 brings each song to that
-  loudness before it is encoded, so loud and quiet recordings weigh the same; the files are not changed.
+  loudness before it is encoded, so loud and quiet recordings weigh the same; the files are not changed. ACE-Step 1.5
+  and Stable Audio 3 only.
 - **Bad steps are left out:** a step whose loss or gradients are not finite (NaN or infinite) changes nothing; the
   log says so and `status.json` counts it (`skipped_steps`). After 25 such steps in a row the run
   stops, saves a checkpoint of the weights from before it went wrong, and says to try a lower learning rate.
@@ -183,7 +184,8 @@ the lines sung in it:
 
 1. Tick **Time lyric lines** on the Prepare card (or `python -m rulzmusic.prepare <folder> --timing`). Whisper
    large-v3 transcribes each song with timestamps and the song's own lyrics are matched to it line by line; the
-   lyrics are not changed. The timings are kept in `.rulz_prep` and made again only when the lyrics change. A song
+   lyrics are not changed. The timings are kept in `.rulz_prep` and made again only when the lyrics or the song change; a
+   run on vast.ai takes them along. A song
    whose transcript matches fewer than half of its lines gets no timings. With **Lyrics from the vocal stem** ticked
    and stems made, Whisper reads the vocal stem.
 2. Turn on **Section crops** on the Train page. When the cache is encoded, each song gets one condition per section
@@ -419,7 +421,8 @@ The app can train on a GPU rented from [vast.ai](https://vast.ai) instead of thi
 settings and the results; the instance only trains. Everything goes over ssh, so you need a vast.ai account with
 credit, its API key stored on this PC with `vastai set api-key <key>` (the Rent GPUs page shows how) and an ssh key on
 that account (the app offers to add this PC's key). Set
-`RULZMUSIC_VAST_KEY` to the private key's path if ssh's own choice is not the right one.
+`RULZMUSIC_VAST_KEY` to the private key's path if ssh's own choice is not the right one; that key's public half must
+then be the one on the account.
 
 - **Rent GPUs** lists offers with their hourly price, rents one from a confirmed click, and starts, stops or destroys
   this app's own instances. Before renting it reads the price again and refuses if it went up by more than 0.5%.
@@ -490,7 +493,8 @@ across them:
 - **Fleet queue:** **Add a run** takes the Train page's settings, a past run's or a settings file, plans it like a
   send (instance paths, rights and held-out songs pinned, the Stable Audio 3 licence) and queues it; the next waiting
   run goes to the first idle instance. A race can go whole to one instance or be split over the instances. Waiting
-  runs can be moved, removed (asks first), paused or cleared.
+  runs can be moved, removed (asks first), paused or cleared. A past run whose dataset folder is not found on this PC
+  asks for it.
 - **Past runs:** every run any instance ran, with its cost, state and last scores: **Download files** per kind,
   **Open folder**, **Run report**, **Compare**, **Forget this run** (the files stay) and **Remove and delete files**
   (asks first, names the folder; it goes to the Recycle Bin, only from the output folder, never on a network drive,
@@ -567,7 +571,7 @@ runs. A note has no error text and no path, and needs the launcher but no channe
 
 **When all work is done** (Monitor page, only from a browser on this computer) puts this PC to sleep, hibernates it,
 shuts it down or runs a command of yours once nothing is left to do: no run, race, encode or preparation on this PC, no
-vast.ai run training or starting, no run waiting in the Fleet queue, no send or instance stop or destroy in progress,
+vast.ai run training or starting, no Try it render or Compare export, no run waiting in the Fleet queue, no send or instance stop or destroy in progress,
 no download running or still due, and Render on this PC not rendering. Anything it cannot read counts as not done.
 
 - **Arm** it while work runs. Armed with nothing running, it waits for the next work to finish; it never acts on a

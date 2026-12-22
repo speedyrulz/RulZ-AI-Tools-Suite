@@ -139,6 +139,10 @@ button { font: inherit; color: inherit; }
 .fm-tile:hover { background: var(--hover); }
 .fm-tile.is-selected { background: var(--accent-soft); border-color: var(--accent); }
 .fm-scroll:focus-visible .fm-tile.is-focus { outline: var(--rz-ring) solid var(--accent); outline-offset: -2px; }
+/* where dragged files would go */
+.fm-row.is-drop, .fm-tile.is-drop, .fm-nav.is-drop { background: var(--accent-soft); outline: var(--rz-ring) solid var(--accent); outline-offset: -2px; }
+.fm-listarea.is-drop::after { content: ''; position: absolute; inset: 0; z-index: 7; pointer-events: none; border: 2px solid var(--accent); }
+
 /* a picture keeps its own shape, with no bars around it, and stands on its name */
 .fm-tile__pic { flex: none; display: grid; place-items: center; }
 .fm-tile__pic.has-image { place-items: end center; }

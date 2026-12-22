@@ -35,6 +35,7 @@ then a person with the whole word, then the AI again for the name).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
@@ -59,18 +60,38 @@ def _norm(name: str) -> str:
     return " ".join(name.lower().split())
 
 
-def split_groups(text: str) -> list[str]:
-    return [g.strip() for g in re.split(r",|&|\+|;|\band\b", text, flags=re.IGNORECASE) if g.strip()]
+_SEPARATORS = re.compile(r"[,;&+]|\band\b", re.IGNORECASE)
+# Quoted text that stands on its own, between spaces or separators: the inch marks in 6" ruler and 8" board don't.
+_LITERAL_RE = re.compile(r"(?<![^\s,;&+])(?:\"[^\"]*\"|\u201c[^\u201d]*\u201d)(?![^\s,;&+])")
 
 
-def _groups(text: str, whole) -> list[str]:
-    """split_groups(), except that a comma-separated part that is someone's whole name or a saved AI search
-    ("salt and pepper") stays in one piece."""
+def _split(text: str, sep: re.Pattern, names=()) -> list[str]:
+    """The parts of the text between the separators, except those inside quotes and inside one of ``names``."""
+    keep = [m.span() for m in _LITERAL_RE.finditer(text)]
+    for name in sorted(names, key=len, reverse=True):
+        for a, b in _name_spans(text, [name]):
+            before, after = text[:a].rstrip(), text[b:].lstrip()
+            if (not any(a < kb and b > ka for ka, kb in keep)  # only a group of its own is the name
+                    and (not before or re.search(r"(?:[,;&+]|\band)$", before, re.IGNORECASE))
+                    and (not after or _SEPARATORS.match(after))):
+                keep.append((a, b))
+    out, last = [], 0
+    for m in sep.finditer(text):
+        if not any(a <= m.start() < b for a, b in keep):
+            out.append(text[last:m.start()])
+            last = m.end()
+    out.append(text[last:])
+    return [p.strip() for p in out if p.strip()]
+
+
+def _groups(text: str, whole, names=()) -> list[str]:
+    """The groups of a search: split at commas, semicolons, "and", "&" and "+", but not inside quotes. A
+    comma-separated part that is someone's whole name or a saved AI search ("salt and pepper") stays in one piece,
+    and so does someone's whole name with a comma in it ("Smith, Jane")."""
+    names = [n for n in names if "," in n or ";" in n]
     out: list[str] = []
-    for part in re.split(r"[,;]", text):
-        part = part.strip()
-        if part:
-            out += [part] if whole(part) else split_groups(part)
+    for part in _split(text, re.compile(r"[,;]"), names):
+        out += [part] if whole(part) else _split(part, _SEPARATORS, names)
     return out
 
 
@@ -158,12 +179,12 @@ def _take_dates(group: str, names, keep=()) -> tuple[str, list[DateTerm]]:
         cuts.append(m.span())
     if not cuts:
         return group, []
-    out, last = [], 0
-    for a, b in cuts:
-        out.append(group[last:a])
-        last = b
-    out.append(group[last:])
-    return " ".join(" ".join(out).split()), terms
+    # Someone can be called "?": punctuation that is a whole name isn't left over from the date.
+    protected += [m.span() for m in re.finditer(r"\S+", group) if _punct(m[0]) and _norm(m[0]) in names]
+    left, linked = _without(group, cuts, protected)
+    if linked and _norm(left) not in names and not any(attributes.parse_group(left)[:2]):
+        left = ""  # "photos from 2019" is every photo of that year, not an AI tag with "photos" in it
+    return left, terms
 
 
 def _take_videos(group: str, names) -> tuple[str, bool]:
@@ -233,7 +254,8 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
     finder = places.for_search(db, places_limit)  # None: no photo has a position, or the place list is missing
     groups = _groups(text, lambda g: _quoted(g) is not None or _norm(g) in by_name
                      or db.ai_search_id(g) is not None or bool(db.ai_tag_matches(g))
-                     or (finder is not None and _SPLITTERS.search(g) is not None and finder.exact(g) is not None))
+                     or (finder is not None and _SPLITTERS.search(g) is not None and finder.exact(g) is not None),
+                     by_name)
 
     def whole_words(name: str) -> list[int]:
         """People with these whole words in their name ("dad" finds "Dad Smith"; "car" doesn't find "Carl")."""
@@ -386,6 +408,15 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
                 photo_sets.append(_with_faces(db, db.favorite_ids(), extra))
                 kinds.add("favourites")
                 return None
+        # (An AI search or tag with the name in it comes first, as for any whole group.)
+        full_names = [n for n in by_name if " " in n] if _ai_photos(db, g) is None else []
+        for full in sorted(full_names, key=len, reverse=True):
+            for a, b in _name_spans(g, [full]):  # "Mad Max smiling": the "mad" is his name, not an expression
+                rest, conds, _ = attributes.parse_group(g[:a] + " " + g[b:])
+                if not rest:
+                    queries.append((by_name[full], conds + [c for c in extra if c not in conds]))
+                    name_note(g)
+                    return None
         name, conds, _ = attributes.parse_group(g)
         conds = conds + [c for c in extra if c not in conds]
         if not name and conds:  # only expressions, directions or poses: the face models answer those
@@ -481,7 +512,7 @@ def _search(db: Database, text: str, extra_conditions: list[str] | None = None,
     return SearchResult(result, hint=hint, note=" ".join(notes) or None)
 
 
-_LINKS = {"in", "at", "from"}  # words that join a place to the rest ("Mom in Paris"): dropped with it
+_LINKS = {"in", "at", "from"}  # words that join a place or a date to the rest ("Mom in Paris"): dropped with it
 _SPLITTERS = re.compile(r"&|\+|\band\b", re.IGNORECASE)
 
 
@@ -500,16 +531,42 @@ def _name_spans(text: str, full_names) -> list[tuple[int, int]]:
     return out
 
 
+def _punct(text: str) -> bool:
+    """Only punctuation. A symbol or an emoji isn't: it can be someone's name."""
+    return all(unicodedata.category(c).startswith("P") for c in text)
+
+
+def _without(text: str, cuts, protected=()) -> tuple[str, bool]:
+    """The text without the ``cuts``, and whether a cut took an "in" or "from" that joined it to the rest. The
+    punctuation around a cut goes with it (the bracket of "Frankfurt (Oder)", the dot of "Dec. 2019"): left behind,
+    it would be looked up as a name. Nothing is taken from the ``protected`` spans."""
+    def free(a: int, b: int) -> bool:
+        return not any(a < pb and b > pa for pa, pb in protected)
+
+    out, last, linked = [], 0, False
+    for a, b in cuts:
+        while a > 0 and _punct(text[a - 1]) and free(a - 1, a):
+            a -= 1
+        link = False
+        while (m := re.search(r"(\S+)\s*$", text[:a])) and free(*m.span(1)):
+            if not _punct(m[1]):
+                if link or m[1].strip("([{").lower() not in _LINKS:
+                    break
+                link = linked = True
+            a = m.start()
+        while b < len(text) and _punct(text[b]) and free(b, b + 1):
+            b += 1
+        while (m := re.match(r"\s*(\S+)", text[b:])) and _punct(m[1]) and free(b + m.start(1), b + m.end(1)):
+            b += m.end()
+        out.append(text[last:a])
+        last = max(last, b)
+    out.append(text[last:])
+    return " ".join(" ".join(out).split()), linked
+
+
 def _cut(text: str, spans) -> str:
     """The text without the places, and without the "in" or "from" that joined each of them to the rest."""
-    parts, last = [], 0
-    for sp in spans:
-        piece = text[last:sp.start].split()
-        if piece and piece[-1].lower() in _LINKS:
-            piece.pop()
-        parts += piece
-        last = sp.end
-    parts += text[last:].split()
+    parts = _without(text, [(sp.start, sp.end) for sp in spans])[0].split()
     while parts and parts[0].lower() in _LINKS:
         parts.pop(0)
     while parts and parts[-1].lower() in _LINKS:
@@ -522,7 +579,7 @@ def place_term(name: str) -> str:
     name = name.strip()
     if '"' in name:
         return f"place:\u201c{name}\u201d"
-    return f'place:"{name}"' if any(c in name for c in " ,;&+") else f"place:{name}"
+    return f'place:"{name}"' if any(c in name for c in " ,;&+\u201c\u201d") else f"place:{name}"
 
 
 def plain_place_name(name: str) -> bool:
@@ -558,6 +615,9 @@ def _quoted(group: str) -> str | None:
     """The text inside quotes ("red sweater"), or None when the group isn't quoted."""
     g = group.strip()
     if len(g) >= 2 and g[0] in _QUOTES and g[-1] in _QUOTES:
+        own = [m.span() for m in _LITERAL_RE.finditer(g)]
+        if len(own) > 1 and own[0][0] == 0 and own[-1][1] == len(g):
+            return None  # "red sweater" and "blue hat": two quoted texts, not one
         return g[1:-1].strip()
     return None
 

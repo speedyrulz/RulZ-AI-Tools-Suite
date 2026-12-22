@@ -77,6 +77,7 @@ class ThumbLoader(QObject):
         self.cache: OrderedDict[str, QPixmap] = OrderedDict()
         self.failed: set[str] = set()
         self.pending: set[str] = set()
+        self._outdated: set[str] = set()                 # invalidated while being read: that result is old
         # Queue shared with the pool threads (guarded by _lock): newest request first.
         self._lock = threading.Lock()
         self._seq = 0
@@ -125,11 +126,18 @@ class ThumbLoader(QObject):
         if pm is not None:
             self.cache_bytes -= _cost(pm)
         self.failed.discard(path)
+        if path in self.pending:
+            with self._lock:
+                if path not in self._stamp:  # not in the queue any more: being read, or its result is on the way
+                    self._outdated.add(path)
 
     def _on_done(self, key: str, img: QImage, dropped: bool):
         self.pending.discard(key)
-        if dropped:
-            pass  # scrolled away before its turn; the repaint below asks again if it's back on screen
+        outdated = key in self._outdated
+        self._outdated.discard(key)
+        if dropped or outdated:
+            pass  # scrolled away before its turn, or the file was rewritten since: the repaint below asks again if
+            # it's (back) on screen
         elif img.isNull():
             self.failed.add(key)
         else:

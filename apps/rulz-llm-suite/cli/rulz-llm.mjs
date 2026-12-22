@@ -188,10 +188,17 @@ function output(value, json, text) {
 }
 
 async function waitForReload(c, path, previous, mode, signal) {
+  // "not-loaded" is normal for a moment between the old instance and the new one. For good, the new one failed: a few
+  // seconds after it was seen loading, or a minute when it was not (the old one may still be closing).
+  let loading = false
+  let gone = 0
   while (true) {
     await pause(signal)
     const state = await jsonRequest(c, `${path}/modes`, undefined, undefined, signal)
     if (state.state === 'ready' && state.instance && state.instance !== previous && (!mode || state.modes?.[mode]?.matches === true)) return
+    if (state.state === 'loading' && state.instance !== previous) loading = true
+    gone = state.state === 'not-loaded' ? gone + 1 : 0
+    if (gone >= (loading ? 12 : 240)) throw new CliError('The model could not be loaded with these settings. RulZ LLM Suite shows why.', 3)
   }
 }
 

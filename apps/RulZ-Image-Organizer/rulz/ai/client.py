@@ -254,7 +254,7 @@ _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _THINK_OPEN = re.compile(r"<think>", re.I)
 _THINK_CLOSE = re.compile(r"</think>", re.I)
 _FENCE = re.compile(r"^```[a-z]*\s*|\s*```$", re.I)
-_LABEL = re.compile(r"^\s*(?:tags?|keywords?)\s*:\s*", re.I)
+_LABEL = re.compile(r"^\s*[*_#]*\s*(?:tags?|keywords?)\s*[*_]*\s*:\s*[*_]*\s*", re.I)  # also "**Tags:**"
 _BULLET = re.compile(r"^\s*(?:[-*•·]+|\d+[.)])\s*")
 _WORD = re.compile(r"[a-z]+")
 YES_WORDS = {"yes", "true"}
@@ -297,9 +297,11 @@ def parse_tags(text: str, max_tags: int, cut_off: bool = False) -> list[str]:
     """The model's reply as a clean tag list: lowercase, no duplicates, no sentences, at most max_tags.
     `cut_off`: the reply hit the token limit, so its last tag may be half a word and is dropped."""
     if cut_off:
-        parts = re.split(r"[,;\n]", text.rstrip())
-        text = ",".join(parts[:-1]) if len(parts) > 1 else parts[0]
+        text = re.sub(r"[,;\n][^,;\n]*\Z", "", text.rstrip())
     text = _FENCE.sub("", strip_thinking(text))
+    first, _, rest = text.partition("\n")
+    if first.rstrip(" \t\r*_").endswith(":") and (rest.strip() or cut_off):  # "Here are the tags:" is not a tag
+        text = _FENCE.sub("", rest.strip())
     text = _LABEL.sub("", text)
     tags: list[str] = []
     seen = set()
@@ -354,4 +356,6 @@ def vision_test(ep: dict, api_key: str, *, timeout: float, disable_thinking: boo
                     max_tokens=32, temperature=0.0, disable_thinking=disable_thinking, timeout=timeout)
     reply = strip_thinking(reply)
     took = time.monotonic() - start
-    return "red" in reply.lower(), f"{reply[:60]!r} in {took:.1f} s"
+    # The word itself: "I can't view the image you shared" has the letters too.
+    sees = re.search(r"(?<![a-z])red(?:dish)?(?![a-z])", reply, re.I) is not None
+    return sees, f"{reply[:60]!r} in {took:.1f} s"

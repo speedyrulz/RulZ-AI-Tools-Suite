@@ -168,7 +168,7 @@ class StatusWriter:
         self.data["updated"] = now
         self.data["peak_vram_gb"] = self._vram()
         self.data["losses"] = self._losses_out()
-        payload = json.dumps(self.data, ensure_ascii=False).encode("utf-8")
+        payload = json.dumps(self.data).encode("utf-8")  # ASCII: a file name may not be valid UTF-8
         tmp = self.path.with_name(f"{STATUS_NAME}.{os.getpid()}.tmp")
         try:
             tmp.write_bytes(payload)

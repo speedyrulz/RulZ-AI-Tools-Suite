@@ -37,6 +37,8 @@ export class HistoryStore {
   private entries: StoredEntry[] = []
   private loaded: Promise<void> | null = null
   private queue: Promise<unknown> = Promise.resolve()
+  /** Removed this session (kind and id): a later event of such a job (Move into models) must not bring it back. */
+  private readonly removed = new Set<string>()
 
   constructor(private readonly d: HistoryStoreDeps) {}
 
@@ -120,8 +122,9 @@ export class HistoryStore {
     return this.enqueue(async () => {
       await this.load()
       this.assertWritable()
+      if (this.removed.has(`${copy.kind}:${copy.job.id}`)) return false
       const prev = this.entries
-      const at =prev.findIndex((e) => e.kind === copy.kind && e.job.id === copy.job.id)
+      const at = prev.findIndex((e) => e.kind === copy.kind && e.job.id === copy.job.id)
       let next: StoredEntry[]
       if (at >= 0) {
         // An update of a known job (e.g. Move into models): same place, and nothing to write when nothing changed.
@@ -167,6 +170,7 @@ export class HistoryStore {
         this.entries = prev
         throw e
       }
+      this.removed.add(`${kind}:${id}`)
     })
   }
 }
