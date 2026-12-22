@@ -1,6 +1,7 @@
 // Checks a built graph against one server's object info and model lists. Literal values only: links are not
 // followed or type-checked (ComfyUI does that); a link input only has to name an input the node has.
 import type { ApiGraph, RecipeCheck } from '@shared/types'
+import { slashed } from '../comfy/modelNames'
 import { getInputSpecs, hasDynamicInputs, isDynamicType, isLink, type InputSpec } from './objectInfo'
 
 /** Loader input name -> the models folder its combo lists. */
@@ -87,7 +88,7 @@ export function checkGraph(
           continue
         }
         const list = modelLists[folder]
-        const known = list ? list.includes(value) : spec.options?.includes(value) === true
+        const known = (list ?? spec.options ?? []).some((o) => typeof o === 'string' && slashed(o) === slashed(value))
         const key = `${folder}\n${value}`
         if (!known && !seenModels.has(key)) {
           seenModels.add(key)
