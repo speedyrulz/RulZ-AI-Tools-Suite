@@ -120,6 +120,7 @@ Tensors that a [Tensor overrides](#advanced) rule keeps in a CPU buffer (`CPU`, 
 - The first rule whose pattern is found in a tensor's name decides where it goes, so a rule that sends a tensor to a GPU buffer before a CPU rule keeps it on the GPU.
 - Experts that [MoE expert offload](#moe-expert-offload) already moved to the CPU are not counted twice.
 - Tensor sizes are read from every shard of a split model, so a table shipped as its own shard (such as the 10+ GiB per-layer token embedding table of some Qwen4 GGUFs) counts too. Models already in the library are read again once to record them.
+- llama.cpp keeps a per-layer embedding table (`per_layer_token_embd.weight`, in Qwen4 and Gemma 3n/4) in system RAM by itself. Since 0.95.1 it is counted there without a rule, unless a rule sends it to a GPU buffer.
 
 The **Weights** tile shows how much the rules keep in RAM (with the experts, if MoE offload is on), and the Tensor overrides box shows it under its label. The RAM check, and the fits / likely out of memory verdict, include these tensors.
 

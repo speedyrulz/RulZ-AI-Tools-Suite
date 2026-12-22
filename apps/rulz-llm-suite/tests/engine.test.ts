@@ -131,10 +131,13 @@ describe('KV cache and vision projector arguments', () => {
     const m: ModelEntry = { ...model, mmproj: undefined, sizeBytes: 18e9, info: { ...model.info!, expertCount: 8, expertBytesByLayer: [0, 2e9, 2e9, 2e9], tensorSizes: sizes } }
     const cfg = { ...DEFAULT_LOAD_CONFIG, contextLength: 8192 }
     const free = { vramBytes: 30e9, ramBytes: 60e9 }
-    const base = estimateMemory(m, cfg, free)
+    // On a GPU only when a rule puts it there: llama.cpp keeps this table in RAM by itself.
+    const base = estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CUDA0' }, free)
     expect(base.cpuOverrideBytes).toBe(0)
     const ple = estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CPU' }, free)
     expect(ple.cpuOverrideBytes).toBe(10e9)
+    expect(ple.cpuTableBytes).toBeUndefined()
+    expect(estimateMemory(m, cfg, free)).toEqual({ ...ple, cpuTableBytes: 10e9 })
     // With its 3% of overhead: a table in RAM needs no room on a GPU.
     expect(base.gpuBytes - ple.gpuBytes).toBeCloseTo(10.3e9)
     expect(base.totalBytes - ple.totalBytes).toBeCloseTo(0.3e9)
@@ -143,11 +146,11 @@ describe('KV cache and vision projector arguments', () => {
     // The first matching rule decides, as in llama.cpp.
     expect(estimateMemory(m, { ...cfg, overrideTensors: 'per_layer=CUDA0\ntoken_embd=CPU' }, free).cpuOverrideBytes).toBe(1e9)
     // Layer patterns match per layer; experts --cpu-moe already moved are not counted twice.
-    expect(estimateMemory(m, { ...cfg, overrideTensors: 'blk\\.(2|3)\\.ffn_.*_exps=CPU' }, free).cpuOverrideBytes).toBe(4e9)
+    expect(estimateMemory(m, { ...cfg, overrideTensors: 'blk\\.(2|3)\\.ffn_.*_exps=CPU' }, free).cpuOverrideBytes).toBe(14e9)
     const both = estimateMemory(m, { ...cfg, cpuMoe: 'all', overrideTensors: 'exps=CPU,per_layer_token_embd=CPU' }, free)
     expect(both.cpuExpertBytes).toBe(6e9)
     expect(both.cpuOverrideBytes).toBe(10e9)
-    expect(estimateMemory(m, { ...cfg, cpuMoe: 2, overrideTensors: 'exps=CPU' }, free).cpuOverrideBytes).toBe(4e9)
+    expect(estimateMemory(m, { ...cfg, cpuMoe: 2, overrideTensors: 'exps=CPU' }, free).cpuOverrideBytes).toBe(14e9)
     // What the rules keep in RAM has to fit there.
     expect(estimateMemory(m, { ...cfg, overrideTensors: 'per_layer_token_embd=CPU' }, { vramBytes: 30e9, ramBytes: 8e9 }).verdict).toBe('tight')
   })
