@@ -36,11 +36,12 @@ export function formatTokens(n: number): string {
 
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—'
-  if (ms < 1000) return `${Math.round(ms)} ms`
+  // Each limit is on the rounded value, so nothing reads "1000 ms", "60.0 s" or "1m 60s".
+  if (Math.round(ms) < 1000) return `${Math.round(ms)} ms`
   const s = ms / 1000
-  if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)} s`
-  const m = Math.floor(s / 60)
-  return `${m}m ${Math.round(s % 60)}s`
+  if (s < 59.95) return `${s.toFixed(s < 9.995 ? 2 : 1)} s`
+  const t = Math.round(s)
+  return `${Math.floor(t / 60)}m ${t % 60}s`
 }
 
 export function relativeTime(ts: number): string {

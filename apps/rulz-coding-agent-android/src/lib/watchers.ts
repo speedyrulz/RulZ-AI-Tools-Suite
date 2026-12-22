@@ -70,7 +70,7 @@ export class Watcher {
 
   constructor(
     readonly computer: Computer,
-    private readonly device: string,
+    private device: string,
     private readonly hooks: WatcherHooks,
     makeLink: () => RemoteLink = () => new RemoteLink(),
     seed?: Partial<WatchSummary>
@@ -82,7 +82,8 @@ export class Watcher {
       this.link.onState((s) => {
         if (this.stopped) return
         // Every new connection waits for the computer's whole state before its prompt counts.
-        this.update(s.kind === 'connected' ? { link: s } : { link: s, ready: false })
+        // What it was doing may be long over by then, and a status from the new connection must not be lost.
+        this.update(s.kind === 'connected' ? { link: s } : { link: s, ready: false, doing: '' })
         if (s.kind === 'connected') void this.resync()
         else if (s.kind === 'denied') this.hooks.denied(this, s.reason)
       }),
@@ -102,6 +103,12 @@ export class Watcher {
       return
     }
     this.link.connect(this.computer, this.device)
+  }
+
+  /** A new name for this phone: this computer gets it with the next (re)connection. */
+  setDevice(device: string): void {
+    this.device = device
+    this.link.setDevice(device)
   }
 
   stop(): void {

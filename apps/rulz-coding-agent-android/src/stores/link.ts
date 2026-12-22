@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { freeSlot, sameComputer, withSlots, type Computer } from '../lib/computers'
+import { freeSlot, sameComputer, savedEntry, withSlots, type Computer } from '../lib/computers'
 import { deviceName, loadPref, savePref } from '../lib/native'
 import { link, type LinkState } from '../lib/remote'
 
@@ -71,11 +71,12 @@ export const useLink = create<LinkStore>((set, get) => {
     },
 
     add: async (computer) => {
-      const existing = get().computers.find((c) => sameComputer(c, computer))
+      const existing = savedEntry(get().computers, computer, get().currentId)
       // Paired again: same id and notification slot, and a new code is worth trying (no refusal kept).
-      const others = get().computers.filter((c) => c.id !== existing?.id)
+      // Any other entry of it (saved twice by an earlier version) goes.
+      const others = get().computers.filter((c) => c.id !== existing?.id && !sameComputer(c, computer))
       const saved: Computer = withoutDenied({ ...computer, id: existing?.id ?? crypto.randomUUID(), slot: existing?.slot ?? freeSlot(others) })
-      set((s) => ({ computers: [...s.computers.filter((c) => c.id !== saved.id), saved], currentId: saved.id }))
+      set({ computers: [...others, saved], currentId: saved.id })
       // Connected together with choosing it, before the save: another choice made meanwhile must not be overruled.
       link.connect(saved, get().device)
       await persist()
@@ -99,6 +100,7 @@ export const useLink = create<LinkStore>((set, get) => {
     setDevice: async (name) => {
       const device = name.trim() || (await deviceName())
       set({ device })
+      link.setDevice(device)
       await savePref('deviceName', device)
     },
 
