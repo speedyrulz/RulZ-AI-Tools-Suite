@@ -31,7 +31,7 @@ import {
 } from '@shared/queue'
 import { QUANT_QUEUE_NO_RENTAL } from '@shared/quant'
 import { samePath } from '../win/paths'
-import { BusyError, TargetError } from './busy'
+import { BusyError, MaybeStartedError, TargetError } from './busy'
 import type { QueueLoad } from './store'
 import { isObj, validatePlace, validateTarget } from './validate'
 
@@ -576,9 +576,15 @@ export class QueueService {
         return 'stop'
       }
       if (this.disposed) return 'stop'
-      // The server went away between the target check and a check of the job: a problem of the place, not of the job.
-      if (e instanceof TargetError) {
-        this.hold(entry, e.message)
+      // The server may be running it already: never back to waiting. A cancel pressed meanwhile did not reach it, so say so.
+      if (e instanceof MaybeStartedError) return this.end(entry, 'error', e.message, this.cancelFlag === entry.id ? e.message : null)
+      // The server went away between the target check and a check or the start of the job: a problem of the place, not of the
+      // job. A request that failed on the way says nothing about that, so the server is asked again; when it still answers,
+      // the job itself failed.
+      const place = e instanceof TargetError ? e.message : entry.target ? await this.targetProblem(entry).catch(() => null) : null
+      if (this.disposed) return 'stop'
+      if (place !== null) {
+        this.hold(entry, place)
         return 'stop'
       }
       return this.end(entry, 'error', message(e), null)
@@ -624,11 +630,7 @@ export class QueueService {
           await this.tick()
           continue
         }
-        if (e instanceof TargetError) {
-          this.hold(entry, e.message)
-          return 'stop'
-        }
-        return this.end(entry, 'error', message(e), null)
+        throw e
       }
       this.startingEntry = null
       if (this.disposed) throw new Abort('dispose')
@@ -640,7 +642,14 @@ export class QueueService {
       // A cancel pressed while start() had not answered yet: the job has its id now, so the service's own cancel can reach it.
       if (this.cancelFlag === entry.id) {
         this.cancelFlag = null
-        await ad.cancel(job.id).catch(() => undefined)
+        await ad.cancel(job.id).catch((e: unknown) => {
+          // Nobody waits for this answer any more: say on the entry that the job goes on.
+          const text = `The cancel pressed while this job was starting did not work: ${message(e)}`
+          entry.note = entry.note ? `${entry.note} ${text}` : text
+          if (this.disposed) return
+          void this.save()
+          this.emit()
+        })
       }
       return this.watch(entry, ad)
     }
@@ -729,7 +738,7 @@ export class QueueService {
       const n = view.failedCells ?? 0
       return this.end(entry, 'done', null, n > 0 ? `${n} ${n === 1 ? 'cell' : 'cells'} failed.` : null)
     }
-    if (view.status === 'cancelled') return this.end(entry, 'cancelled', null, null)
+    if (view.status === 'cancelled') return this.end(entry, 'cancelled', null, view.error)
     return this.end(entry, 'error', view.error ?? 'The job failed.', null)
   }
 

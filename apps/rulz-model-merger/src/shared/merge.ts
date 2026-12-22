@@ -95,7 +95,7 @@ export interface ModelFileInfo {
   quantized: boolean
   /** Short label such as "int8", "fp8", "nvfp4", "mixed", or null. */
   quantLabel: string | null
-  /** Prefix in front of the diffusion model's keys, e.g. "model.diffusion_model." or "". */
+  /** Prefix in front of the diffusion model's keys, e.g. "model.diffusion_model.", "net." or "". */
   keyPrefix: string
 }
 
@@ -198,6 +198,7 @@ export interface MergeOutput {
 
 export interface MergeJob {
   id: string
+  /** As the user set it: blocks holds only the changed ones. The file's own record has them all. */
   recipe: MergeRecipe
   status: MergeJobStatus
   serverUrl: string

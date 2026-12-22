@@ -35,6 +35,7 @@ import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } 
 import { QuantService } from './quant/service'
 import { AppSshKeys } from './quant/sshKey'
 import { UnloadSaves } from './quant/unloadSave'
+import { quitGuard } from './quit'
 import { OwnServer } from './server/ownServer'
 import { buildAdapters } from './queue/adapters'
 import { heavyBusyWhat } from './queue/busy-what'
@@ -54,7 +55,6 @@ const isPrimaryInstance = app.requestSingleInstanceLock(backgroundLockData())
 if (!isPrimaryInstance) app.quit()
 
 let mainWindow: BrowserWindow | null = null
-let quitting = false
 
 /** Set while Windows is kept from going to sleep by itself because of a rental run (powerSaveBlocker's id). */
 let awakeBlocker: number | null = null
@@ -178,14 +178,14 @@ async function setKey(name: QuantKeyName, value: string): Promise<QuantKeysStatu
   return quant.keysStatus()
 }
 
-/** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN lines from a .env file (a dialog when no path is given). The file's
- *  text is never logged or returned. */
-async function importEnvKeys(path?: string): Promise<QuantKeysStatus> {
+/** Reads VAST_API_KEY / HF_TOKEN / CIVITAI_TOKEN lines from a .env file (a dialog when no path is given; null when
+ *  it is cancelled). The file's text is never logged or returned. */
+async function importEnvKeys(path?: string): Promise<QuantKeysStatus | null> {
   let file = path
   if (file === undefined || file === null || file === '') {
     const opts = { title: 'Choose a .env file with the keys', properties: ['openFile' as const, 'showHiddenFiles' as const] }
     const r = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
-    if (r.canceled || r.filePaths.length === 0) return quant.keysStatus()
+    if (r.canceled || r.filePaths.length === 0) return null
     file = r.filePaths[0]
   }
   if (typeof file !== 'string') throw new Error('Choose a .env file.')
@@ -482,6 +482,7 @@ async function main(): Promise<void> {
     if (st.status === 'running' || st.status === 'stopped' || st.status === 'error') void refreshStatus()
   })
   ownServer.on('log', (text: string) => broadcast('server:log', { text }))
+  ownServer.on('exited', (url: string) => mergeRunner.ownServerExited(url))
 
   mergeRunner = new MergeRunner({
     client: (url) => new ComfyClient(url),
@@ -717,25 +718,38 @@ async function main(): Promise<void> {
   })
   app.on('window-all-closed', () => app.quit())
   // Stop the own ComfyUI before exiting (Ctrl+C first, so it can finish cleanly; its job object ends it in any case).
-  app.on('before-quit', (e) => {
-    if (quitting) return
-    e.preventDefault()
-    quitting = true
-    // A run stopped by the quit records its final status; wait for those history writes before leaving.
-    // A running LoRA merge, extract or combine is cancelled so its partial file in the staging folder is removed (a move is waited for).
-    // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
-    // saved as interrupted. Its last write is awaited with the history writes below.
-    const queueSaved = queue.dispose()
-    // A merge or sweep whose checks are still running must not reach a server after this either.
-    mergeRunner.close()
-    grids.close()
-    // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()])
-      .catch(() => undefined)
-      .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved]))
-      .catch(() => undefined)
-      .finally(() => app.quit())
+  const onQuit = quitGuard({
+    quit: () => app.quit(),
+    askQuitNow: async (signal) => {
+      const r = await dialog.showMessageBox({
+        type: 'question',
+        title: 'RulZ Model Merger',
+        message: 'The app is still stopping its work.',
+        detail: 'It closes by itself when partial files are removed, the history is saved and a rented machine is dealt with. Quitting now can leave these undone.',
+        buttons: ['Keep waiting', 'Quit now'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal
+      })
+      return r.response === 1
+    }
   })
+  app.on('before-quit', (e) =>
+    onQuit(e, async () => {
+      // A run stopped by the quit records its final status; wait for those history writes before leaving.
+      // A running LoRA merge, extract or combine is cancelled so its partial file in the staging folder is removed (a move is waited for).
+      // The queue goes first: no new job starts after this (also not one that is being checked), and the job the quit stops is
+      // saved as interrupted. Its last write is awaited with the history writes below.
+      const queueSaved = queue.dispose()
+      // A merge or sweep whose checks are still running must not reach a server after this either.
+      mergeRunner.close()
+      grids.close()
+      // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
+      await Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()]).catch(() => undefined)
+      await Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved])
+    })
+  )
   // When the quit starts in the app (menu Exit), the windows close only after before-quit has run, so a hand-over made
   // while a window unloads starts after that wait. will-quit comes once every window is closed: hold it for those writes.
   app.on('will-quit', (e) => {

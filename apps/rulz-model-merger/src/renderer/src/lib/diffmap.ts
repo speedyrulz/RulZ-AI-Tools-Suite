@@ -230,11 +230,15 @@ export function planRatios(layers: DiffLayer[], inputs: readonly string[], stren
   return { values, uncovered: { names, first: inputs[0] ?? null } }
 }
 
-/** What the slider does, in words, for the live preview. */
+/** What the slider does, in words, for the live preview. Like planRatios, it leaves out the layers no input covers. */
 export function ratioPreview(blocks: DiffBlock[], strength: number): string {
-  const largest = largestChange(blocks)
-  const changed = blocks.filter((b) => isChanged(b.state))
-  if (changed.length === 0) return 'No block differs, so every block keeps model A (share of A 1).'
+  const own = blocks.filter((b) => b.covered)
+  const largest = largestChange(own)
+  const changed = own.filter((b) => isChanged(b.state))
+  if (changed.length === 0) {
+    const outside = blocks.some((b) => isChanged(b.state)) ? ' the node has an input for' : ''
+    return `No block${outside} differs, so every block keeps model A (share of A 1).`
+  }
   const shares = changed.map((b) => shareOfA(b, largest, strength))
   const least = Math.min(...shares)
   const most = Math.max(...shares)

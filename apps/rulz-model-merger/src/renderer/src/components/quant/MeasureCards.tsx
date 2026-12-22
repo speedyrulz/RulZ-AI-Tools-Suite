@@ -445,7 +445,7 @@ function MeasureCurrent({ now }: { now: number }) {
           </div>
           {active && (
             <div className="flex flex-wrap items-center gap-2">
-              <CancelButton onCancel={() => cancel(job.id)} />
+              <CancelButton onCancel={() => cancel(job.id)} failures={job.rental?.stopFailed} />
               {vast && <span className="text-xs text-muted">{VAST_CANCEL_TEXT}</span>}
             </div>
           )}
