@@ -237,17 +237,25 @@ export function otherShards<T extends { path: string }>(path: string, found: T[]
 /** Split shards only hold a short header and their tensor list, so a small first read covers them. */
 const SHARD_FIRST_READ = 1 << 20
 
-async function ggufInfo(path: string, shards: string[]): Promise<GgufInfo> {
+/** The file could not be opened or read (locked, no permission), which says nothing about what is in it. */
+const isFsError = (err: unknown): boolean => typeof (err as NodeJS.ErrnoException)?.code === 'string'
+
+/** `unread`: a shard could not be opened, so the info is incomplete for now. */
+async function ggufInfo(path: string, shards: string[]): Promise<{ info: GgufInfo; unread: boolean }> {
   const header = await readGgufHeaderAsync(path)
-  if (!shards.length) return toGgufInfo(header.kv, basename(path), header.hasNextn, header.expertBytes, header.tensorSizes)
+  if (!shards.length) return { info: toGgufInfo(header.kv, basename(path), header.hasNextn, header.expertBytes, header.tensorSizes), unread: false }
   // Split models keep their MTP (nextn) layers at the end, in the last shard, spread their experts over every shard,
   // and can hold a big table alone in a shard (Qwen4's per-layer token embeddings), so every tensor list is read.
   let hasNextn = header.hasNextn
   const experts = [...(header.expertBytes ?? [])]
   let sizes: TensorSizes | undefined = header.tensorSizes ? mergeTensorSizes({}, header.tensorSizes) : undefined
   let complete = true
+  let unread = false
   for (const s of shards) {
-    const h = await readGgufHeaderAsync(s, SHARD_FIRST_READ).catch(() => null) // a shard still downloading
+    const h = await readGgufHeaderAsync(s, SHARD_FIRST_READ).catch((err) => {
+      unread ||= isFsError(err)
+      return null // a shard still downloading
+    })
     if (!h) {
       complete = false
       continue
@@ -258,7 +266,7 @@ async function ggufInfo(path: string, shards: string[]): Promise<GgufInfo> {
     else sizes = undefined
   }
   const expertBytes = complete && experts.length ? Array.from(experts, (b) => b ?? 0) : undefined
-  return toGgufInfo(header.kv, basename(path), hasNextn, expertBytes, complete ? sizes : undefined)
+  return { info: toGgufInfo(header.kv, basename(path), hasNextn, expertBytes, complete ? sizes : undefined), unread }
 }
 
 /** Files that downloaders and editors write before or while saving the real one. */
@@ -273,7 +281,8 @@ export class ModelLibrary {
   private watcher: FSWatcher | null = null
   private watchedDir = ''
   private debounce: NodeJS.Timeout | null = null
-  private scanning: { root: string; promise: Promise<ModelEntry[]> } | null = null
+  /** `started`: it may have listed the folder already. `again`: the scan that follows it, for those who asked since. */
+  private scanning: { root: string; promise: Promise<ModelEntry[]>; started: boolean; again: Promise<ModelEntry[]> | null } | null = null
 
   constructor(
     private readonly cachePath: string,
@@ -300,11 +309,25 @@ export class ModelLibrary {
 
   scan(): Promise<ModelEntry[]> {
     const root = this.getRoot()
-    if (this.scanning?.root === root) return this.scanning.promise
+    const cur = this.scanning
+    if (cur?.root === root) {
+      if (!cur.started) return cur.promise
+      // Files added since the running scan listed the folder need another one.
+      cur.again ??= cur.promise.then(() => undefined, () => undefined).then(() => this.scan())
+      return cur.again
+    }
     // A scan of the previous folder may still be running; this one starts after it, so the
     // new folder's models are the ones that end up shown.
-    const before = this.scanning?.promise.catch(() => undefined) ?? Promise.resolve()
-    const run = { root, promise: before.then(() => this.doScan(root)) }
+    const before = cur?.promise.catch(() => undefined) ?? Promise.resolve()
+    const run: NonNullable<ModelLibrary['scanning']> = {
+      root,
+      promise: before.then(() => {
+        run.started = true
+        return this.doScan(root)
+      }),
+      started: false,
+      again: null
+    }
     this.scanning = run
     const done = (): void => {
       if (this.scanning !== run) return
@@ -341,18 +364,25 @@ export class ModelLibrary {
         entry.shards !== shardSig
       ) {
         const shard = basename(f.path).match(SHARD_RE)
+        let unread = false
         if (shard && Number(shard[1]) !== 1) {
           entry = { v: CACHE_VERSION, size: f.size, mtimeMs: f.mtimeMs, info: null }
         } else {
           const base = { v: CACHE_VERSION, size: f.size, mtimeMs: f.mtimeMs, shards: shardSig }
           try {
-            entry = { ...base, info: await ggufInfo(f.path, shards.map((s) => s.path)) }
+            const got = await ggufInfo(f.path, shards.map((s) => s.path))
+            entry = { ...base, info: got.info }
+            unread = got.unread
           } catch (err) {
+            unread = isFsError(err)
             entry = { ...base, info: null, error: (err as Error).message }
           }
         }
-        this.cache[f.path] = entry
-        dirty = true
+        // A file that is only locked right now is read again by the next scan.
+        if (!unread) {
+          this.cache[f.path] = entry
+          dirty = true
+        }
         await new Promise((r) => setImmediate(r))
       }
       files.push({ path: f.path, sizeBytes: f.size, mtimeMs: f.mtimeMs, info: entry.info, error: entry.error })
@@ -365,7 +395,7 @@ export class ModelLibrary {
         dirty = true
       }
     }
-    if (dirty) await writeJsonAtomic(this.cachePath, this.cache)
+    if (dirty) await writeJsonAtomic(this.cachePath, this.cache).catch((err) => console.warn(`Could not save the model scan cache: ${(err as Error).message}`))
 
     const models = groupModels(root, files)
     const adapters = groupAdapters(root, files)

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDi
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
                                QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from .. import config, rulz_sendto, search
+from .. import config, duplicates, recycle, remove, rulz_sendto, search
 from .. import places as place_data
 from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
@@ -285,6 +285,8 @@ class MainWindow(QMainWindow):
             return "Undo is paused while a folder is removed."
         if t is not None and t.job == "duplicates":
             return "Undo is paused while duplicates are removed."
+        if t is not None and t.job == "recycle":
+            return "Undo is paused while photos are moved to the Recycle Bin."
         return None
 
     def _update_undo_button(self):
@@ -631,6 +633,32 @@ class MainWindow(QMainWindow):
         dest, keep = chosen
         self.viewer.release_video()  # a video that is still open could not be moved
         self.scanner.transfer(photo_ids, dest, keep, paths)
+        return True
+
+    def recycle_photos(self, tiles: list) -> bool:
+        """Ask, then send the photos of these tiles to the Recycle Bin in the background. False when nothing was
+        started."""
+        title = "Move to Recycle Bin"
+        off = recycle.available()
+        if off:
+            dialogs.info(self, title, off)
+            return False
+        doomed = remove.requests(self.db, {t.key: t.data.path for t in tiles})
+        if not doomed:
+            return False
+        n = len(doomed)
+        what = self.count_of(n, [d.photo_id for d in doomed])
+        size = duplicates.size_text(sum(d.version[0] or 0 for d in doomed))
+        them, their = ("it", "its") if n == 1 else ("them", "their")
+        if not dialogs.confirm(
+                self, title,
+                f"Move {what} ({size}) to the Recycle Bin? RulZ also forgets {their} names, favourites and albums.\n\n"
+                "Undo in RulZ doesn't cover this, and the steps before it can't be undone any more. Until you empty "
+                f"the Recycle Bin you can restore {them} from there.",
+                ok_text=title, danger=True):
+            return False
+        self.viewer.release_video()  # a video that is still open could not be moved
+        self.scanner.recycle_photos(doomed)
         return True
 
     def _transferred(self, summary: str, problems: list):

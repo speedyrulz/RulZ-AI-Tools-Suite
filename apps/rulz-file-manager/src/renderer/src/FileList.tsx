@@ -2,15 +2,15 @@
 // files scrolls as easily as one of twenty.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
-import type { Entry, SortKey } from '@shared/types'
+import { viewOf, type Entry, type SortKey } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { RenameField } from './RenameField'
 import { fileKind, hasThumbnail } from './filekind'
 import { displayName, formatDate, formatSizeColumn, typeName } from './format'
 import { NAV_KEYS, type NavKey } from './selection'
 import type { FileManagerStore, FMState } from './store'
-import type { ThumbLoader } from './thumbs'
-import { ROW_HEIGHT, COLUMN_WIDTHS, gridMetrics, gridWindow, rowWindow, scrollIntoView, visibleColumns, type ColumnId } from './virtual'
+import { fitted, thumbEdge, type ThumbLoader } from './thumbs'
+import { ROW_HEIGHT, COLUMN_WIDTHS, gridMetrics, gridWindow, rowWindow, scrollIntoView, visibleColumns, type ColumnId, type GridMetrics } from './virtual'
 
 export interface ListProps {
   s: FMState
@@ -93,6 +93,42 @@ function onScrollbar(e: MouseEvent): boolean {
   const r = el.getBoundingClientRect()
   const scale = r.width / el.offsetWidth || 1 // the page size
   return (e.clientX - r.left) / scale >= el.clientLeft + el.clientWidth || (e.clientY - r.top) / scale >= el.clientTop + el.clientHeight
+}
+
+/**
+ * Clicks and drags on the items. A press on an item that is already selected may be the start of a drag of the whole
+ * selection, so it changes the selection only when the button is let go without one, as in File Explorer.
+ */
+function useItemMouse(store: FileManagerStore): Pick<React.HTMLAttributes<HTMLDivElement>, 'onMouseDown' | 'onClick' | 'onDragStart'> {
+  const later = useRef<{ path: string; mods: { ctrl: boolean; shift: boolean } } | null>(null)
+  const pathOf = (e: MouseEvent): string | undefined => (e.target as HTMLElement).closest<HTMLElement>('[data-path]')?.dataset.path
+  return {
+    onMouseDown: (e) => {
+      later.current = null
+      if (e.button !== 0 || onScrollbar(e)) return
+      const path = pathOf(e)
+      if (!path) {
+        if ((e.target as HTMLElement).closest('.fm-head') === null) store.clearSelection()
+      } else if (!e.shiftKey && store.getState().sel.selected.has(path)) later.current = { path, mods: modsOf(e) }
+      else store.clickItem(path, modsOf(e))
+    },
+    onClick: (e) => {
+      const press = later.current
+      later.current = null
+      if (press && press.path === pathOf(e)) store.clickItem(press.path, press.mods)
+    },
+    onDragStart: (e) => {
+      e.preventDefault() // the page's own drag carries no files: Windows gets one from the main process
+      later.current = null
+      if (!(e.target instanceof Element) || e.target.closest('input')) return // selected text of the name field
+      const path = pathOf(e)
+      if (!path) return
+      // let go before Windows has taken over: no drag may start any more
+      const letGo = (): void => store.dragCancel()
+      window.addEventListener('mouseup', letGo, { once: true, capture: true })
+      void store.dragOut(path).finally(() => window.removeEventListener('mouseup', letGo, { capture: true }))
+    }
+  }
 }
 
 /** The items to draw: those in view, and the one being renamed, whose field must not go away when it is scrolled out. */
@@ -192,19 +228,14 @@ export function DetailsView({ s, store }: ListProps): React.JSX.Element {
     if (row?.dataset.path) store.contextOnItem(row.dataset.path, e.clientX, e.clientY)
     else store.contextOnEmpty(e.clientX, e.clientY)
   }
-  const onMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0 || onScrollbar(e)) return
-    const row = (e.target as HTMLElement).closest<HTMLElement>('[data-path]')
-    if (row?.dataset.path) store.clickItem(row.dataset.path, modsOf(e))
-    else if ((e.target as HTMLElement).closest('.fm-head') === null) store.clearSelection()
-  }
+  const mouse = useItemMouse(store)
 
   const rows: React.JSX.Element[] = []
   for (const i of drawn(win, s)) {
     const e = s.rows[i] as Entry
     const kind = fileKind(e.name, e.isFolder)
     rows.push(
-      <div key={e.path} role="row" id={`fm-item-${i}`} aria-rowindex={i + 2} aria-selected={s.sel.selected.has(e.path)} data-path={e.path} className={rowClass(s, e)} style={{ gridTemplateColumns: template, top: i * ROW_HEIGHT, height: ROW_HEIGHT }}
+      <div key={e.path} role="row" id={`fm-item-${i}`} aria-rowindex={i + 2} aria-selected={s.sel.selected.has(e.path)} draggable={s.renaming?.path !== e.path} data-path={e.path} className={rowClass(s, e)} style={{ gridTemplateColumns: template, top: i * ROW_HEIGHT, height: ROW_HEIGHT }}
         onDoubleClick={(ev) => { if ((ev.target as HTMLElement).closest('input')) return; void store.openSelected() }}>
         {columns.map((c) => {
           if (c === 'name') {
@@ -239,7 +270,7 @@ export function DetailsView({ s, store }: ListProps): React.JSX.Element {
       aria-activedescendant={focusIndex >= win.start && focusIndex < win.end ? `fm-item-${focusIndex}` : undefined}
       onScroll={sc.onScroll}
       onKeyDown={onKeyDown}
-      onMouseDown={onMouseDown}
+      {...mouse}
       onContextMenu={onContext}
     >
       <div role="row" aria-rowindex={1} className="fm-head" style={{ gridTemplateColumns: template, height: HEAD_HEIGHT }}>
@@ -275,38 +306,70 @@ function Tile(props: { entry: Entry; index: number; left: number; top: number; w
   const { entry: e, s, store, thumbs, edge } = props
   const kind = fileKind(e.name, e.isFolder)
   const wants = hasThumbnail(kind)
-  const req = useMemo(() => ({ path: e.path, edge, modified: e.modified, bytes: e.size }), [e.path, e.modified, e.size, edge])
+  const asked = thumbEdge(edge * (s.settings.zoom / 100) * window.devicePixelRatio)
+  const req = useMemo(() => ({ path: e.path, edge: asked, modified: e.modified, bytes: e.size }), [e.path, e.modified, e.size, asked])
+  const [shape, setShape] = useState<{ width: number; height: number } | null>(null)
   const [url, setUrl] = useState<string | null>(() => (wants ? thumbs.peek(req) ?? null : null))
+  const version = `${e.modified}|${e.size}`
+  const shown = useRef(version)
   useEffect(() => {
     if (!wants) return
+    if (shown.current !== version) {
+      // the file was changed: its old picture must not stand for it
+      shown.current = version
+      setUrl(null)
+      setShape(null)
+    }
+    // no picture in the new size: the one of the old size is better than none
+    const show = (got: string | null): void => setUrl((now) => got ?? now)
     const hit = thumbs.peek(req)
     if (hit !== undefined) {
-      setUrl(hit)
+      show(hit)
       return
     }
-    setUrl(null)
-    // A tile that scrolls out of view unmounts, which cancels its request.
-    return thumbs.request(req, setUrl)
-  }, [wants, req, thumbs])
+    // The picture of another size stays until the new one is there. A tile that scrolls out of view unmounts, which cancels its request.
+    return thumbs.request(req, show)
+  }, [wants, req, version, thumbs])
   const iconSize = Math.round(edge * 0.4)
   return (
     <div
       role="option"
       id={`fm-item-${props.index}`}
       aria-selected={s.sel.selected.has(e.path)}
+      draggable={s.renaming?.path !== e.path}
       data-path={e.path}
       className={`fm-tile ${rowClass(s, e).replace('fm-row', '')}`}
       style={{ left: props.left, top: props.top, width: props.width, height: props.height }}
       onDoubleClick={(ev) => { if ((ev.target as HTMLElement).closest('input')) return; void store.openSelected() }}
     >
       <div className={`fm-tile__pic${url ? ' has-image' : ''}`} style={{ width: edge, height: edge }}>
-        {url ? <img src={url} alt="" draggable={false} /> : <FileIcon kind={kind} size={iconSize} />}
+        {url ? <img src={url} alt="" draggable={false} style={shape ? fitted(shape.width, shape.height, edge) : undefined} onLoad={(ev) => setShape({ width: ev.currentTarget.naturalWidth, height: ev.currentTarget.naturalHeight })} /> : <FileIcon kind={kind} size={iconSize} />}
       </div>
       <div className="fm-tile__name" title={e.name}>
         <RowName entry={e} s={s} store={store} />
       </div>
     </div>
   )
+}
+
+/** Keeps the same files in view while the size slider moves: the first one on the screen stays at the top. */
+function useSizeAnchor(ref: React.RefObject<HTMLDivElement | null>, edge: number, m: GridMetrics, rows: readonly Entry[]): void {
+  const count = rows.length
+  const before = useRef({ edge, m })
+  const held = useRef<{ index: number; top: number; cols: number; rows: readonly Entry[] } | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const old = before.current
+    before.current = { edge, m }
+    if (!el || old.edge === edge || count === 0) return
+    // not scrolled since the last step: the same file again, or every step would move a little further up
+    const h = held.current
+    const same = h !== null && h.rows === rows && h.cols === old.m.cols && Math.abs(h.top - el.scrollTop) < 1
+    const index = same ? h.index : Math.min(count - 1, Math.round(Math.max(0, el.scrollTop - TILE_PAD) / old.m.cellHeight) * old.m.cols)
+    if (index >= m.cols) el.scrollTop = TILE_PAD + Math.floor(index / m.cols) * m.cellHeight
+    else el.scrollTop = 0
+    held.current = { index, top: el.scrollTop, cols: m.cols, rows }
+  })
 }
 
 export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
@@ -319,6 +382,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
   const count = s.rows.length
   const m = gridMetrics(Math.max(0, sc.width - TILE_PAD * 2), tileW, tileH, TILE_GAP, count)
   const win = gridWindow(sc.top - TILE_PAD, sc.height, m, count)
+  useSizeAnchor(sc.ref, edge, m, s.rows)
   const focusIndex = s.sel.focus !== null ? s.keys.indexOf(s.sel.focus) : -1
   useEnsureVisible(sc.ref, s.sel.focus, focusIndex, (i) => ({
     top: TILE_PAD + Math.floor(i / m.cols) * m.cellHeight, height: tileH, viewport: sc.height
@@ -332,12 +396,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
     if (item?.dataset.path) store.contextOnItem(item.dataset.path, e.clientX, e.clientY)
     else store.contextOnEmpty(e.clientX, e.clientY)
   }
-  const onMouseDown = (e: MouseEvent): void => {
-    if (e.button !== 0 || onScrollbar(e)) return
-    const item = (e.target as HTMLElement).closest<HTMLElement>('[data-path]')
-    if (item?.dataset.path) store.clickItem(item.dataset.path, modsOf(e))
-    else store.clearSelection()
-  }
+  const mouse = useItemMouse(store)
 
   const tiles: React.JSX.Element[] = []
   for (const i of drawn(win, s)) {
@@ -362,7 +421,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
       aria-activedescendant={focusIndex >= win.start && focusIndex < win.end ? `fm-item-${focusIndex}` : undefined}
       onScroll={sc.onScroll}
       onKeyDown={onKeyDown}
-      onMouseDown={onMouseDown}
+      {...mouse}
       onContextMenu={onContext}
     >
       <div className="fm-spacer" style={{ height: m.total + TILE_PAD * 2 }}>{tiles}</div>
@@ -371,5 +430,5 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
 }
 
 export function FileList(props: ListProps): React.JSX.Element {
-  return props.s.settings.view === 'icons' ? <IconView {...props} /> : <DetailsView {...props} />
+  return viewOf(props.s.settings, props.s.folder) === 'icons' ? <IconView {...props} /> : <DetailsView {...props} />
 }

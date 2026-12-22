@@ -49,7 +49,8 @@ interface AdventureStore {
   /** Moves this window's position and saves it as the reopen position. */
   go: (nodeId: string) => void
   goRemote: () => void
-  play: (input: NodeInput) => Promise<void>
+  /** false: no job was started (refused, or one is running). */
+  play: (input: NodeInput) => Promise<boolean>
   choose: (choiceId: string, text: string, forceNew?: boolean) => Promise<void>
   retry: (nodeId: string, what: 'passage' | 'choices') => Promise<void>
   edit: (edit: AdventureEdit) => Promise<SaveResult>
@@ -118,8 +119,8 @@ export function fixPosition(adv: Adventure, position: string | null): string | n
 }
 
 export const useAdventure = create<AdventureStore>((set, get) => {
-  /** Runs a call that starts a job; the job it returns is ours. */
-  const startJob = async (run: () => Promise<AdventureJob>): Promise<void> => {
+  /** Runs a call that starts a job; the job it returns is ours. false = refused (told in a toast). */
+  const startJob = async (run: () => Promise<AdventureJob>): Promise<boolean> => {
     startingCalls++
     try {
       const job = await run()
@@ -135,8 +136,10 @@ export const useAdventure = create<AdventureStore>((set, get) => {
         // Events may have moved the job on while the call was returning; an older copy must not undo that.
         get().noteJob(job)
       }
+      return true
     } catch (e) {
       toast.error(errorMessage(e))
+      return false
     } finally {
       startingCalls--
       // Jobs seen meanwhile that the call did not name stay remote.
@@ -286,9 +289,9 @@ export const useAdventure = create<AdventureStore>((set, get) => {
 
     play: async (input) => {
       const { adv, position, job } = get()
-      if (!adv || isRunning(job)) return
+      if (!adv || isRunning(job)) return false
       const parentId = input.kind === 'start' ? null : position
-      await startJob(() => invoke('adventure:play', { adventureId: adv.id, parentId, input }))
+      return startJob(() => invoke('adventure:play', { adventureId: adv.id, parentId, input }))
     },
 
     choose: async (choiceId, text, forceNew = false) => {

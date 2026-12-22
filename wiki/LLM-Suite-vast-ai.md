@@ -143,6 +143,7 @@ Fixes for the common problems, such as a model that the rental's llama.cpp build
 - **The card says the watchdog is not armed** — the instance cannot stop itself when the app is closed. Stop it from the app or the website when you are done.
 - **A rent is shown as being checked** — vast.ai did not answer. The app keeps looking for the instance for about ten minutes. Check the website before renting again.
 - **The connection is lost** — loaded models reconnect by themselves. If that fails for two minutes the model is unloaded; load it again, and a server that kept running is used again.
+- **The host key of the instance has changed** — the connection is refused because the instance answers with another key than before. If you expected that (vast.ai rebuilt the instance, for example), press **Forget host key** on the card (0.95.2); the app then connects and remembers the new key. Otherwise destroy the instance.
 - **An instance still shows after Destroy** — it stays in the list until vast.ai no longer reports it. Check the website if it does not go away.
 
 </details>

@@ -7,7 +7,7 @@ import { FILE_TOOL_DEFS, FILE_TOOLS_SERVER, runFileTool, type FileToolDeps } fro
 import { WEB_TOOL_DEFS } from '../web/tools'
 import { PYTHON_TOOL_DEF } from '../python/sandbox'
 import type { FileToolScope } from '@shared/types'
-import { toolDefinition } from '@shared/tools'
+import { cutAt, toolDefinition } from '@shared/tools'
 import type { PdfReader } from '../pdf/reader'
 import { writeTextAtomic } from '../util/jsonFile'
 import { contentToText, EMPTY_CONFIG, parseMcpConfig, qualifyToolName, qualifyToolNames, readMcpConfigFile } from './config'
@@ -38,6 +38,8 @@ export class McpManager {
   /** Every server name in mcp.json, so tool names can be kept unique across servers. */
   private serverNames: string[] = []
   private disposed = false
+  /** Counts the times every server was reconnected, so work begun before the last one can tell it is out of date. */
+  private applied = 0
   /** Private server processes held by practice lanes; config changes wait until they are closed. */
   private scopes = new Set<McpScope>()
   /** Built-in read-only file tools, always present and handled in-process. */
@@ -143,15 +145,20 @@ export class McpManager {
     if (name === null) return this.apply(servers)
     this.serverNames = Object.keys(servers)
     const cfg = servers[name]
+    const applied = this.applied
     await this.disconnect(name)
+    // Reconnected meanwhile by a second restart or a saved config: that connection stays.
+    if (applied !== this.applied || this.connections.has(name)) return
     if (cfg) await this.connect(name, cfg)
     else this.emit()
   }
 
   private async apply(servers: Record<string, McpServerConfig>): Promise<void> {
     this.serverNames = Object.keys(servers)
+    const applied = ++this.applied
     await Promise.all([...this.connections.keys()].map((n) => this.disconnect(n)))
-    this.connections.clear()
+    // A newer config was applied meanwhile and starts the servers itself.
+    if (applied !== this.applied) return
     await Promise.all(Object.entries(servers).map(([name, cfg]) => this.connect(name, cfg)))
   }
 
@@ -164,6 +171,8 @@ export class McpManager {
       log: []
     }
     const conn: Connection = { status }
+    // A restart may have started this server while its old process was closing: close that one, so none is left behind.
+    while (this.connections.has(name)) await this.disconnect(name)
     this.connections.set(name, conn)
     if (name === FILE_TOOLS_SERVER) {
       status.state = 'error'
@@ -426,7 +435,7 @@ export class McpManager {
       const res = await runFileTool(found.tool.name, args, signal, files, { pdf: this.pdf, skills: this.skills, web: this.web, python: this.python })
       if (signal?.aborted) return stopped
       return res.text.length > MAX_RESULT_CHARS
-        ? { ...res, text: `${res.text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${res.text.length - MAX_RESULT_CHARS} characters]` }
+        ? { ...res, text: `${res.text.slice(0, cutAt(res.text, MAX_RESULT_CHARS))}\n…[truncated ${res.text.length - MAX_RESULT_CHARS} characters]` }
         : res
     }
     if (!found?.conn.client) return { text: `Tool "${call.name}" is not available.`, isError: true }
@@ -445,7 +454,7 @@ export class McpManager {
       })
       let text = contentToText(res.content)
       if (!text && res.structuredContent) text = JSON.stringify(res.structuredContent)
-      if (text.length > MAX_RESULT_CHARS) text = `${text.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`
+      if (text.length > MAX_RESULT_CHARS) text = `${text.slice(0, cutAt(text, MAX_RESULT_CHARS))}\n…[truncated ${text.length - MAX_RESULT_CHARS} characters]`
       return { text, isError: !!res.isError }
     } catch (err) {
       if (signal?.aborted) return stopped

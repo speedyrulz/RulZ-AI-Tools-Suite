@@ -67,6 +67,9 @@ def decode(data: np.ndarray, name: str, max_side: int | None = None) -> np.ndarr
         img = None
     if img is None:
         raise ValueError(f"Can't read {name}")
+    if img.dtype.kind in "iu" and img.dtype not in (np.uint8, np.uint16):
+        # nothing here knows what is black and white in such a picture: cleaned up, it came out as 0s and 1s
+        raise ValueError(f"Can't read {name}: only 8-bit and 16-bit pictures are supported")
     return img
 
 
@@ -104,7 +107,15 @@ def _decode(data: np.ndarray, max_side: int | None) -> np.ndarray | None:
     img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
     if img is None:
         return None
-    tiff = data[:2].tobytes() in (b"II", b"MM")
+    kind = data[:2].tobytes()
+    tiff = kind in (b"II", b"MM")
+    if tiff and img.ndim == 3 and img.dtype != np.uint8 and _ifd_value(data, 0, len(data), _PLANAR) == 2:
+        return None  # stored one color after the other: OpenCV mixes them up at more than 8 bits, and says nothing
+    if kind == b"BM" and img.ndim == 3 and img.shape[2] == 4 and len(data) >= 18 \
+            and struct.unpack_from("<I", data, 14)[0] < _BMP_ALPHA_HEADER:
+        return np.ascontiguousarray(img[:, :, :3])  # the fourth byte means nothing, but OpenCV takes it for alpha
+    if img.ndim == 2 and data[:8].tobytes() == b"\x89PNG\r\n\x1a\n":
+        img = _with_clear_gray(data, img)
     if tiff and img.dtype == np.uint8 and img.ndim == 3 and img.shape[2] == 4 \
             and _ifd_value(data, 0, len(data), _EXTRA_SAMPLES) == _UNASSOCIATED_ALPHA:
         _unpremultiply(img)
@@ -116,10 +127,38 @@ def _decode(data: np.ndarray, max_side: int | None) -> np.ndarray | None:
             img = rotated if rotated is not None else img
     elif orientation > 1:
         img = orient(img, orientation)
+    if tiff and img.ndim == 2 and img.dtype == np.uint16 and _ifd_value(data, 0, len(data), _PHOTOMETRIC) == 0:
+        img = 65535 - img  # 0 is white; OpenCV turns only 8-bit ones round
     return img
 
 
 _EXTRA_SAMPLES, _UNASSOCIATED_ALPHA = 0x0152, 2
+_PHOTOMETRIC, _PLANAR = 0x0106, 0x011C
+_BMP_ALPHA_HEADER = 56  # bytes: a shorter BMP header has no place to say which bits are alpha
+
+
+def _with_clear_gray(data: np.ndarray, img: np.ndarray) -> np.ndarray:
+    """A grayscale PNG that marks one shade as see-through (a tRNS chunk) as BGRA; OpenCV drops the mark. As it is
+    when there is no such chunk or no pixel of that shade."""
+    pos, n = 8, len(data)
+    try:
+        while pos + 8 <= n:
+            size, kind = struct.unpack_from(">I4s", data, pos)
+            if kind == b"tRNS" and size == 2:
+                bits, shade = int(data[24]), struct.unpack_from(">H", data, pos + 8)[0]
+                if bits < 8:  # decoded to 0..255
+                    shade = shade * 255 // (2 ** bits - 1)
+                clear = img == shade
+                if not clear.any():
+                    return img
+                full = np.iinfo(img.dtype).max
+                return cv2.merge([img, img, img, np.where(clear, 0, full).astype(img.dtype)])
+            if kind in (b"IDAT", b"IEND"):
+                break
+            pos += 12 + size
+    except (struct.error, IndexError, ValueError):
+        pass
+    return img
 
 
 def _unpremultiply(img: np.ndarray) -> None:
@@ -157,21 +196,25 @@ def orient(img: np.ndarray, orientation: int) -> np.ndarray:
 
 
 def _ifd_value(buf, start: int, end: int, tag: int) -> int | None:
-    """First value of a short-number tag in the first IFD of the TIFF structure (EXIF block or TIFF file)
-    at buf[start:end], or None when it isn't there."""
+    """First value of a short-number tag in the first IFD of the TIFF structure (EXIF block, TIFF or BigTIFF
+    file) at buf[start:end], or None when it isn't there."""
     try:
         bo = {b"II": "<", b"MM": ">"}[bytes(buf[start:start + 2])]
-        ifd = start + struct.unpack_from(bo + "I", buf, start + 4)[0]
-        for i in range(struct.unpack_from(bo + "H", buf, ifd)[0]):
-            e = ifd + 2 + 12 * i
-            if e + 12 > end:
+        big = struct.unpack_from(bo + "H", buf, start + 2)[0] == 43
+        # BigTIFF has 8-byte offsets and counts where a TIFF has 4-byte ones (and a 2-byte entry count)
+        off, num, head, entry = ("Q", "Q", 8, 20) if big else ("I", "H", 2, 12)
+        ifd = start + struct.unpack_from(bo + off, buf, start + (8 if big else 4))[0]
+        for i in range(struct.unpack_from(bo + num, buf, ifd)[0]):
+            e = ifd + head + entry * i
+            if e + entry > end:
                 break
             if struct.unpack_from(bo + "H", buf, e)[0] == tag:
-                count = struct.unpack_from(bo + "I", buf, e + 4)[0]
-                # up to two shorts sit in the entry itself; more are stored at an offset
-                at = e + 8 if count <= 2 else start + struct.unpack_from(bo + "I", buf, e + 8)[0]
+                count = struct.unpack_from(bo + off, buf, e + 4)[0]
+                value = e + (12 if big else 8)
+                # a few shorts (two, or four in a BigTIFF) sit in the entry itself; more are stored at an offset
+                at = value if count <= (4 if big else 2) else start + struct.unpack_from(bo + off, buf, value)[0]
                 return struct.unpack_from(bo + "H", buf, at)[0]
-    except (KeyError, struct.error):
+    except (KeyError, struct.error, OverflowError):
         pass
     return None
 

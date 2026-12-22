@@ -32,6 +32,9 @@ It has these tabs:
 - **Faces**: one tile per face. Use this to fix mistakes. Click a face to open its photo with that face highlighted.
 - **Review suggestions**: unassigned faces that look like this person, with a match percentage. The tab shows how many there are once you've opened it.
 
+### Select photos of a person
+On the **Photos** and **Timeline** tabs, tick the circle on a photo (or `Ctrl`+click, `Shift`+click for a range, or `Ctrl+A`). A bar offers **Copy to folder...**, **Favourite**, **Add to album...** and **Delete...**, which moves them to the Recycle Bin ([[how that works|Image-Organizer-Library-and-Scanning#move-photos-to-the-recycle-bin]]). Right-click a photo for the same choices plus **Show in folder** and **Copy path**. You can also drag the selected photos into another app.
+
 ### Often with
 Once a person has a name, their page shows a row of the people who share the most photos with them, with how many. Click one to search for the photos with both of them.
 

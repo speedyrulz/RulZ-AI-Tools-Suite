@@ -37,7 +37,10 @@ export const useModelUpdates = create<ModelUpdatesStore>((set, get) => ({
       set({ report })
       if (!modelId) {
         const n = report.models.filter((m) => m.state === 'updated').length
-        toast.success(n ? `${n} model${n === 1 ? ' has' : 's have'} a newer version on Hugging Face.` : 'Every model is the newest version.')
+        const unknown = report.models.filter((m) => m.state === 'unknown').length
+        const newer = n ? `${n} model${n === 1 ? ' has' : 's have'} a newer version on Hugging Face.` : ''
+        if (unknown) toast.warning(`${newer} ${unknown} model${unknown === 1 ? '' : 's'} could not be checked.`.trim())
+        else toast.success(newer || 'Every model is the newest version.')
       }
     } catch (e) {
       toast.error(`Could not check for updates: ${errorMessage(e)}`)

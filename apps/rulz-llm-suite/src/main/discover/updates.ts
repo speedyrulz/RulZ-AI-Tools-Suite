@@ -243,6 +243,8 @@ export class ModelUpdates {
       listings.set(repo, got)
       return got
     }
+    // Every repository is read first: a download that finishes meanwhile is then compared as the new file it is.
+    for (const m of models) for (const t of this.tracked(m)) await listing(t.repo)
     const results: ModelUpdateStatus[] = []
     let skipped = 0
     for (const m of models) {

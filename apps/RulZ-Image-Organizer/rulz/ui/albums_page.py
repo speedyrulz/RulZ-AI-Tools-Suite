@@ -161,6 +161,7 @@ class AlbumPage(QWidget):
         lay.addLayout(wrap)
 
         self.grid = TileGrid(tile_size=190, spacing=4)
+        self.grid.drag_path = lambda t: t.data.path
         self.grid.activated.connect(self._open)
         self.grid.contextMenuRequested.connect(self._menu)
         self.grid.selectionChanged.connect(self._sel_changed)

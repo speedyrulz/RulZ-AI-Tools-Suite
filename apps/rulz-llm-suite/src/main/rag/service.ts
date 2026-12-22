@@ -3,7 +3,7 @@
 // the chunks nearest to a message. Never writes to the folders themselves.
 import { randomBytes } from 'node:crypto'
 import { existsSync, promises as fs, watch, type FSWatcher } from 'node:fs'
-import { basename, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, isAbsolute, join, parse, relative, sep } from 'node:path'
 import {
   embedPrefixes,
   isRagFile,
@@ -13,6 +13,7 @@ import {
   type RagFolder,
   type RagHit
 } from '@shared/rag'
+import { cutAt } from '@shared/tools'
 import { htmlToText } from '../web/html'
 import { chunkPages, chunkText } from './chunk'
 import type { Embedder } from './embedder'
@@ -43,6 +44,8 @@ interface IndexFile {
   dim: number
   files: Record<string, StoredFile>
   skipped: number
+  /** Files without any text (a scanned PDF, say), so they are not read again at every update. */
+  empty?: Record<string, { mtimeMs: number; size: number; skipped: boolean }>
 }
 
 interface Loaded {
@@ -103,6 +106,14 @@ function looksText(b: Buffer): boolean {
   return !b.subarray(0, 8192).includes(0)
 }
 
+/** Whether a change reported under a watched folder can change its index. */
+export function watchMatters(event: string, name: string): boolean {
+  const parts = name.split(/[\\/]/)
+  if (parts.some((p) => p.startsWith('.') || RAG_SKIP_DIRS.has(p.toLowerCase()))) return false
+  // A folder that is added, moved, renamed or deleted is reported by its own name only.
+  return isRagFile(name) || (event === 'rename' && ragExtension(name) === '')
+}
+
 export class RagService {
   private folders: FolderRecord[] = []
   private loaded = new Map<string, Loaded>()
@@ -113,6 +124,7 @@ export class RagService {
   private watchers = new Map<string, FSWatcher>()
   private timers = new Map<string, NodeJS.Timeout>()
   private saving: Promise<void> = Promise.resolve()
+  private disposed = false
 
   constructor(private readonly deps: RagDeps) {}
 
@@ -128,6 +140,14 @@ export class RagService {
       this.folders = []
     }
     for (const f of this.folders) this.startWatch(f)
+  }
+
+  /** Takes in the files changed while the app was closed. Call it once the models are known. */
+  catchUp(): void {
+    const model = this.deps.embedder.name()
+    if (!model) return
+    // Not for an index of another model (that is a full index, started by hand) or a folder that is not there now.
+    for (const f of this.folders) if (f.model === model && existsSync(f.path)) this.reindex(f.id)
   }
 
   list(): RagFolder[] {
@@ -165,7 +185,9 @@ export class RagService {
   }
 
   async add(path: string): Promise<{ ok: true; folder: RagFolder } | { ok: false; error: string }> {
-    const p = path.trim().replace(/[\\/]+$/, '')
+    const t = path.trim()
+    // The root of a drive keeps its separator: "D:" alone is not a full path.
+    const p = parse(t).root === t ? t : t.replace(/[\\/]+$/, '')
     if (!p || !isAbsolute(p) || /^[\\/]{2}/.test(p)) return { ok: false, error: 'Choose a folder on this PC.' }
     try {
       if (!(await fs.stat(p)).isDirectory()) return { ok: false, error: 'That is not a folder.' }
@@ -213,7 +235,7 @@ export class RagService {
   }
 
   private async pump(): Promise<void> {
-    if (this.runningId) return
+    if (this.runningId || this.disposed) return
     const next = this.queue.shift()
     if (!next) return
     this.runningId = next.id
@@ -276,12 +298,14 @@ export class RagService {
       if (!existsSync(rec.path)) throw new Error('The folder is gone.')
       const old = full ? null : await this.load(id)
       const reuse = old && old.index.model === model ? old : null
+      // A folder that cannot be listed now (a locked drive, say) must not empty its index.
+      await fs.readdir(rec.path)
       const files = await listRagFiles(rec.path)
       const progress = { done: 0, total: files.length }
       this.indexing.set(id, progress)
       this.changed()
       const prefix = embedPrefixes(model).doc
-      const next: IndexFile = { version: RAG_INDEX_VERSION, model, dim: reuse?.index.dim ?? 0, files: {}, skipped: 0 }
+      const next: IndexFile = { version: RAG_INDEX_VERSION, model, dim: reuse?.index.dim ?? 0, files: {}, skipped: 0, empty: {} }
       const vecs: Float32Array[] = []
       // Vectors of unchanged files, by file.
       const oldVecs = new Map<string, Float32Array[]>()
@@ -293,6 +317,7 @@ export class RagService {
         })
       }
       let lastEmit = 0
+      let same = !!reuse
       for (const rel of files) {
         signal.throwIfAborted()
         const full = join(rec.path, ...rel.split('/'))
@@ -303,22 +328,36 @@ export class RagService {
           continue
         }
         const prev = reuse?.index.files[rel]
+        const none = reuse?.index.empty?.[rel]
         if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size && oldVecs.has(rel)) {
           next.files[rel] = prev
           vecs.push(...oldVecs.get(rel)!)
+        } else if (none && none.mtimeMs === st.mtimeMs && none.size === st.size) {
+          next.empty![rel] = none
+          if (none.skipped) next.skipped++
         } else {
+          same &&= !prev
+          let failed = false
           let chunks: StoredChunk[] | null
           try {
             chunks = await this.chunksOf(full, rel, st.size, signal)
           } catch (e) {
             if (signal.aborted) throw e
             chunks = null
+            failed = true
+          }
+          // One that could not be read (locked, say) is tried again next time.
+          if (!failed && !chunks?.length) {
+            same = false
+            next.empty![rel] = { mtimeMs: st.mtimeMs, size: st.size, skipped: chunks === null }
           }
           if (chunks === null) next.skipped++
           else if (chunks.length) {
             const v = await this.deps.embedder.embed(chunks.map((c) => prefix + c.text), signal)
+            if (this.deps.embedder.name() !== model) throw new Error('The embedding model was changed while indexing; index the folder again.')
             if (!next.dim) next.dim = v[0].length
             if (v.some((x) => x.length !== next.dim)) throw new Error('The embedding model changed size while indexing; index the folder again.')
+            same = false
             next.files[rel] = { mtimeMs: st.mtimeMs, size: st.size, chunks }
             vecs.push(...v)
           }
@@ -329,15 +368,18 @@ export class RagService {
           this.changed()
         }
       }
-      const flat = new Float32Array(vecs.length * next.dim)
-      vecs.forEach((v, i) => flat.set(v, i * next.dim))
-      await fs.mkdir(this.dir(id), { recursive: true })
-      const tmp = randomBytes(3).toString('hex')
-      await fs.writeFile(join(this.dir(id), `vectors.bin.${tmp}`), Buffer.from(flat.buffer, flat.byteOffset, flat.byteLength))
-      await fs.writeFile(join(this.dir(id), `index.json.${tmp}`), JSON.stringify(next))
-      await fs.rename(join(this.dir(id), `vectors.bin.${tmp}`), join(this.dir(id), 'vectors.bin'))
-      await fs.rename(join(this.dir(id), `index.json.${tmp}`), join(this.dir(id), 'index.json'))
-      this.loaded.delete(id)
+      // Nothing changed: the saved index stays as it is.
+      if (!same || Object.keys(next.files).length !== Object.keys(reuse!.index.files).length) {
+        const flat = new Float32Array(vecs.length * next.dim)
+        vecs.forEach((v, i) => flat.set(v, i * next.dim))
+        await fs.mkdir(this.dir(id), { recursive: true })
+        const tmp = randomBytes(3).toString('hex')
+        await fs.writeFile(join(this.dir(id), `vectors.bin.${tmp}`), Buffer.from(flat.buffer, flat.byteOffset, flat.byteLength))
+        await fs.writeFile(join(this.dir(id), `index.json.${tmp}`), JSON.stringify(next))
+        await fs.rename(join(this.dir(id), `vectors.bin.${tmp}`), join(this.dir(id), 'vectors.bin'))
+        await fs.rename(join(this.dir(id), `index.json.${tmp}`), join(this.dir(id), 'index.json'))
+        this.loaded.delete(id)
+      }
       Object.assign(rec, { indexedAt: Date.now(), model, files: Object.keys(next.files).length, chunks: vecs.length, skipped: next.skipped, error: undefined })
     } catch (e) {
       if (!signal.aborted) rec.error = (e as Error).message
@@ -348,8 +390,8 @@ export class RagService {
   private startWatch(rec: FolderRecord): void {
     if (!this.deps.watch || this.watchers.has(rec.id)) return
     try {
-      const w = watch(rec.path, { recursive: true }, (_ev, name) => {
-        if (name && (String(name).split(/[\\/]/).some((p) => p.startsWith('.')) || !isRagFile(String(name)))) return
+      const w = watch(rec.path, { recursive: true }, (ev, name) => {
+        if (name && !watchMatters(ev, String(name))) return
         clearTimeout(this.timers.get(rec.id))
         const t = setTimeout(() => this.reindex(rec.id), WATCH_DELAY_MS)
         t.unref?.()
@@ -373,7 +415,7 @@ export class RagService {
       if (rec && l && l.index.model === model && l.order.length) sets.push({ rec, l })
     }
     if (!sets.length || !query.trim()) return []
-    const [q] = await this.deps.embedder.embed([embedPrefixes(model).query + query.slice(0, 4000)], signal)
+    const [q] = await this.deps.embedder.embed([embedPrefixes(model).query + query.slice(0, cutAt(query, 4000))], signal)
     const scored: { score: number; rec: FolderRecord; l: Loaded; i: number }[] = []
     for (const s of sets) {
       const { dim } = s.l.index
@@ -401,6 +443,9 @@ export class RagService {
   }
 
   dispose(): void {
+    // Folders still queued would start the embedding server again after the app closed it.
+    this.disposed = true
+    this.queue = []
     this.ctrl?.abort()
     for (const w of this.watchers.values()) w.close()
     this.watchers.clear()

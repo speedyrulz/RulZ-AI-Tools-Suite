@@ -158,6 +158,14 @@ export async function resolveTarget(root: string, rel: string): Promise<string> 
   return abs
 }
 
+const isStopped = (i: Item): boolean => i.state === 'paused' || i.state === 'failed'
+
+/** Whether a listed download and a request are for the same bytes: the same checksum, or the same place in the repository. */
+function sameContent(i: Item, f: EnqueueFile): boolean {
+  if (i.size !== f.size) return false
+  return i.sha256 && f.sha256 ? i.sha256 === f.sha256 : i.repo === f.repo && i.revision === f.revision && i.path === f.path
+}
+
 export function planChunks(size: number, connections: number, minChunk: number): Chunk[] {
   const n = Math.max(1, Math.min(connections, Math.floor(size / Math.max(1, minChunk))))
   const each = Math.ceil(size / n)
@@ -320,7 +328,8 @@ export class DownloadManager {
   /**
    * Queues the files. Refuses the whole request, queueing nothing, when a target is outside the models folder, a
    * different file is already there, or the disk has too little room. A file that is already there with the right size
-   * is listed as done and not fetched again; a file that is already queued comes back as it is.
+   * is listed as done and not fetched again; a file that is already queued comes back as it is. A paused or failed
+   * download of another version of the file is dropped for the new one.
    */
   enqueue(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
     // One request at a time, so two calls for the same target cannot both find it missing and queue it twice.
@@ -332,11 +341,13 @@ export class DownloadManager {
   private async enqueueNow(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
     const root = this.deps.modelsDir()
     const key = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p)
-    const planned: { f: EnqueueFile; target: string; existing: Item | null; onDisk: boolean }[] = []
+    const planned: { f: EnqueueFile; target: string; existing: Item | null; stale: Item | null; onDisk: boolean }[] = []
     for (const f of files) {
       if (!Number.isSafeInteger(f.size) || f.size < 0) throw new Error('The file size is not known.')
       const target = await resolveTarget(root, f.target)
-      const existing = this.items.find((i) => key(i.target) === key(target) && i.state !== 'done' && i.state !== 'cancelled') ?? null
+      const listed = this.items.find((i) => key(i.target) === key(target) && i.state !== 'done' && i.state !== 'cancelled') ?? null
+      const stale = listed && isStopped(listed) && !sameContent(listed, f) ? listed : null
+      const existing = stale ? null : listed
       let onDisk = false
       if (!existing) {
         const st = await fs.stat(target).catch(() => null)
@@ -347,7 +358,7 @@ export class DownloadManager {
           onDisk = true
         }
       }
-      if (!planned.some((q) => key(q.target) === key(target))) planned.push({ f, target, existing, onDisk })
+      if (!planned.some((q) => key(q.target) === key(target))) planned.push({ f, target, existing, stale, onDisk })
     }
     const fresh = planned.filter((p) => !p.existing && !p.onDisk)
     if (fresh.length) {
@@ -362,9 +373,26 @@ export class DownloadManager {
     for (const p of planned) {
       if (p.existing) {
         // Asking again for a paused or failed download continues it.
-        if (p.existing.state === 'paused' || p.existing.state === 'failed') this.resume(p.existing.id)
+        if (isStopped(p.existing)) {
+          // The same bytes, maybe under a newer revision: fetch the rest from the one asked for.
+          p.existing.repo = p.f.repo
+          p.existing.revision = p.f.revision
+          p.existing.path = p.f.path
+          p.existing.sha256 ??= p.f.sha256
+          p.existing.replace ||= !!p.f.replace
+          this.resume(p.existing.id)
+        }
         out.push(this.view(p.existing))
         continue
+      }
+      if (p.stale) {
+        // Resumed by hand while the checks above ran.
+        if (!isStopped(p.stale) && p.stale.state !== 'cancelled') {
+          out.push(this.view(p.stale))
+          continue
+        }
+        await this.drop(p.stale)
+        this.items = this.items.filter((i) => i !== p.stale)
       }
       const name = p.f.path.slice(p.f.path.lastIndexOf('/') + 1)
       const item: Item = {
@@ -433,11 +461,28 @@ export class DownloadManager {
       await this.current.promise
       return
     }
-    await this.discardPart(item)
+    // Marked before the Recycle Bin is asked, so the queue cannot start it meanwhile.
     item.state = 'cancelled'
     item.chunks = []
     this.save(true)
     this.touch(true)
+    // In line with new requests: one for the same file must not start on the partial file that is being moved.
+    const run = this.enqueuing.then(async () => {
+      // A request that was already under way may have listed the file anew: the partial file is that download's now.
+      const key = (t: string): string => (process.platform === 'win32' ? t.toLowerCase() : t)
+      if (this.items.some((i) => i !== item && key(i.target) === key(item.target) && i.state !== 'done' && i.state !== 'cancelled')) return
+      await this.discardPart(item)
+    })
+    this.enqueuing = run
+    await run
+    this.touch(true)
+  }
+
+  /** Forgets a stopped download with what it saved. */
+  private async drop(item: Item): Promise<void> {
+    item.state = 'cancelled'
+    item.chunks = []
+    await this.discardPart(item)
   }
 
   /** Removes finished and cancelled entries from the list. */
@@ -637,7 +682,8 @@ export class DownloadManager {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code === 'EEXIST') throw new Error(appeared)
-      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP') throw err
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP' && code !== 'EISDIR') throw err
+      // EISDIR is Node's code for Windows' ERROR_INVALID_FUNCTION, which exFAT and FAT32 answer to a hard link.
       // No hard links here: claim the name with an exclusive empty file, then rename over our own placeholder.
       try {
         await (await fs.open(item.target, 'wx')).close()

@@ -243,6 +243,7 @@ export function SearchSheet({ open, onOpenChange }: { open: boolean; onOpenChang
             ? 'There is nothing to replace.'
             : `With ${preview.replacement ? `“${preview.replacement}”` : 'nothing (the matches are deleted)'}. Check each change; nothing is written until you confirm. Each scene keeps its earlier version on the computer.`}
         </p>
+        {s.error && <p className="rounded-xl bg-danger-bg px-3 py-2 text-[13.5px] text-danger-text">{s.error}</p>}
         {offer && preview.scenes.length > 0 && (
           <p className="rounded-xl bg-warn/10 px-3 py-2 text-[13.5px] text-warn">Once this replace has changed a scene, the last one can no longer be undone here.</p>
         )}

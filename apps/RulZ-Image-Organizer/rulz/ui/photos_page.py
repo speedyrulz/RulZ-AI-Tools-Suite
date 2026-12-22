@@ -34,6 +34,7 @@ POSE_CHIPS = [("Standing", "standing"), ("Sitting", "sitting"), ("Lying down", "
 SEND_TIP = ("Ask the launcher to open these photos in RulZ Image Preparer. "
             "Nothing is moved or copied.")
 COPY_TIP = "Copy or move these photos to a folder on this PC"
+RECYCLE_TIP = "Move these photos to the Recycle Bin"
 XMP_TIP = "Write the names in these photos to .xmp files next to them, for other photo programs"
 
 
@@ -100,6 +101,7 @@ class PhotosPage(QWidget):
         search_icon = self.search.addAction(theme.icon("search", theme.C["muted"], 16), QLineEdit.LeadingPosition)
         search_icon.setProperty("_rulzThemeIcon", "search|muted|16")
         self.search.setMinimumWidth(380)
+        self.search.setAcceptDrops(False)  # a photo dragged over it would leave its file name there
         self.names = QStringListModel()
         comp = _TermCompleter(self.names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
@@ -215,6 +217,9 @@ class PhotosPage(QWidget):
         tag.setProperty("tip", "Have the AI tag these photos.")
         tag.clicked.connect(lambda: self._ai("tag"))
         self._ai_buttons = (look, tag)
+        self.recycle_btn = self.sel_bar.add(button("", "delete", danger=True, tooltip=RECYCLE_TIP))
+        self.recycle_btn.setAccessibleName("Move to Recycle Bin")
+        self.recycle_btn.clicked.connect(lambda: self._recycle(self.grid.selected_tiles()))
         bar_wrap = QHBoxLayout()
         bar_wrap.setContentsMargins(24, 0, 24, 6)
         bar_wrap.addWidget(self.sel_bar)
@@ -232,6 +237,7 @@ class PhotosPage(QWidget):
         lay.addWidget(self.otd_box)
 
         self.grid = TileGrid(tile_size=190, spacing=4)
+        self.grid.drag_path = lambda t: t.data.path
         self.grid.activated.connect(self._open)
         self.grid.contextMenuRequested.connect(self._menu)
         self.grid.selectionChanged.connect(self._sel_changed)
@@ -514,6 +520,8 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("search"), "Look for something in this photo…",
                     lambda: self.ctx.ai_dialog("look", current=tile.key))
         m.addAction(theme.icon("tag"), "Tag with AI…", lambda: self.ctx.ai_dialog("tag", current=tile.key))
+        m.addSeparator()
+        m.addAction(theme.icon("delete"), "Move to Recycle Bin…", lambda: self._recycle(picked))
         m.exec(pos)
 
     # ---- AI ------------------------------------------------------------------
@@ -562,6 +570,10 @@ class PhotosPage(QWidget):
     def _transfer(self, tiles: list):
         ids = [t.key for t in tiles]
         if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
+            self.grid.clear_selection()
+
+    def _recycle(self, tiles: list):
+        if tiles and self.ctx.recycle_photos(tiles):
             self.grid.clear_selection()
 
     def _sidecars(self, tiles: list):

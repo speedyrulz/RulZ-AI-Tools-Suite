@@ -415,3 +415,29 @@ def test_on_this_day_shares_full_size_thumbnails(qapp, data_dir, monkeypatch):
     thumb.grab()
     _wait(qapp, lambda: path in loader.cache)
     assert loader.get(path).width() == 480
+
+
+@pytest.mark.parametrize("tab", ["TAB_PHOTOS", "TAB_TIMELINE"])
+def test_a_persons_photos_follow_undo_and_a_refresh(qapp, window, tmp_path, monkeypatch, tab):
+    _library(window, tmp_path)
+    p = window.db.people(True)[0]
+    window.open_person(p.id)
+    page = window.people.detail
+    page.tabs.set_current(getattr(page, tab))
+    page._tab_changed(getattr(page, tab))
+    grid = page.stack.currentWidget()
+    tile = grid.flat[0]
+    _select(grid, {tile.key})
+    page.fav_btn.click()
+    page.refresh()
+    assert page.fav_btn.text() == "Remove favourite"
+    window.undo()
+    page.refresh()
+    assert grid.selected == {tile.key} and page.fav_btn.text() == "Favourite"
+    opened = []
+    monkeypatch.setattr(window, "open_viewer", lambda ids, i, **k: opened.append(ids[i]))
+    opener = page._open_photo if tab == "TAB_PHOTOS" else page._open_timeline
+    opener(tile)
+    grid.set_sections([])  # gone while its menu was open
+    opener(tile)
+    assert opened == [tile.key]

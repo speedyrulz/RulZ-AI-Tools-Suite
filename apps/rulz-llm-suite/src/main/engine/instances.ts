@@ -844,9 +844,9 @@ export class InstanceManager {
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
     if (!guarded && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     this.checkDisposed()
-    // A model that is saving its long chats holds its memory until it is gone, which can take a minute.
-    const saving = found.remote ? [] : [...this.running.values()].filter((r) => r.diskCache?.saving && r.unloading)
-    if (saving.length) await Promise.allSettled(saving.map((r) => r.unloading))
+    // A model being unloaded holds its memory until it is gone, which can take a minute when it saves its long chats.
+    const ending = found.remote ? [] : [...this.running.values()].filter((r) => !r.cloud && !r.host && r.unloading)
+    if (ending.length) await Promise.allSettled(ending.map((r) => r.unloading))
     this.checkDisposed()
     if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()
@@ -1484,6 +1484,7 @@ export class InstanceManager {
           if (run.diskCache) run.diskCache.saving = false
           run.info.status = before.status
           run.info.stage = before.stage
+          this.resumeLoading(run)
           run.log.push(`[could not stop it: ${(err as Error).message}]`)
           this.emit()
           throw err
@@ -1560,6 +1561,7 @@ export class InstanceManager {
         if (!run.exited) {
           run.info.status = before.status
           run.info.stage = before.stage
+          this.resumeLoading(run)
           run.log.push(`[could not stop it: ${(err as Error).message}]`)
           this.emit()
           throw err
@@ -1571,6 +1573,17 @@ export class InstanceManager {
     })
     run.unloading = p
     return p
+  }
+
+  /** After a failed unload: the wait for a model that was still loading ended with it, so it is taken up again. */
+  private resumeLoading(run: Running): void {
+    if (run.info.status !== 'loading') return
+    // The old wait may not have noticed the unload at all; then it simply goes on.
+    run.ready = run.ready.catch((err) => {
+      if (run.exited || run.info.status !== 'loading') throw err
+      return this.waitReady(run)
+    })
+    run.ready.catch(() => undefined)
   }
 
   /** Unloads the instances `pred` selects; every one is tried, and the first failure is thrown afterwards. */
