@@ -451,6 +451,9 @@ The app shows a message at the top of the page in these cases.
 
 ## Recent versions
 
+- **0.13.1:** **Starts behind a proxy again.** On a PC with an HTTP proxy set, the tray icon asked the proxy about
+  this PC, took a free port for a taken one and did not start the app. It now asks this PC directly. A program on the
+  port that is not a web server no longer stops the tray icon with an error.
 - **0.13.0:** Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the app then opens no browser tab by itself. Started the usual way, nothing changes.
 - **0.12.0:** **A preview of the new look**: **Try the new UI** in the top bar opens it (see [The new look](#the-new-look-preview-since-0120)); **Back to the old UI** in Settings goes back. Nothing else changes.
