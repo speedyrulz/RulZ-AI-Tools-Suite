@@ -104,7 +104,9 @@ def test_the_selection_bar_has_send_to_beside_copy_to_folder(qapp, window, tmp_p
     bar = window.photos.sel_bar
     texts = [b.text() for b in bar.findChildren(QPushButton) if b is not bar.close_btn]
     assert texts == ["Show in folder", "Copy paths", "Copy to folder…", "Send to Image Preparer",
-                     "Write XMP sidecars", "Favourite", "Add to album…", "Look for…", "Tag with AI"]
+                     "Write XMP sidecars", "Favourite", "Add to album…", "Look for…", "Tag with AI",
+                     ""]  # the bin: an icon alone, the bar is full
+    assert window.photos.recycle_btn.accessibleName() == "Move to Recycle Bin"
     send = _button(bar, "Send to Image Preparer")
     assert not send.property("primary") and not send.property("danger")  # a secondary button
     assert not any(b.property("primary") for b in bar.findChildren(QPushButton))  # the bar has no primary one
