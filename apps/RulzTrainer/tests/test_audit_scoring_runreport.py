@@ -21,3 +21,20 @@ def test_dollar_signs_in_a_caption_do_not_stop_the_report(tmp_path, caption):
     for f in (tmp_path / "install" / "datasets" / "people").glob("*.txt"):
         f.write_text(caption, encoding="utf-8")
     assert all(path.is_file() for path in R.generate(job).values())
+
+
+def test_every_probe_is_listed_on_as_many_pages_as_it_takes(tmp_path, monkeypatch):
+    job = _job(tmp_path, maps=False, dataset=False)
+    rows = [{"step": s, "face": 1.0, "body": 1.0, "combined": 1.0, "combined_ema": 1.0, "best": 1.0, "best_step": 7590}
+            for s in range(7000, 7600, 10)]
+    (job / "likeness.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    drawn, text = {}, R.Page.text
+
+    def spy(self, x, y, s, *a, **kw):
+        if str(s).isdigit() and 7000 <= int(s) < 7600:
+            drawn[int(s)] = y / self.h
+        return text(self, x, y, s, *a, **kw)
+
+    monkeypatch.setattr(R.Page, "text", spy)
+    R.generate(job)
+    assert sorted(drawn) == [r["step"] for r in rows] and max(drawn.values()) < 0.95
