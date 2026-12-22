@@ -35,3 +35,11 @@ def test_an_interval_in_epochs_is_not_counted_as_steps_for_the_checkpoints_kept(
     form, _ = _set_up("character", model_preset="Krea-2-Raw", save_every_unit="epochs", save_every=2,
                       keep_checkpoints=0)
     assert form.w["keep_checkpoints"].value == 0  # it was set to 8: the older checkpoints were deleted
+
+
+def test_the_set_up_swaps_the_blocks_its_own_rank_needs():
+    # a style on LTX-2.3 trains rank 64: the swap was counted before the rank was in and stayed 0 on 16 GB
+    form, g = _set_up("style", 16384, model_preset="LTX-2.3")
+    assert form.w["lora_rank"].value == 64
+    assert g.recs["block_swap"][0] > 0
+    assert form.w["block_swap"].value == g.recs["block_swap"][0]

@@ -2241,6 +2241,7 @@ class Guide:
         self.follow_model_auto()
         # the family's values may change what the previews take (Ideogram 4: no turbo LoRA): once more
         self.apply([k for k in ("sample_steps", "sample_cfg", "probe_steps", "probe_cfg") if k in self.recs])
+        self.apply(["block_swap"])  # counted again for the rank, type and optimizer that came in after it
         self.notify("Set up for " + {"style": "a style", "object": "an object"}.get(self.goal, "a character / person")
                     + " LoRA with the recommended settings", "info")
 
