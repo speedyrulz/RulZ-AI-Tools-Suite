@@ -372,7 +372,8 @@ function gapAfter(prev: string, eol: string): string {
  *  - an existing section keeps its heading line, its blank lines around the text and everything else;
  *  - a missing section is added after the nearest earlier template section (before the nearest later one when
  *    none is earlier, at the end when the file has none) with the heading from the template;
- *  - a value changed to empty removes its section (the Summary then becomes empty text before the first heading).
+ *  - a value changed to empty removes its section (the Summary then becomes empty text before the first heading);
+ *    its heading stays when a later section reads as the same field, which would otherwise become the field.
  * Text of unchanged fields and of extra sections is copied byte for byte and the body's line endings are kept.
  * A changed value with a line that starts with "## " is refused: it would split the section on the next read.
  */
@@ -419,11 +420,13 @@ export function formToBody(
     }
     const existing = parts.find((p) => p.fieldId === f.id && !p.removed)
     if (existing && existing.section) {
+      const s = existing.section
       if (value === '') {
-        existing.removed = true
+        const twin = parts.some((p) => p !== existing && p.section !== null && byHeading.get(normalizeHeading(p.section.heading)) === f.id)
+        if (twin) existing.raw = s.headLine + (s.headBreak || eol) + eol
+        else existing.removed = true
         continue
       }
-      const s = existing.section
       const { lead, text, tail } = frame(s.content)
       const isLast = alive()[alive().length - 1] === existing
       const gap = text === '' ? (isLast ? eol : eol + eol) : tail

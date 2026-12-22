@@ -115,7 +115,7 @@ skipped**. Chains work: running again from the re-run also skips what the first 
 not count toward **Max images**.
 
 Pictures that could not be downloaded or checked at that moment, or that were still waiting when you cancelled, are
-tried again (searches made with 1.17.1 or newer).
+tried again (searches made with 1.17.2 or newer).
 
 A search made before 1.12.0 has no such list: its pictures are downloaded again, but ones the model already checked
 with the same checklist are instant. The list shows a note on those searches.

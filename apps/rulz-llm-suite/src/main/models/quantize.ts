@@ -158,6 +158,8 @@ export class QuantizeService {
   private progress: QuantizeProgress | null = null
   private proc: ChildProcess | null = null
   private stopped = false
+  /** A start is still checking: a second one must not pass the same checks. */
+  private starting = false
   private work: string | null = null
 
   constructor(private readonly deps: QuantizeDeps) {}
@@ -220,7 +222,16 @@ export class QuantizeService {
   }
 
   async start(job: QuantizeJob): Promise<{ ok: true; jobId: string } | { ok: false; error: string }> {
-    if (this.progress?.state === 'running') return { ok: false, error: 'A quantization is already running.' }
+    if (this.starting || this.progress?.state === 'running') return { ok: false, error: 'A quantization is already running.' }
+    this.starting = true
+    try {
+      return await this.startNow(job)
+    } finally {
+      this.starting = false
+    }
+  }
+
+  private async startNow(job: QuantizeJob): Promise<{ ok: true; jobId: string } | { ok: false; error: string }> {
     const bad = checkQuantizeJob(job)
     if (bad) return { ok: false, error: bad }
     const tools = await this.status()
@@ -291,7 +302,8 @@ export class QuantizeService {
     }
     if (!base) return { error: 'Give the files a name.' }
     if (!outDir || !existsSync(outDir) || !statSync(outDir).isDirectory()) return { error: 'The output folder does not exist.' }
-    const taken = job.types.map((t) => quantFileName(base, t)).filter((n) => existsSync(join(outDir, n)) || (keepSplit && existsSync(join(outDir, n.replace(/\.gguf$/i, '-00001-of-')))))
+    const shards = keepSplit ? new Set((await fs.readdir(outDir)).filter(isSplitGguf).map((n) => n.replace(/-\d{5}-of-\d{5}\.gguf$/i, '.gguf').toLowerCase())) : null
+    const taken = job.types.map((t) => quantFileName(base, t)).filter((n) => existsSync(join(outDir, n)) || shards?.has(n.toLowerCase()))
     if (taken.length) return { error: `${taken.join(', ')} already exist${taken.length === 1 ? 's' : ''} in ${outDir}; choose another name.` }
     if (job.source.kind === 'hf' && job.source.keepConverted) {
       const conv = quantFileName(base, job.source.convertType.toUpperCase())

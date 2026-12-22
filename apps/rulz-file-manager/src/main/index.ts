@@ -287,6 +287,9 @@ async function main(): Promise<void> {
       nativeTheme.themeSource = next.theme
       for (const { win } of windows.values()) win.setBackgroundColor(BACKGROUND[next.theme])
     },
+    viewsChanged: (views) => {
+      for (const id of windows.keys()) send(id, 'folder-views', views)
+    },
     pinsChanged: (pinned) => {
       for (const id of windows.keys()) send(id, 'pins', pinned)
     },

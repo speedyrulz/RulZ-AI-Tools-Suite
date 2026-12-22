@@ -207,39 +207,58 @@ public class TtsPlugin extends Plugin {
             return;
         }
         final float rate = call.getFloat("rate", 1.0f);
-        whenReady(ok -> {
-            if (!ok) {
+        whenReady(ok -> speakNow(call, chunks, rate, ok, null));
+    }
+
+    /**
+     * Queues the chunks. An engine that was updated or closed by the phone refuses them, and the connection to it never
+     * comes back: it is given up and a new one is tried, once. `retryOf`: the generation the first try left behind.
+     */
+    private void speakNow(PluginCall call, List<String> chunks, float rate, boolean ok, Integer retryOf) {
+        if (!ok) {
+            call.reject("no-voice");
+            return;
+        }
+        final int mine;
+        boolean refused = false;
+        synchronized (lock) {
+            if (tts == null) {
                 call.reject("no-voice");
                 return;
             }
-            final int mine;
-            synchronized (lock) {
-                if (tts == null) {
-                    call.reject("no-voice");
-                    return;
-                }
-                generation++;
-                mine = generation;
-                tts.stop();
-                chunkCount = chunks.size();
-                tts.setSpeechRate(rate > 0 ? rate : 1.0f);
-                int max = Math.min(TextToSpeech.getMaxSpeechInputLength(), 4000);
-                for (int i = 0; i < chunks.size(); i++) {
-                    String text = chunks.get(i);
-                    if (text.length() >= max) text = text.substring(0, max - 1);
-                    int r = tts.speak(text, i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, generation + ":" + i);
-                    if (r != TextToSpeech.SUCCESS) {
-                        tts.stop();
-                        generation++;
-                        call.reject("Couldn't start the voice.");
-                        return;
-                    }
-                }
+            if (retryOf != null && retryOf != generation) {
+                // Stopped or replaced while the new engine was starting.
+                call.reject("The reading was stopped.");
+                return;
             }
-            JSObject result = new JSObject();
-            result.put("generation", mine);
-            call.resolve(result);
-        });
+            generation++;
+            mine = generation;
+            tts.stop();
+            chunkCount = chunks.size();
+            tts.setSpeechRate(rate > 0 ? rate : 1.0f);
+            int max = Math.min(TextToSpeech.getMaxSpeechInputLength(), 4000);
+            for (int i = 0; i < chunks.size() && !refused; i++) {
+                String text = chunks.get(i);
+                if (text.length() >= max) text = text.substring(0, max - 1);
+                int r = tts.speak(text, i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, null, generation + ":" + i);
+                refused = r != TextToSpeech.SUCCESS;
+            }
+            if (refused) {
+                tts.stop();
+                tts.shutdown();
+                tts = null;
+                usable = false;
+                generation++;
+            }
+        }
+        if (refused) {
+            if (retryOf == null) whenReady(again -> speakNow(call, chunks, rate, again, mine + 1));
+            else call.reject("Couldn't start the voice.");
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("generation", mine);
+        call.resolve(result);
     }
 
     /** Stops reading now. */

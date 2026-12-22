@@ -4,6 +4,7 @@
 import { promises as fs, type Dirent } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { unquotePath } from '@shared/re'
+import { cutAt } from '@shared/tools'
 import type { FileToolScope } from '@shared/types'
 import type { PdfReader } from '../pdf/reader'
 import { readPdfTool } from '../pdf/tool'
@@ -374,7 +375,7 @@ function shortLine(line: string, at: number): string {
   if (line.length <= GREP_SHOW_CHARS) return line
   const start = Math.max(0, Math.min(at - GREP_SHOW_CHARS / 2, line.length - GREP_SHOW_CHARS))
   const end = Math.min(line.length, start + GREP_SHOW_CHARS)
-  return `${start > 0 ? '…' : ''}${line.slice(start, end)}${end < line.length ? '…' : ''}`
+  return `${start > 0 ? '…' : ''}${line.slice(cutAt(line, start), cutAt(line, end))}${end < line.length ? '…' : ''}`
 }
 
 export async function grepFiles(
@@ -491,7 +492,7 @@ export async function grepFiles(
     let text: string
     if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) text = buf.toString('utf16le', 2)
     else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) text = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1))).swap16().toString('utf16le')
-    else text = buf.toString('utf8')
+    else text = buf.toString('utf8').replace(/^\uFEFF/, '')
     const lines = text.split(/\r?\n/)
     // Matching lines, each with the positions of its matches: a short line has one, a long one every match on it.
     const hitAt = new Map<number, number[]>()

@@ -14,6 +14,10 @@ export function WbenchView({ onBack }: { onBack: () => void }) {
   const running = useWbench((s) => s.running)
   const [setup, setSetup] = useState(false)
   useEffect(() => void init(), [init])
+  // A started run opens itself: All runs then goes to the list, not back to the form.
+  useEffect(() => {
+    if (openId) setSetup(false)
+  }, [openId])
 
   const open = entries.find((e) => e.ok && e.run.id === openId)
   if (open?.ok) {

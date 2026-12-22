@@ -420,6 +420,9 @@ let tokenTimer: ReturnType<typeof setTimeout> | null = null
 /** A "Send now" note waiting for its interrupted reply to finish stopping. */
 let interject: { requestId: string; text: string; attachments: Attachment[] } | null = null
 
+/** The reply Stop was pressed for: its last event may already be on the way, saying it ended by itself. */
+let stopAsked: string | null = null
+
 /**
  * The model gate held for the chat turn under way (lib/modelLock.ts, kind 'chat'): from the send to the turn's done,
  * error or stop, its tool rounds, tool approvals and an interjected note included. Null between turns.
@@ -562,7 +565,11 @@ export const useChat = create<ChatState>((set, get) => {
     }
     const gen = get().generation
     if (!gen || e.requestId !== gen.requestId) return releaseUnused()
-    if (e.type === 'done' && e.toolCalls?.length && e.stats.stopReason !== 'stopped') {
+    // A note sent just as the reply ended goes out instead of the tool calls, like one sent during the tool phase.
+    const noted = interject?.requestId === gen.requestId
+    const stopped = stopAsked === gen.requestId
+    if (noted) releaseUnused()
+    if (e.type === 'done' && e.toolCalls?.length && e.stats.stopReason !== 'stopped' && !noted) {
       flushPending()
       const calls: ToolCall[] = e.toolCalls.map((c) => ({
         id: c.id,
@@ -572,6 +579,11 @@ export const useChat = create<ChatState>((set, get) => {
       }))
       applyToGenMessage((m) => ({ ...m, stats: e.stats, reasoningMs: e.reasoningMs ?? m.reasoningMs, toolCalls: calls }))
       set({ generation: { ...gen, phase: 'tools', promptProgress: null } })
+      if (stopped) {
+        // Stop was pressed just as the reply ended: its tools do not run.
+        releaseUnused()
+        return stopTurn()
+      }
       void runTools(gen.requestId, calls)
       return
     }
@@ -620,7 +632,7 @@ export const useChat = create<ChatState>((set, get) => {
         get().refreshTokenCount()
         if (conv && e.type === 'done' && e.stats.stopReason !== 'stopped') {
           if (conv.re?.practice) void gradePractice(conv, gen.messageId)
-          sendNextQueued(conv.id)
+          if (!stopped) sendNextQueued(conv.id)
         }
         break
       }
@@ -791,10 +803,22 @@ export const useChat = create<ChatState>((set, get) => {
   /** Shows `conv` if it is the chat on screen. A chat replying in the background stays there. */
   const showIfCurrent = (conv: Conversation): Partial<ChatState> => (get().current?.id === conv.id ? { current: conv } : {})
 
+  /** The chat as it is after a wait: settings, title and messages can be edited meanwhile, also after going to another chat. */
+  const latestOf = async (conv: Conversation): Promise<Conversation> => {
+    const shown = (): Conversation | null => {
+      const cur = get().current
+      return cur?.id === conv.id ? cur : null
+    }
+    if (shown() || deletedIds.has(conv.id)) return shown() ?? conv
+    const saved = await readConversation(conv.id)
+    return shown() ?? saved ?? conv
+  }
+
   /** Ensures a model is ready, then streams a reply into `conv`. */
   const startGeneration = async (conv: Conversation, mode: 'new' | 'continue'): Promise<void> => {
     const settings = useApp.getState().settings
     const modelId = useModels.getState().activeModelId ?? conv.modelId
+    const lastId = conv.messages.at(-1)?.id
     set(showIfCurrent(conv))
     if (!modelId) {
       endTurn()
@@ -820,9 +844,12 @@ export const useChat = create<ChatState>((set, get) => {
       set({ autoLoadingModelId: modelId })
       const wait = new AbortController()
       turnWait = wait
+      // The wait can be long: the message must be there if the chat is left and opened again, or the app is closed.
+      persistSoon(conv)
       try {
         turnHold = await acquireModelLock('chat', { local: !isCloudModel(modelId), signal: wait.signal })
       } catch (e) {
+        conv = await latestOf(conv)
         set({ autoLoadingModelId: null })
         // Refused, or stopped while it waited: no request was sent, and the message stays.
         void persistNow(conv)
@@ -831,6 +858,7 @@ export const useChat = create<ChatState>((set, get) => {
       } finally {
         if (turnWait === wait) turnWait = null
       }
+      conv = await latestOf(conv)
       set({ autoLoadingModelId: null })
       if (deletedIds.has(conv.id)) return endTurn()
     }
@@ -841,11 +869,12 @@ export const useChat = create<ChatState>((set, get) => {
       set({ autoLoadingModelId: modelId })
       // A load still running (from the picker, with its own settings) is waited for, not replaced.
       inst = (await useModels.getState().ensure(modelId, conv.re ? 're' : 'chat', turnHold?.token)) ?? undefined
+      conv = await latestOf(conv)
       set({ autoLoadingModelId: null })
       if (!inst || deletedIds.has(conv.id)) return endTurn()
-      const latest = get().current
-      if (latest?.id === conv.id) conv = latest
     }
+    // The message to answer was deleted during the wait.
+    if (conv.messages.at(-1)?.id !== lastId) return endTurn()
 
     let messageId: string
     let history: ChatMessage[]
@@ -935,11 +964,15 @@ export const useChat = create<ChatState>((set, get) => {
   const sendNextQueued = (conversationId: string): boolean => {
     if (get().current?.id !== conversationId) return false
     const { note, rest } = takeQueued(get().queued, conversationId)
-    if (!note) return false
+    // A refused send would lose the note: it stays queued.
+    if (!note || sendRefusal() || get().poolChats.includes(conversationId)) return false
     set({ queued: rest })
     void get().send(note.text, note.attachments)
     return true
   }
+
+  /** Why the chat on screen cannot start a reply now (a benchmark), or null. */
+  const sendRefusal = (): string | null => chatBenchRefusal(useModels.getState().activeModelId ?? get().current?.modelId)
 
   /** Stops the reply in progress. */
   const stopTurn = (): void => {
@@ -950,7 +983,10 @@ export const useChat = create<ChatState>((set, get) => {
       turnWait?.abort()
       return
     }
-    if (gen.phase !== 'tools') return void invoke('chat:abort', gen.requestId)
+    if (gen.phase !== 'tools') {
+      stopAsked = gen.requestId
+      return void invoke('chat:abort', gen.requestId)
+    }
     // Stopping during the tool phase: cancel the running call, skip the rest and end the turn here.
     for (const key of runningToolCalls) void invoke('mcp:cancelTool', key)
     get().toolApproval?.resolve('deny')
@@ -1187,7 +1223,7 @@ export const useChat = create<ChatState>((set, get) => {
 
     send: async (text, attachments) => {
       if (isChatBusy(get())) return
-      const refusal = chatBenchRefusal(useModels.getState().activeModelId ?? get().current?.modelId)
+      const refusal = sendRefusal()
       if (refusal) return void toast(refusal)
       const cur = get().current ?? (await get().newChat())
       if (poolBlocked(cur.id)) return
@@ -1224,6 +1260,12 @@ export const useChat = create<ChatState>((set, get) => {
     sendQueued: (id) => {
       const note = get().queued.find((q) => q.id === id)
       if (!note || note.conversationId !== get().current?.id || interject || get().autoLoadingModelId) return
+      // The note leaves the queue only when it can really go out.
+      const gen = get().generation
+      if (gen && gen.conversationId !== note.conversationId) return void toast('Another chat is replying. The note stays queued.')
+      if (poolBlocked(note.conversationId)) return
+      const refusal = gen ? null : sendRefusal()
+      if (refusal) return void toast(refusal)
       set((s) => ({ queued: s.queued.filter((q) => q.id !== id) }))
       get().sendNow(note.text, note.attachments)
     },

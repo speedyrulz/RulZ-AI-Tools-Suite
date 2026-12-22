@@ -56,6 +56,11 @@ class IdleTracker:
             t.seen = t.seen or (status is not None and responding)
             return None
         idle = now - t.idle_since
+        if t.limit > WARN_LEAD_SECONDS and not t.warned and idle >= t.limit + WARN_LEAD_SECONDS:
+            # Far past the limit without a warning: the PC slept. Warn now and give the full minute.
+            t.warned = True
+            t.idle_since = now - (t.limit - WARN_LEAD_SECONDS)
+            return "warn"
         if idle >= t.limit:
             t.stopped = True
             return "stop"

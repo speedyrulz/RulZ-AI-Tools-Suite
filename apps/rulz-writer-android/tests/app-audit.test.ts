@@ -266,7 +266,7 @@ describe('A6: an interview job that is already finished when run() returns', () 
     const key = chatKey('F', 'mara')
     expect(useInterview.getState().chats[key]).toEqual([
       { role: 'user', text: 'Where were you?' },
-      { role: 'assistant', text: 'At home.' }
+      { role: 'assistant', text: 'At home.', jobId: 'j1' }
     ])
     expect(useInterview.getState().waiting[key]).toBeUndefined()
   })

@@ -290,10 +290,19 @@ def taken_gpu_uuids(active_profiles: list[Profile], all_gpus: list) -> set[str]:
     return taken
 
 
+def _only_ipv6(listen: str) -> bool:
+    """Whether ComfyUI answers on IPv6 only: "::" without an IPv4 address next to it. Its server (asyncio)
+    never accepts IPv4 on an IPv6 address, so 127.0.0.1 does not reach it."""
+    hosts = [h.strip().strip("[]") for h in listen.split(",") if h.strip()]
+    return hosts[:1] == ["::"] and all(":" in h for h in hosts)
+
+
 def _probe_host(profile: Profile) -> str:
     """The address to test for "is the port already taken": the first listen
     address, or this PC when ComfyUI listens on every address."""
     host = profile.listen.strip().split(",")[0].strip().strip("[]")
+    if _only_ipv6(profile.listen):
+        return "::1"
     if host in _WILDCARD_HOSTS or not _HOST_CHARS.match(host):
         return "127.0.0.1"
     return host
@@ -304,7 +313,9 @@ def instance_url(profile: Profile) -> str:
     tls = all(profile.options.get(n) and profile.options[n].enabled and profile.options[n].value.strip()
               for n in ("--tls-keyfile", "--tls-certfile"))
     host = profile.listen.strip().split(",")[0].strip()
-    if host in _WILDCARD_HOSTS:
+    if _only_ipv6(profile.listen):
+        host = "::1"
+    elif host in _WILDCARD_HOSTS:
         host = "127.0.0.1"
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"

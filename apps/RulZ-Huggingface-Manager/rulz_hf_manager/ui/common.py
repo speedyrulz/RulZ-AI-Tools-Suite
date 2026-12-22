@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import posixpath
-import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -44,7 +43,7 @@ def fmt_ago(dt: datetime | None) -> str:
     now = datetime.now(timezone.utc)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    s = (now - dt).total_seconds()
+    s = max(0.0, (now - dt).total_seconds())  # a PC clock behind the Hub's: not "-300 s ago"
     for limit, div, unit in ((60, 1, 's'), (3600, 60, 'min'), (86400, 3600, 'h'), (86400 * 30, 86400, 'd'),
                              (86400 * 365, 86400 * 30, 'mo')):
         if s < limit:
@@ -302,9 +301,14 @@ async def open_location(text: str) -> None:
         kind, repo_id, path = hub.parse_location(text)
         if kind is None:
             kind = await run.io_bound(hub.detect_kind, repo_id)
-        if path and not text.strip().startswith('hf://') and re.search(r'/(?:blob|resolve)/', text):
+        if path and not text.strip().startswith('hf://'):
             # a huggingface.co link to a file: open the folder holding it
-            path = posixpath.dirname(path)
+            if kind == 'bucket':  # /tree/ links name bucket files too: only the Hub knows
+                is_file = await run.io_bound(hub.bucket_path_is_folder, repo_id, path) is False
+            else:
+                is_file = hub.link_route(text) in hub.FILE_ROUTES
+            if is_file:
+                path = posixpath.dirname(path)
         ui.navigate.to(browse_url(kind, repo_id, path, hub.parse_revision(text, kind)))
     except Exception as e:  # noqa: BLE001
         notify_error(e)

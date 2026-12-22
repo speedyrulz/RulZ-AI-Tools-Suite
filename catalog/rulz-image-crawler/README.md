@@ -166,7 +166,7 @@ python image_detection\scripts\eval_labeled.py --dir labeled   # precision and r
 **Only new images** (since 1.12.0): every search writes `seen.json.gz` in its folder: the addresses and
 picture hashes it is finished with, including ones it skipped and ones that cannot be downloaded (not found, not a
 picture). Pictures whose download failed for the moment (a timeout, a busy server), whose check or save failed, or
-that were still waiting when you cancelled are not in it (since 1.17.1). **Run again, new images only** in Past
+that were still waiting when you cancelled are not in it (since 1.17.2). **Run again, new images only** in Past
 searches starts a new search with the same settings that skips an address in that list without downloading it, and
 a picture whose hash is in it without judging it (*seen before, skipped*). Neither counts toward Max images.
 **Folder re-runs skip by hash only** (the app reads each file to find its hash). A search made before 1.12.0 has no
@@ -279,7 +279,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 832 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 835 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 166 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```

@@ -54,7 +54,7 @@ export function cleanMeasurement(raw: unknown): QualityMeasurement | null {
 }
 
 export class QualityStore {
-  private entries: Map<string, QualityMeasurement> | null = null
+  private entries: Promise<Map<string, QualityMeasurement>> | null = null
 
   constructor(
     private readonly path: string,
@@ -62,9 +62,16 @@ export class QualityStore {
     private readonly stat: (path: string) => Promise<{ size: number; mtimeMs: number }> = (p) => fs.stat(p)
   ) {}
 
-  /** Throws when the file exists but cannot be read: writing then would replace the saved numbers with nothing. */
-  private async load(): Promise<Map<string, QualityMeasurement>> {
-    if (this.entries) return this.entries
+  /** One read for everyone, tried again after a failure. Throws when the file exists but cannot be read: writing then would replace the saved numbers with nothing. */
+  private load(): Promise<Map<string, QualityMeasurement>> {
+    this.entries ??= this.read().catch((err) => {
+      this.entries = null
+      throw err
+    })
+    return this.entries
+  }
+
+  private async read(): Promise<Map<string, QualityMeasurement>> {
     const raw = await readJson<unknown>(this.path, null)
     const map = new Map<string, QualityMeasurement>()
     if (isObj(raw) && isObj(raw.files)) {
@@ -73,7 +80,6 @@ export class QualityStore {
         if (m) map.set(qualityKey(m.path), m)
       }
     }
-    this.entries = map
     return map
   }
 

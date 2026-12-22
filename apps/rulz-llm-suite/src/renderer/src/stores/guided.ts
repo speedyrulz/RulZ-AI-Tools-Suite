@@ -226,6 +226,8 @@ export function activePlanJobOf(jobs: Record<string, GuidedPlanJob>, folder: str
 
 /** Jobs this window started: job id → the form (or list) that waits for the result. */
 const mine = new Map<string, { key: string | null; template: GuidedTemplateId }>()
+/** New forms whose first save gave them another key: old key → new key. */
+const movedKeys = new Map<string, string>()
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let epoch = 0
 
@@ -368,7 +370,10 @@ export const useGuided = create<GuidedState>((set, get) => {
   }
   const OPEN_ELSEWHERE = 'That entry is already open in another form with changes that are not saved. Save or discard those changes first.'
 
-  const rekey = (oldKey: string, draft: GuidedDraft): void =>
+  const rekey = (oldKey: string, draft: GuidedDraft): void => {
+    // A job the form waits for must find it under its new key.
+    movedKeys.set(oldKey, draft.key)
+    for (const rec of mine.values()) if (rec.key === oldKey) rec.key = draft.key
     set((s) => {
       const rest = { ...s.drafts }
       delete rest[oldKey]
@@ -376,6 +381,7 @@ export const useGuided = create<GuidedState>((set, get) => {
       const pane: GuidedPane = s.pane?.kind === 'wizard' && s.pane.key === oldKey ? { kind: 'wizard', key: draft.key } : s.pane
       return { drafts: rest, pane }
     })
+  }
 
   // ---- job results ----------------------------------------------------------------------------
 
@@ -486,6 +492,7 @@ export const useGuided = create<GuidedState>((set, get) => {
     enter: (folder) => {
       epoch++
       mine.clear()
+      movedKeys.clear()
       if (refreshTimer) clearTimeout(refreshTimer)
       refreshTimer = null
       set({ folder, loaded: false, loadError: null, story: null, damaged: null, docs: [], plan: null, planDamaged: null, planJobs: {}, focusField: null, mode: 'editor', modeChosen: false, pane: null, drafts: {}, jobs: {}, cards: {}, cardsError: {}, cardsJob: null })
@@ -554,7 +561,8 @@ export const useGuided = create<GuidedState>((set, get) => {
     },
 
     createProject: async (title, kind) => {
-      await useNovel.getState().createProject(title)
+      // false: nothing was created, and the project that was open may still be.
+      if ((await useNovel.getState().createProject(title)) === false) return
       const folder = useNovel.getState().folder
       if (!folder || kind !== 'guided') return
       if (get().folder !== folder) get().enter(folder)
@@ -872,15 +880,16 @@ export const useGuided = create<GuidedState>((set, get) => {
       try {
         const job = await invoke('guided:assist', req)
         if (get().folder !== folder) return
-        mine.set(job.id, { key, template: d.template })
+        const at = movedKeys.get(key) ?? key
+        mine.set(job.id, { key: at, template: d.template })
         set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }))
-        patchDraft(key, { jobId: job.id })
+        patchDraft(at, { jobId: job.id })
         // The job may already have ended when the answer arrives.
         const latest = get().jobs[job.id]
         if (latest && !isRunning(latest)) applyJob(latest)
         else if (!isRunning(job)) applyJob(job)
       } catch (e) {
-        patchDraft(key, { message: { tone: 'danger', text: errorMessage(e) } })
+        patchDraft(movedKeys.get(key) ?? key, { message: { tone: 'danger', text: errorMessage(e) } })
       }
     },
 

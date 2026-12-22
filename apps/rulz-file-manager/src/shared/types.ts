@@ -6,9 +6,12 @@ export type SortKey = 'name' | 'modified' | 'type' | 'size'
 
 export interface Settings {
   theme: ThemeName
+  /** For folders that are not in `folderViews`. */
   view: ViewMode
-  /** Edge of a picture tile in the icons view, in CSS px. */
-  iconSize: 96 | 144 | 208
+  /** The view last used in a folder, by its path in lower case; the one changed last is last. Changed with `setFolderView`. */
+  folderViews: Readonly<Record<string, ViewMode>>
+  /** The longest side of a picture in the icons view, in CSS px: one of ICON_SIZES. */
+  iconSize: number
   sortKey: SortKey
   sortDescending: boolean
   showHidden: boolean
@@ -19,9 +22,14 @@ export interface Settings {
   pinned: readonly string[]
 }
 
+/** What the size slider offers: 64 to 384 in steps of 16. */
+export const ICON_STEP = 16
+export const ICON_SIZES: readonly number[] = Array.from({ length: 21 }, (_, i) => 64 + i * ICON_STEP)
+
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   view: 'details',
+  folderViews: {},
   iconSize: 144,
   sortKey: 'name',
   sortDescending: false,
@@ -53,6 +61,12 @@ export interface Listing {
 }
 
 export const PIN_LIMIT = 100
+/** So many folders keep their view; the one changed longest ago is forgotten first. */
+export const FOLDER_VIEW_LIMIT = 2000
+
+export function viewOf(settings: Settings, folder: string | null): ViewMode {
+  return (folder === null ? undefined : settings.folderViews[folder.toLowerCase()]) ?? settings.view
+}
 
 export type PlaceId = 'home' | 'desktop' | 'downloads' | 'documents' | 'pictures' | 'music' | 'videos'
 export interface Place {
@@ -187,6 +201,11 @@ export interface FileManagerApi {
   pin(folder: string, on: boolean): Promise<Result<null>>
   /** The pinned folders changed, in this window or another. */
   onPins(listener: (pinned: string[]) => void): () => void
+
+  /** Remembers the view of one folder. */
+  setFolderView(folder: string, view: ViewMode): Promise<Result<null>>
+  /** A folder's view changed, in this window or another: all of them. */
+  onFolderViews(listener: (views: Record<string, ViewMode>) => void): () => void
 
   /** Is this folder in a Git repo? */
   gitRepo(folder: string): Promise<boolean>
