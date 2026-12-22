@@ -108,8 +108,10 @@ class AppState:
     proposals: list = field(default_factory=list)
     folders: list[Path] = field(default_factory=list)
     tabs: Any = None
+    focus: str = ""  # "run" or "rec": what was opened, made or asked about last (which model the Ask AI tab is about)
     look: Any = None  # the PageLook of this browser tab (charts follow it)
     on_context_change: list[Callable[[], None]] = field(default_factory=list)
+    on_settings_saved: list[Callable[[], None]] = field(default_factory=list)
 
     def changed(self) -> None:
         for fn in self.on_context_change:
@@ -199,7 +201,7 @@ def clean_path(text: str) -> str:
 
 
 def parse_folders(text: str) -> list[Path]:
-    return [Path(clean_path(line)).expanduser() for line in (text or "").splitlines() if clean_path(line)]
+    return [settings.expand(clean_path(line)) for line in (text or "").splitlines() if clean_path(line)]
 
 
 def get_trainer() -> bridge.TrainerInstall | None:
@@ -214,9 +216,9 @@ def run_roots(extra: str = "") -> list[Path]:
 
     trainer = get_trainer()
     out = list(runs.default_roots(trainer.root if trainer else None))
-    out += [Path(p).expanduser() for p in settings.get().run_roots if p]
+    out += [settings.expand(p) for p in settings.get().run_roots if p]
     if extra:
-        out.append(Path(clean_path(extra)).expanduser())
+        out.append(settings.expand(clean_path(extra)))
     return out
 
 
@@ -293,7 +295,7 @@ class Output:
 # or write to the trainer's folders. Ending the app in the middle of one cuts it off.
 _BUSY_LABELS = {"ask": "A question to an AI helper", "validate": "A config check", "queue_local": "A run being queued",
                 "queue_vast": "A run being queued on vast.ai", "ask_flaws": "An AI look at sample images",
-                "dataset_check_run": "A dataset check"}
+                "dataset_check_run": "A dataset check", "comfy_copy": "A copy to ComfyUI"}
 _inflight: dict[int, str] = {}
 _inflight_lock = threading.Lock()
 _inflight_next = 0
@@ -415,6 +417,23 @@ async def confirm(question: str, yes: str, detail: str = "", no: str = "Cancel")
         if not dialog.is_deleted:
             dialog.delete()
     return result is True
+
+
+async def queue_vast(trainer: Any, path: Path, job: str, folders: list[Path],
+                     still: Callable[[], bool] | None = None) -> tuple[bool, str]:
+    """bridge.queue_vast; when the config names other files of this PC, the fleet tool wants them confirmed: show its
+    list, and queue only after a yes. still(): false once the page changed, then nothing is queued."""
+    ok, msg = await io(bridge.queue_vast, trainer, path, job, folders)
+    files = None if ok else bridge.needs_upload_ok(msg)
+    if files is None:
+        return ok, msg
+    if not await confirm("Send these files to vast.ai too?", "Send and queue",
+                         f"The config names files on this PC outside the dataset folders. They are copied to the rented "
+                         f"instance when the run starts:\n\n{files}"):
+        return False, "Not queued: the files were not sent."
+    if still is not None and not still():
+        return False, "Not queued: the page changed meanwhile."
+    return await io(bridge.queue_vast, trainer, path, job, folders, True)
 
 
 def _path_key(path: Path) -> str:

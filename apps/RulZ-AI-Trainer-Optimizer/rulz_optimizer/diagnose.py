@@ -35,10 +35,17 @@ COLLAPSED_LR = 1e-5
 DIVERGED_LOSS = 100.0
 # A learning rate at alpha = rank more than 3x above or below the recommendation draws a warning.
 ALPHA_LR_WARN_FACTOR = 3.0
-# Optimizers whose learning_rate field is not the rate the weights get. Mirrors config.py in RulZ AI Trainer
-# (AUTOMAGIC + hull). A copy, because the trainer is not importable from this app.
-SELF_SETTING_RATE = ('automagic3', 'automagic5', 'keel5', 'keel5_fb', 'keel3', 'keel3_fb', 'hull',
-                     'prodigyplus')
+# What the trainer logs about a loss, gradient or weight that is no number, as words ("nan" is also in names and in
+# "maintenance"); its start-up notice about finetune_step_in_backward describes the case without having met it.
+DIVERGED_LINE = re.compile(r'\bnan\b|\bdiverg(?:e|es|ed|ing|ent|ence)\b|non-finite|not finite', re.I)
+DIVERGED_NOTICE = 'finetune_step_in_backward:'
+# Settings the trainer refuses for a model (config.py validate): a general fix that turns one on is not offered.
+REFUSED = {'block_swap': ('sdxl', 'wan22_14b', 'wan22_14b_i2v'),
+           'isolation': ('wan22_14b', 'wan22_14b_i2v', 'ostris_mgit')}
+# The optimizers isolation (DOP) trains with AdamW instead, and all whose learning_rate field is not the rate the
+# weights get. Mirrors config.py in RulZ AI Trainer. A copy, because the trainer is not importable from this app.
+AUTOMAGIC = ('automagic3', 'automagic5', 'keel5', 'keel5_fb', 'keel3', 'keel3_fb')
+SELF_SETTING_RATE = AUTOMAGIC + ('hull', 'prodigyplus')
 # Optimizers RulZ AI Trainer removed in 4.159.0, and what it trains a config that names one with (REMOVED_OPTIMIZERS
 # in its config.py). Older runs and configs still name them.
 REMOVED_OPTIMIZERS = {'automagic4': 'automagic5', 'keel': 'keel5', 'keel_fb': 'keel5_fb'}
@@ -61,18 +68,57 @@ class Proposal:
     step_round_to: int | float | None = None
 
 
+def _racer_tag(line: str, racers: set[str]) -> str:
+    """The racer whose name a log line carries ("[name] ..."), else ''."""
+    return next((name for name in re.findall(r'\[([^\]]+)\]', line) if name in racers), '')
+
+
+def _racer_run(run: Run, racer: str, racers: set[str]) -> Run:
+    """One racer of a race as a run of its own: its probes, its part of the log and its settings. What the run logged
+    without a name after the race is the last one racing's."""
+    mine = {racer, ''} if (run.race or {}).get('last') == racer else {racer}
+    def series(by_racer, everything):
+        if not set(by_racer) - {''}:  # no name in the log at all
+            return everything if '' in mine else []
+        return [row for name, rows in by_racer.items() if name in mine for row in rows]
+    rows = run.config.get('race_configs')
+    # a row without a name is c1, c2, ... by its place (the trainer's variant_configs)
+    row = next((r for i, r in enumerate(rows, 1) if isinstance(r, dict) and str(r.get('name') or f'c{i}') == racer),
+               {}) if isinstance(rows, list) else {}
+    return replace(run, probes=[replace(p, racer='') for p in run.probes if p.racer in mine], race=None,
+                   loss_series=series(run.loss_by_racer, run.loss_series), lr_series=series(run.lr_by_racer, run.lr_series),
+                   errors=[e for e in run.errors if _racer_tag(e, racers) == racer],
+                   status={k: v for k, v in run.status.items() if k == 'likeness'},
+                   config={**run.config, **{k: v for k, v in row.items() if k != 'name'}})
+
+
+def _shared_run(run: Run, racers: set[str]) -> Run:
+    """What a race logged for no racer in particular: reported once, without a name."""
+    owned = racers | ({''} if (run.race or {}).get('last') in racers else set())
+    def series(by_racer, everything):
+        if not set(by_racer) - {''}:
+            return [] if '' in owned else everything
+        return [row for name, rows in by_racer.items() if name not in owned for row in rows]
+    return replace(run, probes=[], race=None, loss_series=series(run.loss_by_racer, run.loss_series),
+                   lr_series=series(run.lr_by_racer, run.lr_series),
+                   errors=[e for e in run.errors if not _racer_tag(e, racers)])
+
+
+def _race_findings(run: Run, racers: set[str], single) -> list[Finding]:
+    """single (detect or _live_single) of every racer, or of the winner once there is one, and of the shared part."""
+    winner = (run.race or {}).get('winner')
+    findings = []
+    for racer in [winner] if winner in racers else sorted(racers):
+        for finding in single(_racer_run(run, racer, racers)):
+            finding.detail = f'{racer}: {finding.detail}'
+            findings.append(finding)
+    return findings + [f for f in single(_shared_run(run, racers)) if f.symptom != 'no_likeness_probes']
+
+
 def detect(run: Run) -> list[Finding]:
     racers = {p.racer for p in run.probes if p.racer}
     if racers:
-        winner = (run.race or {}).get('winner')
-        selected = [winner] if winner in racers else sorted(racers)
-        findings = []
-        for racer in selected:
-            subset = [replace(p, racer='') for p in run.probes if p.racer == racer or (winner == racer and (run.race or {}).get('last') == winner and not p.racer)]
-            for finding in detect(replace(run, probes=subset, race=None)):
-                finding.detail = f'{racer}: {finding.detail}'
-                findings.append(finding)
-        return findings
+        return _race_findings(run, racers, detect)
     findings = []
     def add(symptom, detail, evidence, severity='warn'):
         findings.append(Finding(symptom, detail, evidence, severity))
@@ -93,14 +139,15 @@ def detect(run: Run) -> list[Finding]:
     jumps = [abs(a.combined - b.combined) for a, b in zip(points, points[1:])]
     if any((len(s) > 1 and max(s) - min(s) > UNSTABLE_SPREAD) for p in points for s in (p.face_seeds, p.body_seeds)) or (jumps and median(jumps) > UNSTABLE_JUMP):
         add('likeness_unstable', 'Probe scores vary sharply.', {})
-    if sum((p.body_missing or 0) > 0 for p in run.probes) >= 2 or (best and ((best.kept_share is not None and best.kept_share < KEPT_SHARE) or (best.drift_share is not None and best.drift_share >= DRIFT_SHARE))):
+    # (step 0 is the base model without the LoRA)
+    if sum(p.step > 0 and (p.body_missing or 0) > 0 for p in run.probes) >= 2 or (best and ((best.kept_share is not None and best.kept_share < KEPT_SHARE) or (best.drift_share is not None and best.drift_share >= DRIFT_SHARE))):
         add('lost_framing', 'Body probes were missing or prompt checks drifted.', {})
     if any((p.copy is not None and p.copy >= COPY_LIMIT) or any(v is not None and v > MEMORIZED_LIMIT for v in (p.face_over, p.body_over)) for p in run.probes):
         add('memorized', 'A copy or overfit score exceeded its limit.', {})
     optimizer = str(run.config.get('optimizer', '')).lower()
     if optimizer.startswith(('automagic', 'keel')) and run.lr_series and sum(v < COLLAPSED_LR for _, v in run.lr_series) > len(run.lr_series) / 2:
         add('lr_collapsed', 'Automagic learning rate was below 1e-5 for most logged steps.', {})
-    if any(not math.isfinite(v) or v > DIVERGED_LOSS for _, v in run.loss_series) or any(any(s in line.lower() for s in ('nan', 'diverg', 'non-finite', 'not finite')) for line in run.errors) or (run.status.get('skipped_steps') or 0) > 0:
+    if any(not math.isfinite(v) or v > DIVERGED_LOSS for _, v in run.loss_series) or any(DIVERGED_LINE.search(line) and DIVERGED_NOTICE not in line for line in run.errors) or (run.status.get('skipped_steps') or 0) > 0:
         add('nan_or_diverged', 'The log indicates a non-finite or divergent loss.', {}, 'bad')
     if any(OOM_LINE.search(line) for line in run.errors) or OOM_LINE.search(json.dumps(run.status, default=str)):
         add('out_of_memory', 'The log or the run status reports an out-of-memory error.', {}, 'bad')
@@ -135,14 +182,7 @@ def live_findings(run: Run) -> list[Finding]:
     racers = {p.racer for p in run.probes if p.racer}
     if not racers:
         return _live_single(run)
-    winner = (run.race or {}).get('winner')
-    findings = []
-    for racer in [winner] if winner in racers else sorted(racers):
-        subset = [replace(p, racer='') for p in run.probes if p.racer == racer or (winner == racer and (run.race or {}).get('last') == winner and not p.racer)]
-        for finding in _live_single(replace(run, probes=subset, race=None)):
-            finding.detail = f'{racer}: {finding.detail}'
-            findings.append(finding)
-    return findings
+    return _race_findings(run, racers, _live_single)
 
 
 def _float(value):
@@ -186,13 +226,14 @@ def alpha_scale_factor(config: dict) -> float:
 
 def _trained_rate(config: dict) -> tuple[str, float | None]:
     """The optimizer and learning rate a run trains with, as the trainer's effective_optimizer: isolation (DOP) trains
-    an Automagic or Keel pick with AdamW, at the learning rate when it is AdamW-sized (above 1e-6, at most 1e-3),
+    an Automagic or Keel pick with AdamW (unless isolation_keep_optimizer is on), at the learning rate when it is AdamW-sized (above 1e-6, at most 1e-3),
     else 2e-4."""
     def get(key):
         return config[key] if config.get(key) is not None else DEFAULTS.get(key)
     name, lr = str(get('optimizer')).lower(), _float(get('learning_rate'))
     name = REMOVED_OPTIMIZERS.get(name, name)
-    if get('isolation') and (_float(get('dop_weight')) or 0) > 0 and name in SELF_SETTING_RATE[:-1]:
+    if get('isolation') and (_float(get('dop_weight')) or 0) > 0 and name in AUTOMAGIC \
+            and not get('isolation_keep_optimizer'):
         name, lr = 'adamw', (lr if lr is not None and 1e-6 < lr <= 1e-3 else 2e-4)
     return name, lr
 
@@ -234,13 +275,25 @@ def alpha_findings(run: Run, k: Knowledge | None) -> list[Finding]:
     return [Finding('alpha_lr', text, evidence, 'info')]
 
 
-def propose(k: Knowledge, model_id: str, symptoms: list[str]) -> list[Proposal]:
+def _refused(fix: Fix, model_id: str, config: dict) -> bool:
+    """Whether the fix turns on a setting the trainer refuses for this model, or isolation on a run with clips."""
+    for key, setting in fix.set.items():
+        if setting.value and (model_id in REFUSED.get(key, ()) or
+                              (key == 'isolation' and (_float(config.get('train_frames')) or 0) > 1)):
+            return True
+    return False
+
+
+def propose(k: Knowledge, model_id: str, symptoms: list[str], config: dict | None = None) -> list[Proposal]:
+    """The fixes for the symptoms, the model's own first. config: the run's (some fixes do not fit every run)."""
     result = []
     first = {}
     for flaws, source in ((k.models[model_id].flaws, model_id), (k.general_flaws, None)):
         for flaw in flaws:
             if flaw.symptom in symptoms:
                 for fix in flaw.fixes:
+                    if _refused(fix, model_id, config or {}):
+                        continue
                     overlap = next((first[key] for key in fix.set if key in first), None)
                     result.append(Proposal(flaw.symptom, fix, source, overlap,
                                            k.models[model_id].steps.get('round_to')))
@@ -251,6 +304,8 @@ def propose(k: Knowledge, model_id: str, symptoms: list[str]) -> list[Proposal]:
 
 def next_config(run: Run, proposals: list[Proposal], chosen: list[int]) -> dict:
     config = dict(run.config)
+    for key in ('resume_state', 'resume_force', 'finetune_resume'):  # a next config starts fresh, not from this run's state
+        config.pop(key, None)
     applied = set()
     for index in chosen:
         if not 0 <= index < len(proposals):

@@ -10,6 +10,8 @@
 | The page only says "Invalid Host header" | The app answers only addresses for this PC: open `http://localhost:8775` (or `127.0.0.1`) instead of the PC's name or another host name. This guards against web pages that try to reach the app through a look-alike address. Listening on the network (`--host`, or `host` in the settings file) turns the check off, so only do that on a network you trust. |
 | The settings are gone, and there is a `settings.json.broken-…` file | The settings file was damaged. The app kept the broken copy and started with defaults. Enter your settings again. |
 | "settings.json is damaged and could not be kept aside" | The damaged file could not be renamed or copied (another program may have it open), so the app writes nothing over it. Close other programs that use it and save again. |
+| "Python 3.11 or newer is needed" | Install a newer Python from <https://www.python.org/downloads/> and start again. The app's Python environment is made anew by itself. |
+| "Cannot listen on …" | The address in `host` (settings file) or `--host` is no longer an address of this PC. Correct it, or start with `--host 127.0.0.1`. |
 | The app is reachable from other PCs | It was started with `--host 0.0.0.0`. Restart it without that option: anyone who can reach it can read your run folders and start the AI helpers. |
 
 ## Recommend
@@ -23,7 +25,7 @@ Problems on the Recommend tab and what to do.
 | --- | --- |
 | "Knowledge base not found or invalid" | A file in the `knowledge` folder is missing or broken. The message names the file. Fix it or restore it, then **Settings ▸ Reload knowledge** and reload the page. See [Knowledge Base](Trainer-Optimizer-Knowledge-Base#add-or-edit-a-recipe). |
 | "Enter at least one dataset folder" or "Not a folder" | Put one existing folder per line in **Dataset folders**. |
-| The scan finds no images | The app reads `.png`, `.jpg`, `.jpeg`, `.webp` and `.bmp` images and `.mp4`, `.mov`, `.mkv` and `.webm` clips, in the folder and its sub-folders. Hidden folders are skipped. |
+| The scan finds no images | The app reads `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp` and `.avif` images and `.mp4`, `.mov`, `.mkv`, `.webm`, `.avi` and `.m4v` clips, in the folder and its sub-folders. Hidden folders are skipped. |
 | "Press Recommend again: the model or dataset changed" | Changing the model or scanning other folders drops the old recommendation. Click **Recommend settings** again. |
 | "Job name: letters, digits, _ . - only" | Remove spaces and other symbols from the job name. |
 | **Detect** finds no GPU | It needs an NVIDIA card and `nvidia-smi`. Type the memory of the card you will train on. |
@@ -49,6 +51,7 @@ Problems checking or queueing a config, and what to do.
 | "vast.ai queue timed out" or "unreachable" | No fleet instance could be reached in time. Check the instances in the trainer's Fleet tab. |
 | "has no vast.ai fleet tool" | The trainer is older than its fleet feature. Update it. |
 | **Queue on vast.ai** says queued, but the run doesn't start | Something has to watch the queue: the trainer WebUI's **Fleet** tab, or `python scripts/vast/rulz_fleet.py daemon`. |
+| It asks to upload files | The config names files or folders outside your dataset folders, such as a model file or reference photos. The instance needs them, so the app lists them and copies them only after you agree. |
 | "Scan the dataset folders first" | The vast.ai queue copies your dataset folders to the instance, so they have to be filled in. |
 | "dataset folders are not on this PC" (Runs tab) | The run's config points at folders that don't exist here, for example a run pulled from an instance. Nothing can be copied. |
 

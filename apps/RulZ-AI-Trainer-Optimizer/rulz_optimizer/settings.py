@@ -15,13 +15,23 @@ from pathlib import Path
 
 log = logging.getLogger("rulz_optimizer")
 IS_WINDOWS = sys.platform.startswith("win")
+DEFAULT_PORT = 8775
 ADVISORS = ("claude", "codex", "grok", "agy", "none")
+
+
+def expand(path) -> Path:
+    """Path.expanduser, but a "~name" that is no user of this PC stays as it is (expanduser raises for it)."""
+    path = Path(path)
+    try:
+        return path.expanduser()
+    except RuntimeError:
+        return path
 
 
 def config_dir() -> Path:
     override = os.environ.get("RULZ_OPT_CONFIG_DIR")
     if override:
-        return Path(override).expanduser()
+        return expand(override)
     if IS_WINDOWS:
         return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "RulZ-AI-Trainer-Optimizer"
     return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "rulz-ai-trainer-optimizer"
@@ -42,13 +52,13 @@ class Settings:
     dark_mode: str = "dark"  # dark | light
     look_chosen: bool = False
     host: str = "127.0.0.1"
-    port: int = 8775
+    port: int = DEFAULT_PORT
 
     def effective_export_dir(self) -> Path:
         if self.export_dir:
-            return Path(self.export_dir).expanduser()
+            return expand(self.export_dir)
         if self.trainer_dir:
-            return Path(self.trainer_dir).expanduser() / "configs"
+            return expand(self.trainer_dir) / "configs"
         return Path.home() / "Documents" / "RulZ AI Trainer Optimizer"
 
     def model_for(self, provider: str) -> str:
@@ -72,7 +82,8 @@ def get() -> Settings:
 
 def reset() -> None:
     """Forget the cached settings (tests, or after the config folder changed)."""
-    global _settings, _unread, _protect
+    global _settings, _unread, _protect, _failed
+    _failed = False
     _settings = None
     _unread = False
     _protect = ""
@@ -101,6 +112,22 @@ def _set_aside(path: Path, tag: str) -> bool:
 def is_protected() -> bool:
     """True while settings.json is damaged or unreadable and could not be kept aside: changes are not saved."""
     return bool(_protect)
+
+
+# the entries of `last` and their types (a hand-edited file may hold anything)
+_LAST_TYPES = {"model": str, "trigger": str, "goal": str, "focus": str, "target": str, "base_config": str,
+               "folders": list, "vram_gb": (int, float, type(None))}
+
+
+def _clean(settings: Settings) -> None:
+    """Drop values of a wrong type or range inside the settings, so that they fall back like a wrong type does."""
+    if isinstance(settings.port, bool) or not 1 <= settings.port <= 65535:
+        settings.port = DEFAULT_PORT
+    settings.run_roots = [p for p in settings.run_roots if isinstance(p, str) and p.strip()]
+    settings.last = {k: v for k, v in settings.last.items()
+                     if isinstance(v, _LAST_TYPES.get(k, object)) and not (k == "vram_gb" and isinstance(v, bool))}
+    if "folders" in settings.last:
+        settings.last["folders"] = [p for p in settings.last["folders"] if isinstance(p, str)]
 
 
 def _load() -> Settings:
@@ -141,6 +168,7 @@ def _load() -> Settings:
     result = Settings(**values)
     if result.advisor not in ADVISORS:
         result.advisor = defaults.advisor
+    _clean(result)
     return result
 
 
@@ -174,7 +202,26 @@ def save() -> bool:
     return True
 
 
+_failed = False  # the last save_quietly() did not write: remember() then writes even an unchanged value
+
+
 def remember(key: str, value) -> None:
-    """Store one entry of `last` (last model, folders, goals) and save."""
-    get().last[key] = value
-    save()
+    """Store one entry of `last` (last model, folders, goals) and save; nothing is written when it is unchanged."""
+    last = get().last
+    if key in last and last[key] == value and not _failed:
+        return
+    last[key] = value
+    save_quietly()
+
+
+def save_quietly() -> bool:
+    """save() for what the app remembers by itself: a file that cannot be written (read-only, full disk, held by another
+    program) is logged and must not stop the page. The Settings tab uses save() and shows the error."""
+    global _failed
+    try:
+        written = save()
+    except OSError as e:
+        log.warning("settings.json could not be written: %s", e)
+        written = False
+    _failed = not written
+    return written
