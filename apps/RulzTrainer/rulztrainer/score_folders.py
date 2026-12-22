@@ -228,7 +228,7 @@ def score(face_refs: list[str], body_refs: list[str], baseline: str | Path | Non
             p.step = None
     names = []
     for name, folder in runs:
-        if name in names or name == BASELINE:
+        if name.lower() in {n.lower() for n in (*names, BASELINE)}:  # (a spreadsheet's formulas ignore the case)
             raise ValueError(f"Two runs are named {name!r}: give each its own name (name=folder)")
         names.append(name)
         pics += collect(name, folder, pattern, racers.get(name))
