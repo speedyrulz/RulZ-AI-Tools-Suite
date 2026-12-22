@@ -146,6 +146,43 @@ class RunConfig:
     eval: EvalConfig = field(default_factory=EvalConfig)
 
 
+def _number(kind: str, val: Any, key: str):
+    """`val` of a field declared as a number (`kind`: int, float, or one of them | None). Text that is a number becomes
+    one: YAML reads 1e-4 (no dot) as text, and 0.0001 must be the same setting. Numbers and booleans stay as they
+    are."""
+    if isinstance(val, (int, float)):
+        return val
+    try:
+        if not isinstance(val, str):
+            raise ValueError
+        if kind.startswith("float"):
+            return float(val)
+        try:
+            return int(val)
+        except ValueError:
+            if not float(val).is_integer():
+                raise
+            return int(float(val))
+    except ValueError:
+        what = "a whole number" if kind.startswith("int") else "a number"
+        raise ConfigError(f"{key} must be {what}, got {val!r}") from None
+
+
+# Fields left blank in the YAML (null) that then mean their default. Not every null does: train.max_grad_norm (no
+# clipping), lora.exclude and the switches (off) had a meaning of their own before, which existing runs rely on.
+_BLANK_IS_DEFAULT = {(EvalConfig, "probes"), (EvalConfig, "pairs"), (GpusConfig, "split_plan")}
+
+
+def _blank(cls, f, raw: dict):
+    """What a field given as null is read as."""
+    if cls is TrainConfig and f.name == "epochs" and raw.get("max_steps"):
+        return 0  # max_steps alone sets the length
+    number = f.type in ("int", "float") and not (cls is TrainConfig and f.name == "max_grad_norm")
+    if number or (cls, f.name) in _BLANK_IS_DEFAULT:
+        return f.default if f.default is not dataclasses.MISSING else f.default_factory()
+    return None
+
+
 def _build(cls, raw: Any, where: str):
     """Fill dataclass `cls` from a dict, refusing unknown keys; nested dataclasses and lists of them recurse."""
     if raw is None:
@@ -169,6 +206,10 @@ def _build(cls, raw: Any, where: str):
                 raise ConfigError(f"{key}: expected a list")
             val = [_build(SourceConfig, v if isinstance(v, dict) else {"path": v}, f"{key}[{i}]")
                    for i, v in enumerate(val)]
+        elif val is None:
+            val = _blank(cls, f, raw)
+        elif f.type in ("int", "float", "int | None", "float | None"):
+            val = _number(f.type, val, key)
         kwargs[name] = val
     return cls(**kwargs)
 
@@ -213,6 +254,8 @@ def _check(cfg: RunConfig) -> None:
     need(cfg.train.max_steps is None or int(cfg.train.max_steps) >= 1, "train.max_steps must be at least 1")
     need(int(cfg.train.tokens_per_step) >= 1, "train.tokens_per_step must be at least 1")
     need(float(cfg.train.lr) > 0, "train.lr must be positive")
+    need(int(cfg.train.warmup_steps) >= 0, "train.warmup_steps must be 0 (none) or more")
+    need(float(cfg.train.weight_decay) >= 0, "train.weight_decay must be 0 (none) or more")
     need(cfg.train.schedule in SCHEDULES, f"train.schedule must be one of {', '.join(SCHEDULES)}")
     need(int(cfg.train.eval_every) >= 0 and int(cfg.train.save_every) >= 0, "eval_every / save_every must be >= 0")
     need(int(cfg.train.keep_checkpoints) >= 1, "train.keep_checkpoints must be at least 1")
@@ -322,3 +365,23 @@ def training_hash(cfg: RunConfig) -> str:
     d["data"]["sources"] = [{"kind": s["kind"]} for s in d["data"]["sources"]]
     d = _numbers_as_floats(d)
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def normalised(raw: Any) -> dict | None:
+    """A config saved by an earlier version (a checkpoint's), read as this version reads one: numbers kept as text
+    become numbers, missing keys get their default. None when it is not one this version accepts."""
+    try:
+        return to_dict(from_dict(raw))
+    except (ConfigError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def same_training(state_hash: Any, saved: Any, cfg: RunConfig) -> bool:
+    """Whether a checkpoint (its recorded training_hash and config) was trained with the training settings of `cfg`.
+    A hash written while numbers given as text were hashed as text (lr: 1e-4) differs for the same settings: then the
+    recorded config decides, read the way `cfg` was."""
+    now = training_hash(cfg)
+    if state_hash == now:
+        return True
+    then = normalised(saved)
+    return then is not None and training_hash(from_dict(then)) == now
