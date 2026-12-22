@@ -10,6 +10,7 @@ import { FilesView } from './FilesView'
 import { SpendPanel } from './GpusMore'
 import { RentPanel } from './GpusRent'
 import { forgetChoices } from './kept'
+import { CardSection } from './PickCard'
 import type { StatusAnswer } from './runTypes'
 import { SettingsPage, forgetSettingsKeep } from './SettingsPage'
 import { forgetCompareKeep } from './useCompare'
@@ -290,5 +291,34 @@ describe('the saved choices of an experiment', () => {
     await first.go([200, { moved_aside: null }])
     const saved = sent('PUT', '/api/v1/experiments/choices').map((c) => `${String(c.body.name)} ${String(c.body.metric)} ${String(c.body.how)}`)
     expect(saved).toEqual(['one face mean', 'one face best', 'two face mean'])
+  })
+})
+
+describe('the model card form', () => {
+  const card = (live = false) => ({
+    file: 'a.safetensors', step: 300, files: [], defaults: { title: 'LoRA', repo_file: 'lora.safetensors', trigger_word: '', description: '', license_id: '', license_name: '', license_link: '', widget_prompt: '', include_scores: false, images: [] },
+    licenses: [{ id: '', label: 'Not chosen' }], pictures: [], pictures_at_step: true, scores: null, card: { exists: false, ready: false }, job_name_warning: false, saved_login: false, live
+  })
+  const title = () => q<HTMLInputElement>('input[aria-label="Title"]')
+  it('keeps what was typed when it is hidden and shown again', async () => {
+    on('GET /api/v1/runs/history:a/card', () => [200, card()])
+    await mount(createElement(CardSection, { id: 'history:a', file: 'a.safetensors' }))
+    await click(button('Model card'))
+    await typeIn(title(), 'My own title')
+    await click(button('Hide the model card'))
+    expect(document.querySelector('input[aria-label="Title"]')).toBeNull()
+    await click(button('Model card'))
+    expect(title().value).toBe('My own title')
+  })
+  it('a card opened while the run was running is read again when it is shown again', async () => {
+    let live = true
+    on('GET /api/v1/runs/history:a/card', () => [200, card(live)])
+    await mount(createElement(CardSection, { id: 'history:a', file: 'a.safetensors' }))
+    await click(button('Model card'))
+    expect(text()).toContain('This run is running now')
+    live = false
+    await click(button('Hide the model card'))
+    await click(button('Model card'))
+    expect(text()).not.toContain('This run is running now')
   })
 })

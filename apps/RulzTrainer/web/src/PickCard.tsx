@@ -58,7 +58,9 @@ function Pics({ id, a, chosen, onToggle }: { id: string; a: CardAnswer; chosen: 
 
 export function CardSection({ id, file }: { id: string; file: string }) {
   const [open, setOpen] = useState(false)
-  const got = useJson<CardAnswer>(open ? cardUrl(id, file) : null)
+  // hidden and shown again, the form is as it was left: the card is asked for once (again when the run was still running)
+  const [asked, setAsked] = useState(false)
+  const got = useJson<CardAnswer>(asked ? cardUrl(id, file) : null)
   const a = got.data
   const [form, setForm] = useState<CardForm | null>(null)
   const [written, setWritten] = useState<CardWritten | null>(null)
@@ -79,7 +81,7 @@ export function CardSection({ id, file }: { id: string; file: string }) {
     setProblems(null)
     setError(null)
   }, [a])
-  useEffect(() => { setOpen(false) }, [file])
+  useEffect(() => { setOpen(false); setAsked(false) }, [file])
 
   const set = (patch: Partial<CardForm>) => setForm((f) => (f ? { ...f, ...patch } : f))
   const local = form ? cardProblems(form) : []
@@ -109,7 +111,7 @@ export function CardSection({ id, file }: { id: string; file: string }) {
 
   return (
     <section className="ex-card" aria-label="Model card">
-      <button type="button" className="rz-btn rz-btn--secondary" aria-expanded={open} onClick={() => setOpen(!open)}><I.FileText className="rz-icon" aria-hidden />{open ? 'Hide the model card' : 'Model card'}</button>
+      <button type="button" className="rz-btn rz-btn--secondary" aria-expanded={open} onClick={() => { setAsked(!open || (!!a && !a.live)); setOpen(!open) }}><I.FileText className="rz-icon" aria-hidden />{open ? 'Hide the model card' : 'Model card'}</button>
       {open && got.loading && !a && <p className="cp-note"><I.Info className="rz-icon" aria-hidden />Reading the card's starting values.</p>}
       {open && got.error && !a && <p className="cp-err" role="alert">The card could not be prepared: {got.error} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={got.reload}>Try again</button></p>}
       {open && a && form && (
