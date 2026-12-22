@@ -1265,7 +1265,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
                         for rec in T.records():
                             src = rec.get("source") or {}
                             if src.get("kind") == "vast" and str(src.get("instance")) == iid and rec.get("job"):
-                                run_ids[rec["job"]] = rec["id"]
+                                run_ids.setdefault(rec["job"], rec["id"])  # (newest first: the job folder holds it)
                     except Exception:  # noqa: BLE001
                         run_ids = {}
                 rid = run_ids.get(job)
