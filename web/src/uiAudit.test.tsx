@@ -4,13 +4,16 @@
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ComparePage } from './ComparePage'
 import { FilesView } from './FilesView'
 import { SpendPanel } from './GpusMore'
 import { RentPanel } from './GpusRent'
 import { forgetChoices } from './kept'
 import type { StatusAnswer } from './runTypes'
 import { SettingsPage, forgetSettingsKeep } from './SettingsPage'
+import { forgetCompareKeep } from './useCompare'
 import { forgetGpuRoutes } from './useGpus'
+import { forgetRunsList } from './useRuns'
 import { useSends } from './useSends'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -238,5 +241,33 @@ describe('following a send to vast.ai', () => {
     await mount(createElement(Sends))
     await advance(20000)
     expect(n).toBe(1)
+  })
+})
+
+vi.mock('./Chart', () => ({ Chart: () => null }))
+
+describe('the step of Compare', () => {
+  it('a step past the runs read so far is kept until every run is read', async () => {
+    forgetCompareKeep()
+    forgetRunsList()
+    const status = (id: string, last: number) => ({ id, canonical: id, kind: 'history', state: 'finished', interrupted: false, where: '', files: true, status: null, record: { step: last, probes: { combined: [[100, 40], [last, 60]] }, config: {} }, activity: null, notes: {} })
+    on('GET /api/v1/runs', { rev: '1', runs: [], queue: { paused: false, waiting: [], recent: [], after: null, autostop: null }, history: { folder: '', missing: false, moving: false } })
+    for (const id of ['history:a', 'history:b']) {
+      on(`GET /api/v1/runs/${id}/status`, status(id, id === 'history:a' ? 500 : 2000))
+      on(`GET /api/v1/runs/${id}/pictures`, { rev: '', source: 'folder', samples: [], newest: [], probes: [] })
+    }
+    const slider = () => q<HTMLInputElement>('input[aria-label="Step to compare at"]')
+    history.replaceState(null, '', '/app/compare?runs=history:a:0,history:b:1')
+    await mount(createElement(ComparePage))
+    await typeIn(slider(), '1500')
+    expect(slider().value).toBe('1500')
+    await unmount()
+
+    forgetCompareKeep() // the answers are not kept any more: the runs are read again, the longer one last
+    const late = held()
+    on('GET /api/v1/runs/history:b/status', () => late.wait)
+    await mount(createElement(ComparePage))
+    await late.go([200, status('history:b', 2000)])
+    expect(slider().value).toBe('1500')
   })
 })
