@@ -1,10 +1,10 @@
 // The window's state and everything it does with files, with no React in it. Components read `getState()` and call
 // the methods; the actions list (actions.ts) calls the same methods through `Commands`.
 import type {
-  ConflictChoice, Drive, Entry, FileManagerApi, OperationProgress, OperationResult, PasteCheck, Place, Problem, Result, SearchBatch, Settings
+  ConflictChoice, Drive, Entry, FileManagerApi, GitPullResult, OperationProgress, OperationResult, PasteCheck, Place, Problem, Result, SearchBatch, Settings
 } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
-import { actionForKey, actionById, isEnabled, type ActionContext, type Commands, type KeyLike } from './actions'
+import { actionForKey, actionById, isEnabled, pullFolder, type ActionContext, type Commands, type KeyLike } from './actions'
 import { baseName, dirName, samePath } from './breadcrumbs'
 import { displayName, formatCount, splitName } from './format'
 import * as H from './history'
@@ -79,6 +79,10 @@ export interface FMState {
   history: H.History
   sel: S.Selection
   search: SearchState | null
+  /** The folder the open menu asked about, and whether it is in a Git repo. */
+  git: { folder: string; repo: boolean } | null
+  /** Folders in which a Git pull runs. */
+  pulling: readonly string[]
   queryText: string
   /** Paths that were cut: shown faded until pasted or replaced. */
   cut: ReadonlySet<string>
@@ -140,7 +144,7 @@ export class FileManagerStore {
   constructor(private readonly api: FileManagerApi, private readonly clock: () => number = () => Date.now()) {
     this.state = {
       ready: false, settings: { ...DEFAULT_SETTINGS }, places: [], drives: [], folder: null, parent: null, entries: [], rows: [], keys: [],
-      loading: false, error: null, history: H.startHistory(''), sel: S.emptySelection, search: null, queryText: '', cut: new Set(),
+      loading: false, error: null, history: H.startHistory(''), sel: S.emptySelection, search: null, git: null, pulling: [], queryText: '', cut: new Set(),
       renaming: null, toasts: [], dialog: null, dialogNonce: 0, menu: null, settingsOpen: false, progress: null, scrollRequest: { top: 0, nonce: 0 },
       focusRequest: { target: 'list', nonce: 0 }, addressEditing: false, announce: ''
     }
@@ -193,8 +197,11 @@ export class FileManagerStore {
 
   actionContext(): ActionContext {
     const s = this.state
+    const selection = this.selectedEntries()
+    const pull = pullFolder(selection, s.folder)
     return {
-      selection: this.selectedEntries(), folder: s.folder, searching: s.search !== null, canBack: H.canBack(s.history),
+      canPull: pull !== null && s.git?.folder === pull && s.git.repo && !s.pulling.includes(pull),
+      selection, folder: s.folder, searching: s.search !== null, canBack: H.canBack(s.history),
       canForward: H.canForward(s.history), canUp: s.parent !== null, view: s.settings.view, sortKey: s.settings.sortKey,
       sortDescending: s.settings.sortDescending, commands: this.commands
     }
@@ -440,16 +447,28 @@ export class FileManagerStore {
     const s = this.state
     const sel = s.sel.selected.has(path) ? { ...s.sel, focus: path } : S.only(path)
     this.set({ sel, menu: { kind: 'item', x, y } })
+    void this.lookForGit()
   }
 
   contextOnEmpty(x: number, y: number): void {
     this.set({ sel: S.emptySelection, menu: { kind: 'folder', x, y } })
+    void this.lookForGit()
   }
 
   /** Shift+F10 or the Menu key: the menu of what the keyboard is on, placed by the list. */
   contextFromKeyboard(x: number, y: number): void {
     if (this.state.sel.selected.size > 0) this.set({ menu: { kind: 'item', x, y } })
     else this.set({ menu: { kind: 'folder', x, y } })
+    void this.lookForGit()
+  }
+
+  /** The menu opens at once; Git pull in it lights up when the answer says that the folder is in a repo. */
+  private async lookForGit(): Promise<void> {
+    const folder = pullFolder(this.selectedEntries(), this.state.folder)
+    if (folder === null) return
+    if (this.state.git?.folder !== folder) this.set({ git: null })
+    const repo = await this.api.gitRepo(folder).catch(() => false)
+    if (pullFolder(this.selectedEntries(), this.state.folder) === folder) this.set({ git: { folder, repo } })
   }
 
   closeMenu(): void {
@@ -503,6 +522,7 @@ export class FileManagerStore {
     newWindow: () => {
       if (this.state.folder) void this.api.newWindow(this.state.folder)
     },
+    gitPull: () => void this.gitPull(),
     focusSearch: () => this.requestFocus('search'),
     focusAddress: () => this.set({ addressEditing: true }),
     sortBy: (key) => {
@@ -702,6 +722,30 @@ export class FileManagerStore {
     const first = this.selectedEntries()[0]
     const path = first?.path ?? this.state.folder
     if (path) await this.api.showInExplorer(path)
+  }
+
+  // ---------- Git ----------
+
+  async gitPull(): Promise<void> {
+    const folder = pullFolder(this.selectedEntries(), this.state.folder)
+    if (folder === null || this.state.pulling.includes(folder)) return
+    this.set({ pulling: [...this.state.pulling, folder] })
+    const r = await this.api.gitPull(folder).catch((): Result<GitPullResult> => ({ ok: false, error: 'Git could not pull.' }))
+    this.set({ pulling: this.state.pulling.filter((f) => f !== folder) })
+    void this.refresh()
+    if (r.ok) {
+      const { name, commits } = r.value
+      this.toast(commits === null ? `${name}: pulled.` : commits === 0 ? `${name} was already up to date.` : `${name}: pulled ${plural(commits, 'new commit', 'new commits')}.`)
+      return
+    }
+    const [reason = '', ...said] = r.error.split('\n')
+    await this.ask({
+      title: `Git pull did not work in “${baseName(folder)}”`,
+      paragraphs: said.length > 0 ? [reason, 'Git said:'] : [reason],
+      list: said.length > 0 ? said.map((line) => ({ primary: line })) : undefined,
+      buttons: [{ id: 'ok', label: 'OK', kind: 'primary', autofocus: true }],
+      cancelId: 'ok'
+    })
   }
 
   // ---------- renaming ----------

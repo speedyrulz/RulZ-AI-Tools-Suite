@@ -4,6 +4,7 @@ import { win32 } from 'node:path'
 import type { ClipboardFiles, FileClipboard } from './clipboard'
 import { Refused, toResult } from './errors'
 import type { FileSystem } from './fileSystem'
+import type { Git } from './git'
 import type { FolderReader } from './listing'
 import type { OperationQueue } from './operationQueue'
 import type { Engine } from './operations'
@@ -22,6 +23,7 @@ export interface IpcDeps {
   watchers: FolderWatchers
   searches: Searches
   thumbnails: Thumbnails
+  git: Git
   settings: SettingsStore
   settingsChanged: (settings: Settings) => void
   places: () => Place[]
@@ -176,6 +178,8 @@ export function createHandlers(d: IpcDeps): Handlers {
     cancelOperation: (windowId, id) => d.queue.cancel(windowId, oneText(id, 100)),
     searchStart: (windowId, id, folder, query) => d.searches.start(windowId, oneText(id, 100), onePath(folder), oneText(query, 1000)),
     searchStop: (windowId) => d.searches.stop(windowId),
+    gitRepo: async (_w, folder) => (await d.git.root(onePath(folder))) !== null,
+    gitPull: result((_w, folder) => d.git.pull(onePath(folder))),
     openHelp: () => d.openHelp()
   }
   return {

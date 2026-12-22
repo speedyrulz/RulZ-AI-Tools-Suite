@@ -8,6 +8,7 @@ import type { ClipboardFiles } from '../../src/main/clipboard'
 import { createHandlers, registerIpc, type IpcDeps } from '../../src/main/ipc'
 import { FolderReader } from '../../src/main/listing'
 import { OperationQueue } from '../../src/main/operationQueue'
+import { Git } from '../../src/main/git'
 import { Searches } from '../../src/main/search'
 import { loadSettings } from '../../src/main/settings'
 import { Thumbnails } from '../../src/main/thumbnails'
@@ -36,6 +37,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     watchers,
     searches: new Searches({ fs: w.real, hiddenNames: none }, () => undefined),
     thumbnails: new Thumbnails({ fs: w.real, make: async () => 'data:' }),
+    git: new Git({ fs: w.real, run: async () => ({ code: 0, stdout: Buffer.alloc(0), timedOut: false }), env: {}, releaseFolder: () => () => undefined }),
     settings: loadSettings(join(w.root, 'settings.json')),
     settingsChanged: () => undefined,
     places: () => [],
@@ -79,7 +81,7 @@ describe('who may call', () => {
     const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
     const { handlers } = app()
     registerIpc({ handle: (c, l) => void listeners.set(c, l) }, handlers.calls, (e) => (e === 'mine' ? 1 : null))
-    expect(listeners.size).toBe(22)
+    expect(listeners.size).toBe(24)
     for (const listener of listeners.values()) expect(() => listener('other')).toThrow('did not come from the app window')
     expect(listeners.get('files:places')!('mine')).toEqual([])
   })

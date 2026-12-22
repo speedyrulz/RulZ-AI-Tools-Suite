@@ -112,6 +112,13 @@ export interface OperationProgress {
   totalBytes: number | null
 }
 
+export interface GitPullResult {
+  /** The name of the repo's top folder. */
+  name: string
+  /** How many commits came in; null when that is not known. */
+  commits: number | null
+}
+
 export interface SearchBatch {
   id: string
   entries: Entry[]
@@ -170,6 +177,11 @@ export interface FileManagerApi {
   searchStart(id: string, folder: string, query: string): Promise<void>
   searchStop(): Promise<void>
   onSearch(listener: (batch: SearchBatch) => void): () => void
+
+  /** Is this folder in a Git repo? */
+  gitRepo(folder: string): Promise<boolean>
+  /** Pulls the repo that the folder is in, only when it can fast-forward. The error's first line is ours, the rest Git's. */
+  gitPull(folder: string): Promise<Result<GitPullResult>>
 
   openHelp(): Promise<void>
 }

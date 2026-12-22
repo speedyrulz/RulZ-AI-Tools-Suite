@@ -16,8 +16,9 @@ import { folderArgument } from './paths'
 import { createRecycleLimits } from './recycleLimits'
 import { Searches } from './search'
 import { loadSettings, writeAtomic } from './settings'
-import { createPowerShell } from './systemPrograms'
+import { createPowerShell, runProgram } from './systemPrograms'
 import { Thumbnails } from './thumbnails'
+import { Git } from './git'
 import { HELP_URL, indexHtmlPath, isTrustedSender, isTrustedUrl, type SenderEventLike, type TrustedPage } from './trust'
 import { FolderWatchers } from './watch'
 import { MIN_HEIGHT, MIN_WIDTH, restoreBounds } from './windowBounds'
@@ -275,6 +276,7 @@ async function main(): Promise<void> {
         return image.isEmpty() ? null : image.toDataURL()
       }
     }),
+    git: new Git({ fs, run: runProgram, releaseFolder: (folder) => watchers.release(folder) }),
     settings,
     settingsChanged: (next: Settings) => {
       nativeTheme.themeSource = next.theme

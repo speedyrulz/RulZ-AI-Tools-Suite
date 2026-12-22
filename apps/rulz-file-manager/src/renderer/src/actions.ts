@@ -3,7 +3,7 @@
 import type { LucideIcon } from 'lucide-react'
 import {
   ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, ClipboardPaste, Copy, ExternalLink, FolderInput, FolderOpen,
-  FolderPlus, Image as ImageIcon, LayoutList, Link, ListChecks, Pencil, RefreshCw, Scissors, Search, SquareArrowOutUpRight, Trash2
+  FolderPlus, GitBranch, Image as ImageIcon, LayoutList, Link, ListChecks, Pencil, RefreshCw, Scissors, Search, SquareArrowOutUpRight, Trash2
 } from 'lucide-react'
 import type { Entry, SortKey, ViewMode } from '@shared/types'
 
@@ -25,6 +25,7 @@ export interface Commands {
   copyPath(): void
   showInExplorer(): void
   newWindow(): void
+  gitPull(): void
   focusSearch(): void
   focusAddress(): void
   sortBy(key: SortKey): void
@@ -42,10 +43,12 @@ export interface ActionContext {
   readonly view: ViewMode
   readonly sortKey: SortKey
   readonly sortDescending: boolean
+  /** The folder that Git pull would work in is in a Git repo, and no pull runs there. */
+  readonly canPull: boolean
   readonly commands: Commands
 }
 
-export type ActionGroup = 'navigate' | 'new' | 'clipboard' | 'edit' | 'open' | 'path' | 'sort' | 'view' | 'find'
+export type ActionGroup = 'navigate' | 'new' | 'clipboard' | 'edit' | 'open' | 'path' | 'sort' | 'view' | 'find' | 'git'
 export type Surface = 'nav' | 'main' | 'sort' | 'view' | 'item-menu' | 'folder-menu'
 
 export interface Action {
@@ -71,6 +74,13 @@ export interface Action {
 const always = (): boolean => true
 const hasSelection = (c: ActionContext): boolean => c.selection.length > 0
 const hasFolder = (c: ActionContext): boolean => c.folder !== null
+
+/** Git pull works in the one selected folder, or in the open one when nothing is selected. */
+export function pullFolder(selection: readonly Entry[], folder: string | null): string | null {
+  if (selection.length === 0) return folder
+  const only = selection.length === 1 ? selection[0] : undefined
+  return only?.isFolder ? only.path : null
+}
 
 const SORT_LABELS: Record<SortKey, string> = { name: 'Name', modified: 'Date modified', type: 'Type', size: 'Size' }
 const SORT_ICON: Record<SortKey, LucideIcon> = { name: ArrowUpDown, modified: ArrowUpDown, type: ArrowUpDown, size: ArrowUpDown }
@@ -106,6 +116,10 @@ export const ACTIONS: readonly Action[] = [
   {
     id: 'show-in-explorer', label: 'Show in Windows File Explorer', icon: ExternalLink, keys: [], group: 'path', surfaces: ['item-menu', 'folder-menu'], when: always,
     enabled: (c) => c.selection.length > 0 || c.folder !== null, run: (c) => c.commands.showInExplorer()
+  },
+  {
+    id: 'git-pull', label: 'Git pull', icon: GitBranch, keys: [], group: 'git', surfaces: ['item-menu', 'folder-menu'],
+    when: (c) => pullFolder(c.selection, c.folder) !== null, enabled: (c) => c.canPull, run: (c) => c.commands.gitPull()
   },
   { id: 'new-window', label: 'New window', icon: SquareArrowOutUpRight, keys: ['Ctrl+N'], group: 'new', surfaces: [], when: hasFolder, run: (c) => c.commands.newWindow() },
   { id: 'find', label: 'Search in this folder', icon: Search, keys: ['Ctrl+F', 'F3'], group: 'find', surfaces: [], when: hasFolder, run: (c) => c.commands.focusSearch() },

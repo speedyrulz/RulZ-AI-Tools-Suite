@@ -43,6 +43,8 @@ const api: FileManagerApi = {
   searchStart: call('searchStart'),
   searchStop: call('searchStop'),
   onSearch: (listener) => subscribe('search', listener),
+  gitRepo: call('gitRepo'),
+  gitPull: call('gitPull'),
   openHelp: call('openHelp')
 }
 
