@@ -87,8 +87,43 @@ describe('Git pull', () => {
     const real = w.write(join(w.d, 'git.exe'))
     const files = new Set<string>()
     const run: RunProgram = async (file) => (files.add(file), { code: 0, stdout: Buffer.alloc(0), timedOut: false })
-    await new Git({ fs: w.real, run, env: { PATH: `.;;relative;"${w.d}"` }, releaseFolder: () => () => undefined }).pull(w.c)
+    await new Git({ fs: w.real, run, env: { PATH: `.;;relative;${w.c};"${w.d}"` }, releaseFolder: () => () => undefined }).pull(w.c)
     expect([...files]).toEqual([real])
+  })
+
+  it('stops Git and what it started at the time limit, and only then is it done', async () => {
+    const { w, mine, push } = repos()
+    push('b.txt')
+    const mark = join(w.root, 'late').replaceAll('\\', '/')
+    // the "server side" of the pull runs as a child of Git
+    sh(mine, 'config', 'remote.origin.uploadpack', `sleep 4; touch '${mark}'; git-upload-pack`)
+    const git = new Git({ fs: w.real, run: runProgram, env, pullMs: 1000, releaseFolder: () => () => undefined })
+    const pull = git.pull(mine)
+    const failed = expect(pull).rejects.toThrow(/was stopped/)
+    await expect.poll(() => git.running).toBe(true)
+    await git.idle()
+    expect(git.running).toBe(false)
+    await failed
+    await new Promise((r) => setTimeout(r, 4500))
+    expect(fs.existsSync(mark)).toBe(false)
+  }, 60_000)
+
+  it('makes SSH fail rather than ask, unless the person set their own SSH command', async () => {
+    const w = new World()
+    fs.mkdirSync(join(w.c, '.git'))
+    w.write(join(w.d, 'git.exe'))
+    const used = async (own: string, more = {}): Promise<string | undefined> => {
+      let ssh: string | undefined
+      const run: RunProgram = async (_f, args, o) => {
+        if (args[0] === 'pull') ssh = o.env?.GIT_SSH_COMMAND
+        return { code: 0, stdout: Buffer.from(args[0] === 'config' ? own : ''), timedOut: false }
+      }
+      await new Git({ fs: w.real, run, env: { PATH: w.d, ...more }, releaseFolder: () => () => undefined }).pull(w.c)
+      return ssh
+    }
+    expect(await used('')).toBe('ssh -oBatchMode=yes')
+    expect(await used('plink')).toBeUndefined()
+    expect(await used('', { GIT_SSH_COMMAND: 'mine' })).toBe('mine')
   })
 
   it('hides a sign-in in an address and leaves out the hints', () => {

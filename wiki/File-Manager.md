@@ -8,6 +8,7 @@ yourself.
 
 ## Recent versions
 
+- **0.2.0**: **Git pull** in the right-click menu of a folder (`RulZ-File-Manager-Setup-0.2.0.exe`).
 - **0.1.0**: the first version. A sidebar with your folders and drives, back, forward, up and an address bar you can type
   into, Details and Icons views with sorting, picture thumbnails, and a search in a folder and its subfolders. You can open,
   copy, cut, paste, rename, make folders and delete to the Recycle Bin. Copy and paste work with File Explorer
@@ -20,7 +21,7 @@ yourself.
    [Releases page](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) (tag `file-manager-v<version>`) and run
    it. You can choose the folder, and it can be removed from Windows Settings.
 
-It needs Windows 11. It needs no Python, Git or graphics card.
+It needs Windows 11. It needs no Python or graphics card. Only Git pull needs Git for Windows.
 
 ## What it does
 
@@ -33,6 +34,8 @@ It needs Windows 11. It needs no Python, Git or graphics card.
 - **File actions:** New folder, Cut, Copy, Paste, Rename and Delete, in the toolbar and in the right-click menu.
 - **File Explorer works with it:** copy and paste use the Windows clipboard, so you can copy in one program and paste in
   the other.
+- **Git pull.** Right-click a folder that is in a Git repo, or the empty space of the folder you are in, and pick **Git pull**.
+  You are told how many new commits came in, or what went wrong. It needs Git for Windows.
 - **Dark and light theme.**
 
 The keys, and how the app protects your files, are on [Keys and file safety](File-Manager-Keys-and-File-Safety).

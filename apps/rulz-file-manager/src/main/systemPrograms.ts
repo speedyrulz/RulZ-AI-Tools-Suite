@@ -8,6 +8,8 @@ export interface RunOptions {
   cwd?: string
   timeoutMs: number
   maxBytes?: number
+  /** At the time limit, also ends the programs that it started. */
+  wholeTree?: boolean
   /** Instead of the app's own environment. */
   env?: Record<string, string | undefined>
 }
@@ -59,8 +61,18 @@ export const runProgram: RunProgram = (file, args, options) =>
       const child = spawn(file, args, { cwd: options.cwd, windowsHide: true, shell: false, env: cleanEnv(options.env), stdio: ['pipe', 'pipe', 'pipe'] })
       timer = setTimeout(() => {
         timedOut = true
-        child.kill()
-        finish(null)
+        if (!options.wholeTree || child.pid === undefined) {
+          child.kill()
+          finish(null)
+          return
+        }
+        const killer = spawn(win32.join(system32(), 'taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' })
+        const gone = (): void => {
+          child.kill()
+          finish(null)
+        }
+        killer.on('error', gone)
+        killer.on('close', gone)
       }, options.timeoutMs)
       child.on('error', () => finish(null))
       child.stdout.on('data', (chunk: Buffer) => {

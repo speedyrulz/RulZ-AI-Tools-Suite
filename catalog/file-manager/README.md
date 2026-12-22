@@ -3,8 +3,8 @@
 A file manager for Windows 11. It looks and works like File Explorer, in the RulZ look, and it is the base for a file
 manager that later gets functions for the other RulZ apps. Part of the RulZ AI Tools family.
 
-Version 0.1.0 has the everyday things: browse folders and drives, open files, copy, cut, paste, rename, make folders,
-delete to the Recycle Bin, picture thumbnails and a search in the folder you are in. It does not replace File Explorer
+It has the everyday things: browse folders and drives, open files, copy, cut, paste, rename, make folders,
+delete to the Recycle Bin, picture thumbnails, a search in the folder you are in, and Git pull. It does not replace File Explorer
 on your PC: Windows still opens folders with File Explorer unless you change that yourself.
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **Files**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/File-Manager)**
@@ -29,6 +29,8 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
   subfolders. `*` and `?` work as wildcards.
 - **File actions:** New folder, Cut, Copy, Paste, Rename and Delete in the toolbar and in the right-click menu.
 - **Works with File Explorer.** Copy and paste use the Windows clipboard, so you can copy in one and paste in the other.
+- **Git pull.** Right-click a folder that is in a Git repo, or the empty space of the folder you are in, and pick **Git pull**.
+  You are told how many new commits came in, or what went wrong. It needs Git for Windows.
 - **Dark and light theme.** Switch with the theme button in the rail at the left.
 
 ## Keys
@@ -73,6 +75,10 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 - **A folder cannot be put inside itself.** Drive roots (such as `C:\`) cannot be renamed, moved or deleted.
 - **Cancel** stops between files, or inside a big file. A half-finished copy is removed; the files that were finished
   stay.
+- **Git pull never merges.** It pulls the whole repo the folder is in, and only when your branch can simply move forward. If you
+  and the server both have new commits, or a file you changed would be overwritten, it stops and changes none of your files.
+  As in a terminal, a repo's own settings and hooks can start programs during a pull: do not pull in a repo folder that you
+  got from someone you do not trust, such as one from a zip file.
 - **One problem does not stop the rest.** At the end you get a list of what did not work, with the file and a plain
   reason.
 

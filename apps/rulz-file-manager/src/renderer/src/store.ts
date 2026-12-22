@@ -466,7 +466,7 @@ export class FileManagerStore {
   private async lookForGit(): Promise<void> {
     const folder = pullFolder(this.selectedEntries(), this.state.folder)
     if (folder === null) return
-    if (this.state.git?.folder !== folder) this.set({ git: null })
+    this.set({ git: null }) // an earlier answer may be out of date
     const repo = await this.api.gitRepo(folder).catch(() => false)
     if (pullFolder(this.selectedEntries(), this.state.folder) === folder) this.set({ git: { folder, repo } })
   }

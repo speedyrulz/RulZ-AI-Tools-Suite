@@ -1,7 +1,7 @@
 # RulZ File Manager: design
 
 A file manager for Windows 11 that should grow into a replacement for Windows File Explorer and later get functions for
-the other RulZ apps. Version 0.1.0 is the base: Explorer's layout in the RulZ look, the everyday file actions, picture
+the other RulZ apps. The first version is the base: Explorer's layout in the RulZ look, the everyday file actions, picture
 thumbnails and search in a folder. Not in it: tabs, a preview pane, drag and drop, permanent delete, undo, zip files,
 RulZ functions.
 
@@ -68,6 +68,11 @@ wait. Closing the last window during an operation asks first.
 - **Drives:** `System.IO.DriveInfo` through PowerShell, with a time limit.
 - **Thumbnails:** `nativeImage.createThumbnailFromPath`, the thumbnails Windows makes itself. At most 4 at a time, only for
   tiles in view, kept in memory (limited).
+- **Git pull** (`git.ts`): `git.exe` by its full path from the PATH, never by its bare name (Windows could run one that lies in the
+  repo). `pull --no-rebase --ff-only`: no merge, no rebase, no conflicts, whatever the person's settings say. Whether a folder is in
+  a repo is only a look for `.git` in it and above it; no program is started to open a menu.
+  A pull runs the repo's hooks, filters and settings, as in a terminal (Git LFS needs them); the README warns about repos from strangers. The watchers in the repo are let go
+  meanwhile. `GIT_TERMINAL_PROMPT=0`, as nobody would see the question; Git Credential Manager's own window still works.
 - `RULZ_BACKGROUND=1` opens the window minimized without focus, as in every RulZ app.
 
 ## The window

@@ -4,7 +4,7 @@ import { win32 } from 'node:path'
 import type { GitPullResult } from '@shared/types'
 import { Refused } from './errors'
 import type { FileSystem } from './fileSystem'
-import { baseName, childOf, fullPath, parentOf } from './paths'
+import { baseName, childOf, fullPath, isAtOrInside, parentOf } from './paths'
 import type { RunProgram, RunResult } from './systemPrograms'
 
 type Env = Record<string, string | undefined>
@@ -15,6 +15,7 @@ export interface GitDeps {
   env?: Env
   /** Lets go of the watchers in a folder while Git works in it: Windows does not remove a folder that is open. */
   releaseFolder: (folder: string) => () => void
+  pullMs?: number
 }
 
 const PULL_MS = 10 * 60_000
@@ -48,7 +49,7 @@ const REASONS: [RegExp, string][] = [
   [/not currently on a branch/i, 'This repo is not on a branch, so there is nothing to pull into.'],
   [/no tracking information|no such ref was fetched|no remote repository specified|no such remote/i, 'This branch is not linked to a branch on a server that Git can pull from.'],
   [/unmerged files|unresolved conflict|you have not concluded your merge/i, 'An earlier merge in this repo is not finished. Finish it first.'],
-  [/authentication failed|could not read (username|password)|permission denied \(publickey|terminal prompts disabled/i, 'The server did not accept your sign-in. Pull once in a terminal to sign in.'],
+  [/authentication failed|could not read (username|password)|permission denied \(|host key verification failed|terminal prompts disabled/i, 'The server did not accept your sign-in. Pull once in a terminal to sign in.'],
   [/could not resolve host|failed to connect|connection (timed out|refused|was reset)|unable to access/i, 'The server could not be reached.'],
   [/repository .*not found|does not appear to be a git repository/i, 'The repo was not found on the server, or you have no access to it.'],
   [/index\.lock|another git process/i, 'Another Git program is working in this repo. Try again when it is done.']
@@ -62,8 +63,19 @@ export function reasonFrom(stderr: string): string {
 
 export class Git {
   private readonly busy = new Set<string>()
+  private waiting: (() => void)[] = []
 
   constructor(private readonly deps: GitDeps) {}
+
+  /** True while a pull runs. */
+  get running(): boolean {
+    return this.busy.size > 0
+  }
+
+  /** Resolves when no pull runs any more. */
+  async idle(): Promise<void> {
+    while (this.running) await new Promise<void>((go) => this.waiting.push(go))
+  }
 
   /** The top folder of the repo that a folder is in, or null. Starts no program. */
   async root(folder: string): Promise<string | null> {
@@ -92,22 +104,31 @@ export class Git {
     this.busy.add(key)
     let giveBack: (() => void) | undefined
     try {
-      const git = await this.program()
+      const git = await this.program(root)
       if (!git) throw new Refused('Git is not installed, or it is not on the PATH. You can get it from git-scm.com.')
       giveBack = this.deps.releaseFolder(root)
       const before = await this.head(git, root)
-      const r = await this.start(git, ['pull', '--no-rebase', '--ff-only', '--no-stat'], root, PULL_MS)
+      const r = await this.start(git, ['pull', '--no-rebase', '--ff-only', '--no-stat'], root, this.deps.pullMs ?? PULL_MS, await this.quietSsh(git, root))
       if (r.timedOut) throw new Refused('Git did not finish in 10 minutes, so it was stopped.')
       if (r.code !== 0) throw new Refused(reasonFrom((r.stderr ?? Buffer.alloc(0)).toString('utf8')))
       return { name: baseName(root) || root, commits: await this.count(git, root, before) }
     } finally {
       this.busy.delete(key)
       giveBack?.()
+      for (const go of this.waiting.splice(0)) go()
     }
   }
 
-  private start(git: string, args: string[], cwd: string, timeoutMs: number): Promise<RunResult> {
-    return this.deps.run(git, args, { cwd, timeoutMs, env: gitEnv(this.deps.env ?? process.env), maxBytes: 4 * 1024 * 1024 })
+  /** SSH would ask for a passphrase or about a new server in a window that nobody sees: it must fail instead. */
+  private async quietSsh(git: string, root: string): Promise<Env> {
+    const env = this.deps.env ?? process.env
+    if (Object.keys(env).some((k) => /^git_ssh(_command)?$/i.test(k))) return {}
+    const own = await this.start(git, ['config', '--get', 'core.sshCommand'], root, LOOK_MS)
+    return own.stdout.toString('utf8').trim() === '' ? { GIT_SSH_COMMAND: 'ssh -oBatchMode=yes' } : {}
+  }
+
+  private start(git: string, args: string[], cwd: string, timeoutMs: number, more: Env = {}): Promise<RunResult> {
+    return this.deps.run(git, args, { cwd, timeoutMs, wholeTree: true, env: { ...gitEnv(this.deps.env ?? process.env), ...more }, maxBytes: 4 * 1024 * 1024 })
   }
 
   private async head(git: string, root: string): Promise<string | null> {
@@ -123,8 +144,8 @@ export class Git {
     return r.code === 0 && /^\d+$/.test(n) ? Number(n) : null
   }
 
-  /** git.exe from the PATH's full folders, else from where its setup puts it. */
-  private async program(): Promise<string | null> {
+  /** git.exe from the PATH's full folders, but never one inside the repo itself, else from where its setup puts it. */
+  private async program(root: string): Promise<string | null> {
     const env = this.deps.env ?? process.env
     const get = (name: string): string => Object.entries(env).find(([k]) => k.toLowerCase() === name)?.[1] ?? ''
     const local = get('localappdata')
@@ -135,7 +156,7 @@ export class Git {
     ]
     for (const folder of folders) {
       const file = /^[A-Za-z]:[\\/]/.test(folder) ? win32.join(folder, 'git.exe') : null
-      if (!file) continue
+      if (!file || isAtOrInside(file, root)) continue
       try {
         if ((await this.deps.fs.stat(file)).isFile()) return file
       } catch {
