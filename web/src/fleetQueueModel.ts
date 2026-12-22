@@ -182,7 +182,8 @@ export function entrySteps(e: FleetEntry): number | null {
   return e.steps ?? e.config?.steps ?? null
 }
 
-/** The waiting runs grouped as the server says (`by_instance`): any instance first, then each instance with something waiting. */
+/** The waiting runs grouped as the server says (`by_instance`): any instance first, then each instance with something waiting. A run
+ *  tied to an instance that was taken out of the Fleet is in none of the server's groups: it gets its instance's own, so it can be removed. */
 export function groupQueue(q: FleetQueue): QueueGroup[] {
   const byId = new Map(q.waiting.map((e) => [e.id, e]))
   const pick = (ids: string[] | undefined): FleetEntry[] =>
@@ -195,6 +196,12 @@ export function groupQueue(q: FleetQueue): QueueGroup[] {
     if (!entries.length) continue
     const note = i.state === 'gone' ? 'This instance is gone: these will not start.' : i.state === 'off' ? 'This instance is off.' : !i.accept ? 'This instance does not take queued runs now.' : ''
     out.push({ id: String(i.id), title: i.label ? `Instance ${i.id}, ${i.label}` : `Instance ${i.id}`, detail: [i.gpu, i.dph != null ? `$${i.dph.toFixed(2)}/h` : '', i.state].filter(Boolean).join(' · '), entries, note })
+  }
+  const placed = new Set(out.flatMap((g) => g.entries.map((e) => e.id)))
+  const left = q.waiting.filter((e) => !placed.has(e.id))
+  for (const id of new Set(left.map((e) => String(e.instance ?? '')))) {
+    const entries = left.filter((e) => String(e.instance ?? '') === id).sort((a, b) => a.position - b.position)
+    out.push({ id: `out:${id}`, title: `Instance ${id}`, detail: 'not in the Fleet', entries, note: 'This instance was taken out of the Fleet: these will not start.' })
   }
   return out
 }
