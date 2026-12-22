@@ -134,3 +134,23 @@ def test_destroy_keeps_the_training_state_coming_while_an_interruptible_run_goes
         w.until(lambda: w.view(send["id"])["run"])
         rec = w.fleet.load_run(w.view(send["id"])["run"])
         assert w.fleet.states_mode(rec, w.fleet.read()["settings"]) == mode
+
+
+def test_a_changed_dataset_counts_in_the_disk_check(tmp_path):
+    w = World(tmp_path)
+    m = w.machines["1"]
+    m.datasets, m.marks = ["anna"], {"anna": "an older copy"}  # it goes beside that one: its room is needed too
+    m.disk = 1e-12
+    send = w.create()
+    done = w.run_to_end(send["id"])
+    assert done["state"] == "failed" and "not enough disk" in done["error"] and w.sent == []
+
+
+def test_a_dataset_that_is_there_as_it_is_here_needs_no_disk(tmp_path):
+    w = World(tmp_path)
+    m = w.machines["1"]
+    cfg = w.config()
+    digest = ts.rulz_remote.dataset_digest(w.root / "sets" / "anna")
+    m.datasets, m.marks = ["anna", f"anna_{digest[:8]}"], {"anna": "an older copy", f"anna_{digest[:8]}": digest}
+    m.disk = 1e-12
+    assert w.run_to_end(w.create(config=cfg)["id"])["state"] == "done" and w.sent == []

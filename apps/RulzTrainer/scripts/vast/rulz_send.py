@@ -1827,8 +1827,14 @@ class SendManager:
         if not snap.get("ok"):
             raise _Retry(snap.get("error") or "the instance did not answer")
         have, marks = set(snap.get("datasets") or []), snap.get("dataset_marks") or {}
+
+        def there(d) -> bool:  # as _w_datasets decides it: one that changed goes beside the old, so it needs its room
+            if d["name"] not in have or d.get("kind") == "files" or not Path(d["path"]).exists():
+                return d["name"] in have
+            digest = remote.dataset_digest(Path(d["path"]))
+            return digest in (marks.get(d["name"]), marks.get(f"{d['name']}_{digest[:8]}"))
         need = sum(f["bytes"] for f in files) + sum(d["bytes"] for d in plan.datasets
-                                                    if d.get("kind") != "hf_zip" and d["name"] not in have)
+                                                    if d.get("kind") != "hf_zip" and not there(d))
         for d in plan.datasets:  # a zip from Hugging Face: the zip and its unpacked copy are there at once
             if d.get("kind") == "hf_zip":
                 mark = hf_mark(d)
