@@ -398,6 +398,11 @@ export function makeFakeFiles(): FileManagerApi {
       search.add(l)
       return () => search.delete(l)
     },
+    async setFolderView(folder, view) {
+      settings = { ...settings, folderViews: { ...settings.folderViews, [folder.toLowerCase()]: view } }
+      return { ok: true, value: null }
+    },
+    onFolderViews: () => () => undefined,
     async pin(folder, on) {
       settings = { ...settings, pinned: [...settings.pinned.filter((p) => p !== folder), ...(on ? [folder] : [])] }
       pinListeners.forEach((l) => l([...settings.pinned]))

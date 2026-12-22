@@ -75,6 +75,8 @@ function fixture(): Fixture {
       return () => search.delete(l)
     },
     pin: spy('pin', async () => ({ ok: true as const, value: null })),
+    setFolderView: spy('setFolderView', async () => ({ ok: true as const, value: null })),
+    onFolderViews: () => () => undefined,
     onPins: (l: (p: string[]) => void) => {
       pinListeners.add(l)
       return () => pinListeners.delete(l)
@@ -587,6 +589,21 @@ describe('Git pull', () => {
 })
 
 describe('settings', () => {
+  it('each folder keeps its own view; the others use the one from Settings', async () => {
+    const f = fixture()
+    f.folders.set('C:\\a\\sub', [])
+    await boot(f)
+    const view = (): string => f.store.actionContext().view
+    f.store.runAction('view-icons')
+    expect(f.fn.setFolderView).toHaveBeenLastCalledWith('C:\\a', 'icons')
+    expect(view()).toBe('icons')
+    await f.store.navigate('C:\\a\\sub')
+    expect(view()).toBe('details')
+    await f.store.setSettings({ zoom: 100 })
+    await f.store.navigate('C:\\a')
+    expect(view()).toBe('icons')
+  })
+
   it('an older answer does not undo a newer change, as while the size slider is dragged', async () => {
     const f = fixture()
     await boot(f)

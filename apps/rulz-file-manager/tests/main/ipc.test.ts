@@ -23,6 +23,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
   const sent: [number, OperationProgress | null][] = []
   const opened: string[] = []
   const pins: string[][] = []
+  const views: object[] = []
   const queue = new OperationQueue({ send: (id, p) => sent.push([id, p]) })
   const watchers = new FolderWatchers({ watch: () => ({ close: () => undefined, on: () => undefined }), notify: () => undefined })
   const handlers = createHandlers({
@@ -42,6 +43,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     settings: loadSettings(join(w.root, 'settings.json')),
     settingsChanged: () => undefined,
     pinsChanged: (p) => pins.push([...p]),
+    viewsChanged: (v) => views.push(v),
     places: () => [],
     drives: async () => [],
     startFolder: () => w.c,
@@ -57,7 +59,7 @@ function app(w = new World(), change: Partial<IpcDeps> = {}) {
     ...change
   })
   const call = <T>(name: string, ...args: unknown[]): Promise<T> => Promise.resolve(handlers.calls[name](1, ...args)) as Promise<T>
-  return { w, clip, sent, pins, opened, queue, handlers, call }
+  return { w, clip, sent, pins, views, opened, queue, handlers, call }
 }
 
 describe('who may call', () => {
@@ -83,7 +85,7 @@ describe('who may call', () => {
     const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
     const { handlers } = app()
     registerIpc({ handle: (c, l) => void listeners.set(c, l) }, handlers.calls, (e) => (e === 'mine' ? 1 : null))
-    expect(listeners.size).toBe(25)
+    expect(listeners.size).toBe(26)
     for (const listener of listeners.values()) expect(() => listener('other')).toThrow('did not come from the app window')
     expect(listeners.get('files:places')!('mine')).toEqual([])
   })
@@ -244,6 +246,25 @@ describe('one operation at a time', () => {
     expect(await paste).toMatchObject({ ok: true, value: { cancelled: true } })
     expect(w.names(w.d)).toEqual([])
     expect(sent.at(-1)).toEqual([1, null])
+  })
+})
+
+describe('the view of each folder', () => {
+  it('is kept in the file, tells every window, and follows a rename made here', async () => {
+    const { w, call, views } = app()
+    for (const n of ['a', 'a/in', 'ab']) fs.mkdirSync(join(w.c, n))
+    const at = (n: string): string => join(w.c, n).toLowerCase()
+    await call('setFolderView', join(w.c, 'a\\in'), 'icons')
+    await call('setFolderView', join(w.c, 'ab'), 'icons')
+    await call('setFolderView', join(w.c, 'A'), 'icons')
+    expect(await call('setFolderView', join(w.c, 'a'), 'details')).toEqual({ ok: true, value: null })
+    expect(views.at(-1)).toEqual({ [at('a\\in')]: 'icons', [at('ab')]: 'icons', [at('a')]: 'details' })
+    await call('rename', join(w.c, 'a'), 'New')
+    const after = { [at('ab')]: 'icons', [at('new\\in')]: 'icons', [at('new')]: 'details' }
+    expect(views.at(-1)).toEqual(after)
+    expect(loadSettings(join(w.root, 'settings.json')).get().folderViews).toEqual(after)
+    expect(await call('setFolderView', w.c, 'x')).toMatchObject({ ok: false })
+    expect(await call('setFolderView', 'nowhere', 'icons')).toMatchObject({ ok: false })
   })
 })
 

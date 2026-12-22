@@ -2,7 +2,7 @@
 // files scrolls as easily as one of twenty.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { ArrowDown, ArrowUp } from 'lucide-react'
-import type { Entry, SortKey } from '@shared/types'
+import { viewOf, type Entry, type SortKey } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { RenameField } from './RenameField'
 import { fileKind, hasThumbnail } from './filekind'
@@ -403,5 +403,5 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
 }
 
 export function FileList(props: ListProps): React.JSX.Element {
-  return props.s.settings.view === 'icons' ? <IconView {...props} /> : <DetailsView {...props} />
+  return viewOf(props.s.settings, props.s.folder) === 'icons' ? <IconView {...props} /> : <DetailsView {...props} />
 }

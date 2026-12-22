@@ -1,9 +1,9 @@
 // settings.json in the app's data folder. A damaged file or value falls back to the default, one by one.
 import { fullPath, isAtOrInside, sameText } from './paths'
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { DEFAULT_SETTINGS, ICON_SIZES, PIN_LIMIT, type Settings } from '@shared/types'
+import { DEFAULT_SETTINGS, FOLDER_VIEW_LIMIT, ICON_SIZES, PIN_LIMIT, type Settings, type ViewMode } from '@shared/types'
 
-const ALLOWED: { [K in Exclude<keyof Settings, 'pinned'>]: readonly Settings[K][] } = {
+const ALLOWED: { [K in Exclude<keyof Settings, 'pinned' | 'folderViews'>]: readonly Settings[K][] } = {
   theme: ['dark', 'light'],
   view: ['details', 'icons'],
   iconSize: ICON_SIZES,
@@ -29,6 +29,31 @@ export function movePins(pinned: readonly string[], from: string, to: string): r
   return pinned.some((p) => isAtOrInside(p, from)) ? pinned.map((p) => (isAtOrInside(p, from) ? to + p.slice(from.length) : p)) : pinned
 }
 
+type FolderViews = Settings['folderViews']
+
+/** Full paths with a known view only; of too many, the last ones. */
+function tidyViews(given: object): FolderViews {
+  const good = Object.entries(given).flatMap(([path, view]): [string, ViewMode][] => {
+    const full = fullPath(path)?.toLowerCase()
+    return full && ALLOWED.view.includes(view as ViewMode) ? [[full, view as ViewMode]] : []
+  })
+  return Object.fromEntries(good.slice(-FOLDER_VIEW_LIMIT))
+}
+
+export function withView(views: FolderViews, folder: string, view: ViewMode): FolderViews {
+  const key = folder.toLowerCase()
+  const { [key]: _old, ...others } = views
+  return { ...others, [key]: view }
+}
+
+/** The views after a folder got another path: its own and those of the folders inside it. */
+export function moveViews(views: FolderViews, from: string, to: string): FolderViews {
+  const moved = Object.entries(views).filter(([p]) => isAtOrInside(p, from))
+  if (moved.length === 0) return views
+  const others = Object.entries(views).filter(([p]) => !isAtOrInside(p, from))
+  return Object.fromEntries([...others, ...moved.map(([p, view]) => [(to + p.slice(from.length)).toLowerCase(), view] as const)])
+}
+
 /** `change` over `base`: only known settings with an allowed value are taken. */
 export function mergeSettings(base: Settings, change: unknown): Settings {
   const out: Record<string, unknown> = { ...base }
@@ -39,6 +64,8 @@ export function mergeSettings(base: Settings, change: unknown): Settings {
     }
     const pinned = Object.hasOwn(change, 'pinned') ? (change as Record<string, unknown>).pinned : undefined
     if (Array.isArray(pinned)) out.pinned = tidyPins(pinned)
+    const views = Object.hasOwn(change, 'folderViews') ? (change as Record<string, unknown>).folderViews : undefined
+    if (views && typeof views === 'object' && !Array.isArray(views)) out.folderViews = tidyViews(views)
   }
   return out as unknown as Settings
 }

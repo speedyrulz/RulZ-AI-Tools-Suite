@@ -28,6 +28,7 @@ on your PC: Windows still opens folders with File Explorer unless you change tha
 - **Details and Icons views.** Details has the columns Name, Date modified, Type and Size; click a column's head to sort
   by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails,
   each in the picture's own shape; the slider beside **Sort** sets their size, from 64 to 384 pixels.
+  Each folder remembers which of the two you used last; **Settings** has the one for folders you have not switched yet.
 - **Search in folder.** Type in the search box to find files and folders by name, in the folder you are in and all its
   subfolders. `*` and `?` work as wildcards.
 - **File actions:** New folder, Cut, Copy, Paste, Rename and Delete in the toolbar and in the right-click menu.

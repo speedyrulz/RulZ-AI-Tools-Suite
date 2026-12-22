@@ -8,6 +8,7 @@ yourself.
 
 ## Recent versions
 
+- **0.5.0**: each folder remembers Details or Icons (`RulZ-File-Manager-Setup-0.5.0.exe`).
 - **0.4.0**: a slider for the size of the thumbnails, and thumbnails in the shape of the picture
   (`RulZ-File-Manager-Setup-0.4.0.exe`).
 - **0.3.0**: pin folders to the sidebar (`RulZ-File-Manager-Setup-0.3.0.exe`).
@@ -36,6 +37,7 @@ It needs Windows 11. It needs no Python or graphics card. Only Git pull needs Gi
 - **Details and Icons:** Details has the columns Name, Date modified, Type and Size, and a click on a column's head sorts
   by it. Folders come first, and names sort the way Explorer sorts them (2 before 10). Icons shows picture thumbnails,
   each in the picture's own shape; the slider beside **Sort** sets their size, from 64 to 384 pixels.
+  Each folder remembers which of the two you used last; **Settings** has the one for folders you have not switched yet.
 - **Search in folder:** type in the search box to find files and folders by name, here and in all subfolders.
 - **File actions:** New folder, Cut, Copy, Paste, Rename and Delete, in the toolbar and in the right-click menu.
 - **File Explorer works with it:** copy and paste use the Windows clipboard, so you can copy in one program and paste in
