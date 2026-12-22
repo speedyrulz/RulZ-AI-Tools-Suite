@@ -416,3 +416,39 @@ def test_a_failed_load_leaves_a_working_host(qapp, tmp_path, build):
     window._start_search(str(make_fake_image(tmp_path / "q.png", 0)))
     pump(qapp, lambda: not window._searching, what="the search")
     assert window._analysis is not None and len(made) == 2, (len(made), window.input_panel.status.text())
+
+
+def test_the_reason_a_run_failed_stays_after_a_read_that_works_again(qapp, tmp_path, monkeypatch):
+    from posematch.ui import library_panel
+
+    panel = _panel(tmp_path, "L")
+    with monkeypatch.context() as m:
+        m.setattr(library_panel, "list_libraries", lambda _d: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+        panel.refresh()
+    panel.show_error(HostError("lock_held", "t", "m"))
+    assert "Another analysis is running" in panel.message.text()
+
+
+def test_apply_in_the_side_panel_keeps_a_failed_card_lookup_in_view(qapp, build):
+    def broken():
+        raise gpu.GpuError("no nvidia-smi")
+
+    window = build(card_lister=broken)
+    window.switch_look(True)
+    window.open_settings()
+    section = window.settings_dialog
+    pump(qapp, lambda: not section.cards_pending(), what="the cards")
+    section.apply()
+    assert "no nvidia-smi" in section.card_note.text() and not section.card_note.isHidden()
+
+
+def test_a_library_read_late_reaches_the_window(qapp, tmp_path, build, monkeypatch):
+    from posematch.ui import library_panel
+
+    _panel(tmp_path, "L")
+    with monkeypatch.context() as m:
+        m.setattr(library_panel, "list_libraries", lambda _d: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+        window = build()
+    assert window.library_panel.current_library() is None
+    window._apply_engine("fake", "cpu", 7)
+    assert window.library_panel.current_library() == "L" == window.settings.last_library

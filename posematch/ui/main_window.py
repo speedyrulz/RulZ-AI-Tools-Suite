@@ -657,8 +657,10 @@ class MainWindow(QMainWindow):
         self._reset_query()
         self.results.clear()
         self._set_running(False)
-        self.library_panel.set_engine(self.host.engine_id, engine)
+        library_changed = self.library_panel.set_engine(self.host.engine_id, engine)
         self._update_badge()
+        if library_changed:
+            self._on_library_selected(self.library_panel.current_library() or "")
         if self._input_path:
             self._start_search(self._input_path)
 

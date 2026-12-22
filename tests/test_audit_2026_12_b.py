@@ -259,3 +259,12 @@ def test_the_installers_pytorch_range():
     text = (Path(__file__).parents[1] / "install.bat").read_text(encoding="ascii")
     installs = [line for line in text.splitlines() if "-m pip install" in line and "torch>=" in line]
     assert installs and all('"torch>=2.9,<2.16"' in line for line in installs)
+
+
+def test_bakeoff_counts_only_the_inputs_that_have_picks():
+    from tools.bakeoff.evaluate import evaluate_picks
+
+    row = {"skipped": None, "ranked": [{"path": "/r/r1.jpg"}]}
+    ranking = {"/i/a.jpg": row, "/i/b.jpg": row}
+    result = evaluate_picks(ranking, {"a.jpg": ["r1.jpg"], "b.jpg": []}, ref_paths=["/r/r1.jpg"])
+    assert (result["passed"], result["passed_inputs"], result["total_inputs"]) == (True, 1, 1)

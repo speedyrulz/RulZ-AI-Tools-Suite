@@ -151,9 +151,11 @@ class LibraryPanel(QFrame):
         data = self.combo.currentData()
         return data or None
 
-    def set_engine(self, engine_id: str, engine_name: str) -> None:
+    def set_engine(self, engine_id: str, engine_name: str) -> bool:
+        """Show the counts of another engine. Returns whether the chosen library changed (it can,
+        when the saved libraries could not be read before)."""
         self._engine_id, self._engine_name = engine_id, engine_name
-        self.refresh(notify=False)  # a run the switch ended has saved results since the last reading
+        return self.refresh(notify=False)  # a run the switch ended has saved results since the last reading
 
     def refresh(self, select: str | None = None, *, notify: bool = True) -> bool:
         """Read the saved libraries again and show them; ``select`` (or the remembered library)
@@ -397,5 +399,5 @@ class LibraryPanel(QFrame):
             text = "Another analysis is running on this data folder, for example the command line. Wait for it to finish, then press Analyse."
         else:
             text = f"{error.title}. {error.message}"
-        self._show_error(text)
         self.refresh()
+        self._show_error(text)  # last: a refresh that works again clears the message

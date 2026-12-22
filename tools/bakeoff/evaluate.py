@@ -125,7 +125,7 @@ def evaluate_picks(
         "top": top,
         "inputs": per_input,
         "passed_inputs": sum(1 for v in per_input.values() if v["passed"]),
-        "total_inputs": len(per_input),
+        "total_inputs": len(checked),  # those with picks
         "passed": all(checked) if checked else None,
     }
 
