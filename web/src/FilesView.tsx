@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useMemo, useRef, useState } from 'react'
 import * as I from './icons'
 import { ApiError, runPath, sendJson } from './api'
 import { Dialog, ScrollBox } from './ui'
@@ -92,6 +92,9 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
   const id = answer.canonical
   const saved = useRunRoute<SavedAnswer>(id, '/saved', answer.files)
   const [keep, setKeep] = useState(3)
+  /** The number as it is now: a plan that comes for another one is not shown (its button moves files by the number now). */
+  const keepNow = useRef(keep)
+  keepNow.current = keep
   const [plan, setPlan] = useState<TrimPlan | null>(null)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState<{ name: string; text: string; studio?: boolean } | null>(null)
@@ -164,7 +167,8 @@ export function FilesView({ answer, isLive }: { answer: StatusAnswer; isLive: bo
   const makePlan = async () => {
     setBusy(true)
     try {
-      setPlan(await sendJson<TrimPlan>('POST', runPath(id, '/trim'), { keep, apply: false }))
+      const p = await sendJson<TrimPlan>('POST', runPath(id, '/trim'), { keep, apply: false })
+      if (keepNow.current === keep) setPlan(p)
     } catch (e) {
       toast(errText(e), 'error')
     } finally {
