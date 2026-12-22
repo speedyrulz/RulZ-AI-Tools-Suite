@@ -112,6 +112,17 @@ function draft(source: unknown, references: unknown[]): { workflow: object } {
   return { workflow: { version: 1, name: 'anna', steps } }
 }
 
+describe('the graphics cards of a run', () => {
+  it('are given by their UUID, as the window looks them up', async () => {
+    const file = join(run.folder, 'workflow.json')
+    const w = JSON.parse(readFileSync(file, 'utf8')) as { steps: { type: string; where: object }[] }
+    w.steps.find((x) => x.type === 'job')!.where = { place: 'this-pc', gpu: 'GPU-1' }
+    writeFileSync(file, JSON.stringify(w))
+    const r = await service().run(id())
+    expect('ok' in r ? r.ok.gpus['GPU-1'] : r).toMatchObject({ index: 0, name: 'RTX' })
+  })
+})
+
 describe('the IPC of the Workflows window', () => {
   it('answers every channel, and only the Workflows window', async () => {
     const s = service()

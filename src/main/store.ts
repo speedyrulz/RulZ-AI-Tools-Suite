@@ -94,6 +94,12 @@ export async function readInstalled(path: string): Promise<Record<string, Instal
   return (await readInstalledState(path)).list
 }
 
+/** The list in installed.json.bak; empty when it is missing or damaged too. */
+async function readBackup(path: string): Promise<Record<string, InstalledInfo>> {
+  const list = await readJson<unknown>(path, null)
+  return list && typeof list === 'object' && !Array.isArray(list) ? (list as Record<string, InstalledInfo>) : {}
+}
+
 /** As readInstalled, and says whether the list is the stale .bak used because installed.json could not be read. */
 async function readInstalledState(path: string): Promise<{ list: Record<string, InstalledInfo>; fromBackup: boolean }> {
   const backup = `${path}.bak`
@@ -101,7 +107,8 @@ async function readInstalledState(path: string): Promise<{ list: Record<string, 
   try {
     text = await readLocked(path)
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { list: {}, fromBackup: false }
+    // Missing next to a backup: an earlier start set the damaged file aside and could not save the restored list.
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { list: await readBackup(backup), fromBackup: false }
     // Locked or unreadable (an antivirus or sync tool): not "nothing installed". The backup is only read, never
     // copied over or renamed, so the file that could not be read is left alone for the next launch.
     const saved = await readFile(backup, 'utf8').then(
@@ -124,7 +131,10 @@ async function readInstalledState(path: string): Promise<{ list: Record<string, 
     return { list: list as Record<string, InstalledInfo>, fromBackup: false }
   } catch {
     await rename(path, `${path}.damaged`).catch(() => undefined)
-    return { list: await readJson(backup, {}), fromBackup: false }
+    const list = await readBackup(backup)
+    // Saved at once: nothing may change the list in this run, and the next start would find no installed.json.
+    await writeJson(path, list).catch(() => undefined)
+    return { list, fromBackup: false }
   }
 }
 

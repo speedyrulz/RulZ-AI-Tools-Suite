@@ -19,9 +19,13 @@ export function RequirementList({ refs }: { refs: RequirementRef[] }) {
     try {
       const next = await invoke('requirements:install', id)
       useApps.setState({ requirements: next })
-      const ok = next.find((s) => s.id === id)?.ok
-      if (ok) toast.success(`${label} installed`)
-      else toast.warning(`${label} was installed, but isn't found yet. Restart the launcher if it stays missing.`)
+      // The app's own view: an older Python that is still found first is not good enough for every app.
+      const s = statusFor(ref, next.find((x) => x.id === id))
+      if (s?.ok) toast.success(`${label} installed`)
+      else if (s?.version) {
+        toast.warning(`${label} was installed, but an older one is still found first. ${s.detail}.`)
+        useApps.setState({ guide: ref })
+      } else toast.warning(`${label} was installed, but isn't found yet. Restart the launcher if it stays missing.`)
     } catch (e) {
       toast.error(`${label}: ${errorMessage(e)}`)
       useApps.setState({ guide: ref })

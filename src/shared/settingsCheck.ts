@@ -246,6 +246,7 @@ function checkKind(kind: FieldKind, value: unknown): Checked {
   switch (kind.t) {
     case 'text':
       if (value.length > kind.max) return no('form')
+      if (kind.notLinux && (/^[~/]/.test(value) || value.includes('/bin/'))) return no('path')
       return looksLikeKey(value) ? no('key') : yes(value)
     case 'path':
       if (!isDrivePath(value)) return no('path')

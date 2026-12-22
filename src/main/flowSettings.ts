@@ -36,13 +36,25 @@ export class FlowSettingsStore {
 
   /** The settings, read once from the file and then kept: nobody else writes it. */
   async read(): Promise<StoredFlowSettings> {
+    try {
+      return await this.load()
+    } catch {
+      // Held by another program for a moment: the defaults for now, and read again the next time.
+      return readFlowSettings(undefined)
+    }
+  }
+
+  /** As read, but throws when the file is there and can't be read: a change must not be written over it from the defaults. */
+  private async load(): Promise<StoredFlowSettings> {
     if (this.saved) return { ...this.saved }
     let x: unknown
     try {
       x = JSON.parse(await readFile(this.file, 'utf8')) as unknown
-    } catch {
+    } catch (e) {
       // Not there yet, or damaged: the defaults, and the file is made new at the next change.
-      x = undefined
+      if (!(e instanceof SyntaxError) && (e as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw new Error('The settings of the Workflows window cannot be read right now. Try again.')
+      }
     }
     this.saved ??= readFlowSettings(x)
     return { ...this.saved }
@@ -63,13 +75,13 @@ export class FlowSettingsStore {
     const change = readSettingsChange(x)
     if (!change) return Promise.reject(new Error('That setting cannot be changed.'))
     return this.inTurn(async () => {
-      await this.write({ ...(await this.read()), ...change })
+      await this.write({ ...(await this.load()), ...change })
       return this.view()
     })
   }
 
   setRunsFolder(folder: string): Promise<void> {
-    return this.inTurn(async () => this.write({ ...(await this.read()), runsFolder: folder }))
+    return this.inTurn(async () => this.write({ ...(await this.load()), runsFolder: folder }))
   }
 
   private inTurn<T>(act: () => Promise<T>): Promise<T> {

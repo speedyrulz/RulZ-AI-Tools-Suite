@@ -54,7 +54,7 @@ function SavedSelect({ id, label, list, value, onChange, hint }: { id: string; l
   return (
     <Field id={id} label={label} hint={list.state === 'loading' ? 'Reading the list…' : hint}>
       <select className="rz-select" id={id} value={at >= 0 ? String(at) : ''} disabled={data.length === 0} aria-describedby={`${id}-h`} onChange={(e) => onChange(data[Number(e.target.value)])}>
-        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : 'None to choose'}</option>}
+        {at < 0 && <option value="" disabled>{list.state === 'loading' ? 'Loading…' : value && data.length > 0 ? `${value.name} (no longer saved in the app)` : 'None to choose'}</option>}
         {data.map((x, i) => <option key={`${x.name}-${i}`} value={String(i)}>{x.name}</option>)}
       </select>
     </Field>
