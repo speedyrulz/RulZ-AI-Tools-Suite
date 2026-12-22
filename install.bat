@@ -32,6 +32,8 @@ if exist "venv\Scripts\python.exe" (
 set PY=venv\Scripts\python.exe
 set "TORCH_INDEX="
 if not "%~1"=="" set "TORCH_INDEX=%~1"
+set "REINSTALL="
+if not "%~1"=="" set "REINSTALL=--force-reinstall"
 
 echo.
 echo Upgrading pip ...
@@ -56,7 +58,7 @@ if "%TORCH_INDEX%"=="" set "TORCH_INDEX=https://download.pytorch.org/whl/cu130"
 echo.
 echo Installing PyTorch (CUDA) from %TORCH_INDEX% ...
 echo (Pass a different index URL as the first argument, e.g. install.bat https://download.pytorch.org/whl/cu128)
-"%PY%" -m pip install --upgrade "torch>=2.9" torchvision --index-url %TORCH_INDEX%
+"%PY%" -m pip install --upgrade %REINSTALL% "torch>=2.9" torchvision --index-url %TORCH_INDEX%
 if errorlevel 1 goto :fail
 
 :requirements
