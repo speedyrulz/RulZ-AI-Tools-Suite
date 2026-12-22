@@ -10402,7 +10402,8 @@ def build_dataset_tab(f: Form):
     add images and captions (upload from this computer, or copy a folder on the machine running RulZ AI Trainer), edit
     its captions and pick references."""
     picker: DatasetPicker = f.w["datasets"]
-    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False}
+    state = {"page": 0, "images": [], "busy": False, "open": None, "sync": False, "deleting": False, "copying": False,
+             "opened": 0}  # opened: how many times a dataset was opened (refresh)
     class LookState:
         """The look filter's state per kind (face, body); item access reads and writes the kind being shown."""
 
@@ -11114,34 +11115,41 @@ def build_dataset_tab(f: Form):
             return
         state["busy"] = True
         try:
-            cdir = ""
-            state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
-            missing = sum(1 for p in state["images"] if not _captioned(p))
-            sounds = len(await run.io_bound(list_dataset_images, state["open"], cdir, set(AUDIO_EXTS)))
-            heard = f", {recordings_text(sounds)}" if sounds else ""
-            if state["images"]:
-                info.text = f"{images_text(len(state['images']))}, {missing} without caption{heard}"
-            else:
-                info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
-                    else "No images yet: upload some, or copy a folder."
-            pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
-            pline, ptip = edit_pairs_text(pairs)
-            pline = pline or unset_control_hint(state["open"])
-            edit_pairs_label.text = pline
-            edit_pairs_label.visible = bool(pline)
-            edit_pairs_tip.text = ptip
-            edit_pairs_tip.visible = bool(ptip)
-            if pairs and (pairs["missing"] or pairs["duplicates"]):
-                edit_pairs_label.classes(add="rz-warn")
-            else:
-                edit_pairs_label.classes(remove="rz-warn")
-            await render()
-            await look_render()
-            if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
-                chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
-            await chk_render()
+            opened = None
+            while state["open"] is not None and opened != state["opened"]:
+                opened = state["opened"]  # (a dataset opened while this one loaded skipped its own refresh: again)
+                await draw_open()
         finally:
             state["busy"] = False
+
+    async def draw_open():
+        """The open dataset's pictures, counts, look scores and check (refresh runs it, one at a time)."""
+        cdir = ""
+        state["images"] = await run.io_bound(list_dataset_images, state["open"], cdir)
+        missing = sum(1 for p in state["images"] if not _captioned(p))
+        sounds = len(await run.io_bound(list_dataset_images, state["open"], cdir, set(AUDIO_EXTS)))
+        heard = f", {recordings_text(sounds)}" if sounds else ""
+        if state["images"]:
+            info.text = f"{images_text(len(state['images']))}, {missing} without caption{heard}"
+        else:
+            info.text = f"No images yet, {recordings_text(sounds)}." if sounds \
+                else "No images yet: upload some, or copy a folder."
+        pairs = await run.io_bound(dataset_edit_pairs, state["open"], cdir)
+        pline, ptip = edit_pairs_text(pairs)
+        pline = pline or unset_control_hint(state["open"])
+        edit_pairs_label.text = pline
+        edit_pairs_label.visible = bool(pline)
+        edit_pairs_tip.text = ptip
+        edit_pairs_tip.visible = bool(ptip)
+        if pairs and (pairs["missing"] or pairs["duplicates"]):
+            edit_pairs_label.classes(add="rz-warn")
+        else:
+            edit_pairs_label.classes(remove="rz-warn")
+        await render()
+        await look_render()
+        if chk["report"]:  # uploads and moves change the folder: the report may be out of date now
+            chk["report"]["stale"] = await run.io_bound(dataset_check_is_stale, chk["report"], state["open"], cdir)
+        await chk_render()
 
     async def page(delta: int):
         state["page"] = max(0, state["page"] + delta)
@@ -11211,7 +11219,7 @@ def build_dataset_tab(f: Form):
                     c.on("click", lambda _, p=d["path"]: open_dataset(p))
 
     async def open_dataset(path: str):
-        state.update(open=path, page=0, images=[])
+        state.update(open=path, page=0, images=[], opened=state["opened"] + 1)
         ed_title.text = Path(path).name or path
         ed_path.text = path
         state["sync"] = True
