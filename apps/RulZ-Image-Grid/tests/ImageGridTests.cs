@@ -250,8 +250,21 @@ static class ImageGridTests
     // An icon file holds one picture in several sizes, often the smallest first: the largest is the one to show.
     static void IconFiles(string dir)
     {
-        var small = File.ReadAllBytes(Solid(dir, "i16.png", 16, 16, Colors.Red));
-        var large = File.ReadAllBytes(Solid(dir, "i64.png", 64, 64, Colors.Blue));
+        // One size, the classic way: a bitmap header (twice the height, for the mask), 32-bit pixels, an empty mask.
+        byte[] Entry(int side, Color c)
+        {
+            using (var ms = new MemoryStream())
+            using (var w = new BinaryWriter(ms))
+            {
+                w.Write(40); w.Write(side); w.Write(side * 2); w.Write((short)1); w.Write((short)32);
+                for (int i = 0; i < 6; i++) w.Write(0);
+                for (int i = 0; i < side * side; i++) { w.Write(c.B); w.Write(c.G); w.Write(c.R); w.Write((byte)255); }
+                w.Write(new byte[(side + 31) / 32 * 4 * side]);
+                w.Flush();
+                return ms.ToArray();
+            }
+        }
+        byte[] small = Entry(16, Colors.Red), large = Entry(64, Colors.Blue);
         string path = Path.Combine(dir, "two.ico");
         using (var w = new BinaryWriter(File.Create(path)))
         {
@@ -259,7 +272,7 @@ static class ImageGridTests
             int offset = 6 + 2 * 16;
             foreach (var (side, data) in new[] { (16, small), (64, large) })
             {
-                w.Write((byte)side); w.Write((byte)side); w.Write((short)0); w.Write((short)1); w.Write((short)24);
+                w.Write((byte)side); w.Write((byte)side); w.Write((short)0); w.Write((short)1); w.Write((short)32);
                 w.Write(data.Length); w.Write(offset);
                 offset += data.Length;
             }
