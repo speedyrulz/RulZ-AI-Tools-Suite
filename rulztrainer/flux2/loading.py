@@ -117,7 +117,8 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
         return p.resolve()
     local = Path(models_dir) / model_path.replace("/", "__")
     want_rest = patterns is None
-    if root_file(local) is not None and (not want_rest or component_ready(local / "text_encoder")):
+    if root_file(local) is not None and (not want_rest or all(component_ready(local / c)
+                                                             for c in ("text_encoder", "vae"))):
         return local.resolve()
     from huggingface_hub import snapshot_download
 
