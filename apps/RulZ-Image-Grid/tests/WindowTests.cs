@@ -390,14 +390,13 @@ static class WindowTests
         var w = ShowWindow();
         w.SwitchLook(true);
         string text = string.Join("\n", Enumerable.Range(1, 40).Select(n => "line " + n));
-        double shown = 0, needed = 0;
+        bool? cut = null;
         WithDialog(d =>
         {
             var body = Descendants(d).OfType<TextBlock>().First(t => t.Text == text);
-            shown = body.ActualHeight;
-            needed = 40 * body.LineHeight;
+            cut = LayoutInformation.GetLayoutClip(body) != null; // ActualHeight counts the part that is cut off too
         }, () => Dialogs.Show(w, "Long", text, MessageBoxButton.OK, MessageBoxImage.Warning));
-        Check(needed > 0 && shown >= needed - 1, $"a long message is not cut off ({shown:0} of {needed:0} px)");
+        Check(cut == false, "a long message is not cut off");
         w.SwitchLook(false);
         w.Close();
     }
