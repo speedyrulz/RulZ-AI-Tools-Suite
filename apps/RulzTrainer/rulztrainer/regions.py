@@ -517,6 +517,7 @@ def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn
             mask = person_mask_fn(load_image_fit(it.image, it.width, it.height, it.src_box))
         except Exception as e:  # noqa: BLE001
             log.warning("person mask failed for %s: %s", it.key, e)
+            wprint = weights_print(cfg, False)  # built without a mask, and says so: the next run with masks rebuilds it
     rm = build_weight_map(it.width, it.height, bbox_px, mask, cfg.face_loss_weight, cfg.body_loss_weight,
                           cfg.background_loss_weight, cfg.face_margin, cfg.region_feather_cells)
     rm.kps = kps_px
