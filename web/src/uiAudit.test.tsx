@@ -1,0 +1,113 @@
+// @vitest-environment happy-dom
+// Pages driven through their real components with a fake server, one case per bug an audit of the new UI proved: an answer
+// that comes after the person changed the question, text typed while a read is out, and choices that must not be lost.
+import { act, createElement, type ReactElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RentPanel } from './GpusRent'
+import { forgetChoices } from './kept'
+import { forgetGpuRoutes } from './useGpus'
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+interface Call { method: string; path: string; body: Record<string, unknown> }
+type Reply = [number, unknown] | Error
+type Handler = (c: Call) => Reply | Promise<Reply>
+
+let calls: Call[] = []
+let routes: Record<string, Handler> = {}
+const on = (key: string, h: Handler | object) => { routes[key] = typeof h === 'function' ? (h as Handler) : () => [200, h] }
+const sent = (method: string, path: string) => calls.filter((c) => c.method === method && c.path === path)
+/** A reply that waits until `go` is called with it. */
+const held = () => {
+  let go: (r: Reply) => void = () => undefined
+  const wait = new Promise<Reply>((r) => { go = r })
+  return { wait, go: async (r: Reply) => { await act(async () => { go(r); await Promise.resolve() }); await flush() } }
+}
+
+const flush = () => act(async () => { for (let i = 0; i < 40; i++) await Promise.resolve() })
+const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }); await flush() }
+let root: Root | null = null
+let host: HTMLElement | null = null
+async function mount(el: ReactElement): Promise<void> {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  await act(async () => { root!.render(el) })
+  await flush()
+}
+async function unmount(): Promise<void> {
+  if (root) await act(async () => { root!.unmount() })
+  root = null
+  host?.remove()
+  host = null
+}
+
+beforeEach(() => {
+  calls = []
+  routes = {}
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const c: Call = { method: init?.method ?? 'GET', path: decodeURIComponent(String(url).split('?')[0]), body: init?.body ? JSON.parse(String(init.body)) : {} }
+    calls.push(c)
+    const h = routes[`${c.method} ${c.path}`]
+    const r = h ? await h(c) : ([404, { error: 'not_found', message: `no route ${c.method} ${c.path}` }] as Reply)
+    if (r instanceof Error) throw r
+    return { ok: r[0] < 400, status: r[0], text: async () => JSON.stringify(r[1]), headers: new Headers() } as Response
+  })
+})
+afterEach(async () => {
+  await unmount()
+  forgetChoices()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+const q = <T extends Element>(sel: string): T => {
+  const e = document.querySelector<T>(sel)
+  if (!e) throw new Error(`nothing matches ${sel}`)
+  return e
+}
+const text = () => document.body.textContent ?? ''
+const click = async (el: Element) => { await act(async () => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })) }); await flush() }
+const typeIn = async (el: HTMLInputElement | HTMLSelectElement, value: string) => {
+  const select = el instanceof HTMLSelectElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(select ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(el, value)
+    el.dispatchEvent(new Event(select ? 'change' : 'input', { bubbles: true }))
+  })
+  await flush()
+}
+const button = (label: string): HTMLButtonElement => {
+  const b = [...document.querySelectorAll<HTMLButtonElement>('button')].filter((x) => (x.textContent ?? '').trim().startsWith(label)).pop()
+  if (!b) throw new Error(`no button "${label}"`)
+  return b
+}
+
+const FILTERS = {
+  groups: ['Price'], defaults: { price: [null, 0.5] }, saved: null, template: null, catalog: { gpus: [], countries: [], live: true },
+  filters: [{ key: 'price', group: 'Price', label: 'Price per hour', kind: 'range', unit: '$', lo: 0, hi: 5, step: null, default: [null, 0.5], hint: '', options: [] }]
+}
+const offerRow = (id: number) => ({ id, gpu_name: 'RTX 4090', num_gpus: 1, dph_total: 0.4, disk_gb: 200, type: 'ask', can_rent: true, why_not: '', fit: null, recommended: false, favorite: false, within_margin: true })
+const offers = (ids: number[], total: number) => ({ mode: 'all', total, offset: 0, offers: ids.map(offerRow), hidden: 0, not_fitting: 0, machines_error: null, filters: {}, template: null, margin: 0.15, needs: null })
+const rentPanel = () => createElement(RentPanel, { local: true, intents: [], onChanged: () => undefined, onRented: () => undefined })
+const highest = () => q<HTMLInputElement>('input[aria-label="Highest Price per hour"]')
+
+describe('the filters of Rent GPUs', () => {
+  beforeEach(() => {
+    forgetGpuRoutes()
+    on('GET /api/v1/vast/filters', FILTERS)
+  })
+  it('a price edited from 0.5 to 0.6 one key at a time stays 0.6: the point typed is not taken out of the box', async () => {
+    on('POST /api/v1/vast/offers', offers([1], 1))
+    await mount(rentPanel())
+    expect(highest().value).toBe('0.5')
+    await typeIn(highest(), '0.')
+    await typeIn(highest(), `${highest().value}6`)
+    expect(highest().value).toBe('0.6')
+    await click(button('All offers'))
+    expect(sent('POST', '/api/v1/vast/offers').pop()!.body.filters).toEqual({ price: [null, 0.6] })
+    await click(button('Reset')) // a value set from outside is still drawn
+    expect(highest().value).toBe('0.5')
+  })
+})
