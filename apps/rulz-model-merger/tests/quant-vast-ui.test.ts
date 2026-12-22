@@ -231,7 +231,7 @@ describe('vast run text', () => {
 
   it('names each rental stage', () => {
     expect(measureStageText(job('rent'))).toBe('Renting a GPU')
-    expect(measureStageText(job('upload'))).toBe('Uploading')
+    expect(measureStageText(job('upload'))).toBe('Starting the machine and uploading files')
     expect(measureStageText(job('calibrate'))).toBe('Calibrating')
     expect(measureStageText(job('measure'))).toBe('Measuring')
     expect(measureStageText(job('build'))).toBe('Building')

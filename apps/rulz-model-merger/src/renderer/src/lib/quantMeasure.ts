@@ -301,7 +301,8 @@ export function measureStageText(job: Pick<QuantMeasureJob, 'stage' | 'progress'
     case 'rent':
       return 'Renting a GPU'
     case 'upload':
-      return 'Uploading'
+      // From the moment the machine is rented: vast.ai needs minutes to start it before anything can be uploaded.
+      return 'Starting the machine and uploading files'
     case 'calibrate':
       return p ? `Calibrating run ${Math.min(p.total, p.done + 1)} of ${p.total}` : 'Calibrating'
     case 'measure':
