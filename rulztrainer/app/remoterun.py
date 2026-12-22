@@ -1591,10 +1591,11 @@ def config_answer(run: Run) -> dict | None:
     cfg = rec.get("config") if isinstance(rec.get("config"), dict) else None
     if not cfg:
         return None
+    from .draft import json_safe
     from .runview import default_config
 
     defaults = default_config()
-    return {"config": dict(cfg), "missing": [], "changed": sorted(k for k, v in cfg.items() if k in defaults
+    return {"config": json_safe(cfg), "missing": [], "changed": sorted(k for k, v in cfg.items() if k in defaults
                                                                     and defaults[k] != v)}
 
 
