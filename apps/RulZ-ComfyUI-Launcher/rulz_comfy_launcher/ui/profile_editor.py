@@ -1,6 +1,8 @@
 """The settings page for one configuration."""
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication, QIntValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -416,7 +418,9 @@ class ProfileEditor(QWidget):
         for value, label in _LISTEN_CHOICES:
             if text == label:
                 return value
-        return text.split()[0] if text else "127.0.0.1"
+        # A partly edited choice: without its description. Other spaces stay, so validate() reports them.
+        text = re.sub(r"\s+\(.*$", "", text)
+        return ",".join(part.strip() for part in text.split(",") if part.strip()) or "127.0.0.1"
 
     def _on_idle_toggled(self, on: bool):
         self.idle_stop_minutes.setEnabled(on)

@@ -118,8 +118,14 @@ class OptionRow(QWidget):
         state = state or OptionState()
         self.check.setChecked(state.enabled)
         if self.combo is not None:
+            while self.combo.count() > len(self.spec.choices):
+                self.combo.removeItem(self.combo.count() - 1)   # the unknown value of the last configuration
             index = self.combo.findText(state.value)
-            if index < 0:
+            if index < 0 and state.value:
+                # Saved, but not a choice of this ComfyUI: shown as it is, because it is what would be used.
+                self.combo.addItem(state.value)
+                index = self.combo.count() - 1
+            elif index < 0:
                 default = self.spec.default_text()
                 index = max(0, self.combo.findText(default))
             self.combo.setCurrentIndex(index)

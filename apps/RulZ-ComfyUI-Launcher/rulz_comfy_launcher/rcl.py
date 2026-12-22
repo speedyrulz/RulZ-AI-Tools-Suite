@@ -5,7 +5,8 @@ It talks to the launcher through the local socket the launcher already has for "
 (a named pipe only the same Windows user can open). No Qt here: rcl is a small console program.
 
 When no launcher is running, ``--start`` and ``--status`` start one, hidden in the tray, and wait for it.
-``--stop`` and ``--stop-all`` do not: with no launcher there is nothing to stop.
+``--stop`` and ``--stop-all`` do not: with no launcher there is nothing to stop, except servers that keep
+running when the launcher closes. When its list names one, rcl says so and ends with 5.
 """
 from __future__ import annotations
 
@@ -271,6 +272,29 @@ def wait_until_running(path: str, profile_id: str, seconds: float) -> int:
         _sleep(min(POLL_SECONDS, left))
 
 
+def servers_left_running(config_path: Path, name: str | None) -> bool:
+    """Whether the launcher left a server running that this stop is about (``name`` None: any), going by its
+    list of them (detachedrun.py). The list is only read, never changed; one that cannot be read counts."""
+    from .detachedrun import records_path
+    path = records_path(config_path)
+    try:
+        servers = json.loads(path.read_text(encoding="utf-8"))["servers"]
+        if name is None:
+            return bool(servers)
+        wanted = name.strip().casefold()
+        if any(wanted in (key.casefold(), str(e.get("name")).strip().casefold()) for key, e in servers.items()):
+            return True
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
+    try:   # renamed since its server was started: the config file has the new name
+        profiles = json.loads(config_path.read_text(encoding="utf-8-sig"))["profiles"]
+        return any(str(p.get("name")).strip().casefold() == wanted and p.get("id") in servers for p in profiles)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     args_in = sys.argv[1:] if argv is None else list(argv)
     if args_in[:1] == [ctrlc.OPTION]:
@@ -306,6 +330,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             answer = request(path, data, config, may_start)
         except NoLauncher:
+            if servers_left_running(pipename.config_path_from_arg(args.config), args.stop):
+                _say("The launcher is not running, but it left a server running that may still be up. Start "
+                     "the launcher (rcl --status does), then stop it again.", error=True)
+                return EXIT_UNAVAILABLE
             _say("The launcher is not running, so nothing runs: nothing to stop.")
             return EXIT_OK
         code = int(answer.get("code", EXIT_UNAVAILABLE))
