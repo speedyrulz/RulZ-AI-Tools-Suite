@@ -2,7 +2,7 @@
 // touched. A missing, damaged or newer-version file reads as "no scores"; a newer-version file is never overwritten.
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { GridJob } from '@shared/grid'
+import type { GridCard, GridJob } from '@shared/grid'
 import {
   PURE_A_NAME,
   SCORES_VERSION,
@@ -32,7 +32,18 @@ function readRender(v: unknown): PureARender | null {
   if (!v.files.every((f) => typeof f === 'string' && PURE_A_NAME.test(f))) return null
   if (typeof v.serverUrl !== 'string' || !(v.serverVersion === null || typeof v.serverVersion === 'string')) return null
   if (typeof v.renderedAt !== 'number' || !Number.isFinite(v.renderedAt)) return null
-  return { files: v.files as string[], serverUrl: v.serverUrl, serverVersion: v.serverVersion as string | null, renderedAt: v.renderedAt }
+  const render: PureARender = { files: v.files as string[], serverUrl: v.serverUrl, serverVersion: v.serverVersion as string | null, renderedAt: v.renderedAt }
+  if (v.cards !== undefined) {
+    // One card per file. A list that does not fit says nothing sure about which card made which image: the render is not used.
+    if (!Array.isArray(v.cards) || v.cards.length !== render.files.length) return null
+    const cards: GridCard[] = []
+    for (const c of v.cards as unknown[]) {
+      if (!isObj(c) || typeof c.index !== 'number' || !Number.isInteger(c.index) || typeof c.name !== 'string') return null
+      cards.push({ index: c.index, name: c.name })
+    }
+    render.cards = cards
+  }
+  return render
 }
 
 function readEntry(v: unknown, cells: number, cols: number): ScoreEntry | null {

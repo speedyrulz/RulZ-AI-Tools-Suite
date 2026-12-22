@@ -122,6 +122,8 @@ export interface PreflightDeps {
   probe: (url: string) => Promise<RunningServer | null>
   ownRunning: boolean
   ownPort: number | null
+  /** Ports held for the app's other server: never offered here, also while that server has not bound its port yet. */
+  reservedPorts?: readonly number[]
   /** Test hooks. */
   isFile?: (p: string) => Promise<boolean>
   memory?: () => { free: number; total: number }
@@ -168,7 +170,7 @@ export async function runPreflight(d: PreflightDeps): Promise<PreflightReport> {
   const freeRamGiB = Number.isFinite(mem.free) && mem.total > 0 ? mem.free / GIB : null
   const totalRamGiB = Number.isFinite(mem.total) && mem.total > 0 ? mem.total / GIB : null
 
-  const scan = await (d.scanPorts ?? ((start: number) => scanForFreePort(start)))(s.portStart)
+  const scan = await (d.scanPorts ?? ((start: number) => scanForFreePort(start, undefined, undefined, d.reservedPorts)))(s.portStart)
   const port = d.ownRunning ? d.ownPort : scan.port
 
   const probePorts = portsToProbe(s.portStart, scan.listening, d.ownPort)

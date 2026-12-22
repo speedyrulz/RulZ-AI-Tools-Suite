@@ -11,8 +11,10 @@ export const GRID_MAX_PROMPTS = 4
 export const GRID_PROMPT_MAX = 2000
 /** Above this many cells the app asks before it starts. The most a sweep can have is 8 x 8 x 4 = 256. */
 export const GRID_ASK_CELLS = 64
-/** Newest grid.json layout this app reads and writes (see gridRecordVersion). */
+/** Newest grid.json layout of a sweep on one card (see gridRecordVersion). */
 export const GRID_VERSION = 2
+/** The layout of a sweep that ran on two cards. Apps before 0.31.0 hide it: they would render its references on one card. */
+export const GRID_TWO_GPU_VERSION = 3
 
 /**
  * The swept setting.
@@ -72,6 +74,25 @@ export type GridRowKind = 'prompts' | 'seeds'
 
 export const GRID_MAX_SEEDS = 4
 
+/** One graphics card, by nvidia-smi's index (PCI bus order) and name. */
+export interface GridCard {
+  index: number
+  name: string
+}
+
+/** A sweep on both cards: every page (prompt or seed) is rendered whole on one card. */
+export interface GridTwoGpus {
+  /** The card of the app's own running server. It must still be that card when the sweep starts. */
+  first: GridCard
+  /** The other card. The app starts a second server on it for this sweep and stops it afterwards. */
+  second: GridCard
+  /** Codes of the 'confirm' issues of grid:checkTwoGpus the user agreed to. */
+  confirmed: string[]
+  /** Also render Model A alone for every page, on the page's own card, at the end (not for a Model file sweep). It cannot be
+   *  rendered later. */
+  references: boolean
+}
+
 export interface GridRequest {
   /** The merge (as on the Merge page). mode 'bake' is allowed (A + LoRAs). outputName is ignored. */
   recipe: MergeRecipe
@@ -89,6 +110,8 @@ export interface GridRequest {
   seeds?: number[]
   /** Windows path of the template JSON (must have loaded without error). */
   templatePath: string
+  /** Render on two cards. Absent: one card (the connected server), as every sweep before 0.31.0. */
+  twoGpus?: GridTwoGpus
 }
 
 export type GridStatus = 'running' | 'done' | 'error' | 'cancelled'
@@ -106,6 +129,26 @@ export interface GridCell {
   seconds: number | null
 }
 
+export interface GridProgress {
+  node: string | null
+  value: number
+  max: number
+}
+
+/** One card's part of a sweep on two cards. */
+export interface GridLane {
+  card: GridCard
+  /** The pages (prompt or seed indexes) this card renders, all of them and only here. */
+  pages: number[]
+  /** 'error': its server was lost; its unfinished cells are errors with the reason in `error`. 'cancelled': it was stopped,
+   *  also while the other card still goes on (a cancel that reached only this card). */
+  status: GridStatus
+  /** What the card does now: the cells, then (when asked for) Model A alone for its pages. */
+  phase: 'cells' | 'references'
+  progress: GridProgress | null
+  error: string | null
+}
+
 export interface GridJob {
   id: string
   request: GridRequest
@@ -118,9 +161,13 @@ export interface GridJob {
   finishedAt: number | null
   /** values.length * gridRowCount(request) cells, row-major (row 0 first). */
   cells: GridCell[]
-  /** Progress of the running cell from the websocket. */
-  progress: { node: string | null; value: number; max: number } | null
+  /** Progress of the running cell from the websocket. On two cards: the first card's (lanes[] has both). */
+  progress: GridProgress | null
   error: string | null
+  /** Two cards only: [the app's own server, the second server]. */
+  lanes?: GridLane[]
+  /** Two cards with references: why Model A alone was not kept, or null when it was (or is still to come). */
+  referencesError?: string | null
   /** Cells the user starred on the Results page (absent in grids from 0.5.0 = none). Saved in grid.json. */
   favourites?: GridCellRef[]
 }
@@ -185,12 +232,72 @@ export function gridRowLabel(req: GridRequest, row: number): string {
   return gridPageCount(req) > 1 ? `${y}, ${gridPageLabel(req, page)}` : y
 }
 
+/** The first and second card's pages: halves in page order; the extra page of an odd number goes to the card with the higher
+ *  compute capability, else to the first. */
+export function splitPages(pageCount: number, capFirst?: number | null, capSecond?: number | null): [number[], number[]] {
+  const half = Math.floor(pageCount / 2)
+  const secondIsFaster = typeof capFirst === 'number' && typeof capSecond === 'number' && capSecond > capFirst
+  const n = pageCount % 2 === 0 || secondIsFaster ? half : half + 1
+  const pages = Array.from({ length: pageCount }, (_, i) => i)
+  return [pages.slice(0, n), pages.slice(n)]
+}
+
+/** The card that renders (or rendered) a page of a sweep on two cards; null for a sweep on one card. */
+export function gridCardOfPage(job: Pick<GridJob, 'lanes'>, page: number): GridCard | null {
+  return job.lanes?.find((l) => l.pages.includes(page))?.card ?? null
+}
+
+/** The rejection text of a start that was cancelled with grid:cancelStart. */
+export const GRID_START_CANCELLED = 'The sweep was cancelled before it started.'
+
+/** Code of the memory issue of grid:checkTwoGpus. The job queue waits for memory itself and then goes on without the tick. */
+export const GRID_MEMORY_CODE = 'second-server-memory'
+
+export interface GridTwoGpuIssue {
+  /** 'block': the sweep cannot start on two cards. 'confirm': the user must tick it (its code goes into twoGpus.confirmed).
+   *  'info': shown only. */
+  level: 'block' | 'confirm' | 'info'
+  code: string
+  message: string
+}
+
+/** What grid:checkTwoGpus found. It starts and stops nothing. */
+export interface GridTwoGpuCheck {
+  /** False: the option is off, for `reason`. */
+  possible: boolean
+  /** One sentence or more for the user; null when possible. */
+  reason: string | null
+  /** The card of the app's own server; null when it is not running on a card. */
+  first: GridCard | null
+  /** The card the second server would use; null when there is none. */
+  second: GridCard | null
+  /** Every card that can be the second one (more than one only with three or more cards). */
+  choices: GridCard[]
+  /** Page indexes per card (both empty when the split is not known). */
+  pages: { first: number[]; second: number[] }
+  issues: GridTwoGpuIssue[]
+  /** What the second server's model files may need, and what is free now, in bytes (null: not known). */
+  memory: { needBytes: number | null; freeBytes: number | null }
+}
+
+/** The second server's part of a sweep that is not in GridJob; null when there is none. */
+export interface GridTwoGpuState {
+  /** 'checking' and 'starting' belong to a grid:start that has not answered yet (grid:cancelStart stops it). 'stopping': the
+   *  sweep has ended and the second server is being stopped; no other sweep starts until it is gone. */
+  phase: 'checking' | 'starting' | 'stopping'
+  /** The second card. */
+  card: GridCard
+  /** A sentence for the user. */
+  message: string
+}
+
 /**
- * The `version` of a grid.json: 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
+ * The `version` of a grid.json: 3 for a sweep on two cards (apps before 0.31.0 do not show it), 2 for a request that only an app from 0.22.0 on can show (a second setting, or blockRatio),
  * else undefined (the field is left out, as before). It is only a "too new" gate for readers: what a grid holds is read
  * from the request's own fields.
  */
 export function gridRecordVersion(req: GridRequest): number | undefined {
+  if (req.twoGpus) return GRID_TWO_GPU_VERSION
   return req.axisY || req.axis.kind === 'blockRatio' ? GRID_VERSION : undefined
 }
 

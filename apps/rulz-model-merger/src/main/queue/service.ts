@@ -29,6 +29,7 @@ import {
   type QueuePlace,
   type QueueTarget
 } from '@shared/queue'
+import { GRID_START_CANCELLED } from '@shared/grid'
 import { QUANT_QUEUE_NO_RENTAL } from '@shared/quant'
 import { samePath } from '../win/paths'
 import { BusyError, TargetError } from './busy'
@@ -70,6 +71,9 @@ export interface QueueAdapter {
   precheck(recipe: unknown): Promise<PrecheckResult>
   /** Starts the job; must not await anything before the service's own start is called. */
   start(recipe: unknown): Promise<JobView>
+  /** Cancels a start that has not answered yet, when the service can (a sweep on two cards waits for its second server, which
+   *  can take minutes). False when it cannot; the job is then cancelled once it has its id. */
+  cancelStart?(): boolean
   find(jobId: string): JobView | null | Promise<JobView | null>
   cancel(jobId: string): Promise<void>
   /** A job of this service changed (any job, not only the queue's). Returns the unsubscribe. */
@@ -393,6 +397,7 @@ export class QueueService {
       if (cur.jobId && cur.status === 'running') await this.d.adapters[cur.kind as QueueKind].cancel(cur.jobId)
       else {
         this.cancelFlag = cur.id
+        if (this.startingEntry === cur) this.d.adapters[cur.kind as QueueKind].cancelStart?.()
         this.wake()
       }
     }
@@ -617,6 +622,8 @@ export class QueueService {
       } catch (e) {
         this.startingEntry = null
         if (this.disposed) throw new Abort('dispose')
+        // Cancelled here or on the sweep page.
+        if (message(e) === GRID_START_CANCELLED) throw new Abort('cancel')
         if (e instanceof BusyError) {
           // The service says it is busy although nothing we know of is (it clears its flag after its last event): look again
           // after a pause, never in a tight loop.

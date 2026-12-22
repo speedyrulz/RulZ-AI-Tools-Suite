@@ -1,6 +1,6 @@
 // Similarity scores of a sweep (0.23.0): every cell compared with a reference image, SSIM and (when the package and its
 // weights are there) LPIPS. Kept in scores.json next to grid.json; grid.json is never touched by this feature.
-import { gridPageCount, gridRowParts, type GridCellRef, type GridRequest } from './grid'
+import { gridPageCount, gridRowParts, type GridCard, type GridCellRef, type GridRequest } from './grid'
 
 export const SCORES_VERSION = 1
 
@@ -49,6 +49,8 @@ export interface PureARender {
   serverUrl: string
   serverVersion: string | null
   renderedAt: number
+  /** A sweep on two cards: the card that rendered each file, in page order (the card of that page's cells). */
+  cards?: GridCard[]
 }
 
 export interface ScoreEntry {
@@ -116,6 +118,13 @@ export function referenceProblem(req: GridRequest, ref: unknown): string | null 
     return typeof r.col === 'number' && Number.isInteger(r.col) && r.col >= 0 && r.col < n ? null : 'That column is not in this sweep.'
   }
   return 'Choose what to compare with.'
+}
+
+/** Why Model A alone cannot be rendered (again) for a finished sweep, or null. Images that are kept can still be scored. */
+export function referenceRenderProblem(req: GridRequest): string | null {
+  return req.twoGpus
+    ? 'This sweep ran on two cards, and each prompt or seed must be compared with an image from its own card, so Model A alone cannot be rendered afterwards. Run the sweep again with Model A alone included, or compare with a column.'
+    : null
 }
 
 export function sameReference(a: ScoreReference | null | undefined, b: ScoreReference | null | undefined): boolean {

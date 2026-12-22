@@ -21,7 +21,7 @@ import type {
 import type { CombineCheck, CombineInspectRequest, CombineJob, CombineRecipe } from './combine'
 import type { DiffInspectRequest, DiffInspection, DiffJob, DiffRecipe } from './diffmap'
 import type { ExtractCheck, ExtractInspectRequest, ExtractJob, ExtractRecipe } from './extract'
-import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo } from './grid'
+import type { GridCellRef, GridJob, GridRequest, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from './grid'
 import type { GridScores, LpipsInstallResult, LpipsStatus, ScoreJobState, ScoreReference } from './scores'
 import type { HistoryEntry } from './history'
 import type { QueueAddRequest, QueueState } from './queue'
@@ -128,8 +128,22 @@ export interface IpcInvoke {
   /** Starts a sample grid on the current server. Rejects when the request is invalid, the queue was not accepted, or a
    *  grid is already running. */
   'grid:start': (req: GridRequest) => GridJob
-  /** Stops the running grid: deletes its pending prompts and interrupts its running one (never other prompts). */
+  /** Stops the running grid: deletes its pending prompts and interrupts its running one (never other prompts). On two cards
+   *  each card is told on its own: when only the first card's cancel fails this rejects, the first card goes on, and a second
+   *  call can finish it. */
   'grid:cancel': (gridId: string) => GridJob
+  /** Whether this sweep can run on two cards, how its pages are split, and what the user must confirm. Starts nothing. The
+   *  request may be unfinished. `secondIndex` picks the second card (default: the first other one). */
+  'grid:checkTwoGpus': (req: GridRequest, secondIndex?: number | null) => GridTwoGpuCheck
+  /** Cancels a grid:start with twoGpus that has not answered yet (it then rejects with GRID_START_CANCELLED) and stops the
+   *  second server. False when there is no such start. */
+  'grid:cancelStart': () => boolean
+  /** What the second server is doing for a sweep right now (for a page opened later); null when nothing. */
+  'grid:twoGpuState': () => GridTwoGpuState | null
+  /** The second server (the other card), which only a sweep on two cards starts. The user never starts or stops it. */
+  'server2:state': () => ServerState
+  /** The last part of the second server's log. */
+  'server2:log': () => string
   /** Grids of this session and earlier ones (read from the grid folders), newest first. */
   'grid:list': () => GridJob[]
   /** One cell image as a data: URL (image/png or the type ComfyUI returned). */
@@ -293,6 +307,10 @@ export interface IpcEvents {
   'combine:job': CombineJob
   'diff:job': DiffJob
   'grid:job': GridJob
+  /** The second server is being checked, started or stopped for a sweep; null when that is over. */
+  'grid:twoGpuState': GridTwoGpuState | null
+  'server2:state': ServerState
+  'server2:log': ServerLogEvent
   /** The state of the scoring or reference render changed. */
   'grid:score': ScoreJobState
   /** A merge or LoRA merge reached a final status and was added to history.json (grids: use grid:job). */

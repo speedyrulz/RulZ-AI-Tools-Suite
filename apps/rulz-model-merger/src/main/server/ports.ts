@@ -27,10 +27,11 @@ export interface PortScan {
   listening: Set<number>
 }
 
-export async function scanForFreePort(start: number, span = 50, canBind: BindCheck = canBindLocally): Promise<PortScan> {
+/** `reserved`: ports of the app's other server, which may not be bound yet (it is still starting). They are skipped. */
+export async function scanForFreePort(start: number, span = 50, canBind: BindCheck = canBindLocally, reserved: readonly number[] = []): Promise<PortScan> {
   const listening = new Set<number>()
   for (let p = Math.max(1, start); p < start + span && p <= 65535; p++) {
-    if (p === USER_COMFY_PORT) continue
+    if (p === USER_COMFY_PORT || reserved.includes(p)) continue
     if (await isPortFree(p, canBind)) return { port: p, reason: null, listening }
     listening.add(p)
   }

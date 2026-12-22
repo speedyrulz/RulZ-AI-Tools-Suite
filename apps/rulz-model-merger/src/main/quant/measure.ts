@@ -561,6 +561,8 @@ export interface DeviceFacts {
   computeCaps: Record<number, number>
   /** The own ComfyUI server is starting or running on this GPU index. */
   ownServerGpu: number | null
+  /** The second server of a sweep on two cards holds this GPU index (also while it starts or stops). */
+  secondServerGpu?: number | null
   lpips: string | null
 }
 
@@ -575,6 +577,13 @@ export function deviceIssues(req: QuantMeasureRequest, f: DeviceFacts): QuantMea
     if (!gpu) {
       out.push({ level: 'block', code: 'gpu-missing', message: `GPU ${idx} was not found. Check nvidia-smi or choose another device.` })
     } else {
+      if (f.secondServerGpu === idx) {
+        out.push({
+          level: 'block',
+          code: 'gpu-second-server',
+          message: `A sweep on two cards is using GPU ${idx} (${gpu.name}). Wait for it to finish, cancel it, or choose another device.`
+        })
+      }
       if (f.ownServerGpu === idx) {
         out.push({
           level: 'confirm',

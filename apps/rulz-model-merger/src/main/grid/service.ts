@@ -5,7 +5,7 @@
 // Only this app's own prompts are touched: cancelling deletes this grid's pending prompt by id and interrupts by id
 // (ComfyUI interrupts only when that id is the running one). The queue is never cleared and models are never freed.
 import { EventEmitter } from 'node:events'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { ServerCapabilities } from '@shared/types'
 import {
@@ -14,32 +14,48 @@ import {
   GRID_MAX_VALUES,
   GRID_MIN_VALUES,
   GRID_PROMPT_MAX,
+  GRID_START_CANCELLED,
+  GRID_TWO_GPU_VERSION,
   GRID_VERSION,
   axisPairProblem,
   gridCellPrompt,
   gridCellSeed,
+  gridPageCount,
   gridRecordVersion,
   gridRowCount,
+  gridRowOf,
   gridRowParts,
+  gridYCount,
   ratioHasEffect,
   recipeForCell,
+  splitPages,
   type GridAxis,
+  type GridCard,
   type GridCell,
   type GridCellRef,
   type GridJob,
+  type GridLane,
+  type GridProgress,
   type GridRecord,
   type GridRequest,
-  type GridTemplateInfo
+  type GridTemplateInfo,
+  type GridTwoGpuCheck,
+  type GridTwoGpus,
+  type GridTwoGpuState
 } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
-import { PURE_A_NAME } from '@shared/scores'
+import { PURE_A_NAME, type PureARender } from '@shared/scores'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
-import { renderPrompt, sleep, stopPrompt, wakeUp, type GridClient } from './render'
+import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
+import { renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
+import { ScoreStore } from './scoreStore'
+import { filesOf, ONE_PAGE, pageCountOf, sameCard, serverDifference, twoCardRecordReadable, twoGpuProblems } from './twoGpu'
 import { blockNodeOptions } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
 import type { MergeConnection } from '../merge/runner'
 import { BusyError, TargetError } from '../queue/busy'
 import { sourcePath } from '../merge/modelFiles'
+import { SECOND_STOPPING, type SecondServer } from '../server/secondServer'
 import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
 
 export type { GridClient }
@@ -80,6 +96,8 @@ export interface GridServiceDeps {
   deleteBlocked?: (id: string) => string | null
   /** Minimum milliseconds between progress events. Default 200. */
   progressIntervalMs?: number
+  /** The server on the other card, for sweeps on two cards. Absent: that option is not offered. */
+  second?: SecondServer
 }
 
 export const GRID_TEMPLATE_MAX_BYTES = 5 * 1024 * 1024
@@ -93,29 +111,45 @@ const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg
 /** validateRecipe's messages about a file the server does not list (a recently added file may be missing from a cached list). */
 const MISSING_FILE_PROBLEM = /^(Model [ABC] "[\s\S]*" is not in the server's (checkpoints|diffusion models) list\.|LoRA "[\s\S]*" is not in the server's loras list\.)$/
 
+/** A sweep. What one server renders of it is a Lane: a sweep on one card has one with every page, one on two cards has two. */
 interface Ctx {
   job: GridJob
-  client: GridClient
   dir: string
   template: Record<string, unknown>
   info: GridTemplateInfo
   serverVersion: string | null
   blockInputs: string[] | null
-  ws: { close(): void } | null
-  promptId: string | null
-  cancelled: boolean
-  /** Outcomes of prompts seen on the websocket, by prompt id. */
-  outcomes: Map<string, { ok: boolean; message: string }>
-  wake: (() => void) | null
-  lastProgressAt: number
+  /** [the server the sweep was started on, the second server]. */
+  lanes: Lane[]
   writing: Promise<void>
-  finishing: boolean
   finishPromise: Promise<void> | null
-  /** A cancel has begun; the run pauses before its next cell. */
-  cancelRequested: boolean
   cancelling: Promise<void> | null
-  /** The queuePrompt call in flight (never rejects), or the last one. */
-  submitting: Promise<void> | null
+  /** Two cards: the reference images rendered so far, by page, and why the set cannot be complete (null: nothing wrong). */
+  refs: Map<number, { temp: string; file: string; card: GridCard }>
+  refError: string | null
+}
+
+/** One server's part of a sweep: its prompts, its websocket and its own cancel (RenderState). */
+interface Lane extends RenderState {
+  index: number
+  own: boolean
+  /** The pages it renders; null: all of them. */
+  pages: ReadonlySet<number> | null
+  ws: { close(): void } | null
+  /** The prompt sent last, for naming the node in progress events. */
+  lastPrompt: Record<string, unknown> | null
+  lastProgressAt: number
+  /** How it ended: everything rendered, or (the second server only) its server was lost. Null while it runs or was stopped. */
+  outcome: 'done' | 'lost' | null
+}
+
+/** A sweep on two cards between grid:start and its answer. */
+interface PendingStart {
+  two: GridTwoGpus
+  /** The second server's ticket, taken before anything is awaited. */
+  ticket: number
+  /** Why the start must stop (cancelled, the first server went down, the app closes), or null. */
+  abort: Error | null
 }
 
 function recOf(v: unknown): Record<string, unknown> {
@@ -167,6 +201,26 @@ function cancelUnfinished(job: GridJob): void {
   for (const c of job.cells) if (c.status === 'pending' || c.status === 'running') c.status = 'cancelled'
 }
 
+function newLane(index: number, client: GridClient, own: boolean, pages: ReadonlySet<number> | null): Lane {
+  return {
+    index,
+    client,
+    own,
+    pages,
+    ws: null,
+    promptId: null,
+    cancelled: false,
+    outcomes: new Map(),
+    wake: null,
+    lastPrompt: null,
+    lastProgressAt: 0,
+    outcome: null,
+    cancelRequested: false,
+    cancelling: null,
+    submitting: null
+  }
+}
+
 export class GridService extends EventEmitter {
   private jobs: Ctx[] = []
   private starting = false
@@ -177,9 +231,18 @@ export class GridService extends EventEmitter {
   private seq = 0
   /** Pending favourite writes of grids from earlier sessions, by grid id. */
   private oldGridWrites = new Map<string, Promise<void>>()
+  /** The start of a sweep on two cards that has not answered yet. */
+  private pendingStart: PendingStart | null = null
+  /** The second card, from the moment its server may be started until that server is known to be gone. */
+  private secondCard: GridCard | null = null
+  private releasing = false
+  private twoState: GridTwoGpuState | null = null
+  private readonly store: ScoreStore
 
   constructor(private readonly d: GridServiceDeps) {
     super()
+    this.store = new ScoreStore(d.gridsDir, d.appVersion)
+    d.second?.on('firstDown', (reason: string) => this.firstServerDown(reason))
   }
 
   private now(): number {
@@ -195,6 +258,7 @@ export class GridService extends EventEmitter {
   /** The app is closing: no new sweep starts and no further image is sent to the server. */
   close(): void {
     this.closing = true
+    this.abortStart(new Error('The app is closing.'))
   }
 
   private emitJob(ctx: Ctx): void {
@@ -223,9 +287,10 @@ export class GridService extends EventEmitter {
     return data
   }
 
-  /** True while a sweep runs or is starting (a reference image is not rendered then). */
+  /** True while a sweep runs or is starting (a reference image is not rendered then), and after a sweep on two cards until the
+   *  second server is known to be gone. */
   isBusy(): boolean {
-    return this.starting || this.jobs.some((c) => c.job.status === 'running')
+    return this.starting || this.secondCard !== null || this.jobs.some((c) => c.job.status === 'running')
   }
 
   /** The server's node lists, cached like the sweep start does (used by the reference renderer). */
@@ -415,20 +480,219 @@ export class GridService extends EventEmitter {
     }
     // With seed rows the single `seed` is only kept for display.
     if (kind !== 'seeds' && (!Number.isInteger(req.seed) || req.seed < 0 || req.seed > MAX_SEED)) problems.push('The seed must be a whole number from 0 to 9007199254740991.')
+    if (req.twoGpus !== undefined) problems.push(...(this.d.second ? twoGpuProblems(req) : ['A sweep on two cards is not available.']))
     return problems
   }
+
+  // ---------------------------------------------------------------- two cards: check and start
+
+  /** What the second server is doing for a sweep, or null. */
+  twoGpuState(): GridTwoGpuState | null {
+    return this.twoState ? structuredClone(this.twoState) : null
+  }
+
+  private setTwoState(state: GridTwoGpuState | null): void {
+    if (state === null && this.twoState === null) return
+    this.twoState = state
+    this.emit('twoGpuState', this.twoGpuState())
+  }
+
+  /** Stops the second server and holds its card (isBusy) until it is known to be gone. */
+  private releaseSecond(): void {
+    const card = this.secondCard
+    if (!card || !this.d.second || this.releasing) return
+    this.releasing = true
+    this.setTwoState({ phase: 'stopping', card, message: `Stopping the second server on ${card.name}.` })
+    void this.d.second
+      .release()
+      .catch(() => undefined)
+      .then(() => {
+        this.releasing = false
+        this.secondCard = null
+        this.setTwoState(null)
+      })
+  }
+
+  /** Ends a start on two cards that has not answered yet; false when there is none. */
+  private abortStart(why: Error): boolean {
+    const p = this.pendingStart
+    if (!p) return false
+    p.abort ??= why
+    this.releaseSecond()
+    return true
+  }
+
+  /** Cancels a start on two cards that has not answered yet: the second server is stopped and the start rejects. */
+  cancelStart(): boolean {
+    return this.abortStart(new Error(GRID_START_CANCELLED))
+  }
+
+  /** The app's own server was stopped or lost: a sweep on two cards ends with it (one card notices by its lost connection). */
+  private firstServerDown(reason: string): void {
+    if (this.closing) return
+    this.abortStart(new TargetError(reason))
+    for (const ctx of this.jobs) {
+      if (ctx.lanes.length < 2 || ctx.job.status !== 'running') continue
+      if (ctx.job.cells.some((c) => c.status === 'pending' || c.status === 'running')) void this.failSweep(ctx, reason)
+      else {
+        // Every image is made: only Model A alone is lost, and that never fails a sweep.
+        ctx.refError ??= reason
+        for (const lane of ctx.lanes) lane.cancelled = true
+        void this.finish(ctx, 'done', null)
+        for (const lane of ctx.lanes) wakeUp(lane)
+      }
+    }
+  }
+
+  /** Whether a request (it may be unfinished) can run on two cards, and what the user must confirm. Starts nothing. */
+  async checkTwoGpus(req: GridRequest, secondIndex?: number | null): Promise<GridTwoGpuCheck> {
+    const out: GridTwoGpuCheck = {
+      possible: false,
+      reason: null,
+      first: null,
+      second: null,
+      choices: [],
+      pages: { first: [], second: [] },
+      issues: [],
+      memory: { needBytes: null, freeBytes: null }
+    }
+    const no = (reason: string): GridTwoGpuCheck => ({ ...out, possible: false, reason })
+    const second = this.d.second
+    if (!second) return no('A sweep on two cards is not available.')
+    const conn = await this.d.getConnection()
+    if (!conn.own) return no("Both cards need the app's own server. Choose it on the Server page.")
+    if (!conn.url || !conn.reachable) return no('The own server is not running. Start it on the Server page.')
+    out.first = second.firstCard()
+    if (!out.first) return no('The own server runs on the CPU. Start it on a graphics card first (Server page).')
+    out.choices = await second.otherCards(out.first)
+    out.second = out.choices.find((c) => c.index === secondIndex) ?? out.choices[0] ?? null
+    if (!out.second) return no('No second NVIDIA card was found in this PC.')
+    const pages = pageCountOf(req)
+    if (pages < 2) return no(ONE_PAGE)
+    const [a, b] = await this.splitFor(pages, out.first, out.second)
+    out.pages = { first: a, second: b }
+    try {
+      const found = await second.check(out.second, filesOf(req))
+      out.issues = found.issues
+      out.memory = found.memory
+    } catch (e) {
+      return no((e as Error).message)
+    }
+    const blocks = out.issues.filter((i) => i.level === 'block')
+    return blocks.length ? no(blocks.map((i) => i.message).join(' ')) : { ...out, possible: true }
+  }
+
+  /** The memory warning of a sweep on two cards at this moment, or null (the job queue waits for memory before it starts one). */
+  async twoGpuMemory(req: GridRequest): Promise<string | null> {
+    return (await this.d.second?.memory(filesOf(req)))?.issue?.message ?? null
+  }
+
+  private async splitFor(pages: number, first: GridCard, second: GridCard): Promise<[number[], number[]]> {
+    const caps = (await this.d.second?.computeCaps()) ?? {}
+    return splitPages(pages, caps[first.index], caps[second.index])
+  }
+
+  /** Throws when a start must not go on (the app closes, or a start on two cards was stopped). */
+  private checkpoint(start: PendingStart | null): void {
+    if (start?.abort) throw start.abort
+    if (this.closing) throw new Error('The app is closing.')
+  }
+
+  /** The app's own server must still run on the card the sweep was set up for. */
+  private checkFirstCard(two: GridTwoGpus, conn: MergeConnection): void {
+    if (!conn.own) throw new TargetError("A sweep on two cards needs the app's own server. Choose it on the Server page.")
+    const now = this.d.second?.firstCard() ?? null
+    if (!now) throw new TargetError(`The own server does not run on a graphics card now. Start it on ${two.first.name} (Server page).`)
+    if (!sameCard(now, two.first)) {
+      throw new TargetError(
+        `This sweep was set up with the own server on ${two.first.name} (GPU ${two.first.index}), but it runs on ${now.name} (GPU ${now.index}). Start it on that card again, or set the sweep up again.`
+      )
+    }
+  }
+
+  /**
+   * Starts the second server and makes sure it can render its part: the same ComfyUI version, every node and file the sweep
+   * uses, and the start checks of the first server. Whatever fails here refuses the sweep; there is no way back to one card.
+   */
+  private async startSecond(
+    req: GridRequest,
+    start: PendingStart,
+    f: {
+      conn: MergeConnection
+      objectInfo: Record<string, unknown>
+      template: Record<string, unknown>
+      info: GridTemplateInfo
+      blockInputs: string[] | null
+      check: (objectInfo: Record<string, unknown>) => Promise<{ error: string | null }>
+    }
+  ): Promise<{ client: GridClient; lanes: GridLane[] }> {
+    const second = this.d.second as SecondServer
+    const card = start.two.second
+    const [a, b] = await this.splitFor(gridPageCount(req), start.two.first, card)
+    this.checkpoint(start)
+    this.secondCard = card
+    const up = await second.start({
+      card,
+      confirmed: start.two.confirmed,
+      files: filesOf(req),
+      ticket: start.ticket,
+      onStarting: () => this.setTwoState({ phase: 'starting', card, message: `Starting the second server on ${card.name}.` })
+    })
+    this.checkpoint(start)
+    if (up.version !== f.conn.version) {
+      throw new TargetError(
+        `The two servers run different ComfyUI versions (${f.conn.version ?? 'unknown'} and ${up.version ?? 'unknown'}), so their images cannot be compared. Restart the own server on the Server page and try again.`
+      )
+    }
+    const client = this.d.client(up.url)
+    let objectInfo: Record<string, unknown>
+    try {
+      objectInfo = await client.objectInfo()
+    } catch (e) {
+      throw new TargetError(`The second server did not answer: ${(e as Error).message}`)
+    }
+    this.checkpoint(start)
+    // The cells of one page are enough: the pages differ only in the prompt text and the seed.
+    const prompts: Array<Record<string, unknown>> = []
+    for (let row = 0; row < gridYCount(req); row++) {
+      for (let col = 0; col < req.axis.values.length; col++) {
+        try {
+          prompts.push(this.cellPrompt(req, f, { col, row }))
+        } catch {
+          /* a cell that cannot be built fails on its own, as on one card */
+        }
+      }
+    }
+    const missing = serverDifference(f.objectInfo, objectInfo, f.template, prompts)
+    if (missing) throw new Error(missing)
+    const { error } = await f.check(objectInfo)
+    if (error) throw new Error(`The second server cannot run this sweep: ${error}`)
+    this.checkpoint(start)
+    const lane = (c: GridCard, pages: number[]): GridLane => ({ card: { ...c }, pages, status: 'running', phase: 'cells', progress: null, error: null })
+    return { client, lanes: [lane(start.two.first, a), lane(card, b)] }
+  }
+
+  // ---------------------------------------------------------------- start
 
   async start(req: GridRequest): Promise<GridJob> {
     if (this.starting || this.jobs.some((c) => c.job.status === 'running')) {
       throw new BusyError('A grid is already running. Wait for it to finish or cancel it first.')
     }
+    if (this.secondCard) throw new BusyError(SECOND_STOPPING)
     const other = this.d.externalBusy?.() ?? null
     if (other) throw new BusyError(other)
     this.starting = true
     try {
       return await this.startInner(req)
+    } catch (e) {
+      // Nothing was made: the second server goes, and a start that was stopped says why it was stopped, not what broke by it.
+      const why = this.pendingStart?.abort ?? null
+      this.releaseSecond()
+      throw why ?? e
     } finally {
       this.starting = false
+      this.pendingStart = null
+      if (!this.releasing) this.setTwoState(null)
     }
   }
 
@@ -441,6 +705,11 @@ export class GridService extends EventEmitter {
     const modelFile = req.axis.kind === 'modelFile'
     if (modelFile) req.axis.models = (req.axis.models as string[]).map(normalizeModelName)
     if (typeof req.templatePath !== 'string' || req.templatePath === '') throw new Error('Choose a template workflow first.')
+    const start: PendingStart | null = req.twoGpus && this.d.second ? { two: req.twoGpus, ticket: this.d.second.begin(), abort: null } : null
+    if (start) {
+      this.pendingStart = start
+      this.setTwoState({ phase: 'checking', card: start.two.second, message: `Checking the sweep and ${start.two.second.name}.` })
+    }
 
     // Asked before anything is awaited, so the sweep goes to the server chosen when it was started, also when the settings
     // change while the workflow file is read.
@@ -459,16 +728,24 @@ export class GridService extends EventEmitter {
     if (!conn.own && !conn.sharedQueueAccepted) {
       throw new TargetError('This server was not started by the app. Accept its shared queue first (Server page) before queueing a grid.')
     }
+    if (start) {
+      this.checkpoint(start)
+      this.checkFirstCard(start.two, conn)
+    }
     const url = conn.url
     const client = this.d.client(url)
     const wasCached = this.infoCached(url)
     const axes: GridAxis[] = req.axisY ? [req.axis, req.axisY] : [req.axis]
     // A grid saves no model file, so the output name does not matter.
     const checked: MergeRecipe = { ...req.recipe, outputName: req.recipe.outputName?.trim() ? req.recipe.outputName : 'grid' }
-    const check = async (objectInfo: Record<string, unknown>): Promise<{ blockInputs: string[] | null; error: string | null; onlyMissingFiles: boolean }> => {
+    // `fromDisk`: the files of a Model file sweep are looked up in the own server's models folder instead of the server's list.
+    const check = async (
+      objectInfo: Record<string, unknown>,
+      fromDisk = conn.own
+    ): Promise<{ blockInputs: string[] | null; error: string | null; onlyMissingFiles: boolean }> => {
       if (modelFile) {
         try {
-          await this.checkModelFilesExist(req.axis.models as string[], conn.own, objectInfo)
+          await this.checkModelFilesExist(req.axis.models as string[], fromDisk, objectInfo)
         } catch (e) {
           return { blockInputs: null, error: (e as Error).message, onlyMissingFiles: true }
         }
@@ -517,14 +794,31 @@ export class GridService extends EventEmitter {
     }
     if (checkedInfo.error !== null) throw new Error(checkedInfo.error)
     const blockInputs = checkedInfo.blockInputs
+    const template = recOf(json)
 
-    if (this.closing) throw new Error('The app is closing.')
+    this.checkpoint(start)
+    const two = start ? await this.startSecond(req, start, { conn, objectInfo, template, info, blockInputs, check: (i) => check(i, false) }) : null
     const id = this.newId()
     if (!ID_PATTERN.test(id)) throw new Error('The grid id is not valid.')
     const dir = join(this.d.gridsDir, id)
     await mkdir(dir, { recursive: true })
     // The same text that was parsed and checked above.
     await writeFile(join(dir, 'template.json'), templateText, 'utf8')
+    /** Two cards: a sweep that never ran leaves no folder behind. */
+    const undo = async (): Promise<void> => {
+      for (const name of ['template.json', 'grid.json', 'grid.json.tmp']) await quietly(() => unlink(join(dir, name)))
+      await quietly(() => rmdir(dir))
+    }
+    if (start) {
+      try {
+        this.checkpoint(start)
+      } catch (e) {
+        await undo()
+        throw e
+      }
+      // From here on it is a running sweep: a cancel goes through cancel(id), and a stopped first server ends it as one.
+      this.pendingStart = null
+    }
 
     // Row-major: row 0 first, with every page's Y rows in order (see gridRowParts).
     const cells: GridCell[] = []
@@ -544,31 +838,36 @@ export class GridService extends EventEmitter {
       finishedAt: null,
       cells,
       progress: null,
-      error: null
+      error: null,
+      ...(two ? { lanes: two.lanes, referencesError: null } : {})
     }
     const ctx: Ctx = {
       job,
-      client,
       dir,
-      template: recOf(json),
+      template,
       info,
       serverVersion: conn.version,
       blockInputs,
-      ws: null,
-      promptId: null,
-      cancelled: false,
-      outcomes: new Map(),
-      wake: null,
-      lastProgressAt: 0,
+      lanes: two
+        ? [newLane(0, client, true, new Set(two.lanes[0].pages)), newLane(1, two.client, true, new Set(two.lanes[1].pages))]
+        : [newLane(0, client, conn.own, null)],
       writing: Promise.resolve(),
-      finishing: false,
       finishPromise: null,
-      cancelRequested: false,
       cancelling: null,
-      submitting: null
+      refs: new Map(),
+      refError: null
     }
     this.jobs.push(ctx)
-    await this.persist(ctx)
+    try {
+      await this.persist(ctx)
+    } catch (e) {
+      // The second server must not stay up for a sweep that never ran.
+      if (two) {
+        this.jobs = this.jobs.filter((c) => c !== ctx)
+        await undo()
+      }
+      throw e
+    }
     this.emitJob(ctx)
     const snapshot = structuredClone(job)
     void this.run(ctx)
@@ -599,100 +898,247 @@ export class GridService extends EventEmitter {
     }
   }
 
-  private wakeUp(ctx: Ctx): void {
-    wakeUp(ctx)
-  }
-
-  private openSocket(ctx: Ctx): void {
+  private openSocket(ctx: Ctx, lane: Lane): void {
     const clientId = `rulz-model-merger-${ctx.job.id}`
-    ctx.ws = ctx.client.openEvents(clientId, {
+    lane.ws = lane.client.openEvents(clientId, {
       onExecuting: (p) => {
-        if (!ctx.promptId || p.promptId !== ctx.promptId || !p.node) return
-        const cell = this.runningCell(ctx)
-        if (cell && cell.status === 'pending') cell.status = 'running'
-        this.setProgress(ctx, { node: this.classOf(ctx, p.node), value: 0, max: 0 }, true)
+        if (!lane.promptId || p.promptId !== lane.promptId || !p.node) return
+        this.setProgress(ctx, lane, { node: this.classOf(lane, p.node), value: 0, max: 0 }, true)
       },
       onProgress: (p) => {
-        if (!ctx.promptId || p.promptId !== ctx.promptId) return
-        const node = (p.node ? this.classOf(ctx, p.node) : null) ?? ctx.job.progress?.node ?? null
-        this.setProgress(ctx, { node, value: p.value, max: p.max }, false)
+        if (!lane.promptId || p.promptId !== lane.promptId) return
+        const node = (p.node ? this.classOf(lane, p.node) : null) ?? this.progressOf(ctx, lane)?.node ?? null
+        this.setProgress(ctx, lane, { node, value: p.value, max: p.max }, false)
       },
       onSuccess: (id) => {
-        ctx.outcomes.set(id, { ok: true, message: '' })
-        this.wakeUp(ctx)
+        lane.outcomes.set(id, { ok: true, message: '' })
+        wakeUp(lane)
       },
       onError: (p) => {
-        ctx.outcomes.set(p.promptId, { ok: false, message: p.message })
-        this.wakeUp(ctx)
+        lane.outcomes.set(p.promptId, { ok: false, message: p.message })
+        wakeUp(lane)
       },
-      onClose: () => this.wakeUp(ctx)
+      onClose: () => wakeUp(lane)
     })
   }
 
-  private classOf(ctx: Ctx, nodeId: string): string | null {
-    const c = recOf(this.lastPrompt.get(ctx))[nodeId]
+  private classOf(lane: Lane, nodeId: string): string | null {
+    const c = recOf(lane.lastPrompt)[nodeId]
     const t = recOf(c).class_type
     return typeof t === 'string' ? t : null
   }
-  /** The prompt of the running cell, for naming the node in progress events. */
-  private lastPrompt = new WeakMap<Ctx, Record<string, unknown>>()
 
-  private runningCell(ctx: Ctx): GridCell | undefined {
-    return ctx.job.cells.find((c) => c.status === 'running') ?? ctx.job.cells.find((c) => c.status === 'pending' && ctx.promptId !== null)
+  private progressOf(ctx: Ctx, lane: Lane): GridProgress | null {
+    return ctx.job.lanes ? ctx.job.lanes[lane.index].progress : ctx.job.progress
   }
 
-  private setProgress(ctx: Ctx, progress: GridJob['progress'], force: boolean): void {
-    if (ctx.cancelled || ctx.job.status !== 'running') return
-    ctx.job.progress = progress
+  /** `job.progress` is the first lane's (the only one on one card); on two cards each lane also has its own. */
+  private putProgress(ctx: Ctx, lane: Lane, progress: GridProgress | null): void {
+    if (lane.index === 0) ctx.job.progress = progress
+    if (ctx.job.lanes) ctx.job.lanes[lane.index].progress = progress
+  }
+
+  private setProgress(ctx: Ctx, lane: Lane, progress: GridProgress, force: boolean): void {
+    if (lane.cancelled || ctx.job.status !== 'running') return
+    this.putProgress(ctx, lane, progress)
     const t = this.now()
-    if (!force && t - ctx.lastProgressAt < (this.d.progressIntervalMs ?? 200)) return
-    ctx.lastProgressAt = t
+    if (!force && t - lane.lastProgressAt < (this.d.progressIntervalMs ?? 200)) return
+    lane.lastProgressAt = t
     this.emitJob(ctx)
   }
 
   /**
    * Cells in run order: column by column, then Y value, then page, so every prompt or seed of one merge runs one after the
-   * other and ComfyUI keeps the merged model. Without a second setting that is column, then row.
+   * other and ComfyUI keeps the merged model. Without a second setting that is column, then row. On two cards each server runs
+   * its own pages in this order, so it too makes every merge once.
    */
-  private order(job: GridJob): GridCell[] {
+  private order(job: GridJob, pages: ReadonlySet<number> | null): GridCell[] {
     const key = (c: GridCell): { yi: number; page: number } => gridRowParts(job.request, c.row)
-    return [...job.cells].sort((a, b) => {
-      const ka = key(a)
-      const kb = key(b)
-      return a.col - b.col || ka.yi - kb.yi || ka.page - kb.page
-    })
+    return job.cells
+      .filter((c) => pages === null || pages.has(key(c).page))
+      .sort((a, b) => {
+        const ka = key(a)
+        const kb = key(b)
+        return a.col - b.col || ka.yi - kb.yi || ka.page - kb.page
+      })
   }
 
   private async run(ctx: Ctx): Promise<void> {
+    await Promise.all(ctx.lanes.map((lane) => this.runLane(ctx, lane)))
+    // A lane without an outcome was stopped: by a cancel or a failure that ends the sweep itself, or by the app closing.
+    const [first, second] = ctx.lanes
+    if (first.outcome !== 'done') return
+    if (second && second.outcome === null && !second.cancelled) return
+    // The second card was stopped by a cancel that did not reach the first one, which then went on to its end.
+    await this.finish(ctx, second?.cancelled ? 'cancelled' : 'done', null)
+  }
+
+  /** Renders one server's part. Never rejects; how it ended is in lane.outcome. */
+  private async runLane(ctx: Ctx, lane: Lane): Promise<void> {
     const job = ctx.job
     try {
-      this.openSocket(ctx)
-      for (const cell of this.order(job)) {
+      this.openSocket(ctx, lane)
+      for (const cell of this.order(job, lane.pages)) {
         // A cancel in progress holds the next cell back; if it fails the run goes on, if it works the run ends.
-        while (ctx.cancelRequested && !ctx.cancelled) await sleep(5)
-        if (ctx.cancelled || this.closing) return
-        await this.runCell(ctx, cell)
-        if (ctx.cancelled) return
+        while (lane.cancelRequested && !lane.cancelled) await sleep(5)
+        if (lane.cancelled || this.closing) return
+        await this.runCell(ctx, lane, cell)
+        if (lane.cancelled) return
         await this.safePersist(ctx)
         this.emitJob(ctx)
       }
-      await this.finish(ctx, 'done', null)
+      if (job.lanes) {
+        await this.renderLaneReferences(ctx, lane)
+        if (lane.cancelled) return
+        this.endLane(ctx, lane, 'done', null)
+      }
+      lane.outcome = 'done'
     } catch (e) {
-      if (ctx.cancelled) return
-      await this.finish(ctx, 'error', (e as Error).message)
+      if (lane.cancelled) return
+      const message = (e as Error).message
+      if (!job.lanes) await this.finish(ctx, 'error', message)
+      // The app stops both servers when it closes: that is no loss.
+      else if (this.closing) return
+      else if (lane.index === 0) await this.failSweep(ctx, message)
+      else await this.loseSecond(ctx, lane, message)
     } finally {
-      ctx.ws?.close()
-      ctx.ws = null
+      lane.ws?.close()
+      lane.ws = null
     }
+  }
+
+  // ---------------------------------------------------------------- two cards: the end of a lane
+
+  /** Shows how one card's part ended. */
+  private endLane(ctx: Ctx, lane: Lane, status: GridLane['status'], error: string | null): void {
+    const state = ctx.job.lanes?.[lane.index]
+    if (!state || ctx.job.status !== 'running') return
+    state.status = status
+    state.error = error
+    this.putProgress(ctx, lane, null)
+    this.emitJob(ctx)
+  }
+
+  /** The cells of a lane that never finished. */
+  private unfinished(ctx: Ctx, lane: Lane): GridCell[] {
+    return this.order(ctx.job, lane.pages).filter((c) => c.status === 'pending' || c.status === 'running')
+  }
+
+  /** The first server is gone: the sweep ends in error and nothing goes on on the second card. */
+  private async failSweep(ctx: Ctx, message: string): Promise<void> {
+    if (ctx.finishPromise) return ctx.finishPromise
+    for (const lane of ctx.lanes) lane.cancelled = true
+    const done = this.finish(ctx, 'error', message)
+    for (const lane of ctx.lanes) wakeUp(lane)
+    await done
+  }
+
+  /** The second server is gone: its cells that never finished say so, the first card goes on with its own pages. */
+  private async loseSecond(ctx: Ctx, lane: Lane, message: string): Promise<void> {
+    const name = ctx.job.lanes?.[lane.index].card.name ?? 'the second card'
+    const state = this.d.second?.state()
+    const why = state?.status === 'error' && state.error ? state.error.split('\n')[0] : message
+    const reason = `The second server (${name}) was lost: ${why}`
+    lane.outcome = 'lost'
+    if (ctx.finishPromise) return
+    ctx.refError ??= 'The second server was lost, so Model A alone could not be rendered for its pages.'
+    for (const c of this.unfinished(ctx, lane)) {
+      c.status = 'error'
+      c.error = reason
+    }
+    this.endLane(ctx, lane, 'error', reason)
+    // It may only have stopped answering: ending it makes sure no prompt of it goes on.
+    this.releaseSecond()
+    await this.safePersist(ctx)
+  }
+
+  /**
+   * Model A alone for the lane's pages, on its own card. The images only count once both cards made theirs (keepReferences), and
+   * a failure here is told on the job and never fails the sweep.
+   */
+  private async renderLaneReferences(ctx: Ctx, lane: Lane): Promise<void> {
+    const req = ctx.job.request
+    const state = ctx.job.lanes?.[lane.index]
+    if (!state || !req.twoGpus?.references || req.axis.kind === 'modelFile' || ctx.refError !== null) return
+    if (!this.order(ctx.job, lane.pages).some((c) => c.status === 'done')) {
+      ctx.refError = `No image worked on ${state.card.name}, so Model A alone was not rendered.`
+      return
+    }
+    state.phase = 'references'
+    this.putProgress(ctx, lane, null)
+    this.emitJob(ctx)
+    const recipe = pureARecipe(req.recipe)
+    try {
+      for (const page of state.pages) {
+        while (lane.cancelRequested && !lane.cancelled) await sleep(5)
+        // The other card's part failed or was stopped: the set can no longer be complete.
+        if (lane.cancelled || ctx.refError !== null || ctx.lanes.some((l) => l.cancelled)) return
+        if (this.closing) throw new Error('The app was closed.')
+        const row = gridRowOf(req, page, 0)
+        const prompt = this.tpl().buildGridPrompt(ctx.template, ctx.info, recipe, gridCellPrompt(req, row), gridCellSeed(req, row))
+        lane.promptId = null
+        lane.lastPrompt = prompt
+        const r = await renderPrompt(lane, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${ctx.job.id}`, {
+          pollMs: this.d.pollMs,
+          historyRetryMs: this.d.historyRetryMs
+        })
+        if (r.status === 'cancelled') return
+        if (r.status === 'error') throw new Error(r.message)
+        const temp = referenceTempName(page, r.ext)
+        await writeFile(join(ctx.dir, temp), r.bytes)
+        if (lane.cancelled) {
+          await quietly(() => unlink(join(ctx.dir, temp)))
+          return
+        }
+        ctx.refs.set(page, { temp, file: referenceName(page, r.ext), card: { ...state.card } })
+      }
+    } catch (e) {
+      ctx.refError ??= `Model A alone could not be rendered on ${state.card.name}: ${(e as Error).message}`
+    }
+  }
+
+  /** Records the reference images when every page has one, else removes what was rendered. Never rejects. */
+  private async keepReferences(ctx: Ctx, status: 'done' | 'error' | 'cancelled'): Promise<void> {
+    const { job } = ctx
+    if (!job.lanes || !job.request.twoGpus?.references || job.request.axis.kind === 'modelFile') return
+    const refs = Array.from({ length: gridPageCount(job.request) }, (_, page) => ctx.refs.get(page)).filter((r) => r !== undefined)
+    let error = ctx.refError
+    if (error === null && status === 'done' && refs.length === gridPageCount(job.request)) {
+      const render: PureARender = {
+        files: refs.map((r) => r.file),
+        serverUrl: job.serverUrl,
+        serverVersion: ctx.serverVersion,
+        renderedAt: this.now(),
+        cards: refs.map((r) => r.card)
+      }
+      try {
+        await placeReferences(this.store, ctx.dir, job, refs.map((r) => r.temp), render)
+        return
+      } catch (e) {
+        error = (e as Error).message
+      }
+    }
+    for (const r of refs) await quietly(() => unlink(join(ctx.dir, r.temp)))
+    job.referencesError = error ?? 'The sweep was stopped before Model A alone was rendered for every page.'
   }
 
   /** Writes the final state to grid.json first, then shows it, so a reader of the folder never sees an older state. */
   private async finish(ctx: Ctx, status: 'done' | 'error' | 'cancelled', error: string | null): Promise<void> {
     if (ctx.finishPromise) return ctx.finishPromise
     if (ctx.job.status !== 'running') return
-    ctx.finishing = true
-    ctx.finishPromise = this.finishInner(ctx, status, error)
+    ctx.finishPromise = ctx.lanes.length > 1 ? this.finishBoth(ctx, status, error) : this.finishInner(ctx, status, error)
     return ctx.finishPromise
+  }
+
+  /** Two cards: the second server is stopped whatever happens to the files. */
+  private async finishBoth(ctx: Ctx, status: 'done' | 'error' | 'cancelled', error: string | null): Promise<void> {
+    if (status !== 'done') this.releaseSecond()
+    try {
+      await this.keepReferences(ctx, status)
+      await this.finishInner(ctx, status, error)
+    } finally {
+      this.releaseSecond()
+    }
   }
 
   private async finishInner(ctx: Ctx, status: 'done' | 'error' | 'cancelled', error: string | null): Promise<void> {
@@ -703,51 +1149,53 @@ export class GridService extends EventEmitter {
     next.error = next.status === 'error' && error === null ? 'Every cell failed.' : error
     next.finishedAt = this.now()
     next.progress = null
+    for (const l of next.lanes ?? []) {
+      l.progress = null
+      if (l.status === 'running') l.status = status
+    }
     await this.safePersist(ctx, next)
     Object.assign(job, next)
     this.emitJob(ctx)
   }
 
-  private async runCell(ctx: Ctx, cell: GridCell): Promise<void> {
+  /** The prompt of one cell. Throws a plain message when the cell has no value or the workflow does not fit. */
+  private cellPrompt(req: GridRequest, f: Pick<Ctx, 'template' | 'info' | 'blockInputs'>, cell: GridCellRef): Record<string, unknown> {
+    const axis = req.axis
+    if (axis.kind === 'modelFile') {
+      const model = axis.models?.[Math.round(axis.values[cell.col])]
+      if (!model) throw new Error('This column has no model file.')
+      return (this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(f.template, f.info, model, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row))
+    }
+    const yi = gridRowParts(req, cell.row).yi
+    const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
+    if (missing(axis.values[cell.col])) throw new Error('This column has no value.')
+    if (req.axisY && missing(req.axisY.values[yi])) throw new Error('This row has no value.')
+    let recipe = recipeForCell(req, cell)
+    if (recipe.mode === 'blocks' && f.blockInputs) recipe = completeBlocks(recipe, f.blockInputs)
+    return this.tpl().buildGridPrompt(f.template, f.info, recipe, gridCellPrompt(req, cell.row), gridCellSeed(req, cell.row))
+  }
+
+  private async runCell(ctx: Ctx, lane: Lane, cell: GridCell): Promise<void> {
     const job = ctx.job
     const started = this.now()
-    ctx.promptId = null
-    job.progress = null
+    lane.promptId = null
+    this.putProgress(ctx, lane, null)
     cell.status = 'running'
     this.emitJob(ctx)
     const fail = (message: string): void => {
       cell.status = 'error'
       cell.error = message
     }
-    const axis = job.request.axis
     let prompt: Record<string, unknown>
     try {
-      if (axis.kind === 'modelFile') {
-        const model = axis.models?.[Math.round(axis.values[cell.col])]
-        if (!model) throw new Error('This column has no model file.')
-        prompt = (this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(
-          ctx.template,
-          ctx.info,
-          model,
-          gridCellPrompt(job.request, cell.row),
-          gridCellSeed(job.request, cell.row)
-        )
-      } else {
-        const yi = gridRowParts(job.request, cell.row).yi
-        const missing = (v: unknown): boolean => typeof v !== 'number' || !Number.isFinite(v)
-        if (missing(axis.values[cell.col])) throw new Error('This column has no value.')
-        if (job.request.axisY && missing(job.request.axisY.values[yi])) throw new Error('This row has no value.')
-        let recipe = recipeForCell(job.request, cell)
-        if (recipe.mode === 'blocks' && ctx.blockInputs) recipe = completeBlocks(recipe, ctx.blockInputs)
-        prompt = this.tpl().buildGridPrompt(ctx.template, ctx.info, recipe, gridCellPrompt(job.request, cell.row), gridCellSeed(job.request, cell.row))
-      }
+      prompt = this.cellPrompt(job.request, ctx, cell)
     } catch (e) {
       fail((e as Error).message)
       return
     }
-    this.lastPrompt.set(ctx, prompt)
-    if (ctx.cancelled) return
-    const rendered = await renderPrompt(ctx, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${job.id}`, {
+    lane.lastPrompt = prompt
+    if (lane.cancelled) return
+    const rendered = await renderPrompt(lane, prompt, new Set(ctx.info.imageOutputs), `rulz-model-merger-${job.id}`, {
       pollMs: this.d.pollMs,
       historyRetryMs: this.d.historyRetryMs
     })
@@ -768,7 +1216,7 @@ export class GridService extends EventEmitter {
     cell.file = file
     cell.error = null
     cell.seconds = Math.max(0, Math.round(((this.now() - started) / 1000) * 10) / 10)
-    job.progress = null
+    this.putProgress(ctx, lane, null)
   }
 
   // ---------------------------------------------------------------- cancel
@@ -793,21 +1241,65 @@ export class GridService extends EventEmitter {
 
   /**
    * The run keeps going (it only pauses before queueing the next cell) until the server has been told: `cancelRequested`
-   * holds the loop, `cancelled` ends it. A cancel that did not reach the server throws and the run carries on.
+   * holds the loop, `cancelled` ends it. A cancel that did not reach the server throws and the run carries on. On two cards
+   * each server is told on its own.
    */
   private async cancelInner(ctx: Ctx): Promise<void> {
-    ctx.cancelRequested = true
-    try {
-      await stopPrompt(ctx, ctx.job.own)
-    } catch (e) {
-      ctx.cancelRequested = false
-      throw e
+    // Only the first lane's can fail: the second server is stopped when its prompt cannot be.
+    const [failed] = await Promise.all(
+      ctx.lanes.map((lane) =>
+        this.cancelLane(lane).then(
+          () => null,
+          (e: Error) => e
+        )
+      )
+    )
+    if (failed && ctx.lanes.length === 1) throw failed
+    if (failed) {
+      if (!ctx.finishPromise) throw await this.halfCancelled(ctx, failed)
+      return ctx.finishPromise
     }
-    ctx.cancelled = true
-    this.wakeUp(ctx)
     await this.finish(ctx, 'cancelled', null)
-    ctx.ws?.close()
-    ctx.ws = null
+    for (const lane of ctx.lanes) {
+      lane.ws?.close()
+      lane.ws = null
+    }
+  }
+
+  /** Tells one server to drop the lane's prompt. Rejects when it could not be told; the lane then goes on. */
+  private cancelLane(lane: Lane): Promise<void> {
+    if (lane.cancelled || lane.outcome !== null) return Promise.resolve()
+    lane.cancelRequested = true
+    lane.cancelling = (async () => {
+      try {
+        await stopPrompt(lane, lane.own)
+      } catch (e) {
+        if (lane.index === 0) {
+          lane.cancelRequested = false
+          throw e
+        }
+        // This server is only here for the sweep: ending it ends the prompt.
+        this.releaseSecond()
+      }
+      lane.cancelled = true
+      wakeUp(lane)
+    })().finally(() => {
+      lane.cancelling = null
+    })
+    return lane.cancelling
+  }
+
+  /** A cancel that did not reach the first card, which goes on; the second card's part stays cancelled. The error to show. */
+  private async halfCancelled(ctx: Ctx, failed: Error): Promise<Error> {
+    const second = ctx.lanes[1]
+    const cards = ctx.job.lanes as GridLane[]
+    const told = `The cancel did not reach the server on ${cards[0].card.name}, so that card goes on: ${failed.message}`
+    if (!second.cancelled) return new Error(told)
+    for (const c of this.unfinished(ctx, second)) c.status = 'cancelled'
+    this.endLane(ctx, second, 'cancelled', null)
+    this.releaseSecond()
+    await this.safePersist(ctx)
+    return new Error(`${told} ${cards[1].card.name} was stopped. Cancel again to stop the rest.`)
   }
 
   // ---------------------------------------------------------------- reading
@@ -881,7 +1373,7 @@ export class GridService extends EventEmitter {
       const raw = JSON.parse(await readFile(join(this.d.gridsDir, folder, 'grid.json'), 'utf8')) as unknown
       // A grid written by a newer app (or with a version that is no number) is not shown: it may hold things this app cannot read.
       const version = recOf(raw).version
-      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_VERSION))) return null
+      if (version !== undefined && (typeof version !== 'number' || !(version <= GRID_TWO_GPU_VERSION))) return null
       const job = recOf(recOf(raw).job) as unknown as GridJob
       if (typeof job.id !== 'string' || job.id !== folder || !Array.isArray(job.cells) || typeof job.status !== 'string') return null
       // The shape the pages rely on; a record that lacks it is skipped rather than shown broken.
@@ -899,10 +1391,17 @@ export class GridService extends EventEmitter {
         return null
       }
       if (!this.settingsReadable(request, job.cells)) return null
+      // Version 3 means two cards: its cards and pages must be sound, or scores could mix images of different cards.
+      const twoCards = (typeof version === 'number' && version > GRID_VERSION) || request.twoGpus !== undefined || job.lanes !== undefined
+      if (twoCards && !twoCardRecordReadable(request, job)) return null
       if (job.status === 'running') {
         job.status = 'cancelled'
         cancelUnfinished(job)
         job.progress = null
+        for (const l of job.lanes ?? []) {
+          if (l.status === 'running') l.status = 'cancelled'
+          l.progress = null
+        }
         if (job.finishedAt === null) job.finishedAt = job.createdAt
       }
       return job

@@ -9,13 +9,13 @@ import { EventEmitter } from 'node:events'
 import { statSync } from 'node:fs'
 import { mkdir, readdir, rmdir, stat, unlink, writeFile, readFile } from 'node:fs/promises'
 import { join, win32 } from 'node:path'
-import { gridCellPrompt, gridCellSeed, gridPageCount, gridRowOf, type GridJob, type GridTemplateInfo } from '@shared/grid'
+import { gridCardOfPage, gridCellPrompt, gridCellSeed, gridPageCount, gridRowOf, type GridJob, type GridTemplateInfo } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
 import {
-  PURE_A_NAME,
   PURE_A_TEMP_NAME,
   referenceKey,
   referenceProblem,
+  referenceRenderProblem,
   referenceTarget,
   type GridScores,
   type PureARender,
@@ -30,12 +30,14 @@ import { lpipsInstalledIn } from '../lpips/lpips'
 import type { MergeConnection } from '../merge/runner'
 import { ranOutOfMemory, runChild, stopChild, type ChildContext, type ChildSpec, type Proc } from '../proc/childRun'
 import { pythonOf } from '../server/launch'
-import { renameWithRetry } from '../win/retry'
+import { placeReferences, pureARecipe, quietly, referenceName, referenceTempName } from './references'
 import { openOutcomeSocket, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient, type RenderState } from './render'
 import { buildScoreSpec, parseScoreLine, type ScoreSummary } from './scoreScripts'
 import pythonScript from './score_images.py?raw'
 import { NEWER_TEXT, ScoreStore } from './scoreStore'
 import { buildGridPrompt, checkTemplateForRecipe, inspectTemplate } from './template'
+
+export { pureARecipe }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/
 
@@ -98,23 +100,16 @@ interface Run {
   finished: Promise<void>
 }
 
-const quietly = async (fn: () => Promise<unknown>): Promise<void> => {
-  try {
-    await fn()
-  } catch {
-    /* already gone */
-  }
+/** The kept images can be used: one per page and, for a sweep on two cards, each from the card that rendered its page. */
+function rendersFit(job: GridJob, render: PureARender): boolean {
+  if (render.files.length !== gridPageCount(job.request)) return false
+  return !job.request.twoGpus || render.files.every((_, page) => render.cards?.[page]?.index === gridCardOfPage(job, page)?.index)
 }
 
 class StopUnconfirmed extends Error {
   constructor() {
     super('The scoring was cancelled, but Windows did not confirm that its process ended. It may go on using the processor for a while; nothing was saved.')
   }
-}
-
-/** The recipe of the pure A image: model A alone, loaded with the recipe's weight type, no LoRAs. */
-export function pureARecipe(recipe: MergeRecipe): MergeRecipe {
-  return { ...recipe, mode: 'bake', loras: [], clip: 'a', vae: 'a' }
 }
 
 export class ScoreService extends EventEmitter {
@@ -195,7 +190,7 @@ export class ScoreService extends EventEmitter {
     const entries = read.file ? Object.values(read.file.entries) : []
     let pureA: PureARender | null = null
     const render = read.file?.pureARender
-    if (render && render.files.length === gridPageCount(job.request) && (await this.filesExist(job.id, render.files))) pureA = render
+    if (render && rendersFit(job, render) && (await this.filesExist(job.id, render.files))) pureA = render
     const sweepServerVersion = await this.d.grids.serverVersionOf(gridId).catch(() => null)
     return { entries, pureA, blocked: read.newer ? NEWER_TEXT : null, setupProblem: this.setupProblem(), sweepServerVersion }
   }
@@ -257,8 +252,11 @@ export class ScoreService extends EventEmitter {
     let renderNeeded = false
     if (ref.kind === 'pureA') {
       const have = read.file?.pureARender
-      const kept = !!have && have.files.length === gridPageCount(job.request) && (await this.filesExist(job.id, have.files))
+      const kept = !!have && rendersFit(job, have) && (await this.filesExist(job.id, have.files))
       renderNeeded = rerender || !kept
+      // The render below uses one server, so for a sweep on two cards it would compare images of different cards.
+      const twoCards = renderNeeded ? referenceRenderProblem(job.request) : null
+      if (twoCards) throw new Error(twoCards)
     }
     // Checked last, right before the job is registered, so nothing can start in between.
     // A column reference only uses the CPU, so it may run beside a sweep; a needed render may not.
@@ -420,36 +418,22 @@ export class ScoreService extends EventEmitter {
           return null
         }
         if (r.status === 'error') throw new Error(`Image ${page + 1} of ${pages} failed: ${r.message}`)
-        const tempName = `ref-a-new-p${page}.${r.ext}`
+        const tempName = referenceTempName(page, r.ext)
         try {
           await writeFile(join(dir, tempName), r.bytes)
         } catch (e) {
           throw new Error(`The reference image could not be saved: ${(e as Error).message}`)
         }
         temps.push(tempName)
-        files.push(`ref-a-p${page}.${r.ext}`)
+        files.push(referenceName(page, r.ext))
       }
       if (st.cancelled) {
         await cleanTemps()
         return null
       }
-      // All pages are rendered. The old scores go FIRST, then the images are swapped, then the new render is recorded: a
-      // failure or a crash at any point leaves "no Model A alone scores", never old scores next to new images.
-      await this.store.update(job, (f) => {
-        delete f.entries.pureA
-        delete f.pureARender
-      })
-      try {
-        for (const name of await readdir(dir)) if (PURE_A_NAME.test(name)) await unlink(join(dir, name))
-        for (let page = 0; page < pages; page++) await renameWithRetry(join(dir, temps[page]), join(dir, files[page]))
-      } catch (e) {
-        for (const name of await readdir(dir).catch(() => [] as string[])) if (PURE_A_NAME.test(name)) await quietly(() => unlink(join(dir, name)))
-        throw new Error(`The new reference images could not be put in place, so Model A alone has no reference now: ${(e as Error).message}`)
-      }
+      // All pages are rendered: the old scores and images are replaced as one step (see placeReferences).
       const render: PureARender = { files, serverUrl: url, serverVersion: conn.version, renderedAt: this.now() }
-      await this.store.update(job, (f) => {
-        f.pureARender = render
-      })
+      await placeReferences(this.store, dir, job, temps, render)
       this.progress(run, 'rendering', pages, pages, true)
       return render
     } catch (e) {

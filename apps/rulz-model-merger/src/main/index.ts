@@ -4,7 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, powerMonitor, powerSa
 import type { CombineJob } from '@shared/combine'
 import type { DiffJob } from '@shared/diffmap'
 import type { ExtractJob } from '@shared/extract'
-import type { GridJob } from '@shared/grid'
+import type { GridJob, GridTwoGpuState } from '@shared/grid'
 import type { ScoreJobState } from '@shared/scores'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob, LoraRankTableProgress } from '@shared/loraMerge'
@@ -35,7 +35,8 @@ import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } 
 import { QuantService } from './quant/service'
 import { AppSshKeys } from './quant/sshKey'
 import { UnloadSaves } from './quant/unloadSave'
-import { OwnServer } from './server/ownServer'
+import { OwnServer, type OwnServerDeps } from './server/ownServer'
+import { SecondServer } from './server/secondServer'
 import { buildAdapters } from './queue/adapters'
 import { heavyBusyWhat } from './queue/busy-what'
 import { freeOwnServerIfIdle } from './queue/free'
@@ -64,6 +65,8 @@ const engineDir = (): string => (app.isPackaged ? join(process.resourcesPath, 'e
 const helpersDir = (): string => join(engineDir(), 'win')
 let settings!: SettingsStore
 let ownServer!: OwnServer
+/** The server on the other card, which only a sweep on two cards starts and stops. */
+let secondServer!: SecondServer
 let mergeRunner!: MergeRunner
 let loraMerge!: LoraMergeService
 let extract!: ExtractService
@@ -154,7 +157,8 @@ async function preflight(snapshot: OwnServerSettings = settings.get().ownServer)
     listGpus: async () => gpus,
     probe: (url) => probeServer(url, gpus, { timeoutMs: 1000 }),
     ownRunning: st.status !== 'stopped' && st.status !== 'error',
-    ownPort: st.port
+    ownPort: st.port,
+    reservedPorts: secondServer.reservedPorts()
   })
 }
 
@@ -347,6 +351,11 @@ function registerIpc(): void {
   handle('grid:loadTemplate', (path) => grids.loadTemplate(path))
   handle('grid:start', (req) => grids.start(req))
   handle('grid:cancel', (id) => grids.cancel(id))
+  handle('grid:checkTwoGpus', (req, secondIndex) => grids.checkTwoGpus(req, secondIndex))
+  handle('grid:cancelStart', () => grids.cancelStart())
+  handle('grid:twoGpuState', () => grids.twoGpuState())
+  handle('server2:state', () => secondServer.state())
+  handle('server2:log', () => secondServer.logTail())
   handle('grid:list', () => grids.list())
   handle('grid:image', (id, file) => grids.image(id, file))
   handle('grid:saveImage', (dataUrl, name) => grids.saveImage(dataUrl, name))
@@ -449,8 +458,9 @@ async function main(): Promise<void> {
   if (newerSettings) console.warn(newerSettings)
   applyTheme(settings.get().theme)
 
-  ownServer = new OwnServer({
-    settings: () => settings.get().ownServer,
+  /** What both servers of the app are built with; only their settings and folders differ. */
+  const serverDeps = (own: () => OwnServerSettings): OwnServerDeps => ({
+    settings: own,
     probe: async (url) => {
       try {
         const stats = await new ComfyClient(url, { timeoutMs: 1500 }).systemStats()
@@ -472,6 +482,7 @@ async function main(): Promise<void> {
     sendCtrlC: (pid, created) => sendCtrlC(pythonOf(settings.get().ownServer), helpersDir(), pid, pythonEnv(), created),
     killTree: (pid) => killProcessTree(pid)
   })
+  ownServer = new OwnServer(serverDeps(() => settings.get().ownServer))
   ownServer.on('state', (st: ServerState) => {
     broadcast('server:state', st)
     if (st.status === 'running' || st.status === 'stopped') {
@@ -482,6 +493,18 @@ async function main(): Promise<void> {
     if (st.status === 'running' || st.status === 'stopped' || st.status === 'error') void refreshStatus()
   })
   ownServer.on('log', (text: string) => broadcast('server:log', { text }))
+  secondServer = new SecondServer({
+    first: ownServer,
+    make: (own, inputDirectory) => new OwnServer({ ...serverDeps(own), inputDirectory }),
+    listGpus: () => listGpus(),
+    computeCaps: () => listComputeCaps(),
+    probe: (url, gpus, timeoutMs) => probeServer(url, gpus, { timeoutMs }),
+    gpuHeldByApp: (index) => (quant.gpuInUse() === index ? 'A Quantize measurement or verification' : null)
+  })
+  secondServer.on('state', (st: ServerState) => broadcast('server2:state', st))
+  secondServer.on('log', (text: string) => broadcast('server2:log', { text }))
+  // One left behind by an earlier session (its job object ends it even after a crash, so this is only a safety net).
+  void secondServer.cleanStale(settings.get().ownServer)
 
   mergeRunner = new MergeRunner({
     client: (url) => new ComfyClient(url),
@@ -605,6 +628,7 @@ async function main(): Promise<void> {
       const st = ownServer.state()
       return (st.status === 'starting' || st.status === 'running') && st.device?.kind === 'gpu' ? st.device.index : null
     },
+    secondServerGpu: () => secondServer.gpu(),
     pickOpen: async (what) => {
       const opts =
         what === 'workflow'
@@ -657,9 +681,11 @@ async function main(): Promise<void> {
     openPath: async (path) => {
       const err = await shell.openPath(path)
       if (err) throw new Error(err)
-    }
+    },
+    second: secondServer
   })
   grids.on('job', (job: GridJob) => broadcast('grid:job', job))
+  grids.on('twoGpuState', (state: GridTwoGpuState | null) => broadcast('grid:twoGpuState', state))
   scores = new ScoreService({
     settings: () => settings.get().ownServer,
     appVersion: app.getVersion(),
@@ -730,7 +756,7 @@ async function main(): Promise<void> {
     mergeRunner.close()
     grids.close()
     // Every service that runs a child process stops it through its host first (LPIPS too: a pip install is stopped, its staging folder removed).
-    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()])
+    void Promise.all([ownServer.dispose(), secondServer.dispose(), quant.dispose(), loraMerge.dispose(), extract.dispose(), combine.dispose(), diff.dispose(), scores.dispose(), lpips.dispose()])
       .catch(() => undefined)
       .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle(), queueSaved]))
       .catch(() => undefined)

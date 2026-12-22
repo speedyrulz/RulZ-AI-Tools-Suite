@@ -316,6 +316,8 @@ export interface QuantServiceDeps {
   gpuUuids?: () => Promise<Record<number, string>>
   /** Index of the GPU the app's own ComfyUI server is starting or running on, or null. */
   ownServerGpu?: () => number | null
+  /** Index of the GPU held by the second server of a sweep on two cards (also while it starts or stops), or null. */
+  secondServerGpu?: () => number | null
   /** Reads a Windows file as text; throws a plain Error when it is too large or unreadable. */
   readFileText?: (path: string, maxBytes: number) => Promise<string>
   /** Windows file dialogs (null = cancelled). */
@@ -718,6 +720,12 @@ export class QuantService extends EventEmitter {
    *  last job event, so an event is not proof that the service is free. */
   isBusy(): boolean {
     return this.busy
+  }
+
+  /** The GPU index a measurement or verification on this PC is using, or null (a sweep on two cards does not take it). */
+  gpuInUse(): number | null {
+    const device = this.active?.measure?.device ?? this.active?.verify?.device
+    return device?.kind === 'gpu' ? device.index : null
   }
 
   /**
@@ -1486,7 +1494,7 @@ export class QuantService extends EventEmitter {
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
     const env = await this.envFacts()
-    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips: env.lpips })) {
+    for (const i of deviceIssues(req, { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, secondServerGpu: this.d.secondServerGpu?.() ?? null, lpips: env.lpips })) {
       issues.push(i)
     }
     const server = await this.comfyServerIssue(req.device, gpus)
@@ -2842,7 +2850,7 @@ export class QuantService extends EventEmitter {
     // device, memory, tools
     const { gpus, caps } = await this.deviceFacts(req.device)
     const env = await this.envFacts()
-    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, lpips: env.lpips }
+    const facts_ = { gpus, computeCaps: caps, ownServerGpu: this.d.ownServerGpu?.() ?? null, secondServerGpu: this.d.secondServerGpu?.() ?? null, lpips: env.lpips }
     for (const i of deviceIssues({ device: req.device, memCapGb: req.memCapGb, benchmark: false } as never, facts_)) {
       if (i.code === 'lpips-missing') continue
       issues.push({ ...i, message: i.message.replace('Measuring on the CPU takes hours and gives no speed numbers.', 'Verifying on the CPU takes hours and gives no speed numbers.').replace('the measurement may run out of memory', 'the verification may run out of memory').replace('The measurement may run out of memory.', 'The verification may run out of memory.') })
