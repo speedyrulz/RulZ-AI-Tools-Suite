@@ -32,3 +32,10 @@ def test_another_folder_name_still_blocks(job):  # noqa: F811
 def test_every_video_family_is_a_video_card():
     assert {n: modelcard._is_video({"name": n}) for n in archs._ARCHS} \
         == {n: bool(a.supports_video) for n, a in archs._ARCHS.items()}
+
+
+def test_a_card_with_a_hundred_images_can_be_written_and_uploaded(job):  # noqa: F811
+    card = modelcard.write_card(job, _opts(job, images=[job / "probes" / "step001000_face_1.png"] * 101))
+    upload = modelcard.read_manifest(card)["upload"]
+    assert upload[-1] == "images/sample_101.png" and all(map(modelcard.allowed_upload, upload))
+    assert not modelcard.allowed_upload("images/sample_1.png") and not modelcard.allowed_upload("images/x_01.png")
