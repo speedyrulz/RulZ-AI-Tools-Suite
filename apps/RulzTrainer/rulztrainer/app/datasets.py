@@ -802,9 +802,6 @@ class Datasets:
             if is_json:
                 json_skipped += 1
                 continue
-            if str(cap) in seen:
-                continue
-            seen.add(str(cap))
             if not inside(cap, folder):
                 unreadable += 1
                 continue
@@ -816,6 +813,9 @@ class Datasets:
             if raw is None:
                 no_caption += 1
                 continue
+            if os.path.normcase(cap) in seen:  # (Windows: a.png and A.jpg share one caption as well)
+                continue
+            seen.add(os.path.normcase(cap))
             before = caption_text.decode_caption(raw)
             if caption_text.encode_like(before, raw) != raw:
                 unreadable += 1
