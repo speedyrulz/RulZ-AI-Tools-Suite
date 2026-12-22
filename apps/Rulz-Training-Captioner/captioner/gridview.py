@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QListView, QPlainTextEdit, QSt
                                QStyledItemDelegate)
 
 from . import theme
-from .model import BUSY, ERROR, QUEUED, IsVideoRole, ReviewRole, StatusRole
+from .model import BUSY, ERROR, QUEUED, IsVideoRole, ReviewRole, StatusRole, UnsavedRole
 
 PAD = 8
 NAME_H = 18
@@ -28,6 +28,7 @@ class CardDelegate(QStyledItemDelegate):
         self.view = view
         self.thumb = 180
         self.new = False
+        self.closeEditor.connect(self._box_closed)
         self.set_look(False)
 
     def set_look(self, new):
@@ -192,12 +193,22 @@ class CardDelegate(QStyledItemDelegate):
         # Qt calls this again for every change to the row (its thumbnail arriving, its status dot), not
         # only when the editor opens; reloading then wiped whatever was being typed. Load the caption
         # when it is new to the editor, and never over typing.
-        text = index.data(Qt.EditRole)
-        if editor.property("loaded") == text or editor.document().isModified():
+        text, unsaved = index.data(Qt.EditRole), index.data(UnsavedRole)
+        if editor.document().isModified() or (unsaved is None and editor.property("loaded") == text):
             return
         editor.setProperty("loaded", text)
-        editor.setPlainText(text)
+        editor.setPlainText(text if unsaved is None else unsaved)
         editor.moveCursor(QTextCursor.End)
+        if unsaved is not None:  # typed here before, but the save failed: closing the box tries again
+            editor.document().setModified(True)
+
+    def _box_closed(self, editor, hint):
+        if hint == QStyledItemDelegate.RevertModelCache:  # Esc: text kept after a failed save goes too
+            view_model = self.view.model()
+            source = getattr(view_model, "sourceModel", lambda: view_model)()
+            forget, path = getattr(source, "forget_unsaved", None), editor.property("held")
+            if forget and path:
+                forget(path)
 
     def setModelData(self, editor, model, index):
         # Only what was typed is saved. The editor turns CRLF into LF and non-breaking spaces into
@@ -205,10 +216,13 @@ class CardDelegate(QStyledItemDelegate):
         # edit made meanwhile: the new model caption was thrown away.
         if not editor.document().isModified():
             return
+        if hasattr(model, "mapToSource"):  # through the filter, PySide puts its own words before the error's
+            model, index = model.sourceModel(), model.mapToSource(index)
         try:
             model.setData(index, editor.toPlainText(), Qt.EditRole)
         except RuntimeError as e:
-            self.view.error.emit(str(e))
+            kept = "\n\nWhat you typed is kept: click the caption box to save it again, or press Esc in it to drop it."
+            self.view.error.emit(str(e) + (kept if index.data(UnsavedRole) is not None else ""))
 
     def updateEditorGeometry(self, editor, option, index):
         editor.setGeometry(self.caption_rect(option.rect.adjusted(2, 2, -2, -2)))

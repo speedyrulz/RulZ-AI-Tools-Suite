@@ -147,6 +147,7 @@ class MainWindow(QMainWindow):
         self.adder.progress.connect(lambda n: self.statusBar().showMessage(f"Adding images… {n:,} read"))
         self.adder.done.connect(self._added)
         self.model.stats_changed.connect(self._update_stats)
+        self.model.disk_replaced.connect(self._disk_replaced)
         self.model.stats_changed.connect(self._terms_timer.start)  # every caption change ends in this signal
         self.model.history_changed.connect(self._update_undo)
         self.suffix.editingFinished.connect(self._apply_review_options)
@@ -772,11 +773,14 @@ class MainWindow(QMainWindow):
         return sorted({self.proxy.mapToSource(i).row() for i in self.grid.selectedIndexes()})
 
     def remove_selected(self):
-        rows = self._selected_rows()
-        if rows:
-            self._commit_preview()
+        # paths, taken first: a caption saved now may not pass the filter any more, which ends its selection
+        gone = {self.model.items[r]["path"] for r in self._selected_rows()}
+        if gone:
+            if not self._save_open_editors():  # Qt drops an open box with its card, unsaved
+                self.statusBar().showMessage("Nothing was removed: a caption could not be saved", 8000)
+                return
+            rows = [self.model.index_of[p] for p in gone if p in self.model.index_of]
             # don't spend GPU time on images that are off the list
-            gone = {self.model.items[r]["path"] for r in rows}
             if self.job_engine.active:
                 self.job_engine.drop(gone)
             if self.pending_job:  # a job still waiting for the model
@@ -797,7 +801,7 @@ class MainWindow(QMainWindow):
             if self.vast.active:  # the rented instance finishes; its results are ignored
                 self.vast.drop(list(self.model.index_of))
             self.pending_job = None  # nor for a job waiting for the model (which goes on loading)
-            self._commit_preview()
+            self._commit_open_editors()
             self.model.clear()
             self.terms_panel.clear_filter()
             self.proxy.set_term("")  # also when the panel never knew of a term
@@ -807,6 +811,12 @@ class MainWindow(QMainWindow):
         self._save_errors += 1
         self._log(msg)
         QMessageBox.warning(self, "Save failed", msg)
+
+    def _disk_replaced(self, path):
+        msg = (f"{os.path.basename(caption_path(path))} had been changed outside this list; your text was saved "
+               "over it. Undo brings the other caption back.")
+        self._log(msg)
+        self.statusBar().showMessage(msg, 10000)
 
     def _term_filter(self, term, mode):
         self.proxy.set_term(term, mode)
@@ -1175,8 +1185,10 @@ class MainWindow(QMainWindow):
         self._commit_preview()
         for ed in self.grid.viewport().findChildren(CaptionEditor):
             if not ed.isHidden():  # closed editors are hidden until they are deleted
+                before = self._save_errors
                 self.grid.commitData(ed)
-                self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+                if self._save_errors == before:  # else it stays open with its text
+                    self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
 
     def _commit_preview(self):
         """Save what is typed in the preview window through the model, as a commit of a grid box does."""
@@ -1196,6 +1208,7 @@ class MainWindow(QMainWindow):
         if which == "selected":
             rows = self._selected_rows()
         else:  # everything currently visible in the grid
+            self.proxy.refilter()  # a box closed just now: its image may not pass the filter any more
             rows = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
         if which == "all" and s.get("revise_existing"):
             # revising takes captioned images too, but never a caption file that couldn't be read: its caption is
