@@ -47,3 +47,23 @@ def test_a_long_unzip_on_the_instance_outlives_drops_that_are_not_in_a_row():
                                   "models/sent/0123456789ab/a.zip", "anna", "hfzip:" + "a" * 64, None,
                                   sleep=lambda s: None)
     assert out["state"] == "done"
+
+
+def test_a_folders_file_that_arrived_changed_is_sent_again_by_the_next_try(inst, local):  # noqa: F811
+    folder = make_folder(local)
+    remote, log = FakeRemote(inst), []
+    whole = fake_sender(inst, log)
+
+    def damaged(rem, sources, to, **kw):
+        whole(rem, sources, to, **kw)
+        p = inst / to / "index.json"
+        if p.is_file():
+            p.write_bytes(b"?" + p.read_bytes()[1:])  # one byte of it, its size is right
+
+    with pytest.raises(files.FilesError) as e:
+        files.upload_tree(remote, folder, sender=damaged, sleep=lambda s: None, large=4000, piece=2000)
+    assert e.value.kind == "checksum"
+    sent = files.upload_tree(remote, folder, sender=whole, sleep=lambda s: None, large=4000, piece=2000)
+    for p in folder.rglob("*"):
+        if p.is_file() and not any(x.startswith(".") for x in p.relative_to(folder).parts):
+            assert (inst / sent["dest"] / p.relative_to(folder)).read_bytes() == p.read_bytes()
