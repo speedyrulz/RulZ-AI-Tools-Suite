@@ -161,7 +161,7 @@ def test_resume_from_another_job_keeps_this_folders_states(rig, own_state):  # n
 
 def test_an_adapter_that_cannot_train_is_refused():
     """lora_alpha 0 scales every update to 0: the run trained to the end and saved an empty LoRA."""
-    for kind in ("lora", "loha", "glora"):
+    for kind in ("lora", "loha", "glora", "oftlora", "loralokr"):
         with pytest.raises(ValueError, match="lora_alpha"):
             TrainConfig(network_type=kind, lora_alpha=0.0).validate()
     for rank in (0, -1):

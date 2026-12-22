@@ -2789,9 +2789,9 @@ class TrainConfig:
             if int(self.lora_rank) < 1 and (kind in ALPHA_SCALED_KINDS + ("delora", "psoft", "hra")
                                             or _combined.has_part(kind, "lora")):
                 raise ValueError(f"lora_rank must be 1 or more, got {self.lora_rank!r}")
-            if alpha_scaled_lora(self) and not float(self.lora_alpha) > 0:
+            if (alpha_scaled_lora(self) or _combined.has_part(kind, "lora")) and not float(self.lora_alpha) > 0:
                 raise ValueError(f"lora_alpha must be above 0, got {self.lora_alpha!r}: it scales every update by alpha / "
-                                 "rank, so at 0 the run would train nothing and save an empty LoRA")
+                                 "rank, so at 0 the LoRA would train nothing and be saved empty")
         if not 0.0 <= float(self.caption_dropout) <= 1.0:
             raise ValueError(f"caption_dropout is a share of the steps, 0 to 1, got {self.caption_dropout!r}")
         if self.int8_backward not in ("bf16", "int8"):
