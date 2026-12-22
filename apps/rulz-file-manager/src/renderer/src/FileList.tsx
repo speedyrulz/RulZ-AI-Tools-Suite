@@ -279,16 +279,26 @@ function Tile(props: { entry: Entry; index: number; left: number; top: number; w
   const req = useMemo(() => ({ path: e.path, edge: asked, modified: e.modified, bytes: e.size }), [e.path, e.modified, e.size, asked])
   const [shape, setShape] = useState<{ width: number; height: number } | null>(null)
   const [url, setUrl] = useState<string | null>(() => (wants ? thumbs.peek(req) ?? null : null))
+  const version = `${e.modified}|${e.size}`
+  const shown = useRef(version)
   useEffect(() => {
     if (!wants) return
+    if (shown.current !== version) {
+      // the file was changed: its old picture must not stand for it
+      shown.current = version
+      setUrl(null)
+      setShape(null)
+    }
+    // no picture in the new size: the one of the old size is better than none
+    const show = (got: string | null): void => setUrl((now) => got ?? now)
     const hit = thumbs.peek(req)
     if (hit !== undefined) {
-      setUrl(hit)
+      show(hit)
       return
     }
     // The picture of another size stays until the new one is there. A tile that scrolls out of view unmounts, which cancels its request.
-    return thumbs.request(req, setUrl)
-  }, [wants, req, thumbs])
+    return thumbs.request(req, show)
+  }, [wants, req, version, thumbs])
   const iconSize = Math.round(edge * 0.4)
   return (
     <div
@@ -311,20 +321,22 @@ function Tile(props: { entry: Entry; index: number; left: number; top: number; w
 }
 
 /** Keeps the same files in view while the size slider moves: the first one on the screen stays at the top. */
-function useSizeAnchor(ref: React.RefObject<HTMLDivElement | null>, edge: number, m: GridMetrics, count: number): void {
+function useSizeAnchor(ref: React.RefObject<HTMLDivElement | null>, edge: number, m: GridMetrics, rows: readonly Entry[]): void {
+  const count = rows.length
   const before = useRef({ edge, m })
-  const held = useRef<{ index: number; top: number } | null>(null)
+  const held = useRef<{ index: number; top: number; cols: number; rows: readonly Entry[] } | null>(null)
   useLayoutEffect(() => {
     const el = ref.current
     const old = before.current
     before.current = { edge, m }
     if (!el || old.edge === edge || count === 0) return
     // not scrolled since the last step: the same file again, or every step would move a little further up
-    const again = held.current !== null && Math.abs(held.current.top - el.scrollTop) < 1
-    const index = again && held.current ? held.current.index : Math.min(count - 1, Math.round(Math.max(0, el.scrollTop - TILE_PAD) / old.m.cellHeight) * old.m.cols)
+    const h = held.current
+    const same = h !== null && h.rows === rows && h.cols === old.m.cols && Math.abs(h.top - el.scrollTop) < 1
+    const index = same ? h.index : Math.min(count - 1, Math.round(Math.max(0, el.scrollTop - TILE_PAD) / old.m.cellHeight) * old.m.cols)
     if (index >= m.cols) el.scrollTop = TILE_PAD + Math.floor(index / m.cols) * m.cellHeight
     else el.scrollTop = 0
-    held.current = { index, top: el.scrollTop }
+    held.current = { index, top: el.scrollTop, cols: m.cols, rows }
   })
 }
 
@@ -338,7 +350,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
   const count = s.rows.length
   const m = gridMetrics(Math.max(0, sc.width - TILE_PAD * 2), tileW, tileH, TILE_GAP, count)
   const win = gridWindow(sc.top - TILE_PAD, sc.height, m, count)
-  useSizeAnchor(sc.ref, edge, m, count)
+  useSizeAnchor(sc.ref, edge, m, s.rows)
   const focusIndex = s.sel.focus !== null ? s.keys.indexOf(s.sel.focus) : -1
   useEnsureVisible(sc.ref, s.sel.focus, focusIndex, (i) => ({
     top: TILE_PAD + Math.floor(i / m.cols) * m.cellHeight, height: tileH, viewport: sc.height
