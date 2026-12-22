@@ -3847,6 +3847,11 @@ class TrainConfig:
         read (REMOVED_KEYS) go. A copy when anything changes."""
         if not isinstance(data, dict):
             return data
+        rows = data.get("race_configs")
+        if isinstance(rows, list):  # a race row's settings are a config's own
+            new = [TrainConfig.upgrade(r) for r in rows]
+            if new != rows:
+                data = {**data, "race_configs": new}
         opt = data.get("optimizer")
         renamed = isinstance(opt, str) and opt.strip().lower() in REMOVED_OPTIMIZERS
         if "every_unit" not in data and not renamed and not any(k in data for k in REMOVED_KEYS):

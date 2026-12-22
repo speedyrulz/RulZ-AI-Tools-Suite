@@ -34,3 +34,11 @@ def test_eva_with_race_rows_kept_while_the_race_is_off():
     rows = [{"name": "a"}, {"name": "b", "lora_init": "eva"}]
     TrainConfig(lora_init="eva", race_configs=rows).validate()
     TrainConfig(eva_rho=99.0, race_configs=rows).validate()  # no EVA in this run: its settings are ignored
+
+
+def test_an_older_configs_race_rows_are_upgraded_too():
+    v = raced("optimizer: automagic4, automagic_vote: 3")
+    assert v.optimizer == "automagic5"
+    data = {"race_configs": [{"name": "a", "optimizer": "keel"}]}
+    assert TrainConfig.upgrade(data) == {"race_configs": [{"name": "a", "optimizer": "keel5"}]}
+    assert data["race_configs"][0]["optimizer"] == "keel"  # the caller's own data stays
