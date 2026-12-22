@@ -73,3 +73,9 @@ def test_a_setting_left_blank_is_not_given():
     assert (cfg.steps, cfg.learning_rate, cfg.datasets) == (plain.steps, plain.learning_rate, [])
     assert cfg.turbo_lora == ""  # none, as null read before
     assert raced("lora_rank:").lora_rank == plain.lora_rank
+
+
+@pytest.mark.parametrize("line", ["timestep_shift: 0", "timestep_shift: -1", "lora_dropout: 1.5", "lora_dropout: -0.1"])
+def test_a_shift_or_dropout_no_run_can_use_is_refused_before_the_start(line):
+    with pytest.raises(ValueError, match=line.split(":")[0]):
+        read(line).validate()

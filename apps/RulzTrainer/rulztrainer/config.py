@@ -2687,6 +2687,10 @@ class TrainConfig:
         self.sample_downscale = int(float(self.sample_downscale))
         if not 1 <= self.sample_downscale <= 4:
             raise ValueError(f"sample_downscale must be 1 to 4 (1 = save as rendered), got {self.sample_downscale!r}")
+        if not float(self.timestep_shift) > 0.0:
+            raise ValueError(f"timestep_shift must be above 0 (1 = no shift), got {self.timestep_shift!r}")
+        if not 0.0 <= float(self.lora_dropout) < 1.0:
+            raise ValueError(f"lora_dropout must be 0 (off) or more and below 1, got {self.lora_dropout!r}")
         if self.sample_sampler not in SAMPLE_SAMPLERS:
             raise ValueError(f"sample_sampler must be one of {', '.join(SAMPLE_SAMPLERS)}, got {self.sample_sampler!r}")
         self.sample_lcm_noise, self.sample_lcm_noise_end = float(self.sample_lcm_noise), float(self.sample_lcm_noise_end)
