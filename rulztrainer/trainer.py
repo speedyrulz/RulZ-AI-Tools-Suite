@@ -2742,7 +2742,11 @@ class Trainer(RaceParallelMixin):
         # counts the elapsed time from it; `elapsed` below is only written at a step, so it stands still in a probe.
         self.status.update(stage="training", step=step, train_started=start)
         start_step = step
-        self.run_start_step = step  # what pruning counts as the run this one carries on (0: a fresh run)
+        # what pruning counts as the run this one carries on (0: a fresh run, or one resumed from another job's state:
+        # an earlier run's files in this folder are then not its own)
+        from .runplan import carries_on
+
+        self.run_start_step = step if carries_on(self.job_dir, cfg.resume_state) else 0
         compute_done = 0  # optimizer steps of every configuration (a race trains several)
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
