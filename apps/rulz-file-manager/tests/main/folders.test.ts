@@ -287,6 +287,7 @@ describe('settings and window place', () => {
     expect(s.set(null).theme).toBe('light')
     expect(s.set({ pinned: ['C:\\a\\', 'c:\\A', 'relative', 5, 'D:\\'] }).pinned).toEqual(['C:\\a', 'D:\\'])
     expect(s.set({ pinned: 'x' }).pinned).toHaveLength(2)
+    expect([64, 208, 384, 100, 400, '144'].map((iconSize) => s.set({ iconSize }).iconSize)).toEqual([64, 208, 384, 384, 384, 384])
   })
 
   it('puts a window back only on a screen that exists', () => {

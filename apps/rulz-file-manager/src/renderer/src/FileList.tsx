@@ -9,8 +9,8 @@ import { fileKind, hasThumbnail } from './filekind'
 import { displayName, formatDate, formatSizeColumn, typeName } from './format'
 import { NAV_KEYS, type NavKey } from './selection'
 import type { FileManagerStore, FMState } from './store'
-import type { ThumbLoader } from './thumbs'
-import { ROW_HEIGHT, COLUMN_WIDTHS, gridMetrics, gridWindow, rowWindow, scrollIntoView, visibleColumns, type ColumnId } from './virtual'
+import { fitted, thumbEdge, type ThumbLoader } from './thumbs'
+import { ROW_HEIGHT, COLUMN_WIDTHS, gridMetrics, gridWindow, rowWindow, scrollIntoView, visibleColumns, type ColumnId, type GridMetrics } from './virtual'
 
 export interface ListProps {
   s: FMState
@@ -275,7 +275,9 @@ function Tile(props: { entry: Entry; index: number; left: number; top: number; w
   const { entry: e, s, store, thumbs, edge } = props
   const kind = fileKind(e.name, e.isFolder)
   const wants = hasThumbnail(kind)
-  const req = useMemo(() => ({ path: e.path, edge, modified: e.modified, bytes: e.size }), [e.path, e.modified, e.size, edge])
+  const asked = thumbEdge(edge * (s.settings.zoom / 100) * window.devicePixelRatio)
+  const req = useMemo(() => ({ path: e.path, edge: asked, modified: e.modified, bytes: e.size }), [e.path, e.modified, e.size, asked])
+  const [shape, setShape] = useState<{ width: number; height: number } | null>(null)
   const [url, setUrl] = useState<string | null>(() => (wants ? thumbs.peek(req) ?? null : null))
   useEffect(() => {
     if (!wants) return
@@ -284,8 +286,7 @@ function Tile(props: { entry: Entry; index: number; left: number; top: number; w
       setUrl(hit)
       return
     }
-    setUrl(null)
-    // A tile that scrolls out of view unmounts, which cancels its request.
+    // The picture of another size stays until the new one is there. A tile that scrolls out of view unmounts, which cancels its request.
     return thumbs.request(req, setUrl)
   }, [wants, req, thumbs])
   const iconSize = Math.round(edge * 0.4)
@@ -300,13 +301,31 @@ function Tile(props: { entry: Entry; index: number; left: number; top: number; w
       onDoubleClick={(ev) => { if ((ev.target as HTMLElement).closest('input')) return; void store.openSelected() }}
     >
       <div className={`fm-tile__pic${url ? ' has-image' : ''}`} style={{ width: edge, height: edge }}>
-        {url ? <img src={url} alt="" draggable={false} /> : <FileIcon kind={kind} size={iconSize} />}
+        {url ? <img src={url} alt="" draggable={false} style={shape ? fitted(shape.width, shape.height, edge) : undefined} onLoad={(ev) => setShape({ width: ev.currentTarget.naturalWidth, height: ev.currentTarget.naturalHeight })} /> : <FileIcon kind={kind} size={iconSize} />}
       </div>
       <div className="fm-tile__name" title={e.name}>
         <RowName entry={e} s={s} store={store} />
       </div>
     </div>
   )
+}
+
+/** Keeps the same files in view while the size slider moves: the first one on the screen stays at the top. */
+function useSizeAnchor(ref: React.RefObject<HTMLDivElement | null>, edge: number, m: GridMetrics, count: number): void {
+  const before = useRef({ edge, m })
+  const held = useRef<{ index: number; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    const old = before.current
+    before.current = { edge, m }
+    if (!el || old.edge === edge || count === 0) return
+    // not scrolled since the last step: the same file again, or every step would move a little further up
+    const again = held.current !== null && Math.abs(held.current.top - el.scrollTop) < 1
+    const index = again && held.current ? held.current.index : Math.min(count - 1, Math.round(Math.max(0, el.scrollTop - TILE_PAD) / old.m.cellHeight) * old.m.cols)
+    if (index >= m.cols) el.scrollTop = TILE_PAD + Math.floor(index / m.cols) * m.cellHeight
+    else el.scrollTop = 0
+    held.current = { index, top: el.scrollTop }
+  })
 }
 
 export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
@@ -319,6 +338,7 @@ export function IconView({ s, store, thumbs }: ListProps): React.JSX.Element {
   const count = s.rows.length
   const m = gridMetrics(Math.max(0, sc.width - TILE_PAD * 2), tileW, tileH, TILE_GAP, count)
   const win = gridWindow(sc.top - TILE_PAD, sc.height, m, count)
+  useSizeAnchor(sc.ref, edge, m, count)
   const focusIndex = s.sel.focus !== null ? s.keys.indexOf(s.sel.focus) : -1
   useEnsureVisible(sc.ref, s.sel.focus, focusIndex, (i) => ({
     top: TILE_PAD + Math.floor(i / m.cols) * m.cellHeight, height: tileH, viewport: sc.height
