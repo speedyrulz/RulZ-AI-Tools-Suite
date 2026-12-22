@@ -2208,7 +2208,8 @@ class TrainConfig:
     def __post_init__(self) -> None:
         # YAML 1.1 and race rows read a bare on / off as true / false: the switches with an "off" mode take it back
         # (dp_balance: off read as false failed validate; multi_gpu: on is refused there instead of read as true)
-        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person"):
+        for name in ("face_gold", "copy_check", "dp_balance", "hull_regions", "multi_gpu", "likeness_per_person",
+                     "ema_on_cpu", "remote_render"):
             if isinstance(getattr(self, name), bool):
                 setattr(self, name, "on" if getattr(self, name) else "off")
         if self.transformer_link:  # a pasted Civitai token= never stays in a config (nor in the run's saved copy)
