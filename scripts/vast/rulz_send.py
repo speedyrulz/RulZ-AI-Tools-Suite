@@ -2172,6 +2172,8 @@ class SendManager:
                     raise _Fatal(f"The dataset folder {local.name} is no longer here.")
                 digest = remote.dataset_digest(local)
                 final = name
+                if name not in have or marks.get(name) == digest:  # (an earlier try may have gone beside it)
+                    self._mut(sid, lambda x, a=name: x["renames"].pop(a, None))
                 if name in have and marks.get(name) == digest:
                     done += size
                     continue
