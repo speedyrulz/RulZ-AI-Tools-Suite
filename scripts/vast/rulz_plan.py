@@ -493,9 +493,19 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
         if isinstance(row.get("device"), str) and row["device"].strip().lower() == "cpu":
             plan.changes.append({"key": "device", "path": list(prefix + ("device",)), "old": row["device"], "new": "cuda:0",
                                  "reason": "the instance trains on its GPU"})
+        # a multi-GPU run keeps one GPU per device: one that is not there takes a GPU `devices` does not name yet
+        there = {}  # GPU number as set -> on the instance
+        if gpus > 1 and effective.get("multi_gpu") not in (None, "off", False) and isinstance(effective.get("devices"), str):
+            named = [int(n) for n in re.findall(r"cuda:(\d+)", effective["devices"])]
+            free = [n for n in range(gpus) if n not in named]
+            there = {n: free.pop(0) for n in dict.fromkeys(named) if n >= gpus and free}
         for key in ("device", "devices", "text_encoder_device", "body_device", "probe_device", "split_plan"):
             if isinstance(row.get(key), str):
-                new = re.sub(r"cuda:(\d+)", lambda m: "cuda:0" if int(m.group(1)) >= max(1, gpus) else m.group(0), row[key])
+                moved = there if key in ("devices", "split_plan") else {}
+                new = re.sub(r"cuda:(\d+)", lambda m: f"cuda:{moved.get(int(m.group(1)), 0)}"
+                             if int(m.group(1)) >= max(1, gpus) else m.group(0), row[key])
+                if key == "devices" and gpus > 1 and new != row[key]:  # more devices than GPUs: each GPU once
+                    new = ",".join(dict.fromkeys(d.strip() for d in new.replace(";", ",").split(",") if d.strip()))
                 if new != row[key]:
                     plan.changes.append({"key": key, "path": list(prefix + (key,)), "old": row[key], "new": new, "reason": "GPU unavailable"})
 
