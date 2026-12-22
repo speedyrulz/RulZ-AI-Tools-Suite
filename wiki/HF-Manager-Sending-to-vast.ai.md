@@ -30,7 +30,8 @@ earlier, add the key to that instance on vast.ai. If you use a key that is not o
 (`~/.ssh/id_ed25519`, `~/.ssh/id_rsa`), enter its file under **ssh private key file**.
 
 The attached instance stays attached until you click **Detach**, also after a restart of the app. **Test** checks it
-answers and shows its GPU and free disk space; **Browse files** looks around its folders.
+answers and shows its GPU and free disk space; **Browse files** looks around its folders. If another tab attached a
+different instance meanwhile, **Detach** refuses instead of detaching that one (since 1.15.0).
 
 </details>
 
