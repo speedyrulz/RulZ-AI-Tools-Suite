@@ -231,7 +231,7 @@ export const CATALOG: CatalogApp[] = [
       ]
     },
     requirements: [
-      { id: 'python', note: 'Python 3.10 or newer. RulZ AI Trainer is optional, and only for Validate and Queue.' },
+      { id: 'python', minVersion: '3.11', note: 'Python 3.11 or newer. RulZ AI Trainer is optional, and only for Validate and Queue.' },
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ AI Trainer Optimizer',
