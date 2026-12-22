@@ -406,14 +406,20 @@ export function rentalsHaveNews(r: QuantRentals | null | undefined): boolean {
   return !!r && (r.open.length > 0 || r.strangers.length > 0 || r.problems.length > 0)
 }
 
+/** How many open rentals are not known to be gone and not known to be there (unknown, or not checked yet). */
+export function rentalsUnsettledCount(r: QuantRentals | null | undefined): number {
+  return r ? r.open.filter((o) => o.state === 'unknown' || o.state === 'unchecked').length : 0
+}
 /** How many rentals have a machine that vast.ai still lists after its run ended: the badge on the Quantize entry of the side bar. */
 export function rentalsAliveCount(r: QuantRentals | null | undefined): number {
   return r ? r.open.filter((o) => o.state === 'alive').length : 0
 }
 
 /** The label of the Quantize entry of the side bar: it says so when a machine is still running after its run. */
-export function quantizeNavLabel(alive: number): string {
-  return alive > 0 ? `Quantize, ${alive} rented ${alive === 1 ? 'machine is' : 'machines are'} still running` : 'Quantize'
+export function quantizeNavLabel(alive: number, unsettled = 0, problems = 0): string {
+  if (alive > 0) return `Quantize, ${alive} rented ${alive === 1 ? 'machine is' : 'machines are'} still running`
+  if (unsettled > 0) return `Quantize, ${unsettled} rented ${unsettled === 1 ? 'machine is' : 'machines are'} not known to be gone`
+  return problems > 0 ? 'Quantize, a problem with the records of rented machines' : 'Quantize'
 }
 
 /** The sentence of the confirmation of "Destroy it now". */

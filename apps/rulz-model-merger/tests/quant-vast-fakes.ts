@@ -242,6 +242,7 @@ export function setupVast(opts: VastOptions = {}): VastFake {
     for (const n of ['ssh.exe', 'scp.exe']) writeFileSync(win32.join(tree.dir, 'OpenSSH', n), '')
   }
   const userData = win32.join(tree.dir, 'userData')
+  mkdirSync(win32.join(tree.dir, 'temp'), { recursive: true })
   const f = {
     tree,
     userData,
@@ -396,6 +397,8 @@ export function setupVast(opts: VastOptions = {}): VastFake {
     disposeWaitMs: 2000,
     // One quick second look; the tests of the growing pauses set their own.
     rentalRetryMs: [],
+    dismissedRetryMs: [],
+    tempDir: win32.join(tree.dir, 'temp'),
     reports,
     keys: opts.keys ?? {
       status: (): QuantKeysStatus => ({

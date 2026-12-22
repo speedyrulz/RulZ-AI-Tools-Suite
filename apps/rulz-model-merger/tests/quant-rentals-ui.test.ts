@@ -106,6 +106,17 @@ const view = async (r: QuantRentals | null, extra: { asking?: boolean; destroyin
   )
 }
 
+// What the side bar reads from the store: the same selectors, then the same view it renders.
+const rail = async (r: QuantRentals | null): Promise<string> => {
+  const m = await fresh()
+  const { NavRailView } = await import('../src/renderer/src/components/shell/NavRail')
+  const { TooltipProvider } = await import('../src/renderer/src/components/ui')
+  m.useRentals.setState({ rentals: r })
+  const s = m.useRentals.getState().rentals
+  const props = { page: 'server' as const, setPage: () => undefined, waiting: 0, alive: m.rentalsAliveCount(s), unsettled: m.rentalsUnsettledCount(s), problems: s?.problems.length ?? 0 }
+  return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(NavRailView, props)))
+}
+
 // ---- the card ----
 
 describe('Rented machines card: what is shown', () => {
@@ -144,6 +155,19 @@ describe('Rented machines card: what is shown', () => {
     expect(html).toContain(r.text.replace(/&/g, '&amp;'))
     expect(buttonsOf(html)).toEqual(['Check again', 'Destroy it now'])
     expect(html).not.toContain('I checked the vast.ai console</button>')
+  })
+
+  it('a machine last seen alive, vast.ai not reachable just now: still the danger look and Destroy it now, no dismiss, and the badge', async () => {
+    const text = 'vast.ai still listed instance 123 (mqo-rmm-job1-0a1b2c3d) when it last answered (2026-12-21 20:15). vast.ai could not be asked about it just now, so it may still cost money. Destroy it here or in the vast.ai console now: https://cloud.vast.ai/instances/'
+    const r = rentals({ open: [alive({ text, checkedAt: 5 })], problems: ['Open rentals could not be checked fully (HTTP 500).'] })
+    const html = await view(r)
+    expect(html).toContain(text)
+    expect(html).toContain('border-danger-border bg-danger-bg')
+    expect(html).toContain('Machine 123, running, $0.40 per hour')
+    expect(buttonsOf(html)).toEqual(['Check again', 'Destroy it now'])
+    const bar = await rail(r)
+    expect(bar).toContain('aria-label="Quantize, 1 rented machine is still running"')
+    expect(bar).toContain('bg-danger-bg')
   })
 
   it('Destroy it now is there only when the main process allows it', async () => {
@@ -291,16 +315,6 @@ describe('state words and the side bar badge', () => {
     expect(m.rentalsHaveNews(rentals({ problems: ['p'] }))).toBe(true)
   })
 
-  // The number on the badge is what the side bar reads from the store: the same selector, then the same view it renders.
-  const rail = async (r: QuantRentals | null): Promise<string> => {
-    const m = await fresh()
-    const { NavRailView } = await import('../src/renderer/src/components/shell/NavRail')
-    const { TooltipProvider } = await import('../src/renderer/src/components/ui')
-    m.useRentals.setState({ rentals: r })
-    const alive = m.rentalsAliveCount(m.useRentals.getState().rentals)
-    return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(NavRailView, { page: 'server', setPage: () => undefined, waiting: 0, alive })))
-  }
-
   it('the Quantize entry shows a danger badge and says so in its label while a machine is alive', async () => {
     const html = await rail(rentals({ open: [alive()] }))
     expect(html).toContain('aria-label="Quantize, 1 rented machine is still running"')
@@ -312,8 +326,25 @@ describe('state words and the side bar badge', () => {
     expect(html.indexOf('data-testid="rentals-badge"')).toBeLessThan(html.indexOf('aria-label="Sweep"'))
   })
 
-  it('no badge while nothing is alive (running, unknown, strangers, problems, nothing yet)', async () => {
-    for (const r of [null, rentals(), rentals({ open: [open(), unknown()], strangers: [stranger()], problems: ['p'] })]) {
+  it('a warning badge with its own label for rentals that are not known to be gone and for problems; alive wins', async () => {
+    // Old: no badge for these.
+    const two = await rail(rentals({ open: [open(), unknown(), open({ id: 'j3', state: 'unchecked' })] }))
+    expect(two).toContain('aria-label="Quantize, 2 rented machines are not known to be gone"')
+    expect((two.match(/data-testid="rentals-badge"/g) ?? []).length).toBe(1)
+    expect(two).toMatch(/data-testid="rentals-badge"[^>]*border-warn\/25[^>]*text-warn-text[^>]*>2</)
+    expect(two).not.toContain('bg-danger-bg')
+    expect(await rail(rentals({ open: [unknown()], problems: ['p'] }))).toContain('aria-label="Quantize, 1 rented machine is not known to be gone"')
+    const p = await rail(rentals({ problems: ['A record could not be read.'] }))
+    expect(p).toContain('aria-label="Quantize, a problem with the records of rented machines"')
+    expect(p).toMatch(/data-testid="rentals-badge"[^>]*text-warn-text[^>]*>!</)
+    const both = await rail(rentals({ open: [unknown(), alive({ id: 'j2' })], problems: ['p'] }))
+    expect(both).toContain('aria-label="Quantize, 1 rented machine is still running"')
+    expect(both).toMatch(/data-testid="rentals-badge"[^>]*bg-danger-bg[^>]*>1</)
+    expect(both).not.toContain('text-warn-text')
+  })
+
+  it('no badge while everything is settled (running, strangers, nothing yet)', async () => {
+    for (const r of [null, rentals(), rentals({ open: [open()], strangers: [stranger()] })]) {
       const html = await rail(r)
       expect(html).not.toContain('rentals-badge')
       expect(html).toContain('aria-label="Quantize"')

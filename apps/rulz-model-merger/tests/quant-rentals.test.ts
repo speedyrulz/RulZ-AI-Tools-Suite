@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  keepAlive,
   newRentalLabel,
   parseDestroy,
   parseEntry,
@@ -29,6 +30,7 @@ const entry = (over: Partial<RentalEntry> = {}): RentalEntry => ({
   instances: [555],
   state: 'open',
   closedAt: null,
+  seenAlive: null,
   ...over
 })
 const answer = (o: { listed?: number[]; known?: Record<number, 'gone' | 'alive' | 'unknown'>; complete?: boolean; error?: string | null; account?: string | null; row?: boolean } = {}): RentalAnswer => ({
@@ -84,6 +86,42 @@ describe('rentalVerdict: the table', () => {
         expect(text).not.toMatch(/is destroyed:/)
       }
     }
+  })
+})
+
+describe('keepAlive: a machine seen alive stays alive until an answer shows the opposite', () => {
+  const m = (id: number) => ({ id, status: 'running', dph: 0.5 })
+  const seen = (over: Partial<RentalEntry> = {}): RentalEntry => entry({ seenAlive: { at: 1000, machines: [m(555)] }, ...over })
+  const judge = (e: RentalEntry, a: RentalAnswer | null, sameKey = false) => keepAlive(e, rentalVerdict(e, a, sameKey), a, sameKey)
+  const stays: Array<[string, RentalAnswer | null]> = [
+    ['no answer', null],
+    ['an error', answer({ complete: false, error: 'HTTP 500' })],
+    ['a part of the list, its number gone', answer({ complete: false })],
+    ['a whole list without it, but its number could not be looked up', answer({ known: { 555: 'unknown' } })],
+    ['a whole list and its number gone, of another account', answer({ account: '43' })],
+    ['the same, the account not told', answer({ account: null })]
+  ]
+  it.each(stays)('%s', (_name, a) => {
+    const v = judge(seen(), a)
+    expect(v).toEqual({ state: 'alive', machines: [m(555)], lastSeen: 1000 })
+    const text = rentalText(v, 'mqo-rmm-q-1-0a1b2c3d')
+    expect(text).toMatch(/still listed instance 555 \(mqo-rmm-q-1-0a1b2c3d\) when it last answered \(\d{4}-\d\d-\d\d \d\d:\d\d\)\. vast\.ai could not be asked about it just now, so it may still cost money\./)
+    expect(text).toContain('https://cloud.vast.ai/instances/')
+  })
+
+  it('ends with the opposite: gone by the rule, or this machine proved gone while another one is not known', () => {
+    expect(judge(seen(), answer())).toEqual({ state: 'gone' })
+    expect(judge(seen({ account: null }), answer({ account: null }), true)).toEqual({ state: 'gone' })
+    expect(judge(seen({ instances: [555, 556] }), answer({ known: { 555: 'gone', 556: 'unknown' } }))).toEqual({ state: 'unknown', why: 'id-unknown' })
+    // never seen alive: nothing to keep
+    expect(judge(entry(), null)).toEqual({ state: 'unknown', why: 'no-answer' })
+  })
+
+  it('a new sighting replaces the old one, and a partial one does not lose the other machine', () => {
+    expect(judge(seen(), answer({ listed: [555] }))).toEqual({ state: 'alive', machines: [m(555)] })
+    const two = seen({ instances: [555, 556], seenAlive: { at: 1000, machines: [m(555), m(556)] } })
+    const v = judge(two, answer({ listed: [556], known: { 555: 'unknown', 556: 'alive' }, complete: false }))
+    expect(v).toEqual({ state: 'alive', machines: [m(556), m(555)] })
   })
 })
 
@@ -187,6 +225,40 @@ describe('the ledger files', () => {
     expect(l.problems()).toHaveLength(2)
     expect(l.problems()[0]).toContain('q-2.json')
     expect(existsSync(join(dir, 'q-2.json'))).toBe(true)
+    // A run that happened to get the same id does not write over it: it may be all that is known about that machine.
+    await expect(l.create(entry({ id: 'q-2' }))).rejects.toThrow(/a rental record of that run already/)
+    expect(readFileSync(join(dir, 'q-2.json'), 'utf8')).toBe('{"version":1,')
+  })
+
+  it('remembers over a restart which machines were seen alive; a record of before, or an odd value, has none', async () => {
+    const dir = folder()
+    const a = new RentalLedger(dir)
+    await a.create(entry())
+    const seenAlive = { at: 77, machines: [{ id: 555, status: null, dph: 0.6 }] }
+    await a.update('q-1', { seenAlive })
+    const b = new RentalLedger(dir)
+    await b.load()
+    expect(b.get('q-1')!.seenAlive).toEqual(seenAlive)
+    const { seenAlive: _none, ...old } = entry()
+    expect(parseEntry(JSON.stringify(old), 'q-1').seenAlive).toBeNull()
+    expect(parseEntry(JSON.stringify({ ...old, seenAlive: { at: 'x', machines: [] } }), 'q-1').seenAlive).toBeNull()
+  })
+
+  it('saveAgain writes what an earlier save could not', async () => {
+    let fail = false
+    const written: string[] = []
+    const l = new RentalLedger(folder(), async (_p, text) => {
+      if (fail) throw new Error('disk full')
+      written.push(text)
+    })
+    await l.create(entry())
+    fail = true
+    await expect(l.update('q-1', { addInstances: [9] })).rejects.toThrow('disk full')
+    expect(await l.saveAgain()).toEqual([])
+    fail = false
+    expect(await l.saveAgain()).toEqual(['q-1'])
+    expect(JSON.parse(written[written.length - 1]).instances).toEqual([555, 9])
+    expect(await l.saveAgain()).toEqual([])
   })
 
   it('checks every field that decides something', () => {

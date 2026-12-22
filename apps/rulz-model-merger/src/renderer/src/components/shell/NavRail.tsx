@@ -2,7 +2,7 @@ import { Grid3x3, History, Images, Layers, ListOrdered, Merge, Server, Settings,
 import type { ReactNode } from 'react'
 import { cn } from '../../lib/format'
 import { queueNavLabel, queueWaitingCount } from '../../lib/queue'
-import { quantizeNavLabel, rentalsAliveCount } from '../../lib/quantVast'
+import { quantizeNavLabel, rentalsAliveCount, rentalsUnsettledCount } from '../../lib/quantVast'
 import { useApp, type Page } from '../../stores/app'
 import { useQueue } from '../../stores/queue'
 import { useRentals } from '../../stores/quantRentals'
@@ -34,16 +34,32 @@ export function NavRail() {
   const waiting = useQueue((s) => queueWaitingCount(s.state))
   // A rented machine that is still running after its run ended is seen from every page.
   const alive = useRentals((s) => rentalsAliveCount(s.rentals))
-  return <NavRailView page={page} setPage={setPage} waiting={waiting} alive={alive} />
+  const unsettled = useRentals((s) => rentalsUnsettledCount(s.rentals))
+  const problems = useRentals((s) => s.rentals?.problems.length ?? 0)
+  return <NavRailView page={page} setPage={setPage} waiting={waiting} alive={alive} unsettled={unsettled} problems={problems} />
 }
 
-/** `waiting`: jobs waiting in the queue; `alive`: rentals whose machine vast.ai still lists after their run ended. */
-export function NavRailView({ page, setPage, waiting, alive }: { page: Page; setPage: (p: Page) => void; waiting: number; alive: number }) {
+interface RailProps {
+  page: Page
+  setPage: (p: Page) => void
+  /** Jobs waiting in the queue. */
+  waiting: number
+  /** Rentals whose machine vast.ai still lists after their run ended: the danger badge, before anything else. */
+  alive: number
+  /** Open rentals that are not known to be gone: the warning badge. */
+  unsettled?: number
+  /** Problems with the records of rentals: the warning badge, also without an open rental. */
+  problems?: number
+}
+
+export function NavRailView({ page, setPage, waiting, alive, unsettled = 0, problems = 0 }: RailProps) {
   const item = (it: Item) => {
     // The Queue item carries the number of waiting jobs, in its label as well as in the small count.
-    const label = it.page === 'queue' ? queueNavLabel(waiting) : it.page === 'quantize' ? quantizeNavLabel(alive) : it.label
+    const label = it.page === 'queue' ? queueNavLabel(waiting) : it.page === 'quantize' ? quantizeNavLabel(alive, unsettled, problems) : it.label
     const count = it.page === 'queue' && waiting > 0 ? waiting : 0
     const danger = it.page === 'quantize' && alive > 0
+    const warn = it.page === 'quantize' && !danger && (unsettled > 0 || problems > 0)
+    const rented = danger ? alive : unsettled
     return (
       <Tooltip key={it.page} content={label} side="right">
         <button
@@ -61,13 +77,16 @@ export function NavRailView({ page, setPage, waiting, alive }: { page: Page; set
               {count > 99 ? '99+' : count}
             </span>
           )}
-          {danger && (
+          {(danger || warn) && (
             <span
               data-testid="rentals-badge"
               aria-hidden="true"
-              className="absolute top-0.5 right-0.5 min-w-4 rounded-full border border-danger-border bg-danger-bg px-1 text-center text-[10px] leading-4 font-medium text-danger-text"
+              className={cn(
+                'absolute top-0.5 right-0.5 min-w-4 rounded-full border px-1 text-center text-[10px] leading-4 font-medium',
+                danger ? 'border-danger-border bg-danger-bg text-danger-text' : 'border-warn/25 bg-panel text-warn-text'
+              )}
             >
-              {alive > 99 ? '99+' : alive}
+              {rented > 99 ? '99+' : rented || '!'}
             </span>
           )}
         </button>

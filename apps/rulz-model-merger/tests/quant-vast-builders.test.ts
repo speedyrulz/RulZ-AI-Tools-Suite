@@ -107,6 +107,8 @@ describe('vast helpers', () => {
   it('reads mqo vast lines', () => {
     expect(parseVastLine('Vast instance 555 created (mqo-measure-x-ab12cd34)')).toEqual({ kind: 'created', instanceId: 555, label: 'mqo-measure-x-ab12cd34' })
     expect(parseVastLine('Vast create response unclear; looking for instance labelled mqo-measure-x-ab12cd34')).toEqual({ kind: 'unclear', label: 'mqo-measure-x-ab12cd34' })
+    // the engine after a stop, not an unclear answer of vast.ai
+    expect(parseVastLine('Interrupted while renting; looking for instance labelled mqo-rmm-q-1-ab to destroy it')).toBeNull()
     expect(parseVastLine('RuntimeError: Vast create response was unclear and no instance labelled mqo-measure-x-ab12cd34 was found; check the vast.ai console')).toEqual({ kind: 'unclear', label: 'mqo-measure-x-ab12cd34' })
     expect(parseVastLine('mqo: error: Vast create response was unclear; destroyed instance(s) [5, 6] labelled mqo-rmm-q-1-ab')).toEqual({ kind: 'found', instanceIds: [5, 6] })
     expect(parseVastLine('Destroyed instance 7 (mqo-rmm-q-1-ab)')).toEqual({ kind: 'found', instanceIds: [7] })

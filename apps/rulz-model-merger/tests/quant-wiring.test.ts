@@ -263,7 +263,9 @@ describe('the Quantize page texts', () => {
 
   it('the side bar badge reads the same store, and the console link opens like the other links', () => {
     const rail = text(join(base, 'components', 'shell', 'NavRail.tsx'))
-    expect(rail).toContain('rentalsAliveCount')
+    expect(rail).toContain('rentalsAliveCount(s.rentals)')
+    expect(rail).toContain('rentalsUnsettledCount(s.rentals)')
+    expect(rail).toContain('s.rentals?.problems.length')
     expect(rail).toContain("it.page === 'quantize'")
     const card = text(join(base, 'components', 'quant', 'RentalsCard.tsx'))
     expect(card).toContain('target="_blank" rel="noreferrer"')

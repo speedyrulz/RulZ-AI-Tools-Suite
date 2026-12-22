@@ -849,31 +849,52 @@ describe('vastDryRun', () => {
   it('puts the ignored and favorite ids from one read into job.json', async () => {
     const f = setup()
     f.machineLists = { ignored: [12, 13], favorites: [20], error: null }
-    const offer = await f.svc.vastDryRun(vreq(f))
-    expect(offer.machineListError).toBeUndefined()
+    await f.svc.vastDryRun(vreq(f))
     expect(called(f, 'dry-run')[0].files.job).toMatchObject({ ignore_machines: [12, 13], favorite_machines: [20] })
     const { p } = await startRun(f)
     expect(p.atStart.job).toMatchObject({ ignore_machines: [12, 13], favorite_machines: [20] })
   })
 
-  it('a list that cannot be read still prices, with empty lists and the error in the result', async () => {
+  // Old: "a list that cannot be read still prices, with empty lists and the error in the result" (two tests).
+  it('a list of ignored machines that cannot be read stops everything before the price: check, price check and start', async () => {
     const f = setup()
     f.machineLists = { ignored: [], favorites: [], error: 'The vast.ai machine list could not be read: the file is not valid JSON' }
-    const offer = await f.svc.vastDryRun(vreq(f))
-    expect(offer.machineListError).toMatch(/could not be read/)
-    expect(called(f, 'dry-run')[0].files.job).toMatchObject({ ignore_machines: [], favorite_machines: [] })
+    const said = /^The list of ignored machines could not be read, so nothing was rented \(an ignored machine could be picked\)\..*the file is not valid JSON/
+    const c = await f.svc.checkMeasure(vreq(f))
+    expect(codes(c)).toContain('block:machine-list-unreadable')
+    expect(c.issues.find((i) => i.code === 'machine-list-unreadable')!.message).toMatch(said)
+    await expect(f.svc.vastDryRun(vreq(f))).rejects.toThrow(said)
+    await expect(f.svc.startMeasure(vreq(f))).rejects.toThrow(said)
+    expect(called(f, 'dry-run')).toHaveLength(0)
+    expect(f.rentals).toHaveLength(0)
+    expect(records(f)).toEqual([])
   })
 
-  it('a list that cannot be read is also named when the price check finds no offer', async () => {
+  it('a list that breaks between the check and the start stops the start too', async () => {
     const f = setup()
-    f.machineLists = { ignored: [], favorites: [], error: 'The vast.ai machine list could not be read: the file is not valid JSON.' }
-    f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: No matching Vast offer\n' }
-    const err = await f.svc.vastDryRun(vreq(f)).catch((e: Error) => e)
-    expect((err as Error).message).toMatch(/No vast\.ai offer matches/)
-    expect((err as Error).message).toMatch(/machine list could not be read: the file is not valid JSON\. This check ignored/)
-    f.dryOut = { code: 2, stdout: '', stderr: 'mqo: error: something odd\n' }
-    const err2 = await f.svc.vastDryRun(vreq(f)).catch((e: Error) => e)
-    expect((err2 as Error).message).toMatch(/could not be read/)
+    const broken = { ignored: [], favorites: [], error: 'The vast.ai machine list could not be read: EACCES' }
+    let reads = 0
+    ;(f.svc as unknown as { d: { machineLists: () => object } }).d.machineLists = () => (++reads === 1 ? { ignored: [], favorites: [], error: null } : broken)
+    await expect(f.svc.startMeasure(vreq(f))).rejects.toThrow(/list of ignored machines could not be read.*EACCES/)
+    reads = 0
+    await expect(f.svc.vastDryRun(vreq(f))).rejects.toThrow(/list of ignored machines could not be read.*EACCES/)
+    expect(f.rentals).toHaveLength(0)
+    expect(records(f)).toEqual([])
+  })
+
+  it('the real list: a file that does not exist is an empty one, a damaged file is not', async () => {
+    const f = setup({ over: { machineLists: undefined } })
+    const file = process.env.RULZ_VAST_MACHINES_FILE!
+    rmSync(file, { force: true })
+    expect((await f.svc.vastDryRun(vreq(f))).offerId).toBe('77')
+    try {
+      writeFileSync(file, '{')
+      const err = (await f.svc.vastDryRun(vreq(f)).catch((e: Error) => e)) as Error
+      expect(err.message).toMatch(/list of ignored machines could not be read/)
+      expect(err.message).toContain(file)
+    } finally {
+      rmSync(file, { force: true })
+    }
   })
 
   it('says plainly when there is no offer, without the key', async () => {
@@ -974,17 +995,25 @@ describe('rental checks', () => {
     expect(g.mjobs.find((j) => j.id === id)).toBeUndefined() // nothing new to say about the first one
   })
 
-  it('at app start without open rentals asks nothing', async () => {
+  it('at app start asks nothing of somebody who never rented, and looks once when there are only closed records', async () => {
+    // Old: nothing was asked either when every record was closed.
     const f = setup()
     await f.svc.checkOpenRentals()
+    expect(f.calls).toEqual([])
     const r = await startRun(f)
     await rented(f, r)
     destroyed(f, r, 0)
     await ended(f)
-    const g = setup({ on: f })
+    const g = setup({ on: f, over: { rentalRetryMs: [1, 1] } })
     await g.svc.checkOpenRentals()
-    expect(g.calls).toEqual([])
-    expect(g.http).toEqual([])
+    expect(called(g, 'rental-check')).toHaveLength(1)
+    expect(g.awake).toEqual([])
+    // without a key there is nobody to ask
+    const h = setup({ on: f })
+    h.keys = {}
+    await h.svc.checkOpenRentals()
+    expect(h.calls).toEqual([])
+    expect(h.http).toEqual([])
   })
 
   it('tries a check that got no answer again, and never treats it as no open rentals', async () => {
@@ -994,7 +1023,7 @@ describe('rental checks', () => {
     await g.svc.checkOpenRentals()
     expect(called(g, 'rental-check')).toHaveLength(3) // one look and the two pauses of this test
     const view = await g.svc.rentals()
-    expect(view.open).toMatchObject([{ id, state: 'unknown' }])
+    expect(view.open).toMatchObject([{ id, state: 'alive', canDestroy: true, canDismiss: false }]) // last seen alive
     expect(view.open[0].text).toMatch(/https:\/\/cloud\.vast\.ai\/instances\//)
     expect(view.problems.join(' ')).toMatch(/could not be checked fully/)
     expect(everything(g)).not.toContain(VAST_KEY)

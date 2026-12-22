@@ -413,7 +413,8 @@ export function parseVastLine(raw: string): VastLine | null {
   if (m) return { kind: 'found', instanceIds: m[1].split(',').map(Number).filter((n) => Number.isSafeInteger(n) && n > 0) }
   m = /^Destroyed instance (\d+) \(mqo-/.exec(line) ?? /^Could not destroy instance (\d+); run: /.exec(line)
   if (m) return { kind: 'found', instanceIds: [Number(m[1])] }
-  m = /looking for instance labelled (mqo-[A-Za-z0-9._-]+)/.exec(line)
+  // Not "Interrupted while renting; looking for ...": that is the engine after a stop, not an answer of vast.ai.
+  m = /^Vast create response unclear; looking for instance labelled (mqo-[A-Za-z0-9._-]+)/.exec(line)
   if (m) return { kind: 'unclear', label: m[1] }
   m = /no instance labelled (mqo-[A-Za-z0-9._-]+) was found/.exec(line)
   if (m) return { kind: 'unclear', label: m[1] }

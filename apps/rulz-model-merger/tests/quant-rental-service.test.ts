@@ -1,7 +1,7 @@
 // A rented machine must never keep running without the app saying so: the rental records through the service, a crash at
 // every point, quitting in each stage, the check with every kind of answer, the page's buttons, and a search for the
 // keys in everything the tests wrote. Fakes only (quant-vast-fakes.ts): nothing is started, nobody is asked.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { QuantOpenRental, QuantRentals } from '@shared/quant'
@@ -46,6 +46,16 @@ afterEach(async () => {
   }
 })
 const open = async (f: VastFake): Promise<QuantOpenRental[]> => (await f.svc.rentals()).open
+/** The same folders and answers for a new service, with the record as if the machine had never been seen alive. */
+function seenByNobody(f: VastFake): VastFake['svc'] {
+  const [e] = records(f)
+  writeFileSync(win32.join(f.rentalsDir, `${e.id}.json`), JSON.stringify({ ...e, state: 'open', closedAt: null, seenAlive: null }))
+  const g = setup({ on: f })
+  g.keys = f.keys
+  ;(g.svc as unknown as { d: { keys: unknown } }).d.keys = (f.svc as unknown as { d: { keys: unknown } }).d.keys
+  g.svc.on('measureJob', (j) => f.mjobs.push(j))
+  return g.svc
+}
 /** A run that ended while its machine stayed. */
 async function leftRunning(f: VastFake, id = 555): Promise<Run> {
   const r = await startRun(f)
@@ -61,7 +71,7 @@ describe('the record of a rental', () => {
     f.clock = 777
     const r = await startRun(f)
     expect(r.p.atStart.records).toEqual([
-      { version: 1, id: r.id, label: r.p.atStart.job.vast.label, startedAt: 777, runDir: r.runDir, name: 'x.safetensors', capUsd: 3, maxHours: 2, offer: null, account: '42', instances: [], state: 'open', closedAt: null }
+      { version: 1, id: r.id, label: r.p.atStart.job.vast.label, startedAt: 777, runDir: r.runDir, name: 'x.safetensors', capUsd: 3, maxHours: 2, offer: null, account: '42', instances: [], state: 'open', closedAt: null, seenAlive: null }
     ])
     expect(await open(f)).toMatchObject([{ id: r.id, state: 'running', canDestroy: false, canDismiss: false }])
   })
@@ -147,6 +157,9 @@ describe('the record of a rental', () => {
     ['it vanished after the offer', (r) => (r.p.out(OFFER), r.p.close(1)), false],
     ['asked, and the engine only says that it was refused', (r) => (asks(r.p), r.p.err('mqo: error: Vast refused the rental request\n'), r.p.close(2)), false],
     ['asked, then stopped', (r) => (asks(r.p), r.p.close(130)), false],
+    ['refused, the mark after an unfinished line', (r) => (r.p.out(OFFER), r.p.err('loading 40%RULZ_RENT_ASKED\nretry RULZ_RENT_REFUSED\n'), r.p.close(2)), true],
+    ['asked, the mark after an unfinished line', (r) => (r.p.err('loading 40%RULZ_RENT_ASKED\n'), r.p.close(130)), false],
+    ['an answer without a request before it is none', (r) => (r.p.err('RULZ_RENT_REFUSED\nRULZ_RENT_ID 5\n'), r.p.close(1)), false],
     ['marks on stdout do not count', (r) => (asks(r.p), r.p.out('RULZ_RENT_REFUSED\n'), r.p.close(2)), false],
     ['an unclear request', (r) => (asks(r.p), r.p.out(`Vast create response unclear; looking for instance labelled ${r.label}\n`), r.p.close(2)), false]
   ])('a run without a machine number: %s', async (_name, play, certain) => {
@@ -164,6 +177,16 @@ describe('the record of a rental', () => {
       expect(last(f).error).toContain(CONSOLE)
       expect(await open(f)).toMatchObject([{ id: r.id, state: 'unknown', canDismiss: true }])
     }
+  })
+
+  it('a number without a request before it is not taken, and text in front of a mark still reaches the log', async () => {
+    const f = setup()
+    const r = await startRun(f)
+    r.p.err('RULZ_RENT_ID 999\nloading 40%RULZ_RENT_ASKED\nx RULZ_RENT_ID 555\n')
+    await until(() => records(f)[0].instances.length === 1, 'the number')
+    expect(records(f)[0].instances).toEqual([555])
+    expect(f.svc.log(r.id)).toContain('loading 40%')
+    expect(f.svc.log(r.id)).not.toContain('RULZ_RENT_')
   })
 
   it('the number of the mark is on the disk before the engine says it, and no mark reaches the log', async () => {
@@ -400,6 +423,22 @@ describe('quitting', () => {
     expect(await open(g)).toMatchObject([{ id: r.id, state: 'alive' }])
   })
 
+  it('while only the check after the run is going: the message says that, not that the engine was still stopping', async () => {
+    const f = setup({ over: { disposeWaitMs: 80 } })
+    const r = await startRun(f)
+    await rented(f, r)
+    let go: () => void = () => undefined
+    f.vast.hold = new Promise((res) => (go = res))
+    destroyed(f, r, 0)
+    await until(() => called(f, 'rental-check').length === 1, 'the check')
+    await f.svc.dispose()
+    expect(last(f).error).toMatch(/not confirmed destroyed: the run had ended, and the app closed while it was still asking vast\.ai/i)
+    expect(last(f).error).not.toMatch(/still stopping/)
+    f.vast.hold = null
+    go()
+    await tick(20)
+  })
+
   it('a destroy on the user’s click is let finish', async () => {
     const f = setup()
     const r = await leftRunning(f)
@@ -442,6 +481,13 @@ describe('the check, with every kind of answer', () => {
   ])('%s', async (_name, change, want, text) => {
     const f = setup()
     const r = await leftRunning(f)
+    if (want === 'unknown') {
+      // Old: a machine that was just seen alive became "unknown" with such an answer. It stays alive now (its own test
+      // below), so what each doubt says is looked at with a rental that was never seen alive.
+      f.vast.machines = []
+      f.vast.unknown = [555]
+      f.svc = seenByNobody(f)
+    }
     change(f)
     const view = await f.svc.checkRentals()
     if (want === 'gone') {
@@ -454,6 +500,40 @@ describe('the check, with every kind of answer', () => {
     expect(view.open[0].text).toMatch(text!)
     expect(view.open[0].text).toContain(CONSOLE)
     expect(last(f).rental?.destroyed).toBe(false)
+  })
+
+  it.each<[string, (f: VastFake) => void]>([
+    ['no answer', (f) => (f.vast.raw = { code: 1, stdout: '' })],
+    ['an error', (f) => Object.assign(f.vast, { machines: [], complete: false, error: 'HTTP 500' })],
+    ['a part of the list', (f) => Object.assign(f.vast, { machines: [], complete: false })],
+    ['a key of another account', (f) => Object.assign(f.vast, { machines: [], account: 43 })],
+    ['no key', (f) => (f.keys = {})]
+  ])('a machine seen alive stays alive with %s: the number, the time, Destroy it now, and no dismissing, also over a restart', async (_name, change) => {
+    const f = setup()
+    f.clock = new Date(2026, 11, 21, 20, 15).getTime()
+    const r = await leftRunning(f)
+    f.clock += 3_600_000
+    change(f)
+    const look = async (x: VastFake): Promise<void> => {
+      const [o] = (await x.svc.checkRentals()).open
+      expect(o).toMatchObject({ id: r.id, state: 'alive', machines: [{ id: 555, status: 'running', dph: 0.6 }], canDestroy: true, canDismiss: false })
+      expect(o.text).toMatch(/still listed instance 555.*2026-12-21 20:15.*could not be asked about it just now/)
+      await expect(x.svc.dismissRental(r.id)).rejects.toThrow(/Destroy it first/)
+    }
+    await look(f)
+    expect(last(f).rental?.destroyed).toBe(false)
+    expect(last(f).error).toMatch(/still listed instance 555/)
+    const g = setup({ on: f })
+    g.keys = f.keys
+    const [before] = await open(g)
+    expect(before).toMatchObject({ state: 'alive', canDestroy: true, checkedAt: null })
+    expect(before.text).toMatch(/has not been asked again in this session yet/)
+    await look(g)
+    // the opposite ends it
+    Object.assign(f.vast, { machines: [], account: 42, complete: true, error: null, raw: null })
+    g.keys = { VAST_API_KEY: VAST_KEY }
+    expect((await g.svc.checkRentals()).open).toEqual([])
+    expect(records(f)[0]).toMatchObject({ state: 'gone', seenAlive: null })
   })
 
   it('right after the run the key of the run asks, so a missing account number does not matter', async () => {
@@ -605,7 +685,21 @@ describe('the buttons of the page', () => {
       Object.assign(g.vast, { machines: [], account: 43 })
       return { code: 0, stdout: 'RULZ_DESTROY {"ok": false, "error": "vast.ai has no instance 555 for this API key"}\n' }
     }
-    expect(await g.svc.destroyRental(q.id, 555)).toMatchObject({ ok: false, rentals: { open: [{ state: 'unknown' }] } })
+    expect(await g.svc.destroyRental(q.id, 555)).toMatchObject({ ok: false, rentals: { open: [{ state: 'alive', canDismiss: false }] } })
+  })
+
+  it('a destroy that vast.ai confirmed ends "alive" also when the look after it gets no answer', async () => {
+    const f = setup()
+    const r = await leftRunning(f)
+    f.destroyOut = () => {
+      Object.assign(f.vast, { machines: [], complete: false, error: 'HTTP 500' })
+      return { code: 0, stdout: 'RULZ_DESTROY {"ok": true, "error": null}\n' }
+    }
+    const res = await f.svc.destroyRental(r.id, 555)
+    expect(res.ok).toBe(true)
+    expect(res.message).toMatch(/^Instance 555 is destroyed\./)
+    expect(res.rentals.open).toMatchObject([{ state: 'unknown', canDestroy: false, canDismiss: true }])
+    expect(records(f)[0]).toMatchObject({ state: 'open', seenAlive: null })
   })
 
   it('a destroy that is not confirmed says so, whatever the script claims', async () => {
@@ -641,7 +735,9 @@ describe('the buttons of the page', () => {
     const f = setup()
     const r = await leftRunning(f)
     await expect(f.svc.dismissRental(r.id)).rejects.toThrow(/still lists/)
+    // nobody saw it alive, as far as the next start knows
     Object.assign(f.vast, { machines: [], unknown: [555] })
+    seenByNobody(f)
     const g = setup({ on: f })
     await expect(g.svc.dismissRental(r.id)).rejects.toThrow(/Check this rental first/)
     await g.svc.checkRentals()
@@ -683,6 +779,108 @@ describe('the buttons of the page', () => {
     expect(job).toMatchObject({ status: 'cancelled', rental: { destroyed: null } })
     expect(job.error).toMatch(/^Rental closed by you:/)
     expect(last(f)).toEqual(job)
+  })
+})
+
+describe('machines of closed and missing records', () => {
+  it('at app start, with nothing open: a machine of a closed record opens it again, and strangers are named', async () => {
+    const f = setup()
+    const r = await startRun(f)
+    await rented(f, r)
+    destroyed(f, r, 0)
+    await ended(f)
+    f.vast.machines.push({ id: 556, label: r.label }, { id: 900, label: 'mqo-rmm-elsewhere-11223344' })
+    const g = setup({ on: f })
+    await g.svc.checkOpenRentals()
+    const view = await g.svc.rentals()
+    expect(view.open).toMatchObject([{ id: r.id, state: 'alive', machines: [{ id: 556 }] }])
+    expect(view.strangers).toMatchObject([{ id: 900 }])
+    expect(records(f)).toMatchObject([{ state: 'open', instances: [555, 556] }])
+  })
+
+  it('a damaged record alone is reason enough to look, and strangers are named', async () => {
+    const f = setup()
+    mkdirSync(f.rentalsDir, { recursive: true })
+    writeFileSync(win32.join(f.rentalsDir, 'q-broken.json'), '{')
+    f.vast.machines.push({ id: 900, label: 'mqo-rmm-q-broken-11223344' })
+    await f.svc.checkOpenRentals()
+    expect(called(f, 'rental-check')).toHaveLength(1)
+    expect((await f.svc.rentals()).strangers).toMatchObject([{ id: 900 }])
+  })
+
+  it('with nothing open, a look that gets no answer is no alarm', async () => {
+    const f = setup()
+    const r = await startRun(f)
+    await rented(f, r)
+    destroyed(f, r, 0)
+    await ended(f)
+    f.vast.raw = { code: 1, stdout: '' }
+    const g = setup({ on: f, over: { rentalRetryMs: [1, 1] } })
+    await g.svc.checkOpenRentals()
+    expect(called(g, 'rental-check')).toHaveLength(1)
+    expect((await g.svc.rentals()).problems).toEqual([])
+    // asked for by the user it is said
+    expect((await g.svc.checkRentals()).problems.join(' ')).toMatch(/could not be checked fully/)
+  })
+
+  it('a record that is opened again and cannot be saved is a problem on the page, and is saved at the next check', async () => {
+    let fail = false
+    const f = setup({
+      over: {
+        writeRental: async (path, text) => {
+          if (fail) throw new Error('EACCES')
+          const { writeFlushed } = await import('../src/main/quant/rentals')
+          await writeFlushed(path, text)
+        }
+      }
+    })
+    const r = await startRun(f)
+    await rented(f, r)
+    destroyed(f, r, 0)
+    await ended(f)
+    f.vast.machines.push({ id: 556, label: r.label })
+    fail = true
+    const view = await f.svc.checkRentals() // the check itself works without the ledger
+    expect(view.open).toMatchObject([{ id: r.id, state: 'alive', machines: [{ id: 556 }] }])
+    expect(view.problems).toHaveLength(1)
+    expect(view.problems[0]).toMatch(/machine of a rental that was closed is there again .*could not be opened again \(EACCES\)/)
+    expect(view.problems[0]).toContain(r.label)
+    expect(records(f)[0].state).toBe('gone')
+    fail = false
+    expect((await f.svc.checkRentals()).problems).toEqual([])
+    expect(records(f)[0]).toMatchObject({ state: 'open', instances: [555, 556] })
+  })
+
+  it('the request of a check is written to the temp folder, not to the ledger, and is gone afterwards', async () => {
+    const f = setup()
+    await leftRunning(f)
+    const file = called(f, 'rental-check')[0].args[1]
+    const temp = win32.join(f.tree.dir, 'temp')
+    expect(file.startsWith(temp)).toBe(true)
+    expect(readdirSync(temp)).toEqual([])
+    expect(readdirSync(f.rentalsDir)).toHaveLength(1)
+  })
+
+  it('after a dismissal: a look at once and later ones; a machine that turns up opens the rental again; Windows may sleep', async () => {
+    const f = setup({ over: { dismissedRetryMs: [1000, 300] } })
+    const r = await startRun(f)
+    asks(r.p)
+    r.p.close(1)
+    await ended(f)
+    await until(() => f.awake.length === 2, 'sleep')
+    const n = called(f, 'rental-check').length
+    await f.svc.dismissRental(r.id)
+    await until(() => called(f, 'rental-check').length === n + 1, 'the look at once')
+    // its answer must be in before the machine turns up, or this look finds it already
+    while ((await f.svc.rentals()).checking) await tick(5)
+    expect(await open(f)).toEqual([])
+    f.vast.machines.push({ id: 812, label: r.label })
+    await until(() => called(f, 'rental-check').length === n + 2, 'the second look')
+    await until(() => records(f)[0].state === 'open', 'open again')
+    expect(await open(f)).toMatchObject([{ state: 'alive', machines: [{ id: 812 }] }])
+    await tick(700)
+    expect(called(f, 'rental-check')).toHaveLength(n + 2) // it is open: the page has it now
+    expect(f.awake).toEqual([true, false])
   })
 })
 

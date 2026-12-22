@@ -16,12 +16,12 @@
 // started rental has a record in <userData>\quant\rentals (rentals.ts), written before the engine starts and open until
 // vast.ai itself shows that the machine is gone; open records are checked after every rental run, at app start and when
 // Windows wakes up, and shown on the page (rentals()).
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { chmod, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { totalmem } from 'node:os'
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir, totalmem } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
 import type { GridTemplateInfo } from '@shared/grid'
 import type { LpipsInstallResult } from '@shared/scores'
@@ -82,7 +82,7 @@ import { namePartProblem } from '../win/paths'
 import { rmdirWithRetry, unlinkWithRetry, writeFileAtomic } from '../win/retry'
 import { freeMemoryBytes, freeSpaceBytes } from '../win/system'
 import { walkFiles } from '../win/walk'
-import { readMachines } from './ignoredMachines'
+import { ignoredFilePath, readMachines } from './ignoredMachines'
 import {
   addSshKeyToVast,
   vastAccountId,
@@ -101,6 +101,7 @@ import {
   type HttpFn
 } from './vast'
 import {
+  keepAlive,
   newRentalLabel,
   parseDestroy,
   parseRentals,
@@ -239,6 +240,8 @@ export interface QuantServiceDeps {
   writeRental?: (path: string, text: string) => Promise<void>
   /** Keeps Windows from going to sleep by itself while a rental runs and is checked afterwards (powerSaveBlocker). */
   keepAwake?: (on: boolean) => void
+  /** Where the short-lived request files of the rental check go (default: the temp folder of this PC). */
+  tempDir?: string
   /** Folder with Windows' own ssh.exe and scp.exe (default: opensshDir()). */
   opensshDir?: string
   /** Checks that engine/win/rental_check.py is there before a rental starts (default: a stat). */
@@ -336,6 +339,8 @@ export interface QuantServiceDeps {
   createWaitMs?: number
   /** Q5: the growing pauses (ms) between looks at a rental that is not known to be gone yet. Default RENTAL_RETRY_MS. */
   rentalRetryMs?: number[]
+  /** Q5: the pauses (ms) between the looks after a rental was dismissed. Default DISMISSED_RETRY_MS. */
+  dismissedRetryMs?: number[]
   /** Q5: a measurement stored in history.json (for rentals of earlier sessions); null when not there. */
   historyJob?: (id: string) => Promise<QuantMeasureJob | null>
 }
@@ -407,12 +412,15 @@ const VAST_STAGES = ['install', 'rent', 'upload', 'prepare', 'calibrate', 'measu
 /** rental_check.py ends by itself within about two minutes; a destroy within about ten. */
 const RENTAL_CHECK_MS = 4 * 60_000
 const RENTAL_DESTROY_MS = 13 * 60_000
-/** mqo_run.py's marks around the engine's one request that rents. Only on stderr: stdout carries text of the machine. */
-const RENT_MARK = /^RULZ_RENT_(ASKED|REFUSED|ID (\d{1,15}))$/
+/** mqo_run.py's marks around the engine's one request that rents. Only on stderr: stdout carries text of the machine.
+ *  A mark can follow a piece of a line that was not finished. */
+const RENT_MARK = /^(.*?)RULZ_RENT_(ASKED|REFUSED|ID (\d{1,15}))\s*$/
 /** Exit codes of the engine's command line and its launcher: the program ended by itself and all it printed was passed on. */
 const OWN_EXITS: ReadonlySet<number | null> = new Set([0, 2, 130, EXIT_ENGINE_CHANGED])
 /** Pauses between looks at an open rental after its run, at app start and after waking up: about eight minutes in all. */
 const RENTAL_RETRY_MS = [15_000, 30_000, 60_000, 120_000, 240_000]
+/** After "I checked the vast.ai console": one look at once, then after about 5 and 30 minutes. */
+const DISMISSED_RETRY_MS = [5 * 60_000, 25 * 60_000]
 /** Windows' exit code of a console program ended by Ctrl+C (0xC000013A, also signed): a stop in Python's first instants. */
 const CTRL_C_EXITS: ReadonlySet<number> = new Set([3221225786, -1073741510])
 /** winhost says that it had to leave a part of the output out: a line this service reads for may be missing. */
@@ -1499,7 +1507,8 @@ export class QuantService extends EventEmitter {
   // ---- vast.ai (Q5) ----
   //
   // Issue codes of a vast check (quant:checkMeasure with target "vast"):
-  //   block  invalid-request, busy, model-source-missing (neither remoteSource nor local source given), source, workflow,
+  //   block  invalid-request, busy, machine-list-unreadable (the shared list of ignored machines),
+  //          model-source-missing (neither remoteSource nor local source given), source, workflow,
   //          file-name, name-clash, file-missing (as for a local run; extra files with a remote source are not looked
   //          for), keys-unreadable (the key store cannot be read),
   //          vast-key-missing, ssh-key-missing (the app SSH key is not made), ssh-missing (Windows' own ssh or scp is
@@ -1681,6 +1690,9 @@ export class QuantService extends EventEmitter {
     const usesBucket = sources.some((x) => x.startsWith('hf-bucket:'))
     const usesHf = sources.some((x) => x.startsWith('hf:') || x.startsWith('hf-bucket:'))
     const usesCivitai = sources.some((x) => x.startsWith('civitai:'))
+
+    const lists = this.listProblem(this.machineLists())
+    if (lists) add('block', 'machine-list-unreadable', lists)
 
     // keys (set or not; the values are not read here)
     let keys: QuantKeysStatus | null = null
@@ -1887,6 +1899,13 @@ export class QuantService extends EventEmitter {
     return { check: { issues, extraFiles: wf.extraFiles, workflowWarnings: wf.workflowWarnings, runs, uploadBytes }, prep }
   }
 
+  /** Why nothing may be rented or priced now: without the list of ignored machines one of them could be picked. */
+  private listProblem(lists: MachineLists): string | null {
+    if (!lists.error) return null
+    const why = lists.error.replace(/^The vast\.ai machine list could not be read:\s*/, '').replace(/\.$/, '')
+    return `The list of ignored machines could not be read, so nothing was rented (an ignored machine could be picked). Repair or remove the file ${ignoredFilePath()} and try again. (${why})`
+  }
+
   /** Ignored and favorite vast.ai machine ids from one fresh read (the lists are shared with the other RulZ apps). */
   private machineLists(): MachineLists {
     if (this.d.machineLists) return this.d.machineLists()
@@ -1942,6 +1961,8 @@ export class QuantService extends EventEmitter {
     const mask = makeMasker(Object.values(keys))
     await this.ensureEngine()
     const lists = this.machineLists()
+    const unlisted = this.listProblem(lists)
+    if (unlisted) throw new Error(unlisted)
     const runDir = await this.makeRunDirWin(s, `dry-${this.newJobId()}`.slice(0, 64))
     let r: EngineOutcome
     try {
@@ -1953,17 +1974,15 @@ export class QuantService extends EventEmitter {
     } finally {
       await this.dropOwnFolder(s, runDir)
     }
-    // The machine-list read error is not lost when the price check finds nothing: it goes into the message too.
-    const listNote = lists.error ? ` ${lists.error.replace(/\.$/, '')}. This check ignored your favorite and ignored machines.` : ''
     for (const line of r.stdout.split(/\r?\n/)) {
       const offer = line.startsWith('Offer ') ? parseVastOffer(line) : null
-      if (offer) return lists.error ? { ...offer, machineListError: lists.error } : offer
+      if (offer) return offer
     }
     const said = r.lines.join('\n')
-    if (/No matching Vast offer/.test(said)) throw new Error('No vast.ai offer matches these settings now (GPU, price, memory, disk, countries). Change them or try again later.' + listNote)
+    if (/No matching Vast offer/.test(said)) throw new Error('No vast.ai offer matches these settings now (GPU, price, memory, disk, countries). Change them or try again later.')
     const allIgnored = /Every matching Vast offer \((\d+)\) is on a machine on your ignored list/.exec(said)
     if (allIgnored) throw new Error(`Every vast.ai offer that matches these settings (${allIgnored[1]}) is on a machine on your ignored list. Un-ignore a machine in Settings, Ignored vast.ai machines, or change the settings.`)
-    throw new Error(mask(`No offer was found: ${engineQuickFailure(r.code, r.lines)}`) + listNote)
+    throw new Error(mask(`No offer was found: ${engineQuickFailure(r.code, r.lines)}`))
   }
 
   /** job.json of a price check (no label) or a rental (its label). */
@@ -2026,8 +2045,8 @@ export class QuantService extends EventEmitter {
   private currentRental: string | null = null
   /** Why the last check got no (whole) answer. */
   private checkError: string | null = null
-  /** Set when a record could not be saved in this session. */
-  private recordTrouble: string | null = null
+  /** Records whose last change could not be saved (by id), as sentences for the page; tried again at the next check. */
+  private readonly unsaved = new Map<string, string>()
   private checkedAt: number | null = null
   private checking = 0
   private checkChain: Promise<unknown> = Promise.resolve()
@@ -2062,13 +2081,18 @@ export class QuantService extends EventEmitter {
     this.emit('rentals', this.rentalsNow())
   }
 
-  /** Changes a record; the change counts in this session also when the disk refuses it, and the page then says so. */
-  private async saveRental(id: string, patch: Parameters<RentalLedger['update']>[1]): Promise<boolean> {
+  /** Changes a record; the change counts in this session also when the disk refuses it, and the page then says so.
+   *  `trouble`: what to say instead of the usual sentence. */
+  private async saveRental(id: string, patch: Parameters<RentalLedger['update']>[1], trouble?: string): Promise<boolean> {
     try {
       await this.ledger?.update(id, patch)
+      this.unsaved.delete(id)
       return true
     } catch (e) {
-      this.recordTrouble = `A change to the record of a rented machine could not be saved (${(e as Error).message}). If the app closes now, it may ask about that machine again.`
+      const why = (e as Error).message
+      if (trouble || !this.unsaved.has(id)) {
+        this.unsaved.set(id, `${trouble ?? 'A change to the record of a rented machine could not be saved'} (${why}). It is tried again at the next check. If the app closes before that, look at the vast.ai console: ${VAST_CONSOLE}`)
+      }
       return false
     } finally {
       this.rentalsChanged()
@@ -2102,7 +2126,8 @@ export class QuantService extends EventEmitter {
         account,
         instances: [],
         state: 'open',
-        closedAt: null
+        closedAt: null,
+        seenAlive: null
       })
     } catch (e) {
       throw new Error(`The record of this rental could not be written (${(e as Error).message}), so nothing was rented: without it a machine could be left running unseen.`)
@@ -2131,7 +2156,7 @@ export class QuantService extends EventEmitter {
     const entries = this.ledger?.all() ?? []
     const labels = new Set(entries.map((e) => e.label))
     const problems = this.ledger?.problems().map((p) => `${p} Check the vast.ai console: ${VAST_CONSOLE}`) ?? []
-    for (const p of [this.recordTrouble, this.checkError]) if (p) problems.push(p)
+    problems.push(...this.unsaved.values(), ...(this.checkError ? [this.checkError] : []))
     return {
       open: entries
         .filter((e) => e.state === 'open')
@@ -2147,11 +2172,13 @@ export class QuantService extends EventEmitter {
   private openRental(e: RentalEntry): QuantOpenRental {
     const running = this.rentalRunning(e.id)
     const found = running ? undefined : this.verdicts.get(e.id)
-    const seen = found && found.v.state !== 'gone' ? { v: found.v, at: found.at } : null
+    let seen: { v: Exclude<RentalVerdict, { state: 'gone' }>; at: number | null } | null = found && found.v.state !== 'gone' ? { v: found.v, at: found.at } : null
+    // Not asked in this session yet, but it was seen alive in an earlier one.
+    if (!seen && !running && e.seenAlive) seen = { v: { state: 'alive', machines: e.seenAlive.machines, lastSeen: e.seenAlive.at }, at: null }
     const state = running ? 'running' : (seen?.v.state ?? 'unchecked')
     const dph = e.offer?.dph ?? null
     let text = `It has not been checked in this session whether this machine is gone (${e.label}). Check it now, or look at the vast.ai console: ${VAST_CONSOLE}`
-    if (seen) text = rentalText(seen.v, e.label)
+    if (seen) text = rentalText(seen.v, e.label, seen.at !== null)
     if (running) {
       text = this.active?.cancelled
         ? 'The run is being stopped. Its machine is destroyed before the run ends.'
@@ -2192,11 +2219,11 @@ export class QuantService extends EventEmitter {
   /** Runs rental_check.py --request. Throws a plain sentence (never its output) when it gave no readable answer. */
   private async askRentals(key: string, entries: Array<Pick<RentalEntry, 'id' | 'label' | 'instances'>>, whileClosing: boolean): Promise<RentalAnswer> {
     await this.ensureEngine()
-    const dir = this.d.rentalsDir as string
-    // Labels and numbers only. The name is not one of a record, so the ledger never reads it.
-    const file = win32.join(dir, `.check-${randomBytes(6).toString('hex')}.json`)
-    await writeFileAtomic(file, `${JSON.stringify({ entries: entries.map(({ id, label, instances }) => ({ id, label, instances })), namespace: RENTAL_NAMESPACE })}\n`)
+    // Labels and numbers only. In a temp folder of its own: a check must also work when the ledger cannot be written.
+    const dir = await mkdtemp(win32.join(this.d.tempDir ?? tmpdir(), 'rulz-rental-check-'))
+    const file = win32.join(dir, 'request.json')
     try {
+      await writeFile(file, `${JSON.stringify({ entries: entries.map(({ id, label, instances }) => ({ id, label, instances })), namespace: RENTAL_NAMESPACE })}\n`, 'utf8')
       const r = await this.online(this.d.settings(), {
         command: 'rental-check',
         script: RENTAL_CHECK,
@@ -2210,7 +2237,7 @@ export class QuantService extends EventEmitter {
       if (!answer) throw new Error(r.timedOut || r.code === null ? 'the check did not end in time' : `the check stopped with exit code ${r.code} or gave no readable answer`)
       return answer
     } finally {
-      await unlinkWithRetry(file).catch(() => undefined)
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined)
     }
   }
 
@@ -2218,19 +2245,21 @@ export class QuantService extends EventEmitter {
    * Asks vast.ai about every open rental that is not running, and looks for machines of closed and unknown ones. Checks run
    * one after another. `key`: the key a run rented with (the stored one may have changed since); `own`: that run, which
    * is asked about with its own key; `also`: a dismissed rental to look up again; `closing`: goes on
-   * while the app closes (the look right after a run, which dispose() waits for).
+   * while the app closes (the look right after a run, which dispose() waits for); `quiet`: a look nobody waits for while
+   * nothing is open, so one without an answer is no problem to show.
    */
-  private checkRentalsNow(o: { key?: string; own?: string; also?: string; closing?: boolean } = {}): Promise<void> {
+  private checkRentalsNow(o: { key?: string; own?: string; also?: string; closing?: boolean; quiet?: boolean } = {}): Promise<void> {
     const p = this.checkChain.then(() => this.checkOnce(o))
     this.checkChain = p.catch(() => undefined)
     return p
   }
 
-  private async checkOnce(o: { key?: string; own?: string; also?: string; closing?: boolean }): Promise<void> {
+  private async checkOnce(o: { key?: string; own?: string; also?: string; closing?: boolean; quiet?: boolean }): Promise<void> {
     const ledger = await this.records()
     this.checking++
     this.rentalsChanged()
     try {
+      for (const id of await ledger.saveAgain()) this.unsaved.delete(id)
       const wanted = (e: RentalEntry): boolean => !this.rentalRunning(e.id) && (e.state === 'open' || (e.state === 'dismissed' && e.id === o.also))
       for (const e of ledger.all().filter(wanted)) {
         const id = (await this.remoteRun(e.runDir, e.label))?.instance
@@ -2251,7 +2280,8 @@ export class QuantService extends EventEmitter {
         error = (e as Error).message
       }
       const short = error?.replace(/\s+/g, ' ').replace(/\.$/, '').slice(0, 300)
-      this.checkError = error === null ? null : mask(`Open rentals could not be checked fully (${short}). Check again, or look at the vast.ai console: ${VAST_CONSOLE}`)
+      const unseen = o.quiet && !ledger.problems().length && !ledger.all().some((e) => e.state === 'open')
+      this.checkError = error === null || unseen ? null : mask(`Open rentals could not be checked fully (${short}). Check again, or look at the vast.ai console: ${VAST_CONSOLE}`)
       const at = this.now()
       if (answer) {
         this.checkedAt = at
@@ -2267,13 +2297,19 @@ export class QuantService extends EventEmitter {
         if (own && ledger.get(id)?.account === null && answer?.account) await this.saveRental(id, { account: answer.account })
         const now = ledger.get(id)
         if (!now || now.state !== state) continue // closed while the question was out
-        const v = rentalVerdict(now, answer, own)
-        if (v.state === 'alive') v.machines = v.machines.map((m) => ({ ...m, status: m.status === null ? null : mask(m.status) }))
+        const raw = rentalVerdict(now, answer, own)
+        if (raw.state === 'alive') raw.machines = raw.machines.map((m) => ({ ...m, status: m.status === null ? null : mask(m.status) }))
+        const v = keepAlive(now, raw, answer, own)
         // The key of one run may be of another account than the other rentals: what it cannot tell about them is no news.
-        if (o.own && !own && v.state === 'unknown') continue
+        if (o.own && !own && raw.state === 'unknown') continue
         if (state === 'dismissed' && v.state === 'unknown') continue // the owner's word stands until vast.ai says more
         this.verdicts.set(id, { v, at })
-        await this.saveRental(id, v.state === 'gone' ? { state: 'gone', closedAt: at } : { state: 'open', closedAt: null, addInstances: listed })
+        if (v.state === 'gone') await this.saveRental(id, { state: 'gone', closedAt: at, seenAlive: null })
+        else {
+          const seenAlive = v.state === 'alive' ? { at: v.lastSeen ?? at, machines: v.machines } : null
+          const back = state !== 'open' ? `A machine of a rental that was closed is there again (${now.label}), and its record could not be opened again` : undefined
+          await this.saveRental(id, { state: 'open', closedAt: null, addInstances: listed, seenAlive }, back)
+        }
         if (!own) await this.noteOnJob(id, v)
       }
     } finally {
@@ -2338,9 +2374,10 @@ export class QuantService extends EventEmitter {
   }
 
   /**
-   * App start and after Windows woke up: checks the rentals that are still open. Asks nothing when none is. When vast.ai
-   * does not answer fully (the network is often not back yet) it is tried again with growing pauses; what is still not
-   * known then stays open and on the page.
+   * App start and after Windows woke up: checks the rentals that are still open. When vast.ai does not answer fully (the
+   * network is often not back yet) it is tried again with growing pauses; what is still not known then stays open and on
+   * the page. With no open one it looks once, for machines of closed records and ones without a record, but only for
+   * somebody who has rented with this app before and has a key. Everybody else is asked nothing, and no call is made.
    */
   checkOpenRentals(): Promise<void> {
     this.openCheck ??= this.checkOpenOnce().finally(() => {
@@ -2358,11 +2395,25 @@ export class QuantService extends EventEmitter {
       return
     }
     if (ledger.problems().length) this.rentalsChanged()
+    const waiting = (): boolean => ledger.all().some((e) => e.state === 'open' && !this.rentalRunning(e.id))
+    if (!waiting()) {
+      if ((ledger.all().length || ledger.problems().length) && this.hasVastKey()) await this.checkRentalsNow({ quiet: true })
+      return
+    }
     for (const pause of [0, ...(this.d.rentalRetryMs ?? RENTAL_RETRY_MS)]) {
       if (pause) await this.pause(pause)
-      if (this.disposed || !ledger.all().some((e) => e.state === 'open' && !this.rentalRunning(e.id))) return
+      if (this.disposed || !waiting()) return
       await this.checkRentalsNow()
       if (this.checkError === null || !this.hasVastKey()) return
+    }
+  }
+
+  /** The owner closed a rental: looks at once and twice more in this session whether a machine of it turns up after all. */
+  private async lookAfterDismissal(id: string): Promise<void> {
+    for (const pause of [0, ...(this.d.dismissedRetryMs ?? DISMISSED_RETRY_MS)]) {
+      if (pause) await this.pause(pause)
+      if (this.disposed || this.ledger?.get(id)?.state !== 'dismissed' || !this.hasVastKey()) return
+      await this.checkRentalsNow({ also: id, quiet: true }).catch(() => undefined)
     }
   }
 
@@ -2433,7 +2484,7 @@ export class QuantService extends EventEmitter {
         command: 'rental-destroy',
         script: RENTAL_CHECK,
         args: ['--destroy', String(instanceId), '--label', entry.label],
-        cwd: this.d.rentalsDir as string,
+        cwd: this.d.tempDir ?? tmpdir(),
         keys: { VAST_API_KEY: key },
         timeoutMs: RENTAL_DESTROY_MS,
         finishFirst: true
@@ -2441,6 +2492,13 @@ export class QuantService extends EventEmitter {
       const said = r.code === 0 ? parseDestroy(r.stdout) : null
       if (!said) error = 'the destroy request did not end in time or gave no readable answer'
       else if (!said.ok) error = said.error ?? 'vast.ai did not confirm it'
+      else {
+        // vast.ai itself confirmed it for this very machine and label: an answer that ends "alive" for it.
+        const left = ledger.get(entry.id)?.seenAlive ?? null
+        const machines = left?.machines.filter((m) => m.id !== instanceId) ?? []
+        this.verdicts.delete(entry.id)
+        await this.saveRental(entry.id, { seenAlive: left && machines.length ? { at: left.at, machines } : null })
+      }
     } catch (e) {
       error = (e as Error).message
     } finally {
@@ -2449,7 +2507,7 @@ export class QuantService extends EventEmitter {
       this.rentalsChanged()
     }
     // Whatever was answered: only a fresh look at the account says what is still there. While the app closes there is no
-    // time for one: the script's own confirmation stands, and the record stays open for the next start.
+    // time for one: vast.ai's confirmation to the script stands, and the record stays open for the next start.
     const looked = !this.disposed
     if (looked) await this.checkRentalsNow()
     const gone = ledger.get(entry.id)?.state === 'gone'
@@ -2467,13 +2525,17 @@ export class QuantService extends EventEmitter {
   async dismissRental(rentalId: string): Promise<QuantRentals> {
     const { entry } = await this.settledRental(rentalId)
     const seen = this.verdicts.get(entry.id)?.v
-    if (seen?.state === 'alive') throw new Error('vast.ai still lists the machine of this rental. Destroy it first.')
+    if (seen?.state === 'alive' || entry.seenAlive) {
+      const now = seen?.state === 'alive' && seen.lastSeen === undefined
+      throw new Error(`vast.ai ${now ? 'still lists the machine of this rental' : 'still listed the machine of this rental when it last answered'}. Destroy it first.`)
+    }
     if (seen?.state !== 'unknown') throw new Error('Check this rental first.')
     const at = this.now()
     await this.saveRental(entry.id, { state: 'dismissed', closedAt: at })
     const d = new Date(at)
     const day = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
     await this.settleJob(entry.id, (job) => ({ destroyed: null, error: withDestroyNote(job.error, `${OWNER_CHECKED} you checked the vast.ai console yourself on ${day}.`) }))
+    void this.lookAfterDismissal(entry.id)
     return this.rentalsNow()
   }
 
@@ -2521,13 +2583,15 @@ export class QuantService extends EventEmitter {
         comfyRoot = comfyDirOf(s)
         if (!(await isComfyFolder(comfyRoot))) throw new Error(`The ComfyUI folder was not found at ${comfyRoot}. Set it on the Server page.`)
       }
+      const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
+      const unlisted = this.listProblem(lists)
+      if (unlisted) throw new Error(unlisted)
       if (vast) await this.assertRentalsWork()
       // Known before the run, so a later check can tell whether it asks the same account.
       const account = keys ? await vastAccountId(keys.VAST_API_KEY as string, this.d.http ?? defaultHttp) : null
       const label = vast ? newRentalLabel(id) : null
       const runDir = await this.makeRunDirWin(s, id)
       madeRunDir = runDir
-      const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
       const jobJson = vast
         ? this.vastJobJson(req, prep, s, runDir, lists, label)
         : buildJobJson(
@@ -2562,7 +2626,6 @@ export class QuantService extends EventEmitter {
         ...(vast ? { rental: emptyRental() } : {})
       }
       a = this.newActive(job, s, prep.modelsAbs, '', null)
-      if (lists.error) this.addLog(a, `${lists.error}. This run ignores the ignored and favorite machine lists.`)
       a.measure = { req: job.request, systemdRun: false, installDir: '', vast: null, device }
       if (!vast) a.win = { proc: null, cancelled: false, abort: new AbortController() }
       if (keys) {
@@ -3350,7 +3413,10 @@ export class QuantService extends EventEmitter {
       job.status = 'error'
       job.finishedAt = this.now()
       if (job.rental) job.rental.destroyed = false
-      job.error = `${NOT_DESTROYED} the app closed while the engine was still stopping the rental. The engine and its backup go on without the app, and the app checks again when it starts. Check the vast.ai console now: ${VAST_CONSOLE}`
+      const why = this.rentalRunning(job.id)
+        ? 'the app closed while the engine was still stopping the rental. The engine and its backup go on without the app, and the app checks again when it starts.'
+        : 'the run had ended, and the app closed while it was still asking vast.ai whether the rented machine is gone. It checks again when it starts.'
+      job.error = `${NOT_DESTROYED} ${why} Check the vast.ai console now: ${VAST_CONSOLE}`
       this.addLog(a, job.error)
       this.flushLog(a)
       this.emitJob(a)
@@ -3875,14 +3941,17 @@ export class QuantService extends EventEmitter {
     v.host = host
     let numbered = false
     const handle = (raw: string, stream: 'out' | 'err'): void => {
-      const mark = stream === 'err' ? RENT_MARK.exec(raw.trim()) : null
+      const mark = stream === 'err' ? RENT_MARK.exec(raw) : null
       if (mark) {
-        // For this service only: never logged. The number is kept at once, before the engine's own line about it.
-        if (mark[1] === 'ASKED') v.asked = true
-        else if (mark[1] === 'REFUSED') refused = true
+        if (mark[1].trim()) handle(mark[1], stream)
+        // For this service only: never logged. The number is kept at once, before the engine's own line about it. An
+        // answer counts only after the request.
+        if (mark[2] === 'ASKED') v.asked = true
+        else if (!v.asked) return
+        else if (mark[2] === 'REFUSED') refused = true
         else {
           numbered = true
-          this.noteRental(a, v, { addInstances: [Number(mark[2])] })
+          this.noteRental(a, v, { addInstances: [Number(mark[3])] })
         }
         return
       }

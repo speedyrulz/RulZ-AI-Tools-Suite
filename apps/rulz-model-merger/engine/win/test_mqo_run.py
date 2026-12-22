@@ -524,6 +524,18 @@ class RentalStopTest(unittest.TestCase):
                 r = run_code(self.MARKS.replace("{case!r}", repr(case)), tmp)
                 self.assertEqual((r.returncode, r.stdout.strip(), r.stderr.splitlines()), (0, out, marks))
 
+    def test_a_mark_after_an_unfinished_line_has_a_line_of_its_own(self):
+        create = '            print("called", file=__import__("sys").stderr, flush=True)\n'
+        run = "            vast.run_vast()\n"
+        half = '            __import__("sys").stderr.write("loading 40%")\n'
+        self.assertEqual((self.MARKS.count(create), self.MARKS.count(run)), (1, 1))
+        for case, answer in (("id", "RULZ_RENT_ID 5001"), ("refused", "RULZ_RENT_REFUSED")):
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp:
+                code = self.MARKS.replace(create, half).replace(run, half + run).replace("{case!r}", repr(case))
+                r = run_code(code, tmp)
+                self.assertEqual((r.returncode, r.stderr.splitlines()),
+                                 (0, ["loading 40%", "RULZ_RENT_ASKED", "loading 40%", answer]))
+
     def test_the_refusal_is_the_engines_own(self):
         """The text stands for "nothing was rented": only _create_instance raises it, before it looks for a machine."""
         import inspect

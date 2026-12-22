@@ -259,9 +259,27 @@ def is_rental(argv: list[str]) -> bool:
     return False
 
 
+_open_line = False   # the last text on stderr did not end its line (a progress bar)
+
+
+def _watch_lines() -> None:
+    """Notes after every write to sys.stderr whether its line is finished, also for who holds that stream already."""
+    write = sys.stderr.write
+
+    def noted(text):
+        global _open_line
+        done = write(text)
+        if text:
+            _open_line = not text.endswith("\n")
+        return done
+
+    with contextlib.suppress(AttributeError, TypeError):
+        sys.stderr.write = noted
+
+
 def _mark(text: str) -> None:
-    """One whole line on stderr in one write."""
-    sys.stderr.write(text + "\n")
+    """One whole line of its own on stderr in one write."""
+    sys.stderr.write(("\n" if _open_line else "") + text + "\n")
     sys.stderr.flush()
 
 
@@ -271,6 +289,7 @@ class RentalStop:
     def __init__(self) -> None:
         self.asked = False
         self.begun = False
+        _watch_lines()
         signal.signal(signal.SIGINT, self._on_ctrl_c)
 
     def _on_ctrl_c(self, signum, frame) -> None:

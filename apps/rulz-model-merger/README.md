@@ -414,8 +414,8 @@ the time limit on the machine fails as well, a machine can keep running and keep
   with **Favorite** or **Ignore this machine** on the checked offer or on a vast.ai run's details; Settings,
   **vast.ai machines**, lists both with **Remove favorite** and **Un-ignore**. The lists mark the machine, not the
   offer, and are shared with every RulZ app that rents on vast.ai (`%APPDATA%\RulZ AI Tools Suite\vast-machines.json`).
-  If the list cannot be read, the run goes ahead without it and the price check and run log say so. When every
-  matching offer is on an ignored machine, nothing is rented.
+  If the file is there but cannot be read, the price check and the start are refused, because an ignored machine could
+  be picked. When every matching offer is on an ignored machine, nothing is rented.
 - **The tick:** "Rent and spend up to $X, plus traffic." The rental starts only with this tick, given for exactly the
   request being started, and it is used up when the run starts: every rental needs a new tick. The spend cap is what
   stops the run (the spend is the time since the machine was created times its hourly price); traffic is billed on
@@ -465,14 +465,16 @@ in the app's data folder; it holds no key), and it rents nothing when the record
 the run's own label (`mqo-rmm-` and the run's number and random letters), the machine numbers as they become known,
 and which vast.ai account rented. After a run, at every app start and when Windows wakes up, the app asks vast.ai about
 every record that is not closed. If vast.ai does not answer fully, it looks again with growing pauses, for about eight
-minutes. While a record is open, the Quantize page shows the card **Rented machines**, on every tab:
+minutes. When all records are closed it looks once, in case a machine turned up late; who never rented is never asked
+about. While a record is open, the Quantize page shows the card **Rented machines**, on every tab:
 
 - **A machine counts as gone** only when every machine number the run is known to have had is gone (vast.ai says it does
   not exist or is being destroyed) **and** a complete list of the account, asked with a key of the account that rented,
   has no machine with the run's label. An error, an odd answer, a partial list, no key, or a key of another account is
   never "gone". A run that asked for a machine and never learned its number stays unknown while the list is empty.
 - **Running:** the run is going now. **Still running after its run ended:** vast.ai still lists a machine of it; the card
-  says so in red with its number and price. **Not known if it is gone:** the app could not tell. **Not checked yet:**
+  says so in red with its number and price. It keeps saying so when vast.ai does not answer a later check, until an
+  answer shows that the machine is gone. **Not known if it is gone:** the app could not tell. **Not checked yet:**
   the record is open and no check was made in this session.
 - **Check again** asks vast.ai now.
 - **Destroy it now** (only for a machine vast.ai still lists, after a confirmation) destroys that machine. The app reads
@@ -480,11 +482,12 @@ minutes. While a record is open, the Quantize page shows the card **Rented machi
   start.
 - **I checked the vast.ai console** (only when the state is "not known", after a check, and after a confirmation)
   closes the record when you looked at the console and nothing of the run is there. It is not offered for a machine
-  that vast.ai still lists.
+  that vast.ai still listed when it last answered. The app looks again right away and after about 5 and 30 minutes, and
+  opens the record again when the machine turns up after all.
 - **Machines of another copy of the app?** Machines whose label starts with `mqo-rmm-` but that this copy has no record
   of are named, without a destroy button, because another copy of the app may own them.
-- **The badge** on **Quantize** in the side bar shows how many rentals have a machine that is still running after its
-  run ended.
+- **The badge** on **Quantize** in the side bar is red with the number of rentals whose machine still runs after its run
+  ended, and yellow for rentals that are not known to be gone or records that cannot be read.
 - The run's own entry in History says **Not confirmed destroyed** with a link to the console and **Check again** until
   the machine is known to be gone.
 

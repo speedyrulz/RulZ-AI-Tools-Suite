@@ -40,6 +40,9 @@ export interface RentalEntry {
   instances: number[]
   state: RentalEntryState
   closedAt: number | null
+  /** The machines vast.ai listed when it last gave a real answer about this rental after its run, and when that was. Kept
+   *  until an answer shows the opposite, also over a restart; null = it was not seen alive. */
+  seenAlive: { at: number; machines: QuantRentalInstance[] } | null
 }
 
 const ID_RULE = /^[A-Za-z0-9-]{1,64}$/
@@ -82,8 +85,17 @@ export function parseEntry(text: string, id: string): RentalEntry {
     account: accountId(o.account),
     instances: [...new Set(o.instances)],
     state: o.state,
-    closedAt: finite(o.closedAt) ? o.closedAt : null
+    closedAt: finite(o.closedAt) ? o.closedAt : null,
+    seenAlive: parseSeen(o.seenAlive)
   }
+}
+
+/** Missing (a record of before this field) or odd: not seen alive; the label and the numbers still find the machine. */
+function parseSeen(v: unknown): RentalEntry['seenAlive'] {
+  const o = v as { at?: unknown; machines?: unknown } | null | undefined
+  if (!o || typeof o !== 'object' || !finite(o.at) || !Array.isArray(o.machines)) return null
+  const machines = o.machines.map(instanceOf).filter((m): m is QuantRentalInstance => m !== null)
+  return machines.length ? { at: o.at, machines } : null
 }
 
 /** Writes a file so that it is on the disk when this resolves: a temp file, flushed, then renamed over the old one. */
@@ -111,6 +123,8 @@ export class RentalLedger {
   private loading: Promise<void> | null = null
   private writes: Promise<unknown> = Promise.resolve()
   private bad: string[] = []
+  /** Records whose last change is not on the disk. */
+  private readonly unsaved = new Set<string>()
 
   constructor(
     readonly dir: string,
@@ -173,20 +187,34 @@ export class RentalLedger {
   /** Adds the record of a run that is about to start. Resolves only once it is on the disk; throws otherwise. */
   async create(entry: RentalEntry): Promise<void> {
     if (!ID_RULE.test(entry.id) || !LABEL_RULE.test(entry.label)) throw new Error('Invalid job id.')
-    if (this.items.has(entry.id)) throw new Error('There is a rental record of that run already.')
+    // Also one that could not be read: it may be all that is known about a machine that still runs.
+    const there = await stat(win32.join(this.dir, `${entry.id}.json`)).then(() => true, (e: NodeJS.ErrnoException) => e.code !== 'ENOENT')
+    if (there || this.items.has(entry.id)) throw new Error('There is a rental record of that run already.')
     await this.save(entry)
     this.items.set(entry.id, { ...entry, instances: [...entry.instances] })
   }
 
   /** Changes a record. The change counts at once; rejects when it could not be written (memory keeps it). */
-  async update(id: string, patch: Partial<Pick<RentalEntry, 'offer' | 'account' | 'state' | 'closedAt'>> & { addInstances?: number[] }): Promise<void> {
+  async update(id: string, patch: Partial<Pick<RentalEntry, 'offer' | 'account' | 'state' | 'closedAt' | 'seenAlive'>> & { addInstances?: number[] }): Promise<void> {
     const e = this.items.get(id)
     if (!e) return
     const { addInstances = [], ...rest } = patch
     const next: RentalEntry = { ...e, ...rest, instances: [...new Set([...e.instances, ...addInstances.filter(isId)])] }
-    if (JSON.stringify(next) === JSON.stringify(e)) return
+    if (JSON.stringify(next) === JSON.stringify(e) && !this.unsaved.has(id)) return
     this.items.set(id, next)
+    this.unsaved.add(id)
     await this.save(next)
+    // Only when nothing changed it meanwhile: a later change has its own save.
+    if (this.items.get(id) === next) this.unsaved.delete(id)
+  }
+
+  /** Tries again to save every record whose last change is not on the disk; resolves with the ids that are saved now. */
+  async saveAgain(): Promise<string[]> {
+    const done: string[] = []
+    for (const id of [...this.unsaved]) {
+      if (await this.update(id, {}).then(() => true, () => false)) done.push(id)
+    }
+    return done
   }
 
   async whenIdle(): Promise<void> {
@@ -283,7 +311,8 @@ export type RentalDoubt =
   /** A machine this run had could not be looked up. */
   | 'id-unknown'
 
-export type RentalVerdict = { state: 'gone' } | { state: 'alive'; machines: QuantRentalInstance[] } | { state: 'unknown'; why: RentalDoubt }
+/** `lastSeen`: vast.ai gave no newer answer about these machines than the one of that moment. */
+export type RentalVerdict = { state: 'gone' } | { state: 'alive'; machines: QuantRentalInstance[]; lastSeen?: number } | { state: 'unknown'; why: RentalDoubt }
 
 /**
  * Whether the machine of a run is gone. `sameKey`: the question was asked with the very key that rented (right after the
@@ -309,14 +338,38 @@ export function rentalVerdict(entry: Pick<RentalEntry, 'id' | 'account' | 'insta
   return { state: 'gone' }
 }
 
+/**
+ * A machine that was seen alive stays alive until an answer shows the opposite: a whole list of the account that rented it,
+ * without it, and its own number gone. No answer, a part of the list, or a key of another account says nothing about it.
+ */
+export function keepAlive(entry: Pick<RentalEntry, 'id' | 'account' | 'seenAlive'>, v: RentalVerdict, answer: RentalAnswer | null, sameKey = false): RentalVerdict {
+  if (v.state === 'gone' || !entry.seenAlive) return v
+  const row = answer?.entries.get(entry.id)
+  const proof = !!answer?.complete && (sameKey || (entry.account !== null && answer.account === entry.account))
+  const fresh = v.state === 'alive' ? v.machines : []
+  const kept = entry.seenAlive.machines.filter((m) => !fresh.some((x) => x.id === m.id) && !(proof && row?.known.get(m.id) === 'gone'))
+  if (!kept.length) return v
+  return { state: 'alive', machines: [...fresh, ...kept], ...(fresh.length ? {} : { lastSeen: entry.seenAlive.at }) }
+}
+
 export const VAST_CONSOLE = 'https://cloud.vast.ai/instances/'
 
-/** The verdict as plain sentences for the page, the log and the job's error. */
-export function rentalText(v: RentalVerdict, label: string | null): string {
+const moment = (at: number): string => {
+  const d = new Date(at)
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+/** The verdict as plain sentences for the page, the log and the job's error. `asked` false: not asked in this session yet. */
+export function rentalText(v: RentalVerdict, label: string | null, asked = true): string {
   const of = label ? ` (${label})` : ''
   if (v.state === 'gone') return 'The rented machine is destroyed: vast.ai lists no machine of this run any more.'
   if (v.state === 'alive') {
     const one = v.machines.length === 1
+    if (v.lastSeen !== undefined) {
+      const now = asked ? 'vast.ai could not be asked about it just now' : 'It has not been asked again in this session yet'
+      return `vast.ai still listed instance ${v.machines.map((m) => m.id).join(', ')}${of} when it last answered (${moment(v.lastSeen)}). ${now}, so ${one ? 'it may still cost' : 'they may still cost'} money. Destroy ${one ? 'it' : 'them'} here or in the vast.ai console now: ${VAST_CONSOLE}`
+    }
     return `vast.ai still lists instance ${v.machines.map((m) => m.id).join(', ')}${of}. ${one ? 'It costs' : 'They cost'} money until ${one ? 'it is' : 'they are'} destroyed. Destroy ${one ? 'it' : 'them'} here or in the vast.ai console now: ${VAST_CONSOLE}`
   }
   const why: Record<RentalDoubt, string> = {

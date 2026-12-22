@@ -367,7 +367,6 @@ function PriceBlock() {
             About {formatHours(offer.estimateHours)} hours, about ${formatUsd(offer.estimateUsd)}. Cap ${formatUsd(offer.capUsd)}.
           </p>
           <p className="text-xs text-faint">The real run searches again. The cap is what stops it. Traffic is billed apart.</p>
-          {offer.machineListError && <p className="text-xs break-words text-danger-text">{offer.machineListError}. This price ignores your favorite and ignored machines.</p>}
           {offer.machineId ? <IgnoreMachineButton machineId={offer.machineId} gpu={offer.gpuName} dph={offer.dph} /> : null}
         </div>
       )}

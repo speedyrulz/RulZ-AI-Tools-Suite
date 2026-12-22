@@ -458,10 +458,10 @@ Runs a measurement on a GPU rented on vast.ai, for a model too large for your ow
 **Rented machines:** before anything is rented, the app writes a record of the run (it holds no key); if that fails, nothing is rented. After each run, at every app start and when Windows wakes up, the app asks vast.ai about every record that is not closed. While one is open, the Quantize page shows the card **Rented machines**:
 
 - A machine counts as **gone** only when every machine number the run is known to have had is gone, and a complete list of the account has no machine with the run's label. Anything less is not "gone".
-- The states are **Running**, **Still running after its run ended** (shown in red), **Not known if it is gone** and **Not checked yet**.
-- **Check again** asks vast.ai now. **Destroy it now** destroys a machine vast.ai still lists, after a confirmation. **I checked the vast.ai console** closes a record whose state is not known, when you looked and nothing of the run is there.
+- The states are **Running**, **Still running after its run ended** (shown in red until vast.ai answers that the machine is gone), **Not known if it is gone** and **Not checked yet**.
+- **Check again** asks vast.ai now. **Destroy it now** destroys a machine vast.ai still lists, after a confirmation. **I checked the vast.ai console** closes a record whose state is not known, when you looked and nothing of the run is there; the app looks again later and opens it again if the machine turns up.
 - Machines with the label of this app that this copy has no record of are named under **Machines of another copy of the app?**, without a destroy button.
-- A badge on **Quantize** in the side bar shows how many rentals have a machine that is still running after its run ended.
+- A badge on **Quantize** in the side bar is red for machines that still run after their run ended, and yellow for rentals that are not known to be gone.
 
 Windows is kept awake while a rental runs, and for the checks right after it.
 
@@ -480,7 +480,7 @@ Mark a vast.ai machine as a favorite or ignore it. The lists are shared with eve
 - **Mark a machine:** use **Favorite** or **Ignore this machine** on the checked offer or on a vast.ai run's details.
 - **See and edit the lists:** Settings, **vast.ai machines**, lists both, with **Remove favorite** and **Un-ignore**.
 - **What is marked:** the machine (vast.ai's machine id), not the single offer. A machine is on one list only.
-- **Shared file:** the lists live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. If the file cannot be read, the run goes ahead without the lists, and the price check and run log say so.
+- **Shared file:** the lists live in `%APPDATA%\RulZ AI Tools Suite\vast-machines.json`. If the file is there but cannot be read, the price check and the start are refused, because an ignored machine could be picked.
 
 ## Sweeps
 

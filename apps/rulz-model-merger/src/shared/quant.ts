@@ -575,8 +575,6 @@ export interface QuantVastOffer {
   offerId: string
   /** vast.ai machine_id of the offer (null when mqo did not report it). The ignore list is by machine. */
   machineId?: number | null
-  /** Set when the shared machine list could not be read: the price was found without ignored or favorite machines. */
-  machineListError?: string | null
   gpuName: string
   dph: number
   estimateHours: number
@@ -640,7 +638,7 @@ export interface QuantRentalStranger extends QuantRentalInstance {
 
 /**
  * One rental that is not known to be over. `running` = its run is going (or is stopping) in this app now; `alive` = the run
- * is over and vast.ai still lists its machine, which costs money; `unknown` = it is not known whether the machine is gone;
+ * is over and vast.ai still lists its machine, which costs money, or listed it when it last gave an answer; `unknown` = it is not known whether the machine is gone;
  * `unchecked` = not asked yet in this session.
  */
 export interface QuantOpenRental {
@@ -660,7 +658,7 @@ export interface QuantOpenRental {
   dph: number | null
   capUsd: number
   maxHours: number
-  /** When vast.ai was last asked about it in this session (ms). */
+  /** When vast.ai was last asked about it in this session (ms), whatever came of it. */
   checkedAt: number | null
   /** "Destroy it now" may be offered for each of `machines` (quant:destroyRental). */
   canDestroy: boolean

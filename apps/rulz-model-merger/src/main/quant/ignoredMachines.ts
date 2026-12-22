@@ -184,6 +184,9 @@ async function putBackLiveLock(lock: string, renamed: string, staleMs: number): 
   return live
 }
 
+/** What Windows answers for a file that another program is deleting at this moment. */
+const DELETING: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
 /** Takes the lock and returns this process's token. A stale lock is taken over by renaming it, never by deleting its own name. */
 async function takeLock(lock: string, o: Required<Omit<IgnoreOptions, 'file'>>): Promise<string> {
   const deadline = Date.now() + o.lockWaitMs
@@ -193,7 +196,14 @@ async function takeLock(lock: string, o: Required<Omit<IgnoreOptions, 'file'>>):
     try {
       h = await open(lock, 'wx')
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`The vast.ai machine list could not be locked: ${(e as Error).message}`)
+      const code = (e as NodeJS.ErrnoException).code ?? ''
+      if (code !== 'EEXIST') {
+        // Windows says "no permission" for a lock file that is just being deleted: wait like for a held one. A folder that
+        // really cannot be written gives the same answer until the wait is over, and then its own message.
+        if (!DELETING.has(code) || Date.now() >= deadline) throw new Error(`The vast.ai machine list could not be locked: ${(e as Error).message}`)
+        await sleep(o.retryMs)
+        continue
+      }
     }
     if (h) {
       try {
