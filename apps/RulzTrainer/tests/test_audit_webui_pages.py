@@ -38,3 +38,10 @@ def test_a_dataset_opened_while_another_loads_shows_its_own_pictures(tmp_path):
     s = scenario(tmp_path, "datasets")[0]
     assert s["open"] == "quick"
     assert s["images"] == ["quick0.png", "quick1.png"] and s["shown"] == ["quick0.png", "quick1.png"]
+
+
+def test_the_monitor_drops_the_last_runs_error_and_charts_when_another_starts(tmp_path):
+    one, two, loading = scenario(tmp_path, "monitor")
+    assert one["visible"] == ["error_box", "probe_exp", "face_exp", "lw_exp"] and one["loss_points"] == 50
+    assert two["visible"] == loading["visible"] == []
+    assert two["loss_points"] == loading["loss_points"] == 0

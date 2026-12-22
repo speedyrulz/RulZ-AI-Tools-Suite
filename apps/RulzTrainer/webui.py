@@ -27193,9 +27193,29 @@ def build_page(local: bool = True):
                     if note is not None:
                         note.visible = not any(m.visible for m in members)
 
+            shown_run = {"dir": JOB.job_dir}
+
+            def forget_run() -> None:
+                """Another run is on the Monitor: what the one before it had (its error, charts, tables) goes, as the
+                sections below only appear or redraw with numbers of their own."""
+                for part in (error_box, race_exp, probe_exp, probe_img_exp, face_exp, grad_card, lr_card, lw_exp,
+                             rw_exp, race_held_exp, near_dup_label):
+                    part.visible = False
+                show("loss", "-")
+                for line in loss_chart.options["series"]:
+                    line["data"] = []
+                loss_chart.options["yAxis"][1]["show"] = False
+                loss_chart.options["legend"]["data"] = ["raw", "smoothed"]
+                loss_chart.update()
+                lw_state["sig"] = rw_state["sig"] = None
+                sample_gallery.set({})
+
             def poll():
                 update_gpus()
                 update_machine()
+                if JOB.job_dir != shown_run["dir"]:
+                    shown_run["dir"] = JOB.job_dir
+                    forget_run()
                 view_notes()
                 st = read_status()
                 running = _running()
