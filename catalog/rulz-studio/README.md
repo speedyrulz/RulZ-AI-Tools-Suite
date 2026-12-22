@@ -426,6 +426,12 @@ closing the window quits RulZ Render, as before.
   free RAM (from ComfyUI's `/system_stats`, so a Windows ComfyUI is measured on Windows) covers what the recipe needs
   plus the safety margin (12 GiB by default), counting what other loads RulZ Render just started still need. If not, the
   job waits, and the Queue page says why.
+- **Free ComfyUI's memory.** ComfyUI keeps the models of earlier jobs in RAM, so a big job (a video after Krea 2, say)
+  can wait for memory that nothing else will release. While that ComfyUI is idle, the waiting job has a **Free ComfyUI's
+  memory** button, on the Queue page and under the live preview. It asks ComfyUI, and any other idle server on the same
+  PC, to unload its models; the job then starts by itself once enough RAM is free. RulZ Render never does this on your
+  own servers without that click, and never while a job runs or waits there. If it was not enough, the job says so.
+  (A rented card, which runs nothing else, is emptied without asking.)
 - **Models already loaded.** A server that just finished a RulZ Render job with the same models gets the next one first,
   but only when the server shows it ran nothing else in between.
 - **Free VRAM is not a rule.** ComfyUI keeps the last models on the card and frees them only when the next job asks,

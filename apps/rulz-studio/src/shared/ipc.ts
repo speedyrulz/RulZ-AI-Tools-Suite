@@ -80,6 +80,8 @@ export interface StudioApi {
     cancel(jobId: string): Promise<void>
     cancelBatch(batchId: string): Promise<void>
     cancelAll(): Promise<void>
+    /** The user's own click: ComfyUI unloads the models it keeps, so a job that waits for RAM can start. */
+    freeMemory(jobId: string): Promise<void>
     /** Removes finished, failed and cancelled jobs from the list. */
     clearFinished(): Promise<void>
   }

@@ -13,6 +13,8 @@ interface JobsState {
   cancel: (jobId: string) => Promise<void>
   cancelBatch: (batchId: string) => Promise<void>
   cancelAll: () => Promise<void>
+  /** True when ComfyUI took the request. */
+  freeMemory: (jobId: string) => Promise<boolean>
   clearFinished: () => Promise<void>
 }
 
@@ -45,6 +47,7 @@ export const useJobs = create<JobsState>()((set) => ({
   cancelAll: async () => {
     await guard(() => api().queue.cancelAll())
   },
+  freeMemory: async (jobId) => (await guard(async () => (await api().queue.freeMemory(jobId), true))) === true,
   clearFinished: async () => {
     await guard(() => api().queue.clearFinished())
   }
