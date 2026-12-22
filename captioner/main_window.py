@@ -34,6 +34,9 @@ from .vast_engine import VastEngine
 MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_split", "ctx_size", "ngl",
                 "slots_per_server", "extra_args", "base_port", "disable_thinking", "thinking_budget")
 SEARCH_DELAY_MS = 200
+IN_USE = ("{} in use by another open window of this app: go on there. If you see no other window, the app is still closing "
+          "or left a process behind: try again in a moment, or end that process.")
+MORE_RUNS = "\n\n{} more open run(s): Leave it shows the next one, Leave all asks again next time."
 PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
 PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
@@ -1709,14 +1712,47 @@ class MainWindow(QMainWindow):
         destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
         stop = box.addButton("Stop", QMessageBox.AcceptRole)
         box.addButton("Keep going", QMessageBox.RejectRole)
+        run_id = self.vast_job_run
         box.exec()
         if box.clickedButton() in (destroy, stop):
-            self._no_job_note()
-            self.vast.cancel("destroy" if box.clickedButton() is destroy else "stop")
-            self.statusBar().showMessage("Ending the vast.ai run…")
+            action = "destroy" if box.clickedButton() is destroy else "stop"
+            # the run may have ended while the box was open (and never cancel another one started since)
+            if self.vast_job_run == run_id:
+                self._no_job_note()
+                if self.vast.cancel(action) is not False:
+                    self.statusBar().showMessage("Ending the vast.ai run…")
+                    return
+            if action == "destroy":
+                self._destroy_ended_run(run_id)
+
+    def _destroy_ended_run(self, run_id):
+        """Destroy was chosen, but the run had just ended by itself: its instance may only be stopped, and a run
+        stopped by choice ("kept") is never offered again. Destroy it now."""
+        if self.vast.active and self.vast.run_id == run_id:  # still saving its end
+            QTimer.singleShot(200, lambda: self._destroy_ended_run(run_id))
+            return
+        run = self.vast.run
+        if run is None or run["run_id"] != run_id:
+            run = next((r for r in vast.load_runs() if r["run_id"] == run_id), None)
+        if run is None or run.get("state") in ("closed", "forgotten"):  # never rented, or destroyed already
+            return
+        if run.get("state") == "kept":  # not any more: offered again if this destroy does not work out
+            run["state"] = "stopped"
+            try:
+                vast.save_run(run)
+            except OSError as e:
+                self._log(f"vast.ai: could not save the run state ({e})")
+        key, _ = vast.api_key(self.s)
+        if self._busy() or not key:
+            QMessageBox.warning(self, "Caption on vast.ai", f"The run had already ended, so instance "
+                                f"{run.get('instance_id') or run['label']} was not destroyed; it may keep billing. Use "
+                                "Server ▸ vast.ai runs to destroy it.")
+            return
+        self._recover_vast(run, key, "destroy")
 
     def open_vast_runs(self, at_start=False):
-        """Offer what to do with a run that is still open: download its captions, destroy it, or leave it."""
+        """Offer what to do with each run that is still open, one after the other: download its captions, destroy
+        it, or leave it (which goes on to the next one)."""
         if self._busy():
             if not at_start:
                 self.statusBar().showMessage("A captioning job is running: wait for it or stop it first", 4000)
@@ -1726,39 +1762,61 @@ class MainWindow(QMainWindow):
             if not at_start:
                 QMessageBox.information(self, "vast.ai runs", "There is no open Caption on vast.ai run.")
             return
-        run = runs[0]
+        free = [r for r in runs if not vast.run_in_use(r["run_id"])]
+        if len(free) < len(runs):  # said, never hidden: it may bill
+            names = ", ".join(r["label"] for r in runs if r not in free)
+            text = IN_USE.format(f"{len(runs) - len(free)} open vast.ai run(s) ({names}) are")
+            self._log(text)
+            if at_start:
+                self.statusBar().showMessage(text, 8000)
+            else:
+                QMessageBox.information(self, "vast.ai runs", text)
+        for n, run in enumerate(free, 1):
+            if self._busy() or not self._offer_vast_run(run, len(free) - n):
+                return
+
+    def _offer_vast_run(self, run, more):
+        """The box for one open run (`more` others come after it). True when it was left: go on to the next."""
         key, _ = vast.api_key(self.s)
         if run.get("instance_id") is None:
-            return self._unresolved_run(run, key, len(runs))
+            return self._unresolved_run(run, key, more)
         o = run.get("offer") or {}
         box = QMessageBox(self)
         box.setWindowTitle("vast.ai run still open")
         box.setText(f"A Caption on vast.ai run is still open: {len(run.get('ids', {}))} image(s) on "
                     f"{o.get('n', '?')}x {o.get('gpu', '?')} (instance {run.get('instance_id') or 'not known yet'}, "
                     f"label {run['label']}).\n\nDownload remaining captions now: the instance is started if it was "
-                    "stopped, the captions are written next to the images whose caption file has not changed since "
-                    "the run started, then it is destroyed or stopped as chosen at the start.\nDestroy: the "
+                    "stopped and still has some, the captions are written next to the images whose caption file has "
+                    "not changed since the run started, then it is destroyed or stopped as chosen at the start.\nDestroy: the "
                     "instance and the captions not yet on this PC are gone.\nLeave it: ask again next time (a "
                     "stopped instance keeps billing for its disk)."
-                    + (f"\n\n{len(runs) - 1} more run(s) are open." if len(runs) > 1 else ""))
+                    + (MORE_RUNS.format(more) if more else ""))
         download = box.addButton("Download remaining captions now", QMessageBox.AcceptRole)
         destroy = box.addButton("Destroy", QMessageBox.DestructiveRole)
-        box.addButton("Leave it", QMessageBox.RejectRole)
+        leave = box.addButton("Leave it", QMessageBox.RejectRole)
+        if more:  # also Esc and the X
+            box.setEscapeButton(box.addButton("Leave all", QMessageBox.RejectRole))
         favorite = box.addButton("Favorite", QMessageBox.ActionRole)
         ignore = box.addButton("Ignore this machine", QMessageBox.ActionRole)
         box.exec()
         clicked = box.clickedButton()
         if clicked in (ignore, favorite):  # only changes the shared lists; the run and the instance are untouched
             self.ignore_run_machine(run, key, favorite=clicked is favorite)
-            return self.open_vast_runs(at_start)
+            return self._offer_vast_run(run, more)
         if clicked not in (download, destroy):
-            return
+            return clicked is leave
         if not key:
             QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
                                 "you paste one).")
             return
         if clicked is destroy and QMessageBox.question(
                 self, "Destroy instance", "Destroy the instance? Captions not yet on this PC are lost.") != QMessageBox.Yes:
+            return
+        self._recover_vast(run, key, "destroy" if clicked is destroy else "download")
+
+    def _recover_vast(self, run, key, action):
+        if not self.vast.recover(run, key, action):  # its signals arrive after this method
+            QMessageBox.warning(self, "vast.ai runs", IN_USE.format(f"The run {run['label']} is"))
             return
         self.failures = self.warnings = 0
         self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
@@ -1771,15 +1829,17 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0)
         self._show_log()
         self.vast_job_run = run["run_id"]
-        self.vast.recover(run, key, "destroy" if clicked is destroy else "download")
 
     def ignore_open_run_machine(self, favorite=False):
         """Server menu: ignore (or favorite) the machine of the open run. Stops and destroys nothing."""
         runs = vast.open_runs()
-        if not runs:
+        run = runs[-1] if runs else None  # the one saved last
+        if self.vast.active:  # the machine in use, not that of an older open run (None: not rented yet)
+            run = next((r for r in runs if r["run_id"] == self.vast_job_run), None)
+        if run is None:
             QMessageBox.information(self, "vast.ai machines", "There is no open Caption on vast.ai run.")
             return
-        self.ignore_run_machine(runs[0], vast.api_key(self.s)[0], favorite=bool(favorite))
+        self.ignore_run_machine(run, vast.api_key(self.s)[0], favorite=bool(favorite))
 
     def ignore_run_machine(self, run, key, favorite=False):
         """Add the machine of this run to the shared ignored list (or the favorites). The machine id is the one
@@ -1810,9 +1870,9 @@ class MainWindow(QMainWindow):
                       "(the instance was not touched)")
         return ok
 
-    def _unresolved_run(self, run, key, n_runs):
+    def _unresolved_run(self, run, key, more):
         """A run whose rental answer was unclear: the app never learnt whether an instance exists. It stays listed
-        until it is found or the user forgets it."""
+        until it is found or the user forgets it. True when it was left."""
         box = QMessageBox(self)
         box.setWindowTitle("vast.ai run not resolved")
         box.setText(f"vast.ai's answer to a rental was unclear, so the app does not know whether an instance with "
@@ -1820,10 +1880,12 @@ class MainWindow(QMainWindow):
                     "captions are downloaded or it is destroyed as usual.\nForget this run: only after you have "
                     f"checked the vast.ai console (console.vast.ai, Instances) for the label {run['label']} and "
                     "destroyed it if it is there.\nLeave it: ask again next time."
-                    + (f"\n\n{n_runs - 1} more run(s) are open." if n_runs > 1 else ""))
+                    + (MORE_RUNS.format(more) if more else ""))
         look = box.addButton("Look for it again", QMessageBox.AcceptRole)
         forget = box.addButton("Forget this run", QMessageBox.DestructiveRole)
-        box.addButton("Leave it", QMessageBox.RejectRole)
+        leave = box.addButton("Leave it", QMessageBox.RejectRole)
+        if more:  # also Esc and the X
+            box.setEscapeButton(box.addButton("Leave all", QMessageBox.RejectRole))
         box.exec()
         clicked = box.clickedButton()
         if clicked is forget:
@@ -1835,23 +1897,12 @@ class MainWindow(QMainWindow):
                 self._log(f"vast.ai: run {run['label']} forgotten (checked in the vast.ai console by you)")
             return
         if clicked is not look:
-            return
+            return clicked is leave
         if not key:
             QMessageBox.warning(self, "vast.ai runs", "No vast.ai API key found (Server ▸ Caption on vast.ai lets "
                                 "you paste one).")
             return
-        self.failures = self.warnings = 0
-        self.job_group, self.job_saved = self.model.history.group("captions from vast.ai"), set()
-        self.snapshots = {}
-        self.job_engine = self.vast
-        self.run_managed = False
-        self.a_stop.setEnabled(True)
-        self._update_undo()
-        self.progress.setVisible(True)
-        self.progress.setRange(0, 0)
-        self._show_log()
-        self.vast_job_run = run["run_id"]
-        self.vast.recover(run, key, "download")
+        self._recover_vast(run, key, "download")
 
     def _on_vast_item(self, item):
         """One result of a vast.ai run, handled like a local engine's signal, then acknowledged (journalled), so
