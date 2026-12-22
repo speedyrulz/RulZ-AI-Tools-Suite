@@ -14,4 +14,19 @@ if not exist "%EXE%" (
     )
 )
 
+rem Explorer puts no quotes around a dropped path without spaces, so cmd cuts it at an "&": %* loses the rest of the
+rem paths. The full list is still in the command line Explorer started (cmd /c ""...\launch.bat" paths"). "exit" then ends
+rem this cmd, so what came after the "&" isn't run as a command.
+set "NAME=%~nx0"
+setlocal EnableDelayedExpansion
+set "LINE=!cmdcmdline!"
+set "REST=!LINE:*%NAME%" =!"
+if "!REST!"=="!LINE!" goto :typed
+if not "!REST:~-1!"==^"^"^" goto :typed
+set "REST=!REST:~0,-1!"
+start "" "!EXE!" !REST!
+exit
+
+:typed
+endlocal
 start "" "%EXE%" %*

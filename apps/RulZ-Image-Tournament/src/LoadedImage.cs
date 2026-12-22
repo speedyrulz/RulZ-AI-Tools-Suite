@@ -113,6 +113,8 @@ namespace RulZ.ImageTournament
                 BitmapFrame frame = decoder.Frames[0];
                 var src = new FormatConvertedBitmap(frame, System.Windows.Media.PixelFormats.Pbgra32, null, 0);
                 int w = src.PixelWidth, h = src.PixelHeight;
+                // GDI+ holds at most 2 GB in a bitmap and reports more as "Parameter is not valid."
+                if ((long)w * h * 4 > int.MaxValue) throw new OverflowException();
                 var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                 try
                 {

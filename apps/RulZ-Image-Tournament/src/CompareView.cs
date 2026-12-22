@@ -115,13 +115,13 @@ namespace RulZ.ImageTournament
             Invalidate();
         }
 
-        public void ShowSingle(LoadedImage image, string banner)
+        public void ShowSingle(LoadedImage image, string banner, bool resetView)
         {
             _left = image;
             _right = null;
             _bannerText = banner;
             _loading = false;
-            ResetView();
+            if (resetView) ResetView();
             Invalidate();
         }
 
@@ -336,7 +336,7 @@ namespace RulZ.ImageTournament
             if (image.Bitmap == null)
             {
                 TextRenderer.DrawText(g, "Couldn't open this image\n\n" + image.FileName + "\n" + image.Error, _bold, clip,
-                    Theme.ErrorText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+                    Theme.ErrorText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
                 return;
             }
 
