@@ -197,7 +197,8 @@ def format_overrides(overrides: dict) -> str:
 
 
 def _coerce(base, key: str, value):
-    """Match the type of the setting's default (an int where a float is expected, a single name for a list)."""
+    """Match the type of the setting's default (an int where a float is expected, a single name for a list,
+    a number where a text is expected)."""
     default = getattr(base, key)
     if isinstance(default, bool):
         return bool(value)
@@ -207,6 +208,8 @@ def _coerce(base, key: str, value):
         return int(value)
     if isinstance(default, list) and isinstance(value, str):
         return [value]
+    if isinstance(default, str) and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)  # lora_blocks=12, selftrain_at=0.4: a text that reads as a number
     return value
 
 
