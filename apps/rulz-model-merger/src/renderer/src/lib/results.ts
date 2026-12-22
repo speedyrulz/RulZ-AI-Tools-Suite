@@ -1,6 +1,7 @@
 // Pure helpers for the Results page (no React, no IPC): picking a grid, moving between cells, the A/B selection, stars
 // and the zoom/pan maths shared by the compared images.
 import { axisLabel, gridPageCount, gridPageLabel, gridRowCount, gridRowLabel, gridRowOf, gridRowParts, gridYCount, type GridCellRef, type GridJob } from '@shared/grid'
+import { rowCardText } from './twoGpu'
 import { FILE_STEM_MAX, axesLabelShort, axisLabelShort, axisYLabelShort, cleanNamePart, fitNameParts, formatDate, gridDimsText, promptHeader } from './grid'
 
 // ---- which grid ----
@@ -73,9 +74,12 @@ export function pageRows(job: GridJob, page: number): number[] {
 export function cellWhereText(job: GridJob, c: GridCellRef): string {
   const req = job.request
   const cols = req.axis.values.length
-  if (!req.axisY) return `Column ${c.col + 1} of ${cols}, row ${c.row + 1} of ${gridRowCount(req)}`
+  // A sweep on two cards also says which card made the image.
+  const card = rowCardText(job, c.row)
+  const tail = card ? `. ${card}` : ''
+  if (!req.axisY) return `Column ${c.col + 1} of ${cols}, row ${c.row + 1} of ${gridRowCount(req)}${tail}`
   const { page, yi } = gridRowParts(req, c.row)
-  return `Page ${page + 1} of ${pageTotal(job)}, column ${c.col + 1} of ${cols}, row ${yi + 1} of ${gridYCount(req)}`
+  return `Page ${page + 1} of ${pageTotal(job)}, column ${c.col + 1} of ${cols}, row ${yi + 1} of ${gridYCount(req)}${tail}`
 }
 
 // ---- cells ----

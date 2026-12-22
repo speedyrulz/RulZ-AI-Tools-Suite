@@ -5,6 +5,7 @@ import { GRID_STATUS, cellsDone, cellsToFetch, clampPage, columnValueUnavailable
 import { viewableVerifications } from '../lib/quantVerify'
 import { defaultGridId, gridDimensions, pickerLabel, saveGridImageReason, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
+import { LanesPanel } from '../components/grid/LanesPanel'
 import { PageSwitch } from '../components/grid/PageSwitch'
 import { CompareView } from '../components/results/CompareView'
 import { FullSizeOverlay } from '../components/results/FullSizeOverlay'
@@ -215,6 +216,11 @@ function GridResults() {
           </div>
         </div>
         {job.error && <p className="mt-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+        {job.lanes && (
+          <div className="mt-3">
+            <LanesPanel job={job} />
+          </div>
+        )}
       </Card>
 
       <ScoreCard job={job} />

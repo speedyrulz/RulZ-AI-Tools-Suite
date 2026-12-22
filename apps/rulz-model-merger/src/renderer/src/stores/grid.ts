@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import type { GridJob, GridRequest, GridRowKind, GridTemplateInfo } from '@shared/grid'
-import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_VALUES, gridRowCount } from '@shared/grid'
+import type { GridJob, GridRequest, GridRowKind, GridTemplateInfo, GridTwoGpuCheck, GridTwoGpuState } from '@shared/grid'
+import { GRID_ASK_CELLS, GRID_MAX_PROMPTS, GRID_MAX_VALUES, GRID_START_CANCELLED, gridRowCount, gridYCount } from '@shared/grid'
+import type { ServerState } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
 import {
   AXIS_DEFAULT,
@@ -13,6 +14,7 @@ import {
   blockKeysProblem,
   buildBlockState,
   buildGridRequest,
+  checkRequestOf,
   clampSteps,
   dropGridImages,
   estimateSweep,
@@ -41,6 +43,8 @@ import {
   resolveAxisOption,
   resolveAxisOptionY,
   setSeedAt,
+  twoGpuFormFromRequest,
+  twoGpuKeyOfForm,
   upsertGrid,
   valuesPatchForAxis,
   valuesPatchForRange,
@@ -49,6 +53,7 @@ import {
   type ValuesForm
 } from '../lib/grid'
 import { mergePageWillChange } from '../lib/history'
+import { TWO_GPUS_KEY, TWO_REFERENCES_KEY, buildTwoGpus, keepTwoTicks, parallelImages, recallFlag, rememberFlag, setTick, twoGpuReason } from '../lib/twoGpu'
 import { useApp } from './app'
 import { useMerge } from './merge'
 import { useQueue } from './queue'
@@ -93,6 +98,24 @@ interface GridStore {
   /** Images that could not be fetched, by the same keys. They are not asked for again until Retry images or until the cell changes. */
   failedImages: Record<string, true>
   starting: boolean
+  /** "Use both cards" is on (remembered across restarts). */
+  twoGpus: boolean
+  /** Also make Model A alone for every page, on the page's own card (remembered). */
+  twoReferences: boolean
+  /** The second card the user picked; null: the first other one. */
+  twoSecond: number | null
+  /** The last answer of grid:checkTwoGpus, and the key (check input) it was made for. */
+  twoCheck: GridTwoGpuCheck | null
+  twoCheckedKey: string | null
+  /** The check itself failed (the answer is an error text); null otherwise. */
+  twoCheckError: string | null
+  twoChecking: boolean
+  /** The ticks of the confirm issues (see issueKey in lib/twoGpu). */
+  twoTicks: string[]
+  /** What the second server does for a sweep (also one the queue started), or null. */
+  twoState: GridTwoGpuState | null
+  /** The second server's own state, or null before it is known. */
+  server2State: ServerState | null
   chooseTemplate: () => Promise<void>
   reloadRemembered: () => Promise<void>
   setAxisKey: (key: string) => void
@@ -149,6 +172,17 @@ interface GridStore {
   addToQueue: () => Promise<void>
   /** The user said no: nothing starts. */
   cancelStart: () => void
+  setTwoGpus: (on: boolean) => void
+  setTwoReferences: (on: boolean) => void
+  setTwoSecond: (index: number | null) => void
+  /** Ticks or unticks the confirm issue with this code of the last check. */
+  toggleTwoTick: (code: string, on: boolean) => void
+  /** Makes the old check old and asks again after a short wait (the form or the server changed). */
+  scheduleTwoCheck: (stale?: boolean) => void
+  /** Asks grid:checkTwoGpus now; resolves when the newest answer is in. Starts nothing. */
+  checkTwoNow: () => Promise<void>
+  /** Stops a sweep on two cards that is checking or starting (grid:cancelStart). */
+  cancelTwoGpuStart: () => Promise<boolean>
   /** Resolves true when the main process answered (the sweep is cancelling), false when it refused. */
   cancel: (id: string) => Promise<boolean>
   remove: (id: string) => Promise<void>
@@ -217,6 +251,16 @@ export const useGrid = create<GridStore>((set, get) => ({
   images: {},
   failedImages: {},
   starting: false,
+  twoGpus: recallFlag(TWO_GPUS_KEY, false),
+  twoReferences: recallFlag(TWO_REFERENCES_KEY, true),
+  twoSecond: null,
+  twoCheck: null,
+  twoCheckedKey: null,
+  twoCheckError: null,
+  twoChecking: false,
+  twoTicks: [],
+  twoState: null,
+  server2State: null,
 
   chooseTemplate: async () => {
     const seq = ++templateSeq
@@ -342,6 +386,7 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   loadRequest: async (req) => {
     const f = formFromRequest(req)
+    const two = twoGpuFormFromRequest(req)
     // As "Use this value" does: the recipe goes to the Merge page, which keeps its own output name.
     const current = useMerge.getState().recipe
     // A Model file sweep has no merge of its own: the Merge page is left alone.
@@ -368,7 +413,16 @@ export const useGrid = create<GridStore>((set, get) => ({
       rowKind: f.rowKind,
       prompts: f.prompts,
       seed: f.seed,
-      ...(f.seeds ? { seeds: f.seeds } : {})
+      ...(f.seeds ? { seeds: f.seeds } : {}),
+      // Reopen keeps Use both cards on for a two-card sweep and checks it again; no tick is carried over. A one-card sweep
+      // turns it off (as it clears the second setting), so Re-run never starts on two cards by surprise.
+      twoGpus: two.twoGpus,
+      ...(two.twoReferences !== null ? { twoReferences: two.twoReferences } : {}),
+      twoSecond: two.twoSecond,
+      twoTicks: [],
+      twoCheck: null,
+      twoCheckedKey: null,
+      twoCheckError: null
     })
     const seq = ++templateSeq
     set({ loadingTemplate: true })
@@ -478,6 +532,15 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   start: async () => {
     if (get().starting) return
+    if (get().twoGpus) {
+      // Never on trust: the cards, the files and the warnings are asked again now (Re-run from History comes through here too).
+      const why = await freshTwoReason()
+      if (why) {
+        toast.error(`The sweep did not start: ${why}`)
+        return
+      }
+      if (get().starting) return
+    }
     const s = get()
     const built = requestFromForm(s, true)
     if (!built) return
@@ -485,7 +548,7 @@ export const useGrid = create<GridStore>((set, get) => ({
     const cells = req.axis.values.length * gridRowCount(req)
     if (cells > GRID_ASK_CELLS) {
       // A big sweep waits for a yes (this also covers Re-run from History).
-      set({ pendingStart: { req, cells, estimate: estimateSweep(s.grids, cells) } })
+      set({ pendingStart: { req, cells, estimate: estimateOf(s.grids, req, s.twoCheck, cells) } })
       return
     }
     set({ pendingStart: null })
@@ -494,12 +557,19 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   addToQueue: async () => {
     if (useQueue.getState().adding) return
+    if (get().twoGpus) {
+      const why = await freshTwoReason()
+      if (why) {
+        toast.error(`The sweep was not added: ${why}`)
+        return
+      }
+    }
     const s = get()
     const req = requestFromForm(s, true)
     if (!req) return
     const cells = req.axis.values.length * gridRowCount(req)
     if (cells > GRID_ASK_CELLS) {
-      set({ pendingStart: { req, cells, estimate: estimateSweep(s.grids, cells), queue: true } })
+      set({ pendingStart: { req, cells, estimate: estimateOf(s.grids, req, s.twoCheck, cells), queue: true } })
       return
     }
     set({ pendingStart: null })
@@ -546,6 +616,41 @@ export const useGrid = create<GridStore>((set, get) => ({
 
   cancelStart: () => set({ pendingStart: null }),
 
+  setTwoGpus: (on) => {
+    rememberFlag(TWO_GPUS_KEY, on)
+    set({ twoGpus: on, ...(on ? {} : { twoTicks: [] }) })
+  },
+
+  setTwoReferences: (on) => {
+    rememberFlag(TWO_REFERENCES_KEY, on)
+    set({ twoReferences: on })
+  },
+
+  setTwoSecond: (index) => set({ twoSecond: index, twoTicks: [] }),
+
+  toggleTwoTick: (code, on) => set({ twoTicks: setTick(get().twoTicks, get().twoCheck, code, on) }),
+
+  scheduleTwoCheck: (stale) => {
+    // The old answer no longer counts as soon as the server or the card changed; the form's own changes are seen from the key.
+    if (stale) set({ twoCheckedKey: null })
+    clearTimeout(twoTimer)
+    twoTimer = setTimeout(() => void runTwoCheck(), TWO_CHECK_DELAY_MS)
+  },
+
+  checkTwoNow: () => {
+    clearTimeout(twoTimer)
+    return runTwoCheck()
+  },
+
+  cancelTwoGpuStart: async () => {
+    try {
+      return !!(await invoke('grid:cancelStart'))
+    } catch (e) {
+      toast.error(errText(e))
+      return false
+    }
+  },
+
   cancel: async (id) => {
     const job = await call('grid:cancel', id)
     if (job) set({ grids: upsertGrid(get().grids, job) })
@@ -580,9 +685,83 @@ export const useGrid = create<GridStore>((set, get) => ({
         ...(cleared ? { failedImages: Object.fromEntries(Object.keys(failed).filter((k) => !changed.includes(k)).map((k) => [k, true as const])) } : {})
       })
     })
-    return off
+    // The second server's part of a sweep, and its own state: an answer that is read at the start never replaces a newer event.
+    let twoEvents = 0
+    let server2Events = 0
+    const offTwo = window.rulz.on('grid:twoGpuState', (st) => {
+      twoEvents++
+      set({ twoState: st })
+    })
+    const offServer2 = window.rulz.on('server2:state', (st) => {
+      server2Events++
+      set({ server2State: st })
+    })
+    const events = [twoEvents, server2Events]
+    void (async () => {
+      try {
+        const st = await invoke('grid:twoGpuState')
+        if (twoEvents === events[0]) set({ twoState: st ?? null })
+      } catch {
+        /* an older main process has no such channel */
+      }
+      try {
+        const st = await invoke('server2:state')
+        if (server2Events === events[1]) set({ server2State: st ?? null })
+      } catch {
+        /* the same */
+      }
+    })()
+    return () => {
+      off()
+      offTwo()
+      offServer2()
+    }
   }
 }))
+
+const TWO_CHECK_DELAY_MS = 400
+let twoTimer: ReturnType<typeof setTimeout> | undefined
+let twoSeq = 0
+let twoLatest: Promise<void> = Promise.resolve()
+
+/** Asks the main process about the two cards for the form as it is now. The newest answer wins; an older one is dropped. */
+function runTwoCheck(): Promise<void> {
+  const seq = ++twoSeq
+  const p = (async (): Promise<void> => {
+    const s = useGrid.getState()
+    const recipe = useMerge.getState().recipe
+    const key = twoGpuKeyOfForm(s, recipe)
+    const req = checkRequestOf(s, recipe)
+    useGrid.setState({ twoChecking: true })
+    let check: GridTwoGpuCheck | null = null
+    let error: string | null = null
+    try {
+      check = await invoke('grid:checkTwoGpus', req, s.twoSecond)
+    } catch (e) {
+      error = errText(e)
+    }
+    if (seq !== twoSeq) return twoLatest
+    const ticks = useGrid.getState().twoTicks
+    // The ticks of a warning that is gone stay behind; a tick never carries over to another card or a changed message.
+    useGrid.setState({ twoCheck: check, twoCheckedKey: key, twoCheckError: error, twoChecking: false, twoTicks: keepTwoTicks(ticks, check) })
+  })()
+  twoLatest = p
+  return p
+}
+
+/** Checks again now and says why the sweep still cannot go on two cards, or null. */
+async function freshTwoReason(): Promise<string | null> {
+  await runTwoCheck()
+  const s = useGrid.getState()
+  return twoGpuReason(s, twoGpuKeyOfForm(s, useMerge.getState().recipe))
+}
+
+/** How long the sweep takes: on two cards the card with the most images counts, not all of them. */
+function estimateOf(grids: GridJob[], req: GridRequest, check: GridTwoGpuCheck | null, cells: number): SweepEstimate | null {
+  if (!req.twoGpus || !check) return estimateSweep(grids, cells)
+  const busiest = parallelImages(req.axis.values.length, gridYCount(req), check.pages, req.twoGpus.references)
+  return estimateSweep(grids, cells, busiest > 0 ? busiest : null)
+}
 
 /** The sweep the form describes, or null when it cannot be built. `report`: say why in a toast when a chosen block is not in the model. */
 function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
@@ -599,7 +778,7 @@ function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
       return null
     }
   }
-  return buildGridRequest({
+  const req = buildGridRequest({
     recipe,
     axis: opt,
     valuesText: s.valuesText,
@@ -614,6 +793,11 @@ function requestFromForm(s: GridStore, report: boolean): GridRequest | null {
     seed: s.seed,
     templatePath: s.template.path
   })
+  if (!s.twoGpus) return req
+  // On two cards the request carries the cards of the latest check, never a guess: no current answer, no request.
+  if (s.twoCheckedKey !== twoGpuKeyOfForm(s, recipe) || s.twoCheckError) return null
+  const two = buildTwoGpus(s.twoCheck, s.twoTicks, s.twoReferences, req.axis.kind === 'modelFile')
+  return two ? { ...req, twoGpus: two } : null
 }
 
 /** The same rule as the Sweep page and History: ComfyUI is reachable and this app may queue on it. */
@@ -639,7 +823,8 @@ async function sendSweep(req: GridRequest): Promise<void> {
     const job = await invoke('grid:start', req)
     useGrid.setState({ grids: upsertGrid(useGrid.getState().grids, job), selectedId: job.id })
   } catch (e) {
-    toast.error(errText(e))
+    // A start the user (or the queue) cancelled is not an error.
+    if (!errText(e).includes(GRID_START_CANCELLED)) toast.error(errText(e))
   } finally {
     useGrid.setState({ starting: false })
   }

@@ -529,6 +529,33 @@ to see whether a difference holds for other seeds). With a **second setting** th
   work with Model file.
 - **Big sweeps ask first.** Above 64 images the app shows the number of images, and a time estimate from your latest
   finished sweep, before it starts. The most is 8 x 8 values on 4 pages (256 images).
+- **Use both cards (0.31.0)** renders a sweep on two graphics cards at the same time. It is off until you turn it on; the
+  app remembers your choice.
+  - **What it needs:** the own server running on one card, a second NVIDIA card in the PC, and at least 2 prompts or 2
+    seeds. A sweep with only one prompt or seed cannot be split: **Start** and **Add to queue** stay off with the reason
+    until you turn the option off, and then it runs on one card.
+  - **How it is split:** by row, never by column. Each prompt or seed is made whole on one card, so the images of a row
+    always come from the same card. Two different cards can give slightly different images for the same settings, and a
+    split by column would mix that difference into the values you compare and into the SSIM and LPIPS scores. The page
+    names both cards and says in plain words which prompts or seeds go to which. With an odd count, the extra one
+    goes to the card with the newer GPU generation (higher compute capability), else to the first card.
+  - **The second server:** the app starts a second server of its own on the other card when the sweep starts, with its own
+    folder next to the base folder (`<base folder>-2`), and stops it when the sweep ends. While it is still stopping, a
+    new sweep cannot start. **Cancel** works while the second server starts.
+  - **Memory:** both servers load the models into the memory of the PC. The page shows how much the second server may need
+    and how much is free; if it may not fit, you must tick **I understand** under that warning before **Start** or
+    **Add to queue** works. Every warning needs its own tick, and a tick is dropped when the warning changes or goes
+    away, or when you pick another card.
+  - **Model A alone:** a tick, on by default, makes the extra "Model A alone" image for each prompt or seed on the card
+    that makes that prompt or seed, so scores compare like with like. It is not offered for Model file sweeps, and it cannot
+    be added later to a sweep made on two cards.
+  - **Time:** both cards build every merge, so the time you save is less than half. The estimate before a big sweep counts
+    the busiest card, not both cards one after the other.
+  - **Results:** the Sweep page shows what each card is doing, with its own progress. The grid and the Results page say
+    which card made each row, and History says that the sweep ran on two cards and names them. A sweep reopened or
+    re-run from History keeps the option on and checks the cards again; the ticks are not carried over.
+  - **Older versions:** versions before 0.31.0 do not list sweeps on two cards. A queue that holds a two-card sweep and
+    is opened in an older version would run that sweep on one card.
 
 - **Your own workflow renders the images.** Pick a ComfyUI workflow saved in API format (in ComfyUI: Workflow >
   Export (API)). The app replaces its model loader with the merge, writes your prompt into its positive prompt node
@@ -691,6 +718,10 @@ version is not used: make a new one.
 | Minimum free memory | Below this much free memory you have to confirm before starting (default 24 GiB). A second ComfyUI that loads large models can use up the memory of your PC. |
 | Stop wait | Seconds between Ctrl+C and forcing the server to stop. |
 
+Sweeps on two cards (0.31.0) start a second server with the same settings, except: its base folder is the base folder with
+`-2` added, it uses the first free port found for it, and it runs on the other card. It has no setting of its own and no
+minimum free memory check: the Sweep page shows its own memory warning instead, which you tick before the sweep starts.
+
 ## How GPU numbers work
 
 GPUs are numbered the way `nvidia-smi` numbers them (PCI bus order). The app starts its server with
@@ -777,6 +808,7 @@ their tests no longer exist. A rental on this PC uses Windows' own OpenSSH, the 
 - Scores against a column have run on two real sweeps (4 and 9 images, Qwen-Image 2.1). **Model A alone** has been
   rendered once for one of them, on an RTX 4060 Ti (one image, 82 s with model loading); several pages only in
   automatic tests.
+- Sweeps on two cards (0.31.0) have not been tried on real cards yet.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
 - The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps

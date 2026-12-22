@@ -13,6 +13,7 @@ import { GRID_STATUS, formatDate, round4 } from './grid'
 import { LORA_JOB_STATUS, loraJobIsActive, recipeSummary as loraRecipeSummary, validLoraOutputName, type LoraRow } from './loraMerge'
 import { JOB_STATUS, jobIsActive, splitName, validOutputName } from './merge'
 import { blockKeysLabel, gridRowKind, type GridAxis, type GridJob, type GridRequest } from '@shared/grid'
+import { twoGpuSummary } from './twoGpu'
 
 export type HistoryFilter = 'all' | 'merges' | 'loraMerges' | 'extracts' | 'quantize' | 'measure' | 'verify' | 'grids'
 
@@ -187,14 +188,14 @@ export function entrySummary(e: HistoryEntry): string {
     if (req?.axis?.kind === 'modelFile') {
       const rows = gridRows(req)
       const names = asArr(req.axis.models).map((m) => stem(m)).join(', ')
-      return `Model file (${asArr(req.axis.models).length} files), ${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}. ${names}`
+      return `Model file (${asArr(req.axis.models).length} files), ${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} row${rows === 1 ? '' : 's'}. ${names}${twoGpuSummary(req)}`
     }
     const rows = gridRows(req)
     // With a second setting every prompt or seed is a page of X across and Y down.
     const rowText = `${rows} ${gridRowKind(req) === 'seeds' ? 'seed' : 'prompt'} ${req?.axisY ? 'page' : 'row'}${rows === 1 ? '' : 's'}`
     const settings = req?.axisY ? `${axisSummary(req.axis, req.recipe)} by ${axisSummary(req.axisY, req.recipe)}` : axisSummary(req?.axis, req?.recipe)
     const omit = [sweepOmit(req?.axis), sweepOmit(req?.axisY)].filter((o): o is SweepOmit => o !== null)
-    return `${settings}, ${rowText}. ${mergeRecipeSummary(req?.recipe as MergeRecipe, omit)}`
+    return `${settings}, ${rowText}. ${mergeRecipeSummary(req?.recipe as MergeRecipe, omit)}${twoGpuSummary(req)}`
   }, '')
 }
 

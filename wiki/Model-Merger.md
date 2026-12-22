@@ -512,6 +512,28 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   different blocks. It does not work with Model file.
 - **Big sweeps ask first:** above 64 images you see the number of images and, when an earlier sweep gives one, a time
   estimate. The most is 8 x 8 values on 4 pages (256 images).
+- **Use both cards** (0.31.0) renders a sweep on two graphics cards at the same time. It is off until you turn it on;
+  the app remembers your choice.
+  - **It needs** the own server on one card, a second NVIDIA card and at least 2 prompts or 2 seeds. A sweep with one
+    prompt or seed cannot be split: Start and Add to queue stay off with the reason until you turn the option off, and
+    then it runs on one card.
+  - **Split by row:** each prompt or seed is made whole on one card, so the images of a row always come from the same
+    card. Two different cards can give slightly different images for the same settings; a split by column would mix that
+    into the values you compare and into the SSIM and LPIPS scores. The page names both cards and says which prompts or
+    seeds go to which. With an odd count, the extra one goes to the card with the newer GPU generation, else to the first card.
+  - **The second server** is started by the app on the other card when the sweep starts, with its own folder
+    (`<base folder>-2`), and stopped when the sweep ends. While it is still stopping, a new sweep cannot start.
+    **Cancel** works while it starts.
+  - **Memory:** both servers load models into the memory of the PC. The page shows what the second server may need and
+    what is free. A warning needs its own tick (**I understand**) before Start or Add to queue works; a tick is dropped
+    when the warning changes or goes away, or when you pick another card.
+  - **Model A alone:** a tick, on by default, makes the extra image for each prompt or seed on the card that makes it.
+    It is not offered for Model file sweeps and cannot be added later.
+  - **Time:** both cards build every merge, so the time saved is less than half. The estimate counts the busiest card.
+  - **Where you see it:** the Sweep page shows what each card does. The grid and Results say which card made
+    each row, and History names the two cards. Reopen and Re-run from History keep the option on and check the cards again; ticks are not carried over.
+  - **Older versions** do not list sweeps on two cards. A queue that holds a two-card sweep and is opened in an older
+    version would run that sweep on one card.
 - **Your own workflow renders the images.** Pick a ComfyUI workflow saved in API format (Workflow > Export (API)). The
   app replaces its model loader with the merge, writes your prompt into its positive prompt node and your seed into its
   seed inputs, and keeps the sampler, steps, size, text encoder, VAE and model patches. A diffusion-model merge needs a
@@ -534,6 +556,7 @@ for other seeds). With a second setting each prompt or seed is a page of its own
   that is already running finishes and its image is dropped).
 - Speed on an RTX 4060 Ti, Krea 2 int8 at 1 megapixel and 8 steps: about 60 s for the first image with model loading,
   about 40 s for each of the others.
+- Sweeps on two cards (0.31.0) have not been tried on real cards yet.
 
 ![The Sweep page with seed rows (made-up files, drawn sample images)](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/apps/rulz-model-merger/docs/screenshots/09-sweep-seeds-dark.png)
 
@@ -664,6 +687,8 @@ Notes on the app's own server: GPU numbers, custom node packs, memory, extra opt
 
 ## Recent versions
 
+- **0.31.0:** The Sweep page has **Use both cards**: a sweep is split by prompt or seed over two NVIDIA cards, with a second
+  server of the app on the other card. The grid and Results say which card made each row, and History names the two cards. See Sweeps.
 - **0.30.0:** Measuring on a GPU rented on vast.ai works again, now on Windows (OpenSSH of Windows, the app's own SSH
   key). A record is written before anything is rented, and a new **Rented machines** card on the Quantize page, a badge
   in the side bar and checks after each run, at app start and when Windows wakes up show any machine that is not known

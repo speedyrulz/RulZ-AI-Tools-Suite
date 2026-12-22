@@ -10,6 +10,8 @@ import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
 import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
+import { progressOfRow, rowCardText } from '../../lib/twoGpu'
+import { LanesPanel } from './LanesPanel'
 import { PageSwitch } from './PageSwitch'
 
 function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
@@ -26,7 +28,9 @@ function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
     )
   }
   if (cell.status === 'running') {
-    const frac = cellFraction(job.progress)
+    // On two cards the running image belongs to the card of its page: its own progress, not the first card's.
+    const progress = progressOfRow(job, cell.row)
+    const frac = cellFraction(progress)
     return (
       <div className="w-full space-y-1.5">
         <StatusChip tone="warn" label="Running" busy />
@@ -40,9 +44,9 @@ function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
         >
           <div className={cn('h-full bg-accent transition-[width]', frac === null && 'w-1/3 animate-pulse')} style={frac === null ? undefined : { width: `${frac * 100}%` }} />
         </div>
-        {job.progress && job.progress.max > 0 && (
+        {progress && progress.max > 0 && (
           <p className="text-xs text-faint tabular-nums">
-            {job.progress.value} / {job.progress.max}
+            {progress.value} / {progress.max}
           </p>
         )}
       </div>
@@ -171,6 +175,7 @@ export function GridResultCard() {
       }
     >
       {job.error && <p className="mb-3 text-[13px] break-words text-danger-text">{job.error}</p>}
+      <LanesPanel job={job} />
       <PageSwitch job={job} page={page} onPage={(p) => setPageWanted({ id: job.id, page: p })} />
       <div className="overflow-x-auto">
         <table className="w-full table-fixed border-separate border-spacing-2 text-[13px]" style={{ minWidth: 150 + cols * 170 }}>
@@ -202,6 +207,7 @@ export function GridResultCard() {
                 <tr key={r}>
                   <th className="pr-2 text-left align-top text-xs font-normal text-muted" title={rowText}>
                     {promptHeader(rowText)}
+                    {rowCardText(job, r) && <span className="mt-0.5 block text-[11px] text-faint">{rowCardText(job, r)}</span>}
                   </th>
                   {Array.from({ length: cols }, (_, c) => {
                     const cell = cellAt(job, c, r)

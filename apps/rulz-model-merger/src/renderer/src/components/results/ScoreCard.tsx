@@ -1,6 +1,7 @@
 import { Gauge, Loader2, RefreshCw } from 'lucide-react'
 import { gridPageCount, type GridJob } from '@shared/grid'
 import { sameReference } from '@shared/scores'
+import { referenceCardsText } from '../../lib/twoGpu'
 import { PURE_A_NOTE, SCORE_HELP, choiceReference, jobText, lpipsAbsentText, referenceOptions, scoreAction, serverNote, NO_REFERENCE } from '../../lib/scores'
 import { gridIsActive } from '../../lib/grid'
 import { useApp } from '../../stores/app'
@@ -102,6 +103,7 @@ export function ScoreCard({ job }: { job: GridJob }) {
           {note && <p>{note}</p>}
           {entry.notes.length > 0 && <p className="break-words">{entry.notes.join(' ')}</p>}
           {ref?.kind === 'pureA' && <p>Model A alone: {gridPageCount(job.request)} {gridPageCount(job.request) === 1 ? 'image' : 'images'}, one per page.</p>}
+          {ref?.kind === 'pureA' && referenceCardsText(entry.pureA ?? scores?.pureA) && <p>{referenceCardsText(entry.pureA ?? scores?.pureA)}</p>}
         </div>
       )}
     </Card>
