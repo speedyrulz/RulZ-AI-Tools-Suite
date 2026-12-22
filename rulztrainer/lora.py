@@ -2525,8 +2525,14 @@ def attach_extra_lora(model: nn.Module, path: str, strength: float = 1.0,
                     if a * c != module.out_features or b * d != module.in_features:
                         missed.append(name)
                         continue
+                elif first.shape[1] != module.in_features or second.shape[0] != module.out_features:
+                    missed.append(name)  # (the same layer names on a model of another width)
+                    continue
                 module.extras.append((ekind, first, second, scale * strength))
             else:
+                if value.numel() != module.out_features:
+                    missed.append(name)
+                    continue
                 module.extra_biases.append((value, strength))
             matched.add(target)
     if missed:
