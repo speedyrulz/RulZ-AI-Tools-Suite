@@ -31,6 +31,7 @@ checkpoints with it, not with 100. A LoRA also pulls the pose toward the dataset
 from __future__ import annotations
 
 import logging
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -280,14 +281,17 @@ class AnchoredScorer:
 
     def save_strangers(self, path: str | Path) -> None:
         if self.anchored:
-            np.savez(path, **self.strangers)
+            from .atomic import writing
+
+            with writing(path) as tmp, open(tmp, "wb") as f:  # (a kill mid-write must not leave a torn file)
+                np.savez(f, **self.strangers)
 
     def load_strangers(self, path: str | Path) -> bool:
         """The strangers a run saved (save_strangers), for a resumed run that has no step-0 probe of its own."""
         try:
             with np.load(path) as z:
                 embs = [{b: z[b][i] for b in BACKBONES} for i in range(len(z[BACKBONES[0]]))]
-        except (OSError, KeyError, ValueError):
+        except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile):  # none, or one cut off mid-write
             return False
         return self.set_stranger_embeddings(embs) >= MIN_STRANGERS
 
