@@ -58,3 +58,13 @@ def test_a_parallel_race_with_save_every_0_saves_the_final_file_only():
 
     lane = SimpleNamespace(name="a", state={"step": 3}, cfg=TrainConfig(steps=10, save_every=0, sample_every=0))
     assert RaceParallelMixin._rp_events(SimpleNamespace(), lane) is False  # it divided by zero after the first step
+
+
+@pytest.mark.parametrize("values", [{"timestep_shift": 0.0}, {"timestep_shift": -1.0},
+                                    {"content_power": 0.0, "timestep_sampling": "content"},
+                                    {"content_power": 0.0, "timestep_sampling": "style"}])
+def test_a_timestep_setting_that_trains_one_noise_level_only_is_refused(values):
+    # shift 0 put every draw of the run at sigma 0.001 (nothing to learn there), without a word
+    with pytest.raises(ValueError, match=next(iter(values))):
+        TrainConfig(dataset_dir="x", **values).validate()
+    TrainConfig(dataset_dir="x", timestep_shift=0.5, content_power=0.0).validate()  # (not read by logit_normal)
