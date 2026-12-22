@@ -55,6 +55,19 @@ def test_a_job_does_not_replace_kept_text(win, tmp_path, boxes, monkeypatch, loc
     assert boxes == ["Save failed"]  # only the one for the typing itself
 
 
+def test_kept_text_that_cannot_be_checked_counts_as_failed(win, tmp_path, boxes, monkeypatch, locked):  # noqa: F811
+    _add(win, tmp_path, ["old"])
+    path = win.model.items[0]["path"]
+    win._begin_job([0], win.engine, "captioning")
+    _close_box(win, _open_box(win, typed="typed"))
+
+    def unreadable(row):
+        raise RuntimeError("Could not read it")
+    monkeypatch.setattr(win.model, "changed_on_disk", unreadable)
+    assert win._on_captioned(path, "from the model") is True
+    assert win.failures == 1 and win.model.items[0]["status"] == ERROR
+
+
 def test_a_recovered_caption_does_not_replace_kept_text(win, tmp_path, boxes, locked):  # noqa: F811
     _add(win, tmp_path, ["old"])
     path = win.model.items[0]["path"]
@@ -113,6 +126,16 @@ def test_a_model_that_fails_on_every_picture_left_leaves_none_out(step):  # noqa
     assert e.value.code == "failed"
     step.answers = good  # the model is put right: a Resume asks for them again
     assert all(i["state"] == "done" for i in step.go().values())
+
+
+def test_pictures_that_fail_again_on_a_second_start_are_left_out(step):  # noqa: F811
+    step.pictures(10, captions={f"{i:04d}": "my own words" for i in range(1, 6)})
+    for i in range(6, 11):
+        step.answers[f"{i:04d}"] = [REFUSED]
+    with pytest.raises(rj.JobError):
+        step.go()
+    items = step.go()  # else the step could never be finished
+    assert sorted(k for k, i in items.items() if i["state"] == "left-out") == [f"{i:04d}" for i in range(6, 11)]
 
 
 # ------------------------------------------------------------------ vast.ai
