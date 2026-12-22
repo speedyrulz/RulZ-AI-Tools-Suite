@@ -4,6 +4,7 @@
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SpendPanel } from './GpusMore'
 import { RentPanel } from './GpusRent'
 import { forgetChoices } from './kept'
 import { SettingsPage, forgetSettingsKeep } from './SettingsPage'
@@ -176,5 +177,21 @@ describe('the command run when the queue ends', () => {
     expect(q<HTMLInputElement>('input[placeholder="The command to run"]').value).toBe('backup.bat')
     await click(button('Save'))
     expect(sent('PUT', '/api/v1/settings/after')[0].body).toEqual({ action: 'command', command: 'backup.bat' })
+  })
+})
+
+describe('the alerts of Spend', () => {
+  it('a budget being typed stays when the spending is read again with the same settings', async () => {
+    forgetGpuRoutes()
+    const answer = { periods: [], instances: [], runs: [], lines: [], billed: false, charges_error: null, settings: { daily_budget: 5, low_hours: 0 }, alerts_note: '' }
+    on('GET /api/v1/vast/spend', () => [200, answer])
+    on('GET /api/v1/vast/account', { available: true, local: true, intents: [] })
+    await mount(createElement(SpendPanel, { acct: null, onAcct: () => undefined }))
+    const box = () => q<HTMLInputElement>('section[aria-label="Alerts"] input')
+    expect(box().value).toBe('5')
+    await typeIn(box(), '12')
+    await click(button("Read vast.ai's charges again"))
+    expect(sent('GET', '/api/v1/vast/spend').length).toBeGreaterThan(1)
+    expect(box().value).toBe('12')
   })
 })
