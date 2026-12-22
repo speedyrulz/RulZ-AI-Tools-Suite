@@ -209,9 +209,9 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
         def unique(name: str) -> str:
             base = re.sub(r"\s+", " ", name.replace("=", "-")).strip()[:NAME_MAX] or "run"
             out, n = base, 2
-            while out in names or out == BASELINE:
+            while out.lower() in names or out.lower() == BASELINE.lower():  # (the scorer takes no two that differ in case)
                 out, n = f"{base} ({n})", n + 1
-            names.add(out)
+            names.add(out.lower())
             return out
 
         for rid in run_ids:
