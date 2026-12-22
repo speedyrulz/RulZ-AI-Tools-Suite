@@ -287,6 +287,9 @@ async function main(): Promise<void> {
       nativeTheme.themeSource = next.theme
       for (const { win } of windows.values()) win.setBackgroundColor(BACKGROUND[next.theme])
     },
+    pinsChanged: (pinned) => {
+      for (const id of windows.keys()) send(id, 'pins', pinned)
+    },
     places,
     drives: createDrives(powershell),
     startFolder: (id) => windows.get(id)?.startFolder ?? app.getPath('home'),
