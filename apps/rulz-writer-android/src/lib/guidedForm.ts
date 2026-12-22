@@ -100,10 +100,13 @@ export interface FormSource {
   sceneRanges?: boolean
 }
 
+/** The fields of a file as it is on disk (the style file is all body; an entry has front matter first). */
+const readFields = (text: string, template: GuidedTemplateId): ReturnType<typeof bodyToForm> => bodyToForm(template === 'style' ? text.replace(/\r\n/g, '\n') : fileBody(text), template)
+
 /** Opens a form over a file (or an empty one for a new entry). */
 export function openForm(src: FormSource): GuidedForm {
   const isNew = src.target.kind === 'new'
-  const parsed = src.file ? bodyToForm(src.template === 'style' ? src.file.text.replace(/\r\n/g, '\n') : fileBody(src.file.text), src.template) : { values: emptyValues(src.template), extra: [] }
+  const parsed = src.file ? readFields(src.file.text, src.template) : { values: emptyValues(src.template), extra: [] }
   const setup = src.template === 'overview' ? setupOf(src.story) : null
   return {
     key: newRequestId(),
@@ -128,6 +131,41 @@ export function openForm(src: FormSource): GuidedForm {
 }
 
 const same = (a: string, b: string): boolean => cleanValue(a) === cleanValue(b)
+
+/**
+ * "Keep my changes" after the file changed on another screen: the fields the author did not edit take the computer's
+ * text (else a later edit here would silently replace it), the edited ones stay, and both are based on the file as it is now.
+ */
+export function rebaseOnDisk(form: GuidedForm, diskText: string, diskHash: string): GuidedForm {
+  // No file any more: there is nothing to take, the form keeps its text.
+  if (diskHash === '') return { ...form, baseHash: diskHash }
+  const disk = readFields(diskText, form.template)
+  const values = { ...form.values }
+  for (const f of GUIDED_TEMPLATES[form.template].fields) if (same(form.values[f.id] ?? '', form.before[f.id] ?? '')) values[f.id] = disk.values[f.id] ?? ''
+  return { ...form, values, before: { ...disk.values }, extra: disk.extra, baseHash: diskHash }
+}
+
+/** The project was read again: a title or point of view the author did not change follows it, a changed one stays theirs. */
+export function rebaseProjectFields(form: GuidedForm, project: ProjectFields): GuidedForm {
+  const pick = (key: keyof ProjectFields): string => (form.project[key] === form.projectBefore[key] ? project[key] : form.project[key])
+  return { ...form, project: { title: pick('title'), povTense: pick('povTense') }, projectBefore: { ...project } }
+}
+
+/** The story settings changed on another screen: every key the author has not changed follows them; the keys they changed stay theirs. */
+export function rebaseSetup(form: GuidedForm, story: GuidedStory): GuidedForm {
+  if (form.rev === null || !form.setup || !form.setupBefore) return form
+  const fresh = setupOf(story)!
+  const merged = { ...fresh } as Record<string, unknown>
+  for (const key of Object.keys(fresh) as (keyof SetupFields)[]) {
+    // The scene range is an object: compare it by value, so a re-typed equal range is not a change.
+    const unchanged = key === 'sceneRange' ? sameRange(form.setup.sceneRange, form.setupBefore.sceneRange) : Object.is(form.setup[key], form.setupBefore[key])
+    if (!unchanged) merged[key] = form.setup[key]
+  }
+  // A range typed validly and then left alone by the author follows the other screen: its text is shown from the setup again.
+  const dropText = form.sceneText !== undefined && sameRange(form.setup.sceneRange, form.setupBefore.sceneRange) && sceneProblem(form) === null
+  const { sceneText: _typed, ...rest } = form
+  return { ...(dropText ? rest : form), rev: story.rev, setupBefore: fresh, setup: merged as unknown as SetupFields }
+}
 
 /** The point of view the project gets from the writing style form (its "Point of view and tense" field). */
 export function styleProjectPov(form: GuidedForm): string | null {
@@ -309,7 +347,9 @@ export function endingParts(value: string): { choice: GuidedEndingChoice | null;
   return splitEnding(value)
 }
 export function endingValue(choice: GuidedEndingChoice | null, text: string): string {
-  return joinEnding(choice, text)
+  // Runs on every key: joinEnding would trim the space or line break just typed. Saving cleans the value.
+  if (!choice) return text
+  return text ? `${joinEnding(choice, '')}\n${text}` : joinEnding(choice, '')
 }
 
 /** The ids of the template's fields that have no text yet (Fill and Interview work on these). */

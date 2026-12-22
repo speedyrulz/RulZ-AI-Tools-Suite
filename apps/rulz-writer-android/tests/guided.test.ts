@@ -227,7 +227,7 @@ describe('guided: wizard form and Save', () => {
     await useGuided.getState().load(FOLDER)
     await useGuided.getState().openEntry('mara', 'character')
     useGuided.getState().setValue('look', 'Scarred.')
-    handlers['guided:saveDoc'] = () => ({ ok: false, reason: 'conflict', cause: 'file', diskHash: 'h9', diskText: 'x' })
+    handlers['guided:saveDoc'] = () => ({ ok: false, reason: 'conflict', cause: 'file', diskHash: 'h9', diskText: MARA.replace('Pilot', 'Captain') })
     expect(await useGuided.getState().save()).toBe(false)
     expect(useGuided.getState().conflict?.diskHash).toBe('h9')
     useGuided.getState().keepMine()

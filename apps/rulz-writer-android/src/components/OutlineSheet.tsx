@@ -16,17 +16,30 @@ import { Badge, Button, Field, IconButton, Input, Select, Sheet, Textarea } from
 type Menu = { kind: 'scene'; id: string } | { kind: 'chapter'; id: string } | { kind: 'project' } | null
 // `before` is the value shown when editing began: it goes with the edit as the compare-and-set `expect`, and
 // `conflict` is set when the computer says the field changed on another screen (Use mine / Discard mine).
+// `key` tells one opening of the sheet from the next, also for the same field.
+type FieldAsk = { kind: 'rename-scene' | 'rename-chapter' | 'beats'; key: number; id: string; value: string; before: string; conflict?: boolean }
 type Ask =
-  | { kind: 'rename-scene'; id: string; value: string; before: string; conflict?: boolean }
-  | { kind: 'rename-chapter'; id: string; value: string; before: string; conflict?: boolean }
+  | FieldAsk
   | { kind: 'new-chapter'; value: string }
   | { kind: 'new-scene'; chapterId: string; value: string }
   | { kind: 'plan-chapters'; count: number; note: string }
   | { kind: 'plan-scenes'; chapterId: string; count: number; note: string }
-  | { kind: 'beats'; id: string; value: string; before: string; conflict?: boolean }
   | { kind: 'delete-scene'; id: string }
   | { kind: 'delete-chapter'; id: string }
   | null
+
+let asked = 0
+
+/**
+ * What the sheet shows once the computer answered the edit sent from `sent` (`saved`: the value it was given). The sheet
+ * can be typed in, closed and opened for something else while the answer is awaited: newer text stays, and goes with the
+ * next Done; another sheet is left alone.
+ */
+export function afterEdit(now: Ask, sent: FieldAsk, saved: string, result: 'ok' | 'conflict' | 'error'): Ask {
+  if (!now || !('key' in now) || now.key !== sent.key || result === 'error') return now
+  if (result === 'conflict') return { ...now, conflict: true }
+  return now.value === sent.value ? null : { ...now, before: saved, conflict: false }
+}
 
 /** A mark on a scene whose text is on this phone and not on the computer yet. */
 function UnsentMark({ folder, path }: { folder: string; path: string }) {
@@ -70,15 +83,16 @@ export function OutlineSheet() {
   const chapterOf = (id: string): NovelChapter | undefined => outline.chapters.find((c) => c.id === id)
 
   /** Sends a field edit with its expectation. A conflict keeps the sheet open with the author's text. */
-  const sendEdit = async (a: Ask, edit: OutlineEdit): Promise<void> => {
-    if (edit.ops.length === 0) return setAsk(null)
+  const sendEdit = async (a: FieldAsk, edit: OutlineEdit): Promise<void> => {
+    const [op] = edit.ops
+    if (!op) return setAsk(null)
     const result = await patchChecked(edit.ops, edit.expect)
-    if (result === 'ok') setAsk(null)
-    else if (result === 'conflict' && a) setAsk({ ...a, conflict: true } as Ask)
+    // (The value sent can differ from the one typed: an empty title gets a placeholder.)
+    setAsk((now) => afterEdit(now, a, 'value' in op ? String(op.value) : a.value, result))
   }
 
-  const editOf = (a: Ask): OutlineEdit | null =>
-    a?.kind === 'rename-scene' ? renameSceneEdit(a.id, a.value, a.before) : a?.kind === 'rename-chapter' ? renameChapterEdit(a.id, a.value, a.before) : a?.kind === 'beats' ? setBeatsEdit(a.id, a.value, a.before) : null
+  const editOf = (a: FieldAsk): OutlineEdit =>
+    a.kind === 'rename-scene' ? renameSceneEdit(a.id, a.value, a.before) : a.kind === 'rename-chapter' ? renameChapterEdit(a.id, a.value, a.before) : setBeatsEdit(a.id, a.value, a.before)
 
   /** Use mine: the same change, expected to start from what is on the computer now. */
   const useMine = async (): Promise<void> => {
@@ -117,8 +131,7 @@ export function OutlineSheet() {
   }
 
   const submitAsk = async (a: NonNullable<Ask>): Promise<void> => {
-    const edit = editOf(a)
-    if (edit) return sendEdit(a, edit)
+    if ('key' in a) return sendEdit(a, editOf(a))
     setAsk(null)
     if (a.kind === 'new-chapter') {
       const made = addChapterOps(a.value)
@@ -215,8 +228,8 @@ export function OutlineSheet() {
             </Field>
             {menuScene.summary && <p className="text-[13.5px] text-muted">{menuScene.summary}</p>}
             <div className="grid grid-cols-2 gap-2">
-              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-scene', id: menuScene.id, value: menuScene.title, before: menuScene.title }))}>Rename</Button>
-              <Button onClick={() => (setMenu(null), setAsk({ kind: 'beats', id: menuScene.id, value: menuScene.beats, before: menuScene.beats }))}>Edit beats</Button>
+              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-scene', key: ++asked, id: menuScene.id, value: menuScene.title, before: menuScene.title }))}>Rename</Button>
+              <Button onClick={() => (setMenu(null), setAsk({ kind: 'beats', key: ++asked, id: menuScene.id, value: menuScene.beats, before: menuScene.beats }))}>Edit beats</Button>
               <Button disabled={!moveSceneOps(outline, menuScene.id, -1)} onClick={() => void run(moveSceneOps(outline, menuScene.id, -1))}>
                 <ArrowUp size={16} /> Move up
               </Button>
@@ -239,7 +252,7 @@ export function OutlineSheet() {
           <div className="space-y-4 px-4 pb-5">
             {menuChapter.summary && <p className="text-[13.5px] text-muted">{menuChapter.summary}</p>}
             <div className="grid grid-cols-2 gap-2">
-              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-chapter', id: menuChapter.id, value: menuChapter.title, before: menuChapter.title }))}>Rename</Button>
+              <Button onClick={() => (setMenu(null), setAsk({ kind: 'rename-chapter', key: ++asked, id: menuChapter.id, value: menuChapter.title, before: menuChapter.title }))}>Rename</Button>
               <Button onClick={() => (setMenu(null), setAsk({ kind: 'new-scene', chapterId: menuChapter.id, value: '' }))}>
                 <Plus size={16} /> Add a scene
               </Button>

@@ -15,8 +15,8 @@ import { adventureError, running, useAdventure } from '../stores/adventure'
 import { useUi } from '../stores/ui'
 
 export function AdventurePlay() {
-  const { adventure: adv, position, jobs, otherNode, starting, move, play, retry, update, edit } = useAdventure(useShallow((s) => ({
-    adventure: s.adventure, position: s.position, jobs: s.jobs, otherNode: s.otherNode, starting: s.starting,
+  const { adventure: adv, position, jobs, otherNode, starting, failedAction, move, play, retry, update, edit } = useAdventure(useShallow((s) => ({
+    adventure: s.adventure, position: s.position, jobs: s.jobs, otherNode: s.otherNode, starting: s.starting, failedAction: s.failedAction,
     move: s.move, play: s.play, retry: s.retry, update: s.update, edit: s.edit
   })))
   const go = useUi((s) => s.go)
@@ -34,6 +34,14 @@ export function AdventurePlay() {
   useEffect(() => {
     void link.invoke('writing:models').then(setModels).catch((e) => toast.error(adventureError(e)))
   }, [])
+
+  // The job of a typed action failed (no model loaded, for example): its text goes back in the box, unless something
+  // else was typed there meanwhile.
+  useEffect(() => {
+    if (!failedAction) return
+    setAction((current) => current || failedAction)
+    useAdventure.setState({ failedAction: null })
+  }, [failedAction])
 
   if (!adv) {
     return <div className="p-4"><Button onClick={() => go('adventures')}>Back to adventures</Button></div>
