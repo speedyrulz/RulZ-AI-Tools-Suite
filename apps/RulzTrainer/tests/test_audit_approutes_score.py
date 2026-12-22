@@ -3,7 +3,7 @@ from test_app_runs_api import isolated_home, post, world  # noqa: F401 (fixtures
 
 
 def test_a_path_too_long_for_the_disk_is_not_there(world, tmp_path):
-    long = "/" + "a" * 300
+    long = str(tmp_path / ("a" * 300))
     r = post(world, "/compare/score-folders/check", {"folders": [{"path": long}], "refs": {"face": [long]}})
     assert r.status_code == 200, r.text
     got = r.json()
