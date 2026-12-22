@@ -15,6 +15,12 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(CapturePlugin.class);
         registerPlugin(TtsPlugin.class);
         restored = savedInstanceState != null;
+        // The link the app was first started with (a pairing code, the Quick note shortcut) was handled already when Android
+        // makes the activity again, or when it is opened from the recent apps. Before super.onCreate, which reads it.
+        Intent first = getIntent();
+        if (restored || (first != null && (first.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)) {
+            setIntent(new Intent(Intent.ACTION_MAIN).setClass(this, MainActivity.class));
+        }
         super.onCreate(savedInstanceState);
     }
 
@@ -29,6 +35,6 @@ public class MainActivity extends BridgeActivity {
             restored = false;
             return;
         }
-        CapturePlugin.offer(intent);
+        CapturePlugin.offer(this, intent);
     }
 }

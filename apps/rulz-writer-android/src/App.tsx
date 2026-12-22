@@ -121,6 +121,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
       void leaveProject().then((left) => left && useUi.getState().go('projects'))
       return true
     }
+    // A field that saves when it is left (this phone's name) still has the focus, and going away does not count as leaving it.
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
     ui.back()
     return true
   })

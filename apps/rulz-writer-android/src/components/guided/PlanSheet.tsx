@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { GUIDED_PHONE_UPDATE_MESSAGE, guidedSizeProblem } from '@shared/guided'
 import { actGuideOf, matchActCounts } from '@shared/guidedPlan'
 import {
@@ -47,6 +47,9 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
   const words = useProject((s) => s.state?.words ?? null)
   const sceneList = useGuidedScene((s) => s.list)
   const [fixing, setFixing] = useState(false)
+  const [sending, setSending] = useState(false)
+  const latestAsk = useRef(ask)
+  latestAsk.current = ask
   const guide = ask?.kind === 'chapters' && actsCanon && !damaged ? actGuideOf(plan) : null
   const view = guide && outline && words ? chaptersPlanView(guide, outline, words, planDefaults(story).chapters, startedIds(sceneList)) : null
   const authorView = view?.kind === 'author' ? view : null
@@ -103,8 +106,12 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
             ? planAllRequest(folder, ask.note)
             : redoRequest(folder, ask.chapterId, ask.note)
     if (!req) return
-    setAsk(null)
-    await start(req)
+    // A refusal (busy, no connection) keeps the sheet and the note. The author may have cancelled, or opened another ask,
+    // while the answer was on its way: only the ask that was sent is closed.
+    setSending(true)
+    const job = await start(req)
+    setSending(false)
+    if (job && latestAsk.current === ask) setAsk(null)
   }
 
   return (
@@ -116,7 +123,7 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
       footer={
         <>
           <Button onClick={() => setAsk(null)}>Cancel</Button>
-          <Button variant="primary" disabled={busy || needNote || !folder || problem !== null || blocked} onClick={() => void submit()}>
+          <Button variant="primary" disabled={busy || sending || needNote || !folder || problem !== null || blocked} onClick={() => void submit()}>
             Ask the AI
           </Button>
         </>
@@ -125,7 +132,7 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
       <div className="space-y-4 px-4 pb-4">
         {ask && ((ask.kind === 'chapters' && !authorView) || (ask.kind === 'scenes' && !rangeMode)) && (
           <Field label={ask.kind === 'chapters' ? 'How many chapters' : 'How many scenes'} hint="Starts at your story size. Changing it here is for this run only.">
-            <Input type="text" inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} />
+            <Input type="text" inputMode="numeric" value={text} disabled={sending} onChange={(e) => setText(e.target.value)} />
             {problem && <p className="text-[12.5px] text-warn">{problem}</p>}
             {ask.kind === 'scenes' && !sceneRanges && <p className="text-[12px] text-faint">{GUIDED_PHONE_UPDATE_MESSAGE}</p>}
             {view?.kind === 'model' && <p className="text-[12px] text-faint">{`The model splits them over the story's ${view.acts} act${view.acts === 1 ? '' : 's'}.`}</p>}
@@ -164,11 +171,11 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
               <label className="text-[12.5px] text-faint" htmlFor="plan-scenes-from">
                 From
               </label>
-              <Input id="plan-scenes-from" className="w-20 text-right" type="text" inputMode="numeric" value={ask.from ?? ''} onChange={(e) => setAsk({ ...ask, from: e.target.value })} />
+              <Input id="plan-scenes-from" className="w-20 text-right" type="text" inputMode="numeric" value={ask.from ?? ''} disabled={sending} onChange={(e) => setAsk({ ...ask, from: e.target.value })} />
               <label className="text-[12.5px] text-faint" htmlFor="plan-scenes-to">
                 To
               </label>
-              <Input id="plan-scenes-to" className="w-20 text-right" type="text" inputMode="numeric" value={ask.to ?? ''} onChange={(e) => setAsk({ ...ask, to: e.target.value })} />
+              <Input id="plan-scenes-to" className="w-20 text-right" type="text" inputMode="numeric" value={ask.to ?? ''} disabled={sending} onChange={(e) => setAsk({ ...ask, to: e.target.value })} />
             </div>
             {problem && <p className="text-[12.5px] text-warn">{problem}</p>}
             <p className="text-[12px] text-faint">To keep a range for this chapter, set it in the chapter’s menu.</p>
@@ -180,7 +187,7 @@ export function PlanSheet({ ask, setAsk }: { ask: PlanAsk | null; setAsk: (ask: 
             label="Note"
             hint={ask.kind === 'redo' ? 'Required. Say what to change, for example “make it darker”.' : 'Optional. Say what you want, for example “end on a cliffhanger”.'}
           >
-            <Textarea rows={3} value={ask.note} onChange={(e) => setAsk({ ...ask, note: e.target.value })} />
+            <Textarea rows={3} value={ask.note} disabled={sending} onChange={(e) => setAsk({ ...ask, note: e.target.value })} />
           </Field>
         )}
       </div>
