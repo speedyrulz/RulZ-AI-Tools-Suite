@@ -52,6 +52,21 @@ export function normalizeLoraMatch(base: string): string {
   return m
 }
 
+const SGM_LAYER = /(?:^|[._])(?:input_blocks|middle_block|output_blocks)[._]/
+const DIFFUSERS_LAYER = /(?:^|[._])(?:down_blocks|mid_block|up_blocks)[._]/
+
+/** Which of the two U-Net namings a LoRA's layers use. Both are known to ComfyUI for the same weights. */
+function unetNaming(layers: Map<string, LoraLayer>): { sgm: boolean; diffusers: boolean } {
+  let sgm = false
+  let diffusers = false
+  for (const l of layers.values()) {
+    if (l.textEncoder) continue
+    if (SGM_LAYER.test(l.match)) sgm = true
+    else if (DIFFUSERS_LAYER.test(l.match)) diffusers = true
+  }
+  return { sgm, diffusers }
+}
+
 function numel(shape: number[]): number {
   let n = 1
   for (const d of shape) n *= d
@@ -299,6 +314,20 @@ export function checkLoraMerge(
         )
       }
     }
+    // One weight under two names would stay two layers in the merged file, and ComfyUI applies only the last of them.
+    // Shared text encoder layers do not make such a pair mergeable.
+    if (!styleProblem) {
+      const names = usable.map((u) => unetNaming(u.layers))
+      const sgm = names.findIndex((n) => n.sgm)
+      const other = names.findIndex((n, i) => n.diffusers && i !== sgm)
+      if (sgm >= 0 && other >= 0) {
+        styleProblem = true
+        problems.push(
+          `${usable[sgm].info.name} and ${usable[other].info.name} use different layer names for the U-Net (input_blocks / down_blocks); ` +
+            'ComfyUI would apply only one of them where they overlap, so they cannot be merged into one.'
+        )
+      }
+    }
   }
 
   // Layers by match key.
@@ -479,17 +508,22 @@ function collectSources(parsed: Array<{ layers: Map<string, LoraLayer> }>): { or
   return { order, sources }
 }
 
+/** Typical value size (root mean square) below which fp16 starts to lose digits: its full precision ends at 2^-14. */
+const FP16_SMALL = 2 ** -10
+
 /**
  * Stacks the inputs' factors of one layer along the rank: up' = [w1*s1*up1 | w2*s2*up2 | ...] (out x R),
  * down' = [down1; down2; ...] (R x in). With balance (a shrink or a rank table), each input's factors are first scaled
  * to the same Frobenius norm (delta unchanged), so no input's directions fall under the rank-drop threshold of the Gram
  * eigen-decompositions just because its up and down weights have very different magnitudes. Concat keeps the factors
- * as they are.
+ * as they are, except with evenSmall (a file saved as fp16): factors so small that fp16 would lose their digits are
+ * scaled the same way.
  */
 function assembleLayer(
   inputs: MergeInput[],
   list: LayerSource[],
-  balance: boolean
+  balance: boolean,
+  evenSmall = false
 ): { up: Float64Array; down: Float64Array; out: number; inFlat: number; R: number } {
   const { out, inFlat } = list[0].layer
   let R = 0
@@ -505,14 +539,19 @@ function assembleLayer(
     const d = tensorValues(inp.header, inp.data, l.down)
     let cu = scale
     let cd = 1
-    if (balance) {
+    // One broken value makes the whole decomposition NaN, which would read as a layer without a change.
+    if (balance && !(Number.isFinite(scale) && u.every(Number.isFinite) && d.every(Number.isFinite))) {
+      throw new Error(`${inp.name}: the layer ${l.base} has a value that is not a finite number, so it cannot be shrunk.`)
+    }
+    if (balance || evenSmall) {
       let nu = 0
       let nd = 0
       for (let i = 0; i < u.length; i++) nu += u[i] * u[i]
       for (let i = 0; i < d.length; i++) nd += d[i] * d[i]
       nu = Math.sqrt(nu) * Math.abs(scale)
       nd = Math.sqrt(nd)
-      if (nu > 0 && nd > 0 && Number.isFinite(nu) && Number.isFinite(nd)) {
+      const small = nu < FP16_SMALL * Math.sqrt(u.length) || nd < FP16_SMALL * Math.sqrt(d.length)
+      if ((balance || small) && nu > 0 && nd > 0 && Number.isFinite(nu) && Number.isFinite(nd)) {
         const c = Math.sqrt(nd / nu)
         cu = scale * c
         cd = 1 / c
@@ -561,7 +600,7 @@ export async function mergeLoras(inputs: MergeInput[], recipe: LoraMergeRecipe, 
     if (opts.signal?.aborted) throw abortError()
     const list = sources.get(match)!
     const ref = list[0].layer
-    const asm = assembleLayer(inputs, list, shrink)
+    const asm = assembleLayer(inputs, list, shrink, dtype === 'F16')
     const { out, inFlat, R } = asm
     let up: Float64Array = asm.up
     let down: Float64Array = asm.down
@@ -666,12 +705,9 @@ export async function computeRankTable(
     const list = sources.get(match)!
     let R = 0
     for (const x of list) R += x.layer.rank
-    let energy: number[]
-    if (R <= ranks[0]) energy = ranks.map(() => 1)
-    else {
-      const asm = assembleLayer(inputs, list, true)
-      energy = layerEnergyAtRanks(asm.up, asm.down, asm.out, asm.inFlat, asm.R, ranks)
-    }
+    // Assembled for every layer: it stops at a value that is not finite, as the shrink does.
+    const asm = assembleLayer(inputs, list, true)
+    const energy = R <= ranks[0] ? ranks.map(() => 1) : layerEnergyAtRanks(asm.up, asm.down, asm.out, asm.inFlat, asm.R, ranks)
     for (let i = 0; i < ranks.length; i++) {
       sum[i] += energy[i]
       min[i] = Math.min(min[i], energy[i])
@@ -813,6 +849,7 @@ export function verifyMergedLora(
     const rel = norm > 0 ? Math.sqrt(diff / norm) : Math.sqrt(diff)
     maxRel = Math.max(maxRel, rel)
   }
+  if (!Number.isFinite(maxRel)) return fail('The saved file could not be compared with the weighted sum: a value is not a finite number.', picks)
   const pct = `${(maxRel * 100).toFixed(1)}%`
   const layersWord = `${picks} layer${picks === 1 ? '' : 's'}`
   if (recipe.mode === 'concat') {

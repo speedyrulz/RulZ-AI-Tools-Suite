@@ -676,6 +676,8 @@ describe('startMeasure on vast.ai', () => {
     await until(() => r.p.stops === 1, 'first try')
     await tick(20)
     expect(f.svc.log(r.id)).toMatch(/could not be delivered/)
+    // The page hears of it, so its Cancel button can be pressed again (r-gaps-app-2).
+    expect(last(f)).toMatchObject({ status: 'running', rental: { stopFailed: 1 } })
     r.p.onStop = 'sent'
     f.svc.cancelMeasure(r.id)
     await until(() => r.p.stops === 2, 'second try')

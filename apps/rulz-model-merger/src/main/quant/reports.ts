@@ -222,9 +222,8 @@ async function writeAtomic(file: string, text: string): Promise<void> {
 }
 
 function normalizeSource(source: string | null): string | null {
-  if (source === null) return null
-  const trimmed = source.trim()
-  return trimmed === '' ? null : trimmed
+  // Not trimmed: Windows allows a name that starts with a space.
+  return source === null || source.trim() === '' ? null : source
 }
 
 function modelStem(name: string): string {

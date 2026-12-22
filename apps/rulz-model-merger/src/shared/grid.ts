@@ -250,13 +250,13 @@ export function axisLabel(axis: GridAxis, recipe: MergeRecipe, value: number): s
   const v = String(Math.round(value * 10000) / 10000)
   if (axis.kind === 'modelFile') {
     const m = axis.models?.[Math.round(value)] ?? ''
-    return (m.split('/').pop() ?? m).replace(/\.safetensors$/i, '') || `Model ${Math.round(value) + 1}`
+    return (m.split(/[\\/]/).pop() ?? m).replace(/\.safetensors$/i, '') || `Model ${Math.round(value) + 1}`
   }
   if (axis.kind === 'ratio') return `Ratio ${v}`
   if (axis.kind === 'multiplier') return `Multiplier ${v}`
   if (axis.kind === 'blockRatio') return `${blockKeysLabel(axis.blockKeys ?? [])} ratio ${v}`
   const l = axis.loraIndex !== null ? recipe.loras[axis.loraIndex] : undefined
-  const name = l ? (l.name.split('/').pop() ?? l.name).replace(/\.safetensors$/i, '') : 'LoRA'
+  const name = l ? (l.name.split(/[\\/]/).pop() ?? l.name).replace(/\.safetensors$/i, '') : 'LoRA'
   return `${name} strength ${v}`
 }
 

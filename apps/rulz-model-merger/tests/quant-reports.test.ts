@@ -85,13 +85,13 @@ describe('add', () => {
   it('stores the three files and returns the meta', async () => {
     const store = makeStore()
     const text = reportText()
-    const meta = await store.add(text, { origin: 'measured', source: ' Dir/model.safetensors ', measureJobId: 'job-9' })
+    const meta = await store.add(text, { origin: 'measured', source: ' Dir/model.safetensors', measureJobId: 'job-9' })
 
     expect(meta).toEqual({
       id: 'id-1',
       name: 'Model-X · 2026-11-30',
       origin: 'measured',
-      source: 'Dir/model.safetensors',
+      source: ' Dir/model.safetensors',
       modelName: 'Model-X.safetensors',
       modelSha256: 'a'.repeat(64),
       reportSha256: sha(text),
@@ -288,11 +288,11 @@ describe('saveMixes', () => {
 })
 
 describe('setSource', () => {
-  it('sets, trims and clears the source', async () => {
+  it('sets, keeps a leading space (another name on Windows) and clears the source', async () => {
     const store = makeStore()
     const meta = await store.add(reportText(), OPTS)
-    expect((await store.setSource(meta.id, '  Folder/a.safetensors ')).source).toBe('Folder/a.safetensors')
-    expect((await store.get(meta.id)).meta.source).toBe('Folder/a.safetensors')
+    expect((await store.setSource(meta.id, '  Folder/a.safetensors')).source).toBe('  Folder/a.safetensors')
+    expect((await store.get(meta.id)).meta.source).toBe('  Folder/a.safetensors')
     expect((await store.setSource(meta.id, '   ')).source).toBeNull()
     expect((await store.setSource(meta.id, null)).source).toBeNull()
   })

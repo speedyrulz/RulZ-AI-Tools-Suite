@@ -21,7 +21,7 @@ import type {
 } from '@shared/merge'
 import type { ComfyEventHandlers, HistoryEntry } from '../comfy/client'
 import { parseCapabilities } from '../comfy/parse'
-import { BusyError, TargetError } from '../queue/busy'
+import { BusyError, MaybeStartedError, TargetError } from '../queue/busy'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import { buildMergeGraph, completeBlocks, validateRecipe, type BuiltGraph } from './graph'
 import { blockNodeOptions, checkMerge, comparableKeys, describeLoraFile, describeModelFile, isTextEncoderLoraKey } from './inspect'
@@ -124,7 +124,8 @@ interface Ctx {
   record: MergeOwnRecord | null
   stem: string
   subfolder: string
-  before: Set<string>
+  /** Files with this name stem before the merge: name -> time and size. A name can be free again and used by this merge. */
+  before: Map<string, string>
   aHeader: SafetensorsHeader | null
   recipeRecord: RecipeRecord
   finalizing: boolean
@@ -132,11 +133,28 @@ interface Ctx {
   early: Array<{ promptId: string; run: () => void }>
   /** Polls in a row where history had no entry and the queue did not list the prompt. */
   missing: number
+  /** Polls in a row that said the server is gone (servers by URL). */
+  gone: number
+  /** Polls in a row that failed for any reason. */
+  failed: number
   /** Own-server log collection for a job with LoRAs (null when not collecting). */
   logUnsub: (() => void) | null
   /** The unfinished last log line. */
   logPartial: string
   notLoaded: Set<string>
+}
+
+/** Polls in a row that must say a server by URL is gone before its merge is given up: 5 minutes at the default poll time.
+ *  Timeouts do not count, a server that is busy saving can be slow. */
+const GONE_LIMIT = 60
+/** From this many failed polls in a row on, a cancel may give the merge up without the server. */
+const FAILED_CANCEL = 3
+/** Answers of a tunnel or proxy that finds no server behind it. 503, 504, 522 and 524 can also mean a slow one. */
+const GONE_STATUS = new Set([502, 521, 523, 530])
+
+const isGone = (e: unknown): boolean => {
+  const { unreachable, status } = (e ?? {}) as { unreachable?: unknown; status?: unknown }
+  return unreachable === true || GONE_STATUS.has(status as number)
 }
 
 const TERMINAL = new Set(['done', 'error', 'cancelled'])
@@ -145,7 +163,39 @@ function recOf(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
 }
 
+/** The id of the merge that saved a file, from its header. */
+function jobIdOf(header: SafetensorsHeader): unknown {
+  try {
+    return recOf(JSON.parse(header.metadata.modelmerger_recipe ?? 'null')).jobId
+  } catch {
+    return undefined
+  }
+}
+
+const stampOf = (c: OutputCandidate): string => `${c.mtime}/${c.sizeBytes}`
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/**
+ * The key names ComfyUI saves for a model with this header. It renames the scales of an old scaled fp8 file when it loads
+ * it, and writes a comfy_quant next to each quantized weight when the file kept that in its metadata (convert_old_quants
+ * in comfy/utils.py). `optional`: input scales of an old file, which ComfyUI drops when they are 1.
+ */
+function savedNames(header: SafetensorsHeader): { keys: Set<string>; optional: Set<string>; addsQuantInfo: boolean } {
+  const names = [...comparableKeys(header).keys()]
+  const optional = new Set<string>()
+  const inMetadata = Object.prototype.hasOwnProperty.call(header.metadata, '_quantization_metadata')
+  const isMarker = (k: string): boolean => /(^|\.)scaled_fp8$/.test(k)
+  if (inMetadata || !names.some(isMarker)) return { keys: new Set(names), optional, addsQuantInfo: inMetadata }
+  const keys = new Set<string>()
+  for (const k of names) {
+    if (isMarker(k)) continue
+    const name = k.replace(/\.scale_weight$/, '.weight_scale').replace(/\.scale_input$/, '.input_scale')
+    if (k.endsWith('.scale_input')) optional.add(name)
+    keys.add(name)
+  }
+  return { keys, optional, addsQuantInfo: true }
+}
 
 export class MergeRunner extends EventEmitter {
   private list: Ctx[] = []
@@ -325,7 +375,7 @@ export class MergeRunner extends EventEmitter {
     let loraInfos: LoraFileInfo[] = loraList.map((l) => describeLoraFile(l.name, null, null, URL_MODE_MESSAGE))
     let aHeader: SafetensorsHeader | null = null
     const sides: Record<'a' | 'b' | 'c', { info: ModelFileInfo; header: SafetensorsHeader | null } | null> = { a: null, b: null, c: null }
-    const before = new Set<string>()
+    const before = new Map<string, string>()
     if (record) {
       const modelsAbs = await this.files.resolveModelsDir(this.d.ownSettings())
       const names: Array<[string | null, 'a' | 'b' | 'c']> = [
@@ -349,7 +399,7 @@ export class MergeRunner extends EventEmitter {
       })
       const check = checkMerge({ kind: recipe.kind, mode: recipe.mode, a: sides.a, b: sides.b, c: sides.c, objectInfo, ramFreeBytes: null, loras: loraInfos })
       if (check.problems.length) throw new Error(check.problems.join(' '))
-      for (const c of await this.files.listOutputCandidates(this.outputDir(record), subfolder, stem)) before.add(c.name)
+      for (const c of await this.files.listOutputCandidates(this.outputDir(record), subfolder, stem)) before.set(c.name, stampOf(c))
     }
 
     const recipeRecord: RecipeRecord = {
@@ -363,7 +413,8 @@ export class MergeRunner extends EventEmitter {
     }
     const job: MergeJob = {
       id: jobId,
-      recipe: structuredClone(recipe),
+      // What the user set, without the filled-in blocks: History shows and reopens it.
+      recipe: structuredClone(requested),
       status: 'queued',
       serverUrl: url,
       own: conn.own,
@@ -374,7 +425,7 @@ export class MergeRunner extends EventEmitter {
       output: null,
       error: null
     }
-    const ctx: Ctx = { job, client, ws: null, timer: null, graph, record, stem, subfolder, before, aHeader, recipeRecord, finalizing: false, early: [], missing: 0, logUnsub: null, logPartial: '', notLoaded: new Set() }
+    const ctx: Ctx = { job, client, ws: null, timer: null, graph, record, stem, subfolder, before, aHeader, recipeRecord, finalizing: false, early: [], missing: 0, gone: 0, failed: 0, logUnsub: null, logPartial: '', notLoaded: new Set() }
 
     const clientId = `rulz-model-merger-${job.id}`
     // The socket opens before the prompt is queued, so no event is missed.
@@ -387,6 +438,9 @@ export class MergeRunner extends EventEmitter {
       queued = await client.queuePrompt(graph.prompt, clientId, { extra_pnginfo: { modelmerger_recipe: recipeRecord } })
     } catch (e) {
       this.stop(ctx)
+      if ((e as { maybeSent?: unknown }).maybeSent === true) {
+        throw new MaybeStartedError(`${(e as Error).message} The server may have accepted this merge although its answer was lost. Check its queue before you run it again.`)
+      }
       throw e
     }
     job.promptId = queued.promptId
@@ -443,9 +497,12 @@ export class MergeRunner extends EventEmitter {
     let h: HistoryEntry | null
     try {
       h = await ctx.client.history(ctx.job.promptId)
-    } catch {
+    } catch (e) {
+      this.pollFailed(ctx, e)
       return
     }
+    ctx.gone = 0
+    ctx.failed = 0
     if (TERMINAL.has(ctx.job.status) || ctx.finalizing) return
     if (!h) {
       let known = true
@@ -463,6 +520,26 @@ export class MergeRunner extends EventEmitter {
     ctx.missing = 0
     if (h.error) this.fail(ctx, h.error)
     else if (h.completed) await this.finalize(ctx)
+  }
+
+  /** The own server's end is told by its process (ownServerExited). Of a server by URL only the connection is seen. */
+  private pollFailed(ctx: Ctx, e: unknown): void {
+    if (TERMINAL.has(ctx.job.status) || ctx.finalizing) return
+    ctx.failed++
+    ctx.gone = isGone(e) ? ctx.gone + 1 : 0
+    if (!ctx.job.own && ctx.gone >= GONE_LIMIT) {
+      this.fail(ctx, `The server could not be reached any more, so the app stopped waiting. If it still runs, the merge may still finish there. (${(e as Error).message})`)
+    }
+  }
+
+  /** The process of the app's own server at `url` has ended: a merge it was working on will never finish. */
+  ownServerExited(url: string): void {
+    for (const ctx of this.list) {
+      // A merge that is being checked was already saved.
+      if (ctx.job.own && ctx.job.serverUrl === url && !ctx.finalizing) {
+        this.fail(ctx, 'The ComfyUI server stopped before the merge finished. An incomplete file may be left in its output folder.')
+      }
+    }
   }
 
   private stop(ctx: Ctx): void {
@@ -558,19 +635,18 @@ export class MergeRunner extends EventEmitter {
     }
   }
 
-  /** Newest first; the first new file whose header carries this job's recipe record. */
+  /** Newest first; the first new or changed file whose header carries this job's recipe record. */
   private async findNewOutput(
     ctx: Ctx,
     record: MergeOwnRecord
   ): Promise<{ file: OutputCandidate; header: SafetensorsHeader } | null> {
     for (let i = 0; i < 6; i++) {
       const all = await this.files.listOutputCandidates(this.outputDir(record), ctx.subfolder, ctx.stem)
-      const fresh = all.filter((c) => !ctx.before.has(c.name)).sort((x, y) => y.mtime - x.mtime || (y.name > x.name ? 1 : -1))
+      const fresh = all.filter((c) => ctx.before.get(c.name) !== stampOf(c)).sort((x, y) => y.mtime - x.mtime || (y.name > x.name ? 1 : -1))
       for (const file of fresh) {
         try {
           const header = await readSafetensorsHeader(file.path)
-          const parsed = JSON.parse(header.metadata.modelmerger_recipe ?? 'null') as { jobId?: unknown } | null
-          if (parsed && parsed.jobId === ctx.job.id) return { file, header }
+          if (jobIdOf(header) === ctx.job.id) return { file, header }
         } catch {
           /* still being written, or not ours */
         }
@@ -623,19 +699,19 @@ export class MergeRunner extends EventEmitter {
       }
     }
     const outKeys = comparableKeys(header)
-    const aKeys = comparableKeys(ctx.aHeader)
+    const { keys: aKeys, optional, addsQuantInfo } = savedNames(ctx.aHeader)
     // Buffers (such as rope.bands) are not saved by ComfyUI and are rebuilt on load; only weights, biases and
     // quantization data count as missing.
     const isReal = (k: string): boolean => /\.(weight|bias)$/.test(k) || k.includes('scale') || k.includes('comfy_quant')
     let missing = 0
     const buffers: string[] = []
-    for (const k of aKeys.keys()) {
-      if (outKeys.has(k)) continue
+    for (const k of aKeys) {
+      if (outKeys.has(k) || optional.has(k)) continue
       if (isReal(k)) missing++
       else buffers.push(k)
     }
     let extra = 0
-    for (const k of outKeys.keys()) if (!aKeys.has(k)) extra++
+    for (const k of outKeys.keys()) if (!aKeys.has(k) && !(addsQuantInfo && k.endsWith('.comfy_quant'))) extra++
     const ok = missing === 0 && extra === 0
     let message = ok
       ? `File checked: ${outKeys.size} layers, ${recipeInHeader ? 'recipe stored' : 'recipe not stored in the file'}.`
@@ -652,6 +728,7 @@ export class MergeRunner extends EventEmitter {
     const job = ctx.job
     if (TERMINAL.has(job.status)) return structuredClone(job)
     const promptId = job.promptId
+    let gaveUp = false
     if (promptId) {
       // Never the whole queue, never /free: only this app's prompt id. Do both, because the prompt may have started
       // between a look at the queue and the delete; /interrupt with a prompt id only stops that prompt when it runs.
@@ -668,21 +745,27 @@ export class MergeRunner extends EventEmitter {
       } catch (e) {
         errors.push(e as Error)
       }
-      if (errors.length === 2) throw errors[0]
-      if (deleteError) {
-        // Interrupt with an id does nothing for a prompt that is still waiting: it would stay queued and run later
-        // untracked. Only go on when the queue shows it is gone.
-        let waiting: boolean
+      if (errors.length === 2) {
+        // A server by URL that failed several polls and both calls is gone, cut off or very slow: the user asked to end it.
+        if (job.own || ctx.failed < FAILED_CANCEL) throw errors[0]
+        gaveUp = true
+      } else if (errors.length === 1) {
+        // One of the two worked. The delete does nothing for a prompt that runs, and the interrupt nothing for one that
+        // waits: it would go on untracked. Only go on when the queue shows it is gone.
+        const failed = errors[0].message
+        let q: { running: string[]; pending: string[] }
         try {
-          waiting = (await ctx.client.queue()).pending.includes(promptId)
+          q = await ctx.client.queue()
         } catch (e) {
-          throw new Error(`The merge could not be cancelled: ${deleteError.message} (and the queue could not be read: ${(e as Error).message}).`)
+          throw new Error(`The merge could not be cancelled: ${failed} (and the queue could not be read: ${(e as Error).message}).`)
         }
-        if (waiting) throw new Error(`The merge could not be cancelled: ${deleteError.message} It is still waiting in the server queue.`)
+        if (deleteError && q.pending.includes(promptId)) throw new Error(`The merge could not be cancelled: ${failed} It is still waiting in the server queue.`)
+        if (!deleteError && q.running.includes(promptId)) throw new Error(`The merge could not be cancelled: ${failed} It is still running on the server.`)
       }
     }
     if (!TERMINAL.has(job.status)) {
       job.status = 'cancelled'
+      if (gaveUp) job.error = 'The server did not answer, so the cancel may not have reached it. If it still runs, the merge may still finish there.'
       job.finishedAt = this.now()
       job.progress = null
       this.stop(ctx)
@@ -701,6 +784,9 @@ export class MergeRunner extends EventEmitter {
     if (this.moving.has(id)) throw new Error('This file is being moved already.')
     this.moving.add(id)
     try {
+      // The file may have been moved away by hand and its name used by a later merge. An unreadable file is the move's to report.
+      const header = await readSafetensorsHeader(out.wslPath).catch(() => null)
+      if (header && jobIdOf(header) !== id) throw new Error('This file is no longer the one this merge saved. A later merge uses its name now.')
       const modelsAbs = await this.files.resolveModelsDir(this.d.ownSettings())
       const dir = win32.join(modelsAbs, subfolderOf(job.recipe.kind), 'merged')
       const r = await this.files.moveNoOverwrite(out.wslPath, dir)

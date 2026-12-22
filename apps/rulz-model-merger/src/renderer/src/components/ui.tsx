@@ -327,20 +327,23 @@ export function Segmented<T extends string>({
 }
 
 /** Cancel button of a running job. After the first press it shows "Cancelling" and stays off until the job leaves its running
- *  state (the button is then removed by its parent) or the request fails (`onCancel` resolves false). */
-export function CancelButton({ onCancel }: { onCancel: () => Promise<boolean> }) {
-  const [cancelling, setCancelling] = useState(false)
+ *  state (the button is then removed by its parent), the request fails (`onCancel` resolves false), or `failures` (how many
+ *  accepted cancels did not reach the job) goes up. */
+export function CancelButton({ onCancel, failures = 0 }: { onCancel: () => Promise<boolean>; failures?: number }) {
+  /** The value of `failures` at the last press; null: not pressed. */
+  const [pressedAt, setPressedAt] = useState<number | null>(null)
+  const cancelling = pressedAt === failures
   return (
     <Button
       size="sm"
       variant="danger"
       disabled={cancelling}
       onClick={() => {
-        setCancelling(true)
+        setPressedAt(failures)
         // A failed request has already shown its error; the button is usable again.
         void onCancel().then(
-          (ok) => !ok && setCancelling(false),
-          () => setCancelling(false)
+          (ok) => !ok && setPressedAt(null),
+          () => setPressedAt(null)
         )
       }}
     >

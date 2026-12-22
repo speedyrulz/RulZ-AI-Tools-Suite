@@ -5,7 +5,7 @@
 // Only this app's own prompts are touched: cancelling deletes this grid's pending prompt by id and interrupts by id
 // (ComfyUI interrupts only when that id is the running one). The queue is never cleared and models are never freed.
 import { EventEmitter } from 'node:events'
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { ServerCapabilities } from '@shared/types'
 import {
@@ -34,12 +34,13 @@ import {
 import type { MergeRecipe } from '@shared/merge'
 import { PURE_A_NAME } from '@shared/scores'
 import { comboOptions, parseCapabilities } from '../comfy/parse'
-import { renderPrompt, sleep, stopPrompt, wakeUp, type GridClient } from './render'
+import { ConnectionLost, renderPrompt, sleep, stopPrompt, wakeUp, type GridClient } from './render'
 import { blockNodeOptions } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
 import type { MergeConnection } from '../merge/runner'
 import { BusyError, TargetError } from '../queue/busy'
 import { sourcePath } from '../merge/modelFiles'
+import { renameWithRetry } from '../win/retry'
 import { buildGridPrompt, buildModelFilePrompt, checkTemplateForModelFile, checkTemplateForRecipe, inspectTemplate } from './template'
 
 export type { GridClient }
@@ -101,9 +102,12 @@ interface Ctx {
   info: GridTemplateInfo
   serverVersion: string | null
   blockInputs: string[] | null
+  /** Model file sweeps: the server's own spelling of a file (backslashes on Windows), by its name with forward slashes. */
+  serverNames: Map<string, string>
   ws: { close(): void } | null
   promptId: string | null
   cancelled: boolean
+  cancelFailed?: boolean
   /** Outcomes of prompts seen on the websocket, by prompt id. */
   outcomes: Map<string, { ok: boolean; message: string }>
   wake: (() => void) | null
@@ -511,12 +515,24 @@ export class GridService extends EventEmitter {
     // An empty LoRA list skips the LoRA check, so a first LoRA added to an empty folder would never be looked for.
     const lorasUnlisted =
       !modelFile && (checked.loras ?? []).some((l) => !!l.name) && parseCapabilities(objectInfo).loras.length === 0
+    let refetched = false
     if (wasCached && ((checkedInfo.error !== null && checkedInfo.onlyMissingFiles) || lorasUnlisted)) {
       objectInfo = await this.objectInfo(url, client, true)
+      refetched = true
       checkedInfo = await check(objectInfo)
     }
     if (checkedInfo.error !== null) throw new Error(checkedInfo.error)
     const blockInputs = checkedInfo.blockInputs
+    // The own server's files are checked on disk, so a cached node list may still lack one: its spelling is needed too.
+    const lacksModel = (names: string[]): boolean => {
+      const have = new Set(names.map(normalizeModelName))
+      return (req.axis.models as string[]).some((m) => !have.has(m))
+    }
+    let unetNames = modelFile ? (unetNamesFromObjectInfo(objectInfo) ?? []) : []
+    if (modelFile && wasCached && !refetched && lacksModel(unetNames)) {
+      const fresh = await this.objectInfo(url, client, true).catch(() => null)
+      if (fresh) unetNames = unetNamesFromObjectInfo(fresh) ?? []
+    }
 
     if (this.closing) throw new Error('The app is closing.')
     const id = this.newId()
@@ -554,6 +570,7 @@ export class GridService extends EventEmitter {
       info,
       serverVersion: conn.version,
       blockInputs,
+      serverNames: new Map(unetNames.map((n) => [normalizeModelName(n), n])),
       ws: null,
       promptId: null,
       cancelled: false,
@@ -568,7 +585,13 @@ export class GridService extends EventEmitter {
       submitting: null
     }
     this.jobs.push(ctx)
-    await this.persist(ctx)
+    try {
+      await this.persist(ctx)
+    } catch (e) {
+      // Nothing runs yet: a job left here would count as running for ever.
+      this.jobs = this.jobs.filter((c) => c !== ctx)
+      throw new Error(`The grid could not be saved: ${(e as Error).message}`)
+    }
     this.emitJob(ctx)
     const snapshot = structuredClone(job)
     void this.run(ctx)
@@ -585,7 +608,7 @@ export class GridService extends EventEmitter {
     const tmp = `${file}.tmp`
     const next = ctx.writing.then(async () => {
       await writeFile(tmp, text, 'utf8')
-      await rename(tmp, file)
+      await renameWithRetry(tmp, file)
     })
     ctx.writing = next.catch(() => undefined)
     return next
@@ -680,6 +703,8 @@ export class GridService extends EventEmitter {
     } catch (e) {
       if (ctx.cancelled) return
       await this.finish(ctx, 'error', (e as Error).message)
+      // The server may only be silent: its prompt should not go on unseen. Nobody waits for this.
+      if (e instanceof ConnectionLost) void stopPrompt(ctx, job.own).catch(() => undefined)
     } finally {
       ctx.ws?.close()
       ctx.ws = null
@@ -728,7 +753,7 @@ export class GridService extends EventEmitter {
         prompt = (this.tpl().buildModelFilePrompt ?? buildModelFilePrompt)(
           ctx.template,
           ctx.info,
-          model,
+          ctx.serverNames.get(model) ?? model,
           gridCellPrompt(job.request, cell.row),
           gridCellSeed(job.request, cell.row)
         )
@@ -801,6 +826,7 @@ export class GridService extends EventEmitter {
       await stopPrompt(ctx, ctx.job.own)
     } catch (e) {
       ctx.cancelRequested = false
+      ctx.cancelFailed = true
       throw e
     }
     ctx.cancelled = true
@@ -999,7 +1025,7 @@ export class GridService extends EventEmitter {
       const record = { ...raw, job }
       const tmp = `${file}.${++this.seq}.tmp`
       await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-      await rename(tmp, file)
+      await renameWithRetry(tmp, file)
       return job
     })
     const settled = run.then(

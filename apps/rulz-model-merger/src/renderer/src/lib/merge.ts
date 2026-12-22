@@ -34,6 +34,12 @@ export function formulaText(r: Pick<MergeRecipe, 'mode' | 'ratio' | 'multiplier'
   return `Per block (${count} changed, the rest A × ${n2(r.ratio)} + B × ${n2(1 - r.ratio)})`
 }
 
+/** The model files a merge uses, by file name. C only counts for Add difference (the recipe keeps it in the other modes). */
+export function sourcesText(r: Pick<MergeRecipe, 'mode' | 'a' | 'b' | 'c'>): string {
+  const names = r.mode === 'bake' ? [r.a] : r.mode === 'addDifference' && r.c ? [r.a, r.b, r.c] : [r.a, r.b]
+  return names.map((n) => splitName(n).file).join(' and ')
+}
+
 /** Group name of a block input: the text before the first number ("double_blocks.3." -> "double_blocks"). */
 export function blockGroupName(input: string): string {
   const m = input.match(/^(.*?)[._]?\d/)
