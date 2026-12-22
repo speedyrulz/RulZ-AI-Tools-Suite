@@ -519,7 +519,7 @@ def test_the_copy_is_checked_against_the_original():
     # an AAC track may lack the fragments around a join, and only those
     plan.tracks = {1: joins.Track(1, "aac")}
     skipped = plan.fragments(1)
-    assert 0 < len(skipped) <= 10           # (6 around the join, 4 at the end)
+    assert 0 < len(skipped) <= 16           # (12 around the join, 4 at the end)
     numbers = iter(range(10 ** 6))
     assert joins.compare(plan, [r for r in good if r.stream == 0 or next(numbers) not in skipped]) == ""
     numbers = iter(range(10 ** 6))

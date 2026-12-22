@@ -1,19 +1,25 @@
 // The phone's version of the computer's Settings > Model settings: the same settings, laid out for a narrow screen.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import { DEFAULT_MAX_OUTPUT_TOKENS, KV_CACHE_TYPES, REASONING_EFFORTS, recommendedSampling } from '@shared/defaults'
 import { CLOUD_CONTEXT_NOTE, MODE_LABEL } from '@shared/modes'
 import { clampFillLimit, fillChoices, fillSummary, MAX_FILL_GB, MIN_FILL_GB, parseTensorSplit, rebalanceSplit, splitChoice, splitChoicePatch, toPercents } from '@shared/split'
 import type { AgentMode, KvCacheType, LoadEstimate, LoadSettings, ModelLoadInfo, ModelModes, ReasoningEffort, SamplingSettings } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { cn, formatBytes, formatTokens } from '../lib/format'
-import { openingSettingsFor } from '../lib/modeLogic'
+import { openingSettingsFor, samplingNumber } from '../lib/modeLogic'
 import { MAX_CONTEXT_FALLBACK, MAX_GPU_LAYERS, MIN_CONTEXT, validContext, validGpuLayers } from '../lib/uiLogic'
 import { useApp } from '../stores/app'
+import { useLink } from '../stores/link'
 import { useModelModes, useModes } from '../stores/modes'
 import { RentalNote } from './common'
 import { Badge, Button, Field, Input, Select, Switch } from './ui'
 
-/** Number box that allows an empty value (mapped to null). What is typed stays as typed; it is applied when the box loses focus or Enter is pressed. */
+/**
+ * Number box that allows an empty value (mapped to null). What is typed stays as typed; it is applied when the box loses focus
+ * or Enter is pressed. `live`: a number inside [min, max], or an emptied box, is also reported while typing, so a Save button is
+ * ready for the first tap; not for boxes whose every change is a saved request.
+ */
 function NumberBox({
   label,
   value,
@@ -21,7 +27,8 @@ function NumberBox({
   placeholder,
   min,
   max,
-  step
+  step,
+  live
 }: {
   label: string
   value: number | null
@@ -30,9 +37,20 @@ function NumberBox({
   min?: number
   max?: number
   step?: number
+  live?: boolean
 }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const commit = (): void => {
+  /** The value from before a number was reported while typing: it comes back when the typing ends in something that is turned down. */
+  const before = useRef<{ value: number | null } | null>(null)
+  const commit = (el: HTMLInputElement): void => {
+    if (before.current) onChange(before.current.value)
+    before.current = null
+    // Unfinished text ("-", "1e") reads as empty, but it is no wish to clear the value. The browser keeps showing it, so it is wiped by hand.
+    if (el.validity.badInput) {
+      el.value = ''
+      setDraft(null)
+      return
+    }
     if (draft === null) return
     const raw = draft.trim()
     // An out-of-range value is turned down by onChange; the box then shows the saved value again.
@@ -42,6 +60,21 @@ function NumberBox({
       if (Number.isFinite(n)) onChange(n)
     }
     setDraft(null)
+  }
+  const typed = (el: HTMLInputElement): void => {
+    const raw = el.value
+    setDraft(raw)
+    if (!live) return
+    // Back to the value from before first, so a number that onChange turns down doesn't leave its first digits as the value.
+    if (before.current) onChange(before.current.value)
+    if (raw === '' && !el.validity.badInput) {
+      before.current ??= { value }
+      return onChange(null)
+    }
+    const n = Number(raw)
+    if (raw.trim() === '' || !Number.isFinite(n) || (min !== undefined && n < min) || (max !== undefined && n > max)) return
+    before.current ??= { value }
+    onChange(n)
   }
   return (
     <Input
@@ -54,10 +87,10 @@ function NumberBox({
       min={min}
       max={max}
       step={step}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onChange={(e) => typed(e.currentTarget)}
+      onBlur={(e) => commit(e.currentTarget)}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') commit()
+        if (e.key === 'Enter') commit(e.currentTarget)
       }}
     />
   )
@@ -76,6 +109,9 @@ const SAMPLING_FIELDS: { key: NumericKey; label: string; hint: string; min: numb
   { key: 'repeatPenalty', label: 'Repeat penalty', hint: 'Above 1 discourages repeating', min: 0.5, max: 2, step: 0.01 },
   { key: 'maxOutputTokens', label: 'Longest answer', hint: 'Tokens in one reply or tool call', min: 256, max: 131072, step: 256 }
 ]
+
+/** The computer drops a bigger budget, which would leave no limit at all. */
+const MAX_THINKING_BUDGET = 131072
 
 const EMPTY_SAMPLING: Record<string, SamplingSettings> = {}
 /** Sampling edits go out one at a time, each built from what the one before saved. */
@@ -103,10 +139,21 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
   }
   const overridden = SAMPLING_FIELDS.filter((f) => own[f.key] !== undefined && suiteValue(f.key) !== undefined)
 
-  // Every change (edits and the reset buttons) is built from the latest saved settings when its request is
-  // sent, one after the other, not from this render, so two quick changes don't overwrite each other.
+  // Every change (edits and the reset buttons) is built from what the computer has saved when its request is
+  // sent, one after the other, not from this phone's copy: the computer doesn't tell the phone about changes
+  // made there, and the whole map is replaced. A change is dropped when another computer was chosen meanwhile.
   const queueSampling = (change: (latest: Record<string, SamplingSettings>) => Record<string, SamplingSettings>): void => {
-    samplingQueue = samplingQueue.then(() => update({ modelSampling: change(useApp.getState().settings?.modelSampling ?? EMPTY_SAMPLING) }))
+    const computer = useLink.getState().currentId
+    const left = (): boolean => useLink.getState().currentId !== computer
+    samplingQueue = samplingQueue
+      .then(async () => {
+        if (left()) return
+        const latest = await invoke('settings:get')
+        if (left()) return
+        await update({ modelSampling: change(latest.modelSampling ?? EMPTY_SAMPLING) })
+      })
+      // Caught here, so a failed change never blocks the ones after it.
+      .catch((e: unknown) => void toast.error(`Could not save settings: ${errorMessage(e)}`))
   }
   const set = <K extends keyof SamplingSettings>(key: K, v: SamplingSettings[K] | undefined): void =>
     queueSampling((latest) => {
@@ -137,7 +184,10 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
             min={f.min}
             max={f.max}
             step={f.step}
-            onChange={(v) => (v === null || (v >= f.min && v <= f.max)) && set(f.key, v ?? undefined)}
+            onChange={(v) => {
+              const n = samplingNumber(v, f.min, f.max, f.key === 'topK' || f.key === 'maxOutputTokens')
+              if (n !== undefined) set(f.key, n ?? undefined)
+            }}
           />
         </Field>
       ))}
@@ -182,9 +232,12 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
             value={thinkingOff ? null : (own.thinkingBudget ?? null)}
             placeholder="No limit"
             min={0}
-            max={131072}
+            max={MAX_THINKING_BUDGET}
             step={256}
-            onChange={(v) => !thinkingOff && (v === null || v >= 0) && set('thinkingBudget', v === null ? undefined : Math.round(v))}
+            onChange={(v) => {
+              const n = samplingNumber(v, 0, MAX_THINKING_BUDGET, true)
+              if (!thinkingOff && n !== undefined) set('thinkingBudget', n ?? undefined)
+            }}
           />
         </Field>
         {own.thinkingBudget !== undefined && !thinkingOff && (
@@ -305,6 +358,7 @@ function FillSettings({ info, draft, estimate, change }: { info: ModelLoadInfo; 
           min={MIN_FILL_GB}
           max={MAX_FILL_GB}
           step={0.5}
+          live
           onChange={(v) => change({ fillLimitGb: clampFillLimit(v) })}
         />
       </Field>
@@ -404,13 +458,13 @@ function DraftTuning({ draft, change, builtIn }: { draft: LoadSettings; change: 
       <SubHeading>Draft model (MTP)</SubHeading>
       <div className="space-y-1">
         <Field label="Tokens to draft per step" hint="More can be faster if most are accepted" inline>
-          <NumberBox label="Tokens to draft per step" value={draft.draftTokens ?? null} placeholder="Default" min={1} max={64} onChange={(v) => (v === null || (v >= 1 && v <= 64)) && change({ draftTokens: v === null ? null : Math.round(v) })} />
+          <NumberBox label="Tokens to draft per step" value={draft.draftTokens ?? null} placeholder="Default" min={1} max={64} live onChange={(v) => (v === null || (v >= 1 && v <= 64)) && change({ draftTokens: v === null ? null : Math.round(v) })} />
         </Field>
         <Field label="Fewest worth drafting" hint="Skip drafting below this" inline>
-          <NumberBox label="Fewest tokens worth drafting" value={draft.draftMinTokens ?? null} placeholder="0" min={0} max={64} onChange={(v) => (v === null || (v >= 0 && v <= 64)) && change({ draftMinTokens: v === null ? null : Math.round(v) })} />
+          <NumberBox label="Fewest tokens worth drafting" value={draft.draftMinTokens ?? null} placeholder="0" min={0} max={64} live onChange={(v) => (v === null || (v >= 0 && v <= 64)) && change({ draftMinTokens: v === null ? null : Math.round(v) })} />
         </Field>
         <Field label="Least draft confidence" hint="Stop when the draft is less sure (0 to 1)" inline>
-          <NumberBox label="Least draft confidence" value={draft.draftPMin ?? null} placeholder="Default" min={0} max={1} step={0.05} onChange={(v) => (v === null || (v >= 0 && v <= 1)) && change({ draftPMin: v })} />
+          <NumberBox label="Least draft confidence" value={draft.draftPMin ?? null} placeholder="Default" min={0} max={1} step={0.05} live onChange={(v) => (v === null || (v >= 0 && v <= 1)) && change({ draftPMin: v })} />
         </Field>
       </div>
       <div className="space-y-3 pt-2">
@@ -459,6 +513,8 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
     setDraft(null)
     setError('')
     setNotice('')
+    // A save still under way is for the model or mode left: this one's form is free.
+    setSaving(false)
     // A slow answer for the model (or mode) picked before must not fill in, and then save, this one's settings.
     let current = true
     invoke('models:loadSettings', model, mode).then(
@@ -508,13 +564,14 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
     } catch (e) {
       if (visit.current === asked) setError(errorMessage(e))
     } finally {
-      setSaving(false)
+      if (visit.current === asked) setSaving(false)
     }
   }
 
   return (
-    // A disabled fieldset greys out and blocks every control inside it (a rental's settings are read-only).
-    <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-1 border-0 p-0">
+    // A disabled fieldset greys out and blocks every control inside it (a rental's settings are read-only; a change
+    // made during a save would be lost, because the answer fills in the form).
+    <fieldset disabled={readOnly || saving} className="m-0 min-w-0 space-y-1 border-0 p-0">
       <Field
         label="Context length"
         hint={`Tokens I keep in mind, from ${MIN_CONTEXT} up to ${formatTokens(info.maxContext || MAX_CONTEXT_FALLBACK)}. Empty = as much as fits.`}
@@ -527,6 +584,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
           min={MIN_CONTEXT}
           max={info.maxContext || MAX_CONTEXT_FALLBACK}
           step={1024}
+          live
           onChange={(v) => validContext(v, info.maxContext) && change({ contextLength: v === null ? null : v })}
         />
       </Field>
@@ -545,7 +603,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
               <option value="all">All</option>
               <option value="number">Number…</option>
             </Select>
-            {gpuMode === 'number' && <NumberBox label="Number of GPU layers" value={draft.gpuLayers as number} min={0} max={MAX_GPU_LAYERS} onChange={(v) => v !== null && validGpuLayers(v) && change({ gpuLayers: v })} />}
+            {gpuMode === 'number' && <NumberBox label="Number of GPU layers" value={draft.gpuLayers as number} min={0} max={MAX_GPU_LAYERS} live onChange={(v) => v !== null && validGpuLayers(v) && change({ gpuLayers: v })} />}
           </div>
         </Field>
         <Field label="Flash attention" hint="Faster and uses less memory on most GPUs">
@@ -608,7 +666,14 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
             {saving ? 'Saving…' : loaded ? 'Save and restart model' : 'Save'}
           </Button>
           {dirty && !saving && (
-            <Button variant="ghost" onClick={() => setDraft(info.config)}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                // A box still being typed in lets go of its text first.
+                ;(document.activeElement as HTMLElement | null)?.blur()
+                setDraft(info.config)
+              }}
+            >
               Cancel
             </Button>
           )}

@@ -36,6 +36,8 @@ public class KeepAlivePlugin extends Plugin {
     public void load() {
         live = this;
         ConnectionService.createChannels(getContext());
+        // Android may have closed the app while the tile and the widget showed a task: correct them right away.
+        ConnectionService.refreshSurfaces(getContext().getApplicationContext());
     }
 
     @Override

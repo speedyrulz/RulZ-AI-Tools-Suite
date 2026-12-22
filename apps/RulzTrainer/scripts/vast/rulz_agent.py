@@ -1409,6 +1409,7 @@ def file_done(args) -> int:
             record = sent_record(f"{rel}/{name}")
             if sha and not (record and record.get("sha256") == sha and record.get("size") == size):
                 if sha256_file(f) != sha.lower():
+                    f.unlink(missing_ok=True)  # its size is right: a later Send would take it for sent and end here again
                     show({"path": rel, "state": "mismatch", "file": name})
                     return 1
             total += size

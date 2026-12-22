@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS people(
     name TEXT,
     cover_face_id INTEGER,
     hidden INTEGER NOT NULL DEFAULT 0,
-    created_at REAL
+    created_at REAL,
+    merged INTEGER NOT NULL DEFAULT 0        -- 1: the user merged someone into it, so a regroup leaves it together
 );
 CREATE TABLE IF NOT EXISTS faces(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,6 +203,7 @@ CREATE TABLE IF NOT EXISTS undo_values(
 # older version when it is opened. Existing faces get attrs_done=0 and body_done=0, so they are analyzed once.
 # A new release adds its own columns here, and (if they need an index) their CREATE INDEX to AFTER_MIGRATIONS.
 COLUMN_MIGRATIONS = [
+    ("people", "merged", "INTEGER NOT NULL DEFAULT 0"),
     ("faces", "expression", "TEXT"), ("faces", "expr_conf", "REAL"), ("faces", "yaw", "REAL"),
     ("faces", "pitch", "REAL"), ("faces", "roll", "REAL"),
     ("faces", "attrs_done", "INTEGER NOT NULL DEFAULT 0"),
@@ -867,6 +869,7 @@ class Database(UndoMixin):
                 self.x("DELETE FROM rejections WHERE person_id=? AND face_id IN "
                        "(SELECT id FROM faces WHERE person_id=?)", (target_id, target_id))
                 self.x("DELETE FROM people WHERE id=?", (sid,))
+                self.x("UPDATE people SET merged=1 WHERE id=?", (target_id,))
             self._repair_covers({target_id})  # a named person who had no faces left has no profile photo yet
 
     def ungroup_person(self, person_id: int) -> None:

@@ -17,6 +17,7 @@ class CompareRunner(QObject):
     # stopped run can land after the next run began. The receiver ignores ids that are not its current run.
     started = Signal(int, int, int)      # run id, image index, variant index: the request is going out
     result = Signal(int, int, int, str)  # run id, image index, variant index, caption (prefix, suffix included)
+    cut = Signal(int, int, int)          # run id, image index, variant index: the next result hit Max new tokens
     failed = Signal(int, int, int, str)  # run id, image index, variant index, message
     finished = Signal(int)               # run id; once per run, after the last result; nothing follows it
 
@@ -155,8 +156,8 @@ class CompareRunner(QObject):
                     system, user = run["variants"][v]
                     sys_p, user_p, s_p = backend.fill_for_image(run["paths"][i], system, user, s,
                                                                 folder_prompts=False)
-                    raw, _finish = backend.request_with_retry(ep, b64, sys_p, user_p, s_p, session,
-                                                              wait=cancel.wait)
+                    raw, finish = backend.request_with_retry(ep, b64, sys_p, user_p, s_p, session,
+                                                             wait=cancel.wait)
                     text = backend.clean_caption(raw, s_p)
                 except backend.Stopped:
                     self._landed(run)
@@ -187,6 +188,8 @@ class CompareRunner(QObject):
                     self._emit(cancel, self.failed, i, v, str(e))
                     self._landed(run)
                     continue
+                if finish == "length":
+                    self._emit(cancel, self.cut, i, v)
                 self._emit(cancel, self.result, i, v, text)
                 self._landed(run)
         finally:

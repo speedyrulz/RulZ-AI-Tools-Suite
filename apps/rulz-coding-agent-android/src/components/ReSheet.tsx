@@ -8,6 +8,7 @@ import { invoke } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { skillsAccess, skillsWanted } from '../lib/skills'
 import { activeModelId, useApp } from '../stores/app'
+import { useLink } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
 import { modelLabel } from './common'
 import { FolderPicker } from './FolderPicker'
@@ -58,7 +59,9 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
   const project = useWorkspace((s) => s.project)
   const running = useWorkspace((s) => s.running)
   const modelId = useApp((s) => activeModelId(s.settings, s.connection))
-  const { data, error, loading, reload } = useReOverview(open, modelId)
+  // The link coming back counts as opening: counts asked for before it, or a question it cut off, are asked again.
+  const linked = useLink((l) => l.state.kind === 'connected')
+  const { data, error, loading, reload } = useReOverview(open && linked, modelId)
   const { state: batch, supported: batchSupported, setState: setBatch } = useBatchState(open, reload)
   const batchActive = Boolean(batch?.activeId)
   // True while a start request is in flight, so a double tap can't send two starts.
@@ -128,8 +131,10 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
         ) : (
           running && <div className="mb-3 text-[13px] text-warn-text">A task is running; wait for it to finish before starting another.</div>
         )}
-        {error ? (
-          <div className="rounded-xl border border-warn/40 bg-warn/10 p-3 text-[14px]">{error}</div>
+        {/* With data on screen the error is only a line above it: what is typed there must stay. */}
+        {error && <div className={cn('rounded-xl border border-warn/40 bg-warn/10 p-3 text-[14px]', data && 'mb-3')}>{error}</div>}
+        {error && !data ? null : !data && !linked ? (
+          <div className="text-[14px] text-muted">Not connected to the computer. This loads when the connection is back.</div>
         ) : !data ? (
           <div className="flex items-center gap-2 text-[14px] text-muted">
             <Spinner /> Asking RulZ LLM Suite…
@@ -304,19 +309,24 @@ function PracticeList({
   onStart: (taskId: string) => void
 }) {
   const project = useWorkspace((s) => s.project)
-  const [family, setFamily] = useState('')
+  const [picked, setFamily] = useState('')
   const [unsolved, setUnsolved] = useState(false)
   const [kitDraft, setKitDraft] = useState(data.practice.kitDir)
   const [browseKit, setBrowseKit] = useState(false)
   const [savingKit, setSavingKit] = useState(false)
 
+  /** The computer refuses another kit during a batch run, so the box is locked and shows the kit in use. */
+  const batchActive = !!batch?.activeId
+
   useEffect(() => {
     setKitDraft(data.practice.kitDir)
-  }, [data.practice.kitDir])
+  }, [data.practice.kitDir, batchActive])
 
   const allTasks = data.practice.tasks
   const familyTiles = useMemo(() => familyCounts(allTasks), [allTasks])
   const families = useMemo(() => familyTiles.map((f) => f.family), [familyTiles])
+  // A family the kit in use does not have (picked before the kit changed) counts as none.
+  const family = families.includes(picked) ? picked : ''
   const scopedTasks = useMemo(() => allTasks.filter((t) => !family || t.family === family), [allTasks, family])
   const nextTask = useMemo(() => nextPracticeTask(scopedTasks), [scopedTasks])
   const tasks = useMemo(() => scopedTasks.filter((t) => !unsolved || t.solved === 0), [scopedTasks, unsolved])
@@ -333,6 +343,7 @@ function PracticeList({
       onReload()
     } catch (e) {
       toast.error(friendly(e))
+      setKitDraft(data.practice.kitDir)
     } finally {
       setSavingKit(false)
     }
@@ -346,7 +357,7 @@ function PracticeList({
             className="font-mono text-[13px]"
             value={kitDraft}
             placeholder="C:\path\to\re-training-kit"
-            disabled={savingKit}
+            disabled={savingKit || batchActive}
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
@@ -356,7 +367,7 @@ function PracticeList({
               if (e.key === 'Enter') e.currentTarget.blur()
             }}
           />
-          <Button aria-label="Browse folders" disabled={savingKit} onClick={() => setBrowseKit(true)}>
+          <Button aria-label="Browse folders" disabled={savingKit || batchActive} onClick={() => setBrowseKit(true)}>
             <Folder size={16} />
           </Button>
         </div>

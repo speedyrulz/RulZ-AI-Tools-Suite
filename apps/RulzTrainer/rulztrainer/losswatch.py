@@ -139,8 +139,14 @@ class LossWatch:
         if not self.excluded_file:
             return
         data = {k: {"caption_hash": st.caption_hash, "epoch": self.epoch} for k, st in self.stats.items() if st.excluded}
-        self.excluded_file.parent.mkdir(parents=True, exist_ok=True)
-        self.excluded_file.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        from .atomic import writing  # here, not at the top: the WebUI imports this module and atomic loads PyTorch
+
+        try:
+            self.excluded_file.parent.mkdir(parents=True, exist_ok=True)
+            with writing(self.excluded_file) as tmp:
+                tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        except OSError as e:  # (as write_table: a full disk or a locked file must not end the run)
+            log.warning("Loss watch: could not save the excluded images (%s); they stay excluded in this run", e)
 
     # ------------------------------------------------------------ observation
     def active_count(self) -> int:

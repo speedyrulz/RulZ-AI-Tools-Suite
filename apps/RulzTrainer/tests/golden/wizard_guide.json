@@ -10906,6 +10906,7 @@
     "notices": [["info", "Region-weighted loss reset: not available for Wan 2.2 T2V-A14B"]],
     "recs": {
      "block_swap": [0, "Wan 2.2 A14B swaps its two 14B experts whole; block swap is not available"],
+     "isolation": "<gone>",
      "optimizer": ["adamw8bit", "AdamW8bit is ai-toolkit's documented choice for Wan 2.2 A14B. Keel is allowed and keeps a sensitivity reference per expert, but is untested on A14B"],
      "probe_steps": [4, "fast probes with the turbo LoRA"],
      "region_weights": "<gone>",
@@ -10924,6 +10925,7 @@
     },
     "rows": {
      "block_swap": "Wan 2.2 A14B swaps its two 14B experts whole; block swap is not available.",
+     "isolation": "<gone>",
      "probe_steps": "Recommended: 4. Fast probes with the turbo LoRA.",
      "resolutions": "Recommended: 1 MP. 1 MP (1024x1024) is the size the model was trained at.",
      "sample_steps": "What high_noise_model.safetensors, the model's turbo LoRA, is made for.",
@@ -10991,6 +10993,7 @@
    {
     "recs": {
      "block_swap": [0, "the model fits 24 GB as it is; swapping only slows the steps"],
+     "isolation": [false, "needs a trigger word to isolate"],
      "optimizer": ["adamw8bit", "AdamW with 8-bit state: the same results as adamw with less memory"],
      "probe_steps": [8, "fast probes with the turbo LoRA"],
      "sample_steps": [8, "what ltx-2.5-22b-distilled-lora-450-bf16.safetensors, the model's turbo LoRA, is made for"],
@@ -11005,6 +11008,7 @@
     },
     "rows": {
      "block_swap": "The model fits 24 GB as it is; swapping only slows the steps.",
+     "isolation": "Needs a trigger word to isolate.",
      "probe_steps": "Recommended: 8. Fast probes with the turbo LoRA.",
      "sample_steps": "What ltx-2.5-22b-distilled-lora-450-bf16.safetensors, the model's turbo LoRA, is made for.",
      "text_encoder_quant": "Gemma 4 Unified (~24 GB; needs transformers 5.14.1+; runs only during caption caching) runs in bf16 from 32 GB, else int8 ConvRot.",

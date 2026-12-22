@@ -84,6 +84,7 @@ namespace RulZImageGrid
             Height = 860;
             MinWidth = 800;
             MinHeight = 500;
+            Theme.LimitToScreen(this, null);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             AllowDrop = true;
             statusText.Text = StartHint;
@@ -129,6 +130,7 @@ namespace RulZImageGrid
                 closed = true;
                 sharpenTimer.Stop();
                 sharpenCancel?.Cancel();
+                ui.Teardown();
             };
 
             BuildUi();
@@ -189,7 +191,7 @@ namespace RulZImageGrid
             zoomSlider = new Slider
             {
                 Width = Theme.NewLook ? 160 : 130,
-                Minimum = Math.Log(0.01),
+                Minimum = Math.Log(ManualMinZoom),
                 Maximum = Math.Log(4),
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -328,7 +330,11 @@ namespace RulZImageGrid
             ui.EmptyHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             canvasHolder.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             UpdateInfo();
-            if (empty) return;
+            if (empty)
+            {
+                UpdateSelection(); // nothing is selected any more: the layout turns Remove off
+                return;
+            }
 
             canvas.Width = layout.Width;
             canvas.Height = layout.Height;
@@ -470,29 +476,37 @@ namespace RulZImageGrid
         /// </summary>
         static double PageScale => Theme.NewLook ? Theme.Page : 1;
 
+        const double ManualMinZoom = 0.01;
+
+        /// <summary>The furthest out the grid zooms: 1%, or less when a huge grid needs that to be seen whole.</summary>
+        double MinZoom => Math.Min(ManualMinZoom, FitScale());
+
+        /// <summary>The zoom that shows the whole grid; 1 while there is no grid or no room to show it in.</summary>
+        double FitScale()
+        {
+            if (layout == null || items.Count == 0) return 1;
+            double vw = scroller.ActualWidth - 64, vh = scroller.ActualHeight - 64;
+            if (vw <= 0 || vh <= 0) return 1;
+            return Math.Min(vw / layout.Width, vh / layout.Height) * PageScale;
+        }
+
         void ApplyZoom()
         {
             zoomT.ScaleX = zoomT.ScaleY = zoom / PageScale;
             suppressZoom = true;
+            zoomSlider.Minimum = Math.Log(Math.Min(zoom, MinZoom));
             zoomSlider.Value = Math.Log(zoom);
             suppressZoom = false;
-            zoomText.Text = $"{zoom * 100:0.#}%";
+            zoomText.Text = (zoom * 100).ToString(zoom < 0.01 ? "0.##" : "0.#") + "%";
             UpdateStrokes();
             ScheduleSharpen();
         }
 
         void SetZoom(double z, bool fromUser)
         {
-            z = Math.Max(0.01, Math.Min(4, z));
-            zoom = z;
-            zoomT.ScaleX = zoomT.ScaleY = z / PageScale;
-            suppressZoom = true;
-            zoomSlider.Value = Math.Log(z);
-            suppressZoom = false;
-            zoomText.Text = $"{z * 100:0.#}%";
+            zoom = Math.Max(MinZoom, Math.Min(4, z));
             if (fromUser) autoFit = false;
-            UpdateStrokes();
-            ScheduleSharpen();
+            ApplyZoom();
         }
 
         /// <summary>Fit: the whole grid in view, and kept so as the window changes size.</summary>
@@ -509,10 +523,8 @@ namespace RulZImageGrid
 
         void FitZoom()
         {
-            if (layout == null || items.Count == 0 || scroller.ActualWidth <= 0) return;
-            double vw = scroller.ActualWidth - 64, vh = scroller.ActualHeight - 64;
-            if (vw <= 0 || vh <= 0) return;
-            SetZoom(Math.Min(1, Math.Min(vw / layout.Width, vh / layout.Height) * PageScale), false);
+            if (layout == null || items.Count == 0 || scroller.ActualWidth <= 64 || scroller.ActualHeight <= 64) return;
+            SetZoom(Math.Min(1, FitScale()), false);
         }
 
         void Scroller_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -645,6 +657,7 @@ namespace RulZImageGrid
 
         void Select(int idx)
         {
+            if (idx < 0 && selected >= 0) statusText.Text = StartHint; // it named the tile that was selected
             selected = idx;
             UpdateSelection();
         }
@@ -1002,7 +1015,8 @@ namespace RulZImageGrid
 
         void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
-            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+            // Not with Alt: AltGr arrives as Ctrl+Alt, and AltGr+E or AltGr+O types a letter on many keyboards.
+            bool ctrl = (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) == ModifierKeys.Control;
             if (ctrl && e.Key == Key.O) { BrowseForImages(); e.Handled = true; return; }
             if (ctrl && e.Key == Key.E) { ShowExport(); e.Handled = true; return; }
             if (e.Key == Key.Escape && dragIndex >= 0) { EndDrag(); Rebuild(); e.Handled = true; return; }

@@ -72,6 +72,7 @@ export function RemoveDialog({ items, hasVast, onClose, onDone }: { items: Remov
     setFiles(on)
     if (!on || asked.current) return
     asked.current = true
+    setPlanError('')
     const local = ids.length
       ? Promise.all(removeBatches(ids).map((part) => sendJson<RemovePlan>('POST', '/api/v1/runs/remove-plan', { ids: part }))).then(mergePlans)
       : Promise.resolve(noPlan)

@@ -108,7 +108,7 @@ public class ConnectionService extends Service {
     }
 
     /** Tells the tile and the widget that the state changed (or that the connection stopped). */
-    private static void refreshSurfaces(Context context) {
+    static void refreshSurfaces(Context context) {
         try {
             AgentWidgetProvider.refresh(context);
             AgentTileService.refresh(context);

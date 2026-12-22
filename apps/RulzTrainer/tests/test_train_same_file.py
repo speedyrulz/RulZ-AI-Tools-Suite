@@ -77,9 +77,9 @@ def test_the_link_token_is_in_no_file(run):
 
 
 def test_a_long_race_number_before_and_after_the_reload(run):
-    """The classic page parses a typed race row at full precision until a reload formats it (6 significant digits,
-    as a PATCH does at once): the proof compares the page after the reload; before it, the classic file differs."""
+    """A long number in a race row is the same before and after the page's reload, and in the new UI's file (until
+    4.169.1 the reload rounded it to 6 significant digits)."""
     case = run["race_long_number"]
-    assert "  learning_rate: 0.000123457\n" in case["classic"]["save"]
+    assert "  learning_rate: 0.000123456789\n" in case["classic"]["save"]
     assert "  learning_rate: 0.000123456789\n" in case["classic"]["before_reload_text"]
-    assert case["classic"]["before_reload_text"] != case["new"]["save"]
+    assert "  learning_rate: 0.000123456789\n" in case["new"]["save"]

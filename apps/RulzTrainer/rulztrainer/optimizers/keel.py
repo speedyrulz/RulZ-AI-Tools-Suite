@@ -1137,7 +1137,7 @@ class _KeelMixin:
         for group in self.param_groups:
             lo, hi = float(group["min_lr"]), float(group["max_lr"])
             target = min(max(lr_to, lo), hi) if lr_to > 0.0 else 0.0
-            first_lr: Optional[torch.Tensor] = None
+            top_lr: Optional[torch.Tensor] = None  # the group's highest rate after the pull (Automagic 5: a rate per pool)
             for p in group["params"]:
                 st = self.state.get(p)
                 a = st.get("anchor") if st else None
@@ -1164,10 +1164,9 @@ class _KeelMixin:
                         lr.fill_(target)
                     else:
                         lr.mul_(self.lookahead_lr).clamp_(min=lo, max=hi)
-                    if first_lr is None:
-                        first_lr = lr
-            if self.lookahead_lock and first_lr is not None:
-                locked = min(target if lr_to > 0.0 else float(first_lr), hi)
+                    top_lr = lr if top_lr is None else torch.maximum(top_lr, lr.to(top_lr.device))
+            if self.lookahead_lock and top_lr is not None:
+                locked = min(target if lr_to > 0.0 else float(top_lr), hi)
                 group["max_lr"] = locked
                 locked_vals.append(locked)
                 for p in group["params"]:

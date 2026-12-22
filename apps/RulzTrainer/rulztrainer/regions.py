@@ -175,13 +175,12 @@ def analyze_bodies(items, embed, cache_path: Path, progress=None, recache: bool 
         sources.setdefault(str(it.image.resolve()), it.image)
     todo = [(k, p) for k, p in sources.items() if _file_key(p) not in cache]
     for i, (k, p) in enumerate(todo):
-        emb = None
         try:
             v = embed(p)
             emb = None if v is None else [round(float(x), 6) for x in v]
-        except Exception as e:  # noqa: BLE001
+            cache[_file_key(p)] = {"emb": emb}
+        except Exception as e:  # noqa: BLE001  (not cached, as analyze_faces: the next run looks at it again)
             log.warning("body analysis failed for %s: %s", p, e)
-        cache[_file_key(p)] = {"emb": emb}
         if progress:
             progress(i + 1, len(todo))
     if todo:
@@ -190,7 +189,7 @@ def analyze_bodies(items, embed, cache_path: Path, progress=None, recache: bool 
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         with writing(cache_path) as tmp:  # as analyze_faces: a run killed while it writes must not leave a torn cache
             tmp.write_text(json.dumps(cache), encoding="utf-8")
-    return {k: cache[_file_key(p)].get("emb") for k, p in sources.items()}
+    return {k: (cache.get(_file_key(p)) or {}).get("emb") for k, p in sources.items()}
 
 
 def face_fraction(rec: dict | None, src_box=None) -> float:
@@ -518,6 +517,7 @@ def _region_map_for(it, cfg, analysis: dict[str, dict], person_mask_fn, parts_fn
             mask = person_mask_fn(load_image_fit(it.image, it.width, it.height, it.src_box))
         except Exception as e:  # noqa: BLE001
             log.warning("person mask failed for %s: %s", it.key, e)
+            wprint = weights_print(cfg, False)  # built without a mask, and says so: the next run with masks rebuilds it
     rm = build_weight_map(it.width, it.height, bbox_px, mask, cfg.face_loss_weight, cfg.body_loss_weight,
                           cfg.background_loss_weight, cfg.face_margin, cfg.region_feather_cells)
     rm.kps = kps_px

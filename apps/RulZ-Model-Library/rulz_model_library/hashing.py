@@ -320,7 +320,8 @@ class HashQueue:
         try:
             while True:
                 while not self._gate.wait(0.3):
-                    if self._cancel.is_set():
+                    # _cancel alone is not enough: release() sets it to free one file, and the rest stays paused
+                    if self._closed or (self._cancel.is_set() and not self._pending and not self._vpending):
                         break
                 with self._lock:
                     if self._closed or (not self._pending and not self._vpending):

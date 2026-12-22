@@ -330,7 +330,7 @@ class _Retry:
         self.failures = 0
 
     def ask(self, remote, *args: str, config: bytes | None = None):
-        """agent_call until it gets through (an answer does not clear the count: only moving data does)."""
+        """agent_call until it gets through (an answer does not clear the count by itself: the caller's ok() does)."""
         while True:
             _check(self.cancel)
             try:
@@ -716,6 +716,7 @@ def fetch_from_bucket(remote, bucket_id: str, bucket_path: str, dest: str, size:
                 break  # a fresh address, and the ranges already there are kept
             if state.get("state") == "failed":
                 raise FilesError(scrub(state.get("error") or "The download on the instance failed."), "remote")
+            retry.ok()  # a good answer: the next drops count from nothing again
             if progress:
                 progress(int(state.get("done") or 0), size)
             sleep(poll)

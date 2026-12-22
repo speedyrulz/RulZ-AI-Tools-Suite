@@ -511,6 +511,7 @@ class PreviewWindow(QDialog):
                     "The caption you typed could not be saved. Close without saving it?") != QMessageBox.Yes:
                 return
             self.edit.document().setModified(False)
+            self.model.forget_unsaved(self.path)  # or it would be back in the card's box, and saved from there
         self._stop_clip()
         self._disconnect()
         super().done(result)

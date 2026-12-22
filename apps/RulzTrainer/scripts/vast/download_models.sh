@@ -34,9 +34,11 @@ fi
 export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-0}"
 
 args=()
+set -f  # the patterns are the bucket's: "models/*" must not turn into the files of the folder this runs in
 for pat in ${RULZ_MODEL_INCLUDE:-}; do
     args+=(--include "${pat}")
 done
+set +f
 
 mkdir -p "${DEST}"
 rm -f "${DEST}/.download_complete"

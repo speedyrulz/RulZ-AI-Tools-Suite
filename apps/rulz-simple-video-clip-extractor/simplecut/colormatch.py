@@ -198,7 +198,8 @@ def write_cube_1d(tables: np.ndarray) -> str:
     """Write the tables as a 1D .cube LUT in the temp folder; returns the path."""
     lines = ["TITLE \"RulZ skin match\"", "LUT_1D_SIZE 256", "DOMAIN_MIN 0 0 0", "DOMAIN_MAX 1 1 1"]
     for i in range(256):
-        lines.append(f"{tables[0][i] / 255:.6f} {tables[1][i] / 255:.6f} {tables[2][i] / 255:.6f}")
+        # (a quarter level up: lut1d cuts the fraction off, so v/255 rounded down here came out as v - 1)
+        lines.append(" ".join(f"{min((int(v) + 0.25) / 255, 1.0) if v else 0.0:.6f}" for v in tables[:, i]))
     content = "\n".join(lines) + "\n"
     data = content.encode("ascii")
     d = temp_dir()
@@ -246,6 +247,9 @@ def ffmpeg_lut_filter(path: str) -> str:
 def load_image(path: str) -> QImage | None:
     """Load a photo honouring EXIF rotation and its ICC profile (converted to sRGB, see to_srgb);
     fall back to ffmpeg for formats Qt lacks (HEIC)."""
+    # Qt refuses pictures over 256 MB in memory (a 108 MP phone photo is 412). In MB, for the whole
+    # process, and also for the PNG read below.
+    QImageReader.setAllocationLimit(2048)
     reader = QImageReader(path)
     reader.setAutoTransform(True)
     img = reader.read()
@@ -254,8 +258,9 @@ def load_image(path: str) -> QImage | None:
     tmp = os.path.join(temp_dir(), "ref_" + hashlib.md5(path.encode("utf-8")).hexdigest()[:12] + ".png")
     try:
         os.makedirs(os.path.dirname(tmp), exist_ok=True)
+        # (no text=True: the output isn't used, and a path in it may not decode in Windows' code page)
         r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", path, "-frames:v", "1", tmp],
-                           capture_output=True, text=True, creationflags=0x08000000, timeout=60)
+                           capture_output=True, creationflags=0x08000000, timeout=60)
     except (OSError, subprocess.TimeoutExpired):   # no ffmpeg, or it hung: "could not read"
         return None
     if r.returncode != 0:
@@ -563,7 +568,7 @@ class ColorMatchDialog(QDialog):
         def px(s):
             return f"RGB({s.mean_rgb[0]}, {s.mean_rgb[1]}, {s.mean_rgb[2]})"
         warn = ""
-        if not vs.used_skin_filter or not rs.used_skin_filter:
+        if use_skin and (not vs.used_skin_filter or not rs.used_skin_filter):
             warn = "  ⚠ too few skin-coloured pixels in a box, used every pixel in it."
         self.stats_label.setText(
             f"Video skin {px(vs)} ({vs.count} px)   →   reference skin {px(rs)} ({rs.count} px)   |   "

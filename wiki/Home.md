@@ -5,7 +5,7 @@ click, keep it up to date and start it, all from one window.
 
 ![The launcher's home page](https://raw.githubusercontent.com/speedyrulz/RulZ-AI-Tools-Suite/main/docs/screenshots/home-dark.png)
 
-**Latest version: 1.54.0**, which adds [RulZ File Manager](File-Manager) in a new **Files** category. 1.53.2 brought fixes from a check of the whole launcher. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
+**Latest version: 1.54.1**, which corrects the Python version RulZ AI Trainer Optimizer needs (3.11). 1.54.0 added [RulZ File Manager](File-Manager) in a new **Files** category. 1.53.2 brought fixes from a check of the whole launcher. 1.53.0 added a first look at [Workflows](Workflows): turn on **Workflows (preview)** in Settings. 1.45.0 added **Settings backup**: save the settings of your apps in one file, without any key, and
 put them back on this PC or another one.
 What changed in every version is in the [release history](Settings-and-Launcher-Updates#release-history).
 

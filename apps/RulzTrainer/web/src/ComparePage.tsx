@@ -217,7 +217,8 @@ export function ComparePage() {
     if (partsOf && parts.data && parts.data.ids.length > 0 && !parts.data.ids.some((id) => entries.some((e) => e.id === id))) write(entries, null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [partsOf, parts.data, entriesKey])
-  useEffect(() => { if (userStep != null && userStep > max && max > 0) setUserStep(null) }, [max, userStep])
+  // (only once every run is read: before that the longest run may still be missing)
+  useEffect(() => { if (allLoaded && userStep != null && userStep > max && max > 0) setUserStep(null) }, [allLoaded, max, userStep])
 
   const inputs: LineInput[] = useMemo(() => runs.map((r) => ({
     id: r.entry.id, name: r.name, slot: r.entry.slot, answer: r.slice?.answer ?? null,

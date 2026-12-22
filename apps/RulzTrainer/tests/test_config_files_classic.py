@@ -193,6 +193,14 @@ def test_save_writes_only_a_yaml_or_yml_file(run):
     assert upper["status"] == f"Saved <tmp>{os.sep}X.YAML" and upper["written"]
 
 
+def test_a_save_that_cannot_be_written_says_so(run):
+    train, wizard, bad = one(run, "save_blocked"), one(run, "wizard_save_blocked"), one(run, "save_invalid")
+    assert train["status"].startswith(f"Could not save <tmp>{os.sep}blocker{os.sep}saved.yaml: ")
+    assert [kind for kind, _ in train["notices"]] == [kind for kind, _ in wizard["notices"]] == ["negative"]
+    assert wizard["notices"][0][1].startswith(f"Could not save <tmp>{os.sep}wiz_blocker{os.sep}saved.yaml: ")
+    assert bad["status"] == "A setting is invalid: could not convert string to float: 'abc'"
+
+
 def test_the_wizards_save_config(run):
     new, no, yes = one(run, "wizard_save_new"), one(run, "wizard_save_existing_no"), one(run, "wizard_save_existing_yes")
     assert new["notices"] == [["positive", f"Saved <tmp>{os.sep}wiz{os.sep}saved.yaml"]] and new["written"]

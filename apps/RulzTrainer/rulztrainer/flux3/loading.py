@@ -138,7 +138,8 @@ def resolve_model_dir(model_path: str, models_dir: str = "models", patterns: lis
     if p.is_dir():
         return p.resolve()
     local = Path(models_dir) / model_path.replace("/", "__")
-    if component_ready(local / "transformer") and (patterns or component_ready(local / "text_encoder")):
+    if component_ready(local / "transformer") and (patterns or all(component_ready(local / c)
+                                                                for c in ("text_encoder", "vae"))):
         return local.resolve()  # (an interrupted download, or a sampling model's transformer alone: fetched below)
     from huggingface_hub import snapshot_download
 

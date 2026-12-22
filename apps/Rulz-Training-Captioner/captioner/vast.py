@@ -6,6 +6,7 @@ its reaper.py (destroy with confirmation), rulz-llm-suite src/main/remote/script
 CONTAINER_* lookup) and rulz-music-trainer's rulz_agent.py (an instance stopping itself with CONTAINER_API_KEY).
 """
 import base64
+import errno
 import gzip
 import hashlib
 import json
@@ -521,7 +522,7 @@ dl(){ local i n
 dl '@MODEL_URL@' @MODEL_SIZE@ model.gguf
 dl '@MMPROJ_URL@' @MMPROJ_SIZE@ mmproj.gguf
 st loading "Loading the model"
-setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -fit off -lv 4 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@>server.log 2>&1 </dev/null & echo $!>server.pid
+setsid nohup $S -m model.gguf --mmproj mmproj.gguf -ngl 999 -fit off -lv 4 -c @CTX_TOTAL@ --parallel @SLOTS@ --host 127.0.0.1 --port @PORT@ @ARGS@ >server.log 2>&1 </dev/null & echo $!>server.pid
 st waiting "Waiting for the images"
 while [ ! -f ready ];do sleep 5;done
 st running "Captioning"
@@ -838,6 +839,60 @@ def forget_run(run):
 def open_runs():
     """Runs that may still have an instance billing or captions to fetch (not closed, not stopped by choice)."""
     return [r for r in load_runs() if r.get("state") not in ("closed", "kept", "forgotten")]
+
+
+class RunInUse(Exception):
+    """Another open window (or a second start) of this app is working on the run."""
+
+
+def lock_run(run_id):
+    """Hold vast_runs/<run>/run.lock while a window works on the run; the system frees it when the app ends or
+    crashes. Returns what unlock_run takes; None when no lock can be made here (that must never block a recovery).
+    Raises RunInUse only when it is really held."""
+    fd = None
+    try:
+        path = run_dir(run_id) / "run.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    except OSError:  # a denied file is not a held lock
+        return None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except OSError as e:
+        os.close(fd)
+        if e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK):
+            raise RunInUse(run_id) from None
+        return None
+
+
+def unlock_run(fd):
+    if fd is None:
+        return
+    try:
+        if os.name == "nt":  # at once: after a bare close Windows may take a moment
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def run_in_use(run_id):
+    """True when another window works on this run right now (ask only for a run this window isn't working on)."""
+    try:
+        unlock_run(lock_run(run_id))
+    except RunInUse:
+        return True
+    return False
 
 
 def text_hash(text):

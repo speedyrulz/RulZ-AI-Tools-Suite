@@ -15,7 +15,7 @@ from typing import Any
 from nicegui import background_tasks, run, ui
 
 from .batch_dialog import BatchDialog
-from .common import fmt_size, notify_error
+from .common import fmt_size, notify_error, page_slot
 from .keep_one_dialog import KeepOneDialog
 
 DEBOUNCE_SECONDS = 0.35
@@ -202,7 +202,7 @@ class PlanDialog:
             self.on_closed(self)
 
     def build(self, inputs: Callable[[], None] | None = None) -> PlanDialog:
-        with ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
+        with page_slot(), ui.dialog() as dlg, ui.card().classes('rulz-card w-[680px] max-w-full p-5 gap-3'):
             self.title_label = ui.label(self.title).classes('text-lg font-semibold')
             for line in self.intro:
                 ui.label(line).classes('text-sm rulz-muted')

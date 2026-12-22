@@ -1,10 +1,11 @@
 import { useEffect } from 'react'
 import { Share2, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { TOO_OLD_FOR_PDFS } from '../lib/pdfUpload'
 import { releaseShared, onShared, takeShared, waitingFor, type SharedItem } from '../lib/share'
 import { useComposer } from '../stores/composer'
 import { useLink } from '../stores/link'
-import { addSharedPdfs, usePdf, usePdfScope } from '../stores/pdf'
+import { addSharedPdfs, checkBeforeShare, usePdf, usePdfScope, useProjectCurrent } from '../stores/pdf'
 import { useUi } from '../stores/ui'
 import { useWorkspace } from '../stores/workspace'
 import { IconButton } from './ui'
@@ -24,6 +25,8 @@ export function ShareHost() {
   const hasComputer = useLink((s) => !!s.currentId)
   const project = useWorkspace((s) => s.project?.path ?? null)
   const busy = useWorkspace((s) => s.running || !!s.prompt)
+  const synced = useWorkspace((s) => s.synced)
+  const current = useProjectCurrent((s) => synced > s.since && !s.checking)
   const older = usePdf((s) => s.older)
   usePdfScope()
 
@@ -33,6 +36,12 @@ export function ShareHost() {
     const take = async (): Promise<void> => {
       const item = await takeShared()
       if (!on || !item) return
+      if (item.kind === 'error') {
+        // Nothing to add; a share still waiting stays.
+        toast.error(item.text)
+        return
+      }
+      checkBeforeShare()
       // A newer share replaces one still waiting.
       forget(useComposer.getState().pendingShare)
       useComposer.getState().setPendingShare(item)
@@ -48,22 +57,22 @@ export function ShareHost() {
 
   // Use it as soon as it can be used.
   useEffect(() => {
-    if (!pending || waitingFor(pending, { connected, hasProject: !!project, busy, hasComputer }) || !project) return
+    if (!pending || waitingFor(pending, { connected, hasProject: !!project, busy, hasComputer, current }) || !project) return
     useComposer.getState().setPendingShare(null)
     if (pending.kind === 'text') {
       useComposer.getState().appendShared(project, pending.text)
     } else if (older) {
       forget(pending)
-      toast.error('RulZ Coding Agent on your computer is too old to take PDFs from this phone. Update it there.')
+      toast.error(TOO_OLD_FOR_PDFS)
     } else {
       for (const p of addSharedPdfs(pending.files)) toast.error(p)
     }
     useUi.getState().go('workspace')
     useUi.getState().setTab('chat')
-  }, [pending, connected, hasComputer, project, busy, older])
+  }, [pending, connected, hasComputer, project, busy, older, current])
 
   if (!pending) return null
-  const why = waitingFor(pending, { connected, hasProject: !!project, busy, hasComputer })
+  const why = waitingFor(pending, { connected, hasProject: !!project, busy, hasComputer, current })
   if (!why) return null
   const what = pending.kind === 'text' ? pending.text : pending.files.map((f) => f.name).join(', ')
   return (

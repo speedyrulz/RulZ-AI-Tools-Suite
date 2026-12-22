@@ -35,6 +35,8 @@ static class ImageGridTests
             Previews(files);
             BackgroundThreads(files);
             FindingImages(dir, files);
+            RelativePaths(dir, files);
+            IconFiles(dir);
             SavingKeepsOtherFiles(dir, files);
             MissingFiles(dir, files);
             Compositing(dir);
@@ -225,6 +227,66 @@ static class ImageGridTests
             "a folder adds its own images in name order, then the loose files: " + string.Join(", ", names));
         Check(found.failed.Count == 1 && found.failed[0].Contains("gone.jpg"), "a path that can't be found is reported, the rest still added");
         Directory.Delete(folder, true);
+    }
+
+    // Paths given on the command line can be relative. A file dialog changes the working folder, so they are kept in full:
+    // otherwise the export can't find the image, or doesn't notice it is about to be saved over.
+    static void RelativePaths(string dir, List<string> files)
+    {
+        string folder = Path.Combine(dir, "relative"), old = Environment.CurrentDirectory;
+        Directory.CreateDirectory(folder);
+        File.Copy(files[0], Path.Combine(folder, "r.jpg"));
+        try
+        {
+            Environment.CurrentDirectory = dir;
+            var found = ImageLoader.FindImages(new[] { Path.Combine("relative", "r.jpg"), "relative" }).files;
+            Check(found.Count == 2 && found.All(f => string.Equals(f, Path.Combine(folder, "r.jpg"), StringComparison.OrdinalIgnoreCase)),
+                "relative files and folders are added by their full path: " + string.Join(", ", found));
+        }
+        finally { Environment.CurrentDirectory = old; }
+        Directory.Delete(folder, true);
+    }
+
+    // An icon file holds one picture in several sizes, often the smallest first: the largest is the one to show.
+    static void IconFiles(string dir)
+    {
+        // One size, the classic way: a bitmap header (twice the height, for the mask), 32-bit pixels, an empty mask.
+        byte[] Entry(int side, Color c)
+        {
+            using (var ms = new MemoryStream())
+            using (var w = new BinaryWriter(ms))
+            {
+                w.Write(40); w.Write(side); w.Write(side * 2); w.Write((short)1); w.Write((short)32);
+                for (int i = 0; i < 6; i++) w.Write(0);
+                for (int i = 0; i < side * side; i++) { w.Write(c.B); w.Write(c.G); w.Write(c.R); w.Write((byte)255); }
+                w.Write(new byte[(side + 31) / 32 * 4 * side]);
+                w.Flush();
+                return ms.ToArray();
+            }
+        }
+        byte[] small = Entry(16, Colors.Red), large = Entry(64, Colors.Blue);
+        string path = Path.Combine(dir, "two.ico");
+        using (var w = new BinaryWriter(File.Create(path)))
+        {
+            w.Write((short)0); w.Write((short)1); w.Write((short)2);
+            int offset = 6 + 2 * 16;
+            foreach (var (side, data) in new[] { (16, small), (64, large) })
+            {
+                w.Write((byte)side); w.Write((byte)side); w.Write((short)0); w.Write((short)1); w.Write((short)32);
+                w.Write(data.Length); w.Write(offset);
+                offset += data.Length;
+            }
+            w.Write(small); w.Write(large);
+        }
+        var it = ImageLoader.ReadInfo(path);
+        Check(it.PixelW == 64 && it.PixelH == 64, $"an icon file is added at its largest size ({it.PixelW} x {it.PixelH})");
+        foreach (var bmp in new[] { it.Thumb, ImageLoader.Load(path, 1, 0), ImageLoader.Load(path, 1, 20) })
+        {
+            var px = new byte[4];
+            new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0).CopyPixels(new Int32Rect(5, 5, 1, 1), px, 4, 0);
+            Check(px[0] == 255 && px[2] == 0 && bmp.IsFrozen, "and its largest picture is the one loaded");
+        }
+        File.Delete(path);
     }
 
     // The temporary file a save writes first can't clash with the user's own files, and nothing is left behind.

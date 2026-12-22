@@ -16,6 +16,13 @@ describe('parseJudgeAnswer', () => {
     expect(parseJudgeAnswer('The winner is a close call between the two.')).toBeNull()
     expect(parseJudgeAnswer('The winner is a')?.pick).toBe('1')
     expect(parseJudgeAnswer('Winner: A because it is shorter.')?.pick).toBe('1')
+    expect(parseJudgeAnswer('The winner is a by-product of luck.')).toBeNull()
+  })
+
+  it('reads a lower-case "a" as the first response before a word no article stands before', () => {
+    expect(parseJudgeAnswer('The winner is a because it is shorter.')?.pick).toBe('1')
+    expect(parseJudgeAnswer('The winner is a over b.')?.pick).toBe('1')
+    expect(parseJudgeAnswer('The winner is b because it is shorter.')?.pick).toBe('2')
   })
 
   it('takes the winner field of JSON that does not parse', () => {

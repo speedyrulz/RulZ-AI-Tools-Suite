@@ -18,6 +18,8 @@ model rules recorder sets it):
   button (the replace dialog answered by a stand-in that records the path it asked about); x.txt (written before the
   owner's rule, refused after it), X.YAML.
 - wizard_save_new / _existing_no / _existing_yes / _example / _txt: the Wizard's Save config, the same cases.
+- save_blocked / save_invalid / wizard_save_blocked: a file stands where the folder should be; a box the config
+  refuses.
 - download: the Download button (ui.download.content recorded).
 - add_folder_train / add_folder_dataset / add_folder_root: the Train tab's and the Dataset tab's "add a folder" buttons
   with the pick stubbed (a folder; the datasets folder itself, refused).
@@ -218,6 +220,13 @@ class Run(W.Run):
             out["written"] = self.file_text(p) == f.to_config().to_yaml()
             out["exists"] = p.exists()
             return [out]
+        if kind == "blocked":  # (a file stands where the folder should be: the write raises an OSError)
+            (tmp / "blocker").write_text("x", encoding="utf-8")
+            return [await self.save("Save", str(tmp / "blocker" / "saved.yaml"))]
+        if kind == "invalid":
+            with self.rec.client:
+                f.w["finetune_extract_ranks"].value = "abc"
+            return [await self.save("Save", str(tmp / "invalid.yaml"))]
         raise ValueError(kind)
 
     async def wizard_save(self, label: str, typed: str, answer: bool | None = None) -> dict:
@@ -273,6 +282,9 @@ class Run(W.Run):
             out = await self.wizard_save("Wizard save", str(p), answer=True)
             out["exists"] = p.exists()
             return [out]
+        if kind == "blocked":
+            (tmp / "wiz_blocker").write_text("x", encoding="utf-8")
+            return [await self.wizard_save("Wizard save", str(tmp / "wiz_blocker" / "saved.yaml"))]
         raise ValueError(kind)
 
     async def s_classic_file(self, kind: str) -> list:
@@ -392,9 +404,10 @@ class Run(W.Run):
                                   "form_refuses", "json", "yml_upper")},
                      **{f"upload_{k}": (lambda k=k: self.s_upload(k)) for k in ("ok", "bad", "list")},
                      **{f"save_{k}": (lambda k=k: self.s_save(k))
-                        for k in ("new", "job_path", "existing_no", "existing_yes", "example", "txt", "upper_ext")},
+                        for k in ("new", "job_path", "existing_no", "existing_yes", "example", "txt", "upper_ext",
+                                  "blocked", "invalid")},
                      **{f"wizard_save_{k}": (lambda k=k: self.s_wizard_save(k))
-                        for k in ("new", "existing_no", "existing_yes", "example", "txt")},
+                        for k in ("new", "existing_no", "existing_yes", "example", "txt", "blocked")},
                      "download": self.s_download,
                      **{f"add_folder_{k}": (lambda k=k: self.s_add_folder(k)) for k in ("train", "dataset", "root")},
                      **{f"classic_file_{k}": (lambda k=k: self.s_classic_file(k))

@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
 import struct
 
@@ -42,7 +43,10 @@ FOLDER_KINDS = {
     'embeddings': 'embedding',
     'llm': 'llm',
 }
-LORA_MARKERS = ('lora_A', 'lora_B', 'lora_down', 'lora_up', 'lokr_', 'oft_', '.lora.', 'hada_w')
+LORA_MARKERS = ('lora_A', 'lora_B', 'lora_down', 'lora_up', 'lokr_', 'oft_', '.lora.', 'hada_w',
+                '_lora.down.', '_lora.up.')  # the last two: older diffusers files (to_k_lora.down.weight)
+# transformer text encoders (T5, BERT) name their layers so; a VAE has encoder.down_blocks, encoder.mid, ...
+TEXT_ENCODER_NAME = re.compile(r'(?:encoder|decoder)\.(?:block\.\d+\.layer\.|final_layer_norm\.|layer\.\d+\.attention\.)')
 BASE_KEYS = ('ss_base_model_version', 'ss_base_model', 'modelspec.architecture', 'general.name',
              'general.architecture')
 
@@ -232,6 +236,8 @@ def read_gguf(path) -> dict:
             if version not in (2, 3):
                 raise HeaderError('unsupported GGUF version %d' % version)
             tensor_count, kv_count = struct.unpack('<QQ', _gguf_read(f, 16))
+            if tensor_count > 1000000:  # damaged; a count over 63 bits would not even fit the index
+                raise HeaderError('GGUF tensor count is not sane')
             if kv_count > 1000000:
                 raise HeaderError('GGUF key count is not sane')
             metadata = {}
@@ -273,7 +279,8 @@ def compact(header: dict, fmt: str) -> dict:
     hints = {
         'lora': any(m in n for n in names for m in LORA_MARKERS),
         'encdec_only': bool(names) and all(n.startswith(('decoder.', 'encoder.', 'quant_conv', 'post_quant_conv'))
-                                           for n in names),
+                                           for n in names)
+        and not any(TEXT_ENCODER_NAME.match(n) for n in names),
         'diffusion': any(n.startswith('model.diffusion_model.') for n in names),
     }
     body = [[n, tensors[n].get('dtype'), tensors[n].get('shape')] for n in sorted(names)]

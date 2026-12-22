@@ -31,14 +31,21 @@ class StillImage:
 
 
 def validity_mask_for(c: Corrections, frame: Frame, focal: float, cells: int = 220,
-                      upto: str | None = None) -> np.ndarray:
-    """Cells of the corrected frame that sample inside the source (False = empty area)."""
+                      upto: str | None = None, border: bool = False) -> np.ndarray:
+    """Cells of the corrected frame that sample inside the source (False = empty area).
+
+    border: add a ring around the cells (two more rows and columns) that is sampled on the
+    frame's very edge.
+    """
     stages = build_stages(c, frame, focal)
     if frame.width >= frame.height:
         w, h = cells, max(2, round(cells / frame.aspect))
     else:
         h, w = cells, max(2, round(cells * frame.aspect))
-    u, v = np.meshgrid((np.arange(w) + 0.5) / w, (np.arange(h) + 0.5) / h)
+    us, vs = (np.arange(w) + 0.5) / w, (np.arange(h) + 0.5) / h
+    if border:
+        us, vs = np.r_[0.0, us, 1.0], np.r_[0.0, vs, 1.0]
+    u, v = np.meshgrid(us, vs)
     su, sv = chain_inverse(stages, u, v, upto)
     eps = 0.5 / max(frame.width, frame.height)
     return (su >= -eps) & (su <= 1 + eps) & (sv >= -eps) & (sv <= 1 + eps)
@@ -51,12 +58,16 @@ def crop_rect_for(c: Corrections, frame: Frame, focal: float) -> list:
         return [0.0, 0.0, 1.0, 1.0]
     if not cp.auto and cp.rect:
         return list(cp.rect)
-    valid = validity_mask_for(c, frame, focal)
+    # The mask is sampled at cell centres; erode one cell so edges never show empty slivers. The
+    # ring on the frame's edge takes part, so a correction that moves the edge by less than half
+    # a cell (every centre still inside the picture) loses that cell too.
+    valid = validity_mask_for(c, frame, focal, border=True)
     if valid.all() and cp.aspect in ("preserve", "unconstrained"):
         return [0.0, 0.0, 1.0, 1.0]
-    # the mask is sampled at cell centres; erode one cell so edges never show empty slivers
     valid = cv2.erode(valid.astype(np.uint8), np.ones((3, 3), np.uint8), borderType=cv2.BORDER_REPLICATE) > 0
-    return auto_crop_rect(valid, aspect_value(cp.aspect, cp.custom_ratio, frame), frame)
+    # a custom ratio is meant as typed (9/16 = upright); the presets turn with the frame
+    return auto_crop_rect(valid[1:-1, 1:-1], aspect_value(cp.aspect, cp.custom_ratio, frame), frame,
+                          flip=cp.aspect != "custom")
 
 
 def orient(px: np.ndarray, o: Orientation) -> np.ndarray:

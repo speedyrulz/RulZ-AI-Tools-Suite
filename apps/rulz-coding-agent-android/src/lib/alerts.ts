@@ -57,13 +57,32 @@ export interface AlertContext {
 
 const clip = (s: string, n = 180): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
-/** Markdown to one line of plain text. */
+/**
+ * Markdown to one line of plain text. Only real formatting goes: a name (old_data_file.txt, __init__.py), a pattern
+ * (*.txt), a sum (2 * 3) or C# must read as the agent wrote it, and code between backticks is never touched.
+ */
 export function plainText(md: string): string {
+  const code: string[] = []
   return md
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]*)`/g, '$1')
+    // Code waits outside while the rest is cleaned (private-use characters mark its place).
+    .replace(/`([^`]*)`/g, (_, c: string) => `\uE000${code.push(c) - 1}\uE001`)
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/[*_~#>]+/g, '')
+    // At the start of a line: rules, headings, quotes and * bullets.
+    .replace(/^[ \t]*[*_]{3,}[ \t]*$/gm, '')
+    .replace(/^(?:[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|\*[ \t]+))+/gm, '')
+    // Pairs around words, over a line break too (not over an empty line). Not next to a letter (except one bold word:
+    // **Error**s), and not around a pattern (src/**, *.ts, dist/*); a bold path (**/etc/hosts**) has no other star.
+    .replace(/(?<![\w*])\*{3}(?![\s*/\\])((?:(?!\n\s*\n)[\s\S])+?)(?<!\s)\*{3}(?![\w*])/g, '$1')
+    .replace(/(?<![\w*])\*\*([/\\][^*\n]*[^\s*/\\.])\*\*(?![\w*/\\.])/g, '$1')
+    .replace(/(?<![\w*])\*\*(?![\s*/\\])((?:(?!\n\s*\n)[\s\S])+?)(?<!\s)\*\*(?![\w*])/g, '$1')
+    .replace(/(?<![\w*])\*\*([^\s*/\\]+)\*\*(?=\p{L})/gu, '$1')
+    .replace(/(?<![\w*./\\-])\*(?![\s*.,;:)/\\])([^*\n]+?)(?<!\s)\*(?![\w*])/g, '$1')
+    .replace(/~~(?!\s)(.+?)(?<!\s)~~/g, '$1')
+    // One word between double underscores is a name (__main__), not bold.
+    .replace(/(?<![\p{L}\p{N}_./\\])__(?![\s_])(?=[^_\n]*[^\p{L}\p{N}_])([^\n]+?)(?<![\s_])__(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(/(?<![\p{L}\p{N}_./\\])_(?![\s_])([^_\n]+?)(?<!\s)_(?![\p{L}\p{N}_]|[./\\][\p{L}\p{N}_])/gu, '$1')
+    .replace(/\uE000(\d+)\uE001/g, (all, i: string) => code[Number(i)] ?? all)
     .replace(/\s+/g, ' ')
     .trim()
 }

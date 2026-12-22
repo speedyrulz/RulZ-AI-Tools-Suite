@@ -2742,7 +2742,11 @@ class Trainer(RaceParallelMixin):
         # counts the elapsed time from it; `elapsed` below is only written at a step, so it stands still in a probe.
         self.status.update(stage="training", step=step, train_started=start)
         start_step = step
-        self.run_start_step = step  # what pruning counts as the run this one carries on (0: a fresh run)
+        # what pruning counts as the run this one carries on (0: a fresh run, or one resumed from another job's state:
+        # an earlier run's files in this folder are then not its own)
+        from .runplan import carries_on
+
+        self.run_start_step = step if carries_on(self.job_dir, cfg.resume_state) else 0
         compute_done = 0  # optimizer steps of every configuration (a race trains several)
         lr_reader = LearningRateReader()
         step_times: list[float] = []  # seconds per optimizer step, training only (no saves, samples or probes)
@@ -3952,7 +3956,8 @@ class Trainer(RaceParallelMixin):
                 "lookahead_stage": self._la_state(optimizer),  # Keel's timestep stage, source and progress mark
             }, tmp)
         log.info("Saved training state %s", state_dir)
-        self.status.data["states"].append(str(state_dir))
+        if str(state_dir) not in self.status.data["states"]:  # (a run stopped at a step whose state was just saved)
+            self.status.data["states"].append(str(state_dir))
         if self.cfg.keep_states > 0:
             import shutil
 
@@ -5682,6 +5687,10 @@ class Trainer(RaceParallelMixin):
             rr.schedule.drop(v.idx)
             log.info("Race: %s dropped by request at step %d (its own step count)", v.name, v.state.get("step", 0))
             self._race_drop(v)
+            if rr.schedule.awaiting is not None:  # race_pick: it was the last to be probed of a relay's last round
+                self._race_wait_pick()
+            for i in rr.schedule.just_dropped:  # that round over: the others have trained all their steps
+                self._race_drop(rr.variants[i])
             if was_active:
                 self._race_activate(rr.variants[rr.schedule.current])  # the dropped one is gone: nothing to park
                 switched = True
@@ -7351,9 +7360,9 @@ class Trainer(RaceParallelMixin):
         weights: dict[str, float] | None = dict(self.curriculum_w) if self.curriculum_w else None
         if (self.cfg.crop_augment or "none") != "none" and self.cfg.crop_augment_weight != 1.0:
             weights = weights or {}
-            for it in self.batcher.items:
-                if it.category not in ("image", "selftrain", "audio"):  # the crops (self-training has its own loss weight)
-                    weights[it.key] = weights.get(it.key, 1.0) * self.cfg.crop_augment_weight
+            # the crops alone (not a clip, a recording or a self-training picture); an item per training resolution shares one key
+            for key in {it.key for it in self.batcher.items if it.category in ("face_crop", "bust_crop")}:
+                weights[key] = weights.get(key, 1.0) * self.cfg.crop_augment_weight
         if self.loss_watch is not None:
             mask = self.loss_watch.sampling_mask()
             if any(v == 0.0 for v in mask.values()):

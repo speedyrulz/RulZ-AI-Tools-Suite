@@ -69,7 +69,8 @@ interface WorkspaceState {
   fixCheck: (taskId: string) => Promise<void>
   /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
   changedOnPurpose: (taskId: string) => Promise<void>
-  setMemory: (text: string) => Promise<boolean>
+  /** `projectPath`: the project the notes were typed for. With another one open now nothing is saved, and it says so. */
+  setMemory: (text: string, projectPath?: string) => Promise<boolean>
   setRunCommand: (command: string | null) => Promise<void>
   selectTask: (id: string | null) => void
 }
@@ -89,6 +90,19 @@ const CLOSED = {
   context: null,
   status: { phase: 'idle' }
 } satisfies Partial<WorkspaceState>
+
+const runningTaskId = (tasks: TaskRecord[]): string | undefined => tasks.find((t) => t.outcome === 'running')?.id
+
+/** The status line for a full state from the computer, which carries none. `old` is what this phone showed for the same project, if it did. */
+function statusFor(state: ProjectState, old: { status: AgentStatus; tasks: TaskRecord[] } | null): AgentStatus {
+  if (!state.running) return { phase: 'idle' }
+  // The computer's own words for a waiting task.
+  if (state.prompt) return { phase: 'waiting', text: state.prompt.kind === 'question' ? 'Waiting for your answer' : 'Waiting for you' }
+  // The last status still holds only for the same task, and only if it says the agent is busy: after a time without
+  // connection it can be from before the task started, or from a question answered elsewhere.
+  const holds = old && old.status.phase !== 'idle' && old.status.phase !== 'waiting' && runningTaskId(old.tasks) === runningTaskId(state.tasks)
+  return holds ? old.status : { phase: 'working', text: 'Working…' }
+}
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   // Streamed text, thoughts and command output are batched (50 ms), then applied in one update.
@@ -138,7 +152,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       runCommand: state.runCommand,
       memory: state.memory,
       context: state.context,
-      status: same && state.running ? get().status : ({ phase: state.running ? 'working' : 'idle', text: 'Working…' } as AgentStatus),
+      status: statusFor(state, same ? get() : null),
       selectedTaskId: same ? get().selectedTaskId : null,
       // Another project: its run state is asked for below, the old one's output must not stay meanwhile.
       ...(same ? {} : { run: null })
@@ -158,7 +172,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   const closed = (): void => {
     flushChunks()
     set(CLOSED)
-    if (useUi.getState().view === 'workspace') useUi.getState().go('projects')
+    const ui = useUi.getState()
+    if (ui.view === 'workspace') ui.go('projects')
+    // Settings opened from the project stays open, but no longer goes back to it.
+    else if (ui.previous === 'workspace') useUi.setState({ previous: 'projects' })
   }
 
   on('agent:event', (e: AgentEvent) => {
@@ -415,12 +432,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     fixCheck: (taskId) => withProject((p) => invoke('run:fixCheck', p, taskId)),
     changedOnPurpose: (taskId) => withProject((p) => invoke('checks:changedOnPurpose', p, taskId)),
 
-    setMemory: async (text) => {
+    setMemory: async (text, projectPath) => {
       const project = get().project
       if (!project) return false
+      if (projectPath !== undefined && !isMine(projectPath)) {
+        toast.error('Another project was opened on the computer, so these notes were not saved. Copy them if you want to keep them.')
+        return false
+      }
       try {
         await invoke('project:setMemory', project.path, text)
-        set({ memory: text.trim() })
+        if (isMine(project.path)) set({ memory: text.trim() })
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -445,10 +466,14 @@ export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskR
 
 /** The task "Undo last task" would undo. */
 export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
-  return [...tasks].reverse().find((t) => !t.undone && t.snapshot && t.outcome !== 'running')
+  // Same rule as the computer: only the newest task counts. If it has no restore point there is nothing to undo.
+  const last = [...tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
+  return last?.snapshot ? last : undefined
 }
 
 /** The tasks going back to before `task` would undo: it and every later task not undone yet. */
 export function tasksUndoneBy(tasks: TaskRecord[], task: TaskRecord): TaskRecord[] {
-  return tasks.slice(tasks.indexOf(task)).filter((t) => !t.undone && t.outcome !== 'running')
+  // By id: the list is replaced with fresh copies whenever the project changes.
+  const i = tasks.findIndex((t) => t.id === task.id)
+  return i < 0 ? [] : tasks.slice(i).filter((t) => !t.undone && t.outcome !== 'running')
 }

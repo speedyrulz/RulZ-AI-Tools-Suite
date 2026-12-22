@@ -401,6 +401,9 @@ def local_files(config: dict, overrides: dict | None = None) -> list:
     return found
 
 
+_SECOND_GPU = ("probe_async", "sample_async", "maps_async", "sweep_async")  # rendered on a second GPU while one trains
+
+
 def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | None = None,
               links: dict | None = None) -> SendPlan:
     """datasets_root: where the WebUI keeps its datasets and the Hugging Face zip sources (default root/datasets). A
@@ -493,9 +496,24 @@ def plan_send(config: dict, root: Path, gpus: int = 1, datasets_root: Path | Non
         if isinstance(row.get("device"), str) and row["device"].strip().lower() == "cpu":
             plan.changes.append({"key": "device", "path": list(prefix + ("device",)), "old": row["device"], "new": "cuda:0",
                                  "reason": "the instance trains on its GPU"})
+        # a run on several GPUs keeps one GPU per device: one that is not there takes a GPU the run does not name yet
+        there = {}  # GPU number as set -> on the instance
+        multi = effective.get("multi_gpu") not in (None, "off", False)
+        second = not multi and any(effective.get(k) for k in _SECOND_GPU)  # (one GPU trains, another renders the probes)
+        if gpus > 1 and (multi or second):
+            uses = ("devices",) if multi else ("device", "probe_device" if effective.get("probe_device") else "devices")
+            named = [int(n or 0) for k in uses for n in re.findall(r"cuda(?::(\d+))?", str(effective.get(k) or ""))]
+            if second and "cuda" not in str(effective.get("device") or ""):  # (not given, or the CPU: it trains on cuda:0)
+                named.insert(0, 0)
+            free = [n for n in range(gpus) if n not in named]
+            there = {n: free.pop(0) for n in dict.fromkeys(named) if n >= gpus and free}
         for key in ("device", "devices", "text_encoder_device", "body_device", "probe_device", "split_plan"):
             if isinstance(row.get(key), str):
-                new = re.sub(r"cuda:(\d+)", lambda m: "cuda:0" if int(m.group(1)) >= max(1, gpus) else m.group(0), row[key])
+                moved = there if second or key in ("devices", "split_plan") else {}
+                new = re.sub(r"cuda:(\d+)", lambda m: f"cuda:{moved.get(int(m.group(1)), 0)}"
+                             if int(m.group(1)) >= max(1, gpus) else m.group(0), row[key])
+                if key == "devices" and gpus > 1 and new != row[key]:  # more devices than GPUs: each GPU once
+                    new = ",".join(dict.fromkeys(d.strip() for d in new.replace(";", ",").split(",") if d.strip()))
                 if new != row[key]:
                     plan.changes.append({"key": key, "path": list(prefix + (key,)), "old": row[key], "new": new, "reason": "GPU unavailable"})
 

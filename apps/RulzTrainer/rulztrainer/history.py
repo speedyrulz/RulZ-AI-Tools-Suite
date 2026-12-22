@@ -212,8 +212,8 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
 
 def probe_raw(status: dict) -> dict:
     """The raw probe scores, enough to rebuild the likeness spreadsheet with any scale after the job folder is gone:
-    {"names": the race's configurations, "records": [{"step", "face", "body", "racer" (a race), "scale" (the logged
-    scale, where it changes)}]}. A probe logged twice (the step-0 probe) is kept once, the later copy."""
+    {"names": the race's configurations, "records": [{"step", "face", "body", "gold" (where the gold face judged the run),
+    "racer" (a race), "scale" (the logged scale, where it changes)}]}. A probe logged twice (the step-0 probe) is kept once, the later copy."""
     names = race_names(status)
     out: list[dict] = []
     last_scale: dict[str, dict] = {}
@@ -223,6 +223,10 @@ def probe_raw(status: dict) -> dict:
         for key in ("face_clarity", "body_clarity", "clarity_seeds", "clarity_detail"):  # clarity.py (when measured)
             if rec.get(key) is not None:
                 e[key] = rec[key]
+        if rec.get("gold_select") and rec.get("gold") is not None:  # the face the run judged by (face_gold_select)
+            e.update(gold=rec["gold"], gold_select=True)
+            if rec.get("gold_name"):
+                e["gold_name"] = rec["gold_name"]
         if names:
             e["racer"] = racer
         scale = rec.get("scale")
@@ -254,29 +258,37 @@ def rescore(record: dict, face_span: float, face_curve: float, body_span: float,
     anchored = (record.get("config") or {}).get("body_score") == "anchored"
     if anchored:  # the anchored body score's scale is fixed: 0 to the references' mean, linear
         body_span = body_curve = 1.0
-    shape = {"face": (face_span, face_curve), "body": (body_span, body_curve)}
+    shape = {"face": (face_span, face_curve), "body": (body_span, body_curve), "gold": (face_span, face_curve)}
 
     def tops(rows: list[dict]) -> dict:
         out = {}
-        for kind, (floor, ref) in _reference_levels(rows, None).items():
+        levels = _reference_levels(rows, None)
+        if judged_by_gold(rows):
+            levels["gold"] = _reference_levels(rows, None, "gold")["face"]
+        for kind, (floor, ref) in levels.items():
             least = max(MIN_SPAN[kind], MIN_ROOM_SHARE[kind] * (100.0 - floor))
             out[kind] = (floor, floor + (max(ref, floor + least) - floor) * shape[kind][0])
         if anchored:
             out["body"] = ANCHORED_BODY_SCALE
         return out
 
+    def judged_by_gold(rows: list[dict]) -> bool:
+        return any(r.get("gold_select") and r.get("gold") is not None for r in rows)
+
     def points(rows: list[dict]) -> list[tuple]:
-        """(step, face, body, combined) per probe, smoothed within these rows."""
-        scale, ema, out = tops(rows), {"face": None, "body": None}, []
+        """(step, face, body, combined) per probe, smoothed within these rows. Combined takes the face that judged the
+        run: the gold recognizer's where the records keep it."""
+        scale, ema, out = tops(rows), {"face": None, "body": None, "gold": None}, []
+        judge = "gold" if judged_by_gold(rows) else "face"
         for r in rows:
             norm = {}
-            for kind in ("face", "body"):
+            for kind in {"face": 0, "body": 0, judge: 0}:
                 v = r.get(kind)
                 if v is not None:
                     ema[kind] = v if ema[kind] is None else a * ema[kind] + (1 - a) * v
                 norm[kind] = normalize(ema[kind], *scale[kind], shape[kind][1])
             out.append((r["step"], norm["face"], norm["body"],
-                        combine(norm["face"], norm["body"], face_weight, body_weight)))
+                        combine(norm[judge], norm["body"], face_weight, body_weight)))
         return out
 
     def series(pts: list[tuple]) -> dict:
@@ -929,7 +941,7 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
     runs = list_runs(root)
     have = {r["job"] for r in runs}
     hidden = hidden_folders(root)
-    unsplit = {r["job"]: r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]}
+    unsplit = [r for r in runs if (r.get("config") or {}).get("race") and "racers" not in r["probes"]]
     incomplete: dict[str, list[dict]] = {}  # without probe images or raw scores; a job name can have several runs
     for r in runs:
         if ("probe_images" not in r or "probe_raw" not in r or "sweeps" not in r or "maps" not in r
@@ -949,8 +961,11 @@ def import_jobs(output: Path | None = None, root: Path | None = None) -> int:
         job = cfg.get("job_name") or job_dir.name
         changed = False
         series = probe_series(status.get("probes") or [], race_names(status))
-        if job in unsplit and race_names(status):
-            rec = unsplit.pop(job)
+        split = [r for r in unsplit if r["job"] == job and race_names(status)
+                 and r["probes"].get("combined") == series.get("combined")]  # (the folder may hold a later run)
+        if split:
+            rec = split[0]
+            unsplit.remove(rec)
             rec["probes"] = series
             changed = True
         same = [r for r in incomplete.get(job, []) if series.get("combined")
