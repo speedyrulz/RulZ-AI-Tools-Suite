@@ -640,6 +640,10 @@ class SendManager:
             if (row is None and self._confirmed_gone(iid)) or (row is not None and not row["billing"] and row["status"] != "running"):
                 self._drop_pending(iid)
                 continue
+            if any(x["instance"] == iid and x["state"] in LIVE for x in self._all()):
+                self._drop_pending(iid)  # a Retry, or another send, uses the instance now: its own end decides
+                self._warn(p["send"], "stop", None)
+                continue
             verdict, why = self._stop_verdict(iid)
             if verdict == "stop":
                 self._drop_pending(iid)
@@ -1095,6 +1099,8 @@ class SendManager:
                 x["queued"] = x["queueing"] = None  # nothing of it is queued or running: it queues once more
                 x["entry"] = None
         self._mut(sid, change)
+        with self._edit() as data:  # a stop that did not get through is asked for again: not under this try
+            data["stops"] = [x for x in data["stops"] if x["instance"] != s["instance"] or not x.get("failed")]
         with self._guard:
             self._cancel.pop(sid, None)
         return self.get(sid)
