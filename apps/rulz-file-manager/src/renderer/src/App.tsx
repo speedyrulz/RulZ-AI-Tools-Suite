@@ -6,6 +6,7 @@ import { contextItems, Rail, Sidebar, StatusBar, Toolbar } from './Chrome'
 import { QuestionDialog, SettingsDialog, Toasts } from './Dialogs'
 import { FileList, ListNote } from './FileList'
 import { baseName } from './breadcrumbs'
+import { useDrop } from './drop'
 import { shouldIgnoreKey } from './keys'
 import type { FileManagerStore } from './store'
 import { viewOf } from '@shared/types'
@@ -56,6 +57,8 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [store])
+
+  useDrop(store)
 
   // the mouse's back and forward buttons
   useEffect(() => {
@@ -124,7 +127,7 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
                 Results for “{s.search.query}” in {baseName(s.search.folder)}
               </div>
             )}
-            <div className="fm-listarea">
+            <div className={`fm-listarea${s.dropOn !== null && s.dropOn === s.folder ? ' is-drop' : ''}`}>
               {s.loading && <div className="fm-loading" role="status"><div className="rz-progress"><div className="rz-progress__fill rz-progress__fill--busy" /></div><span>Loading…</span></div>}
               <FileList s={s} store={store} thumbs={thumbs} />
               <ListNote s={s} />

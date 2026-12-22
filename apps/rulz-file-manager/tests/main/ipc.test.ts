@@ -87,7 +87,7 @@ describe('who may call', () => {
     const listeners = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
     const { handlers } = app()
     registerIpc({ handle: (c, l) => void listeners.set(c, l) }, handlers.calls, (e) => (e === 'mine' ? 1 : null))
-    expect(listeners.size).toBe(28)
+    expect(listeners.size).toBe(29)
     for (const listener of listeners.values()) expect(() => listener('other')).toThrow('did not come from the app window')
     expect(listeners.get('files:places')!('mine')).toEqual([])
   })
@@ -150,7 +150,7 @@ describe('paste', () => {
     clip.now = { mode: 'copy', paths: [a] }
     const check = await call<Check>('pasteCheck', w.d)
     if (!check.ok) throw new Error(check.error)
-    expect(check.value).toEqual({ mode: 'copy', sources: [a], target: w.d, conflicts: [{ name: 'a.txt', isFolder: false }] })
+    expect(check.value).toEqual({ id: expect.any(Number), mode: 'copy', sources: [a], target: w.d, conflicts: [{ name: 'a.txt', isFolder: false }] })
 
     for (const forged of [
       { ...check.value, mode: 'move' },
@@ -193,6 +193,51 @@ describe('paste', () => {
     const { w, call } = app()
     expect(await call('pasteCheck', w.d)).toEqual({ ok: true, value: null })
     expect(await call('pasteCheck', join(w.d, 'none'))).toMatchObject({ ok: false })
+  })
+})
+
+describe('files dropped into the app', () => {
+  it('an answer counts only for the names it was asked about, also with another question open', async () => {
+    const { w, call } = app()
+    const a = w.write(join(w.c, 'a.txt'), 'new')
+    const b = w.write(join(w.c, 'b.txt'), 'new')
+    const one = await call<Result<PasteCheck>>('dropCheck', [a], w.d)
+    w.write(join(w.d, 'a.txt'), 'came later')
+    const two = await call<Result<PasteCheck>>('dropCheck', [a], w.d)
+    const three = await call<Result<PasteCheck>>('dropCheck', [b], w.d)
+    if (!one.ok || !two.ok || !three.ok) throw new Error('no answer')
+    expect(await call('paste', one.value, 'replace')).toMatchObject({ ok: true, value: { created: [], problems: [{ path: a }] } })
+    expect(w.read(join(w.d, 'a.txt'))).toBe('came later')
+    expect(await call('paste', three.value, 'keep-both')).toMatchObject({ ok: true, value: { problems: [] } })
+    expect(await call('paste', three.value, 'keep-both')).toMatchObject({ ok: false })
+  })
+
+  it('knows the folder they are in by another name too', async () => {
+    const { w, call } = app()
+    const a = w.write(join(w.c, 'a.txt'))
+    fs.symlinkSync(w.c, join(w.d, 'way'), 'junction')
+    expect(await call('dropCheck', [join(w.d, 'way', 'a.txt')], w.c)).toMatchObject({ ok: true, value: { sources: [] } })
+    expect(await call('dropCheck', [a], join(w.d, 'way'))).toMatchObject({ ok: true, value: { sources: [] } })
+  })
+
+  it('are copied, with the question for a name that is taken; what is there already is left out', async () => {
+    const { w, clip, call } = app()
+    const a = w.write(join(w.c, 'a.txt'), 'new')
+    const b = w.write(join(w.d, 'b.txt'))
+    w.write(join(w.d, 'a.txt'), 'old')
+    clip.now = { mode: 'move', paths: [b] } // what is on the clipboard has no say
+    const check = await call<Result<PasteCheck>>('dropCheck', [a, b, w.d], w.d)
+    if (!check.ok) throw new Error(check.error)
+    expect(check.value).toEqual({ id: expect.any(Number), mode: 'copy', sources: [a], target: w.d, conflicts: [{ name: 'a.txt', isFolder: false }] })
+    expect(await call('paste', { ...check.value, mode: 'move' }, 'replace')).toMatchObject({ ok: false })
+    const again = await call<Result<PasteCheck>>('dropCheck', [a], w.d)
+    if (!again.ok) throw new Error(again.error)
+    expect(await call('paste', again.value, 'keep-both')).toMatchObject({ ok: true, value: { problems: [] } })
+    expect(w.read(a)).toBe('new')
+    expect(w.read(join(w.d, 'a.txt'))).toBe('old')
+    expect(w.names(w.d)).toHaveLength(3)
+    expect(clip.cleared).toBe(0)
+    for (const bad of [[[], w.d], [['a.txt'], w.d], [[a], a], [[a], 'x']]) expect(await call('dropCheck', ...bad)).toMatchObject({ ok: false })
   })
 })
 

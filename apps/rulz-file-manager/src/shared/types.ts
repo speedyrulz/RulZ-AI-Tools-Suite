@@ -98,8 +98,10 @@ export interface PasteConflict {
 }
 
 export interface PasteCheck {
+  /** Ties the answer to the question it was given for. */
+  id: number
   mode: 'copy' | 'move'
-  /** Full paths on the Windows clipboard. */
+  /** Full paths, from the Windows clipboard or a drop. */
   sources: string[]
   target: string
   /** Names that already exist in `target` (never the case of copying a thing into its own folder). */
@@ -185,7 +187,11 @@ export interface FileManagerApi {
   copyPathText(paths: string[]): Promise<void>
   /** Looks at the Windows clipboard; value null means there are no files on it. */
   pasteCheck(target: string): Promise<Result<PasteCheck | null>>
-  /** Runs what pasteCheck answered. `choice` is used for its conflicts only. */
+  /** The full path of a dropped file; empty when it is not a file on this PC, such as a picture dragged from a web page. */
+  pathOf(file: File): string
+  /** As pasteCheck, for files dropped on `target`: always a copy. What is in `target` already, and `target` itself, is left out. */
+  dropCheck(paths: string[], target: string): Promise<Result<PasteCheck>>
+  /** Runs what pasteCheck or dropCheck answered. `choice` is used for its conflicts only. */
   paste(check: PasteCheck, choice: ConflictChoice): Promise<Result<OperationResult>>
   /** Moves to the Recycle Bin. Something that cannot go there stays where it is and is reported as a problem. */
   recycle(paths: string[]): Promise<Result<OperationResult>>

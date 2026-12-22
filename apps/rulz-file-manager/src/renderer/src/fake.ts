@@ -336,7 +336,7 @@ export function makeFakeFiles(): FileManagerApi {
         .map((p) => resolve(p))
         .filter((n): n is Node => n !== null && node.kids?.has(n.name.toLowerCase()) === true)
         .map((n) => ({ name: n.name, isFolder: n.folder }))
-      return { ok: true, value: { mode: clip.mode, sources: clip.paths, target: canonical(target), conflicts } }
+      return { ok: true, value: { id: 1, mode: clip.mode, sources: clip.paths, target: canonical(target), conflicts } }
     },
     paste: doPaste,
     async recycle(paths): Promise<Result<OperationResult>> {
@@ -402,6 +402,10 @@ export function makeFakeFiles(): FileManagerApi {
       return { ok: true, value: null }
     },
     async dragCancel() {},
+    pathOf: () => '',
+    async dropCheck(paths, target) {
+      return { ok: true, value: { id: 1, mode: 'copy', sources: paths, target, conflicts: [] } }
+    },
     async setFolderView(folder, view) {
       settings = { ...settings, folderViews: { ...settings.folderViews, [folder.toLowerCase()]: view } }
       return { ok: true, value: null }
