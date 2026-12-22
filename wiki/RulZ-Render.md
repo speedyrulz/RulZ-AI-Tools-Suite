@@ -8,6 +8,10 @@ your servers, shows live previews and files every result in a gallery that remem
 
 ## Recent versions
 
+- **0.16.1**: model files in subfolders work with ComfyUI on Windows. ComfyUI there lists them with a backslash
+  (`krea2\krea2_turbo...`), so RulZ Render called them missing: Krea 2 Turbo could not run and its LoRA list was empty.
+  Workflows saved on Linux or WSL that name such files now run on Windows too, and the other way round
+  (`RulZ-Render-Setup-0.16.1.exe`).
 - **0.16.0**: ComfyUI on Windows. A server's ComfyUI folder can now be a Windows folder: RulZ Render takes it from a
   RulZ ComfyUI Launcher configuration that runs on Windows, or from **ComfyUI folder on this PC** in Settings (for any
   server on this PC; it wins over the launcher). LoRA sizes and trigger words, the local LoRA list and workflow forms

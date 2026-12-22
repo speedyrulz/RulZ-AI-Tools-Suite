@@ -2,7 +2,8 @@ import { promises as fs, watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import type { AdapterEntry, GgufInfo, ModelEntry, SidecarFile } from '@shared/types'
 import { draftKind } from '@shared/draft'
-export { draftKind }
+import { PLE_TENSOR } from '@shared/ple'
+export { draftKind, PLE_TENSOR }
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { mergeTensorSizes, QUANT_TAGS, readGgufHeaderAsync, toGgufInfo, type TensorSizes } from './gguf'
 
@@ -15,9 +16,6 @@ export interface ScannedFile {
 }
 
 export type FileKind = 'model' | 'mmproj' | 'draft' | 'adapter' | 'shard' | 'ple'
-
-/** The one tensor of a per-layer embedding (PLE) file, shipped apart from models such as Qwen4 that read it (llama-server --ple). */
-export const PLE_TENSOR = 'per_layer_token_embd.weight'
 
 /** A GGUF that holds only a per-layer embedding table: a companion of a model, never a model of its own. */
 export function isPleOnly(info: GgufInfo | null): boolean {

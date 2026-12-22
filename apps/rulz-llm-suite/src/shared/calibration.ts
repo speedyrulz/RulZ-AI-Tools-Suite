@@ -1,5 +1,6 @@
 // Benchmark calibration is pure: callers supply the current hardware and build.
-import { comboConfig, ESTIMATE_VERSION, median, type BenchmarkRun } from './benchmark'
+import { comboConfig, median, type BenchmarkRun } from './benchmark'
+import { PLE_TENSOR } from './ple'
 import type { LoadConfig, MemoryEstimate, ModelEntry } from './types'
 
 export interface GpuFree { index: number; name: string; freeBytes: number }
@@ -89,9 +90,11 @@ export function calibrate(raw: MemoryEstimate, cfg: LoadConfig, model: ModelEntr
     selected = [best]
   } else {
     // A correction is the measurement minus the estimate of that time. Before 0.88.3 the estimate was too high for hybrid models
-    // and with tensors kept in RAM, so that difference would make today's estimate far too low.
-    const changed = !!model.info?.recurrentLayers || !!cfg.overrideTensors?.trim()
-    pool = pool.filter((s) => (!changed || (s.raw.version ?? 1) >= ESTIMATE_VERSION) && samePlacement(s.config, cfg) && s.config.contextLength !== null &&
+    // and with tensors kept in RAM, and before 0.95.1 for models with a per-layer embedding table, so that difference would make
+    // today's estimate far too low.
+    const sizes = model.info?.tensorSizes
+    const since = sizes && PLE_TENSOR in sizes ? 3 : model.info?.recurrentLayers || cfg.overrideTensors?.trim() ? 2 : 1
+    pool = pool.filter((s) => (s.raw.version ?? 1) >= since && samePlacement(s.config, cfg) && s.config.contextLength !== null &&
       (s.config.gpuLayers !== 'auto' || (s.offloadedLayers && s.offloadedLayers.offloaded === s.offloadedLayers.total)))
     const batch = pool.filter((s) => s.config.batchSize === cfg.batchSize && s.config.ubatchSize === cfg.ubatchSize)
     if (batch.length) pool = batch

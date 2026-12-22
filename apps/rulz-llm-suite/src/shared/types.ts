@@ -816,8 +816,10 @@ export interface MemoryEstimate {
   perGpu: GpuEstimate[]
   /** Expert weights the MoE offload setting keeps in system RAM (0 when off or unknown). */
   cpuExpertBytes: number
-  /** Other weights that the tensor override rules keep in system RAM (0 when none or unknown). */
+  /** Other weights kept in system RAM: by the tensor override rules, and the per-layer embedding table (0 when none or unknown). */
   cpuOverrideBytes?: number
+  /** The part of cpuOverrideBytes that is a per-layer embedding table no rule mentions: llama.cpp keeps it in RAM by itself. */
+  cpuTableBytes?: number
   /** LoRA adapter weights included in the totals (0 when none). */
   adapterBytes: number
   /** Inkling models: the prompt scratch buffer (relative-position bias) that is part of the GPU numbers. */

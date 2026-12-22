@@ -2,6 +2,7 @@ import { effectiveKvTypes } from '@shared/kv'
 import { layerPhys, loopShape, offloadsAll, placeLoop, placePositions, planLoopSplit } from '@shared/loopSplit'
 import { parseTensorSplit } from '@shared/split'
 import { overrideTensorRules } from '../engine/args'
+import { PLE_TENSOR } from '@shared/ple'
 import { EXPERT_TENSOR, forEachTensor } from './gguf'
 import { apportion, capBytesOf, contextFloor, explicitConfig, fillBudgets, FIT_MARGIN, largestContext, solveFill, type FillCosts, type FillPlan } from './fillSplit'
 import type { FillEstimate, GgufInfo, KvCacheType, LoadConfig, MemoryEstimate, ModelEntry, ScratchEstimate } from '@shared/types'
@@ -103,14 +104,15 @@ const RAM_BUFFER = /^cpu|_host$/i
 /**
  * Weights that the --override-tensor rules keep in system RAM, beyond the experts that the MoE offload already
  * moves there. As llama.cpp does, the first rule whose pattern is found in a tensor's name decides its buffer, and
- * the --cpu-moe rules come before the custom ones. `byLayer` holds layer tensors, `other` the rest.
+ * the --cpu-moe rules come before the custom ones. `byLayer` holds layer tensors, `other` the rest. A per-layer embedding
+ * table is an input tensor, which llama.cpp keeps in RAM without a rule: it is in `total` and `other` too, and in `table`.
  */
-export function overrideCpuBytes(model: ModelEntry, cfg: LoadConfig): { total: number; byLayer: number[]; other: number } {
-  const out = { total: 0, byLayer: [] as number[], other: 0 }
+export function overrideCpuBytes(model: ModelEntry, cfg: LoadConfig): { total: number; byLayer: number[]; other: number; table: number } {
+  const out = { total: 0, byLayer: [] as number[], other: 0, table: 0 }
   const sizes = model.info?.tensorSizes
-  if (!sizes || !cfg.overrideTensors?.trim()) return out
+  if (!sizes) return out
   const rules: { re: RegExp; ram: boolean }[] = []
-  for (const rule of overrideTensorRules(cfg.overrideTensors)) {
+  for (const rule of overrideTensorRules(cfg.overrideTensors ?? '')) {
     const at = rule.indexOf('=')
     try {
       rules.push({ re: new RegExp(rule.slice(0, at)), ram: RAM_BUFFER.test(rule.slice(at + 1).trim()) })
@@ -118,12 +120,14 @@ export function overrideCpuBytes(model: ModelEntry, cfg: LoadConfig): { total: n
       // llama.cpp would refuse the pattern; it moves nothing here.
     }
   }
-  if (!rules.some((r) => r.ram)) return out
+  if (!rules.some((r) => r.ram) && !(PLE_TENSOR in sizes)) return out
   const moeUpTo = cpuMoeLayers(cfg)
   forEachTensor(sizes, (name, bytes, layer) => {
     const expert = EXPERT_TENSOR.exec(name)
     if (expert && Number(expert[1]) < moeUpTo) return
-    if (!rules.find((r) => r.re.test(name))?.ram) return
+    const rule = rules.find((r) => r.re.test(name))
+    if (!(rule ? rule.ram : name === PLE_TENSOR)) return
+    if (!rule) out.table += bytes
     out.total += bytes
     if (layer === null) out.other += bytes
     else {
@@ -198,7 +202,7 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
   const override = overrideCpuBytes(model, cfg)
   const overrideCpu = Math.min(override.total, model.sizeBytes - expertCpuBytes)
   const ramHeldBytes = expertCpuBytes + overrideCpu
-  // Tensors an override keeps in RAM can be most of the file (Qwen4's n-gram table): they need no room on a GPU.
+  // Tensors kept in RAM can be most of the file (Qwen4's n-gram table): they need no room on a GPU.
   const scaledOverhead = (model.sizeBytes - overrideCpu) * 0.03
 
   const draftContext = draftContextBytes(model, cfg, ctx)
@@ -339,6 +343,7 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     perGpu,
     cpuExpertBytes: expertCpuBytes,
     cpuOverrideBytes: overrideCpu,
+    ...(override.table ? { cpuTableBytes: Math.min(override.table, overrideCpu) } : {}),
     adapterBytes,
     ...(scratch ? { scratch } : {}),
     ...(plan ? { loopSplit: { passed: plan.split, percents: plan.percents } } : {})
