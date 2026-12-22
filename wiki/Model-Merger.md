@@ -466,7 +466,7 @@ Runs a measurement on a GPU rented on vast.ai, for a model too large for your ow
 Windows is kept awake while a rental runs, and for the checks right after it.
 
 - **Tested so far:** before 0.27.0, under WSL, two runs against the real vast.ai service with one model (Qwen-Image 2.1 Turbo on an RTX 5090).
-- RENTAL-LINE
+- Renting on Windows (0.30.0) has not been tried with a real rented machine yet.
 - **Tested without money:** with a fake vast.ai and the real processes, 34 cases of cancelling, crashing and failing answers. A fake is not vast.ai.
 
 </details>
