@@ -58,3 +58,18 @@ def test_whole_floats_in_int_options_and_numbers_in_text_options():
     assert type(cfg.steps) is int and cfg.hull_betas == [0.9, 0.9]
     LoRALinear(torch.nn.Linear(4, 4), rank=cfg.lora_rank, alpha=1.0)
     assert TrainConfig.numbers({"steps": 2.5, "batch_size": float("inf")}) == {"steps": 2.5, "batch_size": float("inf")}
+
+
+def test_a_setting_left_blank_is_not_given():
+    import dataclasses
+
+    for f in dataclasses.fields(TrainConfig):
+        try:
+            TrainConfig.from_dict({f.name: None}).validate()
+        except ValueError as e:  # (a choice with no empty value is refused by name)
+            assert f.name in str(e), (f.name, str(e))
+    cfg = read("steps:\nlearning_rate:\ndatasets:\nturbo_lora:\n")
+    plain = TrainConfig()
+    assert (cfg.steps, cfg.learning_rate, cfg.datasets) == (plain.steps, plain.learning_rate, [])
+    assert cfg.turbo_lora == ""  # none, as null read before
+    assert raced("lora_rank:").lora_rank == plain.lora_rank
