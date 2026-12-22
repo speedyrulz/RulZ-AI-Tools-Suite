@@ -274,3 +274,27 @@ describe('Pick this file of a test column', () => {
     await until(() => document.querySelector('.cp-files') != null, 'the saved files after Try again')
   })
 })
+
+describe('Blind compare of two columns, cancelled while it starts', () => {
+  it('does not open the blind view, and ends the session the server made', async () => {
+    const s = new Server()
+    await mount(s)
+    let answer: () => void = () => undefined
+    const ended: string[] = []
+    const served = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') ended.push(String(url))
+      if (init?.method !== 'POST' || !String(url).endsWith('/blind')) return served(url, init)
+      await new Promise<void>((r) => { answer = r })
+      return { ok: true, status: 200, text: async () => JSON.stringify({ session: 's9', pairs: [], count: 0 }), headers: new Headers() } as Response
+    })
+    const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].filter((b) => (b.textContent ?? '').trim() === label).pop()!
+    await click(button('Blind compare'))
+    await click(button('Start'))
+    await click(button('Cancel'))
+    await act(async () => { answer(); await Promise.resolve() })
+    await flush()
+    expect(ended).toEqual(['/api/v1/compare/blind/s9'])
+    expect(document.querySelector('[aria-modal="true"]')).toBeNull()
+  })
+})
