@@ -177,15 +177,22 @@ def _rate(v):
 
 
 def _tag_duration(tags):
-    """Seconds of a stream's DURATION (or DURATION-eng) tag, "00:00:02.003000000"; 0 when missing or odd."""
+    """Seconds of a stream's DURATION tag, "00:00:02.003000000"; 0 when missing or odd. DURATION-eng (mkvmerge) counts
+    only without one: ffmpeg copies it from the source as it is and writes its own DURATION next to it."""
+    plain, named = 0.0, 0.0
     for k, v in (tags or {}).items():
-        if k.lower() == "duration" or k.lower().startswith("duration-"):
+        k = k.lower()
+        if k == "duration" or k.startswith("duration-"):
             try:
                 h, m, s = str(v).split(":")
-                return _float(int(h) * 3600 + int(m) * 60 + float(s))
+                sec = _float(int(h) * 3600 + int(m) * 60 + float(s))
             except ValueError:
-                pass
-    return 0.0
+                continue
+            if k == "duration":
+                plain = sec
+            else:
+                named = max(named, sec)
+    return plain or named
 
 
 def parse_probe(data):

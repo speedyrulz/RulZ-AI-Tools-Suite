@@ -68,6 +68,8 @@ class VastEngine(QObject):
         self._action = None     # "destroy" / "stop": the user ended the run and chose this
         self._abandon = False   # the app is closing: leave the instance to its watchdog
         self._ended = False     # the run's end is decided: a cancel comes too late (set under _lock)
+        self._api = None
+        self._destroy_tried = False  # a destroy of this run was asked of vast.ai already
         self._run_lock = None   # vast.lock_run: held while this window works on the run
         self._lock = threading.Lock()
         self._acks = threading.Condition(self._lock)
@@ -109,6 +111,7 @@ class VastEngine(QObject):
     def _begin(self, run_id, recovering):
         self.active, self.recovering, self.stop_reason, self.run_id = True, recovering, "", run_id
         self._action, self._abandon, self._marker, self._reaper = None, False, None, None
+        self.run, self._api, self._destroy_tried = None, None, False
         with self._lock:
             self._ended = False
             self._dropped, self._emitted, self._acked, self._unwritten = set(), set(), set(), set()
@@ -179,12 +182,27 @@ class VastEngine(QObject):
         except Exception as e:  # noqa: BLE001
             self.stop_reason = self.stop_reason or f"Caption on vast.ai stopped: {e}"
         finally:
+            try:
+                self._late_destroy()
+            except Exception as e:  # noqa: BLE001
+                self.stop_reason = f"Destroying the instance failed: {e}. Destroy it on vast.ai now."
             with self._lock:
                 self._ended = True
             vast.unlock_run(self._run_lock)
             self._run_lock = None
             self.active = False
             self.finished.emit()
+
+    def _late_destroy(self):
+        """Destroy picked while the run was ending by itself (a failed start, an error, lost contact) still counts."""
+        run = self.run
+        with self._lock:  # decided together with _ended: a later pick is refused by cancel()
+            late = (self._action == "destroy" and not self._destroy_tried and not self._abandon and self._api
+                    and run and run.get("instance_id") and run.get("state") != "closed")
+            self._ended = not late
+        if late:
+            self.stop_reason = ""  # it told how to destroy the instance by hand
+            self._end(self._api, run, "destroy", forced=True)
 
     def _say(self, text):
         self.status.emit(text)
@@ -218,7 +236,7 @@ class VastEngine(QObject):
         offer = job["offer"]
         cap_s = int(float(job["cap_hours"]) * 3600)
         deadline = int(self.clock() + cap_s)  # this PC's last pull; the instance counts its own cap from its boot
-        api = self.api_factory(job["key"])
+        api = self._api = self.api_factory(job["key"])
         disk = vast.disk_gb(model, len(ids), s["max_image_side"])
         try:  # every check before the run is recorded: a bad value rents nothing and leaves no record
             payload = vast.create_payload(model, cap_s, label, disk, job.get("hf_token") or "")
@@ -274,7 +292,7 @@ class VastEngine(QObject):
         self.run = run
         self._hashes = {v["path"]: v["hash"] for v in run.get("ids", {}).values()}
         self._load_applied(run)
-        api = self.api_factory(key)
+        api = self._api = self.api_factory(key)
         iid = run.get("instance_id")
         if iid is None:  # the app went away during the create call, or its answer was unclear
             found = None
@@ -298,6 +316,7 @@ class VastEngine(QObject):
             self._save(run)
         if action == "destroy":
             self._say(f"Destroying instance {iid}")
+            self._destroy_tried = True
             if api.destroy(iid):
                 run["state"] = "closed"
                 self._save(run)
@@ -328,7 +347,10 @@ class VastEngine(QObject):
             self.stop_reason = (f"Instance {iid} no longer exists on vast.ai, so captions that were not downloaded "
                                 "before are lost. Nothing is billing.")
             return
-        if self.count_ok(run):  # nothing left to download: don't start (and pay for) the instance
+        good, bad = self._success_and_failed(run)
+        if run.get("manifest") and set(run["manifest"]) <= good | bad:
+            # every image has its result here (the instance never retries a failed one): nothing left to download, so
+            # don't start (and pay for) the instance
             return self._end(api, run, run["after"])
         deadline = run["deadline"]
         if str(info.get("actual_status") or "") != "running":
@@ -859,6 +881,7 @@ class VastEngine(QObject):
         ok = self.count_ok(run)
         if action == "destroy" and ((ok and handled) or forced or empty or not run.get("started")):
             self._say(f"Destroying instance {iid}")
+            self._destroy_tried = True
             if api.destroy(iid):
                 run["state"] = "closed"
                 self._save_quietly(run)
@@ -897,8 +920,9 @@ class VastEngine(QObject):
                    "vast.ai, and may not start again if its GPU gets rented.")
             run["state"] = "kept"
         elif action == "destroy":
+            rest = "download the rest or destroy it" if missing or self._unwritten or not handled else "destroy it"
             msg = (f"{detail}So instance {iid} was stopped instead of destroyed. A stopped instance keeps billing "
-                   "for its disk. Use Server > vast.ai runs to download the rest or destroy it.")
+                   f"for its disk. Use Server > vast.ai runs to {rest}.")
             run["state"] = "stopped"
         else:
             msg = (f"{detail}Instance {iid} was stopped. Use Server > vast.ai runs to download the rest or destroy "

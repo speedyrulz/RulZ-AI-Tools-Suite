@@ -23,6 +23,7 @@ from pathlib import Path
 from . import __version__, config, rulz_job as rj
 
 STOP_WAIT = 40.0  # seconds a stopped job waits for the requests in flight, then its server is ended
+ALL_FAILED = 3  # when more pictures than this were asked for and every one failed, it is the model
 MIN_SERVER_MB = 1024  # compute buffers and the picture encoder, on top of the files and the context
 _WORDS = {"system": "the prompt text", "user": "the prompt text", "temperature": "the temperature",
           "max_tokens": "the longest caption", "max_image_side": "the largest picture side",
@@ -316,7 +317,11 @@ class _Captions:
                 todo.append(rec)
         self._progress()
         if todo:
-            for rec, err in self._ask(todo, "first"):
+            failed = self._ask(todo, "first")
+            if len(failed) == len(todo) > ALL_FAILED:  # not bad pictures but the model: left out now, a Resume with a
+                raise rj.JobError("failed",            # working one would never ask for them again
+                                  "The model could not caption any of the pictures that were left. Its log says why.")
+            for rec, err in failed:
                 self.recs.remove(rec)
                 self._left_out(rec.item, _reason(err))
         self._review()
