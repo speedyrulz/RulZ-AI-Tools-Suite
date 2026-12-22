@@ -47,3 +47,23 @@ def test_the_relay_keeps_the_newest_rates_of_a_long_run():
     rows = [[20 * (i + 1), 1e-4, 2e-4] for i in range(RATE_POINTS)]
     status = {"step": rows[-1][0], "lr_pools": {"labels": ["a", "b"], "shares": [0.5, 0.5], "rows": rows}}
     assert remoterun.clean(remoterun._cap_lists(status), "job")["lr_pools"]["rows"] == rows
+
+
+@pytest.mark.parametrize("config, train, second", [
+    ({"devices": "cuda:0,cuda:2"}, "cuda:0", "cuda:1"),
+    ({"device": "cuda:0", "probe_device": "cuda:3"}, "cuda:0", "cuda:1"),
+    ({"device": None, "probe_device": "cuda:3"}, "cuda:0", "cuda:1"),
+    ({"device": "cuda:2", "probe_device": "cuda:0", "body_device": "cuda:2"}, "cuda:1", "cuda:0"),
+    ({"device": "cuda:2"}, "cuda:0", "cuda:1"),
+    ({"device": "cuda:1", "probe_device": "cuda:0"}, "cuda:1", "cuda:0")])
+@pytest.mark.parametrize("key", ["probe_async", "sample_async", "maps_async", "sweep_async"])
+def test_a_second_gpu_for_the_probes_stays_a_second_gpu(tmp_path, config, train, second, key):
+    """probe_async and its like (multi_gpu off): both cards read cuda:0 on the instance, so its second GPU sat idle."""
+    from rulztrainer.config import TrainConfig
+    from rulztrainer.probeworker import pick_device
+
+    cfg = TrainConfig()
+    row = {"device": cfg.device, "devices": cfg.devices, "multi_gpu": "off", key: True, **config}
+    out = {"device": "cuda:0", **sent(tmp_path, 2, **{k: v for k, v in row.items() if v is not None})}
+    assert out["device"] == train and out.get("body_device", train) == train
+    assert pick_device(out.get("probe_device", ""), out["devices"], out["device"], 2) == (second, "")
