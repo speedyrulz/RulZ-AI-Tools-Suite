@@ -2100,6 +2100,10 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             if alpha is not None:
                 m.alpha = float(alpha)
                 m.scale = m.alpha / m.rank
+            else:  # none recorded: the file's change is at scale 1 (LoHa: one factor of the product; GLoRA: both terms)
+                with torch.no_grad():
+                    for p in ("loha_w1_a",) if m.kind == "loha" else ("glora_a1", "glora_b1"):
+                        have[p].mul_(1.0 / m.scale)
             loaded.append(name)
             continue
         if kind == "lokr":
