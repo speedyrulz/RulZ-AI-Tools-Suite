@@ -7934,7 +7934,7 @@ def unique_arm(arm: str, config: dict, used: dict) -> str:
     name, n = arm, 1
     while name in used and used[name] != key:
         n += 1
-        name = f"{arm} ({n})"
+        name = f"{arm[:80 - len(f' ({n})')]} ({n})"  # (TrainConfig.validate takes 80 characters)
     used[name] = key
     return name
 
