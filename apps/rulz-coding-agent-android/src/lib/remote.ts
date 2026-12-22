@@ -25,11 +25,19 @@ export function requestTimeoutFor(channel: string): number {
   return SLOW_CHANNELS.has(channel) ? SLOW_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS
 }
 const MAX_BACKOFF_MS = 15_000
+/** How long the computer may take to answer a check that the connection still works. */
+const CHECK_TIMEOUT_MS = 10_000
+/** The same while a big request (a piece of a PDF) is still going out: over a slow connection the check waits behind it. */
+const BUSY_CHECK_TIMEOUT_MS = 60_000
+/** A request of at least this many characters is a big one. */
+const BIG_REQUEST_CHARS = 100_000
 
 interface Pending {
   resolve: (v: unknown) => void
   reject: (e: Error) => void
   timer: ReturnType<typeof setTimeout>
+  /** So much to send that the requests after it have to wait on a slow connection. */
+  big: boolean
 }
 
 type SocketLike = Pick<WebSocket, 'send' | 'close' | 'readyState'> & {
@@ -48,6 +56,10 @@ export class RemoteLink implements RulzApi {
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private nextId = 1
+  /** Counts the messages from the computer: any of them shows the connection still works. */
+  private received = 0
+  /** The check waiting for an answer, and on which socket: one at a time, whoever asks meanwhile waits for it too. */
+  private checking: { socket: SocketLike; done: Promise<void> } | null = null
   backgroundIdle = false
   /** The longest wait between tries while the app is open (watchers of other computers wait longer, to save battery). */
   maxBackoffMs = MAX_BACKOFF_MS
@@ -87,6 +99,11 @@ export class RemoteLink implements RulzApi {
     this.setState({ kind: 'denied', reason })
   }
 
+  /** A new name for this phone: the computer gets it with the next (re)connection. */
+  setDevice(device: string): void {
+    this.device = device
+  }
+
   disconnect(): void {
     this.drop()
     this.computer = null
@@ -103,15 +120,31 @@ export class RemoteLink implements RulzApi {
   }
 
   /** After the phone slept, the connection can look open but be dead; a quick request tells. */
-  async check(): Promise<void> {
+  check(): Promise<void> {
     // A refused code isn't tried again by itself: each try would count towards the computer's
     // wrong-code limit. The banner's "Try again" (retryNow) does it on purpose.
-    if (!this.connected) return this.state.kind === 'denied' || this.state.kind === 'outdated' ? undefined : this.retryNow()
     const socket = this.ws
+    if (!socket || !this.connected) {
+      if (this.state.kind !== 'denied' && this.state.kind !== 'outdated') this.retryNow()
+      return Promise.resolve()
+    }
+    if (this.checking?.socket === socket) return this.checking.done
+    const done = this.checkSocket(socket).finally(() => {
+      if (this.checking?.socket === socket) this.checking = null
+    })
+    this.checking = { socket, done }
+    return done
+  }
+
+  private async checkSocket(socket: SocketLike): Promise<void> {
+    const before = this.received
+    const busy = [...this.pending.values()].some((p) => p.big)
     try {
-      await this.request('server:status', [], 10000)
+      await this.request('server:status', [], busy ? BUSY_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS)
     } catch {
       if (!this.computer || this.ws !== socket) return
+      // Something else arrived meanwhile: slow, not dead. Dropping it would fail everything on its way.
+      if (this.received !== before) return
       this.drop()
       this.open()
     }
@@ -143,14 +176,15 @@ export class RemoteLink implements RulzApi {
     const ws = this.ws
     if (!ws || !this.connected) return Promise.reject(new Error(`Not connected to ${this.computer?.name ?? 'your computer'}.`))
     const id = String(this.nextId++)
+    const data = JSON.stringify({ t: 'invoke', id, channel, args })
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error('Your computer took too long to answer.'))
       }, timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, big: data.length >= BIG_REQUEST_CHARS })
       try {
-        ws.send(JSON.stringify({ t: 'invoke', id, channel, args }))
+        ws.send(data)
       } catch (e) {
         clearTimeout(timer)
         this.pending.delete(id)
@@ -191,6 +225,7 @@ export class RemoteLink implements RulzApi {
     }
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return
+      this.received++
       let msg: Record<string, unknown>
       try {
         msg = JSON.parse(String(ev.data)) as Record<string, unknown>

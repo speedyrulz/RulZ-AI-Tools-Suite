@@ -34,6 +34,16 @@ export function batchRentalGate(rental: ModelInfo['rental'], yes: boolean): { ne
   return { needsYes, canStart: !needsYes || yes, rentalOk: needsYes && yes }
 }
 
+/**
+ * A typed sampling number as it may be saved: null for an empty box, undefined when it is out of range. The computer
+ * silently drops a value it doesn't take, the saved one with it, so a fraction is rounded first where it wants whole numbers.
+ */
+export function samplingNumber(v: number | null, min: number, max: number, whole: boolean): number | null | undefined {
+  if (v === null) return null
+  const n = whole ? Math.round(v) : v
+  return n >= min && n <= max ? n : undefined
+}
+
 /** What a batch run needs for the model in use, rental or OpenRouter. */
 export interface BatchGate {
   needsYes: boolean

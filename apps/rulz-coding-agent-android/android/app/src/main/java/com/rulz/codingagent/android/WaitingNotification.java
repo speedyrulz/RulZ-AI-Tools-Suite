@@ -1,6 +1,7 @@
 package com.rulz.codingagent.android;
 
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
@@ -9,6 +10,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.service.notification.StatusBarNotification;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.app.RemoteInput;
@@ -38,6 +40,8 @@ final class WaitingNotification {
     static final long ALLOW_GUARD_MS = 1000;
     /** How long the web part gets to answer before the notification says it didn't. */
     static final long ANSWER_TIMEOUT_MS = 8000;
+    /** Android may not list a notification yet this soon after it was posted. */
+    private static final long JUST_POSTED_MS = 1500;
     static final String KEY_REPLY = "reply";
     static final String EVENT = "notificationAction";
 
@@ -347,16 +351,38 @@ final class WaitingNotification {
 
     /**
      * The background connection stopped (Stay connected turned off, or Android stopped it): buttons must not stay.
-     * A prompt shown with buttons is shown again silently without them (tap to open).
+     * A prompt shown with buttons is shown again silently without them (tap to open), unless it is gone already
+     * (swiped away or tapped): then it must not come back.
      */
     static synchronized void backgroundStopped(Context context) {
-        for (Slot s : slots.values()) {
+        for (Iterator<Slot> it = slots.values().iterator(); it.hasNext(); ) {
+            Slot s = it.next();
             if (s.showing != Showing.BUTTONS || s.current == null) continue;
             Buttons b = s.current;
             s.current = null;
+            if (!stillShown(context, b)) {
+                s.showing = Showing.NONE;
+                it.remove();
+                continue;
+            }
             s.showing = Showing.APP;
             s.showingToken = null;
             notifySafely(context, s.id, buildPlain(context, b, true));
+        }
+    }
+
+    /** Whether the owner still sees this prompt's notification. When Android can't tell, it counts as shown. */
+    private static boolean stillShown(Context context, Buttons b) {
+        // Posting takes a moment: one posted just now may not be listed yet, and its buttons must not stay.
+        Long at = postedAt.get(postedKey(b.id, b.promptId));
+        if (at != null && SystemClock.elapsedRealtime() - at < JUST_POSTED_MS) return true;
+        try {
+            for (StatusBarNotification n : context.getSystemService(NotificationManager.class).getActiveNotifications()) {
+                if (n.getId() == b.id) return true;
+            }
+            return false;
+        } catch (RuntimeException e) {
+            return true;
         }
     }
 

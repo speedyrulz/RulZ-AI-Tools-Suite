@@ -2,7 +2,7 @@ import { Ban, Check, ChevronRight, Circle, CircleDot, Gauge, FileMinus, FilePen,
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { diffLines, withContext } from '@shared/diff'
 import { formatDollars } from '@shared/modes'
-import type { ChangedFile, FileDiff, PlanItem, Step, TaskRecord } from '@shared/types'
+import type { ChangedFile, FileDiff, PlanItem, Step } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { draftSummary } from '../lib/drafts'
 import { cn } from '../lib/format'
@@ -207,13 +207,31 @@ export function FileList() {
   const tasks = useWorkspace((s) => s.tasks)
   const selected = useWorkspace((s) => s.selectedTaskId)
   const task = shownTask(tasks, selected)
-  const [diffFile, setDiffFile] = useState<ChangedFile | null>(null)
+  // The open diff keeps its own task: the list above it moves on to the next task by itself.
+  const [diff, setDiff] = useState<{ taskId: string; file: ChangedFile } | null>(null)
+  const gone = !!diff && !tasks.some((t) => t.id === diff.taskId)
+  // Its task is no longer there (another project): closed for good, so it can't come back later.
+  useEffect(() => {
+    if (gone) setDiff(null)
+  }, [gone])
 
-  if (!task?.files.length) return <p className="px-4 py-6 text-sm text-faint">Files I create or change will show up here. Tap one to see what changed.</p>
+  return (
+    <>
+      {task?.files.length ? (
+        <ChangedFiles files={task.files} onPick={(file) => setDiff({ taskId: task.id, file })} />
+      ) : (
+        <p className="px-4 py-6 text-sm text-faint">Files I create or change will show up here. Tap one to see what changed.</p>
+      )}
+      <DiffSheet taskId={diff?.taskId ?? ''} file={gone ? null : (diff?.file ?? null)} onClose={() => setDiff(null)} />
+    </>
+  )
+}
+
+function ChangedFiles({ files, onPick }: { files: ChangedFile[]; onPick: (file: ChangedFile) => void }) {
   return (
     <div className="px-2 py-2">
-      {task.files.map((f) => (
-        <button key={f.path} onClick={() => setDiffFile(f)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-3 text-left text-[14px] active:bg-hover">
+      {files.map((f) => (
+        <button key={f.path} onClick={() => onPick(f)} className="flex w-full items-center gap-2.5 rounded-lg px-2 py-3 text-left text-[14px] active:bg-hover">
           {f.change === 'created' ? (
             <FilePlus size={17} className="shrink-0 text-ok" />
           ) : f.change === 'deleted' ? (
@@ -225,12 +243,11 @@ export function FileList() {
           <span className="shrink-0 text-[12px] text-faint">{f.change === 'created' ? 'new' : f.change}</span>
         </button>
       ))}
-      <DiffSheet task={task} file={diffFile} onClose={() => setDiffFile(null)} />
     </div>
   )
 }
 
-function DiffSheet({ task, file, onClose }: { task: TaskRecord; file: ChangedFile | null; onClose: () => void }) {
+function DiffSheet({ taskId, file, onClose }: { taskId: string; file: ChangedFile | null; onClose: () => void }) {
   const projectPath = useWorkspace((s) => s.project?.path)
   const [diff, setDiff] = useState<FileDiff | null>(null)
   const [error, setError] = useState('')
@@ -242,14 +259,14 @@ function DiffSheet({ task, file, onClose }: { task: TaskRecord; file: ChangedFil
     setError('')
     if (!file || !projectPath) return
     let cancelled = false
-    invoke('files:diff', projectPath, task.id, file.path).then(
+    invoke('files:diff', projectPath, taskId, file.path).then(
       (d) => !cancelled && setDiff(d),
       (e) => !cancelled && setError(errorMessage(e))
     )
     return () => {
       cancelled = true
     }
-  }, [file, projectPath, task.id])
+  }, [file, projectPath, taskId])
 
   const lines = useMemo(() => {
     if (!diff || diff.binary || diff.tooLarge) return null

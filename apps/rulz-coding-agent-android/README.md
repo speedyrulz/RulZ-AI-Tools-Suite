@@ -79,7 +79,7 @@ time; works with any RulZ Coding Agent version.
   a draft model (MTP), **Drafts** above the steps shows how many drafted tokens the model accepted and the time that
   saved; tap it for the counts (needs RulZ Coding Agent 0.10.0).
 - **Browse** (0.21.0; the tab shows when the computer has RulZ Coding Agent 0.30.0 or later): the open project's
-  folders and files, read-only; tap a file to read it with colours (the first 5000 lines). Back closes the file or
+  folders and files, read-only, kept up to date while the agent works (0.24.1); tap a file to read it with colours (the first 5000 lines). Back closes the file or
   goes up a folder. Only projects opened or created on the computer at least once can be browsed; never a whole
   drive, your user folder or its Desktop, Documents, Downloads and similar folders. Sensitive files (`.env`, keys,
   `.ssh`, `.git`, names with secret, credential, token or password) show a lock and don't open; installed folders
@@ -126,14 +126,15 @@ time; works with any RulZ Coding Agent version.
   - After a press the notification says "Sending your answer…" and goes away once your computer has it. If it can't
     be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to
     open the app.
-- **Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links and PDFs. Shared text
-  goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs are
+- **Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links, text files (0.24.1)
+  and PDFs. Shared text goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs are
   attached like ones from the paperclip (up to 10, 50 MB each; PDFs need RulZ Coding Agent 0.23.0) once no task is
   running. If no computer is connected or no project is open, a strip says what the shared item is waiting for, with
   an X to drop it.
 - **Widget and Quick Settings tile** (0.20.0): a home-screen widget and a tile in the pull-down panel show what the
   agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They
   stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect".
+  If Android closed the app itself, that can take up to about half an hour (0.24.1).
 - **Model quick switch**: tap the model under the project name to switch models (not during a task), with a shortcut to
   Model settings.
 - **Model settings** (Settings > AI model): the same as on the computer. **How it writes** covers temperature, top P,

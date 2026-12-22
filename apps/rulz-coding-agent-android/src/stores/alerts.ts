@@ -1,11 +1,10 @@
-import { App } from '@capacitor/app'
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
 import type { AgentState } from '../lib/agentState'
 import { DEFAULT_ALERT_PREFS, type AlertAction, type AlertPrefs } from '../lib/alerts'
 import type { Computer } from '../lib/computers'
-import { isNative, loadPref, savePref } from '../lib/native'
+import { isNative, loadPref, onActiveChange, savePref } from '../lib/native'
 import { Notifier, type NotifyContext, type Observation } from '../lib/notifier'
 import type { NotificationPress, WaitingButtons } from '../lib/notificationAnswer'
 import { link } from '../lib/remote'
@@ -374,24 +373,19 @@ export const useAlerts = create<AlertsState>((set, get) => {
 
       if (isNative) {
         void KeepAlive.addListener('notificationAction', (press) => void onPress(press))
-        void App.addListener('appStateChange', ({ isActive }) => {
-          active = isActive
-          // Starting the background connection is only allowed while the app is open.
-          if (isActive) {
-            void syncBackground()
-            // A channel turned off and on again while the app was away leaves no change to see: look at every
-            // watched computer once more, so a question whose post failed meanwhile is posted (never twice).
-            void get().refreshStatus().then(() => observeWatchersAgain())
-          }
-          // Going to the background: a question seen on screen and not answered gets its notification now.
-          else observeSelected()
-        })
-      } else {
-        document.addEventListener('visibilitychange', () => {
-          active = document.visibilityState === 'visible'
-          if (!active) observeSelected()
-        })
       }
+      onActiveChange((isActive) => {
+        active = isActive
+        if (isActive && isNative) {
+          // Starting the background connection is only allowed while the app is open.
+          void syncBackground()
+          // A channel turned off and on again while the app was away leaves no change to see: look at every
+          // watched computer once more, so a question whose post failed meanwhile is posted (never twice).
+          void get().refreshStatus().then(() => observeWatchersAgain())
+        }
+        // Going to the background: a question seen on screen and not answered gets its notification now.
+        if (!isActive) observeSelected()
+      })
 
       useWorkspace.subscribe((s, prev) => {
         // Also when the resync after a reconnect completes: the running task counts again once the workspace is ready.
