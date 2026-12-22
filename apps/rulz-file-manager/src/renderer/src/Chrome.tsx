@@ -1,7 +1,7 @@
 // The frame around the list: the rail, the two toolbar rows with the address bar and search, the folder sidebar and
 // the status bar.
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, CircleHelp, Disc, FileText, Film, FolderOpen, HardDrive, House, Image as ImageIcon, Monitor, Moon, Music, Network, Search, Settings as SettingsIcon, Sun, Download, X, Usb, ArrowUpDown } from 'lucide-react'
+import { ChevronRight, CircleHelp, Disc, FileText, Film, Folder, FolderOpen, PinOff, SquareArrowOutUpRight, HardDrive, House, Image as ImageIcon, Monitor, Moon, Music, Network, Search, Settings as SettingsIcon, Sun, Download, X, Usb, ArrowUpDown } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { Drive, PlaceId } from '@shared/types'
 import { actionsFor, isEnabled, keyText, type Action, type ActionContext, type Surface } from './actions'
@@ -32,8 +32,8 @@ export function menuItems(surface: Surface, c: ActionContext): MenuItem[] {
   return out
 }
 
-const ITEM_ORDER = ['open', 'open-containing', '|', 'cut', 'copy', '|', 'rename', 'delete', '|', 'copy-path', 'show-in-explorer']
-const FOLDER_ORDER = ['new-folder', 'paste', '|', 'refresh', '@sort', '|', 'show-in-explorer', 'copy-path']
+const ITEM_ORDER = ['open', 'open-containing', '|', 'cut', 'copy', '|', 'rename', 'delete', '|', 'pin', 'unpin', 'git-pull', '|', 'copy-path', 'show-in-explorer']
+const FOLDER_ORDER = ['new-folder', 'paste', '|', 'refresh', '@sort', '|', 'pin', 'unpin', 'git-pull', '|', 'show-in-explorer', 'copy-path']
 
 /** The right-click menu: the actions that name this menu, in a fixed order; "@sort" is the Sort by submenu. */
 export function contextItems(kind: 'item' | 'folder', c: ActionContext): MenuItem[] {
@@ -272,6 +272,8 @@ const DRIVE_ICONS: Record<Drive['kind'], LucideIcon> = { fixed: HardDrive, remov
 export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.JSX.Element {
   const { s, store } = props
   const placeMatch = s.places.find((p) => samePath(p.path, s.folder))
+  const pinMatch = placeMatch ? undefined : s.settings.pinned.find((p) => samePath(p, s.folder))
+  const [menu, setMenu] = useState<{ x: number; y: number; path: string; from: HTMLElement } | null>(null)
   return (
     <nav className="fm-side" aria-label="Folders">
       <ul className="fm-side__list">
@@ -287,12 +289,54 @@ export function Sidebar(props: { s: FMState; store: FileManagerStore }): React.J
           )
         })}
       </ul>
+      {s.settings.pinned.length > 0 && (
+        <>
+          <h2 className="fm-side__head">Pinned</h2>
+          <ul className="fm-side__list">
+            {s.settings.pinned.map((path) => (
+              <li key={path}>
+                <button
+                  type="button"
+                  className="rz-tab fm-nav"
+                  aria-current={pinMatch === path ? 'page' : undefined}
+                  title={path}
+                  onClick={() => void store.navigate(path)}
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    const r = e.currentTarget.getBoundingClientRect()
+                    // the Menu key gives no mouse place: the menu opens at the button then
+                    const mouse = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom
+                    setMenu({ x: mouse ? e.clientX : r.left + 32, y: mouse ? e.clientY : r.top + r.height / 2, path, from: e.currentTarget })
+                  }}
+                >
+                  <Folder className="rz-icon" aria-hidden />
+                  <span className="rz-tab__label">{baseName(path) || path}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {menu && (
+        <Menu
+          items={[
+            { id: 'open', label: 'Open', icon: FolderOpen, onSelect: () => void store.navigate(menu.path) },
+            { id: 'open-window', label: 'Open in new window', icon: SquareArrowOutUpRight, onSelect: () => void store.openWindow(menu.path) },
+            { id: 'unpin', label: 'Unpin from sidebar', icon: PinOff, separatorBefore: true, onSelect: () => void store.pin(menu.path, false) }
+          ]}
+          x={menu.x}
+          y={menu.y}
+          zoom={s.settings.zoom / 100}
+          label="Pinned folder"
+          onClose={() => { setMenu(null); menu.from.focus() }}
+        />
+      )}
       <h2 className="fm-side__head">This PC</h2>
       <ul className="fm-side__list">
         {s.drives.map((d) => {
           const Icon = DRIVE_ICONS[d.kind]
           const used = d.total !== null && d.free !== null && d.total > 0 ? 1 - d.free / d.total : null
-          const current = !placeMatch && samePath(d.path, s.folder)
+          const current = !placeMatch && !pinMatch && samePath(d.path, s.folder)
           return (
             <li key={d.path}>
               <button type="button" className="rz-tab fm-nav fm-drive" aria-current={current ? 'page' : undefined} title={d.path} onClick={() => void store.navigate(d.path)}>
@@ -335,6 +379,7 @@ export function StatusBar(props: { s: FMState; store: FileManagerStore; selected
       <span className="fm-status__text">{left}</span>
       {sel && <span className="fm-status__text">{sel}</span>}
       {notes.map((n) => <span key={n} className="fm-status__text fm-status__note">{n}</span>)}
+      {s.pulling.length > 0 && <span className="fm-status__text" role="status">Git pull: {s.pulling.map((f) => baseName(f) || f).join(', ')}…</span>}
       <span className="fm-grow" />
       {p && (
         <div className="fm-job" role="group" aria-label="Progress">

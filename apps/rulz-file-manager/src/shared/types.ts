@@ -15,6 +15,8 @@ export interface Settings {
   showExtensions: boolean
   /** Page size in percent (the guide's page-size setting). */
   zoom: 80 | 90 | 100 | 110 | 125
+  /** Folders pinned to the sidebar, in order. Changed with `pin`, so that two windows do not undo each other. */
+  pinned: readonly string[]
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -25,7 +27,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sortDescending: false,
   showHidden: false,
   showExtensions: true,
-  zoom: 90
+  zoom: 90,
+  pinned: []
 }
 
 export interface Entry {
@@ -48,6 +51,8 @@ export interface Listing {
   parent: string | null
   entries: Entry[]
 }
+
+export const PIN_LIMIT = 100
 
 export type PlaceId = 'home' | 'desktop' | 'downloads' | 'documents' | 'pictures' | 'music' | 'videos'
 export interface Place {
@@ -112,6 +117,13 @@ export interface OperationProgress {
   totalBytes: number | null
 }
 
+export interface GitPullResult {
+  /** The name of the repo's top folder. */
+  name: string
+  /** How many commits came in; null when that is not known. */
+  commits: number | null
+}
+
 export interface SearchBatch {
   id: string
   entries: Entry[]
@@ -170,6 +182,16 @@ export interface FileManagerApi {
   searchStart(id: string, folder: string, query: string): Promise<void>
   searchStop(): Promise<void>
   onSearch(listener: (batch: SearchBatch) => void): () => void
+
+  /** Pins a folder to the sidebar, or takes the pin away (the folder itself is not touched). */
+  pin(folder: string, on: boolean): Promise<Result<null>>
+  /** The pinned folders changed, in this window or another. */
+  onPins(listener: (pinned: string[]) => void): () => void
+
+  /** Is this folder in a Git repo? */
+  gitRepo(folder: string): Promise<boolean>
+  /** Pulls the repo that the folder is in, only when it can fast-forward. The error's first line is ours, the rest Git's. */
+  gitPull(folder: string): Promise<Result<GitPullResult>>
 
   openHelp(): Promise<void>
 }

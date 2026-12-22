@@ -1,7 +1,7 @@
 # RulZ File Manager: design
 
 A file manager for Windows 11 that should grow into a replacement for Windows File Explorer and later get functions for
-the other RulZ apps. Version 0.1.0 is the base: Explorer's layout in the RulZ look, the everyday file actions, picture
+the other RulZ apps. The first version is the base: Explorer's layout in the RulZ look, the everyday file actions, picture
 thumbnails and search in a folder. Not in it: tabs, a preview pane, drag and drop, permanent delete, undo, zip files,
 RulZ functions.
 
@@ -68,6 +68,11 @@ wait. Closing the last window during an operation asks first.
 - **Drives:** `System.IO.DriveInfo` through PowerShell, with a time limit.
 - **Thumbnails:** `nativeImage.createThumbnailFromPath`, the thumbnails Windows makes itself. At most 4 at a time, only for
   tiles in view, kept in memory (limited).
+- **Git pull** (`git.ts`): `git.exe` by its full path from the PATH, never by its bare name (Windows could run one that lies in the
+  repo). `pull --no-rebase --ff-only`: no merge, no rebase, no conflicts, whatever the person's settings say. Whether a folder is in
+  a repo is only a look for `.git` in it and above it; no program is started to open a menu.
+  A pull runs the repo's hooks, filters and settings, as in a terminal (Git LFS needs them); the README warns about repos from strangers. The watchers in the repo are let go
+  meanwhile. `GIT_TERMINAL_PROMPT=0`, as nobody would see the question; Git Credential Manager's own window still works.
 - `RULZ_BACKGROUND=1` opens the window minimized without focus, as in every RulZ app.
 
 ## The window
@@ -77,7 +82,9 @@ A 72px rail (mark, help, theme, settings: the guide's rail for an app with one s
 - **Row 1:** back, forward, up, refresh; the address bar (a path of buttons; a click beside them, Ctrl+L or Alt+D makes it a
   text field); search.
 - **Row 2:** New folder, Cut, Copy, Paste, Rename, Delete; at the right Sort and Details / Icons.
-- **Left:** Home, Desktop, Downloads, Documents, Pictures, Music, Videos; then **This PC** with the drives and their free space.
+- **Left:** Home, Desktop, Downloads, Documents, Pictures, Music, Videos; then **Pinned** (when there are any), and
+  **This PC** with the drives and their free space. Pins are in `settings.json` and change only through `pin` in the main process,
+  so that two windows do not undo each other. They follow a rename made in the app.
 - **Middle:** the list. Details has Name, Date modified, Type and Size columns, 40px rows; a click on a column head sorts.
   Folders come first. Names sort as in Explorer (2 before 10). Only visible rows are drawn, so 20,000 files stay quick.
 - **Bottom:** the number of items, what is selected and its size; the progress of a copy with Cancel.

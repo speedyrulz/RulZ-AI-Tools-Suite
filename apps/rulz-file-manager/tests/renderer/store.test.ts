@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Entry, FileManagerApi, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
+import type { Entry, FileManagerApi, GitPullResult, Listing, PasteCheck, Result, SearchBatch } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
+import { actionById } from '@renderer/actions'
 import { FileManagerStore, LOADING_DELAY_MS, SEARCH_DELAY_MS } from '@renderer/store'
 
 function ent(path: string, isFolder = false, extra: Partial<Entry> = {}): Entry {
@@ -25,6 +26,7 @@ function fixture(): Fixture {
     ['C:\\b', [ent('C:\\b\\x.txt')]]
   ])
   const hold = new Set<string>()
+  const pinListeners = new Set<(p: string[]) => void>()
   const gates = new Map<string, () => void>()
   const search = new Set<(b: SearchBatch) => void>()
   const fn: Record<string, ReturnType<typeof vi.fn>> = {}
@@ -72,6 +74,13 @@ function fixture(): Fixture {
       search.add(l)
       return () => search.delete(l)
     },
+    pin: spy('pin', async () => ({ ok: true as const, value: null })),
+    onPins: (l: (p: string[]) => void) => {
+      pinListeners.add(l)
+      return () => pinListeners.delete(l)
+    },
+    gitRepo: spy('gitRepo', async (p: string) => p === 'C:\\a\\sub'),
+    gitPull: spy('gitPull', async (): Promise<Result<GitPullResult>> => ({ ok: true, value: { name: 'sub', commits: 2 } })),
     openHelp: async () => undefined
   } as unknown as FileManagerApi
   const store = new FileManagerStore(api)
@@ -79,7 +88,7 @@ function fixture(): Fixture {
     api, store, folders, gates, fn,
     emitSearch: (b) => search.forEach((l) => l(b)),
     // holding is switched on through the exposed set
-    ...({ hold } as object)
+    ...({ hold, pinListeners } as object)
   } as Fixture & { hold: Set<string> }
 }
 
@@ -539,5 +548,74 @@ describe('found in review', () => {
     f.store.answerDialog('ok')
     expect(f.store.getState().dialog).not.toBeNull()
     expect(f.store.getState().dialogNonce).not.toBe(n)
+  })
+})
+
+describe('Git pull', () => {
+  it('lights up in the menu of a folder in a repo, and is not there for a file', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.contextOnItem('C:\\a\\sub', 0, 0)
+    expect(f.store.actionContext().canPull).toBe(false)
+    await vi.waitFor(() => expect(f.store.actionContext().canPull).toBe(true))
+    expect(actionById('git-pull')?.when(f.store.actionContext())).toBe(true)
+    f.store.contextOnItem('C:\\a\\one.txt', 0, 0)
+    expect(actionById('git-pull')?.when(f.store.actionContext())).toBe(false)
+    f.store.contextOnEmpty(0, 0)
+    await vi.waitFor(() => expect(f.fn.gitRepo).toHaveBeenLastCalledWith('C:\\a'))
+    expect(f.store.actionContext().canPull).toBe(false)
+  })
+
+  it('says how many commits came in, and shows what Git said when it fails', async () => {
+    const f = fixture()
+    await boot(f)
+    f.store.clickItem('C:\\a\\sub', { ctrl: false, shift: false })
+    const run = f.store.gitPull()
+    expect(f.store.getState().pulling).toEqual(['C:\\a\\sub'])
+    await f.store.gitPull()
+    await run
+    expect(f.fn.gitPull).toHaveBeenCalledTimes(1)
+    expect(f.store.getState().pulling).toEqual([])
+    expect(f.store.getState().toasts.at(-1)?.text).toBe('sub: pulled 2 new commits.')
+    f.fn.gitPull?.mockResolvedValueOnce({ ok: false, error: 'Reason.\nfatal: x' })
+    const failed = f.store.gitPull()
+    await vi.waitFor(() => expect(f.store.getState().dialog?.paragraphs).toEqual(['Reason.', 'Git said:']))
+    expect(f.store.getState().dialog?.list).toEqual([{ primary: 'fatal: x' }])
+    f.store.answerDialog('ok')
+    await failed
+  })
+})
+
+describe('pinned folders', () => {
+  it('a pin made in another window while this one starts is not lost', async () => {
+    const f = fixture()
+    f.api.places = async () => {
+      ;(f as unknown as { pinListeners: Set<(p: string[]) => void> }).pinListeners.forEach((l) => l(['D:\\x']))
+      return []
+    }
+    await boot(f)
+    expect(f.store.getState().settings.pinned).toEqual(['D:\\x'])
+    await f.store.setSettings({ zoom: 100 })
+    expect(f.store.getState().settings.pinned).toEqual(['D:\\x'])
+  })
+
+  it('offers Pin or Unpin for one folder, and neither for a file or what the sidebar already has', async () => {
+    const f = fixture()
+    f.api.drives = async () => [{ path: 'C:\\', label: 'Disk', kind: 'fixed', total: null, free: null }]
+    await boot(f)
+    await vi.waitFor(() => expect(f.store.getState().drives).toHaveLength(1))
+    const offered = (): string[] => ['pin', 'unpin'].filter((id) => actionById(id)?.when(f.store.actionContext()))
+    f.store.contextOnItem('C:\\a\\sub', 0, 0)
+    expect(offered()).toEqual(['pin'])
+    f.store.runAction('pin')
+    expect(f.fn.pin).toHaveBeenLastCalledWith('C:\\a\\sub', true)
+    ;(f as unknown as { pinListeners: Set<(p: string[]) => void> }).pinListeners.forEach((l) => l(['C:\\A\\SUB']))
+    expect(offered()).toEqual(['unpin'])
+    f.store.contextOnItem('C:\\a\\one.txt', 0, 0)
+    expect(offered()).toEqual([])
+    f.store.contextOnEmpty(0, 0)
+    expect(offered()).toEqual(['pin'])
+    await f.store.navigate('C:\\')
+    expect(offered()).toEqual([])
   })
 })
