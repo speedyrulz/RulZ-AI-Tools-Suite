@@ -405,6 +405,19 @@ describe('Remove from the list', () => {
     expect(s.posts('/api/v1/runs/remove').map((c) => c.body)).toEqual([{ ids: ['history:a', 'local:0123456789abcdef01234567'] }])
   })
 
+  it('a plan read at the second try takes the first try\'s error away', async () => {
+    const s = new Server()
+    s.on('POST /api/v1/runs/remove-plan', { status: 503, body: { error: 'unavailable', message: 'Busy.' } })
+    await open(s)
+    await tickFiles()
+    await tickFiles()
+    s.on('POST /api/v1/runs/remove-plan', { status: 200, body: PLAN })
+    await tickFiles()
+    button('Remove and delete 1 folder')
+    expect(dlg()).not.toContain('The files could not be looked at')
+    expect(dlg()).not.toContain('takes the runs off the list only')
+  })
+
   it('has nothing to send when every ticked run is running', async () => {
     const s = new Server()
     await open(s, [ITEMS[2]])
