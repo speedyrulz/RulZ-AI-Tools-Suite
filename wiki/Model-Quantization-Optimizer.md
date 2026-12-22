@@ -8,6 +8,10 @@ from a measurement and compare the result with the original.
 
 ## Recent versions
 
+- **0.4.2**: Safer vast.ai runs. The backup that destroys a rented machine when the run is closed or crashes now also
+  survives the program that started it on Windows, opens no window, and is started again when it ends. A second stop no
+  longer interrupts the destroy, a stop in the moment of renting looks for the machine for about a minute, and the
+  watchdog on the machine keeps trying until it is gone.
 - **0.4.1**: Mixes and all-nvfp4 builds of SDXL models now load in ComfyUI. ComfyUI recognises a model by the width of
   a few layers, and nvfp4 stores that width halved, so it answered "Could not detect model type". Those layers now stay
   at int8 or bf16 (two kinds in SD and SDXL models, one in CogVideoX). An older `report.json` still works: open it on
