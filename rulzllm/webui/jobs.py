@@ -40,6 +40,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Sequence
 
+from ..runlock import RUN_LOCK_FILE, is_held
 from .settings import app_dir, package_root
 
 try:  # a requirement of the app; the fallbacks below keep the module importable without it
@@ -90,25 +91,35 @@ def job_name_error(name: str) -> str | None:
 
 def job_taken(output_root: str | Path, name: str) -> bool:
     """Whether `<output root>/<name>` is already in use: anything in it (a finished run, or what a crashed one left:
-    config, log, checkpoints, exports) or a file of that name. An empty or missing folder is free."""
+    config, log, checkpoints, exports) or a file of that name. An empty or missing folder is free, and so is one that
+    holds only a lock file no trainer holds (a start that was refused leaves it)."""
     path = Path(output_root) / name
     if path.is_dir():
         try:
-            return any(path.iterdir())
+            return any(p.name != RUN_LOCK_FILE for p in path.iterdir()) or is_held(path)
         except OSError:
             return True
     return path.exists()
 
 
 def suggest_free_name(output_root: str | Path, name: str) -> str:
-    """`name` itself if it is free, else `name-2`, `name-3`, ..."""
+    """`name` itself if it is free, else `name-2`, `name-3`, ... (at most 64 characters: a long name is cut). A number
+    at the end is counted up only when this function made it: the name before it is taken, and so is the number below. A
+    date or a rank (run-20261222, lora-r-16) belongs to the name and stays."""
     if not job_taken(output_root, name):
         return name
-    base = re.sub(r"-\d+$", "", name)
+    base = name
+    m = re.fullmatch(r"(.+)-([1-9][0-9]*)", name)
+    if m and int(m[2]) >= 2 and job_taken(output_root, m[1]) \
+            and (int(m[2]) == 2 or job_taken(output_root, f"{m[1]}-{int(m[2]) - 1}")):
+        base = m[1]
     n = 2
-    while job_taken(output_root, f"{base}-{n}"):
+    while True:
+        suffix = f"-{n}"
+        free = base[:64 - len(suffix)].rstrip("-._") + suffix
+        if not job_taken(output_root, free):
+            return free
         n += 1
-    return f"{base}-{n}"
 
 
 def stamp_now() -> str:
@@ -233,12 +244,42 @@ def list_checkpoints(job_dir: str | Path) -> list[int]:
     return sorted(steps)
 
 
+def has_resume_point(job_dir: str | Path) -> bool:
+    """Whether a resume finds a checkpoint: a step-N folder, or a complete one the trainer kept under its temporary
+    name because Windows would not let it be renamed (rulzllm.checkpoint.kept_tmp; not imported, it needs torch)."""
+    if list_checkpoints(job_dir):
+        return True
+    try:
+        entries = list((Path(job_dir) / "checkpoints").iterdir())
+    except OSError:
+        return False
+    return any(re.fullmatch(r"\.tmp-step-\d+-\d+-[0-9a-f]+", p.name) and (p / "trainer_state.json").is_file()
+               for p in entries)
+
+
+def _gguf_age(path: Path) -> tuple[int, int, str]:
+    """Sort key of a GGUF adapter: its step (`<name>-step<N>-lora-f32.gguf`), then the file's time (a copied run folder
+    can have lost it), then the name."""
+    steps = re.findall(r"-step(\d+)-lora", path.name)
+    try:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        mtime = 0
+    return (int(steps[-1]) if steps else -1, mtime, path.name)
+
+
 def export_entry(folder: Path) -> dict:
-    """What one export folder holds: `{"name", "path", "peft", "gguf", "check", "updated"}` (see list_exports)."""
+    """What one export folder holds: `{"name", "path", "peft", "gguf", "check", "updated"}` (see list_exports). The GGUFs
+    are newest first: a stopped and resumed run has one of each end, and the pages offer the first."""
     folder = Path(folder)
     peft = sorted(p for p in folder.glob("peft*") if p.is_dir() and (p / "adapter_config.json").is_file())
-    ggufs = sorted(p for p in folder.glob("*.gguf") if p.is_file())
+    ggufs = sorted((p for p in folder.glob("*.gguf") if p.is_file()), key=_gguf_age, reverse=True)
     check = read_json(folder / "logits_check.json")
+    # a check of an earlier GGUF says nothing about the newest one. File names only: the run folder may have been moved
+    # or copied from another PC (PureWindowsPath splits at both kinds of slash)
+    checked = str((check or {}).get("adapter_gguf") or "")
+    if checked and ggufs and PureWindowsPath(checked).name != ggufs[0].name:
+        check = None
     try:
         updated = folder.stat().st_mtime
     except OSError:
@@ -443,6 +484,8 @@ def _popen(cmd: Sequence[str], cwd: Path, log, extra_env: dict | None = None) ->
     kwargs: dict = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # Ctrl+C in the WebUI's console spares the run
+    else:
+        kwargs["start_new_session"] = True  # the same here, and closing the terminal (SIGHUP) spares it too
     return subprocess.Popen(list(cmd), cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                             env=env, **kwargs)
 
@@ -683,6 +726,9 @@ class JobManager:
             raise JobError(error)
         with self._start_lock():
             self._refuse_if_busy()
+            if clear_stop and is_held(job_dir):  # a resume: before STOP goes, which may be meant for that trainer
+                raise JobError(f"The run in {job_dir} is still training: it was started outside this WebUI (from the "
+                               "command line or another WebUI). Wait for it to end or stop it first.")
             if check_taken and job_taken(job_dir.parent, job_dir.name):
                 raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
                                "Use another run name.")
@@ -694,7 +740,11 @@ class JobManager:
             earlier = read_json(self.record_path)  # what a failed start puts back
             job_dir.mkdir(parents=True, exist_ok=True)
             if config_text is not None:
-                config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
+                try:
+                    config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
+                except OSError as e:  # a full disk: a half-written config.yaml must not make the name "taken"
+                    self._undo_files(job_dir, made_dir, config if made_config else None, None)
+                    raise JobError(f"{config} could not be written ({e}); nothing was started.") from e
             if clear_stop:
                 try:
                     (job_dir / STOP_FILE).unlink()  # a STOP left by the earlier stop must not end this run at once
@@ -705,7 +755,8 @@ class JobManager:
             try:
                 _write_record(self.record_path, {"pid": None, "job_dir": str(job_dir), "started": started,
                                                  "create_time": None, "mode": mode or "start", "starting": True})
-            except OSError as e:
+            except OSError as e:  # the record itself is as it was: only this start's files go
+                self._undo_files(job_dir, made_dir, config if made_config else None, None)
                 raise JobError(f"The {self.kind} job could not be recorded ({e}); nothing was started.") from e
             try:
                 with open(log_path, "ab" if append_log else "wb") as log:
@@ -724,6 +775,8 @@ class JobManager:
                 _write_record(self.record_path, rec)
             except BaseException as e:  # never leave a process nobody tracks
                 _kill_tree(proc)
+                self._undo_start(job_dir, earlier, made_dir, config if made_config else None,
+                                 log_path if made_log else None)
                 if isinstance(e, OSError):
                     raise JobError(f"The {self.kind} job could not be recorded ({e}); it was stopped.") from e
                 raise
@@ -734,9 +787,8 @@ class JobManager:
 
     def _undo_start(self, job_dir: Path, earlier: dict | None, made_dir: bool, config: Path | None,
                     log_path: Path | None) -> None:
-        """Take back a start whose process was never created: the "starting" record gives way to the one before it (or
-        goes), and only what this start wrote is removed: its config.yaml and still-empty log, and the folder when this
-        start made it and it is empty again. A folder that already held a run is never touched."""
+        """Take back a start whose process was never created, or was ended at once: the "starting" record gives way to
+        the one before it (or goes), and this start's files go (see _undo_files)."""
         try:
             if earlier is not None:
                 _write_record(self.record_path, earlier)
@@ -744,17 +796,18 @@ class JobManager:
                 self.record_path.unlink()
         except OSError:
             pass
-        if log_path is not None:
-            try:
-                if log_path.stat().st_size == 0:
-                    log_path.unlink()
-            except OSError:
-                pass
-        if config is not None:
-            try:
-                config.unlink()
-            except OSError:
-                pass
+        self._undo_files(job_dir, made_dir, config, log_path)
+
+    @staticmethod
+    def _undo_files(job_dir: Path, made_dir: bool, config: Path | None, log_path: Path | None) -> None:
+        """Remove only what a failed start wrote: its config.yaml and log (None: not this start's), and the folder when
+        this start made it and it is empty again. A folder that already held a run is never touched."""
+        for path in (log_path, config):
+            if path is not None:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
         if made_dir:
             try:
                 job_dir.rmdir()
@@ -807,7 +860,7 @@ class JobManager:
         if not (job_dir / CONFIG_FILE).is_file():
             raise JobError(f"{job_dir} holds no config.yaml: it is not a run folder.")
         return self._launch(job_dir, None, {"resume": True}, check_taken=False, append_log=True, mode="resume",
-                            clear_stop=True)
+                            clear_stop=True, name_check=False)  # the folder is there: a command-line run's name counts
 
     def _amend_record(self, rec: dict, **fields) -> None:
         """Put `fields` into the record, only while it still describes the process `rec` describes (pid, create time and

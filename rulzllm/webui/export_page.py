@@ -7,6 +7,7 @@ needs a lot of RAM, so only one export runs at a time and none beside training o
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
@@ -29,6 +30,8 @@ from .widgets import card, folder_input, page_title
 
 LOG_LINES = 14
 _copy_lock = threading.Lock()
+# What os.link raises on Linux where the file system has no hard links (exFAT, FAT, SMB and VM shares)
+_NO_LINKS = {getattr(errno, name, None) for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK")}
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -41,6 +44,8 @@ def _sci(v: Any) -> str:
     except (TypeError, ValueError):
         return "-"
 
+EFFECT_TOO_SMALL = "Logits check not passed: the adapter changes the model too little to prove the conversion."
+
 
 def check_lines(check: dict | None) -> list[str]:
     """The logits check as plain sentences: the verdict and its three numbers (the gap with the adapter, the base gap G,
@@ -51,6 +56,10 @@ def check_lines(check: dict | None) -> list[str]:
     verdict = {True: "Logits check passed: the GGUF adapter matches the trained adapter.",
                False: "Logits check FAILED: the GGUF adapter does not match the trained adapter."}.get(
         passed, "Logits check: no verdict.")
+    gap, limit = check.get("gap"), check.get("gap_limit")
+    if passed is False and isinstance(gap, (int, float)) and isinstance(limit, (int, float)) and gap <= limit:
+        # only the adapter's effect was too small: nothing was measured that says the GGUF is wrong
+        verdict = EFFECT_TOO_SMALL
     gap_limit = f", at most {_sci(check['gap_limit'])}" if check.get("gap_limit") is not None else ""
     effect_min = f", at least {_sci(check['effect_min'])}" if check.get("effect_min") is not None else ""
     return [verdict,
@@ -85,15 +94,23 @@ def unique_path(path: str | Path) -> Path:
 def _move_no_replace(tmp: Path, dest: Path) -> None:
     """Give `tmp` the name `dest`, failing with FileExistsError when `dest` exists (never replacing it). A hard link
     then an unlink does it atomically on NTFS and POSIX; where links are not supported, Windows' os.rename (which
-    refuses an existing target) does."""
+    refuses an existing target) does, and elsewhere an empty file made exclusively claims the name first."""
     try:
         os.link(tmp, dest)
     except FileExistsError:
         raise
-    except (OSError, NotImplementedError, AttributeError):
-        if sys.platform != "win32":
+    except (OSError, NotImplementedError, AttributeError) as e:
+        if sys.platform == "win32":
+            os.rename(tmp, dest)  # FileExistsError when dest exists
+            return
+        if isinstance(e, OSError) and e.errno not in _NO_LINKS:
             raise
-        os.rename(tmp, dest)  # FileExistsError when dest exists
+        os.close(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY))  # FileExistsError when dest exists
+        try:
+            os.replace(tmp, dest)
+        except BaseException:
+            dest.unlink(missing_ok=True)  # the empty claim
+            raise
         return
     tmp.unlink()
 
@@ -123,7 +140,10 @@ def copy_unique(src: str | Path, dst_dir: str | Path) -> Path:
             shutil.copyfileobj(inp, out, 1024 * 1024)
         # mkstemp makes the temp file owner-only (0600 on Linux): give the copy the source file's permissions
         # (seen in the M2 rental check: copies were -rw------- while the export was -rw-r--r--)
-        shutil.copymode(src, tmp)
+        try:
+            shutil.copymode(src, tmp)
+        except OSError:  # exFAT, FAT and some shares cannot hold a mode: the copy is good without it
+            pass
         for dest in _candidate_names(dst_dir / src.name):
             if dest.exists():
                 continue
@@ -211,13 +231,13 @@ def clear_confirm_text(files: int, size: int) -> str:
 
 
 def run_wants_check(run_dir: str | Path) -> bool:
-    """The run's own config says whether it checks its GGUF (export.logits_check); True without a config."""
+    """The run's own config says whether it checks its GGUF (export.logits_check); True without a readable config."""
     try:
         import yaml
 
         raw = yaml.safe_load((Path(run_dir) / "config.yaml").read_text(encoding="utf-8")) or {}
         return bool((raw.get("export") or {}).get("logits_check", True))
-    except (OSError, ValueError, AttributeError):
+    except Exception:  # noqa: BLE001  (a YAML mistake too: the page must open whatever a hand-edited config holds)
         return True
 
 

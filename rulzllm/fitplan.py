@@ -39,7 +39,8 @@ torch.cuda.max_memory_allocated reports in a training step):
   bf16, rulzllm.model.quantize's rule); routed MoE experts stay bf16 (M1 neither quantizes nor trains them); norms;
   the embeddings and lm_head in bf16 (once when tied); Gemma 4's per-layer input embeddings. With memory.block_swap N,
   N layers' weights live in pinned RAM and two of them are on the card at a time.
-* LoRA: rank x (in + out) per wrapped Linear (all-linear: every decoder Linear but MoE routers), 16 bytes each (the
+* LoRA: rank x (in + out) per wrapped Linear (all-linear: every decoder Linear but MoE routers; lora.targets and
+  lora.exclude as the trainer matches them), 16 bytes each (the
   fp32 factor, its gradient and AdamW's two moments).
 * the largest layer's backward transient at data.max_tokens, or the loss head's, whichever is larger (they never
   overlap; M0's estimate rule). Per token of a layer: A x hidden + B x (the attention projections' output width) +
@@ -80,9 +81,9 @@ card_gb_estimate, peak_gb_estimate, context_tokens, parts: {weights, lora, kv_ca
 helper is the part that would fail (and a failed helper never fails the run).
 
 `suggestion` ({base_format, max_tokens, mode, fits, reason}): the config's base_format at its max_tokens when it fits, in
-the config's gpus.mode; with two cards chosen, the other two-card modes next (two_copies, then split); then int8,
-then 4bit at the same length; else the longest of 32k, 24k, 16k, 12k, 8k, 6k, 4k, 3k, 2k, 1k tokens at which one of
-them fits; else none (block swap or a smaller model). Labelled an estimate: `python -m rulzllm.train cfg.yaml --fit-check` measures it.
+the config's gpus.mode; with two cards chosen, the other two-card modes next (two_copies, then split), then the
+primary card alone (mode one); then int8, then 4bit at the same length; else the longest of 32k, 24k, 16k, 12k, 8k, 6k, 4k, 3k, 2k, 1k tokens at which one of
+them fits; else none (block swap, which split refuses, or a smaller model). Labelled an estimate: `python -m rulzllm.train cfg.yaml --fit-check` measures it.
 """
 from __future__ import annotations
 
@@ -94,7 +95,7 @@ import math
 import struct
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 GiB = 1024 ** 3
@@ -130,6 +131,7 @@ class Linear:
     fan_in: int
     fan_out: int
     lora: bool = True  # wrapped by all-linear (MoE routers are not)
+    path: str = ""  # the module path inside its layer ("self_attn.q_proj"), what lora.targets / exclude match
 
 
 @dataclass
@@ -214,6 +216,8 @@ def layer_linears(a: Arch, kind: str) -> tuple[list[Linear], int]:
         if not k_eq_v:
             out.append(Linear("v_proj", h, kv * hd))
         out.append(Linear("o_proj", a.heads * hd, h))
+    for x in out:
+        x.path = f"{'linear_attn' if kind == 'linear_attention' else 'self_attn'}.{x.name}"
     experts = 0
     n_exp = next((int(tc[k]) for k in MOE_KEYS if tc.get(k)), 0)
     dense_mlp = not n_exp or bool(tc.get("enable_moe_block"))  # Gemma 4's MoE block keeps a dense MLP beside it
@@ -229,6 +233,8 @@ def layer_linears(a: Arch, kind: str) -> tuple[list[Linear], int]:
             si = int(si)
             out += [Linear("shared_expert.gate_proj", h, si), Linear("shared_expert.up_proj", h, si),
                     Linear("shared_expert.down_proj", si, h), Linear("shared_expert_gate", h, 1, lora=False)]
+    for x in out:
+        x.path = x.path or f"mlp.{x.name}"
     return out, experts
 
 
@@ -241,13 +247,30 @@ def linear_bytes(lin: Linear, base_format: str) -> float:
     return 0.5625 * n + 4.0  # nvfp4: 4-bit codes + an fp8 scale per 16 + one fp32 tensor scale
 
 
-def _wrapped(lin: Linear, targets) -> bool:
-    if not lin.lora:
+def _wrapped(lin: Linear, cfg_lora) -> bool:
+    """Whether the run adapts this Linear, by the trainer's rule (model.lora.select_targets): an entry of lora.targets
+    or lora.exclude is the module path or its last whole parts ("q_proj", "self_attn.q_proj"). An entry that names one
+    layer ("model.layers.0.self_attn.q_proj") cannot be told apart here, where a layer is only its kind: as a target
+    it counts in every layer, as an exclude in none, so the estimate is then too high rather than too low."""
+    def hit(key) -> bool:
+        return lin.path == key or lin.path.endswith(f".{key}")
+
+    targets = cfg_lora.targets
+    if not lin.lora or any(hit(k) for k in cfg_lora.exclude or []):
         return False
     if targets == "all-linear" or (isinstance(targets, list) and "all-linear" in targets):
         return True
-    leaf = lin.name.rsplit(".", 1)[-1]
-    return isinstance(targets, list) and any(t == leaf or lin.name.endswith(str(t)) for t in targets)
+    return isinstance(targets, list) and any(hit(t) or str(t).endswith(f".{lin.path}") for t in targets)
+
+
+def _head_modules(cfg_lora) -> list[str]:
+    """Which of lm_head and embed_tokens the run adapts too (only when a target list names them)."""
+    def named(name, keys) -> bool:
+        return any(k == name or str(k).endswith(f".{name}") for k in keys or [])
+
+    if not isinstance(cfg_lora.targets, list):
+        return []
+    return [n for n in ("lm_head", "embed_tokens") if named(n, cfg_lora.targets) and not named(n, cfg_lora.exclude)]
 
 
 # ------------------------------------------------------------------------------------------------ the estimate
@@ -304,16 +327,12 @@ def shared_inputs(a: Arch, tokens: int) -> float:
 
 
 def lora_params(a: Arch, cfg_lora) -> int:
-    rank, targets = int(cfg_lora.rank), cfg_lora.targets
+    rank = int(cfg_lora.rank)
     n = 0
     for kind in a.kinds:
         lins, _ = layer_linears(a, kind)
-        n += sum(rank * (x.fan_in + x.fan_out) for x in lins if _wrapped(x, targets))
-    if isinstance(targets, list):
-        for name in ("lm_head", "embed_tokens"):
-            if name in targets:
-                n += rank * (a.vocab + a.hidden)
-    return n
+        n += sum(rank * (x.fan_in + x.fan_out) for x in lins if _wrapped(x, cfg_lora))
+    return n + len(_head_modules(cfg_lora)) * rank * (a.vocab + a.hidden)
 
 
 def per_format(a: Arch, cfg, base_format: str, tokens: int) -> dict:
@@ -335,8 +354,7 @@ def per_format(a: Arch, cfg, base_format: str, tokens: int) -> dict:
     kinds = sorted(set(a.kinds))
     trans = {k: layer_transient(a, k, tokens, tile) for k in kinds}
     worst = max(trans.values())
-    targets = lcfg.targets
-    head_lora = isinstance(targets, list) and "lm_head" in targets
+    head_lora = "lm_head" in _head_modules(lcfg)
     head = head_transient(a, tokens, loss="chunked" if head_lora else str(mem.loss), ce_chunk=int(mem.ce_chunk))
     offload = bool(mem.activation_offload)
     inputs = a.layers * tokens * a.hidden * 2.0
@@ -419,8 +437,8 @@ def _layer_weight(a: Arch, kind: str, base_format: str) -> float:
 
 
 def _layer_lora_params(a: Arch, kind: str, cfg_lora) -> int:
-    rank, targets = int(cfg_lora.rank), cfg_lora.targets
-    return sum(rank * (x.fan_in + x.fan_out) for x in layer_linears(a, kind)[0] if _wrapped(x, targets))
+    rank = int(cfg_lora.rank)
+    return sum(rank * (x.fan_in + x.fan_out) for x in layer_linears(a, kind)[0] if _wrapped(x, cfg_lora))
 
 
 def split_for(cfg, config: dict, free_gb: list[float | None], *, base_format: str | None = None,
@@ -457,16 +475,13 @@ def _split(a: Arch, cfg, fmt: str, tokens: int, frees: list[float | None], assig
     offload = bool(mem.activation_offload)
     kinds = sorted(set(a.kinds))
     worst = max(layer_transient(a, kd, tokens, tile) for kd in kinds)
-    targets = lcfg.targets
-    head_lora = isinstance(targets, list) and "lm_head" in targets
+    head_lora = "lm_head" in _head_modules(lcfg)
     head = head_transient(a, tokens, loss="chunked" if head_lora else str(mem.loss), ce_chunk=int(mem.ce_chunk))
     emb = a.vocab * a.hidden * 2.0 * (1 if a.tied else 2)
     pli = int(a.text.get("hidden_size_per_layer_input") or 0)
     if pli:
         emb += int(a.text.get("vocab_size_per_layer_input") or a.vocab) * a.layers * pli * 2.0
-    extra_lora = 0
-    if isinstance(targets, list):
-        extra_lora = sum(int(lcfg.rank) * (a.vocab + a.hidden) for nm in ("lm_head", "embed_tokens") if nm in targets)
+    extra_lora = len(_head_modules(lcfg)) * int(lcfg.rank) * (a.vocab + a.hidden)
     layer_bytes = []
     for kd in a.kinds:
         layer_bytes.append(_layer_weight(a, kd, fmt) + _layer_lora_params(a, kd, lcfg) * float(LORA_BYTES)
@@ -516,9 +531,11 @@ def _split(a: Arch, cfg, fmt: str, tokens: int, frees: list[float | None], assig
                          "fixed_gb": _gb(fixed[p]), "layers_gb": _gb(used[p])})
     reason = skip
     if not reason and assignment:
-        reason = assign.check_budgets(layer_bytes, [max_peak_bytes(c) - f for c, f in zip(caps, fixed)], assignment)
+        devices = list(cfg.gpus.devices)
+        rooms = [max_peak_bytes(c) - f for c, f in zip(caps, fixed)]
+        reason = assign.check_budgets(layer_bytes, rooms, assignment, devices)
         if reason:
-            reason = (f"{reason}; the cards give {', '.join(_gb_text(max_peak_bytes(c) - f) for c, f in zip(caps, fixed))} "
+            reason = (f"{reason}; the cards give {', '.join(f'{_gb_text(r)} (GPU {d})' for d, r in zip(devices, rooms))} "
                       f"for layers after their fixed parts")
     ok = bool(assignment) and not reason and all(c["fits"] for c in per_card)
     return {"assignment": assignment, "ranges": ranges, "per_card": per_card, "fits": ok, "reason": reason}
@@ -648,20 +665,21 @@ def _mode_fits(a: Arch, cfg, fmt: str, tokens: int, mode: str, frees: list[float
 
 
 def _modes_allowed(cfg) -> list[str]:
-    """The config's mode first, then (with two cards chosen) the other two-card modes: two_copies before split."""
+    """The config's mode first, then (with two cards chosen) the other two-card modes: two_copies before split. Last,
+    for a model on both cards, the primary card alone (train_helper's training card is judged as one card already)."""
     first = cfg.gpus.mode
     if len(cfg.gpus.devices) < 2:
         return [first]
     other = [m for m in ("two_copies", "split") if m != first]
     if int(cfg.memory.block_swap or 0) > 0:  # config refuses split with block_swap (M5): never suggest it
         other = [m for m in other if m != "split"]
-    return [first] + other
+    return [first] + other + (["one"] if first in ("two_copies", "split") else [])
 
 
 def suggest(a: Arch, cfg, *, frees: list[float | None], limit_gb: float | None = None) -> dict:
     """The first (length, base format, mode) that fits: the config's length, then shorter ones; at each, the config's
     base_format then int8 then 4bit; for each of those, the config's mode first and then (with two cards) two_copies,
-    then split."""
+    then split, then the primary card alone."""
     order = [cfg.model.base_format] + [f for f in ("int8", "4bit") if f != cfg.model.base_format]
     modes = _modes_allowed(cfg)
     for tokens in _ladder(cfg.data.max_tokens):
@@ -677,11 +695,29 @@ def suggest(a: Arch, cfg, *, frees: list[float | None], limit_gb: float | None =
                 else:
                     why = f"nothing fits at {cfg.data.max_tokens} tokens; {fmt} fits at {tokens}"
                 if mode != modes[0]:
-                    why += f" with gpus.mode {mode} (not {modes[0]})"
+                    alone = f" on GPU {cfg.gpus.devices[0]} alone" if mode == "one" else ""
+                    why += f" with gpus.mode {mode}{alone} (not {modes[0]})"
                 return {"base_format": fmt, "max_tokens": tokens, "mode": mode, "fits": True, "reason": why}
+    # config refuses split with block_swap: the way out is a smaller model, or block swap on one card
+    way_out = ("use a smaller model, or gpus.mode one with memory.block_swap" if cfg.gpus.mode == "split"
+               else "try memory.block_swap or a smaller model")
     return {"base_format": None, "max_tokens": None, "mode": None, "fits": False,
-            "reason": f"no base format fits even at {_ladder(cfg.data.max_tokens)[-1]} tokens: try memory.block_swap "
-                      f"or a smaller model"}
+            "reason": f"no base format fits even at {_ladder(cfg.data.max_tokens)[-1]} tokens: {way_out}"}
+
+
+def _suggest_without_plan(a: Arch, cfg, *, frees: list[float | None], limit_gb: float | None, bad: str) -> dict:
+    """suggest() for a manual gpus.split_plan that does not fit, or that is malformed (`bad` says how): the layers cut
+    automatically, and the reason says what is wrong with the plan and when it has to go."""
+    auto = replace(cfg, gpus=replace(cfg.gpus, split_plan=""))
+    sug = suggest(a, auto, frees=frees, limit_gb=limit_gb)
+    fmt, tokens, mode, why = sug["base_format"], sug["max_tokens"], sug["mode"], sug["reason"]
+    if sug["fits"]:
+        if (fmt, tokens, mode) == (cfg.model.base_format, int(cfg.data.max_tokens), "split"):
+            why = ("correct gpus.split_plan, or clear it: the automatic cut fits" if bad else
+                   "the layers of gpus.split_plan do not fit; clear it: the automatic cut fits")
+        elif mode != "split" or not _mode_fits(a, cfg, fmt, tokens, "split", frees):  # (else the plan fits there)
+            why += "; clear gpus.split_plan"
+    return {**sug, "reason": f"{bad}; {why}" if bad else why}
 
 
 def _select_cards(cfg, cards: list[dict]) -> tuple[list[dict | None], list[str]]:
@@ -797,14 +833,30 @@ def estimate(cfg, *, cards: list[dict] | None = None, model: tuple[dict, int | N
     pli = int(a.text.get("hidden_size_per_layer_input") or 0)
     if pli:
         text_params += int(a.text.get("vocab_size_per_layer_input") or a.vocab) * a.layers * pli
-    suggestion = suggest(a, cfg, frees=frees, limit_gb=limit)
     fits_now = out_formats[base]["fits_mode"]
+    own_plan = mode == "split" and bool(str(cfg.gpus.split_plan or "").strip())
+    bad_plan = ""  # what is wrong with a malformed plan (no assignment, though the model can be split)
+    if own_plan and not assignment and int(a.text.get("num_kv_shared_layers") or 0) == 0:
+        bad_plan = splits[base]["reason"]
+    if own_plan and not fits_now:
+        suggestion = _suggest_without_plan(a, cfg, frees=frees, limit_gb=limit, bad=bad_plan)
+    else:
+        suggestion = suggest(a, cfg, frees=frees, limit_gb=limit)
     if fits_now:
         advice = None
+    elif bad_plan:
+        advice = f"The split plan cannot be used: {suggestion['reason']}."
+    elif suggestion["fits"] and (suggestion["base_format"], suggestion["max_tokens"], suggestion["mode"]) == (
+            base, tokens, mode):  # only a split plan of the user's own is in the way
+        advice = f"As configured it is not expected to fit; {suggestion['reason']}."
     elif suggestion["fits"]:
         change = f"model.base_format {suggestion['base_format']} with data.max_tokens {suggestion['max_tokens']}"
         if suggestion["mode"] != mode:
             change += f" and gpus.mode {suggestion['mode']}"
+        if suggestion["mode"] == "one":  # (config refuses mode one with two cards)
+            change += f" with gpus.devices [{int(cfg.gpus.devices[0])}]"
+        if own_plan and "clear gpus.split_plan" in suggestion["reason"]:
+            change += " and gpus.split_plan empty"
         advice = f"As configured it is not expected to fit; {change} should."
     else:
         advice = f"As configured it is not expected to fit; {suggestion['reason']}."

@@ -68,6 +68,10 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
     """The dialog. `files`: files are listed and a click on one chooses it; `folder_ok`: "Use this folder" is offered."""
     global _last_dir
     start_path = Path(start).expanduser() if start and str(start).strip() else None
+    if start_path is not None and not start_path.is_absolute():
+        # a relative path that exists is made absolute (Up needs its parents); anything else is a repo id like gpt2
+        there = await run.io_bound(start_path.exists)
+        start_path = Path(os.path.abspath(start_path)) if there else None
     if start_path is not None and not await run.io_bound(start_path.is_dir):
         start_path = start_path.parent if await run.io_bound(start_path.parent.is_dir) else None
     if start_path is None:
@@ -111,11 +115,12 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
     async def go(path: Path) -> None:
         global _last_dir
         try:
-            info = await run.io_bound(list_folder, path.expanduser(), exts if files else ())
+            path = Path(os.path.abspath(path.expanduser()))  # a typed relative path: "." has no parent to go up to
+            info = await run.io_bound(list_folder, path, exts if files else ())
         except Exception as e:  # noqa: BLE001
             notify_error(e)
             return
-        cwd["path"] = path.expanduser()
+        cwd["path"] = path
         _last_dir = cwd["path"]
         path_input.value = str(cwd["path"])
         if files:

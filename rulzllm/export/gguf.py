@@ -93,13 +93,17 @@ def suite_settings_path(appdata: str | os.PathLike | None = None) -> Path:
 
 
 def suite_engine_path(appdata: str | os.PathLike | None = None) -> Path | None:
-    """`enginePath` from LLM Suite's settings file, or None when the file or key is missing or unreadable."""
+    """The folder of `enginePath` from LLM Suite's settings file, or None when the file or key is missing or unreadable.
+    LLM Suite takes the folder with llama-server.exe or the exe itself there."""
     p = suite_settings_path(appdata)
     try:
         value = json.loads(p.read_text(encoding="utf-8-sig")).get("enginePath")
     except (OSError, ValueError, AttributeError):
         return None
-    return Path(value) if isinstance(value, str) and value.strip() else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    engine = Path(value)
+    return engine.parent if engine.suffix.lower() == ".exe" or engine.is_file() else engine
 
 
 _DEFAULT = object()
