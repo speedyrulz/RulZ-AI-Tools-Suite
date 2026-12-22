@@ -64,7 +64,7 @@ where the launcher finds it.
 <details>
 <summary>More details</summary>
 
-Only if the *Auto tag* run failed, push the tag on the merge commit by hand:
+Each merge gets its own *Auto tag* run, so merges seconds apart are all tagged. Only if that run failed, push the tag on the merge commit by hand:
 
 ```
 git tag image-organizer-v1.3.0 <merge commit>
