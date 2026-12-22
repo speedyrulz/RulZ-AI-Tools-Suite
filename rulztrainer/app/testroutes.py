@@ -154,7 +154,7 @@ def _read(path: Path, max_bytes: int = JSON_MAX):
 
 def step_of(label) -> int | None:
     """A LoRA file's step from its short label (a step save "000500" or "500"); None for final, best and others."""
-    return int(label) if isinstance(label, str) and label.isdigit() else None
+    return int(label) if isinstance(label, str) and label.isdecimal() else None  # ("²".isdigit() is True)
 
 
 def default_file(files: list[dict], want: int | None, final_step: int | None) -> str | None:
@@ -914,7 +914,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
             if ":" not in part:
                 continue
             rid, _, step = part.rpartition(":")
-            if step.isdigit():
+            if step.isdecimal():
                 out[rid] = int(step)
         return out
 
