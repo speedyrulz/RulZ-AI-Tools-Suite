@@ -11,6 +11,7 @@ import { forgetChoices } from './kept'
 import type { StatusAnswer } from './runTypes'
 import { SettingsPage, forgetSettingsKeep } from './SettingsPage'
 import { forgetGpuRoutes } from './useGpus'
+import { useSends } from './useSends'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -212,5 +213,30 @@ describe('Keep newest in Files', () => {
     on('POST /api/v1/runs/history:a/trim', (c) => [200, { count: 4, summary: `Keeps ${String(c.body.keep)}.`, files: ['a_1.safetensors'], refused: null, keep: 1 }])
     await click(button('Show the plan'))
     expect(text()).toContain('Keeps 1.')
+  })
+})
+
+describe('following a send to vast.ai', () => {
+  const going = (text: string) => ({ available: true, local: true, runs_here: true, sends: [{ id: 's1', state: 'going', step: text, steps: [] }] })
+  function Sends() {
+    const s = useSends(true, true)
+    return createElement('p', null, `${s.data?.sends[0]?.step ?? 'none'} ${s.error ?? ''}`)
+  }
+  it('goes on after a read that failed while a send is going', async () => {
+    let n = 0
+    on('GET /api/v1/sends', () => (++n === 2 ? new TypeError('Failed to fetch') : [200, going(n === 1 ? 'boot' : 'files')]))
+    await mount(createElement(Sends))
+    expect(text()).toContain('boot')
+    await advance(2100)
+    expect(n).toBe(2)
+    await advance(20000)
+    expect(text()).toContain('files')
+  })
+  it('does not ask again and again when nothing was going', async () => {
+    let n = 0
+    on('GET /api/v1/sends', () => { n++; return new TypeError('Failed to fetch') })
+    await mount(createElement(Sends))
+    await advance(20000)
+    expect(n).toBe(1)
   })
 })
