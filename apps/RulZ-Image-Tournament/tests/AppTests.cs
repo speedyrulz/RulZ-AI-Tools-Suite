@@ -310,7 +310,17 @@ static class AppTests
     // The scaling WinForms does once at startup on a 150% screen: it scales every control by 1.5.
     static void StartupScaling()
     {
-        var form = Open(f => { f.AutoScaleDimensions = new SizeF(64f, 64f); f.PerformAutoScale(); }, new string[0]);
+        string scaled = "";
+        Func<MainForm, string> sizes = f => ((Control)Get(f.CurrentLayout, "_rail")).Width + "," + ((Control)Get(f.CurrentLayout, "_pickBar")).Height + "," + f.Size;
+        var form = Open(f =>
+        {
+            scaled = sizes(f);
+            f.AutoScaleDimensions = new SizeF(64f, 64f);
+            scaled += " current " + f.CurrentAutoScaleDimensions;
+            f.PerformAutoScale();
+            scaled += " -> " + sizes(f);
+        }, new string[0]);
+        Console.WriteLine("scaling: " + scaled + " shown " + sizes(form));
         var layout = form.CurrentLayout;
         int rail = ((Control)Get(layout, "_rail")).Width, bar = ((Control)Get(layout, "_pickBar")).Height;
         Check(rail == NM.Px(72) && bar == NM.Px(90), "the rail and pick bar aren't scaled twice: " + rail + ", " + bar + " (want " + NM.Px(72) + ", " + NM.Px(90) + ")");

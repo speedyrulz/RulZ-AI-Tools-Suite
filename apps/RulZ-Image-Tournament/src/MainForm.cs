@@ -106,7 +106,12 @@ namespace RulZ.ImageTournament
         PendingPick _pick; // the pick being carried out, while its losing file is handled
         UndoEntry _undoing; // the undo whose image is being moved back by _undoMove
         Task _undoMove;
-        string _shownLeft, _shownRight;
+        // Images that lost while a scan for new images is running (true: the file is no longer there). The scan may have
+        // listed them before they lost, so AddFound leaves them out.
+        readonly Dictionary<string, bool> _lostInScan = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        bool _abandoning; // the "Abandon the current tournament?" question is open: adds wait for the answer
+        bool _wasMaximized; // the window's state before it was minimized
+        string _shownLeft, _shownRight, _shownChampion;
         string[] _onScreen = new string[0]; // the images the view is drawing right now
 
         Bitmap _logo;
@@ -344,6 +349,13 @@ namespace RulZ.ImageTournament
             }
             if (BackgroundMode.IsOn()) WindowState = FormWindowState.Minimized; // on the taskbar, nothing in front of the user's work
             else if (_settings.GetBool("maximized", false)) WindowState = FormWindowState.Maximized;
+            _layout.FormScaled();
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            if (WindowState != FormWindowState.Minimized) _wasMaximized = WindowState == FormWindowState.Maximized;
+            base.OnSizeChanged(e);
         }
 
         // RULZ_BACKGROUND: the window is shown without taking focus.
@@ -440,7 +452,8 @@ namespace RulZ.ImageTournament
             _settings.Set("h", b.Height);
             // RULZ_BACKGROUND opens the window minimized: that isn't the user's choice, so keep the saved one.
             if (!(BackgroundMode.IsOn() && WindowState == FormWindowState.Minimized))
-                _settings.Set("maximized", WindowState == FormWindowState.Maximized);
+                _settings.Set("maximized", WindowState == FormWindowState.Maximized
+                    || (WindowState == FormWindowState.Minimized && _wasMaximized)); // closed from the taskbar while minimized
             StoreOptions();
             bool settingsSaved = _settings.Save();
             _closing = true;
@@ -498,8 +511,17 @@ namespace RulZ.ImageTournament
             try { if (!move.Wait(5000)) return; }
             catch (AggregateException) { return; } // the move back failed: the pick stands
             if (_history.Count == 0 || _history[_history.Count - 1] != last) return;
+            UndoPick(last);
+        }
+
+        // Takes the last pick back in the bracket, once its image is back in its place. If the user had added the image
+        // again from the Losers folder meanwhile, that entry goes: its file just moved away, and the image is back in its match.
+        void UndoPick(UndoEntry last)
+        {
             _history.RemoveAt(_history.Count - 1);
-            _t.Restore(last.Before);
+            _t.Restore(last.Before); // images added since the pick stay in
+            if (last.MovedTo != null) _t.Remove(last.MovedTo);
+            _lostInScan.Remove(last.Loser);
         }
 
         void StoreOptions()
@@ -870,20 +892,24 @@ namespace RulZ.ImageTournament
             if (paths != null) BeginInvoke(new Action(() => { Activate(); AddPaths(paths); }));
         }
 
+        // A question about which tournament goes on is open: images handed in wait for the answer.
+        bool AddsWait { get { return _resuming || _abandoning; } }
+
         // Looks for images off the UI thread (large folders take a while), then adds them.
         // Paths dropped while a search is running, or while a saved tournament is being resumed, are queued
         // and handled after it.
         async void AddPaths(IEnumerable<string> paths)
         {
             _pendingPaths.AddRange(paths);
-            if (_collecting || _resuming) return;
+            if (_collecting || AddsWait) return;
             _collecting = true;
             UpdateSendButton();
             UseWaitCursor = true;
             try
             {
-                while (_pendingPaths.Count > 0 && !_closing && !_resuming)
+                while (_pendingPaths.Count > 0 && !_closing && !AddsWait)
                 {
+                    _lostInScan.Clear();
                     string[] batch = _pendingPaths.ToArray();
                     _pendingPaths.Clear();
                     // Whether this batch has the launches queued before the window was shown (see LaunchesHandled).
@@ -907,8 +933,9 @@ namespace RulZ.ImageTournament
                         continue;
                     }
                     if (_closing || IsDisposed) return;
-                    // A saved tournament started resuming while this scan ran: these join it once it's settled.
-                    if (_resuming)
+                    // A saved tournament started resuming, or the user is asked whether to abandon this one, while this
+                    // scan ran: these are added once it's settled.
+                    if (AddsWait)
                     {
                         _pendingPaths.AddRange(found);
                         _launchesPending |= launches;
@@ -930,7 +957,7 @@ namespace RulZ.ImageTournament
 
         void AddFound(List<string> found)
         {
-            var fresh = found.Where(p => !_t.Contains(p)).ToList();
+            var fresh = found.Where(p => !_t.Contains(p) && !_lostInScan.ContainsKey(p)).ToList();
             if (fresh.Count == 0)
             {
                 string text = found.Count == 0 ? "No images were found there." : "Those images are already in the tournament.";
@@ -939,7 +966,8 @@ namespace RulZ.ImageTournament
                     Title = found.Count == 0 ? "No images were found there" : "Those images are already in the tournament",
                     Text = text,
                     Body = found.Count == 0
-                        ? "To look in the folders inside a folder too, turn on Include subfolders in Settings."
+                        ? (_subfolders ? "Hidden folders and the Losers folder are not looked in."
+                            : "To look in the folders inside a folder too, turn on Include subfolders in Settings.")
                         : "Nothing was added.",
                 });
                 return;
@@ -985,7 +1013,7 @@ namespace RulZ.ImageTournament
         {
             var result = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var folders = new HashSet<string>(); // folders already scanned, by on-disk identity
+            var folders = new Dictionary<string, string>(); // folders already scanned: on-disk identity, path
             foreach (var raw in paths)
             {
                 string path;
@@ -994,18 +1022,57 @@ namespace RulZ.ImageTournament
                 catch (NotSupportedException) { continue; }
                 catch (IOException) { continue; }   // e.g. a path that is too long
                 catch (System.Security.SecurityException) { continue; }
-                if (Directory.Exists(path)) CollectFolder(path, subfolders, losersSetting, result, seen, folders, 0);
+                if (Directory.Exists(path))
+                {
+                    var found = new List<string>();
+                    var losers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    CollectFolder(path, subfolders, losersSetting, found, seen, folders, losers, 0);
+                    DropLosers(path, losers, found, seen, folders);
+                    result.AddRange(found);
+                }
                 else if (File.Exists(path) && LoadedImage.IsImageFile(path) && seen.Add(path)) result.Add(path);
             }
             result.Sort(NativeMethods.StrCmpLogicalW); // natural order: 2.jpg before 10.jpg
             return result;
         }
 
+        // A relative Losers folder needn't be a direct subfolder ("..\Rejects", "Losers\Round1"), and it can be scanned
+        // before the folder whose losers go there, so what was found in one is taken out again after the scan. The folder
+        // the user added is never left out itself, whatever the setting says. Folders left out count as not scanned, so
+        // they can still be added by name along with their parent.
+        static void DropLosers(string root, HashSet<string> losers, List<string> found, HashSet<string> seen, Dictionary<string, string> folders)
+        {
+            if (losers.Count == 0) return;
+            string top = WithoutTrailingSlash(root);
+            var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            Func<string, bool> dropped = dir =>
+            {
+                bool drop;
+                if (known.TryGetValue(dir, out drop)) return drop;
+                for (string d = dir; d != null && d.Length > top.Length && !drop; d = Path.GetDirectoryName(d)) drop = losers.Contains(d);
+                return known[dir] = drop;
+            };
+            foreach (var p in found) if (dropped(Path.GetDirectoryName(p))) seen.Remove(p);
+            found.RemoveAll(p => dropped(Path.GetDirectoryName(p)));
+            foreach (var id in folders.Where(f => IsInside(f.Value, top) && dropped(f.Value)).Select(f => f.Key).ToList()) folders.Remove(id);
+        }
+
+        static string WithoutTrailingSlash(string folder)
+        {
+            return folder.Length > Path.GetPathRoot(folder).Length ? folder.TrimEnd('\\', '/') : folder;
+        }
+
+        // True for a folder below outer (not outer itself).
+        static bool IsInside(string folder, string outer)
+        {
+            return folder.Length > outer.Length && folder.StartsWith(outer.EndsWith("\\") ? outer : outer + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
         // Deeper than this is a loop that slipped through, not real folders: stop there rather than overflow the stack.
         const int MaxFolderDepth = 64;
 
         static void CollectFolder(string folder, bool subfolders, string losersSetting, List<string> result, HashSet<string> seen,
-            HashSet<string> folders, int depth)
+            Dictionary<string, string> folders, HashSet<string> losersFolders, int depth)
         {
             try
             {
@@ -1013,7 +1080,11 @@ namespace RulZ.ImageTournament
                 // which loops): every folder is scanned once, recognised by its volume and file ID. Where the
                 // file system has no usable IDs, links aren't followed at all, since a loop couldn't be seen.
                 string id = NativeMethods.FileKey(folder);
-                if (id != null && !folders.Add(id)) return;
+                if (id != null)
+                {
+                    if (folders.ContainsKey(id)) return;
+                    folders.Add(id, folder);
+                }
                 bool followLinks = id != null;
                 // FileInfo attributes come with the directory listing, so no extra call per file.
                 // "._name.jpg" files are macOS resource forks, not images.
@@ -1028,6 +1099,10 @@ namespace RulZ.ImageTournament
                 catch (ArgumentException) { }   // an invalid Losers setting shouldn't hide the subfolders
                 catch (NotSupportedException) { }
                 catch (IOException) { }
+                // Not when it is this folder or one around it ("." or ".."): losers then lie among the other images.
+                if (losers != null && !string.Equals(losers, WithoutTrailingSlash(folder), StringComparison.OrdinalIgnoreCase)
+                    && !IsInside(WithoutTrailingSlash(folder), losers))
+                    losersFolders.Add(losers);
                 // Hidden folders are skipped like hidden files. Among them are $RECYCLE.BIN, whose recycled
                 // images (losers this app recycled included) would otherwise come back when a whole drive is
                 // added, System Volume Information, and the profile's legacy junctions such as "My Pictures"
@@ -1036,7 +1111,7 @@ namespace RulZ.ImageTournament
                     if ((sub.Attributes & FileAttributes.Hidden) == 0
                         && (followLinks || (sub.Attributes & FileAttributes.ReparsePoint) == 0)
                         && !string.Equals(sub.FullName, losers, StringComparison.OrdinalIgnoreCase))
-                        CollectFolder(sub.FullName, subfolders, losersSetting, result, seen, folders, depth + 1);
+                        CollectFolder(sub.FullName, subfolders, losersSetting, result, seen, folders, losersFolders, depth + 1);
             }
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }
@@ -1137,7 +1212,7 @@ namespace RulZ.ImageTournament
 
             if (_t.IsEmpty)
             {
-                _shownLeft = _shownRight = null;
+                _shownLeft = _shownRight = _shownChampion = null;
                 _view.ShowMessage(_layout.WelcomeText);
                 _onScreen = new string[0];
                 TrimCache(_onScreen);
@@ -1157,7 +1232,9 @@ namespace RulZ.ImageTournament
                 LoadedImage image = await task;
                 if (token != _showToken) return;
                 _shownLeft = _shownRight = null;
-                _view.ShowSingle(image, _layout.ChampionBanner);
+                // The same champion again (the UI or its page size was changed) keeps the zoom, like a pair does.
+                _view.ShowSingle(image, _layout.ChampionBanner, !string.Equals(champion, _shownChampion, StringComparison.OrdinalIgnoreCase));
+                _shownChampion = champion;
                 _onScreen = new[] { champion };
                 _pairShownAt = Environment.TickCount; // the champion's buttons are guarded like the Keep buttons
                 TrimCache(_onScreen);
@@ -1187,6 +1264,7 @@ namespace RulZ.ImageTournament
             if (!samePair) _pairShownAt = Environment.TickCount;
             _shownLeft = left;
             _shownRight = right;
+            _shownChampion = null;
             _onScreen = new[] { left, right };
             TrimCache(keep); // only after the view stops showing the previous pair
             // Preloads start only now, once the previous pair's images are freed, and only within the budget.
@@ -1419,6 +1497,8 @@ namespace RulZ.ImageTournament
             });
             if (_history.Count > MaxUndo) _history.RemoveAt(0);
             _t.Choose(pick.KeepLeft);
+            if (_collecting)
+                _lostInScan[pick.Loser] = files.Missing || files.MovedTo != null || files.Action == LoserAction.Delete || files.Action == LoserAction.RecycleBin;
             return true;
         }
 
@@ -1463,10 +1543,20 @@ namespace RulZ.ImageTournament
                     + "\n\nTo handle images there, choose \"Move to Losers folder\" or \"Delete permanently\".");
         }
 
+        // The Losers folder setting without quotes and with its environment variables filled in. "D:" and "D:Rejects" mean
+        // D:\ and D:\Rejects: Windows would take them from the app's own current folder on that drive.
+        internal static string ExpandLosersSetting(string losersSetting)
+        {
+            string s = Environment.ExpandEnvironmentVariables(losersSetting.Trim().Trim('"'));
+            bool driveOnly = s.Length >= 2 && s[1] == ':' && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))
+                && (s.Length == 2 || (s[2] != '\\' && s[2] != '/'));
+            return driveOnly ? s.Substring(0, 2) + "\\" + s.Substring(2) : s;
+        }
+
         internal static string LosersFolderFor(string imagePath, string losersSetting)
         {
             string imageFolder = Path.GetDirectoryName(imagePath);
-            string configured = Environment.ExpandEnvironmentVariables(losersSetting.Trim().Trim('"'));
+            string configured = ExpandLosersSetting(losersSetting);
             if (configured.Length == 0) configured = "Losers";
             // "\Rejects" means the root of the image's own drive, not of the drive the app happened to start on.
             else if ((configured[0] == '\\' || configured[0] == '/') && !configured.StartsWith(@"\\") && !configured.StartsWith("//"))
@@ -1546,16 +1636,14 @@ namespace RulZ.ImageTournament
                     // entry is no longer the last one and nothing happens twice.
                     if (_history.Count > 0 && _history[_history.Count - 1] == last)
                     {
-                        _history.RemoveAt(_history.Count - 1);
-                        _t.Restore(last.Before);
+                        UndoPick(last);
                         string error;
                         SaveState(out error);
                     }
                     return;
                 }
             }
-            _history.RemoveAt(_history.Count - 1);
-            _t.Restore(last.Before); // images added since the pick stay in
+            UndoPick(last);
             SaveStateSoon();
             ShowCurrent();
             _view.Focus();
@@ -1564,18 +1652,14 @@ namespace RulZ.ImageTournament
         internal void NewTournament(bool confirm)
         {
             // Not in the middle of a pick, nor while a saved tournament is being resumed (it would come back).
-            if (_busy || _resuming || Stopping) return;
-            if (confirm && _t.HasMatch && Ask(new Notice
-                {
-                    Title = "Abandon the current tournament?",
-                    Text = "Abandon the current tournament?\n\nImages that already lost stay where they were moved.",
-                    Body = "Images that already lost stay where they were moved.",
-                    Buttons = MessageBoxButtons.YesNo,
-                    Icon = MessageBoxIcon.Question,
-                    YesText = "Abandon it",
-                    NoText = "Keep playing",
-                }) != DialogResult.Yes)
+            if (_busy || AddsWait || Stopping) return;
+            if (confirm && _t.HasMatch && !ConfirmAbandon())
+            {
+                if (!Stopping) AddPendingPaths();
                 return;
+            }
+            // Images that lost but are still where they were can join the new tournament.
+            foreach (var p in _lostInScan.Where(l => !l.Value).Select(l => l.Key).ToList()) _lostInScan.Remove(p);
             _t = new Tournament();
             _history.Clear();
             _stateDue = false;
@@ -1595,6 +1679,28 @@ namespace RulZ.ImageTournament
             }
             ShowCurrent();
             _view.Focus();
+            AddPendingPaths(); // images handed in while the question was open start the new tournament
+        }
+
+        // The question pumps messages: another launch can hand in images meanwhile. They used to join the tournament
+        // that was then thrown away; now they wait for the answer.
+        bool ConfirmAbandon()
+        {
+            _abandoning = true;
+            try
+            {
+                return Ask(new Notice
+                {
+                    Title = "Abandon the current tournament?",
+                    Text = "Abandon the current tournament?\n\nImages that already lost stay where they were moved.",
+                    Body = "Images that already lost stay where they were moved.",
+                    Buttons = MessageBoxButtons.YesNo,
+                    Icon = MessageBoxIcon.Question,
+                    YesText = "Abandon it",
+                    NoText = "Keep playing",
+                }) == DialogResult.Yes;
+            }
+            finally { _abandoning = false; }
         }
 
         static void ShowInExplorer(string path)
@@ -1642,13 +1748,20 @@ namespace RulZ.ImageTournament
 
         internal void BrowseLosersFolder()
         {
-            string current = _losersFolder.Trim();
-            string folder = FolderPicker.Show(this, "Choose the Losers folder",
-                Path.IsPathRooted(current) ? current : _settings.Get("lastFolder", ""));
+            string folder = FolderPicker.Show(this, "Choose the Losers folder", BrowseStart(_losersFolder, _settings.Get("lastFolder", "")));
             if (folder == null) return;
             _losersFolder = folder;
             _layout.ShowOptions();
             SaveOptions(); // the box never had focus, so its Leave (which saves) won't come
+        }
+
+        // Where Browse opens: the Losers folder when it is a full path, else the folder images were last added from (also
+        // when the box holds something that can't be a path).
+        static string BrowseStart(string losersSetting, string lastFolder)
+        {
+            string current = ExpandLosersSetting(losersSetting);
+            try { return Path.IsPathRooted(current) ? current : lastFolder; }
+            catch (ArgumentException) { return lastFolder; }
         }
 
         // ---------- Keyboard ----------

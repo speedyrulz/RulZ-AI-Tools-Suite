@@ -2,7 +2,7 @@
 # No SDK or Visual Studio needed. Pass -Test to also build and run the bracket logic tests.
 param([switch]$Test)
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot
+Set-Location -LiteralPath $PSScriptRoot # a folder name may have [ ] in it
 
 $fx = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $csc = "$fx\csc.exe"

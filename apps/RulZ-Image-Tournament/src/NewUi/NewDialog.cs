@@ -66,6 +66,11 @@ namespace RulZ.ImageTournament
             AcceptButton = yesNo && n.Default == MessageBoxDefaultButton.Button2 ? (IButtonControl)_no : _yes;
             _close.DialogResult = yesNo ? DialogResult.No : DialogResult.OK;
 
+            // The title covers most of the top area the dialog is dragged by.
+            _title.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) _dragFrom = e.Location; };
+            _title.MouseMove += (s, e) => DragTo(e);
+            _title.MouseUp += delegate { _dragFrom = Point.Empty; };
+
             Controls.Add(_title);
             Controls.Add(_body);
             Controls.Add(_close);
@@ -167,6 +172,11 @@ namespace RulZ.ImageTournament
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            DragTo(e);
+        }
+
+        void DragTo(MouseEventArgs e)
+        {
             if (e.Button == MouseButtons.Left && _dragFrom != Point.Empty)
                 Location = new Point(Location.X + e.X - _dragFrom.X, Location.Y + e.Y - _dragFrom.Y);
         }

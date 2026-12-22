@@ -46,6 +46,10 @@ namespace RulZ.ImageTournament
         // a later rebuild (the form scales them itself only once, at startup).
         public virtual bool NeedsDpiScaling { get { return false; } }
 
+        // The form has just applied its one-time DPI scaling, to every control in it. A layout that already sizes its
+        // controls in device pixels sets those sizes again.
+        public virtual void FormScaled() { }
+
         // Colors the layout's controls from Theme.Current.
         public abstract void ApplyTheme();
 
