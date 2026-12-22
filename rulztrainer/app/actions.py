@@ -181,21 +181,16 @@ def remove(res: Resolver, ids) -> dict:
 # ---------------------------------------------------------------- files
 
 
-def _files_run(run: Run, what: str, downloaded_holds: bool = False) -> Path:
-    """downloaded_holds: a run downloaded from vast.ai holds its own folder though its status.json carries the
-    instance's run id (clarity.record_holds)."""
+def _files_run(run: Run, what: str) -> Path:
+    """The run's job folder while it holds this run's files. A run downloaded from vast.ai holds its own folder though
+    its status.json carries the instance's run id (clarity.record_holds)."""
+    from rulztrainer import clarity as C
+
     folder = run.disk_folder()
     if folder is None or not Path(folder).is_dir():
         raise state_error(f"{what}: this run's job folder is gone or holds a later run.")
-    st = run.status()
-    rid = (st or {}).get("run_id")
-    if run.record is not None and rid and rid != run.record.get("id"):
-        if not downloaded_holds:
-            raise state_error(f"{what}: this run's job folder holds a later run.")
-        from rulztrainer import clarity as C
-
-        if not C.record_holds(run.record, st):
-            raise state_error(f"{what}: this run's job folder holds a later run.")
+    if run.record is not None and not C.record_holds(run.record, run.status()):
+        raise state_error(f"{what}: this run's job folder holds a later run.")
     return Path(folder)
 
 
@@ -255,7 +250,7 @@ def clarity(run: Run, hooks: Hooks) -> dict:
 
     if run.live():
         raise state_error("Measure clarity: this run is running now.")
-    folder = _files_run(run, "Measure clarity", downloaded_holds=True)
+    folder = _files_run(run, "Measure clarity")
     try:
         done = C.measure_run(folder)
     except OSError as e:
