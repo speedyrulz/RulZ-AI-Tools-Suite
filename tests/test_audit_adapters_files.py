@@ -73,3 +73,17 @@ def test_a_lora_file_without_alpha_loads_at_scale_1(tmp_path, keys):
     for n, m in inj.items():
         assert m.alpha == 2 and m.scale == 0.5
         assert torch.allclose(m.delta_weight(), want[n], atol=1e-5)
+
+
+def test_a_lokr_file_with_a_decomposed_factor_is_refused_by_name(tmp_path):
+    inj = L.inject_lora(Net(), 4, 4, [], names=NAMES, kind="lokr", factor=4)
+    path = tmp_path / "k.safetensors"
+    L.save_lora(inj, path, dtype=torch.float32)
+    state = load_file(str(path))
+    for n in NAMES:
+        w2 = state.pop(f"diffusion_model.{n}.lokr_w2")
+        state[f"diffusion_model.{n}.lokr_w2_a"] = torch.randn(w2.shape[0], 2)
+        state[f"diffusion_model.{n}.lokr_w2_b"] = torch.randn(2, w2.shape[1])
+    save_file(state, str(path))
+    with pytest.raises(ValueError, match="low-rank"):
+        L.load_lora_weights(inj, path)

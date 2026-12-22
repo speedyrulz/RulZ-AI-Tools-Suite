@@ -2106,7 +2106,11 @@ def _load_modules(injected: dict[str, LoRALinear], state: dict, path, role: str 
             key = next((p + name for p in (COMFY_PREFIX, PEFT_PREFIX, "") if f"{p}{name}.lokr_w1" in state), None)
             if key is None:
                 continue
-            w1, w2 = state[f"{key}.lokr_w1"], state[f"{key}.lokr_w2"]
+            w1, w2 = state[f"{key}.lokr_w1"], state.get(f"{key}.lokr_w2")
+            if w2 is None:
+                raise ValueError(f"{Path(str(path)).name}: {name} has no full lokr_w2 (LyCORIS stores it as a low-rank "
+                                 "pair, lokr_w2_a / lokr_w2_b, unless full_matrix is set); this trainer continues only "
+                                 "LoKr files with full factors")
             if w1.shape != m.lokr_w1.shape or w2.shape != m.lokr_w2.shape:
                 raise ValueError(f"LoKr shape mismatch for {name}: file has w1 {tuple(w1.shape)} w2 {tuple(w2.shape)}, "
                                  f"factor {m.factor} gives {tuple(m.lokr_w1.shape)} {tuple(m.lokr_w2.shape)}")
