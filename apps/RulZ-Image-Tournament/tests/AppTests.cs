@@ -53,7 +53,7 @@ static class AppTests
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
-        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, UndoAfterAddingTheLoser, AbandonWhileAdding,
+        foreach (Action test in new Action[] { NestedLosers, LosersSetting, LostDuringScan, LostBeforeTheQuestion, AmpersandInName, UndoAfterAddingTheLoser, AbandonWhileAdding,
             MaximizedWhileMinimized, ChampionZoom, StartupScaling, SliderThenEscape, SliderLosesTheMouse, RightClickOnChoice, LoserLine,
             NothingFoundHint, DragDialogByTitle, HugeImage, HalfAnEmoji, SettingsHeldOpen, LaunchBat, UninstallBat, InstallBat, BuildInBrackets })
         {
@@ -251,6 +251,58 @@ static class AppTests
         Set(form, "_collecting", false);
         Check(!File.Exists(files[1]) && !T(form).Contains(files[1]), "an image that lost during a scan doesn't come back");
         Check(T(form).Contains(fresh), "the new one is added");
+        Close(form);
+    }
+
+    // The scan ends while "Abandon the current tournament?" is open, so what it found is looked at again afterwards.
+    static void LostBeforeTheQuestion()
+    {
+        string p = Folder("lostquestion");
+        var files = Enumerable.Range(1, 6).Select(i => Picture(p, i + ".png")).ToArray();
+        foreach (bool yes in new[] { true, false })
+        {
+            var form = Open("loserAction=3");
+            Add(form, files);
+            Pick(form, true);
+            Check(File.Exists(files[1]) && !T(form).Contains(files[1]), "the loser is left in place");
+            string fresh = Picture(p, yes ? "7.png" : "8.png");
+            form.AddFromAnotherLaunch(files.Concat(new[] { fresh }).ToArray(), true);
+            Check((bool)Get(form, "_collecting"), "a scan is running");
+            ((Dictionary<string, bool>)Get(form, "_lostInScan"))[files[1]] = false; // as if the pick came during this scan
+            WithDialog(() => form.NewTournament(true), d =>
+            {
+                WaitFor(() => !(bool)Get(form, "_collecting"));
+                d.DialogResult = yes ? DialogResult.Yes : DialogResult.No;
+            });
+            WaitFor(() => !(bool)Get(form, "_collecting") && T(form).Contains(fresh));
+            Check(T(form).Contains(fresh) && T(form).Contains(files[1]) == yes,
+                "a loser left in place " + (yes ? "joins the new tournament" : "stays out when playing goes on"));
+            Close(form);
+        }
+    }
+
+    static int InkWidth(CompareView view, string name)
+    {
+        using (var bmp = new Bitmap(1600, 300))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.Clear(Color.Black);
+            var area = new Rectangle(0, 0, bmp.Width, bmp.Height);
+            Call(view, "DrawImage", g, LoadedImage.NotLoaded(name), area, area);
+            int min = bmp.Width, max = 0;
+            for (int x = 0; x < bmp.Width; x++)
+                for (int y = 0; y < bmp.Height; y++)
+                    if (bmp.GetPixel(x, y).ToArgb() != Color.Black.ToArgb()) { min = Math.Min(min, x); max = Math.Max(max, x); break; }
+            return max - min;
+        }
+    }
+
+    static void AmpersandInName()
+    {
+        var form = Open();
+        var view = (CompareView)Get(form, "_view");
+        int with = InkWidth(view, string.Concat(Enumerable.Repeat("W&", 40)) + ".png"), without = InkWidth(view, new string('W', 40) + ".png");
+        Check(without > 100 && with > without * 1.3, "an & in the name of an image that can't be opened is shown: " + with + " against " + without);
         Close(form);
     }
 
