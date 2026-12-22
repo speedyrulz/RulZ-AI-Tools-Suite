@@ -83,3 +83,18 @@ def test_the_bucket_patterns_are_not_expanded_against_the_folder(tmp_path):
                    capture_output=True)
     said = log.read_text().splitlines()
     assert [said[i + 1] for i, a in enumerate(said) if a == "--include"] == ["models/*", "vae/*"]
+
+
+@linux_only
+@pytest.mark.parametrize("args, forced", [(["https://example.invalid/whl/cu128"], True), ([], False)])
+def test_a_named_torch_index_is_installed_over_another_build(tmp_path, args, forced):
+    """pip keeps torch 2.9.1+cu130 when 2.9.1+cu128 is asked for with --upgrade alone ("already satisfied")."""
+    log = tmp_path / "py.log"
+    fake(tmp_path / "venv" / "bin" / "python", f'echo "$*" >> {log}\n')
+    shutil.copy(ROOT / "install.sh", tmp_path)
+    shutil.copytree(ROOT / "scripts", tmp_path / "scripts", ignore=shutil.ignore_patterns("vast", "__pycache__"))
+    (tmp_path / "requirements.txt").write_text("")
+    subprocess.run(["bash", "install.sh", *args], cwd=tmp_path, env={**os.environ, "RULZ_NO_UV": "1"}, check=True,
+                   timeout=60, capture_output=True)
+    torch = [ln for ln in log.read_text().splitlines() if "torch>=2.9" in ln]
+    assert len(torch) == 1 and ("--force-reinstall" in torch[0]) is forced
