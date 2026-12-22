@@ -37,7 +37,8 @@ MAX_SAMPLE_ROUNDS = 2  # sample rounds out at once; a third renders on the insta
 POLL_SECONDS = 0.5  # while training waits for a round
 SUBDIRS = ("rounds", "claimed", "done", "failed", "abandoned")
 # the config fields that name files a render loads (the text encoder is not one: the embeds come with the run)
-FILE_FIELDS = ("transformer_file", "vae_file", "turbo_lora", "sample_lora", "sample_model_path")
+FILE_FIELDS = ("transformer_file", "transformer_file_2", "vae_file", "turbo_lora", "turbo_lora_2", "sample_lora",
+               "sample_model_path")  # (the _2: Wan 2.2 A14B's low-noise expert and its Lightning LoRA)
 
 # package-relative files whose bytes decide what a render looks like; the family's own folder is added by
 # render_sources. trainer.py holds _render_round / SampleSlot, dataset.py text_cache_path (where the embeds are read)
