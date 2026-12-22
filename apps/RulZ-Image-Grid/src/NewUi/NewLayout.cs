@@ -43,6 +43,8 @@ namespace RulZImageGrid
         Border sidePanel;
         Button sidePanelOpener;
         CheckBox settingsLight;
+        Action applyPending; // a page size chosen just now, for when the Settings panel closes before it is applied
+        bool anyImages, loading;
 
         public NewLayout(MainWindow w) : base(w) { }
 
@@ -162,6 +164,8 @@ namespace RulZImageGrid
 
         public override void OnLoadingChanged(bool busy)
         {
+            loading = busy;
+            UpdateClearButton();
             if (busyRing == null) return;
             busyRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             if (busy && SystemParameters.ClientAreaAnimation) busySpin.Begin(busyRing as FrameworkElement, true);
@@ -257,8 +261,15 @@ namespace RulZImageGrid
             bool any = info != null;
             exportButton.IsEnabled = any;
             exportButton.ToolTip = any ? "Save the grid as one image (Ctrl+E)" : "Add images first";
-            clearButton.IsEnabled = any;
+            anyImages = any;
+            UpdateClearButton();
             sortButton.IsEnabled = any && info.Count > 1;
+        }
+
+        /// <summary>On while images load too: with the grid still empty, Clear all stops the load.</summary>
+        void UpdateClearButton()
+        {
+            if (clearButton != null) clearButton.IsEnabled = anyImages || loading;
         }
 
         public override void OnSelectionChanged(bool any)
@@ -502,9 +513,12 @@ namespace RulZImageGrid
 
         void ClosePanel(bool giveFocusBack)
         {
-            if (sidePanel.Visibility != Visibility.Visible) return;
+            if (sidePanel == null || sidePanel.Visibility != Visibility.Visible) return;
             sidePanel.Visibility = Visibility.Collapsed;
             sidePanel.Child = null;
+            var apply = applyPending;
+            applyPending = null;
+            apply?.Invoke();
             if (giveFocusBack) sidePanelOpener?.Focus();
         }
 
@@ -564,7 +578,12 @@ namespace RulZImageGrid
                 settle.Stop();
                 settle.Start();
             };
-            slider.Unloaded += (s, e) => settle.Stop();
+            applyPending = () =>
+            {
+                if (!settle.IsEnabled) return;
+                settle.Stop();
+                W.SetPageSize((int)Math.Round(slider.Value));
+            };
 
             p.Children.Add(Ui.Section("The new look"));
             p.Children.Add(Ui.Dim(new TextBlock

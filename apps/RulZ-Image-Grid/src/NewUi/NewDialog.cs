@@ -63,10 +63,15 @@ namespace RulZImageGrid
                 Text = text,
                 TextWrapping = TextWrapping.Wrap,
                 LineHeight = 24,
+            }, TextBlock.ForegroundProperty, "Body");
+            // A list of long paths can be taller than this: it scrolls rather than being cut off.
+            root.Children.Add(new ScrollViewer
+            {
+                Content = body,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Margin = new Thickness(60, 10, 0, 0),
                 MaxHeight = 420,
-            }, TextBlock.ForegroundProperty, "Body");
-            root.Children.Add(body);
+            });
 
             var row = new StackPanel
             {
