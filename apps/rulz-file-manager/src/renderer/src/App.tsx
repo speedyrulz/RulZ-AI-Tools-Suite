@@ -26,10 +26,11 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
     root.style.setProperty('--fm-zoom', String(zoomOf(settings.zoom)))
   }, [settings.theme, settings.zoom])
 
+  const view = viewOf(settings, s.folder)
   const ctx = useMemo(
     () => store.actionContext(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [store, s.sel, s.rows, s.history, s.folder, s.parent, s.search, s.git, s.pulling, s.places, s.drives, settings.pinned, viewOf(settings, s.folder), settings.sortKey, settings.sortDescending]
+    [store, s.sel, s.rows, s.history, s.folder, s.parent, s.search, s.git, s.pulling, s.places, s.drives, settings.pinned, view, settings.sortKey, settings.sortDescending]
   )
 
   const selectedBytes = useMemo(() => {
@@ -92,7 +93,7 @@ export function App(props: { store: FileManagerStore; thumbs: ThumbLoader }): Re
     if (!s.ready || (document.activeElement !== null && document.activeElement !== document.body)) return
     const el = s.error ? document.querySelector<HTMLElement>('.fm-error [data-autofocus]') : document.getElementById('fm-list')
     el?.focus({ preventScroll: true })
-  }, [s.ready, s.folder, s.error])
+  }, [s.ready, s.folder, s.error, view])
 
   // the window title follows the folder
   useEffect(() => {

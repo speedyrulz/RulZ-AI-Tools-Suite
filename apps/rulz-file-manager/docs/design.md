@@ -86,6 +86,7 @@ A 72px rail (mark, help, theme, settings: the guide's rail for an app with one s
 - **Left:** Home, Desktop, Downloads, Documents, Pictures, Music, Videos; then **Pinned** (when there are any), and
   **This PC** with the drives and their free space. Pins are in `settings.json` and change only through `pin` in the main process,
   so that two windows do not undo each other. They follow a rename made in the app.
+  The view of each folder (`folderViews`, at most 2,000 folders) works the same way, through `setFolderView`.
 - **Middle:** the list. Details has Name, Date modified, Type and Size columns, 40px rows; a click on a column head sorts.
   Folders come first. Names sort as in Explorer (2 before 10). Only visible rows are drawn, so 20,000 files stay quick.
 - **Bottom:** the number of items, what is selected and its size; the progress of a copy with Cancel.
