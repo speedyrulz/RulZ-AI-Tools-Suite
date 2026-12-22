@@ -87,3 +87,15 @@ def test_a_lokr_file_with_a_decomposed_factor_is_refused_by_name(tmp_path):
     save_file(state, str(path))
     with pytest.raises(ValueError, match="low-rank"):
         L.load_lora_weights(inj, path)
+
+
+def test_a_sampling_lora_of_another_width_matches_nothing(tmp_path, caplog):
+    path = tmp_path / "big.safetensors"
+    down, up = torch.randn(4, 24), torch.randn(24, 4)  # the bigger sibling: the same layer names, 24 wide
+    save_file({"diffusion_model.blocks.0.lora_down.weight": down, "diffusion_model.blocks.0.lora_up.weight": up,
+               "diffusion_model.blocks.1.diff_b": torch.randn(24)}, str(path))
+    model = Net()
+    assert L.attach_extra_lora(model, path) == 0
+    assert "match no layer" in caplog.text
+    L.set_extras_enabled(model, True)
+    model(torch.randn(2, 16))
