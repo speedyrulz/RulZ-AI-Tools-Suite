@@ -298,6 +298,51 @@ class RunTests(VastBase):
         self.assertTrue(timeouts)
         self.assertTrue(all(t <= 720 for t in timeouts), timeouts)
 
+    def slow_copies(self, wanted, seconds):
+        """scp that needs ``seconds`` for a copy ``wanted`` picks, and honours its time limit."""
+        def scp(host, port, source, target, **kwargs):
+            self.log.append(("scp", str(source), str(target), kwargs.get("timeout")))
+            if wanted(str(source), str(target)):
+                self.clock.t += min(seconds, kwargs["timeout"])
+                if seconds > kwargs["timeout"]:
+                    raise vast.subprocess.TimeoutExpired("scp", kwargs["timeout"])
+            if str(source).startswith("root@") and kwargs.get("recursive"):
+                got = Path(target) / str(source).rsplit("/", 1)[1]
+                got.mkdir(exist_ok=True)
+                (got / "report.json").write_text("{}", encoding="utf-8")
+            return SimpleNamespace(returncode=0)
+        return scp
+
+    def outcome_of(self, wanted, hours, seconds=5000):
+        self.job["vast"].update(max_hours=hours, max_total_usd=100)
+        self.run_job(Api(self.log), scp=self.slow_copies(wanted, seconds))
+        self.assertEqual(self.destroyed, [42])
+        return json.loads((self.root / "out" / "remote_run.json").read_text(encoding="utf-8"))
+
+    def test_upload_longer_than_an_hour_is_fine_within_the_cap(self):
+        self.assertEqual(self.outcome_of(lambda s, t: "/inputs/" in t, 8)["outcome"], "complete")
+
+    def test_results_download_longer_than_an_hour_is_fine_within_the_cap(self):
+        self.assertEqual(self.outcome_of(lambda s, t: s.endswith("/results"), 8)["outcome"], "complete")
+
+    def test_long_upload_still_ends_at_the_time_cap(self):
+        out = self.outcome_of(lambda s, t: "/inputs/" in t, 1.2)
+        self.assertEqual(out["outcome"], "capped")
+        self.assertLess(out["hours"], 1.21)
+
+    def test_long_upload_still_ends_at_the_spend_cap(self):
+        self.job["vast"].update(max_hours=8, max_total_usd=2.0)  # the offer decides the rate
+        self.run_job(Api(self.log, dph=2.0), scp=self.slow_copies(lambda s, t: "/inputs/" in t, 5000))
+        out = json.loads((self.root / "out" / "remote_run.json").read_text(encoding="utf-8"))
+        self.assertEqual((self.destroyed, out["outcome"]), ([42], "capped"))
+        self.assertLess(out["hours"], 1.01)
+
+    def test_small_copies_keep_their_hour_limit(self):
+        self.job["vast"].update(max_hours=8, max_total_usd=100)
+        with self.assertRaisesRegex(RuntimeError, "File copy timed out"):
+            self.run_job(Api(self.log), scp=self.slow_copies(lambda s, t: t.endswith("/job.json"), 5000))
+        self.assertEqual(self.destroyed, [42])
+
     def test_cap_between_copies_stops_uploading(self):
         self.job["vast"]["max_hours"] = 0.05  # 180 s
         def scp(host, port, source, target, **kwargs):

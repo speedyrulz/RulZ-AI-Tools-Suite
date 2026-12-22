@@ -376,6 +376,8 @@ Optimizer rules (the dashboard and `mqo/optimize.py` follow the same ones):
 Rules the dashboard relies on:
 - `layers` holds every Linear the engine can quantize, in model order.
 - `bytes`, `error` and `time_ms` have an entry for every format in `allowed` (bf16 error = 0).
+- No number is NaN or infinite. A format that gave such values for a layer is left out of that layer's `allowed`; a layer
+  whose captured inputs or weights hold them has `allowed: ["bf16"]`. `notes` names these layers.
 - `baseline_offloaded_bytes` above zero means part of the model was not resident on the GPU when it was read
   after each timed model call, so `baseline_step_ms` probably includes moving weights between RAM and VRAM. A
   mix that fits in VRAM then probably runs faster than the step-time formula below says (the estimate is
