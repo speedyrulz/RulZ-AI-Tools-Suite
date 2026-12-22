@@ -166,7 +166,8 @@ def _grid_axes(spec: dict, results: dict) -> tuple[list[dict], list[float], list
         seeds = seen_seeds
 
     rows = [(p_idx, seed) for p_idx in range(n_prompts) for seed in seeds]
-    cols = [(c, s) for c in contestants for s in strengths]
+    once = spec.get("without_once") is True  # strength 0 is the same picture for all: the first contestant's column
+    cols = [(c, s) for i, c in enumerate(contestants) for s in strengths if not (once and i and _skey(s) == 0)]
     return contestants, strengths, rows, cols
 
 
