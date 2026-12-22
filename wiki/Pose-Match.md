@@ -10,6 +10,16 @@ two people side by side with their skeletons, and a match can be dragged straigh
 
 ## Recent versions
 
+- **0.3.1**: fixes from an audit. **Images**: 16-bit grey images no longer turn white, a transparent colour becomes
+  white in every kind of PNG, a photo with a damaged EXIF entry and HEIC photos named `.jpg` can be read. An image that
+  was already saved as having no person or as unreadable keeps that result until the file changes or you use **Clear
+  saved results** and analyse again. **Library**: a damaged or locked database is a message instead of a window that
+  does not open, a drive that drops during an analysis no longer loses saved poses, and the summary names folders and
+  files that were skipped. **Cards**: two cards of the same name can both be chosen, a card that was removed can be
+  replaced with **Apply**, and trying RTMW3D-x no longer forgets the card. **Window**: controls and result groups go on
+  a second line instead of overlapping in a narrow window, and dragging a reference out of the compare view no longer
+  changes the person. **Setup**: a download goes on after a broken connection, an install that was cut off repairs
+  itself, and PyTorch stays below 2.16, which the NLF engine cannot use.
 - **0.3.0**: Testing without interrupting you: when a coding agent such as Claude starts the app to test it, it sets
   `RULZ_BACKGROUND=1`, and the window then opens minimized on the taskbar without taking the keyboard focus. Started the
   usual way, nothing changes.

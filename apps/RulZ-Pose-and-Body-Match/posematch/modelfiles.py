@@ -287,13 +287,27 @@ def _open_url(url: str):
     return opener.open(req, timeout=_TIMEOUT)
 
 
+class _NetworkReader:
+    """A reply whose read errors are URLErrors, so that a broken connection (a TLS error, no route
+    to the host) is not taken for a disk error of the file being written."""
+
+    def __init__(self, resp) -> None:
+        self._resp = resp
+
+    def read(self, n: int) -> bytes:
+        try:
+            return self._resp.read(n)
+        except OSError as exc:
+            raise urllib.error.URLError(exc) from exc
+
+
 def download_to_part(url: str, part: Path, size: int, sha256: str, label: str) -> None:
     """Download url to part and verify it. A few retries for connection errors; each restarts."""
     last = "unknown error"
     for attempt in range(1, _RETRIES + 1):
         try:
             with _open_url(url) as resp:
-                _stream_to_part(resp, part, size, sha256, label, label)
+                _stream_to_part(_NetworkReader(resp), part, size, sha256, label, label)
             return
         except urllib.error.HTTPError as exc:
             if 400 <= exc.code < 500:

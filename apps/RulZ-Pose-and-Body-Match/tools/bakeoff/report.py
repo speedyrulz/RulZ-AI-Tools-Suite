@@ -233,6 +233,8 @@ def _missed_line(var: Mapping[str, Any], in_name: str) -> str:
     if picks is None or in_name not in picks["inputs"]:
         return ""
     info = picks["inputs"][in_name]
+    if not info["picks"]:
+        return '<div class="missed">No picks given for this input.</div>'
     if not info["missed"]:
         return f'<div class="missed">All {info["picks"]} picks in the top {picks["top"]}.</div>'
     bits = []

@@ -17,7 +17,7 @@ from posematch.imageio import ImageReadError
 
 from .lock import DataLock
 from .scan import ScanResult, scan_library
-from .store import STATUSES, connect, get_library_id, library_members, save_analysis
+from .store import STATUSES, connect, get_library_id, library_members, save_analysis, storable_mtime
 from .thumbs import write_thumbnail_bytes
 
 MAX_CONSECUTIVE_ENGINE_ERRORS = 5
@@ -45,6 +45,7 @@ class IndexSummary:
     not_listed: int = 0  # members without a valid analysis whose source was not listed this run
     missing_sources: list[str] = field(default_factory=list)
     incomplete_sources: list[tuple[str, str]] = field(default_factory=list)
+    unusable_names: list[str] = field(default_factory=list)  # files skipped: the name cannot be saved
     to_do: int = 0  # images this run set out to analyse
     stopped: bool = False  # ended early on should_stop(); run index again to resume
     seconds: float = 0.0
@@ -105,6 +106,7 @@ def index_library(
                 scan = scan_library(conn, library_id)
                 summary.missing_sources = scan.missing
                 summary.incomplete_sources = scan.incomplete
+                summary.unusable_names = scan.unusable_names
                 todo = _plan(conn, library_id, runner.engine_id, scan, summary)
                 summary.to_do = len(todo)
                 _run(conn, Path(data_dir), runner, todo, summary, should_stop, on_progress)
@@ -187,7 +189,7 @@ def _analyse_one(
     except OSError as exc:
         return (*save("unreadable", f"cannot stat file: {exc}", None, None, None, None,
                       time.perf_counter() - t0, []), failures, None)
-    size, mtime_ns = st.st_size, st.st_mtime_ns
+    size, mtime_ns = st.st_size, storable_mtime(st.st_mtime_ns)
     try:
         result = runner.analyse_file(path, thumbnail=True)
     except ImageReadError as exc:
