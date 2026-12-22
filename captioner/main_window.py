@@ -1605,6 +1605,8 @@ class MainWindow(QMainWindow):
             self.model.set_status(path, IDLE)
             self._log(f"Kept your edit of {name}, saved now (model caption not saved): {text}")
         except RuntimeError as e:  # shown in red; the text is still in its caption box
+            self.failures += 1
+            self.model.set_status(path, ERROR)
             self._log(f"Kept your edit of {name}, which still can't be saved ({e}). Model caption not saved: {text}")
         return True
 

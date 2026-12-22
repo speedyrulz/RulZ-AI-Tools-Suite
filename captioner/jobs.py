@@ -253,18 +253,21 @@ class _Captions:
         self.first = 0  # ... and how many were already dealt with when this start began
         self.began = time.monotonic()
         self.fresh: set[str] = set()  # pictures whose newest caption came from the pass that runs
+        self.refused: set[str] = set()  # pictures an earlier start failed on when it failed on all it asked
         self.state = job.work / "captioner.json"  # what Resume needs besides items.jsonl
 
     # -- what Resume keeps
     def _load_state(self) -> tuple[set, set]:
         try:
             data = json.loads(self.state.read_text(encoding="utf-8"))
+            self.refused = set(map(str, data.get("refused", [])))
             return set(map(str, data.get("asked", []))), set(map(str, data.get("cut", [])))
         except (OSError, ValueError, AttributeError):
             return set(), set()
 
     def _save_state(self) -> None:
-        data = {"asked": [r.item.id for r in self.recs if r.asked], "cut": [r.item.id for r in self.recs if r.cut]}
+        data = {"asked": [r.item.id for r in self.recs if r.asked], "cut": [r.item.id for r in self.recs if r.cut],
+                "refused": sorted(self.refused)}
         tmp = self.state.with_name(self.state.name + ".part")
         tmp.write_text(json.dumps(data), encoding="utf-8")
         os.replace(tmp, self.state)
@@ -318,8 +321,13 @@ class _Captions:
         self._progress()
         if todo:
             failed = self._ask(todo, "first")
-            if len(failed) == len(todo) > ALL_FAILED:  # not bad pictures but the model: left out now, a Resume with a
-                raise rj.JobError("failed",            # working one would never ask for them again
+            ids = {rec.item.id for rec in todo}
+            if len(failed) == len(todo) > ALL_FAILED and not ids <= self.refused:
+                # more likely the model than the pictures: left out now, a Resume with a working one would never ask
+                # for them again. When that Resume fails on the same ones too, they are left out.
+                self.refused = ids
+                self._save_state()
+                raise rj.JobError("failed",
                                   "The model could not caption any of the pictures that were left. Its log says why.")
             for rec, err in failed:
                 self.recs.remove(rec)
