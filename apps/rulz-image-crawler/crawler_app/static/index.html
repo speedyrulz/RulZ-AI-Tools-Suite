@@ -1558,11 +1558,25 @@
   $("tabMatches").addEventListener("click", () => selectTab("matches"));
   $("tabReview").addEventListener("click", () => selectTab("review"));
 
+  // Until this search's review is read (or when it can't be), nothing of the one shown before may stay on screen.
+  function clearReview() {
+    for (const id of ["reviewChips", "rvMatches", "rvNear"]) $(id).replaceChildren();
+    for (const id of ["reviewNote", "teachCount", "suggestNote"]) $(id).textContent = "";
+    $("rvMatchesTitle").textContent = "Matches";
+    $("rvNearTitle").textContent = "Near-misses";
+    $("teachTitle").textContent = "Teach it";
+    for (const id of ["reviewChips", "rvMatchesEmpty", "rvNearEmpty", "exportBtn"]) show($(id), false);
+    $("oldRubric").value = $("newRubric").value = "";
+    $("suggestBtn").textContent = "Suggest a tighter checklist";
+    $("suggestBtn").disabled = $("recheckBtn").disabled = true;
+  }
+
   async function openReview() {
     const name = view.name;
     if (!name) return;
     setError($("reviewError"), "");
     if (review && review.name === name) { renderReview(); return; }
+    clearReview();
     try {
       const d = await api(`/api/history/${encodeURIComponent(name)}/review`);
       if (name !== view.name) return;  // another search is shown now

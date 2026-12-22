@@ -650,6 +650,22 @@ def test_a_failed_suggestion_stays_with_its_own_search(web):
     assert web.is_hidden("#reviewError")
 
 
+def test_a_review_that_cannot_be_read_shows_nothing_of_the_one_before(web):
+    api = Api(web)
+    _past(api, "one", "two")
+    api.answers["GET /api/history/two/review"] = (500, {"detail": "unreadable"})
+    web.goto("http://crawler.test/")
+    _review_of(web, 0, "One")
+    assert web.is_enabled("#suggestBtn")
+    _view(web, 1)
+    _title_is(web, "Two")
+    web.click("#tabReview")
+    web.wait_for_selector("#reviewError:not(.hidden)")
+    assert web.locator("#rvMatches .card").count() == 0
+    assert web.is_disabled("#suggestBtn") and web.is_disabled("#recheckBtn")
+    assert web.is_hidden("#exportBtn")
+
+
 def test_a_mark_that_failed_after_leaving_names_its_search(web):
     api = Api(web)
     _past(api, "one", "two")
