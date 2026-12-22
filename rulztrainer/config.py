@@ -3831,6 +3831,8 @@ class TrainConfig:
         out = dict(data)
         for key, value in data.items():
             kind = kinds.get(key, "")
+            if value is None and key == "device":  # (no GPU named: the pages write it so, and a run picks one)
+                continue
             if value is None and kind.startswith(("int", "float", "list", "str")):
                 out[key] = "" if kind == "str" and key not in QUANT_FIELDS else getattr(plain, key)
                 continue

@@ -86,3 +86,8 @@ def test_one_value_where_a_list_is_expected_is_a_list_of_one():
     cfg.validate()
     assert cfg.sample_prompts == ["a photo of a dog"]  # not one prompt per letter
     assert (cfg.face_refs, cfg.resolutions, cfg.lora_targets, cfg.body_refs) == (["a.png"], [1.0], ["q"], [])
+
+
+def test_a_device_left_open_stays_open():
+    """device: null is what the pages save when no GPU is named; a queued run must hold the same."""
+    assert TrainConfig.numbers({"device": None})["device"] is None
