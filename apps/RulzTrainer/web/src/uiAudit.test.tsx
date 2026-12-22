@@ -166,3 +166,15 @@ describe('the run records folder', () => {
     expect(text()).not.toContain('Move the records there')
   })
 })
+
+describe('the command run when the queue ends', () => {
+  it('shows the saved command, and Save without a change keeps it', async () => {
+    forgetSettingsKeep()
+    on('GET /api/v1/settings', settings({ action: 'command', command: 'backup.bat' }))
+    on('PUT /api/v1/settings/after', { ok: true })
+    await mount(createElement(SettingsPage))
+    expect(q<HTMLInputElement>('input[placeholder="The command to run"]').value).toBe('backup.bat')
+    await click(button('Save'))
+    expect(sent('PUT', '/api/v1/settings/after')[0].body).toEqual({ action: 'command', command: 'backup.bat' })
+  })
+})

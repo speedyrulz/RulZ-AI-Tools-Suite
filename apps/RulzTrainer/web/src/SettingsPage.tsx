@@ -220,9 +220,10 @@ export function SettingsPage() {
   const [comfyEdit, setComfyEdit] = useState(false)
   // what was typed or picked and not saved yet comes back with the page; null: the server's own value
   const [actionPick, setAction] = useKept<string | null>('settings:action', null)
-  const [command, setCommand] = useKept('settings:command', '')
+  const [commandTyped, setCommand] = useKept<string | null>('settings:command', null)
   const [folder, setFolder] = useKept('settings:folder', '')
   const action = actionPick ?? data?.after?.action ?? 'nothing'
+  const command = commandTyped ?? data?.after?.command ?? ''
   const [plan, setPlan] = useState<Plan | null>(null)
   /** The folder as it is now: a plan that comes for another one is not shown (the buttons under it act on the folder now). */
   const folderNow = useRef(folder)
@@ -279,6 +280,7 @@ export function SettingsPage() {
     await sendJson('PUT', '/api/v1/settings/after', { action, command })
     toast(afterSaved(action))
     setAction(null)
+    setCommand(null)
     load()
   })
   const cancelAfter = () => guard(async () => {
