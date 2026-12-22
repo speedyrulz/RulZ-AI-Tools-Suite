@@ -51,6 +51,7 @@ class VideoView(QWidget):
         self._pix = QPixmap.fromImage(img)
         if (frame_w, frame_h) != (self._frame_w, self._frame_h):
             self._frame_w, self._frame_h = frame_w, frame_h
+            self._drag = None   # (it holds the box and the press point in the old frame's pixels)
             if self.crop is not None:
                 self.crop = self._fit_free(self.crop)
         self._layout()
@@ -101,6 +102,7 @@ class VideoView(QWidget):
     # --------------------------------------------------------- crop API
     def set_crop_enabled(self, on: bool):
         self.crop_enabled = on
+        self._drag = None
         if on and self.crop is None and self._frame_w:
             self.crop = self._default_crop()
         self.setCursor(Qt.ArrowCursor)
@@ -146,6 +148,7 @@ class VideoView(QWidget):
 
     def flip_crop_h(self):
         """Mirror the crop box so it stays over the same content after a horizontal flip."""
+        self._drag = None   # (a drag going on would put the box back where it was grabbed)
         if self.crop is not None and self._frame_w:
             r = self.crop
             self.crop = QRectF(self._frame_w - (r.x() + r.width()), r.y(), r.width(), r.height())
@@ -174,6 +177,7 @@ class VideoView(QWidget):
 
     def rotate_crop_cw(self, old_frame_h: int):
         """Carry the crop along when the frame is rotated 90 deg clockwise."""
+        self._drag = None   # (its box and press point are those of the frame before the turn)
         if self.crop is None:
             return
         r = self.crop

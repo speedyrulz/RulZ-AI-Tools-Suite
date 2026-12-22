@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import os
 
 from PySide6.QtCore import QRectF, QSettings, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QRadioButton, QPushButton,
@@ -383,17 +383,24 @@ class PreferencesDialog(QDialog):
         lay.addWidget(btns)
 
         self._load_all()
+        self.tabs.currentChanged.connect(self._tab_changed)
         self.tabs.setCurrentIndex(start_tab)
         self.resize(640, self.sizeHint().height())
 
     # --- helpers
     def _same_toggled(self, on: bool):
         self.quick_form.setEnabled(not on)
-        if on:
-            try:
-                self.quick_form.load(self.exp_form.read())
-            except ValueError:
-                pass
+        self._copy_export_to_quick()   # (unticked too: the form then starts from Export's current values)
+
+    def _tab_changed(self, _):
+        if self.cb_same.isChecked():   # the greyed form shows what Export holds now
+            self._copy_export_to_quick()
+
+    def _copy_export_to_quick(self):
+        try:
+            self.quick_form.load(self.exp_form.read())
+        except ValueError:
+            pass
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, "Output folder", self.folder.text())
@@ -601,6 +608,9 @@ class ChooseLookDialog(QDialog):
         self.b_continue.clicked.connect(self.accept)
         btns.addWidget(self.b_continue)
         lay.addLayout(btns)
+        # (shortcuts: the Continue button has the focus and keeps arrow keys to itself)
+        for key in (Qt.Key_Left, Qt.Key_Right):
+            QShortcut(QKeySequence(key), self, activated=self._switch)
         self._pick(theme.DARK)
 
     def _pick(self, mode: str):
@@ -610,11 +620,8 @@ class ChooseLookDialog(QDialog):
         if theme.mode() != mode:
             theme.apply_mode(self.app, mode)
 
-    def keyPressEvent(self, e):
-        if e.key() in (Qt.Key_Left, Qt.Key_Right):
-            self._pick(theme.LIGHT if self.choice == theme.DARK else theme.DARK)
-            return
-        super().keyPressEvent(e)
+    def _switch(self):
+        self._pick(theme.LIGHT if self.choice == theme.DARK else theme.DARK)
 
     def reject(self):
         # closed without Continue: Dark
