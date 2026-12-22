@@ -333,12 +333,77 @@ class RunTests(VastBase):
         self.assertEqual(self.destroyed, [77])
         self.assertNotIn("reaper", self.kinds())
 
-    def test_interrupt_after_the_answer_but_before_it_is_kept_still_finds_the_rental(self):
+    def test_interrupt_raised_out_of_the_create_call_still_finds_the_rental(self):
         self.job["vast"]["label"] = "mqo-rmm-1"
-        with patch.object(vast, "_create_instance", side_effect=KeyboardInterrupt()):
+        there = []  # the machine exists only once the request went out
+        def create(*args):
+            there.extend([{"id": 78, "label": "mqo-rmm-1"}, {"id": 5, "label": "mqo-rmm-12"}])
+            raise KeyboardInterrupt()
+        api = Api(self.log)
+        api.instances = there
+        with patch.object(vast, "_create_instance", side_effect=create):
             with self.assertRaises(KeyboardInterrupt):
-                self.run_job(Api(self.log, instances=[{"id": 78, "label": "mqo-rmm-1"}, {"id": 5, "label": "mqo-rmm-12"}]))
+                self.run_job(api)
         self.assertEqual(self.destroyed, [78])
+
+    def test_interrupts_right_after_the_create_call_destroy_the_rental(self):
+        for step in ("marker", "reaper"):
+            self.destroyed.clear()
+            if step == "reaper":
+                stop = patch.object(vast, "_start_reaper", side_effect=KeyboardInterrupt())
+            else:
+                real = Path.write_text
+                def write(path, text, *a, **k):
+                    if text == "active":
+                        raise KeyboardInterrupt()
+                    return real(path, text, *a, **k)
+                stop = patch.object(Path, "write_text", write)
+            with stop, self.assertRaises(KeyboardInterrupt):
+                self.run_job(Api(self.log), start_reaper=False)
+            self.assertEqual(self.destroyed, [42], step)
+
+    def test_an_answer_that_cannot_be_read_counts_as_maybe_rented(self):
+        def put():
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+        with self.assertRaisesRegex(RuntimeError, "unclear"):
+            self.run_job(Api(self.log, put=put, instances=[{"id": 80, "label": "LABEL"}]))
+        self.assertEqual(self.destroyed, [80])
+
+    def test_a_label_that_is_in_use_is_refused_before_renting(self):
+        self.job["vast"]["label"] = "mqo-rmm-1"
+        with self.assertRaisesRegex(ValueError, "in use"):
+            self.run_job(Api(self.log, instances=[{"id": 90, "label": "mqo-rmm-1"}]))
+        with patch.object(vast, "_find_by_label", return_value=None), self.assertRaisesRegex(RuntimeError, "nothing was rented"):
+            self.run_job(Api(self.log))
+        self.assertNotIn("PUT", self.kinds())
+        self.assertEqual(self.destroyed, [])
+
+    def test_a_stop_while_the_protection_is_set_up_leaves_no_signal_ignored(self):
+        before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+        real, seen = signal.signal, []
+        def interrupted(signum, handler):
+            seen.append(signum)
+            if len(seen) == 2:
+                raise KeyboardInterrupt()
+            return real(signum, handler)
+        with patch.object(vast.signal, "signal", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                with vast._no_interrupts():
+                    self.fail("the body must not run")
+        self.assertEqual({s: signal.getsignal(s) for s in before}, before)
+
+    def test_a_restarted_backup_keeps_the_deadline_when_the_clock_was_set_back(self):
+        self.job["vast"]["max_hours"] = 0.05
+        wall = [10_000.0]
+        deadlines = []
+        def start(instance, key, marker, deadline, log_path):
+            deadlines.append(deadline - wall[0])
+            wall[0] -= 7200  # set back two hours before the next start
+            return SimpleNamespace(poll=lambda: 1)
+        with patch.object(vast, "_start_reaper", side_effect=start), patch.object(vast.time, "time", side_effect=lambda: wall[0]):
+            self.run_job(Api(self.log, statuses=[{"actual_status": "loading"}]), start_reaper=False)
+        self.assertGreater(len(deadlines), 2)
+        self.assertEqual(deadlines, sorted(deadlines, reverse=True))
 
     def test_a_rental_that_is_listed_late_after_an_interrupt_is_still_destroyed(self):
         def put():

@@ -489,6 +489,8 @@ def _create_instance(offer, payload, label, key):
     except VastError as exc:
         if exc.status is not None and 400 <= exc.status < 500:
             raise RuntimeError("Vast refused the rental request") from None
+    except Exception:  # an answer that could not be read: the rental may exist
+        pass
     else:
         if isinstance(data, dict) and data.get("success") is False:
             raise RuntimeError("Vast refused the rental request")
@@ -557,11 +559,13 @@ def _start_reaper(instance, key, marker, deadline, log_path):
 def _no_interrupts():
     """Ctrl+C, Ctrl+Break and SIGTERM do nothing inside: the DELETE and its confirmation must not be cut short."""
     saved = {}
-    for name in ("SIGINT", "SIGBREAK", "SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):
-            with contextlib.suppress(ValueError, OSError):  # not the main thread
-                saved[getattr(signal, name)] = signal.signal(getattr(signal, name), signal.SIG_IGN)
-    try:
+    try:  # from the first change on: a signal while the others are still being set must not leave one ignored
+        for name in ("SIGINT", "SIGBREAK", "SIGTERM", "SIGHUP"):
+            if hasattr(signal, name):
+                with contextlib.suppress(ValueError, OSError):  # not the main thread
+                    signum = getattr(signal, name)
+                    saved[signum] = signal.getsignal(signum)
+                    signal.signal(signum, signal.SIG_IGN)
         yield
     finally:
         for signum, old in saved.items():
@@ -572,7 +576,7 @@ def _no_interrupts():
 def _destroy(instance, key, marker):
     """Destroy with retries; shields the DELETE from Ctrl+C. Raises if it could not be confirmed."""
     pending, ok = None, False
-    for _ in range(2):
+    for _ in range(5):
         try:
             with _no_interrupts():
                 ok = reaper.destroy_with_retry(instance, key)
@@ -645,6 +649,13 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
     if rate * estimate > max_cost:
         raise ValueError("Estimated cost exceeds max_total_usd")
     _check_bucket(remote_job)
+    if v.get("label") is not None:
+        # The cleanup finds and destroys by label, so a label that is in use already could cost another run its machine.
+        taken = _find_by_label(label, key)
+        if taken is None:
+            raise RuntimeError("vast.ai did not say whether the label is free, so nothing was rented; try again")
+        if taken:
+            raise ValueError(f"vast.label {label} is in use by instance(s) {taken}; every run needs its own label")
     limit_s = min(max_hours, max_cost / rate) * 3600
     tokens = _send_tokens(job)  # false: the instance gets empty tokens (public models only)
     payload = {"image": v.get("image") or IMAGE, "disk": float(v.get("disk_gb", 150)), "runtype": "ssh", "label": label,
@@ -799,7 +810,7 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
         return ok
 
     backup, backed_up = None, False
-    deadline = time.time() + limit_s + GRACE_S
+    latest = time.monotonic() + limit_s + GRACE_S
 
     def keep_backup():
         """Start the reaper, and start it again when it ended although the rental still runs (it was closed, say)."""
@@ -808,6 +819,8 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
             return
         if backed_up:
             print("The backup that destroys the rental had ended; starting it again", flush=True)
+        # The reaper takes a clock time: worked out again for each start, so a changed clock does not move the moment.
+        deadline = time.time() + max(0.0, latest - time.monotonic())
         backup = _start_reaper(instance, key, marker, deadline, out_dir / f".mqo-{run_id}.reaper.log")
         backed_up = True
 
@@ -817,8 +830,11 @@ def run_vast(job_path, job, out_dir, *, dry_run=False):
                 instance = _create_instance(offer, payload, label, key)
             except (KeyboardInterrupt, SystemExit):
                 # Stopped while the request was out, or before its answer was kept: the rental may exist with no id known.
-                with _no_interrupts():
-                    _destroy_interrupted_create(label, key)
+                for _ in range(5):
+                    with contextlib.suppress(KeyboardInterrupt, SystemExit):  # one more stop before they are ignored
+                        with _no_interrupts():
+                            _destroy_interrupted_create(label, key)
+                        break
                 raise
             print(f"Vast instance {instance} created ({label})", flush=True)
             marker.write_text("active", encoding="utf-8")
