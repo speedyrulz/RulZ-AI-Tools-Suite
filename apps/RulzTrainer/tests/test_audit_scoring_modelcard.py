@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_modelcard import _opts, job  # noqa: E402,F401  (job is the fixture)
 
-from rulztrainer import modelcard  # noqa: E402
+from rulztrainer import archs, modelcard  # noqa: E402
 
 
 @pytest.mark.parametrize("folder", ["ComfyUI", "RulZ AI Trainer", "rulz-ai-trainer", "Civitai", "Hugging Face"])
@@ -27,3 +27,8 @@ def test_another_folder_name_still_blocks(job):  # noqa: F811
     moved = job.rename(parent / job.name)
     with pytest.raises(modelcard.CardError, match="Secretproject"):
         modelcard.write_card(moved, _opts(moved, description="from Secretproject"))
+
+
+def test_every_video_family_is_a_video_card():
+    assert {n: modelcard._is_video({"name": n}) for n in archs._ARCHS} \
+        == {n: bool(a.supports_video) for n, a in archs._ARCHS.items()}
