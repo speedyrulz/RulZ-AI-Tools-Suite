@@ -29,6 +29,7 @@ Dialogs are never opened with ``exec()`` anywhere in this package.
 from __future__ import annotations
 
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
@@ -327,6 +328,10 @@ class EngineHost(QObject):
             return  # a newer request replaced this one
         getattr(self, signal).emit(token, *args)
 
+    def _post_event(self, generation: int, name: str) -> None:
+        """A runner's load event as the status. The work goes on after "loaded"."""
+        self._post_status(generation, "analysing" if name == "loaded" else name)
+
     def _set_status(self, status: str) -> None:
         if status != self._status:
             self._status = status
@@ -420,9 +425,7 @@ class EngineHost(QObject):
             if runner is None:
                 return  # the engine changed after the request
             self._post_status(generation, "analysing" if runner.is_loaded else "starting")
-            found = runner.analyse_file(
-                path, on_event=lambda name: self._post_status(generation, name)
-            )
+            found = runner.analyse_file(path, on_event=lambda name: self._post_event(generation, name))
             result = InputAnalysis(
                 sort_by_prominence(found.people, found.width, found.height), found.width, found.height
             )
@@ -443,6 +446,7 @@ class EngineHost(QObject):
         runner = None
         seen: Counter = Counter()
         total = 0
+        started = time.perf_counter()
 
         def on_progress(done: int, total_: int, path: str, status: str) -> None:
             nonlocal total
@@ -459,14 +463,14 @@ class EngineHost(QObject):
             if runner is None:
                 return
             self._post_status(generation, "analysing")
-            observed = _Observed(runner, lambda name: self._post_status(generation, name))
+            observed = _Observed(runner, lambda name: self._post_event(generation, name))
             summary = index_library(
                 self._data_dir, run.library, runner=observed, should_stop=should_stop, on_progress=on_progress
             )
             self._post("index", token, generation, "index_finished", summary)
         except WorkerStopped:
             # Unload now, an engine change or shutdown ended the run mid-image: stopped, not failed.
-            partial = IndexSummary(stopped=True, to_do=total)
+            partial = IndexSummary(stopped=True, to_do=total, seconds=time.perf_counter() - started)
             for status, count in seen.items():
                 if status in partial.analysed:
                     partial.analysed[status] = count
@@ -478,8 +482,10 @@ class EngineHost(QObject):
             with self._cond:
                 if self._active_run is run:
                     self._active_run = None
-            if not self._shutdown:
-                self._serve_search(runner, generation)  # whatever was asked while the run ended
+            # Whatever was asked while the run ended; but not on a runner that was just closed (its
+            # load failed): the engine loop then serves the search with a new one.
+            if not self._shutdown and runner is not None and self._runner is runner:
+                self._serve_search(runner, generation)
             self._post_status(generation, self._resting_status(self._runner))
 
     # -- the scoring thread -------------------------------------------------------------------

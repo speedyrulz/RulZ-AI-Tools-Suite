@@ -30,6 +30,8 @@ import { PER_BLOCK_UNAVAILABLE_TEXT, groupBlockInputs, loraSummary, perBlockStat
 export const TEMPLATE_STORAGE_KEY = 'rulz-merger.grid.template'
 /** Widest composed grid image (pixels). */
 export const GRID_IMAGE_MAX_WIDTH = 4096
+/** Most pixels of a composed grid image: at up to 2.8 bytes per pixel its PNG stays under the 64 MB the app saves. */
+export const GRID_IMAGE_MAX_PIXELS = 24_000_000
 
 // ---- axes and values ----
 
@@ -1059,7 +1061,8 @@ export interface GridLayout {
   height: number
 }
 
-/** Sizes of the composed picture: cells scaled down (never up) so the whole picture is at most `maxWidth` wide.
+/** Sizes of the composed picture: cells scaled down (never up) so the whole picture is at most `maxWidth` wide and
+ *  has at most GRID_IMAGE_MAX_PIXELS pixels.
  *  `titleH`: room for a title above the headers (a sweep page names its prompt or seed there). */
 export function layoutGrid(cols: number, rows: number, naturalW: number, naturalH: number, maxWidth = GRID_IMAGE_MAX_WIDTH, titleH = 0): GridLayout {
   const pad = 24
@@ -1067,8 +1070,12 @@ export function layoutGrid(cols: number, rows: number, naturalW: number, natural
   const labelW = 240
   const headerH = 56
   const avail = maxWidth - pad * 2 - labelW - gap * (cols - 1) - gap
-  const cellW = Math.max(16, Math.min(naturalW, Math.floor(avail / cols)))
-  const cellH = Math.max(16, Math.round((naturalH * cellW) / naturalW))
+  const heightOf = (w: number): number => Math.max(16, Math.round((naturalH * w) / naturalW))
+  const fullW = (w: number): number => pad * 2 + labelW + gap + cols * w + gap * (cols - 1)
+  const fullH = (h: number): number => pad * 2 + titleH + headerH + rows * h + gap * (rows - 1)
+  let cellW = Math.max(16, Math.min(naturalW, Math.floor(avail / cols)))
+  while (cellW > 16 && fullW(cellW) * fullH(heightOf(cellW)) > GRID_IMAGE_MAX_PIXELS) cellW--
+  const cellH = heightOf(cellW)
   return {
     pad,
     gap,
@@ -1077,8 +1084,8 @@ export function layoutGrid(cols: number, rows: number, naturalW: number, natural
     titleH,
     cellW,
     cellH,
-    width: pad * 2 + labelW + gap + cols * cellW + gap * (cols - 1),
-    height: pad * 2 + titleH + headerH + rows * cellH + gap * (rows - 1)
+    width: fullW(cellW),
+    height: fullH(cellH)
   }
 }
 

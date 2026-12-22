@@ -7,7 +7,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 
-from .store import SourceInfo, file_key, is_supported, library_sources, transaction
+from .store import SourceInfo, file_key, is_supported, library_sources, storable_mtime, storable_text, transaction
 
 
 @dataclass
@@ -98,6 +98,7 @@ class ScanResult:
     missing: list[str] = field(default_factory=list)  # source paths that do not exist
     incomplete: list[tuple[str, str]] = field(default_factory=list)  # (source path, first problem)
     fresh_file_ids: set[int] = field(default_factory=set)  # files found by a complete listing
+    unusable_names: list[str] = field(default_factory=list)  # files whose name cannot be saved
 
 
 def _stat(path: str) -> tuple[int | None, int | None]:
@@ -105,7 +106,7 @@ def _stat(path: str) -> tuple[int | None, int | None]:
         st = os.stat(path)
     except OSError:
         return None, None
-    return st.st_size, st.st_mtime_ns
+    return st.st_size, storable_mtime(st.st_mtime_ns)
 
 
 def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
@@ -113,8 +114,11 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
 
     A source listed completely gets its source_files replaced by what was found. A source that
     is missing or hit any listing error keeps its source_files as they were and is reported.
-    Files found are stat-ed and their `files` rows added or updated. Nothing is deleted from
-    files, analyses, people or the thumbnails folder.
+    Files found are stat-ed and their `files` rows added or updated. A known file that was listed
+    but cannot be stat-ed keeps its row and is not fresh, so its saved analysis stays; when the
+    source itself is gone by then (a drive that dropped), the source counts as missing. A file
+    whose name cannot be saved is skipped and reported. Nothing is deleted from files, analyses,
+    people or the thumbnails folder.
     """
     result = ScanResult()
     for source in library_sources(conn, library_id):
@@ -125,10 +129,27 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
             else:
                 result.incomplete.append((source.path, listing.problems[0]))
             continue
+        found = []
+        for path in listing.found:
+            if storable_text(path):
+                found.append((path, *_stat(path)))
+            else:
+                result.unusable_names.append(path)
+        if any(size is None for _path, size, _mtime in found) and not os.path.lexists(source.path):
+            result.missing.append(source.path)
+            continue
         ids: list[int] = []
+        kept: set[int] = set()  # known files that could not be stat-ed now
         with transaction(conn):
-            for path in listing.found:
-                size, mtime_ns = _stat(path)
+            for path, size, mtime_ns in found:
+                if size is None:
+                    row = conn.execute(
+                        "SELECT id FROM files WHERE key = ? AND size IS NOT NULL", (file_key(path),)
+                    ).fetchone()
+                    if row is not None:
+                        ids.append(int(row["id"]))
+                        kept.add(int(row["id"]))
+                        continue
                 conn.execute(
                     "INSERT INTO files(key, path, size, mtime_ns) VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET path = excluded.path, "
@@ -142,5 +163,5 @@ def scan_library(conn: sqlite3.Connection, library_id: int) -> ScanResult:
                 "INSERT OR IGNORE INTO source_files(source_id, file_id) VALUES (?, ?)",
                 [(source.id, i) for i in ids],
             )
-        result.fresh_file_ids.update(ids)
+        result.fresh_file_ids.update(i for i in ids if i not in kept)
     return result

@@ -4,6 +4,7 @@ import type { GridTemplateInfo } from '@shared/grid'
 import { MEASURE_MAX_PROMPTS, type QuantVerifyCheck, type QuantVerifyJob, type QuantVerifyRequest } from '@shared/quant'
 import type { GpuInfo } from '@shared/types'
 import { call, errText, invoke } from '../lib/api'
+import { snapshotChanged, snapshotOf } from '../lib/history'
 import { engineBlockReason, mergeSnapshot, quantJobIsActive } from '../lib/quant'
 import { measureJobIsActive } from '../lib/quantMeasure'
 import {
@@ -380,10 +381,18 @@ export const useVerify = create<VerifyStore>((set, get) => ({
   },
 
   rerun: async (req) => {
-    await get().replaceRequest(req)
+    const held = (): unknown => ({ target: get().target, form: get().form })
+    const reopening = get().replaceRequest(req)
+    // The form is filled at once; an edit made during the waits below must not start another run.
+    const snap = snapshotOf(held())
+    await reopening
     await useQuant.getState().ensureReady()
     get().scheduleCheck(0)
     await waitForCheck()
+    if (snapshotChanged(snap, held())) {
+      toast.error('Re-run stopped: the form was changed.')
+      return
+    }
     const reason = get().startReason()
     if (reason) {
       toast.error(`Re-run did not start: ${reason}`)
@@ -422,6 +431,8 @@ function applyWorkflow(info: GridTemplateInfo, prefill = true): void {
   const { form } = useVerify.getState()
   const blank = form.prompts.every((p) => p.trim() === '')
   const prompts = prefill && blank && info.defaultPrompt ? [info.defaultPrompt] : form.prompts
+  // The same path can hold a corrected file: the old check no longer counts.
+  checkedKey = ''
   useVerify.setState({ workflow: info, form: { ...form, workflowPath: info.path, prompts } })
   useVerify.getState().scheduleCheck()
 }

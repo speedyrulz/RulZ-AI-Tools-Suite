@@ -126,12 +126,12 @@ function err(v: number | undefined): string {
 
 /** Plain lines about a layer: name, kind and shape, then each allowed format with bytes, error and time. */
 export function layerLines(layer: QuantReportLayer, assigned: QuantFormat | undefined, pinned: QuantFormat | undefined): string[] {
-  const lines = [layer.name, `${layer.kind}, ${layer.shape[0]} x ${layer.shape[1]}`]
+  const lines = [layer.name, `${layer.kind}, ${layer.shape ? `${layer.shape[0]} x ${layer.shape[1]}` : 'shape unknown'}`]
   for (const f of layer.allowed) {
     const bytes = layer.bytes[f]
     const e = f === 'bf16' ? 'exact' : err(layer.error[f]?.rel_mse)
     const t = layer.time_ms ? ms(layer.time_ms[f]) : 'not timed'
-    lines.push(`${FORMAT_NAME[f]}: ${bytes === undefined ? 'size unknown' : formatBytes(bytes)}, error ${e}, ${t}`)
+    lines.push(`${FORMAT_NAME[f]}: ${typeof bytes === 'number' ? formatBytes(bytes) : 'size unknown'}, error ${e}, ${t}`)
   }
   if (assigned) lines.push(`Assigned: ${FORMAT_NAME[assigned]}${pinned ? ' (pinned)' : ''}`)
   return lines
@@ -435,6 +435,12 @@ export function sizeWithShare(bytes: number, bf16Bytes: number): string {
 export function formatMs(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return 'unknown'
   return v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v.toFixed(v < 10 ? 2 : 0)} ms`
+}
+
+/** A layer's own error in the layers table; an imported report may have none, or null. */
+export function layerErrorText(layer: Pick<QuantReportLayer, 'error'>, f: QuantFormat): string {
+  const v: unknown = layer.error?.[f]?.rel_mse
+  return typeof v === 'number' ? formatError(v) : '-'
 }
 
 /** The sum of rel_mse the way the page shows it. */

@@ -135,6 +135,10 @@ def from_mapping(raw: Any) -> tuple[Settings, list[str]]:
             setattr(settings, name, _CHECKS[name](raw[name]))
         except ValueError as exc:
             warnings.append(f"setting '{name}' {exc}; using {getattr(settings, name)!r}")
+    if settings.pose_weight == 0 and settings.facing_weight == 0:
+        settings.pose_weight, settings.facing_weight = Settings().pose_weight, Settings().facing_weight
+        warnings.append("settings 'pose_weight' and 'facing_weight' are both 0, so nothing would count; "
+                        f"using {settings.pose_weight!r} and {settings.facing_weight!r}")
     settings.extra = {key: value for key, value in raw.items() if key not in _KNOWN}
     return settings, warnings
 

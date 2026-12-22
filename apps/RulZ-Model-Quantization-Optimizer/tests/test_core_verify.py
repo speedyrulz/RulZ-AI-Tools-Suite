@@ -745,7 +745,7 @@ class TestVerifyFloor(unittest.TestCase):
         out.mkdir()
         sets = []
 
-        def fake_render(runner, wf, job, path, tag, items, steps, out_dir):
+        def fake_render(runner, wf, job, path, tag, items, steps, out_dir, extra_files=()):
             sets.append((tag, list(items)))
             imgs = {}
             for i, (seed, prompt, name) in enumerate(items):

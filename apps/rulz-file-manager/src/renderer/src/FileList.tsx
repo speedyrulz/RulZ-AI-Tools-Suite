@@ -204,6 +204,7 @@ function rowClass(s: FMState, e: Entry): string {
     s.sel.selected.has(e.path) ? 'is-selected' : '',
     s.sel.focus === e.path ? 'is-focus' : '',
     s.cut.has(e.path) ? 'is-cut' : '',
+    s.dropOn === e.path ? 'is-drop' : '',
     e.hidden ? 'is-hidden' : ''
   ].filter(Boolean).join(' ')
 }

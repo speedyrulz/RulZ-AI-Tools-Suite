@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import core_helpers as H  # noqa: F401
 import torch
@@ -245,6 +246,72 @@ class TestMeasure(unittest.TestCase):
         self.assertNotIn("final_layer.linear", names)
         self.assertNotIn("img_in", names)
 
+
+class TestNonFinite(unittest.TestCase):
+    """A model that gives NaN or infinity still ends in a report that is valid JSON, with no made-up score."""
+
+    def run_with(self, bad_reference=(), bad_int8=()):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        tensors = H.synthetic_tensors()
+        for name in bad_reference:
+            tensors[name + ".weight"][0, 0] = float("nan")
+        from safetensors.torch import save_file
+
+        save_file(tensors, str(d / "m.safetensors"))
+        (d / "calibration").mkdir()
+        job = {"name": "nan", "calibration": {"max_tokens_per_layer": 8}, "measure": {"formats": ["int8_convrot", "nvfp4"]}}
+        bad_shape = {tuple(tensors[n + ".weight"].shape) for n in bad_int8}
+
+        def output(x, qw, *a):  # stands in for the quantized kernel, which needs ComfyUI
+            fmt, w = qw
+            out = x.float() @ w.float().t() * 1.01
+            if fmt == "int8_convrot" and tuple(w.shape) in bad_shape:
+                out[0, 0] = float("inf")
+            return out
+
+        with mock.patch.object(measure.comfy_env, "ensure"), \
+                mock.patch.object(measure.comfy_env, "torch_device", return_value=torch.device("cpu")), \
+                mock.patch.object(measure.formats, "quantize_weight", lambda w, fmt, dev=None: (fmt, w)), \
+                mock.patch.object(measure, "_quantized_output", output):
+            path = measure.run_measure(job, d, {"model": d / "m.safetensors", "extra_files": []}, d, progress=None)
+
+        def refuse(word):
+            raise AssertionError(f"{word} is not valid JSON")
+
+        rep = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
+        return rep, {l["name"]: l for l in rep["layers"]}
+
+    def test_layer_with_nan_weights_or_inputs_stays_at_bf16_and_is_named(self):
+        name = "blocks.0.attn.qkv"
+        rep, layers = self.run_with(bad_reference=[name])
+        self.assertEqual(layers[name]["allowed"], ["bf16"])
+        self.assertEqual(list(layers[name]["error"]), ["bf16"])
+        self.assertEqual(list(layers[name]["bytes"]), ["bf16"])
+        note = [n for n in rep["notes"] if "NaN" in n]
+        self.assertEqual(len(note), 1, rep["notes"])
+        self.assertIn(f"1 of {len(layers)} layers", note[0])
+        self.assertIn(name, note[0])
+        self.assertEqual(layers["blocks.1.attn.qkv"]["allowed"], ["bf16", "int8_convrot", "nvfp4"])
+
+    def test_format_that_overflows_is_not_offered_for_that_layer(self):
+        name = "blocks.0.mlp.fc1"
+        rep, layers = self.run_with(bad_int8=[name])
+        self.assertNotIn("int8_convrot", layers[name]["allowed"])
+        self.assertNotIn("int8_convrot", layers[name]["error"])
+        self.assertTrue(any("int8_convrot gave NaN" in n and name in n for n in rep["notes"]), rep["notes"])
+
+    def test_healthy_model_has_no_such_note(self):
+        rep, _ = self.run_with()
+        self.assertFalse([n for n in rep["notes"] if "NaN" in n])
+
+    def test_nan_is_never_a_perfect_cosine(self):
+        r = torch.ones(2, 2)
+        for a, b in ((r, r * float("nan")), (r * float("nan"), r), (r, r * float("inf"))):
+            m = F.error_metrics(a, b)
+            self.assertNotEqual(m["cosine"], 1.0)
+            self.assertNotEqual(m["rel_mse"], 0.0)
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,11 +7,16 @@ export class ComfyError extends Error {
   status?: number
   /** The `node_errors` object ComfyUI returned with an HTTP 400 from POST /prompt. */
   nodeErrors?: unknown
-  constructor(message: string, extra?: { status?: number; nodeErrors?: unknown }) {
-    super(message)
+  /** The connection failed (refused, reset, no such host). Not set for a timeout: a busy server can be slow to answer. */
+  unreachable?: boolean
+  /** Set by queuePrompt when the server may have queued the prompt although no usable answer came back. */
+  maybeSent?: boolean
+  constructor(message: string, extra?: { status?: number; nodeErrors?: unknown; unreachable?: boolean; cause?: unknown }) {
+    super(message, extra?.cause === undefined ? undefined : { cause: extra.cause })
     this.name = 'ComfyError'
     this.status = extra?.status
     this.nodeErrors = extra?.nodeErrors
+    this.unreachable = extra?.unreachable
   }
 }
 
@@ -47,6 +52,28 @@ export interface ComfyClientOptions {
 
 const DEFAULT_TIMEOUT_MS = 10_000
 const OBJECT_INFO_TIMEOUT_MS = 60_000
+const SUBMIT_TIMEOUT_MS = 60_000
+
+/** The connection was never made (refused, no such host), so the request cannot have reached the server. */
+function neverConnected(e: unknown): boolean {
+  const cause = e instanceof Error ? e.cause : null
+  // A name with several addresses (localhost) fails with one error per address.
+  const all: unknown[] = cause instanceof AggregateError && cause.errors.length > 0 ? cause.errors : [cause]
+  return all.every((x) => {
+    const { syscall, code } = rec(x)
+    return syscall === 'connect' || syscall === 'getaddrinfo' || code === 'UND_ERR_CONNECT_TIMEOUT'
+  })
+}
+
+/**
+ * Whether POST /prompt may have worked although it failed here: a timeout, a connection lost on the way, an answer without
+ * a prompt id, or a gateway in front of the server that lost the answer (502 and up). ComfyUI itself answers 400 or 500
+ * only for a prompt it did not queue.
+ */
+function maybeSent(e: ComfyError): boolean {
+  if (e.status !== undefined) return e.status < 400 || e.status > 501
+  return !neverConnected(e)
+}
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
@@ -98,12 +125,14 @@ export class ComfyClient {
   readonly baseUrl: string
   private readonly fetchFn: typeof fetch
   private readonly timeoutMs: number
+  private readonly submitTimeoutMs: number
   private readonly WS: typeof WebSocket
 
   constructor(baseUrl: string, opts: ComfyClientOptions = {}) {
     this.baseUrl = normalizeServerUrl(baseUrl)
     this.fetchFn = opts.fetch ?? ((input, init) => fetch(input, init))
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.submitTimeoutMs = opts.timeoutMs ?? SUBMIT_TIMEOUT_MS
     this.WS = opts.webSocket ?? WebSocket
   }
 
@@ -126,7 +155,7 @@ export class ComfyClient {
       if (timedOut) throw new ComfyError(`No answer from ${url} after ${Math.round(timeoutMs / 1000)} s.`)
       if (e instanceof ComfyError) throw e
       const reason = e instanceof Error ? (e.cause instanceof Error ? e.cause.message : e.message) : String(e)
-      throw new ComfyError(`Could not reach ${url}: ${reason}`)
+      throw new ComfyError(`Could not reach ${url}: ${reason}`, { unreachable: true, cause: e instanceof Error ? e.cause : undefined })
     } finally {
       clearTimeout(timer)
     }
@@ -179,14 +208,17 @@ export class ComfyClient {
     return parseCapabilities(await this.objectInfo())
   }
 
-  /** POST /prompt with `{prompt, client_id}` (plus `extra_data` when given, e.g. extra_pnginfo). HTTP 400 becomes a ComfyError carrying `nodeErrors`. */
+  /** POST /prompt with `{prompt, client_id}` (plus `extra_data` when given, e.g. extra_pnginfo, and `prompt_id`, a UUID; an
+   *  old server may ignore it, so use the id of the answer). HTTP 400 becomes a ComfyError carrying `nodeErrors`;
+   *  `maybeSent` is set when the server may have queued the prompt all the same. */
   async queuePrompt(
     prompt: Record<string, unknown>,
     clientId: string,
-    extraData?: Record<string, unknown>
+    extraData?: Record<string, unknown>,
+    wantedId?: string
   ): Promise<{ promptId: string; number: number }> {
     const path = '/prompt'
-    const body = extraData ? { prompt, client_id: clientId, extra_data: extraData } : { prompt, client_id: clientId }
+    const body = { prompt, client_id: clientId, ...(extraData ? { extra_data: extraData } : {}), ...(wantedId ? { prompt_id: wantedId } : {}) }
     return this.call(
       path,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
@@ -208,8 +240,13 @@ export class ComfyClient {
         if (!promptId) throw new ComfyError(`${this.baseUrl}${path} did not return a prompt_id.`, { status: res.status })
         const number = typeof data.number === 'number' ? data.number : 0
         return { promptId, number }
-      }
-    )
+      },
+      // Without an id of its own the prompt cannot be found again after a timeout, so a busy server gets longer.
+      wantedId ? this.timeoutMs : this.submitTimeoutMs
+    ).catch((e: unknown) => {
+      if (e instanceof ComfyError) e.maybeSent = maybeSent(e)
+      throw e
+    })
   }
 
   /** GET /history/{id}. Null while ComfyUI does not know the id (not finished yet, or dropped from history). */
