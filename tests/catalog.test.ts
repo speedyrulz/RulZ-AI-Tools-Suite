@@ -53,6 +53,14 @@ describe('catalog', () => {
     expect(read(join(CATALOG_DIR, id, 'README.md')) === own, `run: npm run sync-catalog ${id}`).toBe(true)
   })
 
+  it('asks for the Python that Trainer Optimizer needs', () => {
+    // It said 3.10 while the app's NiceGUI needs 3.11, so the app did not start with the Python the launcher accepted.
+    const app = CATALOG.find((a) => a.id === 'trainer-optimizer')!
+    const project = readFileSync(join(CATALOG_DIR, '..', app.path, 'pyproject.toml'), 'utf8')
+    const needed = /^requires-python\s*=\s*">=([\d.]+)/m.exec(project)?.[1]
+    expect(app.requirements.find((r) => r.id === 'python')?.minVersion).toBe(needed)
+  })
+
   it.each(CATALOG.map((a) => [a.id, a] as const))('%s has valid install patterns', (_id, app) => {
     const spec = app.install
     if (spec.kind !== 'source') {
