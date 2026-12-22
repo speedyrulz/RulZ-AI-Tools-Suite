@@ -1490,7 +1490,9 @@ def test_the_key_rulz_music_vast_key_names_comes_first_and_rt_s_variable_is_igno
     assert mk.local_public_keys(world.ssh_path)[0] == "ssh-ed25519 OWN-KEY me@pc"
     assert remote is None or remote.ENV_KEY == music_identity.VAST_KEY_ENV == "RULZMUSIC_VAST_KEY"
     world.vast.ssh = [{"public_key": PUBKEY}]
-    assert world.ssh_key_state() == "on_account"  # one of the PC's keys is there
+    assert world.ssh_key_state() == "not_on_account"  # the app connects with the key the variable names, not this one
+    world.vast.ssh = [{"public_key": "ssh-ed25519 OWN-KEY me@pc"}]
+    assert world.ssh_key_state() == "on_account"
     world.vast.ssh = [{"public_key": "ssh-ed25519 RT-KEY me@pc"}]
     assert world.ssh_key_state() == "not_on_account"  # RT's key does not count
     with pytest.raises(mk.MarketError, match="not on your vast.ai account"):

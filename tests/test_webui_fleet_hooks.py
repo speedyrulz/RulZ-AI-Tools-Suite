@@ -390,10 +390,12 @@ async def test_the_train_page_adds_to_the_fleet_queue_with_the_race_and_goes_to_
     make_train_env(sim_env)
     v.SERVICES.fleet_getter = lambda: None
     seen: list[tuple] = []
+    kept: list[dict] = []
     # a simulation drops the page modules from sys.modules when it ends: patch the module the next one will use
     live = importlib.import_module("rulzmusic.webui.fleet_page")
     real = live.prefill_add
-    monkeypatch.setattr(live, "prefill_add", lambda *a, **k: (seen.append((a, k)), real(*a, **k))[1])
+    monkeypatch.setattr(live, "prefill_add", lambda *a, **k: (
+        seen.append((a, k)), real(*a, **k), kept.append(dict(sim_env["state"].fleet_prefill)))[1])
     async with simulate() as user:
         await user.open("/train")
         assert not present(user, marker="add-to-fleet")  # hidden: only while Run on is vast.ai
@@ -408,7 +410,7 @@ async def test_the_train_page_adds_to_the_fleet_queue_with_the_race_and_goes_to_
     (config, job, race, split, source), _ = seen[0]
     assert job == "rc" and race == {"setting": "rank", "values": "8, 16"} and split is False and source == "form"
     assert config["name"] == "rc" and isinstance(config.get("probes"), dict) and "race" not in config
-    assert sim_env["state"].fleet_prefill["race"] == race
+    assert kept[0]["race"] == race  # (the Fleet tab takes it once, when it opens)
 
 
 @pytest.mark.anyio

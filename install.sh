@@ -12,7 +12,8 @@ if [ -z "${1:-}" ] && "$PY" -c "import sys, torch, torchaudio; v = tuple(int(x) 
 else
     TORCH_INDEX="${1:-$("$PY" scripts/torch_index.py --default cu128)}"
     # torchaudio from the same index: the beat tracker needs it, and one from PyPI would replace CUDA torch
-    "$PY" -m pip install --upgrade 'torch>=2.9' torchaudio --index-url "$TORCH_INDEX"
+    # with an index URL, --force-reinstall: pip counts an installed 2.9.1+cu130 as newer than 2.9.1+cu126 and keeps it
+    "$PY" -m pip install --upgrade ${1:+--force-reinstall} 'torch>=2.9' torchaudio --index-url "$TORCH_INDEX"
 fi
 "$PY" -m pip install -r requirements.txt
 "$PY" -c "import torch; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available(), '| GPUs:', torch.cuda.device_count())"

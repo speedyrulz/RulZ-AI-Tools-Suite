@@ -33,6 +33,7 @@ TRAIN_VARIANTS = ("base", "sft", "xl-base", "xl-sft")  # the turbo models are fo
 ADAPTERS = ("lora", "lokr")
 BASE_PRECISIONS = ("bf16", "int8")
 SAMPLE_RATE = 48000
+AUDIO_RULE = 1  # how load_audio_stereo makes stereo, kept in cached entries: see mono_entry_current
 LATENT_RATE = 25.0  # latent frames per second: 48000 / 1920
 LATENT_CHANNELS = 64
 CONTEXT_CHANNELS = 2 * LATENT_CHANNELS
@@ -194,11 +195,12 @@ def build_context_latents(silence_latent: torch.Tensor, length: int, dtype: torc
 
 def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seconds: float | None = None
                       ) -> torch.Tensor:
-    """Decode an audio file with PyAV to float32 stereo [2, samples] at `sample_rate`, stopping at `max_seconds`."""
+    """Decode an audio file with PyAV to float32 stereo [2, samples] at `sample_rate`, stopping at `max_seconds`. A
+    mono file is copied to both channels at full level (FFmpeg's own mono to stereo mix is 3 dB quieter)."""
     import av
 
     limit = None if max_seconds is None else int(max_seconds * sample_rate)
-    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sample_rate)
+    resampler = None
     chunks: list[np.ndarray] = []
     total = 0
     try:
@@ -207,13 +209,16 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
                 raise ValueError("it has no audio stream")
             stream = container.streams.audio[0]
             for frame in container.decode(stream):
+                if resampler is None:
+                    layout = "mono" if frame.layout.nb_channels == 1 else "stereo"
+                    resampler = av.AudioResampler(format="fltp", layout=layout, rate=sample_rate)
                 for out in resampler.resample(frame):
                     chunks.append(out.to_ndarray())
                     total += chunks[-1].shape[1]
                 if limit is not None and total >= limit:
                     break
             else:
-                for out in resampler.resample(None):
+                for out in resampler.resample(None) if resampler is not None else ():
                     chunks.append(out.to_ndarray())
                     total += chunks[-1].shape[1]
     except (OSError, ValueError, av.error.FFmpegError) as exc:
@@ -221,7 +226,23 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
     if not chunks:
         raise ValueError(f"no audio decoded from {path}")
     wave = torch.from_numpy(np.concatenate(chunks, axis=1)).float()
+    if wave.shape[0] == 1:
+        wave = wave.repeat(2, 1)
     return wave if limit is None else wave[:, :limit]
+
+
+def mono_entry_current(entry: dict, item: dict) -> bool:
+    """False for a cached entry of a mono file from before load_audio_stereo kept mono at full level (entries hold
+    "audio_rule" since then)."""
+    import av
+
+    if "audio_rule" in entry or not item.get("audio_path"):
+        return True
+    try:
+        with av.open(str(item["audio_path"])) as container:
+            return container.streams.audio[0].codec_context.layout.nb_channels != 1
+    except (OSError, IndexError, av.error.FFmpegError):
+        return True
 
 
 def model_class(variant: str):
@@ -379,6 +400,15 @@ class AceStepAcousticStage(Stage):
             CacheField("encoder_attention_mask", False, fp["condition"]),
         ]
 
+    def entry_current(self, entry: dict, item: dict) -> bool:
+        """Whether build_cache would still give this cached entry (with a loudness target a mono file's level was
+        set anyway; with section crops the windows must be the ones the timings give now)."""
+        if self.settings.section_crops and item.get("timing"):
+            windows = [text for _, text in self.section_windows(item, int(entry["song_length"]))]
+            if windows != list(entry.get("segment_lyrics") or []):
+                return False
+        return self.settings.loudness_lufs is not None or mono_entry_current(entry, item)
+
     def text_prompt(self, item: dict, duration: Any = None) -> str:
         """The prompt the text encoder reads for an item: caption (with the custom tag) plus metadata."""
         return build_text_prompt(
@@ -414,7 +444,11 @@ class AceStepAcousticStage(Stage):
             matched, _ = match_loudness(np.ascontiguousarray(wave.detach().cpu().numpy(), dtype=np.float32),
                                         SAMPLE_RATE, s.loudness_lufs)
             wave = torch.from_numpy(np.ascontiguousarray(matched, dtype=np.float32))
-        duration = item.get("duration") or int(wave.shape[-1] / SAMPLE_RATE)
+        try:  # whole seconds, as the renders' prompts have (Prepare stores 183.42)
+            duration = int(float(item.get("duration") or 0))
+        except (TypeError, ValueError, OverflowError):
+            duration = 0
+        duration = duration or int(wave.shape[-1] / SAMPLE_RATE)
 
         with torch.no_grad():
             latents = self.get_codec().encode(wave.unsqueeze(0))  # [1, T, 64]
@@ -443,6 +477,7 @@ class AceStepAcousticStage(Stage):
             "encoder_hidden_states": enc_states.squeeze(0).cpu(),
             "encoder_attention_mask": enc_mask.squeeze(0).cpu(),
             "song_length": int(length),
+            "audio_rule": AUDIO_RULE,
         }
         if sections:
             out.update(segment_starts=torch.tensor([start for start, _ in sections], dtype=torch.long),
@@ -861,9 +896,9 @@ class AceStepAcousticStage(Stage):
                     wave = self.get_codec().decode(latents)[0]
                     base = re.sub(r"[^A-Za-z0-9._-]+", "_", str(prompt.get("name") or "")).strip("._") or "prompt"
                     name, n = base, 2
-                    while name in used:  # two prompts never share a file
+                    while name.lower() in used:  # two prompts never share a file, also on Windows
                         name, n = f"{base}_{n}", n + 1
-                    used.add(name)
+                    used.add(name.lower())
                     path = folder / f"{name}.wav"
                     sf.write(str(path), wave.T.numpy(), SAMPLE_RATE)
                     seconds_out = round(wave.shape[-1] / SAMPLE_RATE, 2)

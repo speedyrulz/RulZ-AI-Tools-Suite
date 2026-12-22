@@ -991,8 +991,8 @@ class AccountWatch:
                                                  "running instance still bills."}
         with self._lock:
             self.stopping.pop(int(instance_id), None)
+            self.alerts = [a for a in self.alerts if a.get("id") != int(instance_id)]  # this answer replaces it
             if not result.get("stopped"):
-                self.alerts = [a for a in self.alerts if a.get("id") != int(instance_id)]
                 self.alerts.append({"id": int(instance_id), "text": result.get("alert") or f"Instance {instance_id} "
                                                                                            "may still be running.",
                                     "at": self.now()})
@@ -1857,10 +1857,10 @@ class VastUI:
                     low = str(w).lower()
                     if "stop" in low and "bill" in low and str(w) not in out:
                         out.append(str(w))
-        getter = self.services.fleet_getter
-        if getter is not None:
+        fleet = (self.services.fleet_getter or self.services.get_fleet)()
+        if fleet is not None:
             try:
-                for e in getter().events(kinds=("send_alert",)):
+                for e in fleet.events(kinds=("send_alert",)):
                     if time.time() - (num(e.get("time")) or 0) < 3600:
                         text = str(e.get("error") or e.get("text") or "A send needs a look.")
                         if text not in out:
@@ -2073,10 +2073,9 @@ class VastUI:
         rows = ledger.rows(spend_ledger.day_start(now, 31))
         runs: list = []
         members: dict = {}
-        getter = self.services.fleet_getter
-        if getter is not None:
+        fleet = (self.services.fleet_getter or self.services.get_fleet)()
+        if fleet is not None:
             try:
-                fleet = getter()
                 runs = fleet.runs()  # MT: this app's Fleet records only
                 members = dict(fleet.read().get("instances") or {})
             except Exception:  # noqa: BLE001  (no run records: the per-run list is empty)
@@ -2272,7 +2271,8 @@ class VastUI:
         rows = list((acct or {}).get("instances") or [])
         stopping = snap.get("stopping") or {}
         isig = ("inst", tuple((r.get("id"), r.get("status"), round(num(r.get("per_hour")) or 0, 4), r.get("label"),
-                              bool(r.get("ours")), r.get("id") in stopping) for r in rows))
+                              bool(r.get("ours")), r.get("id") in stopping, round(num(r.get("dph_total")) or 0, 4),
+                              round(num(r.get("storage_per_hour")) or 0, 4)) for r in rows))  # (Start's price)
         if isig != self.tab.get("sig"):
             self.tab["sig"] = isig
             self.draw_instances(rows, stopping)
@@ -2834,7 +2834,10 @@ class VastUI:
 
 
 def instance_needs_install(row: dict) -> bool:  # MT: amendment 5 (running instance without REMOTE_DIR/.provisioned)
-    """True for a running instance that does not have RulZ Music Trainer installed yet (no .provisioned)."""
+    """True for a running instance that does not have RulZ Music Trainer installed yet (no .provisioned), and for a
+    stopped one the send manager says needs it (nothing can be read from it, so only its own word counts)."""
+    if _is_stopped(row):
+        return row.get("install") is True
     if (row.get("status") or "").lower() != "running":
         return False
     for key in ("install", "needs_install"):
@@ -2905,6 +2908,7 @@ class SendDialog:
         self.after = "stop"
         self.after_touched = False
         self.idle = 60
+        self.idle_touched = False
         self.boot_key = None  # what boot_info was asked for: ("rent", template key) | ("start", instance id) | None
         self.boot_info = None  # the machine's own start-up timer for that target (see load_boot)
         self.boot_box = None
@@ -3018,8 +3022,10 @@ class SendDialog:
         plan, insts, prefs = results
         self.prefs = prefs if isinstance(prefs, dict) else {}
         self.bucket = self.prefs.get("bucket") or ""
-        self.after = after_default(self.prefs.get("after") or "stop", ours=True)
-        self.idle = int(self.prefs.get("idle_minutes") or 60)
+        if not self.after_touched:  # chosen while this was loading: kept
+            self.after = after_default(self.prefs.get("after") or "stop", ours=True)
+        if not self.idle_touched:
+            self.idle = int(self.prefs.get("idle_minutes") or 60)
         if isinstance(plan, BaseException):
             self.error.text = sentence(plan, "The run's files could not be looked at.")
             self.error.visible = True
@@ -3067,7 +3073,7 @@ class SendDialog:
                         ui.label(f"#{row['id']} · " + " · ".join(instance_row_text(row))).classes("rz-setting-title")
                         why = LOCAL_ONLY if starts else row.get("reason") or ("" if ok else "Not available")
                         if needs_inst and ok:  # MT: amendment 5
-                            why = install_note(row)
+                            why = (row.get("reason") if _is_stopped(row) else "") or install_note(row)
                         elif _is_stopped(row) and ok:
                             why = why or f"Stopped: starting it bills {per_hour(row.get('dph_total'))}."
                         if why:
@@ -3286,10 +3292,10 @@ class SendDialog:
         try:
             state = await run.io_bound(functools.partial(files.bucket_state, bucket))
         except Exception as e:  # noqa: BLE001
-            if self.live():
+            if self.live() and (self.bucket or "").strip() == bucket:
                 self.bucket_status.text = sentence(e, "That bucket name is not valid.")
             return
-        if not self.live():
+        if not self.live() or (self.bucket or "").strip() != bucket:  # another one was picked meanwhile
             return
         if state.get("error"):
             self.bucket_status.text = f"Hugging Face could not tell if {bucket} exists ({state['error']})."
@@ -3374,7 +3380,7 @@ class SendDialog:
                 self.update_sw = None
 
     def set_idle(self, e) -> None:
-        self.idle = int(e.value or 60)
+        self.idle, self.idle_touched = int(e.value or 60), True
         self.paint_boot()  # (the minutes in the timer's line follow the field as it is typed)
 
     # -- the machine's own start-up timer (docs/vast-send-contract.md section 14; the texts are rulz_boot's)
