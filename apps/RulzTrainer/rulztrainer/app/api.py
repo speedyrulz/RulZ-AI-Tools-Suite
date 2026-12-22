@@ -102,7 +102,21 @@ def _finite_float(text: str) -> float:
 async def json_body(request: Request):
     """The request's JSON body, read up to draft.MAX_BODY (256 KB; more: 413). NaN and Infinity are refused (JSON has
     neither), and so is a number too large for a float (1e309). A dependency, so the route itself stays a plain def
-    that runs in the worker pool. A Content-Length that is not a number is left to the read's own cap."""
+    that runs in the worker pool. A Content-Length that is not a number is left to the read's own cap. Text with half
+    of a surrogate pair (an emoji cut in two, which JSON's escapes can give) is refused: UTF-8 cannot hold it, so once
+    stored (a run's label) every answer that lists it would fail."""
+    body = await read_json(request, MAX_BODY)
+    try:
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise ApiError(400, "bad_request", f"The body holds text that is not valid ({e.reason}).") from e
+    except RecursionError as e:  # (read_json's own refusal, one level later)
+        raise ApiError(400, "bad_request", f"The body is not JSON: {e}") from e
+    return body
+
+
+async def draft_body(request: Request):
+    """json_body for PATCH /draft, whose text the draft checks per key (draft.typed_text: that key is skipped)."""
     return await read_json(request, MAX_BODY)
 
 
@@ -356,7 +370,7 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
         return JSONResponse(ui.draft().get(), headers=NO_STORE)
 
     @api.patch("/draft")
-    def api_draft_patch(body=Depends(json_body)) -> Response:
+    def api_draft_patch(body=Depends(draft_body)) -> Response:
         """{"rev", "set"}: the changes, applied as a person's, in the classic order (draft.Draft.patch)."""
         status, out = ui.draft().patch(body)
         return JSONResponse(out, status_code=status, headers=NO_STORE)
