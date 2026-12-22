@@ -109,6 +109,7 @@ namespace RulZ.ImageTournament
         // Images that lost while a scan for new images is running (true: the file is no longer there). The scan may have
         // listed them before they lost, so AddFound leaves them out.
         readonly Dictionary<string, bool> _lostInScan = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        bool _keepLost; // the next scan looks at a finished scan's images again, so what lost during that one still counts
         bool _abandoning; // the "Abandon the current tournament?" question is open: adds wait for the answer
         bool _wasMaximized; // the window's state before it was minimized
         string _shownLeft, _shownRight, _shownChampion;
@@ -909,7 +910,8 @@ namespace RulZ.ImageTournament
             {
                 while (_pendingPaths.Count > 0 && !_closing && !AddsWait)
                 {
-                    _lostInScan.Clear();
+                    if (!_keepLost) _lostInScan.Clear();
+                    _keepLost = false;
                     string[] batch = _pendingPaths.ToArray();
                     _pendingPaths.Clear();
                     // Whether this batch has the launches queued before the window was shown (see LaunchesHandled).
@@ -938,6 +940,7 @@ namespace RulZ.ImageTournament
                     if (AddsWait)
                     {
                         _pendingPaths.AddRange(found);
+                        _keepLost = true;
                         _launchesPending |= launches;
                         continue;
                     }
