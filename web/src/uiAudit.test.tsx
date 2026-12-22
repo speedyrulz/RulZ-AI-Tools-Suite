@@ -14,6 +14,7 @@ import { SpendPanel } from './GpusMore'
 import { RentPanel } from './GpusRent'
 import { forgetChoices } from './kept'
 import { CardSection } from './PickCard'
+import { PicturesView } from './PicturesView'
 import type { StatusAnswer } from './runTypes'
 import { SettingsPage, forgetSettingsKeep } from './SettingsPage'
 import { forgetCompareKeep } from './useCompare'
@@ -368,5 +369,21 @@ describe('Blind compare cancelled while it starts', () => {
     await late.go([200, { session: 's9', pairs: [] }])
     expect(started).not.toHaveBeenCalled()
     expect(sent('DELETE', '/api/v1/compare/blind/s9')).toHaveLength(1)
+  })
+})
+
+describe('the newest sample files', () => {
+  it('the picture open in the viewer stays when a newer file comes first in the list', async () => {
+    const f = (name: string) => ({ name, url: `/f/${name}`, media: 'image', modified: 1, score: null })
+    const data = (names: string[]) => ({ error: null, loaded: true, data: { rev: String(names.length), source: 'folder', probes: [], samples: [], newest: names.map(f) } }) as never
+    const view = (names: string[]) => createElement(PicturesView, { pictures: data(names), state: 'running', sampleEvery: 100, id: 'history:a' })
+    await mount(view(['b.png', 'a.png']))
+    await click(q('button[aria-label="b.png"]'))
+    expect(q('.rp-view__cap').textContent).toBe('b.png')
+    await act(async () => { root!.render(view(['c.png', 'b.png', 'a.png'])) })
+    await flush()
+    expect(q('.rp-view__cap').textContent).toBe('b.png')
+    await click(q('button[aria-label="Next picture"]'))
+    expect(q('.rp-view__cap').textContent).toBe('a.png')
   })
 })
