@@ -1,0 +1,30 @@
+"""Fixes of the 2026-12-22 audit of the config: what a YAML file can say, and what validate() lets through."""
+from __future__ import annotations
+
+import pytest
+import yaml
+
+from rulztrainer import race
+from rulztrainer.config import TrainConfig
+from rulztrainer.lora import LoRALinear
+from rulztrainer.trainer import build_optimizer
+
+
+def read(text: str) -> TrainConfig:
+    return TrainConfig.from_dict(yaml.safe_load(text))
+
+
+def raced(row: str) -> TrainConfig:
+    """The config of the second row of a race."""
+    cfg = read("race: true\nprobe_every: 10\nsteps: 40\nface_refs: [a.png]\nrace_configs:\n- {name: a}\n- {name: b, "
+               + row + "}\n")
+    cfg.validate()
+    return race.variant_configs(cfg)[1][1]
+
+
+@pytest.mark.parametrize("line", ["ema_on_cpu: off", "ema_on_cpu: on", "remote_render: off"])
+def test_a_bare_on_or_off_is_the_switchs_own_word(line):
+    key, _, word = line.partition(": ")
+    cfg = read(line)
+    cfg.validate()
+    assert getattr(cfg, key) == word
