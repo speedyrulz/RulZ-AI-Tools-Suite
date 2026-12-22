@@ -98,6 +98,8 @@ export interface PasteConflict {
 }
 
 export interface PasteCheck {
+  /** Ties the answer to the question it was given for. */
+  id: number
   mode: 'copy' | 'move'
   /** Full paths, from the Windows clipboard or a drop. */
   sources: string[]

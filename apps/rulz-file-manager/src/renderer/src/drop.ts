@@ -3,11 +3,12 @@ import { useEffect } from 'react'
 import type { FileManagerStore, FMState } from './store'
 
 /** A folder of the sidebar or the list under the pointer, else the open folder; null where nothing can be dropped. */
-export function dropTarget(el: Pick<Element, 'closest'> | null, s: Pick<FMState, 'folder' | 'rows' | 'search' | 'error' | 'dialog' | 'settingsOpen'>): string | null {
+export function dropTarget(el: Pick<Element, 'closest'> | null, s: Pick<FMState, 'folder' | 'loading' | 'rows' | 'search' | 'error' | 'dialog' | 'settingsOpen'>): string | null {
   if (!el || s.dialog || s.settingsOpen) return null
   const side = el.closest<HTMLElement>('[data-drop]')?.dataset.drop
   if (side) return side
-  if (s.error || !el.closest('#fm-list')) return null
+  // while another folder is being opened, the list still shows the old one
+  if (s.error || s.loading || !el.closest('#fm-list')) return null
   const path = el.closest<HTMLElement>('[data-path]')?.dataset.path
   if (path && s.rows.some((r) => r.path === path && r.isFolder)) return path
   return s.search ? null : s.folder // search results are from many folders
