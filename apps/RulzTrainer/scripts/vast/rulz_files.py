@@ -723,6 +723,7 @@ def fetch_signed(remote, address, dest: str, size: int, sha256: str, *, progress
                 break  # a fresh address, and the ranges already there are kept
             if state.get("state") == "failed":
                 raise FilesError(scrub(state.get("error") or "The download on the instance failed."), "remote")
+            retry.ok()  # a good answer: the next drops count from nothing again
             if progress:
                 progress(int(state.get("done") or 0), size)
             sleep(poll)
@@ -899,6 +900,7 @@ def unzip_on_instance(remote, zip_rel: str, name: str, mark: str, password: str 
                     raise FilesError(scrub(state.get("error") or "Unpacking the zip on the instance failed."), kind)
                 if st in ("interrupted", "none"):
                     break
+                retry.ok()  # a good answer: the next drops count from nothing again
                 said = scrub(state.get("note") or "")[:300] if isinstance(state.get("note"), str) else ""
                 if note and said != told:
                     told = said
