@@ -34,6 +34,12 @@ def test_the_wizard_keeps_a_loaded_configs_racers(tmp_path, name, racers):
     assert s["after"] == s["loaded"]
 
 
+def test_the_wizards_review_names_a_race_row_that_cannot_be_read(tmp_path):
+    """Its pages read the Train tab's rows again: text that is no setting=value must not end that in an error."""
+    said = scenario(tmp_path, "race_unread")[0]["review"]
+    assert said == ["A setting is invalid: 'learning_rate' is not setting=value"]
+
+
 def test_a_dataset_opened_while_another_loads_shows_its_own_pictures(tmp_path):
     s = scenario(tmp_path, "datasets")[0]
     assert s["open"] == "quick"

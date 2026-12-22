@@ -14484,7 +14484,10 @@ class Wizard(Guide):
     def load_racers(self):
         """Read the Train tab's race rows in (a loaded config, or rows typed there): once, and again when they are no
         longer the ones written here."""
-        rows = self.w["race_configs"].value or []
+        try:
+            rows = self.w["race_configs"].value or []
+        except ValueError:  # (a row that cannot be read: the review says so, and the next visit reads them)
+            return
         if self.racers_loaded and rows == self.racers_written:
             return
         self.racers_loaded = True
