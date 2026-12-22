@@ -4,8 +4,10 @@
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AveragePanel } from './CompareAverage'
 import { ExperimentSection } from './CompareExperiment'
 import { ComparePage } from './ComparePage'
+import { resetExtrasStore } from './extrasStore'
 import { FilesView } from './FilesView'
 import { SpendPanel } from './GpusMore'
 import { RentPanel } from './GpusRent'
@@ -320,5 +322,33 @@ describe('the model card form', () => {
     await click(button('Hide the model card'))
     await click(button('Model card'))
     expect(text()).not.toContain('This run is running now')
+  })
+})
+
+describe('Average after a lost reply', () => {
+  it('shows the job that did start, also when an earlier finished one is still on the panel', async () => {
+    resetExtrasStore()
+    const f = (run: string, name: string) => ({ key: `${run}::${name}`, name, kind: 'final', step: null, expert: null, size: 1, modified: 1, url: '' })
+    const run = (id: string, name: string) => ({ id, label: id, job: id, ok: true, reason: null, live: false, files: [f(id, name)], checkpoints: [] })
+    const job = (id: string, state: string, message: string) => ({ id, kind: 'soup', run: 'history:a', state, message, started: 1, ended: null, seconds: null, error: null, result: state === 'done' ? { file: `${id}.safetensors`, url: '/x', saved: '/y', text: message, report: null } : null })
+    on('GET /api/v1/compare/average/options', { runs: [run('history:a', 'a.safetensors'), run('history:b', 'b.safetensors')], busy: false, defaults: { rank: 32, strengths: '1.0', ema: { mode: 'power', sigma: 0.15, decay: 0.5, end_decay: null, rank: null } } })
+    let list: unknown[] = []
+    on('GET /api/v1/compare/average/jobs', () => [200, { busy: false, jobs: list }])
+    on('GET /api/v1/compare/average/jobs/j1', { job: job('j1', 'done', 'The first one.') })
+    on('GET /api/v1/compare/average/jobs/j2', { job: job('j2', 'running', 'Averaging the second one') })
+    let n = 0
+    on('POST /api/v1/compare/soup', () => {
+      if (++n === 1) return [202, { job: 'j1' }]
+      list = [job('j2', 'running', 'Averaging the second one')]
+      return new TypeError('Failed to fetch')
+    })
+    const runs = [{ id: 'history:a', name: 'Run A', slot: 1 }, { id: 'history:b', name: 'Run B', slot: 2 }]
+    await mount(createElement(AveragePanel, { runs, onClose: () => undefined, onPick: () => undefined, onTest: () => undefined }))
+    const start = async () => { await click(q('[aria-label="Seed soup"] .rz-btn--primary, [aria-label="Seed soup"] .ex-go')); await click(q('.rz-dialog .rz-btn--primary')); await advance(1100) }
+    await start()
+    expect(text()).toContain('j1.safetensors')
+    await start()
+    expect(text()).toContain('may have started')
+    expect(text()).toContain('Averaging the second one')
   })
 })
